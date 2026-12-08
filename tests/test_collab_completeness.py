@@ -15,6 +15,7 @@ import unittest
 
 from dolly import (
     anim_timeline,
+    cinema,
     collab_session as cs,
     collab_wire as cw,
     editor_actions,
@@ -44,7 +45,6 @@ COLLAB_LOCAL_ONLY_PROJECT_FIELDS = frozenset({
     "particles_preset",             # Replay/local particle overlay (Viewer-blocked)
     "particles_intensity",          # Replay/local particle overlay (Viewer-blocked)
     "anim_audio",                   # local audio file path (never leaked to room)
-    "cinema",                       # local camera Look-At / Shake / Rack Focus
 })
 
 # Project fields synced per-player under tl:<peer_id>:* (mirrored during True Follow).
@@ -243,7 +243,10 @@ class CollabCompletenessContractTests(unittest.TestCase):
                 ed._collab_guard(app, action, {"action": action, "value": 1, "pose": [0] * 7})
 
     def test_empty_and_camera_only_timeline_duration_and_loop_mirror_and_restore(self):
-        from test_collab_session import TwoSessionTests
+        try:
+            from tests.test_collab_session import TwoSessionTests
+        except ImportError:
+            from test_collab_session import TwoSessionTests
 
         # Run a live 2-session test covering:
         # 1) Host has camera-only / empty anim_timeline, sets 30s + loop=False in _anim_idle
@@ -300,6 +303,141 @@ class CollabCompletenessContractTests(unittest.TestCase):
             self.assertEqual(guest_app._anim_idle, {"duration_s": 30.0, "loop": True})
         finally:
             harness.tearDown()
+
+    def test_cinema_settings_sync_per_player_mirror_copy_and_prune(self):
+        from dolly import object_picker as picks
+        try:
+            from tests.test_collab_session import TwoSessionTests
+        except ImportError:
+            from test_collab_session import TwoSessionTests
+
+        harness = TwoSessionTests("runTest")
+        harness.setUp()
+        try:
+            harness.connect()
+            host, guest = harness.host, harness.guest
+            host_app, guest_app = harness.host_app, harness.guest_app
+
+            staged = picks.place_stock_prop(host_app.project, "models/heroes/atlas/atlas.vmdl_c", [0.0, 0.0, 0.0])
+            hero_uid = staged.objects[-1].uid
+            host_cinema = cinema.CinemaSettings(
+                look_at_uid=hero_uid,
+                look_at_anchor="chest",
+                look_at_weight=0.75,
+                look_at_offset=(1.5, -2.5, 4.0),
+                focus_uid=hero_uid,
+                focus_anchor="pelvis",
+                focus_offset=18.0,
+                focus_smoothing=0.35,
+                shake_preset="handheld",
+                shake_intensity=1.4,
+                shake_speed=1.25,
+                shake_seed=42,
+                shake_keys=(cinema.ShakeKey(0.5, 0.6, 1.0), cinema.ShakeKey(2.0, 1.8, 1.5)),
+            )
+            guest_cinema = cinema.CinemaSettings(
+                shake_preset="breath",
+                shake_intensity=0.5,
+                shake_speed=0.8,
+                shake_seed=7,
+            )
+            host_app.edit(dataclasses.replace(staged, cinema=host_cinema), host)
+            harness.pump(
+                lambda: any(o.uid == hero_uid for o in guest_app.project.objects)
+                and "anim_cinema" in cs.owned_timeline(guest._last_flat, host.peer_id),
+                message="host cinema settings never synced under tl:<host>:cinema",
+            )
+            guest_app.edit(dataclasses.replace(guest_app.project, cinema=guest_cinema), guest)
+            harness.pump(
+                lambda: "anim_cinema" in cs.owned_timeline(host._last_flat, guest.peer_id),
+                message="guest cinema settings never synced under tl:<guest>:cinema",
+            )
+
+            # Per-player isolation: neither peer overwrote the other's cinema settings.
+            self.assertEqual(host_app.project.cinema, host_cinema)
+            self.assertEqual(guest_app.project.cinema, guest_cinema)
+
+            # True Follow mirrors host's cinema settings live into guest.
+            guest.follow(host.peer_id)
+            self.assertEqual(guest_app.project.cinema, host_cinema)
+            # Editing cinema while mirroring is blocked.
+            guest_app.collab_session = guest
+            with self.assertRaises(ValueError):
+                ed._collab_guard(guest_app, "set_camera_shake", {"action": "set_camera_shake", "value": 1, "pose": [1, 1, 1, 0, 0, 0, 0]})
+
+            # Host tweaks shake live -> mirroring guest updates immediately.
+            host_cinema_v2 = dataclasses.replace(host_cinema, shake_preset="impact", shake_intensity=2.1)
+            host_app.edit(dataclasses.replace(host_app.project, cinema=host_cinema_v2), host)
+            harness.pump(
+                lambda: guest_app.project.cinema == host_cinema_v2,
+                message="live cinema update never reached mirroring follower",
+            )
+
+            # Unfollow restores guest's own cinema settings.
+            guest.follow(0)
+            self.assertEqual(guest_app.project.cinema, guest_cinema)
+
+            # Copy to mine copies host's cinema settings into guest's own timeline.
+            guest.copy_peer_timeline(host.peer_id)
+            self.assertEqual(guest_app.project.cinema, host_cinema_v2)
+
+            # Deleting the targeted hero prunes dangling look_at_uid / focus_uid.
+            host_app.edit(dataclasses.replace(host_app.project, objects=[]), host)
+            harness.pump(
+                lambda: len(guest_app.project.objects) == 0,
+                message="object deletion never reached guest",
+            )
+            self.assertEqual(guest_app.project.cinema.look_at_uid, 0)
+            self.assertEqual(guest_app.project.cinema.focus_uid, 0)
+            self.assertEqual(guest_app.project.cinema.shake_preset, "impact")
+        finally:
+            harness.tearDown()
+
+    def test_follower_does_not_echo_camera_pose_or_mirrored_playhead(self):
+        sent = []
+
+        class Client:
+            async def presence(self, **kwargs):
+                sent.append(kwargs)
+
+        clock = [10.0]
+        pose = [1.0, 2.0, 3.0, 0.0, 45.0, 0.0, 90.0]
+        session = cs.CollabSession(clock=lambda: clock[0], camera_getter=lambda: list(pose))
+        session.state, session._client = cw.STATE_CONNECTED, Client()
+        session._submit = lambda coro: (sent.append(coro.cr_frame.f_locals["kwargs"]), coro.close())
+
+        # Free flight sends pose updates when camera moves.
+        session._send_presence(clock[0])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[-1]["pose"], pose)
+
+        # Start following + mirroring: sends one presence frame with follow_peer_id and pose=None.
+        session.follow_peer_id = 1
+        session._mirror_peer = 1
+        clock[0] += 0.2
+        session._send_presence(clock[0])
+        self.assertEqual(len(sent), 2)
+        self.assertIsNone(sent[-1]["pose"])
+        self.assertEqual(sent[-1]["follow_peer_id"], 1)
+
+        # Camera moving and playhead ticking while following produce ZERO extra presence frames.
+        for step in range(5):
+            pose[0] += 50.0
+            session.set_local_playback(playing=True, playhead_s=step * 0.5, loop=True, duration_s=15.0)
+            clock[0] += 0.2
+            session._send_presence(clock[0])
+        self.assertEqual(len(sent), 2)
+
+        # Unfollow immediately resumes sending this user's own pose + playback.
+        session.follow_peer_id = 0
+        session._mirror_peer = 0
+        clock[0] += 0.2
+        session._send_presence(clock[0])
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(sent[-1]["pose"], pose)
+        self.assertEqual(sent[-1]["follow_peer_id"], 0)
+        session._client = None
+        session.state = cw.STATE_DISCONNECTED
 
 
 if __name__ == "__main__":

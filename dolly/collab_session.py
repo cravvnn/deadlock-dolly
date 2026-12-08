@@ -100,8 +100,8 @@ _COLOR_FIELDS = ("fog_color", "sky_tint")
 ANIM_LISTS = (("clips", "anim_strip"), ("poses", "anim_pose"), ("moves", "anim_move"), ("fx", "anim_fx"))
 _ANIM_NAMESPACES = {ns: name for name, ns in ANIM_LISTS}
 _CAMERA_NAMESPACES = ("cam", "anim_cut")
-# Project fields one player's timeline holds (Anim timeline, shot cameras, cuts).
-TIMELINE_FIELDS = ("anim_timeline", "keyframes", "cameras", "camera_cuts", "active_camera_id")
+# Project fields one player's timeline holds (Anim timeline, shot cameras, cuts, cinema).
+TIMELINE_FIELDS = ("anim_timeline", "keyframes", "cameras", "camera_cuts", "cinema", "active_camera_id")
 TIMELINE_DOMAINS = frozenset({"anim", "cameras"})
 TIMELINE_PUSH_KEY = "stage:timeline_push"
 
@@ -325,6 +325,32 @@ def _cameras_from_items(project, items: Mapping) -> dict:
     return {"keyframes": parsed[active], "cameras": cameras, "camera_cuts": cuts, "active_camera_id": active}
 
 
+def _cinema_items(project) -> dict:
+    from .cinema import CINEMA_DEFAULT, CinemaSettings
+    settings = getattr(project, "cinema", None)
+    if not isinstance(settings, CinemaSettings) or settings == CINEMA_DEFAULT:
+        return {}
+    try:
+        return {"anim_cinema": _plain(settings.to_dict())}
+    except (ValueError, TypeError) as exc:
+        LOG.debug("collab: skipped invalid cinema settings: %s", exc)
+        return {}
+
+
+def _cinema_from_items(project, items: Mapping, *, objects=None):
+    from . import cinema
+    raw = items.get("anim_cinema")
+    if not isinstance(raw, dict):
+        return cinema.CINEMA_DEFAULT
+    try:
+        parsed = cinema.CinemaSettings.from_dict(raw)
+    except (ValueError, TypeError) as exc:
+        LOG.warning("collab: ignored remote cinema settings: %s", exc)
+        return cinema.CINEMA_DEFAULT
+    objs = getattr(project, "objects", None) if objects is None else objects
+    return cinema.prune(parsed, objs)
+
+
 def project_to_flat(project, *, map_name: str = "", map_events_paused: bool = False) -> dict:
     """A Project's Stage state as ``{crdt_key: value}`` (every value JSON-shaped)."""
     flat: dict = {}
@@ -334,6 +360,7 @@ def project_to_flat(project, *, map_name: str = "", map_events_paused: bool = Fa
         flat.update(_weather_items(weather))
     flat.update(_anim_items(getattr(project, "anim_timeline", None)))
     flat.update(_camera_items(project))
+    flat.update(_cinema_items(project))
     flat["stage:meta"] = {"map_name": str(map_name or ""), "map_events_paused": bool(map_events_paused),
                           "warmup_seconds": float(getattr(project, "warmup_seconds", 0.0) or 0.0)}
     return {key: value for key, value in flat.items() if cp.is_valid_key(key)}
@@ -359,6 +386,8 @@ def diff_flat(old: Mapping, new: Mapping) -> dict:
 def _domain_of(key: str) -> str:
     if key in ("anim_meta",):
         return "anim"
+    if key == "anim_cinema":
+        return "cameras"
     if key == "stage:meta":
         return "stage"
     if key == TIMELINE_PUSH_KEY:
@@ -543,12 +572,21 @@ def apply_flat_changes(project, changes: Mapping, context: Mapping | None = None
         except (ValueError, TypeError) as exc:
             LOG.warning("collab: ignored a remote Anim timeline: %s", exc)
     if "cameras" in domains:
-        items = _camera_items(project)
+        items = {**_camera_items(project), **_cinema_items(project)}
         _merge(items, changes, lambda key: _domain_of(key) == "cameras")
         try:
             updates.update(_cameras_from_items(project, items))
         except (ValueError, TypeError, KeyError) as exc:
             LOG.warning("collab: ignored remote cameras: %s", exc)
+        if "anim_cinema" in changes:
+            updates["cinema"] = _cinema_from_items(project, items, objects=updates.get("objects"))
+    if "objects" in updates:
+        from . import cinema
+        current_cinema = updates.get("cinema", getattr(project, "cinema", None))
+        if isinstance(current_cinema, cinema.CinemaSettings):
+            pruned = cinema.prune(current_cinema, updates["objects"])
+            if pruned != current_cinema:
+                updates["cinema"] = pruned
     meta = changes.get("stage:meta")
     if isinstance(meta, dict) and meta.get("warmup_seconds") is not None:
         try:
@@ -572,10 +610,11 @@ def shared_flat(flat: Mapping) -> dict:
 
 
 def timeline_flat(project) -> dict:
-    """A project's timeline (Anim timeline, shot cameras, cuts) as single-timeline keys."""
+    """A project's timeline (Anim timeline, shot cameras, cuts, cinema) as single-timeline keys."""
     flat: dict = {}
     flat.update(_anim_items(getattr(project, "anim_timeline", None)))
     flat.update(_camera_items(project))
+    flat.update(_cinema_items(project))
     return {key: value for key, value in flat.items() if cp.is_valid_key(key)}
 
 
@@ -611,11 +650,14 @@ def timeline_owners(flat: Mapping) -> set[int]:
 
 def timeline_snapshot(project) -> dict:
     """The project's timeline fields (``TIMELINE_FIELDS``), as fresh lists."""
+    from .cinema import CINEMA_DEFAULT, CinemaSettings
     out = {}
     for name in TIMELINE_FIELDS:
         value = getattr(project, name, None)
         if name == "anim_timeline":
             out[name] = copy.deepcopy(value) if isinstance(value, dict) else {}
+        elif name == "cinema":
+            out[name] = value if isinstance(value, CinemaSettings) else CINEMA_DEFAULT
         elif name == "active_camera_id":
             out[name] = int(value or 0)
         else:
@@ -627,6 +669,7 @@ def timeline_fields_from_items(project, items: Mapping) -> dict:
     """Single-timeline keys -> the project fields they describe (an empty timeline when none)."""
     fields = {"anim_timeline": _anim_from_items(items)}
     fields.update(_cameras_from_items(project, items))
+    fields["cinema"] = _cinema_from_items(project, items)
     return fields
 
 
@@ -1516,11 +1559,16 @@ class CollabSession:
     def _send_presence(self, now: float, *, force: bool = False) -> None:
         if not self.connected:
             return
-        if callable(self.camera_getter):
+        following = bool(self.follow_peer_id)
+        if not following and callable(self.camera_getter):
             with contextlib.suppress(Exception):
                 self.set_camera_pose(self.camera_getter())
-        playback = self.local_playback
-        signature = (tuple(self._camera_pose) if self._camera_pose else None, self.selected_uid,
+        send_pose = None if following else self._camera_pose
+        # While mirroring a followed peer's timeline, do not echo their playhead
+        # ticks back up to the room on every frame.
+        playback = ({"playing": False, "playhead_s": 0.0, "loop": False, "duration_s": 0.0, "clean_view": False}
+                    if self._mirror_peer else self.local_playback)
+        signature = (tuple(send_pose) if send_pose else None, self.selected_uid,
                      self.dragging_uid, self.follow_peer_id, self.activity, self.display_name,
                      playback["playing"], round(playback["playhead_s"], 3), playback["loop"],
                      round(playback["duration_s"], 3), bool(playback.get("clean_view")))
@@ -1533,7 +1581,7 @@ class CollabSession:
         client = self._client
         if client is None:
             return
-        self._submit(client.presence(pose=self._camera_pose, selected_uid=self.selected_uid,
+        self._submit(client.presence(pose=send_pose, selected_uid=self.selected_uid,
                                      dragging_uid=self.dragging_uid, follow_peer_id=self.follow_peer_id,
                                      activity=self.activity, playhead_s=playback["playhead_s"],
                                      duration_s=playback["duration_s"], playing=playback["playing"],
@@ -1918,15 +1966,20 @@ class CollabSession:
             self._flush_local()
 
     def _has_own_timeline(self) -> bool:
+        from .cinema import CINEMA_DEFAULT, CinemaSettings
         project = getattr(self.app, "project", None)
         if project is None:
             return False
         if self._mirror_peer and self._own_timeline_backup is not None:
             source = self._own_timeline_backup
+            cin = source.get("cinema")
             return bool(source["anim_timeline"] or source["keyframes"] or source["cameras"]
-                        or source["camera_cuts"])
+                        or source["camera_cuts"]
+                        or (isinstance(cin, CinemaSettings) and cin != CINEMA_DEFAULT))
+        cin = getattr(project, "cinema", None)
         return bool(getattr(project, "anim_timeline", None) or getattr(project, "keyframes", None)
-                    or getattr(project, "cameras", None) or getattr(project, "camera_cuts", None))
+                    or getattr(project, "cameras", None) or getattr(project, "camera_cuts", None)
+                    or (isinstance(cin, CinemaSettings) and cin != CINEMA_DEFAULT))
 
     # -- sharing -------------------------------------------------------------------------
     def share_text(self) -> str:

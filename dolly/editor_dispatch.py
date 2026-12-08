@@ -3165,6 +3165,7 @@ _COLLAB_CAMERA_ACTIONS = frozenset({
     "set_attach_target", "set_attach_point", "set_attach_offsets", "set_attach_smoothing",
     "set_attach_hide", "attach_cycle_target", "attach_cycle_point", "attach_reset",
     "attach_snap", "set_attach_bone", "set_source_blend", "set_attach_vertical_aim_lock",
+    "set_camera_look_at", "set_camera_focus_target", "set_camera_shake",
 })
 # Upward-drawer controls (Export, Look, Camera guides/targets) refused for a
 # read-only Viewer so a guest cannot start an export or mutate look settings.
@@ -3289,6 +3290,8 @@ def _collab_after(app, action, event):
             pass
         return
     if not collab_stage_edit(action, event):
+        if action in _COLLAB_CAMERA_ACTIONS:
+            session.sync_local_project(app.project)
         return
     if action in ("scene_sandbox_transform", "object_transform"):
         try:
