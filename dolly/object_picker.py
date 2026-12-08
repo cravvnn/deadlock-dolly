@@ -802,6 +802,88 @@ def light_defaults(light_type):
             "include_in_players": False, "visible": True}
 
 
+def _source_axes(angles):
+    """Source 2 (forward, right, up) orthonormal basis for (pitch, yaw, roll) deg."""
+    pitch, yaw, roll = (math.radians(float(v)) for v in angles)
+    sp, cp = math.sin(pitch), math.cos(pitch)
+    sy, cy = math.sin(yaw), math.cos(yaw)
+    sr, cr = math.sin(roll), math.cos(roll)
+    fwd = (cp * cy, cp * sy, -sp)
+    right = (-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp)
+    up = (cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp)
+    return fwd, right, up
+
+
+def _basis_to_angles(fwd, left, up):
+    """Extract Source 2 (pitch, yaw, roll) deg from [forward, left, up] columns."""
+    planar = math.hypot(fwd[0], fwd[1])
+    pitch = math.atan2(-fwd[2], planar)
+    if planar > 1e-6:
+        yaw = math.atan2(fwd[1], fwd[0])
+        roll = math.atan2(left[2], up[2])
+    else:
+        yaw = math.atan2(-left[0], left[1])
+        roll = 0.0
+    return [
+        round(math.degrees(pitch), 3) + 0.0,
+        round(math.remainder(math.degrees(yaw), 360.0), 3) + 0.0,
+        round(math.degrees(roll), 3) + 0.0,
+    ]
+
+
+def _mat3_mul(a_cols, b_cols):
+    """Multiply two 3x3 column-major matrices."""
+    out = []
+    for col in b_cols:
+        out.append((
+            a_cols[0][0] * col[0] + a_cols[1][0] * col[1] + a_cols[2][0] * col[2],
+            a_cols[0][1] * col[0] + a_cols[1][1] * col[1] + a_cols[2][1] * col[2],
+            a_cols[0][2] * col[0] + a_cols[1][2] * col[1] + a_cols[2][2] * col[2],
+        ))
+    return out
+
+
+def _mat3_transpose(cols):
+    return [
+        (cols[0][0], cols[1][0], cols[2][0]),
+        (cols[0][1], cols[1][1], cols[2][1]),
+        (cols[0][2], cols[1][2], cols[2][2]),
+    ]
+
+
+def world_to_camera_local(position, angles, cam_pos, cam_angles):
+    """Convert a light's world (position, angles) into camera-local (fwd, right, up) & angles."""
+    fwd, right, up = _source_axes(cam_angles)
+    left = (-right[0], -right[1], -right[2])
+    dx = float(position[0]) - float(cam_pos[0])
+    dy = float(position[1]) - float(cam_pos[1])
+    dz = float(position[2]) - float(cam_pos[2])
+    local_pos = [
+        round(dx * fwd[0] + dy * fwd[1] + dz * fwd[2], 3) + 0.0,
+        round(dx * right[0] + dy * right[1] + dz * right[2], 3) + 0.0,
+        round(dx * up[0] + dy * up[1] + dz * up[2], 3) + 0.0,
+    ]
+    wfwd, wright, wup = _source_axes(angles)
+    wleft = (-wright[0], -wright[1], -wright[2])
+    loc_cols = _mat3_mul(_mat3_transpose([fwd, left, up]), [wfwd, wleft, wup])
+    return local_pos, _basis_to_angles(loc_cols[0], loc_cols[1], loc_cols[2])
+
+
+def camera_local_to_world(position, angles, cam_pos, cam_angles):
+    """Convert a camera-mounted light's local (fwd, right, up) & angles back to world space."""
+    fwd, right, up = _source_axes(cam_angles)
+    left = (-right[0], -right[1], -right[2])
+    off_f, off_r, off_u = float(position[0]), float(position[1]), float(position[2])
+    world_pos = [
+        round(float(cam_pos[i]) + fwd[i] * off_f + right[i] * off_r + up[i] * off_u, 3) + 0.0
+        for i in range(3)
+    ]
+    lfwd, lright, lup = _source_axes(angles)
+    lleft = (-lright[0], -lright[1], -lright[2])
+    w_cols = _mat3_mul([fwd, left, up], [lfwd, lleft, lup])
+    return world_pos, _basis_to_angles(w_cols[0], w_cols[1], w_cols[2])
+
+
 def clamp_distance(value) -> float:
     """Bound the fixed aim distance used when no ground plane is available."""
     try:

@@ -607,6 +607,43 @@ def _scene_set_cone(app, event, publish):
     _scene_set(app, event, publish, kind="cone", inner_cone=inner, outer_cone=outer)
 
 
+def _live_camera_pose(app):
+    """Return ``(pos[3], angles[3])`` of the active native camera, or None."""
+    def _extract(src):
+        if not isinstance(src, dict):
+            return None
+        for key in ("applied_pose", "original_pose", "pose"):
+            pose = src.get(key)
+            if not pose or len(pose) < 6:
+                continue
+            vals = []
+            ok = True
+            for v in pose[:6]:
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                    ok = False
+                    break
+                vals.append(float(v))
+            if not ok:
+                continue
+            # Ignore uninitialized all-zero applied_pose when original_pose is available.
+            if key == "applied_pose" and all(v == 0.0 for v in vals) and src.get("original_pose"):
+                continue
+            return vals[:3], vals[3:6]
+        return None
+
+    controller = getattr(app, "controller", None)
+    getter = getattr(controller, "_native_bridge", None)
+    bridge = getter() if callable(getter) else getattr(controller, "native", None)
+    if bridge is not None and hasattr(bridge, "status"):
+        try:
+            extracted = _extract(bridge.status())
+            if extracted is not None:
+                return extracted
+        except Exception:
+            pass
+    return _extract(getattr(app, "_native_editor_status", None))
+
+
 def _scene_set_flags(app, event, publish):
     from .object_wire import (SCENE_SANDBOX_ROW_FLAG_PLAYERS,
                               SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA,
@@ -643,6 +680,30 @@ def _scene_set_flags(app, event, publish):
     shown_objs = list(getattr(shown_proj, "objects", None) or ())
     visible_changed = (0 <= index < len(shown_objs)
                        and bool(shown_objs[index].visible) != visible)
+    attach_changed = (
+        "attach_camera" in light_extras and 0 <= index < len(shown_objs)
+        and bool(shown_objs[index].attach_camera) != light_extras["attach_camera"]
+    )
+    if attach_changed:
+        cam = _live_camera_pose(app)
+        if cam is not None:
+            from . import object_picker as picks
+            cam_pos, cam_ang = cam
+            src = shown_objs[index]
+            if light_extras["attach_camera"]:
+                new_pos, new_ang = picks.world_to_camera_local(
+                    src.position, src.angles, cam_pos, cam_ang)
+            else:
+                new_pos, new_ang = picks.camera_local_to_world(
+                    src.position, src.angles, cam_pos, cam_ang)
+            updated = picks.set_transform(shown_proj, index, position=new_pos, angles=new_ang)
+            updated = picks.set_properties(
+                updated, index, visible=visible,
+                cast_shadows=bool(flags & SCENE_SANDBOX_ROW_FLAG_SHADOWS),
+                include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS), **light_extras)
+            _commit_edit(app, updated, index, move=True)
+            _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, "flags"))
+            return
     _scene_set(app, event, publish, kind="flags", move=visible_changed,
                visible=visible,
                cast_shadows=bool(flags & SCENE_SANDBOX_ROW_FLAG_SHADOWS),

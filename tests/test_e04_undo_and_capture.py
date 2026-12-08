@@ -186,5 +186,62 @@ class MultiSelectUndoTests(unittest.TestCase):
         self.assertEqual([k["time_s"] for k in app.project.anim_timeline["moves"]], [1.0, 2.0])
 
 
+class CameraMountConversionTests(unittest.TestCase):
+    def test_world_and_camera_local_roundtrip_and_flag_toggle(self):
+        from dolly import object_picker as picks
+        from dolly import object_wire
+        cam_pos = (100.0, 200.0, 50.0)
+        cam_ang = (15.0, 90.0, -5.0)
+        world_pos = (130.0, 240.0, 75.0)
+        world_ang = (25.0, 120.0, 10.0)
+        loc_pos, loc_ang = picks.world_to_camera_local(world_pos, world_ang, cam_pos, cam_ang)
+        back_pos, back_ang = picks.camera_local_to_world(loc_pos, loc_ang, cam_pos, cam_ang)
+        for a, b in zip(world_pos, back_pos):
+            self.assertAlmostEqual(a, b, places=2)
+        for a, b in zip(world_ang, back_ang):
+            self.assertAlmostEqual(a, b, places=2)
+
+        # Pure yaw=90 camera: forward=+Y, right=+X, up=+Z.
+        light = object_model.PlacedObject(
+            uid=7, library_id="spot_light", kind="light", name="Key",
+            light_type="spot", position=[110.0, 220.0, 55.0], angles=[0.0, 90.0, 0.0],
+        )
+        project = Project(objects=[light])
+        attach_flags = (
+            object_wire.SCENE_SANDBOX_ROW_FLAG_VISIBLE
+            | object_wire.SCENE_SANDBOX_ROW_FLAG_SHADOWS
+            | object_wire.SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA
+        )
+        detach_flags = (
+            object_wire.SCENE_SANDBOX_ROW_FLAG_VISIBLE
+            | object_wire.SCENE_SANDBOX_ROW_FLAG_SHADOWS
+        )
+        bridge = _FakeBridge([
+            [{"sequence": 1, "action": "scene_sandbox_set_flags", "value": 0,
+              "pose": [float(attach_flags), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}],
+            [{"sequence": 2, "action": "scene_sandbox_set_flags", "value": 0,
+              "pose": [float(detach_flags), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}],
+        ])
+        app = _UndoApp(project, bridge)
+        cam_state = {"applied_pose": (100.0, 200.0, 50.0, 0.0, 90.0, 0.0, 90.0)}
+        bridge.status = lambda: dict(cam_state)
+        with patch.object(editor_session, "configure", lambda _app: None):
+            editor_session.poll(app)
+        mounted = app.project.objects[0]
+        self.assertTrue(mounted.attach_camera)
+        self.assertEqual(mounted.position, [20.0, 10.0, 5.0])
+        self.assertEqual(mounted.angles, [0.0, 0.0, 0.0])
+        self.assertEqual(len(app.history._states), 2)
+
+        # Move camera to (500, 600, 100), then detach: light stays at its live world pose.
+        cam_state["applied_pose"] = (500.0, 600.0, 100.0, 0.0, 90.0, 0.0, 90.0)
+        with patch.object(editor_session, "configure", lambda _app: None):
+            editor_session.poll(app)
+        detached = app.project.objects[0]
+        self.assertFalse(detached.attach_camera)
+        self.assertEqual(detached.position, [510.0, 620.0, 105.0])
+        self.assertEqual(detached.angles, [0.0, 90.0, 0.0])
+
+
 if __name__ == "__main__":
     unittest.main()

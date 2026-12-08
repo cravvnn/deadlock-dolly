@@ -4705,8 +4705,27 @@ class DollyApp:
                         var = self.scene_object_vars.get(key)
                         if var is not None:
                             light_extras[key] = bool(var.get())
+                attach_changed = (
+                    "attach_camera" in light_extras
+                    and bool(base.objects[index].attach_camera) != light_extras["attach_camera"]
+                )
+                target_proj = candidate if (visible_changed or attach_changed) else self.project
+                if attach_changed:
+                    from .editor_dispatch import _live_camera_pose
+                    cam = _live_camera_pose(self)
+                    if cam is not None:
+                        cam_pos, cam_ang = cam
+                        src = target_proj.objects[index]
+                        if light_extras["attach_camera"]:
+                            new_pos, new_ang = picks.world_to_camera_local(
+                                src.position, src.angles, cam_pos, cam_ang)
+                        else:
+                            new_pos, new_ang = picks.camera_local_to_world(
+                                src.position, src.angles, cam_pos, cam_ang)
+                        target_proj = picks.set_transform(
+                            target_proj, index, position=new_pos, angles=new_ang)
                 candidate = picks.set_properties(
-                    candidate if visible_changed else self.project, index,
+                    target_proj, index,
                     visible=visible,
                     cast_shadows=bool(self.scene_object_vars["cast_shadows"].get()),
                     include_in_players=bool(self.scene_object_vars["include_in_players"].get()),
