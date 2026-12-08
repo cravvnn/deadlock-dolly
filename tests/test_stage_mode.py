@@ -168,6 +168,8 @@ QUIET_ORIGINALS = {
     "citadel_tick_gold_start_time": 120.0,
     "citadel_bot_passive_gold_enabled": 1.0,
     "citadel_crate_spawn_enabled": 1.0,
+    "citadel_crate_disable_early_spawn": 0.0,
+    "citadel_crate_spawn_initial_delay": 120.0,
     "citadel_tick_gold_periods": 4.0,
     "citadel_tick_gold_pulse_per_period": 2.0,
     "citadel_pickup_spawner_enabled": 1.0,
@@ -250,6 +252,9 @@ class StageControllerTests(unittest.TestCase):
         originals = dict(QUIET_ORIGINALS)
         console.values.update(originals)
         controller._stage_npc_preamble()
+        # Every console line stays well below Source 2's 512-byte CCommand limit.
+        self.assertTrue(all(len(cmd) < 256 for cmd in console.requests),
+                        [len(cmd) for cmd in console.requests])
         for name, quiet in stage_mode.STAGE_QUIET_CVARS.items():
             self.assertEqual(console.values[name], quiet, name)
             self.assertEqual(controller._stage_restore[name], originals[name], name)
@@ -337,6 +342,8 @@ class StageControllerTests(unittest.TestCase):
         def record_request(command, *args, **kwargs):
             if command == stage_mode.STAGE_SWAP_HERO_COMMAND:
                 calls.append(("swap_hero_controller",))
+            elif command == stage_mode.POST_SPAWN_NPC_CLEAR_COMMAND:
+                calls.append(("post_spawn_npc_clear",))
             return original_request(command, *args, **kwargs)
 
         bridge = SimpleNamespace(scene_sandbox_status=lambda: {"world_generation": 1},
@@ -350,6 +357,7 @@ class StageControllerTests(unittest.TestCase):
         controller._enter_stage_map(bridge, None)
         self.assertLess(calls.index(("hero",)), calls.index(("swap_hero_controller",)))
         self.assertLess(calls.index(("swap_hero_controller",)), calls.index(("silence",)))
+        self.assertLess(calls.index(("silence",)), calls.index(("post_spawn_npc_clear",)))
 
     def test_pause_map_events_never_touches_a_replay(self):
         controller, console = stage_controller()

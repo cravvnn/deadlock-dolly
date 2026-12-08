@@ -737,7 +737,8 @@ class CollabSession:
         self.display_name = display_name or "Player"
         self.native_follow = bool(native_follow)
         self.mirror_timeline = bool(mirror_timeline)
-        self.local_playback = {"playing": False, "playhead_s": 0.0, "loop": False, "duration_s": 0.0}
+        self.local_playback = {"playing": False, "playhead_s": 0.0, "loop": False, "duration_s": 0.0,
+                               "clean_view": False}
         self.relay_url = relay_url or cp.relay_url()
         self.lan_port = int(lan_port)
         self.lan_host = f"127.0.0.1:{self.lan_port}"
@@ -890,7 +891,7 @@ class CollabSession:
         self._update_mirror()
 
     def set_local_playback(self, *, playing: bool, playhead_s: float, loop: bool = False,
-                           duration_s: float = 0.0) -> None:
+                           duration_s: float = 0.0, clean_view: bool = False) -> None:
         """This user's live Anim playback (from the game's Anim clock), shared in presence."""
         def seconds(value):
             try:
@@ -899,7 +900,8 @@ class CollabSession:
                 return 0.0
             return min(max(number, 0.0), cp.MAX_TIMELINE_SECONDS) if math.isfinite(number) else 0.0
         self.local_playback = {"playing": bool(playing), "playhead_s": seconds(playhead_s),
-                               "loop": bool(loop), "duration_s": seconds(duration_s)}
+                               "loop": bool(loop), "duration_s": seconds(duration_s),
+                               "clean_view": bool(clean_view)}
 
     # -- loop thread -------------------------------------------------------------
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -1149,6 +1151,7 @@ class CollabSession:
                             "duration_s": cp.clamp_seconds(message.get("duration_s")) or 0.0,
                             "playing": message.get("playing") is True,
                             "loop": message.get("loop") is True,
+                            "clean_view": message.get("clean_view") is True,
                         }
             elif kind in (cp.T_PEERS, cp.T_LOCKS, cp.T_WELCOME):
                 self._room_from_client(client)
@@ -1498,7 +1501,7 @@ class CollabSession:
         signature = (tuple(self._camera_pose) if self._camera_pose else None, self.selected_uid,
                      self.dragging_uid, self.follow_peer_id, self.activity, self.display_name,
                      playback["playing"], round(playback["playhead_s"], 3), playback["loop"],
-                     round(playback["duration_s"], 3))
+                     round(playback["duration_s"], 3), bool(playback.get("clean_view")))
         keepalive = bool(self.dragging_uid) and now - self._last_presence_at >= self.DRAG_KEEPALIVE_S
         if signature == self._last_presence and not force and not keepalive:
             return   # holding still: nothing goes out (a held drag lock is renewed every few seconds)
@@ -1512,7 +1515,8 @@ class CollabSession:
                                      dragging_uid=self.dragging_uid, follow_peer_id=self.follow_peer_id,
                                      activity=self.activity, playhead_s=playback["playhead_s"],
                                      duration_s=playback["duration_s"], playing=playback["playing"],
-                                     loop=playback["loop"], name=self.display_name))
+                                     loop=playback["loop"], clean_view=bool(playback.get("clean_view")),
+                                     name=self.display_name))
 
     # -- locks ---------------------------------------------------------------------------
     def _lock_entry(self, uid: int):
@@ -1960,7 +1964,8 @@ class CollabSession:
                 flags |= cw.PEER_FOLLOWING_ME
             timeline_flags = ((cw.PEER_TL_PLAYING if playback.get("playing") else 0)
                               | (cw.PEER_TL_LOOP if playback.get("loop") else 0)
-                              | (cw.PEER_TL_HAS_TIMELINE if has_timeline else 0))
+                              | (cw.PEER_TL_HAS_TIMELINE if has_timeline else 0)
+                              | (cw.PEER_TL_CLEAN_VIEW if playback.get("clean_view") else 0))
             rows.append({**row, "peer_id": pid, "role": peer.get("role"), "flags": flags,
                          "color": peer.get("color", 0), "name": name,
                          "playhead_s": playback.get("playhead_s", 0.0),

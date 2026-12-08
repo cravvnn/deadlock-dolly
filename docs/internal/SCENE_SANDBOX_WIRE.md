@@ -680,7 +680,7 @@ preset action, 168 before the stage 3 rig actions).
 | 215 | `set_no_pop_in` | `0` or `1` | no pose; toggles Stage no-pop-in LOD guard |
 | 216 | `set_fog_height` | fog height falloff | no pose |
 | 217 | `set_sky_tint` | `0` | RGB tint in `pose[0..2]` |
-| 218 | `collab_command` | op-specific (`mode` 0=Relay/1=LAN for Host/Join, `peer_id` for Jump/Follow/Role/Kick/CopyTimeline, `default_role` for Workshop, `object_uid` for DragLock, `0`/`1` for MirrorToggle) | `pose[0]` op `0..17` (`0` open desktop dialog, `1` host room, `2` join room with up to 24-byte ASCII room code or `host:port` packed into 4 × 48-bit LE chunks in `pose[1..4]`, `3` leave, `4` copy code, `5` jump to peer, `6` follow peer (`0` stops), `7` set role (`pose[1]` role), `8` workshop mode, `9` kick peer, `10` summon all, `11` drag lock (`pose[1]` 1=acquire / 0=release), `12` copy peer's timeline to mine, `13` host push my timeline to room, `14` set display name (`pose[1..4]` UTF-8 chunks; empty resets to Steam name), `15` set room passcode (`pose[1..4]` ASCII chunks; empty clears), `16` set Follow timeline mirror preference (`value` 0/1), `17` report local Anim playback (`pose[1]` playing 0/1, `pose[2]` playhead s, `pose[3]` loop 0/1, `pose[4]` duration s)) |
+| 218 | `collab_command` | op-specific (`mode` 0=Relay/1=LAN for Host/Join, `peer_id` for Jump/Follow/Role/Kick/CopyTimeline, `default_role` for Workshop, `object_uid` for DragLock, `0`/`1` for MirrorToggle) | `pose[0]` op `0..17` (`0` open desktop dialog, `1` host room, `2` join room with up to 24-byte ASCII room code or `host:port` packed into 4 × 48-bit LE chunks in `pose[1..4]`, `3` leave, `4` copy code, `5` jump to peer, `6` follow peer (`0` stops), `7` set role (`pose[1]` role), `8` workshop mode, `9` kick peer, `10` summon all, `11` drag lock (`pose[1]` 1=acquire / 0=release), `12` copy peer's timeline to mine, `13` host push my timeline to room, `14` set display name (`pose[1..4]` UTF-8 chunks; empty resets to Steam name), `15` set room passcode (`pose[1..4]` ASCII chunks; empty clears), `16` set Follow timeline mirror preference (`value` 0/1), `17` report local Anim playback (`value` playing 0/1, `pose[1]` playhead s, `pose[2]` loop 0/1, `pose[3]` duration s, `pose[4]` clean view / guides hidden 0/1)) |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -1313,5 +1313,6 @@ A block carrying ABI 1 or any other ABI is refused whole.
   (`1` self, `2` camera valid, `4` following me, `8` active), `camera[7]`
   (x, y, z, pitch, yaw, roll, fov), `name[32]`, `activity[48]`, `playhead_s`
   (`0..86400`), `duration_s` (`0..86400`), two reserved floats (`0`), and
-  `timeline_flags` (`1` playing, `2` loop, `4` has timeline). Unknown
-  `timeline_flags` bits or non-finite / out-of-range times reject the block.
+  `timeline_flags` (`1` playing, `2` loop, `4` has timeline, `8` clean view /
+  guides hidden). Unknown `timeline_flags` bits or non-finite / out-of-range
+  times reject the block.

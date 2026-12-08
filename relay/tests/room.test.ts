@@ -1356,6 +1356,7 @@ describe("per-player timelines, playback presence, and live rename", () => {
       duration_s: 15.0,
       playing: true,
       loop: false,
+      clean_view: true,
     });
     expect(h.store.writes).toBe(writesBefore);
     expect(bob.last("presence")).toMatchObject({
@@ -1364,6 +1365,7 @@ describe("per-player timelines, playback presence, and live rename", () => {
       duration_s: 15.0,
       playing: true,
       loop: false,
+      clean_view: true,
     });
 
     bob.clear();

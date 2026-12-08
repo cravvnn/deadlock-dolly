@@ -51,6 +51,8 @@ STAGE_QUIET_CVARS = {
     "citadel_tick_gold_start_time": 999999,
     "citadel_bot_passive_gold_enabled": 0,
     "citadel_crate_spawn_enabled": 0,
+    "citadel_crate_disable_early_spawn": 1,
+    "citadel_crate_spawn_initial_delay": 999999,
     "citadel_tick_gold_periods": 0,
     "citadel_tick_gold_pulse_per_period": 0,
     "citadel_pickup_spawner_enabled": 0,
@@ -65,6 +67,13 @@ STAGE_QUIET_CVARS = {
     "snd_gamevoicevolume": 0,
 }
 NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs; citadel_force_kill troopers"
+# Second post-spawn sweep removes any Patron (Hidden King / Archmother),
+# Shrine, Guardian or NPC that finished spawning during changeteam / selecthero
+# without force-killing troopers into soul orbs after the hero joined a team.
+POST_SPAWN_NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs"
+# Source 2's netcon/CCommand line buffer caps single lines at 512 bytes; batch
+# multi-cvar queries and writes well under that limit so no tail cvar truncates.
+_STAGE_CVAR_BATCH = 4
 # "Pause map events" (the Scene drawer's Stage setting, on by default) keeps
 # STAGE_QUIET_CVARS silenced; turning it off writes their journaled originals
 # back so Midtown's passive soul payouts and soul crates run again. Only these
@@ -320,9 +329,11 @@ class StageModeMixin:
         hero = self._stage_spawn_playable_hero(cancel_event)
         self._check_startup_cancelled(cancel_event)
         # Spawning the hero and its testing controller must not bring back any
-        # soul drip, pickup or voice line: set the quiet cvars once more after.
+        # soul drip, pickup, Patron or voice line: silence quiet cvars once
+        # more and sweep any late-spawning NPCs/Patrons after hero spawn.
         self._request(STAGE_SWAP_HERO_COMMAND, allow_error=True)
         self._stage_silence_economy()
+        self._request(POST_SPAWN_NPC_CLEAR_COMMAND, allow_error=True)
         evidence.update(map=self._stage_map, loaded=True, hero=STAGE_HERO, team=STAGE_TEAM,
                         hero_spawned=hero == STAGE_HERO)
         self._startup_evidence["stage"] = evidence
@@ -381,17 +392,19 @@ class StageModeMixin:
             return
         journal = self._stage_journal()
         missing = [name for name in STAGE_QUIET_CVARS if name not in journal]
-        if missing:
-            output = str(self._request("; ".join(missing), allow_error=True))
-            for name in missing:
+        for start in range(0, len(missing), _STAGE_CVAR_BATCH):
+            batch = missing[start:start + _STAGE_CVAR_BATCH]
+            output = str(self._request("; ".join(batch), allow_error=True))
+            for name in batch:
                 try:
                     journal[name] = read_cvar_value(name, output)
                 except ValueError:
                     pass
         present = [name for name in STAGE_QUIET_CVARS if name in journal]
-        if present:
+        for start in range(0, len(present), _STAGE_CVAR_BATCH):
+            batch = present[start:start + _STAGE_CVAR_BATCH]
             self._request(
-                "; ".join(name + " " + numeric(STAGE_QUIET_CVARS[name]) for name in present),
+                "; ".join(name + " " + numeric(STAGE_QUIET_CVARS[name]) for name in batch),
                 allow_error=True,
             )
 
@@ -426,8 +439,10 @@ class StageModeMixin:
         present = [name for name in STAGE_QUIET_CVARS if name in journal]
         if not present:
             return
-        self._request("; ".join(name + " " + numeric(journal[name]) for name in present),
-                      allow_error=True)
+        for start in range(0, len(present), _STAGE_CVAR_BATCH):
+            batch = present[start:start + _STAGE_CVAR_BATCH]
+            self._request("; ".join(name + " " + numeric(journal[name]) for name in batch),
+                          allow_error=True)
         for name in present:
             journal.pop(name, None)
 
@@ -520,7 +535,10 @@ class StageModeMixin:
                 self._stage_particles_hidden_at = None
             return None
         try:
-            self._request("; ".join(name + " " + numeric(value) for name, value in sorted(journal.items())))
+            items = sorted(journal.items())
+            for start in range(0, len(items), _STAGE_CVAR_BATCH):
+                batch = items[start:start + _STAGE_CVAR_BATCH]
+                self._request("; ".join(name + " " + numeric(value) for name, value in batch))
             self._stage_restore = {}
             self._stage_particles_hidden_at = None
             self._game_ui_visible = True

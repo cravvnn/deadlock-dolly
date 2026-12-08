@@ -618,8 +618,16 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
 // Guides off (the Anim Camera lane's Guides pill): no path guides, framing
 // grid, blocking overlays or scene gizmos. Camera Preview and free staging
 // each keep their own Guides choice.
-bool OverlayPanel::camera_preview_clean() const noexcept {
+bool OverlayPanel::local_camera_preview_clean() const noexcept {
     return editor_anim_camera_lock() ? !anim_.camera_preview_guides : !anim_.free_guides;
+}
+bool OverlayPanel::camera_preview_clean() const noexcept {
+    if (const auto collab = editor_collab_snapshot(); collab && collab->following()) {
+        if (const CollabPeer* followed = collab->find(collab->follow_peer_id))
+            if (followed->clean_view())
+                return true;
+    }
+    return local_camera_preview_clean();
 }
 bool OverlayPanel::guides_visible(const EditorSnapshot& state,bool) noexcept {
     return show_path_guides && !camera_preview_clean() && state.enabled && state.ready && state.paused &&

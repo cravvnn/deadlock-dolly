@@ -553,6 +553,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         }
     }
     draw_kara_transport(state);
+    if (state.stage && !state.playing && !studio_collab_open_)
+        draw_collab_followers_banner(state);
     if (!studio_mode && studio_palette_open_)
         draw_studio_palette(state);
     if (!studio_mode && studio_settings_open_)

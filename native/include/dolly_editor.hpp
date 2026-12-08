@@ -615,7 +615,7 @@ inline bool valid_collab_command(double value, const CameraPose& pose) noexcept 
         return flag(value) && zero_from(1);
     case kCollabOpSetLocalPlayback:
         return flag(value) && seconds(pose[1]) && flag(pose[2]) && seconds(pose[3]) &&
-               zero_from(4);
+               flag(pose[4]) && zero_from(5);
     default:
         return value == 0;
     }

@@ -157,7 +157,8 @@ class CollabWireTests(unittest.TestCase):
         # Locked with native/include/dolly_collab_wire.hpp (bits 0..2 as in ABI 1).
         self.assertEqual((cw.FLAG_FOLLOW_ACTIVE, cw.FLAG_HAS_PASSCODE, cw.FLAG_HAS_WARNING,
                           cw.FLAG_MIRROR_TIMELINE, cw.FLAG_MIRROR_PREF), (1, 2, 4, 8, 16))
-        self.assertEqual((cw.PEER_TL_PLAYING, cw.PEER_TL_LOOP, cw.PEER_TL_HAS_TIMELINE), (1, 2, 4))
+        self.assertEqual((cw.PEER_TL_PLAYING, cw.PEER_TL_LOOP, cw.PEER_TL_HAS_TIMELINE,
+                          cw.PEER_TL_CLEAN_VIEW), (1, 2, 4, 8))
         peers = [
             {"peer_id": 1, "role": "host", "name": "Host", "playhead_s": 12.25, "duration_s": 30.0,
              "timeline_flags": cw.PEER_TL_PLAYING | cw.PEER_TL_HAS_TIMELINE},
@@ -179,7 +180,8 @@ class CollabWireTests(unittest.TestCase):
         self.assertEqual((host["playhead_s"], host["duration_s"]), (12.25, 30.0))
         self.assertTrue(host["playing"] and host["has_timeline"] and not host["loop"])
         # Out-of-range playback is clamped (NaN -> 0, > one day -> 86400); unknown bits are dropped.
-        self.assertEqual((guest["playhead_s"], guest["duration_s"], guest["timeline_flags"]), (0.0, 86400.0, 7))
+        self.assertEqual((guest["playhead_s"], guest["duration_s"], guest["timeline_flags"]), (0.0, 86400.0, 15))
+        self.assertTrue(guest["clean_view"])
         self.assertEqual((old["playhead_s"], old["duration_s"], old["timeline_flags"]), (0.0, 0.0, 0))
         # The trailing <4fI sits at byte 164 of each 184-byte row; reserved floats stay 0.
         row = block[160:160 + 184]
@@ -392,11 +394,13 @@ class CollabCommandDispatchTests(unittest.TestCase):
         self.assertEqual(self.send(16, 0)[0][:2], ("set_timeline_mirror", (False,)))
         self.assertEqual(self.send(16, 1)[0][:2], ("set_timeline_mirror", (True,)))
         published = self.published
-        name, _args, kwargs = self.send(17, 1, 2.5, 1, 8.0)[0]
+        name, _args, kwargs = self.send(17, 1, 2.5, 1, 8.0, 1)[0]
         self.assertEqual((name, kwargs), ("set_local_playback",
-                                          {"playing": True, "playhead_s": 2.5, "loop": True, "duration_s": 8.0}))
+                                          {"playing": True, "playhead_s": 2.5, "loop": True,
+                                           "duration_s": 8.0, "clean_view": True}))
         self.assertEqual(self.published, published)   # live clock sync: nothing republished
-        for bad in ((12, 0), (14, 2), (16, 2), (17, 2), (17, 1, -1.0), (17, 1, 0.0, 2), (17, 0, 0.0, 0, 90000.0)):
+        for bad in ((12, 0), (14, 2), (16, 2), (17, 2), (17, 1, -1.0), (17, 1, 0.0, 2),
+                    (17, 0, 0.0, 0, 90000.0), (17, 0, 0.0, 0, 8.0, 2)):
             with self.assertRaises(ValueError, msg=str(bad)):
                 self.send(*bad)
 
@@ -1136,12 +1140,12 @@ class PerPlayerTimelineTests(TwoSessionBase):
         self.guest.native_follow = True
         self.connect()
         host, guest = self.host, self.guest
-        guest.set_local_playback(playing=True, playhead_s=2.5, loop=True, duration_s=8.0)
+        guest.set_local_playback(playing=True, playhead_s=2.5, loop=True, duration_s=8.0, clean_view=True)
         self.pump(lambda: (self.peer_row(self.host_blocks, guest.peer_id) or {}).get("playhead_s") == 2.5,
                   message="the guest's playback never reached the host")
         row = self.peer_row(self.host_blocks, guest.peer_id)
         self.assertEqual(row["duration_s"], 8.0)
-        self.assertTrue(row["playing"] and row["loop"])
+        self.assertTrue(row["playing"] and row["loop"] and row["clean_view"])
 
         guest.set_display_name("Guest Two")
         self.assertEqual(self.peer_row([guest.collab_block()], guest.peer_id)["name"], "Guest Two")

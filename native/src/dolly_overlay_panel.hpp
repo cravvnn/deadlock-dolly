@@ -218,7 +218,7 @@ public:
         unsigned frustums = 0, tags = 0, lock_badges = 0, outliner_badges = 0;
         unsigned modal_rows = 0, peer_rows = 0;
         bool strip_pill = false, view_only_badge = false;
-        bool settings_view = false, timeline_banner = false;
+        bool settings_view = false, timeline_banner = false, followers_banner = false;
         unsigned copy_timeline_buttons = 0;
     };
     const CollabDrawn& collab_drawn() const noexcept { return collab_drawn_; }
@@ -576,6 +576,7 @@ public:
     bool anim_free_guides() const noexcept { return anim_.free_guides; }
     void set_anim_free_guides(bool on) noexcept { anim_.free_guides = on; }
     bool anim_guides_shown() const noexcept { return anim_.guides_shown; }
+    bool local_camera_preview_clean() const noexcept;
     bool camera_preview_clean() const noexcept;
     int anim_camera_diamonds_drawn() const noexcept { return anim_.camera_diamonds_drawn; }
     // Multi-camera cut switcher: whether the Cuts lane shows (more than Cam A
@@ -1323,7 +1324,7 @@ private:
     // Anim timeline sync with the room: this editor's playback (op 17) while
     // it leads, else the followed peer's playhead driven into the Anim clock.
     struct CollabTimelineSync {
-        bool sent = false, sent_playing = false, sent_loop = false;
+        bool sent = false, sent_playing = false, sent_loop = false, sent_clean = false;
         double sent_time = 0.0, sent_duration = 0.0, sent_at = -1.0;
         bool mirroring = false;
         std::uint32_t mirror_peer = 0;
@@ -1355,6 +1356,9 @@ private:
     // The Anim dock's "Following <Name> . Viewing timeline" pill, centred
     // above the dock (`dock`: screen x0, y0, x1, y1); drawn while mirroring.
     void draw_collab_timeline_banner(const ImVec4& dock);
+    // Compact glass pill showing remote peers currently following this camera
+    // ("sain7 . Following you") so their camera boxes stay out of the viewport.
+    void draw_collab_followers_banner(const EditorSnapshot& state);
     // The modal's inline settings page inside the card ca .. cb.
     void draw_studio_collab_settings(const EditorSnapshot& state);
     // Drops every live viewport gesture (drop preview, gizmo, rings, IK

@@ -59,7 +59,8 @@ PEER_FOLLOWING_ME = 8
 PEER_TL_PLAYING = 1 << 0
 PEER_TL_LOOP = 1 << 1
 PEER_TL_HAS_TIMELINE = 1 << 2
-PEER_TL_FLAGS = PEER_TL_PLAYING | PEER_TL_LOOP | PEER_TL_HAS_TIMELINE
+PEER_TL_CLEAN_VIEW = 1 << 3
+PEER_TL_FLAGS = PEER_TL_PLAYING | PEER_TL_LOOP | PEER_TL_HAS_TIMELINE | PEER_TL_CLEAN_VIEW
 TIMELINE_SECONDS_MAX = 86400.0
 
 ROOM_CODE_BYTES = 16
@@ -237,6 +238,7 @@ def unpack_collab_state(buf: bytes) -> dict:
             "playhead_s": playhead, "duration_s": duration, "timeline_flags": timeline_flags,
             "playing": bool(timeline_flags & PEER_TL_PLAYING), "loop": bool(timeline_flags & PEER_TL_LOOP),
             "has_timeline": bool(timeline_flags & PEER_TL_HAS_TIMELINE),
+            "clean_view": bool(timeline_flags & PEER_TL_CLEAN_VIEW),
         })
     return {"sequence": sequence, "abi": abi, "state": state, "state_name": STATES[state], "mode": mode,
             "local_peer_id": local_peer_id, "local_role": local_role, "default_role": default_role,

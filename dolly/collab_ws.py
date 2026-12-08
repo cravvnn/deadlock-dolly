@@ -983,11 +983,12 @@ class CollabWsClient:
                        follow_peer_id: int = 0, activity: str | None = None,
                        playhead_s: float | None = None, duration_s: float | None = None,
                        playing: bool | None = None, loop: bool | None = None,
-                       name: str | None = None) -> None:
+                       clean_view: bool | None = None, name: str | None = None) -> None:
         """Ephemeral state. A held lock on ``dragging_uid`` is renewed by the room.
 
         The optional live Anim playback (``playhead_s``, ``duration_s``,
-        ``playing``, ``loop``) and a live rename (``name``) go out only when given.
+        ``playing``, ``loop``, ``clean_view``) and a live rename (``name``) go
+        out only when given.
         """
         message = {"t": cp.T_PRESENCE, "pose": pose, "selected_uid": selected_uid,
                    "dragging_uid": dragging_uid, "follow_peer_id": follow_peer_id}
@@ -1001,6 +1002,8 @@ class CollabWsClient:
             message["playing"] = bool(playing)
         if loop is not None:
             message["loop"] = bool(loop)
+        if clean_view is not None:
+            message["clean_view"] = bool(clean_view)
         if name is not None:
             clean = cp.clamp_string(name, cp.MAX_NAME_CHARS)
             if clean:
@@ -1725,7 +1728,7 @@ class CollabLanServer:
             seconds = cp.clamp_seconds(msg.get(key))
             if seconds is not None:
                 peer.presence_pending[key] = seconds
-        for key in ("playing", "loop"):
+        for key in ("playing", "loop", "clean_view"):
             if isinstance(msg.get(key), bool):
                 peer.presence_pending[key] = msg[key]
         if peer.presence_timer is None:

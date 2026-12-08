@@ -498,22 +498,24 @@ void OverlayPanel::update_collab_timeline(const EditorSnapshot& state) {
         sr::set_anim_scrub(m.mirror_time);
         return;
     }
-    // Leading: publish this editor's own playback.
+    // Leading: publish this editor's own playback and clean-view (Guides off)
+    // state so followers can mirror both the Anim clock and hidden guides.
     const auto timeline = editor_scene_anim_snapshot();
-    if (!timeline)
-        return;
+    const bool clean = local_camera_preview_clean();
     const auto clock = sr::anim_clock();
     const double limit = double(kCollabTimelineMaxSeconds);
-    const bool playing = clock.playing;
-    const bool loop = timeline->loop;
+    const bool playing = timeline ? clock.playing : false;
+    const bool loop = timeline ? timeline->loop : false;
     const double time =
-        std::clamp(clock.running ? clock.time : double(timeline->playhead), 0.0, limit);
-    const double duration = std::clamp(double(timeline->duration), 0.0, limit);
+        timeline ? std::clamp(clock.running ? clock.time : double(timeline->playhead), 0.0, limit)
+                 : 0.0;
+    const double duration = timeline ? std::clamp(double(timeline->duration), 0.0, limit) : 0.0;
     if (!std::isfinite(time) || !std::isfinite(duration))
         return;
-    bool send = !m.sent || playing != m.sent_playing || loop != m.sent_loop ||
+    bool send = (!m.sent && (timeline || clean)) || playing != m.sent_playing ||
+                loop != m.sent_loop || clean != m.sent_clean ||
                 std::abs(duration - m.sent_duration) > 1e-3;
-    if (!send && now - m.sent_at >= 0.1)
+    if (!send && timeline && now - m.sent_at >= 0.1)
         send = playing || std::abs(time - m.sent_time) > 0.02;
     if (!send)
         return;
@@ -522,10 +524,12 @@ void OverlayPanel::update_collab_timeline(const EditorSnapshot& state) {
     p[1] = time;
     p[2] = loop ? 1.0 : 0.0;
     p[3] = duration;
+    p[4] = clean ? 1.0 : 0.0;
     if (editor_enqueue(EditorAction::CollabCommand, playing ? 1.0 : 0.0, &p)) {
         m.sent = true;
         m.sent_playing = playing;
         m.sent_loop = loop;
+        m.sent_clean = clean;
         m.sent_time = time;
         m.sent_duration = duration;
         m.sent_at = now;
@@ -609,15 +613,17 @@ void OverlayPanel::draw_collab_presence(const EditorSnapshot& state, int pass) {
 
     // 1. Remote cameras: a colored frustum (apex edges, near plane, up
     //    triangle and a faint filled plane) with the peer's name tag above.
-    //    The followed peer's own frustum and tag stay hidden: this view rides
-    //    inside that camera. The Collab settings' presence switches gate the
-    //    frustums (pass 0) and the tags (pass 1).
+    //    Hide both the peer this view follows and any peer following this
+    //    view (they ride in the same camera; followers show in the glass pill
+    //    instead so their frustum never blocks the director's screen).
     const bool peers_shown = geometry ? collab_show_cameras_ : collab_show_tags_;
     for (std::uint32_t i = 0; peers_shown && i < count; ++i) {
         const CollabPeer& peer = collab->peers[i];
         if (peer.self() || !peer.camera_valid())
             continue;
         if (collab->following() && peer.peer_id == collab->follow_peer_id)
+            continue;
+        if (peer.following_me())
             continue;
         CameraPose pose{};
         for (std::size_t c = 0; c < 7; ++c)
@@ -840,6 +846,107 @@ void OverlayPanel::draw_collab_timeline_banner(const ImVec4& dock) {
     }
     ImGui::End();
     collab_frame_drawn().timeline_banner = true;
+}
+
+// ---- the "Following you" pill ----------------------------------------------------------------
+// Matches the mirror banner's Kara glass pill: colored peer dot(s) +
+// "<Name> . Following you" so viewers riding this camera stay visible without
+// drawing their frustum across the director's screen.
+void OverlayPanel::draw_collab_followers_banner(const EditorSnapshot&) {
+    const auto collab = editor_collab_snapshot();
+    if (!collab || !collab->connected() || !rail_design_)
+        return;
+    const std::uint32_t count = std::min<std::uint32_t>(collab->peer_count, kCollabMaxPeers);
+    const CollabPeer* followers[kCollabMaxPeers]{};
+    std::uint32_t n = 0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const CollabPeer& peer = collab->peers[i];
+        if (!peer.self() && peer.following_me())
+            followers[n++] = &peer;
+    }
+    if (!n)
+        return;
+    const float s = panel_scale;
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    std::string lead;
+    if (n == 1) {
+        lead = fit_text(followers[0]->name[0] ? followers[0]->name : "Guest", 180.0f,
+                        k::Role::BodyMedium);
+    } else if (n == 2) {
+        const std::string a_name = fit_text(followers[0]->name[0] ? followers[0]->name : "Guest",
+                                            110.0f, k::Role::BodyMedium);
+        const std::string b_name = fit_text(followers[1]->name[0] ? followers[1]->name : "Guest",
+                                            110.0f, k::Role::BodyMedium);
+        lead = a_name + ", " + b_name;
+    } else {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%u viewers", unsigned(n));
+        lead = buf;
+    }
+    const std::string tail = std::string(" ") + kDot + " Following you";
+    const float lead_w = std::ceil(k::TextWidth(lead.c_str(), k::Role::BodyMedium));
+    const float tail_w = std::ceil(k::TextWidth(tail.c_str(), k::Role::Body));
+    const std::uint32_t dots = std::min<std::uint32_t>(n, 3u);
+    const float dots_w = 10.0f + float(dots - 1u) * 8.0f;
+    const float h = 36.0f * s;
+    const float w = (14.0f + dots_w + 8.0f + lead_w + tail_w + 14.0f) * s;
+
+    // Anchor centered above the Studio strip / Anim dock (or above the
+    // timeline banner when both are up). Move to top-center while an upward
+    // Studio drawer occupies the bottom center.
+    ImVec2 a{};
+    if (studio_drawer_tab_ >= 0) {
+        a = ImVec2(std::round(screen.x * .5f - w * .5f), std::round(14.0f * s));
+    } else {
+        float cx = screen.x * .5f;
+        float top = screen.y - 54.0f * s;
+        const ImVec4 dock = anim_.rects[0];
+        const ImVec4 strip = studio_rects_[3];
+        if (dock.z > dock.x && dock.w > dock.y) {
+            cx = (dock.x + dock.z) * .5f;
+            top = dock.y;
+        }
+        if (strip.z > strip.x && strip.w > strip.y) {
+            if (!(dock.z > dock.x && dock.w > dock.y))
+                cx = (strip.x + strip.z) * .5f;
+            top = std::min(top, strip.y);
+        }
+        if (collab_frame_drawn().timeline_banner)
+            top -= 48.0f * s;
+        a = ImVec2(std::round(cx - w * .5f), std::round(top - 10.0f * s - h));
+    }
+    a.x = std::clamp(a.x, 6.0f * s, std::max(6.0f * s, screen.x - w - 6.0f * s));
+    a.y = std::max(6.0f * s, a.y);
+    const ImVec2 b(a.x + w, a.y + h);
+    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                       ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoFocusOnAppearing |
+                       ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs;
+    ImGui::SetNextWindowPos(a);
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::Begin("##collab-followers-banner", nullptr, flags);
+    ImGui::SetWindowFontScale(s / rail_font_dpi_);
+    auto* dl = ImGui::GetWindowDrawList();
+    k::DropShadow(dl, ImRect(a, b), h * .5f, ImVec4(0, 0, 0, .42f), 16.0f * s, 4.0f * s);
+    dl->AddRectFilled(a, b, tint(t::bg_surface, .94f), h * .5f);
+    dl->AddRect(ImVec2(a.x + .5f * s, a.y + .5f * s), ImVec2(b.x - .5f * s, b.y - .5f * s),
+                peer_ink(followers[0]->color_rgba, .72f), h * .5f, 0, 1.2f * s);
+    const float cy = (a.y + b.y) * .5f;
+    float x = a.x + 14.0f * s;
+    for (std::uint32_t i = 0; i < dots; ++i) {
+        const ImVec2 dot_c(x + 5.0f * s + float(i) * 8.0f * s, cy);
+        if (i > 0)
+            dl->AddCircleFilled(dot_c, 6.0f * s, tint(t::bg_surface, .96f), 20);
+        dl->AddCircleFilled(dot_c, 4.5f * s, peer_ink(followers[i]->color_rgba), 20);
+    }
+    x += (dots_w + 8.0f) * s;
+    k::PaintText(dl, k::Role::BodyMedium, lead.c_str(), ImVec2(x, cy - 9.0f * s), 18,
+                 t::U32(t::text_primary));
+    x += lead_w * s;
+    k::PaintText(dl, k::Role::Body, tail.c_str(), ImVec2(x, cy - 9.0f * s), 18,
+                 t::U32(t::text_muted));
+    ImGui::End();
+    collab_frame_drawn().followers_banner = true;
 }
 
 // ---- the Collab modal ------------------------------------------------------------------------

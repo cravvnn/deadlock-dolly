@@ -3415,7 +3415,8 @@ def _collab_command(app, event, publish):
         session.set_local_playback(playing=_collab_int(value, "playing flag", 0, 1) == 1,
                                    playhead_s=_collab_seconds(arg, "playhead"),
                                    loop=_collab_int(pose[2] if len(pose) > 2 else 0, "loop flag", 0, 1) == 1,
-                                   duration_s=_collab_seconds(pose[3] if len(pose) > 3 else 0, "duration"))
+                                   duration_s=_collab_seconds(pose[3] if len(pose) > 3 else 0, "duration"),
+                                   clean_view=_collab_int(pose[4] if len(pose) > 4 else 0, "clean view flag", 0, 1) == 1)
         return   # live clock sync, many times a second: nothing to republish
     publish()
 

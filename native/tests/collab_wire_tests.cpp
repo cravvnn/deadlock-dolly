@@ -267,10 +267,17 @@ void reject_checks() {
         put_f32(b, 160 + kRow + bad.at, bad.v);
         refused(b, bad.what);
     }
-    for (std::uint32_t bit : {8u, 16u, 0x80000000u}) {
+    for (std::uint32_t bit : {16u, 32u, 0x80000000u}) {
         auto b = block;
         put_u32(b, 160 + kRow + 180, kPeerTlHasTimeline | bit);
         refused(b, "An unknown timeline flag was accepted");
+    }
+    {
+        auto b = block;
+        put_u32(b, 160 + kRow + 180, kPeerTlHasTimeline | kPeerTlCleanView);
+        CollabSnapshot out;
+        require(decode_collab_block(b.data(), b.size(), out) && out.find(101)->clean_view(),
+                "The clean-view timeline flag did not decode");
     }
     {
         // The one-day limits themselves decode.
@@ -486,11 +493,12 @@ void command_checks() {
     require(!valid_collab_command(2, mirror), "A timeline mirror value 2 was accepted");
     mirror[1] = 1;
     require(!valid_collab_command(1, mirror), "A timeline mirror with pose[1] was accepted");
-    // 17 Local playback: playing, playhead, loop, duration.
+    // 17 Local playback: playing, playhead, loop, duration, clean_view.
     CameraPose play = op(kCollabOpSetLocalPlayback);
     play[1] = 2.5;
     play[2] = 1;
     play[3] = 12;
+    play[4] = 1;
     require(valid_collab_command(1, play) && valid_collab_command(0, play),
             "Local playback was rejected");
     require(!valid_collab_command(2, play), "Local playback value 2 was accepted");
@@ -509,7 +517,8 @@ void command_checks() {
         {2, 2, "A loop flag 2 was accepted"},
         {3, -1, "A negative duration was accepted"},
         {3, 1e9, "A huge duration was accepted"},
-        {4, 1, "Local playback with pose[4] was accepted"},
+        {4, 2, "Local playback with clean_view 2 was accepted"},
+        {5, 1, "Local playback with pose[5] was accepted"},
         {6, 1, "Local playback with pose[6] was accepted"},
     };
     for (const auto& b : bad) {

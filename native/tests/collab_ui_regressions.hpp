@@ -545,11 +545,14 @@ static void collab_ui_regressions(const char* output) {
     settle(10);
     {
         const auto& drawn = panel.collab_drawn();
-        if (drawn.frustums != 2 || drawn.tags != 2 || drawn.lock_badges != 1 ||
-            drawn.outliner_badges != 1 || !drawn.strip_pill) {
-            std::fprintf(stderr, "presence: %u frustums, %u tags, %u locks, %u outliner, %d pill\n",
+        // Alex (101) renders his camera frustum & tag; Sam (102) is following
+        // this camera so Sam's frustum is hidden and shown in the followers pill.
+        if (drawn.frustums != 1 || drawn.tags != 1 || drawn.lock_badges != 1 ||
+            drawn.outliner_badges != 1 || !drawn.strip_pill || !drawn.followers_banner) {
+            std::fprintf(stderr,
+                         "presence: %u frustums, %u tags, %u locks, %u outliner, %d pill, %d followers\n",
                          drawn.frustums, drawn.tags, drawn.lock_badges, drawn.outliner_badges,
-                         int(drawn.strip_pill));
+                         int(drawn.strip_pill), int(drawn.followers_banner));
             require(false, "Collab: viewport presence is incomplete");
         }
     }
@@ -608,12 +611,26 @@ static void collab_ui_regressions(const char* output) {
                 "Collab: a mirroring editor published its own playback");
         {
             const auto& drawn = panel.collab_drawn();
-            if (drawn.frustums != 1 || drawn.tags != 1 || !drawn.timeline_banner) {
-                std::fprintf(stderr, "follow: %u frustums, %u tags, banner %d\n", drawn.frustums,
-                             drawn.tags, int(drawn.timeline_banner));
-                require(false, "Collab: Follow kept Alex's frustum or drew no banner");
+            // Both Alex (followed) and Sam (following us) stay out of 3D frustums.
+            if (drawn.frustums != 0 || drawn.tags != 0 || !drawn.timeline_banner ||
+                !drawn.followers_banner) {
+                std::fprintf(stderr, "follow: %u frustums, %u tags, banner %d, followers %d\n",
+                             drawn.frustums, drawn.tags, int(drawn.timeline_banner),
+                             int(drawn.followers_banner));
+                require(false, "Collab: Follow kept hidden frustums or missed banners");
             }
         }
+        // Followed peer turning off Guides (clean_view) hides guides for the follower too.
+        require(!panel.camera_preview_clean(),
+                "Collab: clean_view was unexpectedly active before Alex hid guides");
+        follow->peers[1].timeline_flags |= dolly::kPeerTlCleanView;
+        settle(2);
+        require(panel.camera_preview_clean(),
+                "Collab: Alex's clean_view did not hide guides for the follower");
+        follow->peers[1].timeline_flags &= ~dolly::kPeerTlCleanView;
+        settle(2);
+        require(!panel.camera_preview_clean(),
+                "Collab: clearing Alex's clean_view did not restore follower guides");
         // The clock keeps moving smoothly frame to frame at 1x.
         const double before = sr::anim_clock_stub.time;
         settle(6);

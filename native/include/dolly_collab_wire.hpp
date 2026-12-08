@@ -70,8 +70,10 @@ constexpr std::uint32_t kCollabFollowActive = 1u, kCollabHasPasscode = 2u,
 constexpr std::uint32_t kPeerCameraValid = 1u, kPeerDragging = 2u, kPeerSelf = 4u,
                         kPeerFollowingMe = 8u;
 // Peer timeline_flags.
-constexpr std::uint32_t kPeerTlPlaying = 1u, kPeerTlLoop = 2u, kPeerTlHasTimeline = 4u;
-constexpr std::uint32_t kPeerTlKnown = kPeerTlPlaying | kPeerTlLoop | kPeerTlHasTimeline;
+constexpr std::uint32_t kPeerTlPlaying = 1u, kPeerTlLoop = 2u, kPeerTlHasTimeline = 4u,
+                        kPeerTlCleanView = 8u;
+constexpr std::uint32_t kPeerTlKnown =
+    kPeerTlPlaying | kPeerTlLoop | kPeerTlHasTimeline | kPeerTlCleanView;
 // The longest playhead / duration a peer row carries (one day).
 constexpr float kCollabTimelineMaxSeconds = 86400.0f;
 
@@ -127,6 +129,7 @@ struct CollabPeer {
     bool playing() const noexcept { return (timeline_flags & kPeerTlPlaying) != 0; }
     bool looping() const noexcept { return (timeline_flags & kPeerTlLoop) != 0; }
     bool has_timeline() const noexcept { return (timeline_flags & kPeerTlHasTimeline) != 0; }
+    bool clean_view() const noexcept { return (timeline_flags & kPeerTlCleanView) != 0; }
 };
 
 // The last stable DLYPER01 page the overlay reads.

@@ -753,6 +753,7 @@ export class RoomLogic {
     if (duration !== undefined) frame.duration_s = duration;
     if (typeof msg.playing === "boolean") frame.playing = msg.playing;
     if (typeof msg.loop === "boolean") frame.loop = msg.loop;
+    if (typeof msg.clean_view === "boolean") frame.clean_view = msg.clean_view;
 
     this.broadcast(frame, ws);
     if (renamed) this.broadcast(this.peersFrame());
