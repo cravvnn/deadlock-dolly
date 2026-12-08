@@ -835,14 +835,12 @@ class StagePlayableHeroTests(unittest.TestCase):
     def test_native_play_hero_label_and_in_game_shortcuts(self):
         native = Path(stage_mode.__file__).resolve().parents[1] / "native"
         rail = (native / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
-        panel = (native / "src" / "dolly_overlay_panel.cpp").read_text(encoding="utf-8")
         header = (native / "include" / "dolly_stage.hpp").read_text(encoding="utf-8")
         editor = (native / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn('return stage ? "Play hero" : "Heroes / game UI";', header)
         # The label follows the session; the shortcut chip stays the user's binding.
         self.assertIn('button(stage::game_ui_label(s.stage), EditorAction::GameUI', rail)
         self.assertIn('k::ShortcutChip(binding(EditorAction::GameUI, "F9").c_str(), 30);', rail)
-        self.assertIn('action_button(stage::game_ui_label(state.stage), EditorAction::GameUI', panel)
         self.assertIn("owner == EditorOwner::GameUI && !in_game_shortcut(i)", editor)
         self.assertIn("owner == EditorOwner::Disabled && !in_game_shortcut(i)", editor)
         self.assertIn("(state.paused || state.stage) && !state.manual_active", editor)

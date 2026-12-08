@@ -71,14 +71,10 @@ public:
     void draw_blocking_overlays(const EditorSnapshot& state);
     bool shader_notice_visible(const EditorSnapshot& state) const noexcept;
     void draw_shader_notice();
-    bool lite_campaths_visible(const EditorSnapshot& state) const noexcept;
-    void draw_lite_campaths(const EditorSnapshot& state);
-    void draw_lite_timeline(const EditorSnapshot& state);
     void cancel_position_graph() noexcept;
-    void draw_panel(const EditorSnapshot& state);
-    // The rail uses the same control bodies and revision-bound actions as classic.
+    // The Kara overlay (Classic top rail and Unified Studio).
     void draw_rail(const EditorSnapshot& state, ImTextureID background = 0);
-    bool rail_enabled() const noexcept { return rail_enabled_; }
+    bool rail_enabled() const noexcept { return true; }
     bool rail_drawers_open() const noexcept {
         return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open() ||
                studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_settings_open_ ||
@@ -180,6 +176,13 @@ public:
     bool studio_rig_mode() const noexcept { return studio_right_tab_ == 1; }
     int studio_drawer_tab() const noexcept { return studio_drawer_tab_; }
     void set_studio_drawer_tab(int tab) noexcept { studio_drawer_tab_ = tab; }
+    int studio_deck_page(int tab) const noexcept {
+        return tab >= 0 && tab < 7 ? studio_deck_page_[tab] : 0;
+    }
+    void set_studio_deck_page(int tab, int page) noexcept {
+        if (tab >= 0 && tab < 7)
+            studio_deck_page_[tab] = page;
+    }
     void set_studio_right_tab(int tab) noexcept { studio_right_tab_ = tab; }
     // A Studio window as drawn this frame (screen px; empty when hidden):
     // 0 + Library, 1 Scene Outliner, 2 inspector, 3 tool strip, 4 upward
@@ -190,11 +193,6 @@ public:
     // Smoothed chrome opacity during a tile/gizmo gesture (test + capture probe).
     float rail_chrome_alpha() const noexcept { return rail_chrome_alpha_; }
     bool sandbox_pointer_consumed() const noexcept { return sandbox_pointer_consumed_; }
-    ImVec4 main_tab_rect(unsigned page) const noexcept { return page<5 ? main_tab_rects_[page] : ImVec4(); }
-    ImVec4 main_card_heights(unsigned index) const noexcept {
-        return index<4 ? ImVec4(section_heights_[lite_page_][index],section_draw_heights_[index],
-                                section_minimum_[lite_page_][index],section_extra_draw_[index]) : ImVec4();
-    }
     void draw_bone_picker(const EditorSnapshot& state, const PickerPortrait& portrait);
     // The Object Picker is its own mode and its own right-side window, entered
     // only by its bindable key. It needs no GPU resource (proxy wireframes).
@@ -640,7 +638,7 @@ public:
     ImVec4 curve_tangent_value_rect(unsigned side) const noexcept { return side<2 ? tangent_value_rects_[side] : ImVec4(); }
 
 private:
-    bool rail_enabled_ = true, rail_drawing_ = false, rail_paths_open_ = false, rail_picker_mode_ = false;
+    bool rail_drawing_ = false, rail_paths_open_ = false, rail_picker_mode_ = false;
     int rail_selected_ = -1;
     float rail_body_height_[kRailTabs]{654,390,314,536,399,480,520,560};
     ImVec4 rail_tab_rects_[kRailTabs]{};
@@ -694,8 +692,6 @@ private:
                                 bool published, double now);
     void draw_kara_footer(const EditorSnapshot& state, bool record_action = true);
     void draw_kara_transport(const EditorSnapshot& state);
-    void draw_controls(const EditorSnapshot& state);
-    void draw_controls_footer(const EditorSnapshot& state);
     void draw_bone_picker_controls(const EditorSnapshot& state, const PickerPortrait& portrait);
     void draw_object_picker_controls(const EditorSnapshot& state);
     template <class Controls>
@@ -732,16 +728,8 @@ private:
     float card_vertical_scale_ = 1;
     double sections_changed_at_[5]={-10,-10,-10,-10,-10};
     struct SectionPayload { int page; unsigned index; };
-    static unsigned section_count(int page);
-    void prepare_sections();
-    void finish_section_layout();
     void save_layout();
-    unsigned layout_reset_ = 0, layout_columns_ = 2, card_column_ = 0;
-    float card_origin_y_ = 0, card_column_y_[3]{};
-    float transport_width_ = 500, speed_width_ = 500;
-    double tab_changed_at_ = -10, camera_added_at_ = -10;
-    int tab_direction_ = 1;
-    unsigned previous_camera_total_ = 0, animated_camera_ = ~0u, camera_row_page_ = 0;
+    unsigned previous_camera_total_ = 0, camera_row_page_ = 0;
     unsigned camera_pending_first_ = ~0u, camera_pending_page_ = 0;
     std::uint32_t camera_pending_revision_ = 0;
     double camera_pending_at_ = -10;
@@ -754,17 +742,6 @@ private:
     bool layout_save_requested_ = false;
     bool layout_save_failed_ = false;
     RetryBackoff layout_save_backoff_{};
-    void layout_controls();
-    void panel_handle(const char* label, bool editor = false);
-    void constrain_panel();
-    float motion_progress(double started, double duration = .22) const;
-    float lite_timeline_height() const;
-    bool lite_timeline_compact(float width) const;
-    float layout_top_inset() const;
-    float layout_main_minimum_ = 200.f;
-    bool layout_scroll_content_ = false;
-    bool layout_single_header_ = false;
-    ImVec4 main_tab_rects_[5]{};
     static void* read_layout_open(ImGuiContext*, ImGuiSettingsHandler*, const char*);
     static void read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void*, const char*);
     static void write_layout(ImGuiContext*, ImGuiSettingsHandler*, ImGuiTextBuffer*);
@@ -1090,11 +1067,6 @@ private:
                          float maximum, const char* format, float label_width = 58.0f,
                          const VisualizationPath* timeline = nullptr, bool replay_track = false,
                          bool unclamped_entry = false);
-    void section_title(const char* title, const char* detail = nullptr);
-    bool begin_panel_card(const char* name);
-    bool inline_controls(const char* label, const char* display = nullptr);
-    void end_panel_card();
-    void replay_badge(const EditorSnapshot& state);
     ImFont* panel_font = nullptr;
     ImFont* heading_font = nullptr;
     ImFont* title_font = nullptr;
@@ -1256,9 +1228,13 @@ private:
     bool studio_inspector_only_ = false;
     bool studio_hide_titles_ = false;
     bool studio_hide_footer_ = false;
+    bool studio_upward_drawer_ = false;
+    int studio_deck_sub_ = -1;       // active handle-bar sub-tab while drawing (-1 = none)
+    int studio_deck_page_[7]{};      // remembered sub-tab per upward drawer 0..6
     // Measured Kara bodies (design px) and the animated card heights (screen
     // px; 0 = not shown yet): [0] + Library, [1] Scene Outliner, [2] inspector.
     float studio_lib_body_ = 446, studio_insp_body_ = 300, studio_weather_body_ = 420;
+    float studio_deck_body_[7][4]{}; // measured body height per (drawer, sub-tab)
     float studio_card_h_[3]{};
     // The tool strip is docked on the dock's top edge: the dock keeps this
     // many screen px above it free while it is dragged.

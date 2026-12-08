@@ -1087,8 +1087,7 @@ void render_overlay(IDXGISwapChain* chain) {
         use_preview ? preview->path : visualization_snapshot() : nullptr;
     const bool draw_guides = guides && guides->enabled();
     const bool draw_grid = panel_ui.framing_grid_visible(state);
-    const bool draw_campaths = panel_ui.lite_campaths_visible(state);
-    if (!draw_campaths) panel_ui.cancel_position_graph();
+    if (!panel) panel_ui.cancel_position_graph();
     auto& io = ImGui::GetIO();
     if (panel != last_panel) {
         io.ClearInputKeys();
@@ -1112,7 +1111,7 @@ void render_overlay(IDXGISwapChain* chain) {
         clear_pending_input();
         io.ClearEventsQueue();
         editor_text_input_active(false);
-        if (!draw_guides && !draw_grid && !draw_campaths && !draw_loading)
+        if (!draw_guides && !draw_grid && !draw_loading)
             return;
     } else
         feed_pending_input();
@@ -1147,7 +1146,7 @@ void render_overlay(IDXGISwapChain* chain) {
             panel_ui.draw_object_picker(state);
         else if (state.bone_picker)
             panel_ui.draw_bone_picker(state, picker_portrait);
-        else if (panel_ui.rail_enabled()) {
+        else {
             if (rail_escape_requested.exchange(false)) panel_ui.escape_rail_drawers();
             if (!rail_background_attempted) {
                 rail_background_attempted = true;
@@ -1166,8 +1165,7 @@ void render_overlay(IDXGISwapChain* chain) {
             rail_drawers_open.store(
                 panel_ui.rail_drawers_open() || panel_ui.curve_gesture_active(),
                 std::memory_order_release);
-        } else
-            panel_ui.draw_panel(state);
+        }
     }
     // The Escape handoff reads the gesture state one frame later, so publish it
     // before Render: only a live, visible scene gesture claims Escape.
@@ -1176,33 +1174,29 @@ void render_overlay(IDXGISwapChain* chain) {
         std::memory_order_release);
     const std::uint32_t scene_keys =
         (panel && sandbox_drawn && !state.playing ? panel_ui.sandbox_transform_keys_mask() : 0u) |
-        (panel && panel_ui.rail_enabled() && !state.bone_picker && !state.object_picker
+        (panel && !state.bone_picker && !state.object_picker
              ? panel_ui.studio_keys_mask()
              : 0u);
     scene_transform_keys_mask.store(scene_keys, std::memory_order_release);
     curve_ease_key_live.store(panel && !state.bone_picker && !state.object_picker &&
-                                  panel_ui.rail_enabled() && panel_ui.timeline_mode() == 2 &&
+                                  panel_ui.timeline_mode() == 2 &&
                                   panel_ui.curve_ease_key_live(),
                               std::memory_order_release);
     anim_dock_open.store(panel && !state.bone_picker && !state.object_picker &&
-                             panel_ui.rail_enabled() && panel_ui.timeline_mode() == 3,
+                             panel_ui.timeline_mode() == 3,
                          std::memory_order_release);
     // The Anim Camera Lock lives while the Anim or Curves dock shows and the
     // editor owns a paused (or Stage), unattached camera with at least one camera key.
     const bool camera_lock_dock_open =
         anim_dock_open.load(std::memory_order_acquire) ||
         (panel && !state.bone_picker && !state.object_picker &&
-         panel_ui.rail_enabled() && panel_ui.timeline_mode() == 2);
+         panel_ui.timeline_mode() == 2);
     if (editor_anim_camera_lock() &&
         (!camera_lock_dock_open || state.playing ||
          state.attach_preview || !state.camera_count || state.owner != EditorOwner::Panel ||
          (!state.paused && !state.stage)))
         editor_set_anim_camera_lock(false);
-    if (!panel && panel_ui.rail_enabled()) panel_ui.cancel_position_graph();
-    if (draw_campaths && !panel_ui.rail_enabled()) {
-        panel_ui.draw_lite_campaths(state);
-        panel_ui.draw_lite_timeline(state);
-    }
+    if (!panel) panel_ui.cancel_position_graph();
     if (draw_loading)
         panel_ui.draw_shader_notice();
     editor_text_input_active(panel && (ImGui::GetIO().WantTextInput ||

@@ -62,9 +62,17 @@ class NativeBuildResults(unittest.TestCase):
 
     def test_declared_tests_expand_layout_loop(self):
         declared = self.declared()
-        self.assertIn('native_dx11_layout_paged', declared)
+        self.assertIn('native_dx11_overlay_smoke', declared)
+        self.assertIn('native_dx11_rail', declared)
+        self.assertIn('native_dx11_rail_hook', declared)
         self.assertIn('native_video_late_fault_smoke', declared)
         self.assertFalse(any('$' in name for name in declared))
+        synthetic = build_native.declared_tests(
+            'foreach(item IN ITEMS alpha beta)\n'
+            '    add_test(NAME synthetic_${item} COMMAND foo)\n'
+            'endforeach()\n'
+        )
+        self.assertEqual(synthetic, {'synthetic_alpha', 'synthetic_beta'})
 
     def test_release_build_keeps_its_recorded_results(self):
         info, calls = self.build(self.declared(), {'DOLLY_SKIP_VIDEO_SMOKE': '1'})

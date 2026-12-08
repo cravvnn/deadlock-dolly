@@ -17,10 +17,12 @@
 #include "dolly_rail_icons.h"
 #include "dolly_rail_kit.hpp"
 #include "dolly_rail_theme.hpp"
+#include "dolly_reshade.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_sandbox_catalog.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_video.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
 #include <cctype>
@@ -1713,6 +1715,13 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         classic_pill.glyph = Ico::Classic;
         classic_pill.label = "Classic";
         classic_pill.key = layout_key;
+        const auto rec_strip = editor_recording_status();
+        const bool rec_active = editor_recording_locks_cameras(rec_strip.state);
+        const bool rec_finishing = rec_strip.state == video::State::finalizing;
+        Pill rec_pill;
+        rec_pill.glyph = Ico::Export;
+        rec_pill.label = rec_finishing ? "Finalizing..." : "Finish recording";
+        rec_pill.on = true;
         constexpr float kEdge = 6.0f, kGap = 2.0f, kSep = 13.0f;
         float width = kEdge;
         for (const Tool& tool : kTools) {
@@ -1724,6 +1733,8 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             width += pill_width(p) + kGap;
         }
         constexpr float kCollapseW = 26.0f;
+        if (rec_active)
+            width += kSep - kGap + pill_width(rec_pill) + kGap;
         width += kSep - kGap + pill_width(outliner_pill) + kGap + pill_width(search_pill);
         if (is_replay)
             width += kSep + pill_width(classic_pill);
@@ -1768,6 +1779,14 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             ImGui::PopID();
             x += (pill_width(p) + kGap) * s;
         }
+        if (rec_active) {
+            separator();
+            if (pill("##studio-tool-finish-rec", rec_pill, ImVec2(x, pill_y), s,
+                     rec_finishing ? "Finishing video file..." : "Stop and save the active video recording.") &&
+                !rec_finishing)
+                d.send(EditorAction::StopVideo);
+            x += (pill_width(rec_pill) + kGap) * s;
+        }
         separator();
         if (pill("##studio-tool-outliner", outliner_pill, ImVec2(x, pill_y), s,
                  "Show or hide the Scene Outliner."))
@@ -1802,19 +1821,47 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         const unsigned tab = unsigned(studio_drawer_tab_);
         const Tool* tool = tool_for(int(tab));
         // Kara's content columns: 403 for the narrow drawers, 836 for the wide
-        // ones, 378 for Weather; the same side padding as the top rail.
+        // ones; Weather joins Look and Export on the wide two-column deck.
         const bool narrow = tab == 0 || tab == 1 || tab == 5;
-        const float pad = tab == 6 ? 22.0f : narrow ? 21.0f : 31.0f;
-        const float content = tab == 6 ? kBody : narrow ? 403.0f : 836.0f;
+        const float pad = narrow ? 21.0f : 31.0f;
+        const float content = narrow ? 403.0f : 836.0f;
         constexpr float kHandle = 44.0f, kBodyGap = 16.0f;
-        float& body = tab == 6 ? studio_weather_body_ : rail_body_height_[tab];
-        const float wanted = (kHandle + kBodyGap + std::max(40.0f, body) + pad) * s;
+        // Handle-bar sub-tabs: each page holds its rows at one fixed drawer
+        // height, so switching tabs never moves the handle bar under the cursor.
+        struct DeckTabs {
+            int count;
+            const char* labels[4];
+            float body; // fixed body height (design px) across this drawer's pages
+        };
+        static constexpr DeckTabs kDeckTabs[7]{
+            {3, {"Shot##studio-sub", "Guides##studio-sub", "Fly##studio-sub"}, 272.0f},
+            {},
+            {},
+            {2, {"Depth of Field##studio-sub", "Scene & FX##studio-sub"}, 294.0f},
+            {2, {"Capture##studio-sub", "Camera & Layers##studio-sub"}, 264.0f},
+            {},
+            {3, {"Conditions##studio-sub", "Sky & Fog##studio-sub", "Ground & Lens##studio-sub"},
+             260.0f},
+        };
+        const DeckTabs& deck = kDeckTabs[tab];
+        const int sub = deck.count ? std::clamp(studio_deck_page_[tab], 0, deck.count - 1) : -1;
+        if (deck.count)
+            studio_deck_page_[tab] = sub;
+        float& body = deck.count ? studio_deck_body_[tab][sub]
+                                 : (tab == 6 ? studio_weather_body_ : rail_body_height_[tab]);
+        const float measured_body = body > 20.0f ? body : (deck.count ? deck.body : 40.0f);
+        const float page_body = deck.count ? deck.body : measured_body;
+        const float wanted = (kHandle + kBodyGap + std::max(40.0f, page_body) + pad) * s;
         const bool flip_below = strip_on && drawer_floor < 260.0f * s;
         const float below_top = dock_y + dock_h + 8.0f * s;
         const float max_h = flip_below ? std::max(140.0f * s, dh - below_top - 12.0f * s)
                                        : std::max(140.0f * s, drawer_floor - 12.0f * s);
-        const bool scroll = wanted > max_h + .5f;
-        const float drawer_h = std::round(std::min(wanted, max_h));
+        // Low-profile deck: a drawer never rises past kDeckCap, so the upper
+        // half of the scene stays clear; any overflowing disclosure scrolls.
+        constexpr float kDeckCap = 400.0f;
+        const float cap_h = std::min(max_h, std::max(140.0f, kDeckCap) * s);
+        const bool scroll = wanted > cap_h + .5f || (deck.count && measured_body > deck.body + 1.5f);
+        const float drawer_h = std::round(std::min(wanted, cap_h));
         const float drawer_w = std::round(
             std::min((content + 2.0f * pad) * s + (scroll ? lane : 0.0f), dw - 24.0f * s));
         const float anchor = strip_on ? dock_x + dock_w * .5f : dw * .5f;
@@ -1836,7 +1883,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         studio_rects_[4] = ImVec4(a.x, a.y, b.x, b.y);
         rail_drawer_rects_[1] = studio_rects_[4];
 
-        // Handle bar: the rail glyph, the drawer's name, Esc and close.
+        // Handle bar: the rail glyph, drawer name, optional sub-tabs, ReShade, Esc and close.
         const float handle_cy = a.y + kHandle * .5f * s;
         if (tool)
             icon(dl, tool->glyph, ImVec2(a.x + (pad + 9.0f) * s, handle_cy), s,
@@ -1850,8 +1897,38 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         if (icon_button("##studio-drawer-close", Ico::Close, ImVec2(close_x, handle_cy - 13.0f * s),
                         s, "Close this drawer."))
             studio_drawer_tab_ = -1;
-        keycap(dl, "Esc", ImVec2(close_x - 8.0f * s - keycap_width("Esc") * s, handle_cy - 10.0f * s),
-               s);
+        const float esc_x = close_x - 8.0f * s - keycap_width("Esc") * s;
+        keycap(dl, "Esc", ImVec2(esc_x, handle_cy - 10.0f * s), s);
+        float right_limit = esc_x - 8.0f * s;
+        // Look's ReShade shortcut lives in the handle bar with the footer gone.
+        if (tab == 3 && reshade_available()) {
+            const float rs_w = std::ceil(k::TextWidth("ReShade menu") + 22.0f);
+            const float rs_x = esc_x - (10.0f + rs_w) * s;
+            right_limit = rs_x - 8.0f * s;
+            k::BeginRegion(ImVec2(rs_x, handle_cy - 15.0f * s), rs_w);
+            k::BeginRow(30, 0);
+            if (k::Button("ReShade menu##studio-handle", rs_w, k::Btn::Quiet))
+                rail_design_->send(EditorAction::ReShade);
+            k::EndRow();
+            k::EndRegion();
+        }
+        if (deck.count) {
+            const float tabs_x =
+                pad + 28.0f + std::ceil(k::TextWidth(kNames[tab], k::Role::Title)) + 14.0f;
+            dl->AddRectFilled(ImVec2(a.x + (tabs_x - 1.0f) * s, a.y + 14.0f * s),
+                              ImVec2(a.x + (tabs_x - 1.0f) * s + std::max(1.0f, s), a.y + 30.0f * s),
+                              tint(t::border_default, .8f));
+            const float tabs_origin_x = a.x + (tabs_x + 8.0f) * s;
+            const float tabs_w = std::max(40.0f, (right_limit - tabs_origin_x) / s);
+            k::BeginRegion(ImVec2(tabs_origin_x, a.y + 7.0f * s), tabs_w);
+            k::BeginRow(30, 2);
+            for (int page = 0; page < deck.count; ++page)
+                if (k::Tab(deck.labels[page], studio_deck_page_[tab] == page) &&
+                    studio_deck_page_[tab] != page)
+                    studio_deck_page_[tab] = page;
+            k::EndRow();
+            k::EndRegion();
+        }
         hairline(dl, a.x + s, b.x - s, a.y + kHandle * s, s);
 
         const float view_h = drawer_h - (kHandle + kBodyGap + pad) * s;
@@ -1859,24 +1936,68 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         if (tab < 5)
             lite_page_ = int(tab);
         const int previous_page = sandbox.page;
+        struct DeckScope {
+            OverlayPanel& p;
+            int prev_lite;
+            int prev_page;
+            bool weather_tab;
+            ~DeckScope() {
+                p.studio_deck_sub_ = -1;
+                p.studio_upward_drawer_ = false;
+                p.studio_hide_footer_ = false;
+                if (weather_tab) {
+                    p.studio_hide_scene_tabs_ = p.studio_hide_titles_ = false;
+                    p.rail_design_->sandbox.page = prev_page;
+                }
+                p.lite_page_ = prev_lite;
+            }
+        } deck_scope{*this, previous_lite, previous_page, tab == 6};
+        studio_upward_drawer_ = true;
+        studio_hide_footer_ = true;
+        studio_deck_sub_ = deck.count ? studio_deck_page_[tab] : -1;
         if (tab == 6) {
             sandbox.page = 0;
             studio_hide_scene_tabs_ = studio_hide_titles_ = true;
             studio_inspector_only_ = false;
         }
+        // Key each scroller per (drawer, sub-tab) so scroll offsets never bleed.
+        char scroll_id[40];
+        std::snprintf(scroll_id, sizeof(scroll_id), "##studio-up-scroll%u-%d", tab,
+                      studio_deck_sub_);
         const float used = studio_embed_body(
-            "##studio-up-scroll", ImVec2(a.x + pad * s, a.y + (kHandle + kBodyGap) * s), content,
-            view_h, scroll, [&](ImVec2 origin) {
+            scroll_id, ImVec2(a.x + pad * s, a.y + (kHandle + kBodyGap) * s), content, view_h,
+            scroll, [&](ImVec2 origin) {
                 k::BeginRegion(origin, content);
                 draw_kara_drawer(state, tab, false);
+                // Soft edge dissolve into Kara's surface when a sub-tab scrolls.
+                ImGuiWindow* view = ImGui::GetCurrentWindow();
+                if (scroll && view->ScrollMax.y > 0.0f) {
+                    auto* fade = view->DrawList;
+                    ImVec4 surface = t::bg_surface;
+                    surface.w = 1.0f;
+                    const ImU32 solid = t::U32(surface);
+                    surface.w = 0.0f;
+                    const ImU32 clear = t::U32(surface);
+                    const ImVec2 v0 = view->Pos;
+                    const ImVec2 v1(view->Pos.x + content * s + 2.0f * s,
+                                    view->Pos.y + view->Size.y);
+                    const float band = 12.0f * s;
+                    fade->PushClipRect(v0, v1, false);
+                    if (view->Scroll.y > .5f)
+                        fade->AddRectFilledMultiColor(v0, ImVec2(v1.x, v0.y + band), solid, solid,
+                                                      clear, clear);
+                    if (view->Scroll.y < view->ScrollMax.y - .5f)
+                        fade->AddRectFilledMultiColor(ImVec2(v0.x, v1.y - band), v1, clear, clear,
+                                                      solid, solid);
+                    fade->PopClipRect();
+                }
             });
-        if (used > 20.0f)
-            body = used;
-        if (tab == 6) {
-            studio_hide_scene_tabs_ = studio_hide_titles_ = false;
-            sandbox.page = previous_page;
+        if (used > 20.0f) {
+            if (deck.count && studio_deck_sub_ >= 0 && studio_deck_sub_ < 4)
+                studio_deck_body_[tab][studio_deck_sub_] = used;
+            else
+                body = used;
         }
-        lite_page_ = previous_lite;
         ImGui::End();
     }
 
@@ -2094,6 +2215,13 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
              layout_key);
     push(Ico::Settings, "Settings",
          "Gizmo size, constant screen-space gizmos, viewport preferences", 1, 8, settings_key);
+    const auto rec_pal = editor_recording_status();
+    if (editor_recording_locks_cameras(rec_pal.state) &&
+        rec_pal.state != video::State::finalizing)
+        push(Ico::Export, "Finish recording", "Stop and save the active video recording", 1, 11);
+    push(Ico::Close, "Stop / restore", "Release camera control and restore game view", 1, 9,
+         "Backspace");
+    push(Ico::Dock, "Console", "Toggle the Deadlock developer console", 1, 10, "F7");
     const auto scene_ptr = editor_scene_sandbox_snapshot();
     const unsigned scene_count =
         scene_ptr ? std::min<unsigned>(scene_ptr->count, unsigned(ss::kMaxItems)) : 0u;
@@ -2164,6 +2292,12 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             } else if (e.arg == 8) {
                 studio_settings_open_ = true;
                 studio_settings_focus_ = true;
+            } else if (e.arg == 9) {
+                d.send(EditorAction::Stop);
+            } else if (e.arg == 10) {
+                d.send(EditorAction::Console);
+            } else if (e.arg == 11) {
+                d.send(EditorAction::StopVideo);
             }
         } else if (e.kind == 2 && unsigned(e.arg) < scene_count) {
             sandbox.selected = unsigned(e.arg);

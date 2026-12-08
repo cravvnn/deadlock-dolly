@@ -179,6 +179,56 @@ int nearest(double v, const double* items, int count) {
             n = i;
     return n;
 }
+// Studio deck: open a colour popup beside the drawer (avoiding left/right Studio
+// columns in 2D), falling back cleanly above the drawer if both sides are busy.
+void studio_popup_beside(const ImVec4& drawer, const ImVec4& left_col, const ImVec4& right_col,
+                         const ImRect& swatch, float pw, float ph, float scale, float& px,
+                         float& py) {
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float margin = 4 * scale;
+    const float gap = 8 * scale;
+    auto hits = [&](float x, float y, const ImVec4& r) {
+        return r.z > r.x + 1.0f && r.w > r.y + 1.0f && x < r.z + 2.0f * scale &&
+               x + pw > r.x - 2.0f * scale && y < r.w + 2.0f * scale &&
+               y + ph > r.y - 2.0f * scale;
+    };
+    const float py0 =
+        std::clamp(swatch.Min.y - 12 * scale, drawer.y, std::max(drawer.y, drawer.w - ph));
+    const float rx = drawer.z + gap;
+    if (rx + pw <= display.x - margin) {
+        if (!hits(rx, py0, right_col)) {
+            px = rx;
+            py = py0;
+            return;
+        }
+        const float below_right = std::max(py0, right_col.w + gap);
+        if (below_right + ph <= display.y - margin && !hits(rx, below_right, right_col)) {
+            px = rx;
+            py = below_right;
+            return;
+        }
+    }
+    const float lx = drawer.x - gap - pw;
+    if (lx >= margin) {
+        if (!hits(lx, py0, left_col)) {
+            px = lx;
+            py = py0;
+            return;
+        }
+        const float below_left = std::max(py0, left_col.w + gap);
+        if (below_left + ph <= display.y - margin && !hits(lx, below_left, left_col)) {
+            px = lx;
+            py = below_left;
+            return;
+        }
+    }
+    const float ay = drawer.y - gap - ph;
+    if (ay >= margin) {
+        const float ax = std::clamp(swatch.Min.x, drawer.x, std::max(drawer.x, drawer.z - pw));
+        px = std::clamp(ax, margin, std::max(margin, display.x - pw - margin));
+        py = ay;
+    }
+}
 void split() {
     k::VGap(15);
     k::Divider();
@@ -4171,7 +4221,8 @@ bool send_shake_key_clear(RailDesignState& d) {
 // Camera drawer: "Viewport guides" and "Cinematography" disclosures right
 // under the Rule of thirds switch. Both start collapsed, so the drawer keeps
 // its height until one is opened.
-void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool locked) {
+void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool locked,
+                        bool unfold_guides = false) {
     auto guide = cinema::decode_framing_flags(editor_framing_grid_flags());
     if (guide.active()) {
         d.guide_opacity = guide.opacity;
@@ -4186,9 +4237,11 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
         p[2] = double(g.guides & cinema::kGuideBits);
         return d.send(EditorAction::SetFramingGuide, 0, &p);
     };
-    k::VGap(10);
-    k::Disclosure("Viewport guides", &d.viewport_guides);
-    if (d.viewport_guides) {
+    if (!unfold_guides) {
+        k::VGap(10);
+        k::Disclosure("Viewport guides", &d.viewport_guides);
+    }
+    if (d.viewport_guides || unfold_guides) {
         k::VGap(10);
         int aspect = int(std::min(guide.aspect, cinema::kAspectPresetCount - 1));
         k::BeginRow(30, 10);
@@ -4568,8 +4621,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         d.finish(n, e, action);
     };
     if (tab == 0) {
+        const int sub = studio_deck_sub_;
         {
             f::Greyed dim(!live);
+            if (sub <= 0) {
             char saved[32];
             std::snprintf(saved, sizeof(saved), "%u saved", s.camera_count);
             k::SectionTitle(s.stage ? "Stage and shot" : "Replay and shot", nullptr, saved);
@@ -4633,7 +4688,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                    !s.camera_count || s.playing);
             button("Next view", EditorAction::NextView, 0, 0, !s.camera_count || s.playing);
             k::EndRow();
-            k::VGap(10);
+            } // Shot
+            if (sub < 0 || sub == 1) {
+            if (sub == 1) {
+                k::SectionTitle("Guides and cinematography");
+                k::VGap(15);
+            } else {
+                k::VGap(10);
+            }
             k::Checkbox("Show path guides", &show_path_guides);
             k::VGap(10);
             k::BeginRow(18, 12);
@@ -4642,10 +4704,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             if (k::Checkbox("Show guides", &grid, locked))
                 d.send(EditorAction::FramingGrid);
             k::EndRow();
-            draw_camera_cinema(d, s, locked);
+            draw_camera_cinema(d, s, locked, sub == 1);
+            } // Guides
         }
-        split();
-        {
+        if (sub < 0)
+            split();
+        if (sub < 0 || sub == 2) {
             f::Greyed dim(!live);
             k::SectionTitle("Free camera",
                             "Set movement speed. Mouse wheel adjusts framing while flying.");
@@ -4669,8 +4733,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                       EditorAction::SetReplayHud);
             }
         }
-        split();
-        draw_kara_footer(s);
+        if (!studio_hide_footer_ || sub == 2) {
+            split();
+            draw_kara_footer(s, sub < 0);
+        }
     } else if (tab == 1) {
         {
             f::Greyed dim(!live);
@@ -4761,8 +4827,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             }
         }
-        split();
-        draw_kara_footer(s);
+        if (!studio_hide_footer_) {
+            split();
+            draw_kara_footer(s);
+        }
     } else if (tab == 2) {
         {
             f::Greyed dim(!live);
@@ -4838,8 +4906,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             button("Cycle target", EditorAction::AttachCycleTarget, 197.5, 1, !attach_ok);
             button("Reset", EditorAction::AttachReset, 0, 0, !attach_ok);
             k::EndRow();
-            k::VGap(15);
-            k::Divider();
+            if (!studio_hide_footer_) {
+                k::VGap(15);
+                k::Divider();
+            }
             k::NextColumn();
             k::SectionTitle("Frame the camera", "Drag to adjust; double-click a value to type.",
                             "Offsets");
@@ -4934,12 +5004,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndRow();
                 }
             }
-            k::VGap(15);
-            k::Divider();
+            if (!studio_hide_footer_) {
+                k::VGap(15);
+                k::Divider();
+            }
             k::EndColumns();
         }
-        k::VGap(15);
-        draw_kara_footer(s);
+        if (!studio_hide_footer_) {
+            k::VGap(15);
+            draw_kara_footer(s);
+        }
     } else if (tab == 3) {
         {
             f::Greyed dim(!live);
@@ -4983,6 +5057,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                        f::Resets(200, f::Map::Log1p));
                 draw_focus_target(d);
             };
+            const int sub = studio_deck_sub_;
+            if (sub <= 0) {
             k::SectionTitle(
                 "Depth of field",
                 "Ctrl: fine | Shift: fast | Alt: snap | Double-click: type. Changes save to Effects at "
@@ -5016,17 +5092,25 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndColumns();
                 }
             }
-            if (!d.overrides) {
+            } // Depth of field
+            if (!d.overrides && sub < 0) {
                 split();
                 citadel();
-                k::VGap(15);
-                k::Divider();
+                if (!studio_hide_footer_) {
+                    k::VGap(15);
+                    k::Divider();
+                }
             }
-            k::NextColumn();
-            if (d.overrides) {
+            // Scene & FX keeps Particles in the left column.
+            if (sub != 1)
+                k::NextColumn();
+            if (sub == 0)
+                citadel();
+            if (d.overrides && sub < 0) {
                 citadel();
                 split();
             }
+            if (sub != 0) {
             {
                 // Classic particle presets (dolly/particles.py ids); snow and rain moved to
                 // Scene weather.
@@ -5096,7 +5180,18 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndRow();
                 }
             }
-            split();
+            if (sub == 1) {
+                // Clear stuck effects sits with the FX rows; Scene appearance
+                // and Debug view take the right column.
+                k::VGap(10);
+                k::BeginRow(30, 0);
+                button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0,
+                       s.playing || locked);
+                k::EndRow();
+                k::NextColumn();
+            } else {
+                split();
+            }
             k::SectionTitle("Scene appearance");
             k::VGap(15);
             auto scene_toggle = [&](const char* label, bool value, EditorAction action, bool off) {
@@ -5145,11 +5240,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                "spawns off while you stage. Lane troopers and neutrals stay off "
                                "either way; uncheck to let the map's events run.");
             }
-            k::VGap(15);
-            k::BeginRow(30, 0);
-            button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0,
-                   s.playing || locked);
-            k::EndRow();
+            if (sub < 0) {
+                k::VGap(15);
+                k::BeginRow(30, 0);
+                button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0,
+                       s.playing || locked);
+                k::EndRow();
+            }
             split();
             k::SectionTitle(
                 "Debug view",
@@ -5180,18 +5277,21 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 int(kEditorDebugViewCount), 0, debug_off))
                     d.send(EditorAction::SetDebugView, view);
             }
-            if (!d.overrides) {
+            } // Scene & FX
+            if (!d.overrides && !studio_hide_footer_) {
                 k::VGap(15);
                 k::Divider();
             }
             k::EndColumns();
-            if (d.overrides) {
+            if (d.overrides && !studio_hide_footer_) {
                 k::VGap(15);
                 k::Divider();
             }
         }
-        k::VGap(15);
-        draw_kara_footer(s);
+        if (!studio_hide_footer_) {
+            k::VGap(15);
+            draw_kara_footer(s);
+        }
     } else if (tab == 6) {
         auto& sandbox = d.sandbox;
         const double now = ImGui::GetTime();
@@ -7112,6 +7212,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::Divider();
                     k::VGap(10);
                 };
+                // Studio deck pages (two Kara columns each):
+                // 0 Conditions, 1 Sky & Fog, 2 Ground & Lens.
+                const int sub = studio_deck_sub_;
+                const bool tabs = sub >= 0;
                 f::Greyed dim(!live);
                 weather::Settings w;
                 const bool published = weather_runtime::panel_settings(w);
@@ -7155,6 +7259,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         published ? names[std::clamp(preset, 0, 7)] : "Dolly weather");
                     k::VGap(kWeatherTitleGap);
                 }
+                if (sub == 0)
+                    k::BeginColumns(30);
+                if (!tabs || sub == 0) {
                 {
                     f::Greyed none(!published);
                     // All eight presets visible at once: two rows of four Kara tabs.
@@ -7194,9 +7301,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     scalar("Intensity###weather-intensity", w.intensity, weather::kIntensityMin,
                            weather::kIntensityMax, "%.2f", EditorAction::SetWeatherIntensity, false,
                            f::Resets(1, f::Map::Log));
-                    k::VGap(10);
-                    k::Disclosure("Timing and gusts", &d.weather_timing);
-                    if (d.weather_timing) {
+                    if (!tabs) {
+                        k::VGap(10);
+                        k::Disclosure("Timing and gusts", &d.weather_timing);
+                    }
+                    if (d.weather_timing || tabs) {
                         k::VGap(10);
                         line("Build-up###weather-build-up", w.build_up, weather::kBuildUpMin,
                              weather::kBuildUpMax, "%.0f s", EditorAction::SetWeatherBuildUp,
@@ -7209,8 +7318,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                              f::Resets(1));
                     }
                 }
+                } // Conditions
                 auto weather_section = [&](int section, const char* label, const char* tip,
                                            const char* summary) {
+                    if (tabs) {
+                        // Each Studio page shows its sections whole: a title, no accordion.
+                        static constexpr int kPage[]{0, 0, 2, 1, 2};
+                        if (kPage[section] != sub)
+                            return false;
+                        k::SectionTitle(label, tip, summary);
+                        return true;
+                    }
                     bool open = d.weather_section == section;
                     const float ws = k::Scale();
                     k::BeginRow(18, 6);
@@ -7232,7 +7350,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndRow();
                     return d.weather_section == section;
                 };
-                weather_split();
+                if (sub == 0)
+                    k::NextColumn();
+                else if (!tabs)
+                    weather_split();
                 if (weather_section(0, "Wind", "Moves haze, flakes and drifts around the map.",
                                     on ? wind_detail : "Wind sim")) {
                     k::VGap(kWeatherTitleGap);
@@ -7248,7 +7369,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     check("Hero wakes", w.hero_wakes, EditorAction::SetWeatherHeroWakes);
                     k::ItemTooltip("Heroes part the wind, haze and flakes around them.");
                 }
-                weather_split();
+                if (!tabs || sub == 0)
+                    weather_split();
                 if (weather_section(1, "Precipitation", "Snow, rain, sand and ash flakes.",
                                     on ? flakes_detail : "Flakes")) {
                     k::VGap(kWeatherTitleGap);
@@ -7261,7 +7383,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                          weather::kDensityMax, "%.2fx", EditorAction::SetPrecipitationDensity,
                          f::Resets(1, f::Map::Log));
                 }
-                weather_split();
+                if (sub == 0)
+                    k::EndColumns();
+                else if (sub == 2)
+                    k::BeginColumns(30);
+                else if (!tabs)
+                    weather_split();
                 if (weather_section(
                         2, "Ground and haze",
                         "Coating settles where open sky is above; haze rises to the ceiling.",
@@ -7298,9 +7425,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                       "Tracks here appear once the replay is read or played.");
                         k::Notice(note, t::text_muted);
                     }
-                    k::VGap(10);
-                    k::Disclosure("Wet ground and haze", &d.weather_haze);
-                    if (d.weather_haze) {
+                    if (!tabs) {
+                        k::VGap(10);
+                        k::Disclosure("Wet ground and haze", &d.weather_haze);
+                    }
+                    if (d.weather_haze || tabs) {
                         k::VGap(10);
                         {
                             f::Greyed no_surface(!surface_published);
@@ -7325,7 +7454,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         }
                     }
                 }
-                weather_split();
+                if (!tabs)
+                    weather_split();
                 // Sky and fog and Lens share the same left-stacked accordion rhythm as
                 // Wind, Precipitation and Ground and haze. Both work with weather Off
                 // (Lens waits for rain unless Rain storm is active).
@@ -7345,9 +7475,26 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         std::snprintf(atmo_detail, sizeof(atmo_detail), "%sFog %.0f%%",
                                       atmo.sky_on() ? "Sky \xC2\xB7 " : "",
                                       atmo.fog_alpha * 100.0);
-                    if (weather_section(3, "Sky and fog",
-                                        "Fog overlay and swapped sky; works with or without weather.",
-                                        atmo_detail)) {
+                    char fog_detail[24], sky_detail[40];
+                    if (atmo_published && atmo.fog_on())
+                        std::snprintf(fog_detail, sizeof(fog_detail), "%.0f%%",
+                                      atmo.fog_alpha * 100.0);
+                    else
+                        std::snprintf(fog_detail, sizeof(fog_detail), "Off");
+                    std::snprintf(sky_detail, sizeof(sky_detail), "%s",
+                                  atmo_published && atmo.sky_on()
+                                      ? atmosphere::choice_label(sky_choice)
+                                      : "Map sky");
+                    if (tabs ? sub == 1
+                             : weather_section(
+                                   3, "Sky and fog",
+                                   "Fog overlay and swapped sky; works with or without weather.",
+                                   atmo_detail)) {
+                        if (tabs) {
+                            k::BeginColumns(30);
+                            k::SectionTitle("Fog", "Fog overlay; works with or without weather.",
+                                            fog_detail);
+                        }
                         k::VGap(10);
                         f::Greyed none(!atmo_published);
                         const double now = ImGui::GetTime();
@@ -7363,7 +7510,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 d.fog_hold_until = now + 1;
                         };
                         k::BeginRow(30, 6);
-                        k::Label("Fog", 76);
+                        k::Label(tabs ? "Colour" : "Fog", 76);
                         const float scale = k::Scale();
                         const ImRect swatch = k::Place(78, 30);
                         ImGui::SetCursorScreenPos(swatch.Min);
@@ -7406,6 +7553,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 py = std::max(4 * scale, swatch.Min.y - 6 * scale - ph);
                             if (px + pw > display.x - 4 * scale)
                                 px = std::max(4 * scale, display.x - pw - 4 * scale);
+                            if (studio_upward_drawer_)
+                                studio_popup_beside(rail_drawer_rects_[1], rail_drawer_rects_[6],
+                                                    rail_drawer_rects_[7], swatch, pw, ph, scale,
+                                                    px, py);
                             ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
                         }
                         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
@@ -7484,6 +7635,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                               EditorAction::SetFogClearIndoors);
                         k::ItemTooltip("Removes distance fog and volumetric ground fog inside "
                                        "roofed buildings using the map openness grid.");
+                        if (tabs) {
+                            k::NextColumn();
+                            k::SectionTitle("Sky",
+                                            "Swapped far sky; works with or without weather.",
+                                            sky_detail);
+                        }
                         k::VGap(10);
                         static const auto sky_labels = [] {
                             std::array<const char*, atmosphere::kSkyChoiceCount> out{};
@@ -7492,8 +7649,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             return out;
                         }();
                         int choice = int(sky_choice);
-                        if (row_dropdown("Sky", "##sky-choice", &choice, sky_labels.data(),
-                                         int(sky_labels.size()), false, 0, 76) &&
+                        if (row_dropdown(tabs ? "Image" : "Sky", "##sky-choice", &choice,
+                                         sky_labels.data(), int(sky_labels.size()), false, 0,
+                                         76) &&
                             unsigned(choice) != sky_choice)
                             d.send(EditorAction::SetSky, choice);
                         k::ItemTooltip("Replaces only the far sky. Custom image opens a file "
@@ -7592,6 +7750,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     py = std::max(4 * scale, tint_swatch.Min.y - 6 * scale - ph);
                                 if (px + pw > display.x - 4 * scale)
                                     px = std::max(4 * scale, display.x - pw - 4 * scale);
+                                if (studio_upward_drawer_)
+                                    studio_popup_beside(rail_drawer_rects_[1],
+                                                        rail_drawer_rects_[6],
+                                                        rail_drawer_rects_[7], tint_swatch, pw, ph,
+                                                        scale, px, py);
                                 ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
                             }
                             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
@@ -7736,9 +7899,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 d.sky_lock_dirty = false;
                             }
                         }
+                        if (tabs)
+                            k::EndColumns();
                     }
                 }
-                weather_split();
+                if (sub == 2)
+                    k::NextColumn();
+                else if (!tabs)
+                    weather_split();
                 {
                     const char* lens_detail = lens_published && lens.enabled
                                                   ? (raining ? "Rain on lens" : "Waiting for rain")
@@ -7790,6 +7958,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                     }
                 }
+                if (sub == 2)
+                    k::EndColumns();
             }
         }
         // Stop / restore | F7 Console closes a drawer once; it is never
@@ -7812,6 +7982,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             // replay duration read a replay's players and ticks.
             const bool pov = s.video_pov && !s.stage;
             k::BeginColumns(30);
+            const int sub = studio_deck_sub_;
+            if (sub <= 0) {
             k::SectionTitle("Preview and stills",
                             "Output folder and FFmpeg runtime: desktop Export tab.", "Video");
             k::VGap(15);
@@ -7846,7 +8018,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             } else
                 button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
                        finishing || s.playing || pov);
-            split();
+            if (sub == 0)
+                k::NextColumn();
+            else
+                split();
             char bitrate[32];
             std::snprintf(bitrate, sizeof(bitrate), "%u Mbps", s.video_bitrate_mbps);
             k::SectionTitle("Capture", nullptr, bitrate);
@@ -7907,9 +8082,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                   t::text_muted);
                 }
             }
-            k::VGap(15);
-            k::Divider();
-            k::NextColumn();
+            } // Capture
+            if (!studio_hide_footer_) {
+                k::VGap(15);
+                k::Divider();
+            }
+            if (sub < 0)
+                k::NextColumn();
+            if (sub != 0) {
             k::SectionTitle("Camera source", nullptr, "Export");
             k::VGap(15);
             if (!pov && !s.camera_count) {
@@ -7981,10 +8161,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::Notice("RenderLock (.crav) is for Replay mode.");
                 }
             }
+            } // Camera source
             dim.emplace(!live);
-            {
+            if (sub != 0) {
                 f::Inert inert(locked || s.playing);
-                split();
+                if (sub == 1)
+                    k::NextColumn();
+                else
+                    split();
                 k::SectionTitle("Capture layers", nullptr, "Color included");
                 k::VGap(15);
                 check("Depth master (.mov)", s.video_depth, EditorAction::SetVideoDepth);
@@ -8000,8 +8184,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
             k::EndColumns();
         }
-        k::VGap(15);
-        draw_kara_footer(s, false);
+        if (!studio_hide_footer_) {
+            k::VGap(15);
+            draw_kara_footer(s, false);
+        }
     }
     if (tab == 5) {
         const bool can = live && s.paused && !s.playing && !s.attach_preview &&

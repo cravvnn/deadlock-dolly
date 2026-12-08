@@ -299,21 +299,7 @@ if(WIN32)
         set_tests_properties(native_dx11_rail PROPERTIES TIMEOUT 30)
         add_test(NAME native_dx11_rail_hook COMMAND overlay_smoke --rail-hook-check)
         set_tests_properties(native_dx11_rail_hook PROPERTIES TIMEOUT 15)
-        add_test(NAME native_dx11_lite_campaths COMMAND overlay_smoke --screenshot-lite "${CMAKE_CURRENT_BINARY_DIR}/lite-campaths-test.ppm")
-        set_tests_properties(native_dx11_lite_campaths PROPERTIES TIMEOUT 45)
         set_tests_properties(native_dx11_overlay_smoke PROPERTIES TIMEOUT 45)
-        # Production-renderer layout checks use a non-activating off-screen
-        # window, and keep generated pixels inside the build directory.
-        foreach(layout IN ITEMS compact empty paged)
-            add_test(NAME native_dx11_layout_${layout}
-                COMMAND overlay_smoke --screenshot "${CMAKE_CURRENT_BINARY_DIR}/layout-${layout}.ppm")
-            set_tests_properties(native_dx11_layout_${layout} PROPERTIES TIMEOUT 45
-                ENVIRONMENT "DOLLY_UI_TEST_HIDDEN=1;DOLLY_UI_TEST_LAYOUT=1;DOLLY_UI_TEST_WIDTH=640;DOLLY_UI_TEST_HEIGHT=480;DOLLY_UI_TEST_CAMERAS=64")
-        endforeach()
-        set_tests_properties(native_dx11_layout_empty PROPERTIES
-            ENVIRONMENT "DOLLY_UI_TEST_HIDDEN=1;DOLLY_UI_TEST_LAYOUT=1;DOLLY_UI_TEST_WIDTH=640;DOLLY_UI_TEST_HEIGHT=480;DOLLY_UI_TEST_CAMERAS=0")
-        set_tests_properties(native_dx11_layout_paged PROPERTIES
-            ENVIRONMENT "DOLLY_UI_TEST_HIDDEN=1;DOLLY_UI_TEST_LAYOUT=1;DOLLY_UI_TEST_WIDTH=1280;DOLLY_UI_TEST_HEIGHT=720;DOLLY_UI_TEST_CAMERAS=64")
         # CI runners lack the GPU/Media Foundation hardware to encode MP4s.
         # Skip this test in CI, but keep it registered for local development.
         # Quote the expansion: an undefined $ENV{CI} must stay a valid argument.

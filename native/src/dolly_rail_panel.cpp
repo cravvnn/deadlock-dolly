@@ -27,7 +27,7 @@ void OverlayPanel::remap_panel_colors(ImGuiStyle& style) const {
 template <class Controls>
 void OverlayPanel::draw_rail_picker(const EditorSnapshot& state, float bar_offset,
                                     Controls&& controls) {
-    if (!rail_enabled_ || !rail_font_) {
+    if (!rail_font_) {
         controls();
         return;
     }

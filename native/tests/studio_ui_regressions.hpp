@@ -303,17 +303,33 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
     layout_clean("light");
     capture("studio_light_selected");
 
-    // 5. Kara's drawers open upward from the strip and hug their bodies.
+    // 5. Kara's drawers open upward from the strip, stay compact (<= 400 px),
+    //    and hold one fixed height across their handle-bar sub-tabs.
     select(0);
+    static constexpr int kSubCounts[7]{3, 0, 0, 2, 2, 0, 3};
     for (int tab : {0, 3, 6, 4}) {
         panel.set_studio_drawer_tab(tab);
+        panel.set_studio_deck_page(tab, 0);
         settle(30);
         const ImVec4 drawer = panel.studio_rect(4), strip = panel.studio_rect(3);
+        const float h0 = drawer.w - drawer.y;
         require(!empty(drawer), "Studio: an upward drawer did not open");
         require(drawer.w <= strip.y + .5f, "Studio: an upward drawer covers the tool strip");
         require(drawer.y >= 0, "Studio: an upward drawer leaves the screen");
+        require(h0 <= 401.0f * s, "Studio: an upward drawer rose past the 400 px deck cap");
         const char* names[]{"camera", "", "", "look", "export", "", "weather"};
         capture((std::string("studio_drawer_") + names[tab]).c_str());
+        for (int sub = 1; sub < kSubCounts[tab]; ++sub) {
+            panel.set_studio_deck_page(tab, sub);
+            settle(8);
+            const ImVec4 page_rect = panel.studio_rect(4);
+            require(!empty(page_rect), "Studio: tabbed drawer page failed to render");
+            require(std::abs((page_rect.w - page_rect.y) - h0) <= 1.5f,
+                    "Studio: switching sub-tabs moved the handle bar height");
+            require(page_rect.w <= strip.y + .5f && page_rect.y >= 0,
+                    "Studio: tabbed drawer page left valid bounds");
+        }
+        panel.set_studio_deck_page(tab, 0);
     }
     panel.set_studio_drawer_tab(-1);
     settle(4);
