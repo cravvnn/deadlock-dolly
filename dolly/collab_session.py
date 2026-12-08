@@ -788,6 +788,7 @@ class CollabSession:
         self._next_batch = 0
         self._pending_project = None
         self._synced_project = None
+        self._synced_anim_idle: dict | None = None
         self._last_sync_at = -1e9
         self._applying_remote = False
         self.follow_peer_id = 0
@@ -805,8 +806,10 @@ class CollabSession:
         self._share_url = ""
         # True Follow: this user's own timeline while a followed peer's is shown.
         self._own_timeline_backup: dict | None = None
+        self._own_idle_backup: dict | None = None
         self._mirror_peer = 0
         self._mirror_applied: tuple | None = None
+        self._mirror_idle_shown: dict | None = None
         self._mirror_snapshots: list[dict] = []
         self._mirror_suspended = 0
         self._push_seq_seen: int | None = None
@@ -1250,6 +1253,19 @@ class CollabSession:
             return replace(project, **self._own_timeline_backup)
         return project
 
+    def _own_idle_meta(self) -> dict | None:
+        """This user's empty-timeline settings (``{"duration_s", "loop"}``) when set."""
+        raw = (self._own_idle_backup if self._mirror_peer and self._own_idle_backup is not None
+               else getattr(self.app, "_anim_idle", None) if self.app is not None else None)
+        if not isinstance(raw, dict) or not raw:
+            return None
+        from . import anim_timeline
+        try:
+            duration, loop = anim_timeline.idle_settings(raw)
+        except (TypeError, ValueError):
+            return None
+        return {"duration_s": duration, "loop": bool(loop)}
+
     def _local_flat(self, project) -> dict:
         """What the room should hold after this user's edits in ``project``.
 
@@ -1261,7 +1277,12 @@ class CollabSession:
         flat = shared_flat(project_to_flat(project, map_name=meta.get("map_name", ""),
                                            map_events_paused=bool(meta.get("map_events_paused", False))))
         if self.peer_id:
-            flat.update(timeline_to_owner(timeline_flat(self._own_timeline_project(project)), self.peer_id))
+            own = timeline_flat(self._own_timeline_project(project))
+            if "anim_meta" not in own:
+                idle = self._own_idle_meta()
+                if idle is not None:
+                    own["anim_meta"] = idle
+            flat.update(timeline_to_owner(own, self.peer_id))
         for key, value in self._last_flat.items():
             if key not in flat and not is_shared_key(key) and cp.timeline_owner(key) != self.peer_id:
                 flat[key] = value
@@ -1290,6 +1311,7 @@ class CollabSession:
             return
         self._last_sync_at = self.clock()
         self._synced_project = project
+        self._synced_anim_idle = self._own_idle_meta()
         changes = {key: value for key, value in diff_flat(self._last_flat, self._local_flat(project)).items()
                    if cp.may_write_key(key, self.peer_id, self.role)}
         if not changes:
@@ -1729,17 +1751,44 @@ class CollabSession:
             return 0
         return self.follow_peer_id
 
+    def _peer_idle_meta(self, peer_id: int, items: Mapping) -> dict | None:
+        """Validated ``{"duration_s", "loop"}`` for a mirrored or copied empty timeline."""
+        from . import anim_timeline
+        meta = items.get("anim_meta")
+        if isinstance(meta, dict):
+            try:
+                duration, loop = anim_timeline.idle_settings(meta)
+                return {"duration_s": duration, "loop": bool(loop)}
+            except (TypeError, ValueError):
+                pass
+        with self._lock:
+            info = dict(self.presence.get(int(peer_id)) or {})
+        dur = cp.clamp_seconds(info.get("duration_s"))
+        if dur and dur >= anim_timeline.DURATION_MIN:
+            try:
+                duration, loop = anim_timeline.idle_settings(
+                    {"duration_s": min(dur, anim_timeline.DURATION_MAX), "loop": bool(info.get("loop", True))})
+                return {"duration_s": duration, "loop": bool(loop)}
+            except (TypeError, ValueError):
+                pass
+        return None
+
     def _update_mirror(self) -> None:
         """Start, switch or end True Follow's timeline mirror to match the follow state."""
         target = self._mirror_target() if self.app is not None else 0
         if target == self._mirror_peer:
-            if target and self._mirror_applied is not None and self._mirror_fields() != self._mirror_applied:
-                self._apply_mirror()   # Undo or the desktop replaced the shown timeline
+            if target and self._mirror_applied is not None:
+                items = owned_timeline(self._last_flat, target)
+                want_idle = self._peer_idle_meta(target, items)
+                if self._mirror_fields() != self._mirror_applied or want_idle != self._mirror_idle_shown:
+                    self._apply_mirror()   # Undo, desktop, or peer duration/loop changed
             return
         if self._mirror_peer:
             self._restore_own_timeline()
         if target and getattr(self.app, "project", None) is not None:
             self._own_timeline_backup = timeline_snapshot(self.app.project)
+            raw_idle = getattr(self.app, "_anim_idle", None)
+            self._own_idle_backup = dict(raw_idle) if isinstance(raw_idle, dict) else None
             self._mirror_peer = target
             self._mirror_snapshots = []
             self._apply_mirror()
@@ -1753,11 +1802,16 @@ class CollabSession:
         app = self.app
         if app is None or not self._mirror_peer:
             return
+        items = owned_timeline(self._last_flat, self._mirror_peer)
         try:
-            fields = timeline_fields_from_items(app.project, owned_timeline(self._last_flat, self._mirror_peer))
+            fields = timeline_fields_from_items(app.project, items)
         except (ValueError, TypeError, KeyError) as exc:
             LOG.warning("collab: could not show %s's timeline: %s", self.mirror_peer_name(), exc)
             return
+        mirrored_idle = self._peer_idle_meta(self._mirror_peer, items)
+        if not fields.get("anim_timeline"):
+            app._anim_idle = dict(mirrored_idle) if mirrored_idle is not None else None
+        self._mirror_idle_shown = mirrored_idle
         project = replace(app.project, **fields)
         snapshot = timeline_snapshot(project)
         if snapshot not in self._mirror_snapshots:
@@ -1768,14 +1822,17 @@ class CollabSession:
     def _restore_own_timeline(self) -> None:
         """End the mirror: put this user's own timeline back (and into any Undo state
         recorded while the followed peer's timeline was shown)."""
-        backup, mirrors = self._own_timeline_backup, self._mirror_snapshots
+        backup, idle_backup, mirrors = self._own_timeline_backup, self._own_idle_backup, self._mirror_snapshots
         self._mirror_peer = 0
         self._own_timeline_backup = None
+        self._own_idle_backup = None
         self._mirror_applied = None
+        self._mirror_idle_shown = None
         self._mirror_snapshots = []
         app = self.app
         if backup is None or app is None or getattr(app, "project", None) is None:
             return
+        app._anim_idle = dict(idle_backup) if isinstance(idle_backup, dict) else None
         history = getattr(app, "shot_history", None)
         if mirrors and history is not None and hasattr(history, "rebase"):
             def own(state):
@@ -1805,6 +1862,10 @@ class CollabSession:
             self._mirror_suspended = self.follow_peer_id
             self._restore_own_timeline()
         fields = timeline_fields_from_items(app.project, items)
+        if not fields.get("anim_timeline"):
+            copied_idle = self._peer_idle_meta(peer_id, items)
+            if copied_idle is not None:
+                app._anim_idle = dict(copied_idle)
         project = replace(app.project, **fields)
         history = getattr(app, "shot_history", None)
         if history is not None and hasattr(history, "record"):
@@ -1885,7 +1946,9 @@ class CollabSession:
         self._drain_events()
         if self.connected:
             current = getattr(self.app, "project", None) if self.app is not None else None
-            if current is not None and current is not self._synced_project and not self._applying_remote:
+            idle_now = self._own_idle_meta()
+            if (current is not None and not self._applying_remote
+                    and (current is not self._synced_project or idle_now != self._synced_anim_idle)):
                 self._pending_project = current
             if self._pending_project is not None and now - self._last_sync_at >= self.SYNC_INTERVAL_S:
                 self._flush_local()

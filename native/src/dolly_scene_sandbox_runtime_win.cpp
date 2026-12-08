@@ -752,6 +752,7 @@ double gAnimLoopStart = 0.0;       // guarded
 double gAnimLoopEnd = 0.0;         // guarded
 bool gAnimScrubbing = false;   // a live playhead drag (guarded)
 double gAnimScrubTime = 0.0;   // guarded
+double gAnimScrubDuration = 0.0; // >0 while Collab mirrors a longer peer timeline (guarded)
 AnimClock gAnimClockOut{};     // guarded
 // Game thread: the timeline time this tick and the publication whose
 // playhead it last adopted.
@@ -3453,12 +3454,13 @@ void advance_anim_clock(const StageStep& step) noexcept {
         gAppliedAnimRevision = revision;
     }
     bool playing = false, scrubbing = false, restart = false, loop_range = false;
-    double scrub = 0.0, loop_in = 0.0, loop_out = 0.0;
+    double scrub = 0.0, scrub_duration = 0.0, loop_in = 0.0, loop_out = 0.0;
     {
         std::lock_guard<std::mutex> lock(gAnimMutex);
         playing = gAnimPlaying;
         scrubbing = gAnimScrubbing;
         scrub = gAnimScrubTime;
+        scrub_duration = gAnimScrubDuration;
         restart = gAnimRestart;
         loop_range = gAnimLoopRangeActive;
         loop_in = gAnimLoopStart;
@@ -3509,7 +3511,9 @@ void advance_anim_clock(const StageStep& step) noexcept {
     if (shot_live) {
         gAnimTime = anim::seek_time(shot, duration, gAnim->loop);
     } else if (scrubbing) {
-        gAnimTime = anim::seek_time(scrub, duration, gAnim->loop);
+        gAnimTime = scrub_duration > 0.0
+                        ? std::clamp(scrub, 0.0, std::max(duration, scrub_duration))
+                        : anim::seek_time(scrub, duration, gAnim->loop);
     } else if (step.moving) {
         bool ended = false;
         gAnimTime = anim::advance_playback_range(gAnimTime, step.replay, eff_start, eff_end,
@@ -3549,6 +3553,7 @@ void reset_anim_transport() noexcept {
     gAnimPlaying = false;
     gAnimRestart = false;
     gAnimScrubbing = false;
+    gAnimScrubDuration = 0.0;
     gAnimClockOut.playing = gAnimClockOut.scrubbing = gAnimClockOut.replay = false;
 }
 
@@ -5236,12 +5241,15 @@ void set_anim_loop_range(bool active, double start, double end) noexcept {
     }
 }
 
-void set_anim_scrub(double time) noexcept {
+void set_anim_scrub(double time, double duration_override) noexcept {
     if (!std::isfinite(time))
         return;
     std::lock_guard<std::mutex> lock(gAnimMutex);
     gAnimScrubbing = true;
     gAnimScrubTime = std::max(0.0, time);
+    gAnimScrubDuration = std::isfinite(duration_override) && duration_override > 0.0
+                             ? duration_override
+                             : 0.0;
     gAnimClockOut.time = gAnimScrubTime;
     gAnimClockOut.scrubbing = true;
 }
@@ -5249,6 +5257,7 @@ void set_anim_scrub(double time) noexcept {
 void clear_anim_scrub() noexcept {
     std::lock_guard<std::mutex> lock(gAnimMutex);
     gAnimScrubbing = false;
+    gAnimScrubDuration = 0.0;
     gAnimClockOut.scrubbing = false;
 }
 

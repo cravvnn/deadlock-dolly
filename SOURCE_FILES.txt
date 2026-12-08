@@ -1,7 +1,9 @@
+
 # Bounded worker cleanup, still PNG and preset publication.
 # Explicit clean source export; no replays, personal settings or game DLLs.
 # Maintained source models and development-only checker.
 # Owned replay, helper and scratch publication models.
+# Stage Mode multi-user collaboration, native presence UI, TLA+ model, and Cloudflare DO relay.
 .clang-format
 .gitattributes
 .github/CODEOWNERS
@@ -277,6 +279,8 @@ docs/RELEASE_NOTES_0.7.77-beta.md
 docs/RELEASE_NOTES_0.7.8-beta.md
 docs/RELEASE_NOTES_0.7.9-beta.md
 docs/RELEASE_NOTES_0.8.0-beta.md
+docs/RELEASE_NOTES_0.8.10-beta.md
+docs/RELEASE_NOTES_0.8.11-beta.md
 docs/RELEASE_NOTES_0.8.2-beta.md
 docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
@@ -285,8 +289,6 @@ docs/RELEASE_NOTES_0.8.6-beta.md
 docs/RELEASE_NOTES_0.8.7-beta.md
 docs/RELEASE_NOTES_0.8.8-beta.md
 docs/RELEASE_NOTES_0.8.9-beta.md
-docs/RELEASE_NOTES_0.8.10-beta.md
-docs/RELEASE_NOTES_0.8.11-beta.md
 docs/SCREENSHOTS.md
 docs/SUPPORTED_CAMERA_CVARS.json
 docs/SUPPORTED_CAMERA_CVARS.md
@@ -382,6 +384,9 @@ dolly/CleanupWorkerApi.tla
 dolly/CloseFlow.cfg
 dolly/CloseFlow.mutants.json
 dolly/CloseFlow.tla
+dolly/CollabRoom.cfg
+dolly/CollabRoom.mutants.json
+dolly/CollabRoom.tla
 dolly/ConfigMode.cfg
 dolly/ConfigMode.mutants.json
 dolly/ConfigMode.tla
@@ -645,6 +650,12 @@ dolly/camera_export.py
 dolly/capture_estimate.py
 dolly/cinema.py
 dolly/clip_audio.py
+dolly/collab_crdt.py
+dolly/collab_protocol.py
+dolly/collab_session.py
+dolly/collab_ui.py
+dolly/collab_wire.py
+dolly/collab_ws.py
 dolly/compatibility.py
 dolly/console.py
 dolly/controller.py
@@ -729,12 +740,12 @@ dolly/path.py
 dolly/paused_flight.py
 dolly/playback.py
 dolly/player_encode.py
-dolly/process_job.py
 dolly/player_layer.py
 dolly/player_pixels.py
 dolly/player_scratch.py
 dolly/pose_library.py
 dolly/preload.py
+dolly/process_job.py
 dolly/release_launcher.py
 dolly/release_notes.py
 dolly/replay_camera.py
@@ -872,6 +883,7 @@ native/include/dolly_capture_timing.hpp
 native/include/dolly_cinema.hpp
 native/include/dolly_clip_browse.hpp
 native/include/dolly_clip_service.hpp
+native/include/dolly_collab_wire.hpp
 native/include/dolly_confetti.hpp
 native/include/dolly_depth.hpp
 native/include/dolly_depth_live.hpp
@@ -1117,6 +1129,7 @@ native/src/dolly_clip_browse.cpp
 native/src/dolly_clip_popup.cpp
 native/src/dolly_clip_service.cpp
 native/src/dolly_clip_ui.hpp
+native/src/dolly_collab_ui.cpp
 native/src/dolly_compat_generated.hpp
 native/src/dolly_compat_runtime.hpp
 native/src/dolly_confetti.cpp
@@ -1191,6 +1204,7 @@ native/src/dolly_source2_kv3.hpp
 native/src/dolly_stage_fx.cpp
 native/src/dolly_stage_fx_meta.cpp
 native/src/dolly_stage_fx_runtime_win.cpp
+native/src/dolly_studio_kit.hpp
 native/src/dolly_studio_panel.cpp
 native/src/dolly_ui_layout.cpp
 native/src/dolly_ui_storage.cpp
@@ -1228,6 +1242,8 @@ native/tests/capture_estimate_tests.cpp
 native/tests/cinema_tests.cpp
 native/tests/clip_browse_tests.cpp
 native/tests/clip_service_tests.cpp
+native/tests/collab_ui_regressions.hpp
+native/tests/collab_wire_tests.cpp
 native/tests/compat_locator_tests.cpp
 native/tests/definitions_tests.cpp
 native/tests/depth_live_tests.cpp
@@ -1341,6 +1357,19 @@ packaging/Portable_Start_Here.txt
 packaging/bootstrap_entrypoint.py
 packaging/dolly.spec
 packaging/entrypoint.py
+relay/.gitignore
+relay/README.md
+relay/package-lock.json
+relay/package.json
+relay/src/index.ts
+relay/src/protocol.ts
+relay/src/room.ts
+relay/tests/room.test.ts
+relay/tests/stubs/cloudflare-workers.ts
+relay/tests/stubs/node-shims.d.ts
+relay/tsconfig.json
+relay/vitest.config.ts
+relay/wrangler.toml
 requirements-build.txt
 tests/camera_modes.py
 tests/core_helpers.py
@@ -1370,6 +1399,10 @@ tests/test_capture_completion.py
 tests/test_capture_estimate.py
 tests/test_cinema.py
 tests/test_cinematic_prepare_failure.py
+tests/test_collab_completeness.py
+tests/test_collab_crdt.py
+tests/test_collab_session.py
+tests/test_collab_ws.py
 tests/test_completion_boundaries.py
 tests/test_console_resilience.py
 tests/test_controls_scene_builder.py
@@ -1397,6 +1430,7 @@ tests/test_numeric_boundaries.py
 tests/test_output_ownership.py
 tests/test_player_scratch.py
 tests/test_pose_library.py
+tests/test_process_job.py
 tests/test_recorder_updater.py
 tests/test_recovery_updater_boundaries.py
 tests/test_replay_player_focus.py
@@ -1412,7 +1446,6 @@ tests/test_rig_appearance.py
 tests/test_rig_pose.py
 tests/test_scene_anim_integration.py
 tests/test_scene_appearance.py
-tests/test_process_job.py
 tests/test_scene_builder_keys.py
 tests/test_scene_sandbox_ui.py
 tests/test_scene_sandbox_wire.py
@@ -1672,35 +1705,3 @@ tools/tla/modules/RecorderApi.tla
 tools/tla/package-lock.json
 tools/tla/package.json
 tools/update_game.py
-
-# Stage Mode multi-user collaboration, native presence UI, TLA+ model, and Cloudflare DO relay.
-dolly/CollabRoom.cfg
-dolly/CollabRoom.mutants.json
-dolly/CollabRoom.tla
-dolly/collab_crdt.py
-dolly/collab_protocol.py
-dolly/collab_session.py
-dolly/collab_ui.py
-dolly/collab_wire.py
-dolly/collab_ws.py
-native/include/dolly_collab_wire.hpp
-native/src/dolly_collab_ui.cpp
-native/src/dolly_studio_kit.hpp
-native/tests/collab_ui_regressions.hpp
-native/tests/collab_wire_tests.cpp
-relay/.gitignore
-relay/README.md
-relay/package-lock.json
-relay/package.json
-relay/src/index.ts
-relay/src/protocol.ts
-relay/src/room.ts
-relay/tests/room.test.ts
-relay/tests/stubs/cloudflare-workers.ts
-relay/tests/stubs/node-shims.d.ts
-relay/tsconfig.json
-relay/vitest.config.ts
-relay/wrangler.toml
-tests/test_collab_crdt.py
-tests/test_collab_session.py
-tests/test_collab_ws.py

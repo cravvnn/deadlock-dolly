@@ -495,7 +495,7 @@ void OverlayPanel::update_collab_timeline(const EditorSnapshot& state) {
         else
             m.mirror_time += drift * (1.0 - std::exp(-dt / (playing ? 0.3 : 0.06)));
         m.mirror_time = wrap(m.mirror_time);
-        sr::set_anim_scrub(m.mirror_time);
+        sr::set_anim_scrub(m.mirror_time, duration > 0.0 ? duration : std::max(m.mirror_time, 1.0));
         return;
     }
     // Leading: publish this editor's own playback and clean-view (Guides off)

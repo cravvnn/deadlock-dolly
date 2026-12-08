@@ -900,7 +900,7 @@
     },
     {
       "path": "dolly/collab_session.py",
-      "sha256": "e432bae9695c9326ca4461d521020e1a305f26b2ae51e393e49e83e09b13315a",
+      "sha256": "6754cdd9d2c6a89e35e0118c8a08a866deb287e3c3d88dd37ed52608587eec7a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -2149,7 +2149,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "5f4174ae655e2040f0ddcb12ce913213f86ebc2515e0b2ea53629c0fa03551bb",
+      "sha256": "d3e65ac43b5f0f042534ec17203e6f52cf90b55fe3cb79a36b7985ad0a9e1892",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3261,7 +3261,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "4157699175c250269f0aa4327fec76f33aa4d39e2d19415bfeeb5f9b45846a53",
+      "sha256": "284104583502cd02cbb44f076681e0b33c5781870133577d0cacf5a8950e5a95",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -10488,7 +10488,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
-      "sha256": "9466e70a54617f9bd7bfb969db555830c2f30cb414b2a7ef24ca74951263fbfa",
+      "sha256": "a090aa974da384276394d8e287bf58d0c7b66ba05cfb67658d7ce041314b3032",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11166,7 +11166,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "a080fb2edf484bc00c0b3cd20484c2ff1897375af6d142f3166460904cb3b120",
+      "sha256": "7b5f1c6b823eb92f92c361f6072c30ff724c011ae1b54aba05f94b670f4e6522",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11530,7 +11530,7 @@
     },
     {
       "path": "native/src/dolly_collab_ui.cpp",
-      "sha256": "f63a058eac61f8bde0dd22397194a02482a956357556740573878d5ebc7a7000",
+      "sha256": "f1fd5b5958891eaf708bab4b6e8a69b5241868ee7e50c77fb7d3c028281373f5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13611,7 +13611,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "303477c81693d26dbda112f311ff843e99aab716c519c88da298a017055d4a84",
+      "sha256": "d11cff663cc66063c38fa0644a845816ed41adc3719ef372e4bd5d66c87fb053",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13897,7 +13897,7 @@
     },
     {
       "path": "native/src/dolly_studio_panel.cpp",
-      "sha256": "0e8e23ce74404772ce46f0ab6fccec41e7e3899ae911c303100ab8e6c2ee1d7f",
+      "sha256": "7f87677153c154bcbe12d1a6c57c6aec6ca96762d980818ca0b0d5b7f425cc84",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15997,7 +15997,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "4157699175c250269f0aa4327fec76f33aa4d39e2d19415bfeeb5f9b45846a53"
+      "owner_utf8_lf_sha256": "284104583502cd02cbb44f076681e0b33c5781870133577d0cacf5a8950e5a95"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -16070,7 +16070,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "4157699175c250269f0aa4327fec76f33aa4d39e2d19415bfeeb5f9b45846a53"
+      "owner_utf8_lf_sha256": "284104583502cd02cbb44f076681e0b33c5781870133577d0cacf5a8950e5a95"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -16410,7 +16410,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "4157699175c250269f0aa4327fec76f33aa4d39e2d19415bfeeb5f9b45846a53"
+      "owner_utf8_lf_sha256": "284104583502cd02cbb44f076681e0b33c5781870133577d0cacf5a8950e5a95"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -24227,6 +24227,11 @@
     {
       "path": "tests/test_cinematic_prepare_failure.py",
       "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_collab_completeness.py",
+      "category": "verification/test asset",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {

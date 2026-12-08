@@ -1114,10 +1114,12 @@ void set_anim_loop_range(bool active, double start, double end) noexcept {
     anim_loop_in_stub = start;
     anim_loop_out_stub = end;
 }
-void set_anim_scrub(double time) noexcept {
+void set_anim_scrub(double time, double duration_override) noexcept {
     ++anim_scrub_sets;
     anim_clock_stub.scrubbing = true;
     anim_clock_stub.time = time;
+    if (duration_override > 0.0)
+        anim_clock_stub.duration = duration_override;
 }
 void clear_anim_scrub() noexcept {
     ++anim_scrub_clears;

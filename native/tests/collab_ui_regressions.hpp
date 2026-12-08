@@ -631,6 +631,20 @@ static void collab_ui_regressions(const char* output) {
         settle(2);
         require(!panel.camera_preview_clean(),
                 "Collab: clearing Alex's clean_view did not restore follower guides");
+        // Followed peer on a 30s timeline playing at 22s (longer than local 8s DLYANM01):
+        // the mirrored scrub clock adopts 22s and 30s duration instead of wrapping to 2s/6s.
+        follow->peers[1].duration_s = 30.0f;
+        follow->peers[1].playhead_s = 22.0f;
+        follow->peers[1].timeline_flags &= ~dolly::kPeerTlLoop;
+        settle(4);
+        require(sr::anim_clock_stub.time >= 21.5 && sr::anim_clock_stub.time <= 23.0 &&
+                    sr::anim_clock_stub.duration == 30.0,
+                "Collab: mirroring 22s on a 30s peer timeline wrapped against local duration");
+        // Restore Alex's 8s playback fixture before capturing.
+        follow->peers[1].duration_s = 8.0f;
+        follow->peers[1].playhead_s = 3.0f;
+        follow->peers[1].timeline_flags |= dolly::kPeerTlLoop;
+        settle(4);
         // The clock keeps moving smoothly frame to frame at 1x.
         const double before = sr::anim_clock_stub.time;
         settle(6);

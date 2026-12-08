@@ -1754,24 +1754,36 @@ void OverlayPanel::draw_studio_whisper(const EditorSnapshot& state) {
 
     const auto timeline = editor_scene_anim_snapshot();
     const sr::AnimClock clock = sr::anim_clock();
-    const float duration = timeline ? timeline->duration : anim::kDurationDefault;
+    const auto collab_snap = collab_tl_.mirroring ? editor_collab_snapshot() : nullptr;
+    const CollabPeer* mirror_peer =
+        collab_snap && collab_snap->mirroring_timeline()
+            ? collab_snap->find(collab_snap->follow_peer_id)
+            : nullptr;
+    const bool mirroring = mirror_peer != nullptr;
+    const float duration =
+        mirroring && mirror_peer->duration_s > 0.0f
+            ? mirror_peer->duration_s
+            : (timeline ? timeline->duration : anim::kDurationDefault);
+    const bool playing_shown = mirroring ? mirror_peer->playing() : clock.playing;
     const double now = clock.active ? clock.time : (timeline ? double(timeline->playhead) : 0.0);
 
-    // Play / Pause: Kara's primary button, as a glyph.
+    // Play / Pause: Kara's primary button, as a glyph (read-only while mirroring a peer).
     {
         const ImVec2 p0(x, cy - 13.0f * s), p1(x + 34.0f * s, cy + 13.0f * s);
         const Press play = press("##whisper-play", p0, ImVec2(p1.x - p0.x, p1.y - p0.y));
         dl->AddRectFilled(p0, p1,
-                          t::U32(play.held      ? t::accent_pressed
+                          t::U32(mirroring      ? t::button_default
+                                 : play.held    ? t::accent_pressed
                                  : play.hovered ? t::accent_hover
                                                 : t::accent_default),
                           4.0f * s);
-        icon(dl, clock.playing ? Ico::Pause : Ico::Play, ImVec2((p0.x + p1.x) * .5f, cy), s,
-             t::U32(t::text_on_accent));
-        if (play.clicked)
+        icon(dl, playing_shown ? Ico::Pause : Ico::Play, ImVec2((p0.x + p1.x) * .5f, cy), s,
+             t::U32(mirroring ? t::text_muted : t::text_on_accent));
+        if (play.clicked && !mirroring)
             sr::set_anim_playing(!clock.playing);
         if (play.hovered)
-            k::ShowTooltip(clock.playing ? "Pause the Anim timeline." : "Play the Anim timeline.");
+            k::ShowTooltip(mirroring ? "Viewing followed peer's timeline — click Stop to control playback."
+                                     : (clock.playing ? "Pause the Anim timeline." : "Play the Anim timeline."));
         x = p1.x + 12.0f * s;
     }
 
@@ -1822,7 +1834,7 @@ void OverlayPanel::draw_studio_whisper(const EditorSnapshot& state) {
                               t::U32(t::accent_default), 2.0f * s);
         dl->AddCircleFilled(ImVec2(thumb, cy), (scrub.hovered || scrub.held ? 6.5f : 6.0f) * s,
                             t::U32(t::text_primary), 32);
-        if (scrub.held && duration > 1e-4f) {
+        if (scrub.held && !mirroring && duration > 1e-4f) {
             const double seek =
                 std::clamp(double((io.MousePos.x - track_x0) / track_w) * double(duration), 0.0,
                            double(duration));

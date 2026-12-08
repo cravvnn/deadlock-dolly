@@ -683,8 +683,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                 camera_list.total == camera_count &&
                                 camera_list.total == state.camera_count &&
                                 graph->project_revision() == camera_list.revision;
-    const float duration = timeline ? timeline->duration : anim::kDurationDefault;
-    const bool loop = timeline ? timeline->loop : true;
+    const auto collab_snap = collab_tl_.mirroring ? editor_collab_snapshot() : nullptr;
+    const CollabPeer* mirror_peer =
+        collab_snap && collab_snap->mirroring_timeline()
+            ? collab_snap->find(collab_snap->follow_peer_id)
+            : nullptr;
+    const float duration =
+        mirror_peer && mirror_peer->duration_s > 0.0f
+            ? mirror_peer->duration_s
+            : (timeline ? timeline->duration : anim::kDurationDefault);
+    const bool loop = mirror_peer ? mirror_peer->looping() : (timeline ? timeline->loop : true);
     // Play repeats (Loop on) or stops at the end of the longest animation
     // (including Stage FX cues and Camera Cuts), not the duration's empty tail;
     // the playhead still scrubs the whole duration.

@@ -7610,8 +7610,16 @@ class DollyApp:
         pose = _live_camera_pose(self)
         if pose is None:
             return None
-        keys = self.project.keyframes
-        fov = keys[-1].fov if keys else 90.0
+        fov = None
+        try:
+            live_fov = float((self._collab_bridge.status() or {}).get("applied_fov", 0.0))
+            if math.isfinite(live_fov) and 1.0 < live_fov < 179.0:
+                fov = live_fov
+        except Exception:
+            fov = None
+        if fov is None:
+            keys = self.project.keyframes
+            fov = keys[-1].fov if keys else 90.0
         return [*pose[0], *pose[1], fov]
 
     def _collab_move_camera(self, pose, force=False):

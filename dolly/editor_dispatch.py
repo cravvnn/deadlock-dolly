@@ -27,7 +27,10 @@ import copy
 import logging
 import math
 import time
-from .editor_wire import ATTACH_OFFSET_LIMIT, DOF_ACTIONS
+from .editor_wire import (
+    ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CINEMA_ACTIONS, DOF_ACTIONS,
+    LENS_ACTIONS, SCENE_APPEARANCE_EXTRA_ACTIONS, STAGE_SETTING_ACTIONS, SURFACE_ACTIONS,
+)
 from .native_effects import model_token
 from .path import AttachKey, channel_value
 from .video_export import BITRATE_PRESETS
@@ -3157,8 +3160,11 @@ _COLLAB_LOCAL_OPS = {"scene_anim_timeline": frozenset({1, 3}), "scene_anim_camer
 # namespaces: a Viewer may not run them either.
 _COLLAB_CAMERA_ACTIONS = frozenset({
     "capture", "replace", "delete_camera", "clear_camera_path", "reset_camera_path", "set_camera_time",
-    "set_camera_roll", "set_camera_curve_value", "set_camera_position_tangents", "set_camera_ease",
-    "set_framing", "undo_shot", "redo_shot",
+    "set_camera_roll", "set_camera_position", "set_camera_curve_value", "set_camera_position_tangents",
+    "set_camera_ease", "set_framing", "undo_shot", "redo_shot",
+    "set_attach_target", "set_attach_point", "set_attach_offsets", "set_attach_smoothing",
+    "set_attach_hide", "attach_cycle_target", "attach_cycle_point", "attach_reset",
+    "attach_snap", "set_attach_bone", "set_source_blend", "set_attach_vertical_aim_lock",
 })
 # Upward-drawer controls (Export, Look, Camera guides/targets) refused for a
 # read-only Viewer so a guest cannot start an export or mutate look settings.
@@ -3171,9 +3177,12 @@ _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "set_video_ae_camera", "set_video_usd_camera", "set_video_sfx_ref",
     "set_framing_guide", "set_camera_look_at", "set_camera_focus_target",
     "set_citadel_dof_enabled", "set_citadel_dof_sensor_size", "set_citadel_dof_focus_distance",
+    "set_particle_preset", "set_particle_intensity", "set_confetti_enabled",
+    "set_confetti_spawn_height", "set_confetti_despawn_on_ground", "set_debug_view",
     "toggle_citadel_glow", "toggle_healthbars", "near_player_opacity_fix",
     "destroy_ragdolls", "reshade",
-}) | frozenset(DOF_ACTIONS)
+}) | frozenset(DOF_ACTIONS) | frozenset(CINEMA_ACTIONS) | frozenset(LENS_ACTIONS) \
+   | frozenset(STAGE_SETTING_ACTIONS) | frozenset(SCENE_APPEARANCE_EXTRA_ACTIONS)
 # Actions that change one placed object (``value`` is its index): refused while
 # another peer holds that object's lock. ``scene_sandbox_attach`` packs its
 # indices and is handled on its own; ``scene_sandbox_clear_all`` is refused while
@@ -3210,7 +3219,8 @@ def collab_stage_edit(action, event=None) -> bool:
     if action in _COLLAB_LOCAL_OPS:
         return _event_op(event) not in _COLLAB_LOCAL_OPS[action]
     return (action.startswith(("scene_sandbox_", "scene_anim_", "object_"))
-            or action in WEATHER_FIELDS or action in ATMOSPHERE_ACTIONS)
+            or action in WEATHER_FIELDS or action in SURFACE_ACTIONS
+            or action in ATMOSPHERE_ACTIONS or action in ATMOSPHERE_EXTRA_ACTIONS)
 
 
 def _collab_session(app):
@@ -3291,9 +3301,9 @@ def _collab_after(app, action, event):
             session.note_drag(uid, name)
     elif action.startswith("scene_sandbox_rig"):
         session.set_activity("Posing a character")
-    elif action in WEATHER_FIELDS:
+    elif action in WEATHER_FIELDS or action in SURFACE_ACTIONS:
         session.set_activity("Tweaking weather")
-    elif action in ATMOSPHERE_ACTIONS:
+    elif action in ATMOSPHERE_ACTIONS or action in ATMOSPHERE_EXTRA_ACTIONS:
         session.set_activity("Tweaking sky & fog")
     elif action.startswith("scene_anim_"):
         session.set_activity("Animating")

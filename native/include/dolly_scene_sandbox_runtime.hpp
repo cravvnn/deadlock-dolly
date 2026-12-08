@@ -391,7 +391,7 @@ void set_shot_clock(double shot_time) noexcept;
 // game thread rewinds before its next step, so no tick shows the end twice.
 void set_anim_playing(bool playing) noexcept;
 void set_anim_loop_range(bool active, double start, double end) noexcept;
-void set_anim_scrub(double time) noexcept;
+void set_anim_scrub(double time, double duration_override = 0.0) noexcept;
 void clear_anim_scrub() noexcept;
 // Escape, a session change or a teardown: stop the dock's Play and drop a
 // scrub with no editor action. Never touches ImGui.
