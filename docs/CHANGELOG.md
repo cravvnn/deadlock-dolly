@@ -1,3 +1,15 @@
+### Deadlock Dolly v0.8.11-beta
+
+**0.8.11-beta**
+
+- **Compact Unified Studio Upward Drawers & Dead Legacy UI Removal.** *Before:* opening `Weather`, `Look`, `Camera`, or `Export` in Unified Studio covered up to 70% of the viewport with tall accordions, colour pickers dropped over the bottom dock, and an unused pre-Kara classic overlay still lived in the native DLL. *After:* Studio upward drawers use fixed-height Kara handle-bar sub-tabs (`Conditions | Sky & Fog | Ground & Lens` for Weather, `Depth of Field | Scene & FX` for Look, `Shot | Guides | Fly` for Camera, `Capture | Camera & Layers` for Export) capped cleanly in the lower viewport with zero default scroll, inspector-safe side-mounted HSV colour popups, `Stop / restore` / `Console` / `Finish recording` preserved via Quick Search and the tool strip, and ~7,500 lines of unused pre-Kara UI removed (−100 KB native DLL).
+
+- **Camera-Mounted Lights, Pilot Light Mode, Clear Indoors Fog, Sky Tint & Coupled Sun-to-Sky Rotation.** *Before:* lights could not mount to the camera or be flown directly from their own lens, fog bled into roofed interiors, swapped skies had no colour tint, and matching a directional sun to a rotated sky meant dialing both yaw sliders separately. *After:* lights add `Attach to camera` (converting cleanly between world and camera-local space in one Undo step), `Pilot light` viewport mode, and `Natural falloff`; `Weather -> Sky & Fog` adds `Clear indoors` roof-masked fog, an HSV `Tint` swatch for swapped skies, and `Align sky to sun` + `Lock sun to sky` coupled rotation.
+
+- **No Pop-In Visibility Pack, Faster Replay Seeks & Pre-Roll Warmup.** *Before:* distant props and heroes could pop out at long camera ranges, stuck particle effects lingered between takes, and replay seeks could take multiple slow passes or start cold without particle and cloth warmup. *After:* `Look -> Scene & FX` adds `No pop-in (draw distance)` and `Clear stuck effects`, replay seeks use faster `10x` pre-show playback with tighter settle polling and a `Retry seek` action, and shots gain a saved `Pre-roll (s)` warmup setting (`format v23`).
+
+- **DX11 VRAM & Teardown Hardening, Job-Object Subprocesses, Transactional Undo & Signed Windows CI.** *Before:* idle weather render targets stayed allocated in VRAM, swapchain teardown or lens-rain passes could hit a DX11 resource hazard, orphaned FFmpeg/encoder helpers could outlive a crash, and multi-object drags or multi-keyframe scrubs could split into dozens of undo steps. *After:* weather GPU targets reclaim automatically after 120 idle frames while preserving CPU state, DX11 swapchain release and RTV/SRV transitions are hardened, helper processes attach to Windows Job Objects (`KILL_ON_JOB_CLOSE`), multi-object transforms and continuous multi-keyframe drags merge into single Undo transactions, and Windows release binaries are authenticode-signed in CI via Azure Artifact Signing.
+
 ### Deadlock Dolly v0.8.10-beta
 
 **0.8.10-beta**
