@@ -3211,7 +3211,7 @@ def collab_stage_edit(action, event=None) -> bool:
 
 def _collab_session(app):
     session = getattr(app, "collab_session", None)
-    return session if session is not None and getattr(session, "connected", False) else None
+    return session if session is not None and getattr(session, "connected", False) is True else None
 
 
 def _collab_lock_targets(app, action, event):
@@ -3241,9 +3241,9 @@ def _collab_guard(app, action, event):
     shared = collab_stage_edit(action, event)
     if not shared and action not in _COLLAB_CAMERA_ACTIONS and action not in _COLLAB_VIEWER_ONLY_BLOCKED:
         return
-    if session.is_read_only_viewer():
+    if session.is_read_only_viewer() is True:
         raise ValueError("Read-only: the host made you a Viewer in this Stage Collab room.")
-    if not shared or getattr(session, "is_host", False):
+    if not shared or getattr(session, "is_host", False) is True:
         return
     for uid in _collab_lock_targets(app, action, event):
         if session.locked_by_other(uid):
