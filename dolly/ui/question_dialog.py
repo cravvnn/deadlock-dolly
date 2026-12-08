@@ -69,7 +69,18 @@ class _QuestionDialog(simpledialog.Dialog):
             tk.Label(content, text=self.message, bg=bg, fg=ui_theme.TOKENS["text"],
                      font=fonts.font(self, "body"), anchor="w", justify="left", wraplength=dp(text_width)).grid(
                          row=1, column=1, sticky="ew")
+        self.after_idle(self._bring_to_front)
         return self
+
+    def _bring_to_front(self) -> None:
+        """Keep modal prompts above frameless owners so grab_set never locks an invisible dialog."""
+        try:
+            if not self.winfo_exists():
+                return
+            self.lift()
+            self.focus_force()
+        except tk.TclError:
+            pass
 
     def buttonbox(self):
         dp = lambda value: px(ui_scale(self), value)  # noqa: E731
@@ -94,7 +105,21 @@ class _QuestionDialog(simpledialog.Dialog):
 
 @contextmanager
 def restoring_grab(parent):
-    """Give the parent window's grab back once a modal dialog closes."""
+    """Give the parent window's grab back once a modal dialog closes, and keep frameless owners healthy."""
+    from .stage_page import refresh_retained_surfaces
+    top = None
+    chrome = None
+    if parent is not None:
+        try:
+            top = parent.winfo_toplevel()
+            chrome = getattr(top, "_dolly_window_chrome", None)
+            if chrome is not None and getattr(chrome, "active", False):
+                ensure = getattr(chrome, "ensure_restored", None)
+                if callable(ensure):
+                    ensure()
+        except (tk.TclError, AttributeError):
+            top = None
+            chrome = None
     previous = parent.grab_current() if parent is not None else None
     status = previous.grab_status() if previous is not None else None
     try:
@@ -108,6 +133,15 @@ def restoring_grab(parent):
                     else:
                         previous.grab_set()
             except tk.TclError:
+                pass
+        if top is not None:
+            try:
+                if chrome is not None and getattr(chrome, "active", False):
+                    restyle = getattr(chrome, "restyle", None)
+                    if callable(restyle):
+                        restyle()
+                refresh_retained_surfaces(top)
+            except (tk.TclError, AttributeError):
                 pass
 
 

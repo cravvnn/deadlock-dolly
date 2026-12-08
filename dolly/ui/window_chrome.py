@@ -359,6 +359,7 @@ class WindowChrome:
         except Exception:  # noqa: BLE001 - best-effort foreground activation on startup
             pass
         self._watch_surface_refresh()
+        self._schedule_surface_refresh()
         return True
 
     def _watch_surface_refresh(self) -> None:
@@ -367,7 +368,7 @@ class WindowChrome:
             return
         try:
             tag = window_tag(self.root)
-            for seq in ("<Map>", "<Activate>"):
+            for seq in ("<Map>", "<Activate>", "<FocusIn>"):
                 bid = self.root.bind_class(tag, seq, self._schedule_surface_refresh, add="+")
                 self._surface_bindings.append((tag, seq, bid))
         except (tk.TclError, AttributeError):

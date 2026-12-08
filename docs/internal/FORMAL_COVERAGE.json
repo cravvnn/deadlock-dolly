@@ -7274,7 +7274,7 @@
     },
     {
       "path": "dolly/ui/question_dialog.py",
-      "sha256": "8cdefdb56d29bfe566234702a0a58b1fcb4ac06bda14691bb83e4f0e4e9a48d3",
+      "sha256": "79d1085d8cd99bd82dc635397e9f0931b1ac861806dcc3399374f29baf94dfcc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -7515,7 +7515,7 @@
     },
     {
       "path": "dolly/ui/stage_page.py",
-      "sha256": "48fa6b1660f464cd60dd6025c7ecf1bac9fc9ad12123d8840e8b11ded7afee83",
+      "sha256": "519145523516504857b4c731de2cc691d100de5eba2f2c818499d0cc73a2ccb9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -7799,7 +7799,7 @@
     },
     {
       "path": "dolly/ui/window_chrome.py",
-      "sha256": "18968335bc9b8d6235a5f2c011169a7ca68dc86ae62f25691d9c7e810030d9a3",
+      "sha256": "310a82133a5f52565b3c377ad6ba965f3c5a3f50f03a660a60190cdcb90f7460",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -20765,7 +20765,7 @@
       "path": "dolly/ui/question_dialog.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8cdefdb56d29bfe566234702a0a58b1fcb4ac06bda14691bb83e4f0e4e9a48d3"
+      "sha256": "79d1085d8cd99bd82dc635397e9f0931b1ac861806dcc3399374f29baf94dfcc"
     },
     {
       "path": "dolly/ui/scale.py",
@@ -20801,7 +20801,7 @@
       "path": "dolly/ui/stage_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e399106415015bc1c8a8f427c8ea700e0aef69d84d163d458992f7c1cde6dd64"
+      "sha256": "519145523516504857b4c731de2cc691d100de5eba2f2c818499d0cc73a2ccb9"
     },
     {
       "path": "dolly/ui/stickers.py",
@@ -20843,7 +20843,7 @@
       "path": "dolly/ui/window_chrome.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "50e51f8981659bebf1de660e5332880b1864ed49f1d92f1bbe03c03fcbdcc8d7"
+      "sha256": "310a82133a5f52565b3c377ad6ba965f3c5a3f50f03a660a60190cdcb90f7460"
     },
     {
       "path": "dolly/ui_theme.py",
@@ -24050,7 +24050,8 @@
     {
       "path": "tests/test_window_chrome_dialogs.py",
       "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e67617ce087f527e929d0623d17a742d2e9a5f76b906bc99d3cd61bc01975ed0"
     },
     {
       "path": "tests/video_workflow.py",

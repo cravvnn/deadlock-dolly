@@ -133,8 +133,35 @@ class WindowChromeAndRetainedSurfaceTests(unittest.TestCase):
         )
         with mock.patch.object(stage_page, "_user32_layering", return_value=FakeLayerUser32()):
             self.assertTrue(stage_page.refresh_retained_surface(widget))
-        self.assertEqual(calls[0], ("alpha", 0xBEEF, 255, stage_page._LWA_ALPHA))
-        self.assertEqual(calls[1], ("redraw", 0xBEEF, stage_page._RDW_REFRESH))
+        self.assertEqual(calls[0], ("alpha", 0xBEEF, 254, stage_page._LWA_ALPHA))
+        self.assertEqual(calls[1], ("alpha", 0xBEEF, 255, stage_page._LWA_ALPHA))
+        self.assertEqual(calls[2], ("redraw", 0xBEEF, stage_page._RDW_REFRESH))
+
+    def test_restoring_grab_restores_frameless_owner_and_refreshes_surfaces(self):
+        from dolly.ui import question_dialog
+        events = []
+
+        class FakeChrome:
+            active = True
+
+            def ensure_restored(self):
+                events.append("ensure_restored")
+                return True
+
+            def restyle(self):
+                events.append("restyle")
+                return True
+
+        top = SimpleNamespace(_dolly_window_chrome=FakeChrome())
+        parent = SimpleNamespace(
+            winfo_toplevel=lambda: top,
+            grab_current=lambda: None,
+        )
+        with mock.patch.object(stage_page, "refresh_retained_surfaces",
+                               side_effect=lambda w: events.append(("refresh", w))):
+            with question_dialog.restoring_grab(parent):
+                events.append("dialog")
+        self.assertEqual(events, ["ensure_restored", "dialog", "restyle", ("refresh", top)])
 
     def test_desktop_cli_accepts_positional_shot_json(self):
         from pathlib import Path

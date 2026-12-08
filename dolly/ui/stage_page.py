@@ -203,6 +203,9 @@ def refresh_retained_surface(widget) -> bool:
         style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
         if not style & _WS_EX_LAYERED:
             return False
+        # Nudge alpha 254 -> 255 so DWM cannot short-circuit a 255 -> 255 call
+        # after discarding a layered child window's redirection surface.
+        user32.SetLayeredWindowAttributes(hwnd, 0, 254, _LWA_ALPHA)
         user32.SetLayeredWindowAttributes(hwnd, 0, 255, _LWA_ALPHA)
         user32.RedrawWindow(hwnd, None, None, _RDW_REFRESH)
         return True
