@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "76a658598c4ae846ae1c64251f079eacd409b7fc75e753e6bcdb0e4a71812722",
+      "sha256": "f7069feb0eec6abd8b985a0cb21dd204d10d4c398011918129b9453684b48e48",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -879,7 +879,7 @@
     },
     {
       "path": "dolly/collab_protocol.py",
-      "sha256": "16628ae9d19a1b584b93c298e8cce30c8a4783315e1721d5f45c91ee550836c6",
+      "sha256": "36e9ef23ac7fc0eaa8a38897ea78674627cc9934d03243a84bffc48f2dac1a82",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -900,7 +900,7 @@
     },
     {
       "path": "dolly/collab_session.py",
-      "sha256": "6754cdd9d2c6a89e35e0118c8a08a866deb287e3c3d88dd37ed52608587eec7a",
+      "sha256": "9863574017dedc2ed65fe75f7ae94d858d011244f34a8a7d485985ff63ae870c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -2149,7 +2149,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "d3e65ac43b5f0f042534ec17203e6f52cf90b55fe3cb79a36b7985ad0a9e1892",
+      "sha256": "ba2c0a4a8788b9fe70e3274c6cb53aa32ac6fc508a0f134188a5fb9355c8551c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -18273,6 +18273,12 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.8.11-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "34f1823a5a80d7b75fb2916d7b0ba111a88e732643f73bd8b095b34b769c8f96"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.8.12-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "34f1823a5a80d7b75fb2916d7b0ba111a88e732643f73bd8b095b34b769c8f96"
