@@ -14,6 +14,7 @@
 #include "dolly_cinema.hpp"
 #include "dolly_stage_fx.hpp"
 #include "dolly_camera_cuts.hpp"
+#include "dolly_collab_wire.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -381,7 +382,12 @@ enum class EditorAction : std::uint32_t {
     // (editor_wire.ATMOSPHERE_EXTRA_ACTIONS): SetFogClearIndoors (value 0/1, no pose)
     // and SetSkyTint (value 0, pose[0..2] RGB 0..1, pose[3] merge flag).
     SetFogClearIndoors,
-    SetSkyTint
+    SetSkyTint,
+    // Stage Collab (the Collab modal, tool strip pill, viewport soft-lock
+    // drags), appended strictly after 217 (editor_wire.COLLAB_ACTIONS):
+    // pose[0] the op (kCollabOpOpenDesktop .. kCollabOpDragLock), `value` and
+    // pose[1..3] its arguments (editor_wire.COLLAB_OPS).
+    CollabCommand
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -515,8 +521,63 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimAudio) == 213 &&
                   static_cast<std::uint32_t>(EditorAction::SetFogClearIndoors) == 216 &&
                   static_cast<std::uint32_t>(EditorAction::SetSkyTint) == 217,
               "Stable Anim audio, Face Capture, no-pop-in and atmosphere extra action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SetSkyTint;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 217, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::CollabCommand) == 218,
+              "Stable Stage Collab command action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::CollabCommand;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 218, "Last editor action ID");
+// CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
+//   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
+//   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
+//   kCollabOpJoin         value 0 Relay | 1 LAN, pose[1..4] encode_room_code_chunks
+//   kCollabOpLeave, kCollabOpCopyCode, kCollabOpSummonAll: no arguments
+//   kCollabOpJumpPeer     value peer id
+//   kCollabOpFollowPeer   value peer id (0 stops following)
+//   kCollabOpSetRole      value peer id, pose[1] 0 Viewer | 1 Editor (Host only)
+//   kCollabOpWorkshop     value default role 0 | 1, pose[1] apply to existing 0 | 1
+//   kCollabOpKickPeer     value peer id (Host only)
+//   kCollabOpDragLock     value uid, pose[1] 1 acquire | 0 release
+constexpr unsigned kCollabOpOpenDesktop = 0, kCollabOpHost = 1, kCollabOpJoin = 2,
+                   kCollabOpLeave = 3, kCollabOpCopyCode = 4, kCollabOpJumpPeer = 5,
+                   kCollabOpFollowPeer = 6, kCollabOpSetRole = 7, kCollabOpWorkshop = 8,
+                   kCollabOpKickPeer = 9, kCollabOpSummonAll = 10, kCollabOpDragLock = 11;
+constexpr unsigned kCollabOpCount = 12;
+// A CollabCommand the bridge forwards: a known op, an integral 32-bit value
+// and finite, op-shaped arguments.
+inline bool valid_collab_command(double value, const CameraPose& pose) noexcept {
+    for (double v : pose)
+        if (!std::isfinite(v))
+            return false;
+    if (!std::isfinite(value) || value < 0 || value > 4294967295.0 || value != std::floor(value))
+        return false;
+    const double op = pose[0];
+    if (op < 0 || op >= double(kCollabOpCount) || op != std::floor(op))
+        return false;
+    auto flag = [](double v) { return v == 0 || v == 1; };
+    switch (unsigned(op)) {
+    case kCollabOpHost:
+        return flag(value) && flag(pose[1]);
+    case kCollabOpJoin: {
+        if (!flag(value))
+            return false;
+        char code[kCollabCodeMaxBytes + 1]{};
+        return pose[5] == 0 && pose[6] == 0 &&
+               decode_room_code_chunks(&pose[1], code, sizeof(code)) && code[0] != 0;
+    }
+    case kCollabOpFollowPeer:
+        return true;
+    case kCollabOpSetRole:
+        return value != 0 && flag(pose[1]);
+    case kCollabOpWorkshop:
+        return flag(value) && flag(pose[1]);
+    case kCollabOpJumpPeer:
+    case kCollabOpKickPeer:
+        return value != 0;
+    case kCollabOpDragLock:
+        return value != 0 && flag(pose[1]);
+    default:
+        return value == 0;
+    }
+}
 // SceneAnimAudio ops (pose[0]); editor_wire.ANIM_AUDIO_OPS.
 constexpr unsigned kAnimAudioImport = 0, kAnimAudioAddMarker = 1, kAnimAudioRemoveMarker = 2,
                    kAnimAudioToggleSnap = 3, kAnimAudioDetectBeats = 4, kAnimAudioSetGain = 5,
@@ -677,6 +738,7 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SceneAnimCut:
     case A::SetFogColor:
     case A::SetSkyTint:
+    case A::CollabCommand:
     case A::SetCameraEase:
     case A::SceneAnimClipboard:
     case A::ClearCameraPath:
@@ -1491,6 +1553,11 @@ std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexce
 // The last accepted DLYWAV01 high-resolution waveform (null before the first
 // one, after an invalid block and once the session closes).
 std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept;
+// The last accepted DLYPER01 Stage Collab page (null before the first one,
+// after an invalid block and once the session closes).
+std::shared_ptr<const CollabSnapshot> editor_collab_snapshot() noexcept;
+// Test hook: replaces the published Collab snapshot (null clears it).
+void editor_set_collab_snapshot_for_test(std::shared_ptr<const CollabSnapshot> snapshot) noexcept;
 // The Scene Builder viewport chord for `key` (the published block, else the
 // G / R / S / X / Y / Z default). vk 0: the action is cleared.
 EditorBinding editor_scene_key(SceneKey key) noexcept;

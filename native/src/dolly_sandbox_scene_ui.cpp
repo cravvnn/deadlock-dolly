@@ -1018,6 +1018,10 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     bone_modal.pelvis_until = -1;
     bone_modal.pelvis_seq = 0;
     clear_drawer_drags(sandbox);
+    // No gesture survives: the room's soft lock goes with it this frame
+    // (playback, focus loss, the pickers and device loss skip the viewport,
+    // whose per-frame update would otherwise be the only release).
+    release_collab_drag_lock();
     sandbox.orbit.active = false;
     sandbox.orbit.pending = false;
     sandbox.orbit.handoff_sent = false;
@@ -1573,6 +1577,58 @@ void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_ch
         ++fly.steps;
 }
 
+void OverlayPanel::abandon_sandbox_gestures() {
+    if (!rail_design_)
+        return;
+    auto& sandbox = rail_design_->sandbox;
+    sandbox.drop_to_surface_req = false;
+    sandbox.drop_wait_frames = 0;
+    if (sandbox.drop_hide_active) {
+        sandbox.drop_hide_active = false;
+        if (!sandbox.gizmo.active && !sandbox.gizmo.override_active)
+            scene_sandbox_runtime::clear_drag_override();
+        weather_runtime::clear_surface_snapshot();
+    }
+    end_drag_preview(sandbox, false);
+    sandbox.drag_active = false;
+    sandbox.drag_distance_override = false;
+    if (sandbox.gizmo.active || sandbox.gizmo.override_active)
+        scene_sandbox_runtime::clear_drag_override();
+    sandbox.gizmo.active = false;
+    sandbox.gizmo.modal = false;
+    sandbox.gizmo.trackball = false;
+    sandbox.gizmo.surface_snap = sandbox.gizmo.surface_hit = false;
+    sandbox.gizmo.override_active = false;
+    sandbox.gizmo.override_until = -1;
+    sandbox.gizmo.override_seq = 0;
+    sandbox.hover_axis = -1;
+    sandbox.axis_tips_shown = 0;
+    if (sandbox.ring.active || sandbox.ring.override_active)
+        scene_sandbox_runtime::clear_bone_drag_override();
+    sandbox.ring.active = false;
+    sandbox.ring.override_active = false;
+    sandbox.ring.override_until = -1;
+    sandbox.ring.override_seq = 0;
+    sandbox.ring_hover = -1;
+    if (sandbox.ik_drag.active || sandbox.ik_drag.override_active)
+        scene_sandbox_runtime::clear_ik_drag_override();
+    sandbox.ik_drag.active = false;
+    sandbox.ik_drag.override_active = false;
+    sandbox.ik_drag.override_until = -1;
+    sandbox.ik_drag.override_seq = 0;
+    sandbox.ik_hover = sandbox.ik_hover_axis = -1;
+    auto& bone_modal = sandbox.bone_modal;
+    if (bone_modal.active)
+        bone_modal.kind == 0 ? scene_sandbox_runtime::clear_bone_drag_override()
+                             : scene_sandbox_runtime::clear_ik_drag_override();
+    if (bone_modal.pelvis_hold && !bone_modal.active)
+        scene_sandbox_runtime::clear_ik_drag_override();
+    bone_modal.active = false;
+    bone_modal.pelvis_hold = false;
+    weather_runtime::clear_surface_probe();
+    weather_runtime::clear_surface_snapshot();
+}
+
 void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Consume the Escape handoff even when this frame cannot draw: the panel
     // already lowered its gesture state, and a stale request must not cancel a
@@ -1678,7 +1734,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 break;
             }
         }
-        if (pilot_idx == ~0u || state.playing || !state.ready) {
+        const auto pilot_collab = editor_collab_snapshot();
+        const bool pilot_blocked =
+            pilot_collab && (pilot_collab->view_only() ||
+                             (!pilot_collab->host() &&
+                              pilot_collab->editing(sandbox.pilot_light_uid) != nullptr));
+        if (pilot_idx == ~0u || state.playing || !state.ready || pilot_blocked) {
             sandbox.pilot_light_uid = 0;
             sandbox.pilot_light_index = ~0u;
             scene_sandbox_runtime::clear_drag_override();
@@ -1724,7 +1785,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             }
         }
     }
-    const bool studio_modal_open = studio_palette_open_ || studio_settings_open_;
+    const bool studio_modal_open =
+        studio_palette_open_ || studio_settings_open_ || studio_collab_open_;
     const bool allowed =
         state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&
         !studio_modal_open &&
@@ -1742,47 +1804,21 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             weather_runtime::clear_surface_snapshot();
         }
     };
-    auto abandon = [&] {
-        cancel_drop();
-        end_drag_preview(sandbox, false);
-        sandbox.drag_active = false;
-        sandbox.drag_distance_override = false;
-        if (sandbox.gizmo.active || sandbox.gizmo.override_active)
-            scene_sandbox_runtime::clear_drag_override();
-        sandbox.gizmo.active = false;
-        sandbox.gizmo.modal = false;
-        sandbox.gizmo.trackball = false;
-        sandbox.gizmo.surface_snap = sandbox.gizmo.surface_hit = false;
-        sandbox.gizmo.override_active = false;
-        sandbox.gizmo.override_until = -1;
-        sandbox.gizmo.override_seq = 0;
-        sandbox.hover_axis = -1;
-        sandbox.axis_tips_shown = 0;
-        if (sandbox.ring.active || sandbox.ring.override_active)
-            scene_sandbox_runtime::clear_bone_drag_override();
-        sandbox.ring.active = false;
-        sandbox.ring.override_active = false;
-        sandbox.ring.override_until = -1;
-        sandbox.ring.override_seq = 0;
-        sandbox.ring_hover = -1;
-        if (sandbox.ik_drag.active || sandbox.ik_drag.override_active)
-            scene_sandbox_runtime::clear_ik_drag_override();
-        sandbox.ik_drag.active = false;
-        sandbox.ik_drag.override_active = false;
-        sandbox.ik_drag.override_until = -1;
-        sandbox.ik_drag.override_seq = 0;
-        sandbox.ik_hover = sandbox.ik_hover_axis = -1;
-        auto& bone_modal = sandbox.bone_modal;
-        if (bone_modal.active)
-            bone_modal.kind == 0 ? scene_sandbox_runtime::clear_bone_drag_override()
-                                 : scene_sandbox_runtime::clear_ik_drag_override();
-        if (bone_modal.pelvis_hold && !bone_modal.active)
-            scene_sandbox_runtime::clear_ik_drag_override();
-        bone_modal.active = false;
-        bone_modal.pelvis_hold = false;
-        weather_runtime::clear_surface_probe();
-        weather_runtime::clear_surface_snapshot();
-    };
+    auto abandon = [&] { abandon_sandbox_gestures(); };
+    // Stage Collab: a Viewer never moves the stage (the room would refuse the
+    // edit anyway). Every gesture start below is gated on it; this ends any
+    // gesture already live when the role drops to Viewer mid-drag (a Host's
+    // How-to workshop switch) without committing it (the pilot above ends
+    // its light the same way).
+    {
+        const auto collab = editor_collab_snapshot();
+        if (collab && collab->view_only()) {
+            if (sandbox.gizmo.active || sandbox.gizmo.modal || sandbox.ring.active ||
+                sandbox.ik_drag.active || sandbox.bone_modal.active || sandbox.drag_active ||
+                sandbox.drop_to_surface_req || sandbox.drop_hide_active)
+                abandon();
+        }
+    }
     if (cancel_requested) {
         abandon();
         cancel_anim_interaction();
@@ -1795,10 +1831,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Camera Preview (the Anim Camera lane's Cam lock) without Guides is a
     // clean shot: no markers, gizmos, light helpers, bones or IK diamonds, and
     // any held gesture ends. The orbit above still runs (and unlocks it).
+    // The soft lock follows the gestures: acquired on a drag start, released
+    // the same frame an Esc, a modal, focus loss or a Viewer role ends it.
     if (!allowed || camera_preview_clean()) {
         abandon();
+        update_collab_drag_lock(state);
         return;
     }
+    update_collab_drag_lock(state);
 
     const float old_scale = panel_scale;
     panel_scale = scale;
@@ -1806,6 +1846,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_,
                 rail_font_dpi_, rail_label_);
     k::SetScale(scale);
+    // Peers' camera frustums, name tags and soft-lock rings sit on the stage,
+    // under every card and gizmo.
+    draw_collab_presence(state, 0);
     ImGui::PushFont(rail_font_);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -3640,6 +3683,19 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // uniform Scale). In the Rig drawer the object gizmo steps aside: the
     // character's marker stays, but the bone rings and dots own the pointer.
     const bool object_gizmo = !rig_mode;
+    // Stage Collab: a Viewer starts no gesture that would move the stage, and
+    // a guest never grabs an object another peer holds the soft lock on (the
+    // Host may take it over). Every start below checks this at its own
+    // condition, so not even one frame of a drag begins; picking, hovering
+    // and Focus stay open for inspection.
+    const auto collab_gate = editor_collab_snapshot();
+    const bool collab_can_edit = !(collab_gate && collab_gate->view_only());
+    const auto may_move = [&](unsigned index) {
+        if (!collab_can_edit || index >= scene_count)
+            return false;
+        return !(collab_gate && !collab_gate->host() &&
+                 collab_gate->editing(scene.items[index].uid) != nullptr);
+    };
     // Generous world hover pick: 28 px around an object marker, nearest wins.
     int hover_object = -1;
     if (in_scene && !sandbox.drag_active && !sandbox.gizmo.active) {
@@ -4084,7 +4140,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // marker; another marker click selects it. Empty space is left alone so a
     // drag never accidentally re-places an object.
     if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && ik_hover >= 0 && ik_info &&
-        !sandbox.busy()) {
+        !sandbox.busy() && may_move(sandbox.selected)) {
         // Grab a Limb IK diamond (or one of its arms): select the limb, open
         // its section and drag the target from where it is shown now.
         sandbox_pointer_consumed_ = true;
@@ -4164,9 +4220,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             rings_ok ? rig::pick_ring(ring_shape, io.MousePos.x, io.MousePos.y,
                                       rig::kRingHitPx * scale)
                      : -1;
+        // A locked selection keeps its handles out of the click: it picks.
+        const bool selected_movable = may_move(sandbox.selected);
         const rig::ViewportClick click = rig::resolve_click(
-            false, false, object_gizmo && (axis_hit >= 0 || centre_hit || marker_handle),
-            ring_hit, bone_hit, hit);
+            false, false,
+            object_gizmo && selected_movable && (axis_hit >= 0 || centre_hit || marker_handle),
+            selected_movable ? ring_hit : -1, bone_hit, hit);
         if (click == rig::ViewportClick::Ring) {
             // Grab a ring: start from the published angles (or a commit that
             // has not published yet) and preview every frame from here.
@@ -4214,7 +4273,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                               std::size_t(bone_hit));
             if (!in_all && sandbox.rig_region != int(cls.region))
                 sandbox.rig_region = int(cls.region);
-        } else if (object_gizmo && (axis_hit >= 0 || centre_hit)) {
+        } else if (object_gizmo && selected_movable && (axis_hit >= 0 || centre_hit)) {
             sandbox_pointer_consumed_ = true;
             sandbox.rig_bone_viewport_uid = 0;
             const auto& item = scene.items[sandbox.selected];
@@ -4267,7 +4326,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 sandbox.select_pending_until = now + 1;
                 sandbox.mirror_uid = scene.items[index].uid;
                 d.send(EditorAction::SceneSandboxSelect, index);
-            } else if (object_gizmo) {
+            } else if (object_gizmo && may_move(index)) {
                 const auto& item = scene.items[index];
                 auto& gizmo = sandbox.gizmo;
                 const bool same_override = gizmo.override_active && gizmo.uid == item.uid;
@@ -4313,6 +4372,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const bool bone_ready = input_ready && bone_target;
         const bool keys_ready =
             input_ready && !bone_ready && markers[sandbox.selected].on_screen;
+        // The chords stay claimed for a locked selection (R never turns into
+        // Level view under a Viewer's hand), but start nothing.
+        const bool selected_movable = input_ready && may_move(sandbox.selected);
         constexpr std::uint32_t kMoveRotateMask =
             (1u << unsigned(SceneKey::Move)) | (1u << unsigned(SceneKey::Rotate));
         constexpr std::uint32_t kScaleBit = 1u << unsigned(SceneKey::Scale);
@@ -4336,7 +4398,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         if (sandbox.gizmo.active && sandbox.gizmo.modal && sandbox.gizmo.mode == 1)
             active_mask |= 1u << unsigned(SceneKey::Rotate);
         sandbox_keys_mask_ = active_mask;
-        if (bone_ready) {
+        if (bone_ready && selected_movable) {
             const ss::Item& owner = scene.items[sandbox.selected];
             const auto& info = *bone_info;
             const int bone = bone_index;
@@ -4472,7 +4534,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             }
         }
-        if (keys_ready) {
+        if (keys_ready && selected_movable) {
             const ss::Item& item = scene.items[sandbox.selected];
             int mode = -1;
             if (scene_chord_pressed(SceneKey::Move, false))
@@ -4551,18 +4613,19 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             ImGui::SetKeyOwner(key, vp_keys_owner, ImGuiInputFlags_LockUntilRelease);
             return true;
         };
-        if (has_selected && plain_ctrl(ImGuiKey_D))
+        if (has_selected && collab_can_edit && plain_ctrl(ImGuiKey_D))
             d.send(EditorAction::SceneSandboxDuplicate, selected);
         else if (has_selected && plain_ctrl(ImGuiKey_C))
             scene_clipboard_uid_ = scene.items[selected].uid;
-        else if (scene_clipboard_uid_ && plain_ctrl(ImGuiKey_V)) {
+        else if (scene_clipboard_uid_ && collab_can_edit && plain_ctrl(ImGuiKey_V)) {
             for (unsigned i = 0; i < scene_count; ++i)
                 if (scene.items[i].uid == scene_clipboard_uid_) {
                     d.send(EditorAction::SceneSandboxDuplicate, i);
                     break;
                 }
-        } else if (has_selected && ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !io.KeyCtrl &&
-                   !io.KeyAlt && !io.KeyShift && !anim_owns_keys) {
+        } else if (has_selected && may_move(selected) &&
+                   ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !io.KeyCtrl && !io.KeyAlt &&
+                   !io.KeyShift && !anim_owns_keys) {
             if (d.send(EditorAction::SceneSandboxDelete, selected)) {
                 clear_sandbox_override();
                 sandbox.selected = ~0u;
@@ -4584,7 +4647,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             } else {
                 d.send(EditorAction::SceneSandboxFocusCamera, selected);
             }
-        } else if (has_selected &&
+        } else if (has_selected && collab_can_edit &&
                    (sandbox.drop_to_surface_req || scene_chord_pressed(SceneKey::Drop, false) ||
                     (timeline_mode() != 3 && plain_key(ImGuiKey_End)))) {
             // Drop to ground (Shift+D, End when Anim dock is closed, or the
@@ -5178,6 +5241,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                       ring.live[axis], pace, (held & 4u) ? " (Snap)" : "");
         readout_pill(dl, io.MousePos, label, io.DisplaySize, scale);
     }
+    draw_collab_presence(state, 1);
 
     ImGui::End();
     ImGui::PopStyleVar();

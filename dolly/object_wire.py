@@ -85,9 +85,11 @@ never accepted.
 
 The animation timeline (``dolly.anim_timeline``) appends one more seqlocked
 block, DLYANM01, in its own 64 KiB Anim page right after the rig page
-(``SCENE_ANIM_OFFSET`` = 2 MiB + 106,496). ``native_bridge.MAPPING_BYTES``
-equals ``SCENE_ANIM_MAPPING_BYTES`` (2,269,184) and the C++
-``dolly_protocol.hpp`` ``kMappingBytes``.
+(``SCENE_ANIM_OFFSET`` = 2 MiB + 106,496). The 8 KiB waveform
+page (DLYWAV01) and the 4 KiB Stage Collab page (DLYPER01,
+``SCENE_COLLAB_OFFSET``) follow it. ``native_bridge.MAPPING_BYTES`` equals
+``SCENE_COLLAB_MAPPING_BYTES`` (2,281,472) and the C++ ``dolly_protocol.hpp``
+``kMappingBytes``.
 """
 from __future__ import annotations
 
@@ -216,6 +218,13 @@ SCENE_ANIM_WAVE_OFFSET = SCENE_ANIM_OFFSET + SCENE_ANIM_PAGE_BYTES  # 2269184
 SCENE_ANIM_WAVE_PAGE_BYTES = 8192
 SCENE_ANIM_MAPPING_BYTES = SCENE_ANIM_WAVE_OFFSET + SCENE_ANIM_WAVE_PAGE_BYTES
 assert SCENE_ANIM_OFFSET == 2203648 and SCENE_ANIM_WAVE_OFFSET == 2269184 and SCENE_ANIM_MAPPING_BYTES == 2277376
+# Appended 4 KiB Stage Collab page (DLYPER01: room state plus up to eight peers'
+# presence, ``collab_wire.pack_collab_state``) right after the wave page. It
+# ends the mapping: ``native_bridge.MAPPING_BYTES`` == ``SCENE_COLLAB_MAPPING_BYTES``.
+SCENE_COLLAB_OFFSET = SCENE_ANIM_MAPPING_BYTES                # 2277376
+SCENE_COLLAB_PAGE_BYTES = 4096
+SCENE_COLLAB_MAPPING_BYTES = SCENE_COLLAB_OFFSET + SCENE_COLLAB_PAGE_BYTES
+assert SCENE_COLLAB_OFFSET == 2277376 and SCENE_COLLAB_MAPPING_BYTES == 2281472
 
 
 def object_payload_bytes() -> int:

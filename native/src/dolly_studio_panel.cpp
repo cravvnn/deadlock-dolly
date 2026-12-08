@@ -22,6 +22,7 @@
 #include "dolly_sandbox_catalog.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_studio_kit.hpp"
 #include "dolly_video.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -95,451 +96,6 @@ ID3D11ShaderResourceView* find_item_thumbnail(RailDesignState& d, SandboxUiState
     if (!tex && sc::textures::request_missing(cache_dir, row.thumb))
         d.send(EditorAction::SceneSandboxRequestThumbnail, double(row.id));
     return tex;
-}
-
-// Kara's drawer column, the card padding around it and the card rounding
-// (design px, like every size in this file unless it says screen px).
-constexpr float kBody = 378.0f;
-constexpr float kPad = 14.0f;
-constexpr float kRadius = 8.0f;
-constexpr float kHeader = 40.0f;
-
-bool icontains(const char* haystack, const char* needle) noexcept {
-    if (!needle || !needle[0])
-        return true;
-    if (!haystack || !haystack[0])
-        return false;
-    const std::size_t nlen = std::strlen(needle);
-    for (const char* p = haystack; *p; ++p) {
-        std::size_t i = 0;
-        while (i < nlen && p[i] &&
-               std::tolower(static_cast<unsigned char>(p[i])) ==
-                   std::tolower(static_cast<unsigned char>(needle[i]))) {
-            ++i;
-        }
-        if (i == nlen)
-            return true;
-    }
-    return false;
-}
-
-double flag_word_for_visibility(const ss::Item& item, bool visible) noexcept {
-    std::uint32_t f = item.flags;
-    if (visible)
-        f |= ss::kRowVisible;
-    else
-        f &= ~ss::kRowVisible;
-    return double(f);
-}
-
-const char* item_kind_label(const ss::Item& item) noexcept {
-    if (item.is_light)
-        return "Light";
-    if (item.plume())
-        return "Plume";
-    if (item.rig())
-        return "Hero";
-    return "Prop";
-}
-
-const char* item_display_name(const ss::Item& item) noexcept {
-    return item.name[0] ? item.name : item_kind_label(item);
-}
-
-// `text` cut to `width` design px in `role`, whole UTF-8 code points, with an
-// ellipsis when it had to be cut.
-std::string fit_text(const char* text, float width, k::Role role) {
-    std::string fitted(text ? text : "");
-    if (fitted.size() > 256)
-        fitted.resize(256);
-    if (k::TextWidth(fitted.c_str(), role) <= width)
-        return fitted;
-    while (!fitted.empty()) {
-        fitted.pop_back();
-        while (!fitted.empty() && (static_cast<unsigned char>(fitted.back()) & 0xC0) == 0x80)
-            fitted.pop_back();
-        while (!fitted.empty() && fitted.back() == ' ')
-            fitted.pop_back();
-        if (k::TextWidth((fitted + "...").c_str(), role) <= width)
-            break;
-    }
-    return fitted.empty() ? fitted : fitted + "...";
-}
-
-void scene_key_text(SceneKey key, char* out, std::size_t size) {
-    if (size)
-        out[0] = '\0';
-    scene_key_label(key, out, size);
-}
-
-std::string with_key(const char* text, SceneKey key) {
-    char chord[32]{};
-    scene_key_text(key, chord, sizeof(chord));
-    if (!chord[0])
-        return std::string(text) + ".";
-    return std::string(text) + " (" + chord + ").";
-}
-
-ImU32 tint(const ImVec4& c, float alpha) {
-    return t::U32(ImVec4(c.x, c.y, c.z, c.w * alpha));
-}
-
-// ---- surfaces --------------------------------------------------------------------------------
-// The dock's glass: bg/surface, the flat field of Kara's replay-bar texture
-// (its watermark stays on the dock) and the dock's 1 px edge.
-void glass(ImDrawList* dl, ImTextureID texture, ImVec2 a, ImVec2 b, float s, float radius,
-           ImDrawFlags corners = ImDrawFlags_RoundCornersAll) {
-    // Share the exact half-pixel inset and corner radius across fill, texture
-    // and stroke so the dark background never peeks outside rounded corners.
-    const float inset = .5f * s;
-    const ImVec2 inner_a(a.x + inset, a.y + inset);
-    const ImVec2 inner_b(b.x - inset, b.y - inset);
-    const float r = std::max(0.0f, (radius - .5f) * s);
-    dl->AddRectFilled(inner_a, inner_b, t::U32(t::bg_surface), r, corners);
-    if (texture)
-        dl->AddImageRounded(texture, inner_a, inner_b, ImVec2(.03f, .16f), ImVec2(.24f, .84f),
-                            ImGui::GetColorU32(ImVec4(1, 1, 1, 1)), r, corners);
-    dl->AddRect(inner_a, inner_b, t::U32(t::timeline_stroke), r, corners, s);
-}
-
-void hairline(ImDrawList* dl, float x0, float x1, float y, float s) {
-    dl->AddRectFilled(ImVec2(x0, std::round(y)), ImVec2(x1, std::round(y) + std::max(1.0f, s)),
-                      t::U32(t::border_default));
-}
-
-void dashed_rect(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float s) {
-    const float dash = 5.0f * s, gap = 4.0f * s, th = std::max(1.0f, s);
-    for (float x = a.x; x < b.x; x += dash + gap) {
-        const float e = std::min(b.x, x + dash);
-        dl->AddRectFilled(ImVec2(x, a.y), ImVec2(e, a.y + th), col);
-        dl->AddRectFilled(ImVec2(x, b.y - th), ImVec2(e, b.y), col);
-    }
-    for (float y = a.y; y < b.y; y += dash + gap) {
-        const float e = std::min(b.y, y + dash);
-        dl->AddRectFilled(ImVec2(a.x, y), ImVec2(a.x + th, e), col);
-        dl->AddRectFilled(ImVec2(b.x - th, y), ImVec2(b.x, e), col);
-    }
-}
-
-// ---- icons -----------------------------------------------------------------------------------
-// Stroke icons in Kara's rail-icon style (round caps and joins) on a 16 px
-// box; the six rail glyphs themselves come from dolly_rail_icons.
-enum class Ico {
-    Camera, Follow, Bone, Look, Export, Campaths, Weather,
-    Close, Plus, ChevronUp, ChevronDown, Search, Eye, EyeOff,
-    Prop, Light, Hero, Plume, Outliner, Play, Pause, Drop, Classic,
-    Dock, Focus, Save, Library, Deselect, Settings,
-};
-
-void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0f) {
-    const float u = s * box / 16.0f;
-    const float th = 1.25f * u;
-    const ImVec2 o(c.x - 8.0f * u, c.y - 8.0f * u);
-    auto svg = [&](const char* path) { rail_icons::StrokeSvg(dl, path, o, u, th, col, true); };
-    auto at = [&](float x, float y) { return ImVec2(o.x + x * u, o.y + y * u); };
-    auto rail = [&](rail_icons::Rail glyph) {
-        rail_icons::DrawRail(dl, glyph, c, s * box / 20.5f, col);
-    };
-    switch (id) {
-    case Ico::Camera: rail(rail_icons::Rail::Camera); break;
-    case Ico::Follow: rail(rail_icons::Rail::Follow); break;
-    case Ico::Bone: rail(rail_icons::Rail::Bone); break;
-    case Ico::Look: rail(rail_icons::Rail::Look); break;
-    case Ico::Export: rail(rail_icons::Rail::Export); break;
-    case Ico::Campaths: rail(rail_icons::Rail::Campaths); break;
-    case Ico::Weather: {
-        // Kara's Weather cloud (the rail's Scene glyph before it was stacked).
-        const float w = s * box / 20.5f;
-        rail_icons::StrokeSvg(
-            dl,
-            "M 6.4 12.2 C 4.2 12.2 2.6 10.8 2.6 8.9 C 2.6 7.1 4 5.7 5.8 5.7 "
-            "C 6.4 3.4 8.4 1.9 10.9 1.9 C 13.7 1.9 15.9 3.9 16.2 6.5 "
-            "C 18.3 6.6 20 8.1 20 10 C 20 11.2 19.1 12.2 17.8 12.2 Z "
-            "M 7.6 15.2 L 6.2 19.4 M 12 15.2 L 10.6 19.4 M 16.4 15.2 L 15 19.4",
-            ImVec2(c.x - 11.3f * w, c.y - 10.6f * w), w, 1.4f * w, col, true);
-        break;
-    }
-    case Ico::Close: svg("M 4.25 4.25 L 11.75 11.75 M 11.75 4.25 L 4.25 11.75"); break;
-    case Ico::Plus: svg("M 8 3.5 L 8 12.5 M 3.5 8 L 12.5 8"); break;
-    case Ico::ChevronUp: svg("M 4.25 9.9 L 8 6.15 L 11.75 9.9"); break;
-    case Ico::ChevronDown: svg("M 4.25 6.15 L 8 9.9 L 11.75 6.15"); break;
-    case Ico::Search:
-        dl->AddCircle(at(7.1f, 7.1f), 4.2f * u, col, 28, th);
-        svg("M 10.3 10.3 L 13.4 13.4");
-        break;
-    case Ico::Eye:
-    case Ico::EyeOff:
-        svg("M 1.6 8 C 3.4 4.9 5.6 3.6 8 3.6 C 10.4 3.6 12.6 4.9 14.4 8 "
-            "C 12.6 11.1 10.4 12.4 8 12.4 C 5.6 12.4 3.4 11.1 1.6 8 Z");
-        dl->AddCircle(at(8, 8), 2.0f * u, col, 20, th);
-        if (id == Ico::EyeOff)
-            svg("M 3.2 12.8 L 12.8 3.2");
-        break;
-    case Ico::Prop:
-        svg("M 8 2.1 L 13.2 5 L 13.2 11 L 8 13.9 L 2.8 11 L 2.8 5 Z "
-            "M 8 8 L 13.2 5 M 8 8 L 8 13.9 M 8 8 L 2.8 5");
-        break;
-    case Ico::Light:
-        dl->AddCircle(at(8, 8), 2.5f * u, col, 20, th);
-        svg("M 8 1.7 L 8 3.5 M 8 12.5 L 8 14.3 M 1.7 8 L 3.5 8 M 12.5 8 L 14.3 8 "
-            "M 3.55 3.55 L 4.8 4.8 M 11.2 11.2 L 12.45 12.45 M 3.55 12.45 L 4.8 11.2 "
-            "M 11.2 4.8 L 12.45 3.55");
-        break;
-    case Ico::Hero:
-        dl->AddCircle(at(8, 4.9f), 2.35f * u, col, 20, th);
-        svg("M 3.3 13.6 C 3.3 10.7 5.4 9.2 8 9.2 C 10.6 9.2 12.7 10.7 12.7 13.6");
-        break;
-    case Ico::Plume:
-        svg("M 8 14 C 5.2 14 3.7 12.1 3.7 10 C 3.7 7.7 5.6 6.6 6.2 4.3 "
-            "C 6.45 3.3 6.4 2.5 6.2 1.9 C 8.8 2.9 11.8 5.8 12.3 9.4 C 12.65 12 10.8 14 8 14 Z");
-        break;
-    case Ico::Outliner:
-        svg("M 2.6 3.6 L 13.4 3.6 M 6.4 8 L 13.4 8 M 6.4 12.4 L 13.4 12.4 "
-            "M 3.4 5.6 L 3.4 12.4 L 4.6 12.4 M 3.4 8 L 4.6 8");
-        break;
-    case Ico::Play:
-        dl->AddTriangleFilled(at(5.6f, 3.7f), at(12.5f, 8.0f), at(5.6f, 12.3f), col);
-        break;
-    case Ico::Pause:
-        dl->AddRectFilled(at(4.7f, 3.9f), at(6.9f, 12.1f), col, .7f * u);
-        dl->AddRectFilled(at(9.1f, 3.9f), at(11.3f, 12.1f), col, .7f * u);
-        break;
-    case Ico::Drop:
-        svg("M 8 2.2 L 8 10 M 4.7 6.8 L 8 10.1 L 11.3 6.8 M 2.8 13.4 L 13.2 13.4");
-        break;
-    case Ico::Classic:
-        svg("M 2.6 3.4 L 13.4 3.4 L 13.4 12.6 L 2.6 12.6 Z M 2.6 6.6 L 13.4 6.6 "
-            "M 6.2 3.4 L 6.2 6.6 M 9.8 3.4 L 9.8 6.6");
-        break;
-    case Ico::Dock:
-        svg("M 2.6 3.2 L 13.4 3.2 L 13.4 12.8 L 2.6 12.8 Z M 2.6 9.4 L 13.4 9.4");
-        break;
-    case Ico::Focus:
-        dl->AddCircle(at(8, 8), 3.6f * u, col, 24, th);
-        svg("M 8 1.8 L 8 4 M 8 12 L 8 14.2 M 1.8 8 L 4 8 M 12 8 L 14.2 8");
-        break;
-    case Ico::Save:
-        svg("M 3 3 L 10.8 3 L 13 5.2 L 13 13 L 3 13 Z M 5.4 3 L 5.4 6.2 L 10 6.2 L 10 3 "
-            "M 5.4 13 L 5.4 9.6 L 10.6 9.6 L 10.6 13");
-        break;
-    case Ico::Library:
-        svg("M 2.8 2.8 L 6.8 2.8 L 6.8 6.8 L 2.8 6.8 Z M 9.2 2.8 L 13.2 2.8 L 13.2 6.8 L 9.2 6.8 Z "
-            "M 2.8 9.2 L 6.8 9.2 L 6.8 13.2 L 2.8 13.2 Z M 9.2 9.2 L 13.2 9.2 L 13.2 13.2 "
-            "L 9.2 13.2 Z");
-        break;
-    case Ico::Deselect:
-        dl->AddCircle(at(8, 8), 5.4f * u, col, 28, th);
-        svg("M 5.9 5.9 L 10.1 10.1 M 10.1 5.9 L 5.9 10.1");
-        break;
-    case Ico::Settings: {
-        dl->AddCircle(at(8, 8), 2.1f * u, col, 20, th);
-        dl->AddCircle(at(8, 8), 4.35f * u, col, 24, th);
-        constexpr float kPi4 = 0.78539816339f;
-        for (int i = 0; i < 8; ++i) {
-            const float a = float(i) * kPi4;
-            const float ca = std::cos(a), sa = std::sin(a);
-            dl->AddLine(at(8.0f + ca * 4.45f, 8.0f + sa * 4.45f),
-                        at(8.0f + ca * 6.05f, 8.0f + sa * 6.05f), col, 1.75f * u);
-        }
-        break;
-    }
-    }
-}
-
-Ico item_icon(const ss::Item& item) noexcept {
-    if (item.is_light)
-        return Ico::Light;
-    if (item.plume())
-        return Ico::Plume;
-    if (item.rig())
-        return Ico::Hero;
-    return Ico::Prop;
-}
-
-// ---- small paints ----------------------------------------------------------------------------
-// Kara's Overlay / Shortcut chip (inside stroke, radius 4, Chip text).
-float keycap_width(const char* keys) {
-    return std::ceil(k::TextWidth(keys, k::Role::Chip) + 14.0f);
-}
-void keycap(ImDrawList* dl, const char* keys, ImVec2 a, float s, float height = 20.0f,
-            bool on_selected = false) {
-    const float w = keycap_width(keys) * s;
-    const ImVec2 b(a.x + w, a.y + height * s);
-    dl->AddRect(ImVec2(a.x + .5f * s, a.y + .5f * s), ImVec2(b.x - .5f * s, b.y - .5f * s),
-                on_selected ? tint(t::text_muted, .45f) : t::U32(t::border_default), 3.5f * s, 0,
-                s);
-    const float tw = k::TextWidth(keys, k::Role::Chip) * s;
-    k::PaintText(dl, k::Role::Chip, keys,
-                 ImVec2(a.x + (w - tw) * .5f, a.y + (height - 14.0f) * .5f * s), 14,
-                 t::U32(t::text_muted));
-}
-
-// A rounded count / kind badge in the Chip role.
-float badge_width(const char* text) {
-    return std::ceil(k::TextWidth(text, k::Role::Chip) + 14.0f);
-}
-void badge(ImDrawList* dl, const char* text, ImVec2 a, float s, ImU32 fill, ImU32 ink,
-           float height = 18.0f) {
-    const float w = badge_width(text) * s;
-    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + height * s), fill, height * .5f * s);
-    const float tw = k::TextWidth(text, k::Role::Chip) * s;
-    k::PaintText(dl, k::Role::Chip, text,
-                 ImVec2(a.x + (w - tw) * .5f, a.y + (height - 14.0f) * .5f * s), 14, ink);
-}
-
-// ImGui refuses windows under 32 px; below 1080p the closed Library header,
-// the tool strip and the Whisper Bar are shorter than that.
-struct SmallWindows {
-    SmallWindows() { ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f)); }
-    ~SmallWindows() { ImGui::PopStyleVar(); }
-    SmallWindows(const SmallWindows&) = delete;
-    SmallWindows& operator=(const SmallWindows&) = delete;
-};
-
-// ---- widgets ---------------------------------------------------------------------------------
-struct Press {
-    bool clicked = false, hovered = false, held = false;
-};
-Press press(const char* id, ImVec2 at, ImVec2 size) {
-    Press p;
-    ImGui::SetCursorScreenPos(at);
-    p.clicked = ImGui::InvisibleButton(id, ImVec2(std::max(1.0f, size.x), std::max(1.0f, size.y)));
-    p.hovered = ImGui::IsItemHovered();
-    p.held = ImGui::IsItemActive();
-    if (p.hovered)
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    return p;
-}
-
-// A quiet square icon button (Kara's ArrowButton look): no fill at rest,
-// button/hover under the pointer, an inset accent edge while `active`.
-bool icon_button(const char* id, Ico glyph, ImVec2 at, float s, const char* tip,
-                 float size = 26.0f, bool active = false, float glyph_box = 16.0f) {
-    const ImVec2 dim(size * s, size * s);
-    const Press p = press(id, at, dim);
-    auto* dl = ImGui::GetWindowDrawList();
-    const ImVec2 b(at.x + dim.x, at.y + dim.y);
-    if (active) {
-        dl->AddRectFilled(at, b, t::U32(t::bg_rail_selected), 4.0f * s);
-        dl->AddRect(ImVec2(at.x + .5f * s, at.y + .5f * s), ImVec2(b.x - .5f * s, b.y - .5f * s),
-                    t::U32(t::accent_default), 3.5f * s, 0, s);
-    } else if (p.hovered || p.held) {
-        dl->AddRectFilled(at, b, t::U32(p.held ? t::button_pressed : t::button_hover), 4.0f * s);
-    }
-    icon(dl, glyph, ImVec2((at.x + b.x) * .5f, (at.y + b.y) * .5f), s,
-         t::U32(active || p.hovered ? t::text_primary : t::text_muted), glyph_box);
-    if (p.hovered && tip)
-        k::ShowTooltip(tip);
-    return p.clicked;
-}
-
-// A tool pill: icon, label, an optional count badge and the live shortcut
-// chip. Quiet at rest, Kara's selected fill plus an accent edge while on.
-struct Pill {
-    Ico glyph = Ico::Camera;
-    const char* label = nullptr;
-    const char* count = nullptr;
-    const char* key = nullptr;
-    bool on = false;
-    bool filled = false; // button/default at rest (a standalone pill)
-};
-float pill_width(const Pill& p) {
-    float w = 9.0f + 16.0f;
-    if (p.label && p.label[0])
-        w += 6.0f + std::ceil(k::TextWidth(p.label, k::Role::Label));
-    if (p.count && p.count[0])
-        w += 6.0f + badge_width(p.count);
-    if (p.key && p.key[0])
-        w += 7.0f + keycap_width(p.key);
-    return w + 9.0f;
-}
-bool pill(const char* id, const Pill& p, ImVec2 at, float s, const char* tip,
-          float height = 26.0f) {
-    const ImVec2 dim(pill_width(p) * s, height * s);
-    const Press hit = press(id, at, dim);
-    auto* dl = ImGui::GetWindowDrawList();
-    const ImVec2 b(at.x + dim.x, at.y + dim.y);
-    if (p.on) {
-        dl->AddRectFilled(at, b, t::U32(t::bg_rail_selected), 4.0f * s);
-        const float bar_inset = std::min(8.0f * s, dim.x * 0.25f);
-        dl->AddRectFilled(ImVec2(at.x + bar_inset, b.y - std::max(1.5f, 2.0f * s)),
-                          ImVec2(b.x - bar_inset, b.y), t::U32(t::accent_default), 1.0f * s);
-    } else if (hit.hovered || hit.held) {
-        dl->AddRectFilled(at, b, t::U32(hit.held ? t::button_pressed : t::button_hover),
-                          4.0f * s);
-    } else if (p.filled) {
-        dl->AddRectFilled(at, b, t::U32(t::button_default), 4.0f * s);
-    }
-    const bool bright = p.on || hit.hovered || p.filled;
-    const ImU32 ink = t::U32(bright ? t::text_primary : t::text_muted);
-    const float cy = (at.y + b.y) * .5f;
-    float x = at.x + 9.0f * s;
-    icon(dl, p.glyph, ImVec2(x + 8.0f * s, cy), s, ink);
-    x += 16.0f * s;
-    if (p.label && p.label[0]) {
-        x += 6.0f * s;
-        k::PaintText(dl, k::Role::Label, p.label, ImVec2(x, cy - 9.0f * s), 18, ink);
-        x += std::ceil(k::TextWidth(p.label, k::Role::Label)) * s;
-    }
-    if (p.count && p.count[0]) {
-        x += 6.0f * s;
-        badge(dl, p.count, ImVec2(x, cy - 8.0f * s), s,
-              p.on ? tint(t::accent_default, .55f) : t::U32(t::bg_field),
-              t::U32(p.on ? t::text_primary : t::text_muted), 16.0f);
-        x += badge_width(p.count) * s;
-    }
-    if (p.key && p.key[0]) {
-        x += 7.0f * s;
-        keycap(dl, p.key, ImVec2(x, cy - 9.0f * s), s, 18.0f, p.on || p.filled);
-    }
-    if (hit.hovered && tip)
-        k::ShowTooltip(tip);
-    return hit.clicked;
-}
-
-// Kara's Dolly / Field with a search glyph and a hint: the same baseline,
-// font and colours as rail_kit::InputField. `chrome` false leaves the field
-// bare (the Quick Search bar is its own surface).
-bool search_field(const char* id, char* buf, int size, const ImRect& r, float s, const char* hint,
-                  bool chrome = true, bool* focus = nullptr) {
-    auto* dl = ImGui::GetWindowDrawList();
-    if (chrome)
-        dl->AddRectFilled(r.Min, r.Max, t::U32(t::bg_field), 4.0f * s);
-    const float inset = 32.0f * s;
-    icon(dl, Ico::Search, ImVec2(r.Min.x + 16.0f * s, (r.Min.y + r.Max.y) * .5f), s,
-         t::U32(t::text_dim), 15.0f);
-    ImFont* font = rail_fonts::Get(k::Role::BodyMedium);
-    const float px = rail_fonts::PixelSize(k::Role::BodyMedium) * s;
-    const float box_top = r.Min.y + (r.GetHeight() - 18.0f * s) * .5f;
-    const float line_top =
-        std::round(box_top + rail_fonts::BaselineOffset(k::Role::BodyMedium, 18.0f) * s) -
-        std::round(font->Ascent * (px / font->FontSize));
-    const float previous_scale = ImGui::GetCurrentWindow()->FontWindowScale;
-    ImGui::SetWindowFontScale(k::ExactWindowFontScale(font, px));
-    ImGui::PushFont(font);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                        ImVec2(inset, std::max(0.0f, line_top - r.Min.y)));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * s);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Text, t::text_primary);
-    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, t::accent_default);
-    ImGui::SetCursorScreenPos(r.Min);
-    ImGui::SetNextItemWidth(r.GetWidth());
-    if (focus && *focus) {
-        ImGui::SetKeyboardFocusHere();
-        *focus = false;
-    }
-    const bool changed = ImGui::InputText(id, buf, std::size_t(size));
-    ImGui::PopStyleColor(5);
-    ImGui::PopStyleVar(2);
-    ImGui::PopFont();
-    ImGui::SetWindowFontScale(previous_scale);
-    if (!buf[0] && hint)
-        k::PaintText(dl, k::Role::BodyMedium, hint, ImVec2(r.Min.x + inset, box_top), 18,
-                     t::U32(t::text_dim));
-    return changed;
 }
 
 // ---- outliner parenting ----------------------------------------------------------------------
@@ -713,6 +269,8 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
     if (panel_ready && !typing) {
         if (studio_settings_open_) {
             studio_keys_mask_ = 1u << unsigned(SceneKey::Settings);
+        } else if (studio_collab_open_) {
+            studio_keys_mask_ = 0;
         } else if (studio_palette_open_) {
             studio_keys_mask_ = 1u << unsigned(SceneKey::Search);
         } else {
@@ -735,6 +293,10 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
             studio_settings_open_ = false;
             return;
         }
+        if (studio_collab_open_) {
+            studio_collab_open_ = false;
+            return;
+        }
         if (studio_palette_open_) {
             studio_palette_open_ = false;
             return;
@@ -753,7 +315,7 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         studio_settings_open_ = !studio_settings_open_;
         studio_settings_focus_ = true;
         if (studio_settings_open_)
-            studio_palette_open_ = false;
+            studio_palette_open_ = studio_collab_open_ = false;
         return;
     }
 
@@ -768,13 +330,14 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         studio_palette_focus_ = true;
         studio_palette_cursor_ = 0;
         if (studio_palette_open_) {
-            studio_settings_open_ = false;
+            studio_settings_open_ = studio_collab_open_ = false;
             studio_palette_query_[0] = '\0';
         }
         return;
     }
 
-    if (!panel_ready || typing || studio_palette_open_ || studio_settings_open_)
+    if (!panel_ready || typing || studio_palette_open_ || studio_settings_open_ ||
+        studio_collab_open_)
         return;
 
     // Toggle Unified Studio <-> Classic Kara Rail (Replay only; Scene/Stage stays on Unified Studio).
@@ -1049,10 +612,14 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             sandbox.page = 1;
             studio_hide_scene_tabs_ = studio_hide_titles_ = studio_hide_footer_ = true;
             studio_inspector_only_ = false;
+            // Stage Collab: a Viewer browses the shelf but places nothing.
+            const auto lib_collab = editor_collab_snapshot();
+            const bool lib_view_only = lib_collab && lib_collab->view_only();
             studio_lib_body_ = studio_embed_body(
                 "##studio-lib-scroll", ImVec2(a.x + kPad * s, a.y + lib_header + 12.0f * s),
                 kBody, view_h, lib_scroll, [&](ImVec2 origin) {
                     k::BeginRegion(origin, kBody);
+                    f::Greyed viewer(lib_view_only);
                     draw_kara_drawer(state, 6, false);
                 });
             studio_hide_scene_tabs_ = studio_hide_titles_ = studio_hide_footer_ = false;
@@ -1144,6 +711,10 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         }
         const float row_w = ImGui::GetContentRegionAvail().x - (list_scrolls ? 4.0f * s : 0.0f);
         const ImVec2 list_origin = ImGui::GetCursorScreenPos();
+        const auto collab_rows = editor_collab_snapshot();
+        // Stage Collab: a Viewer selects, focuses and deselects, but never
+        // reparents, hides, renames, duplicates, unparents, deletes or clears.
+        const bool out_view_only = collab_rows && collab_rows->view_only();
         for (std::size_t at = 0; at < rows.size(); ++at) {
             const unsigned idx = rows[at].index;
             const unsigned depth = rows[at].depth;
@@ -1190,7 +761,8 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                 studio_menu_request_ = true;
             }
             bool drop_target = false;
-            if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoDisableHover |
+            if (!out_view_only &&
+                ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoDisableHover |
                                            ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
                 studio_drag_row_ = int(idx);
                 ImGui::SetDragDropPayload("DOLLY_OUTLINER_ROW", &idx, sizeof(idx));
@@ -1199,7 +771,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                 std::snprintf(tip, sizeof(tip), "Drop %s on its new parent", name);
                 k::ShowTooltip(tip);
             }
-            if (ImGui::BeginDragDropTarget()) {
+            if (!out_view_only && ImGui::BeginDragDropTarget()) {
                 drop_target = true;
                 if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                         "DOLLY_OUTLINER_ROW", ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
@@ -1257,7 +829,18 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             const float eye_x = p1.x - eye_w + 1.0f * s;
             float right = eye_x - 4.0f * s;
             const rig::Pose* pose = poses_ptr ? poses_ptr->find(item.uid) : nullptr;
-            if (is_attached && pose && pose->attach.active()) {
+            // Soft lock: a remote peer dragging this object owns it for now.
+            if (const CollabPeer* editing =
+                    collab_rows ? collab_rows->editing(item.uid) : nullptr) {
+                char text[48];
+                std::snprintf(text, sizeof(text), "Editing: %s", editing->name);
+                const float room = std::max(60.0f, (right - x) / s - 70.0f);
+                const std::string chip = fit_text(text, room - 26.0f, k::Role::Chip);
+                right -= peer_chip_width(chip.c_str()) * s;
+                peer_chip(rdl, chip.c_str(), editing->color_rgba, ImVec2(right, cy - 9.0f * s), s);
+                right -= 6.0f * s;
+                ++collab_frame_drawn().outliner_badges;
+            } else if (is_attached && pose && pose->attach.active()) {
                 static constexpr const char* kPoints[rig::kAttachPointCount]{
                     "Hand R", "Hand L", "Head", "Pelvis", "Chest"};
                 const char* point =
@@ -1284,10 +867,14 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             const double eye_now = ImGui::GetTime();
             const bool eff_visible =
                 (sandbox.effective_flags(item, eye_now) & ss::kRowVisible) != 0;
-            if (icon_button("##eye", eff_visible ? Ico::Eye : Ico::EyeOff,
+            ImGui::BeginDisabled(out_view_only);
+            const bool eye_clicked =
+                icon_button("##eye", eff_visible ? Ico::Eye : Ico::EyeOff,
                             ImVec2(eye_x, cy - 12.0f * s), s,
                             eff_visible ? "Hide this object." : "Show this object.", 24.0f,
-                            false, 15.0f)) {
+                            false, 15.0f);
+            ImGui::EndDisabled();
+            if (eye_clicked && !out_view_only) {
                 const double word = flag_word_for_visibility(item, !eff_visible);
                 CameraPose p{};
                 p[0] = word;
@@ -1351,21 +938,21 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                 ImGui::TextColored(t::text_primary, "%s", label);
                 ImGui::PopFont();
                 ImGui::Separator();
-                if (out_menu_item("Rename...")) {
+                if (out_menu_item("Rename...", !out_view_only)) {
                     studio_rename_uid_ = item.uid;
                     std::snprintf(studio_rename_, sizeof(studio_rename_), "%s", label);
                     studio_rename_request_ = true;
                     studio_rename_focus_ = true;
                 }
-                if (out_menu_item("Duplicate", scene_count < ss::kMaxItems))
+                if (out_menu_item("Duplicate", !out_view_only && scene_count < ss::kMaxItems))
                     d.send(EditorAction::SceneSandboxDuplicate, double(found_idx));
                 if (out_menu_item("Focus"))
                     d.send(EditorAction::SceneSandboxFocusCamera, double(found_idx));
-                if (attached && out_menu_item("Unparent"))
+                if (attached && out_menu_item("Unparent", !out_view_only))
                     send_studio_detach(d, *scene_ptr, scene_count, poses_ptr.get(),
                                        unsigned(found_idx));
                 ImGui::Separator();
-                if (out_menu_item("Delete"))
+                if (out_menu_item("Delete", !out_view_only))
                     d.send(EditorAction::SceneSandboxDelete, double(found_idx));
             }
             ImGui::EndPopup();
@@ -1419,7 +1006,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                 char trimmed[camera_cuts::kNameBytes]{};
                 std::memcpy(trimmed, text, std::min(length, camera_cuts::kNameMaxBytes));
                 const bool valid = camera_cuts::encode_name(trimmed, words);
-                ImGui::BeginDisabled(!valid);
+                ImGui::BeginDisabled(!valid || out_view_only);
                 const bool save =
                     ImGui::Button("Save##studio-obj-rename-save", ImVec2(96 * s, 26 * s));
                 ImGui::EndDisabled();
@@ -1427,7 +1014,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                 const bool cancel =
                     ImGui::Button("Cancel##studio-obj-rename-cancel", ImVec2(96 * s, 26 * s)) ||
                     ImGui::IsKeyPressed(ImGuiKey_Escape);
-                if ((save || entered) && valid) {
+                if ((save || entered) && valid && !out_view_only) {
                     CameraPose p{};
                     for (std::size_t w = 0; w < camera_cuts::kNameWords; ++w)
                         p[w] = words[w];
@@ -1454,7 +1041,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             ImGui::SetCursorScreenPos(z0);
             ImGui::InvisibleButton("##studio-unparent-drop", ImVec2(z1.x - z0.x, z1.y - z0.y));
             bool over = false;
-            if (ImGui::BeginDragDropTarget()) {
+            if (!out_view_only && ImGui::BeginDragDropTarget()) {
                 over = true;
                 if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                         "DOLLY_OUTLINER_ROW", ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
@@ -1503,7 +1090,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             k::ItemTooltip("Save the shot with its scene, rig poses and Anim timeline (Ctrl+S).");
             k::At(design_w - 12.0f - clear_w, buttons_y);
             if (k::Button(clear_label, clear_w, confirming ? k::Btn::Primary : k::Btn::Secondary,
-                          !scene_count)) {
+                          !scene_count || out_view_only)) {
                 if (confirming) {
                     if (d.send(EditorAction::SceneSandboxClearAll, 0))
                         clear_sandbox_override();
@@ -1591,7 +1178,35 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         const char* kind = item_kind_label(item);
         const float name_x = glyph_a.x + 38.0f * s;
         const float kind_w = badge_width(kind) * s;
-        const float name_room = (close_x - 12.0f * s - name_x - 8.0f * s - kind_w) / s;
+        // Stage Collab: a Viewer sees "View only"; a remote drag shows its owner.
+        const auto collab_insp = editor_collab_snapshot();
+        const CollabPeer* insp_editing = collab_insp ? collab_insp->editing(item.uid) : nullptr;
+        std::string collab_chip;
+        if (insp_editing)
+            collab_chip = std::string("Edited by ") + insp_editing->name;
+        else if (collab_insp && collab_insp->view_only())
+            collab_chip = "View only";
+        float chip_x = close_x - 6.0f * s;
+        if (!collab_chip.empty()) {
+            collab_chip = fit_text(collab_chip.c_str(), 130.0f, k::Role::Chip);
+            const float cw = (insp_editing ? peer_chip_width(collab_chip.c_str())
+                                           : badge_width(collab_chip.c_str())) *
+                             s;
+            chip_x -= cw;
+            if (insp_editing)
+                peer_chip(dl, collab_chip.c_str(), insp_editing->color_rgba,
+                          ImVec2(chip_x, head_cy - 9.0f * s), s);
+            else
+                badge(dl, collab_chip.c_str(), ImVec2(chip_x, head_cy - 9.0f * s), s,
+                      tint(kCollabAmber, .26f), t::U32(t::text_primary));
+            collab_frame_drawn().view_only_badge = !insp_editing;
+        }
+        // A Viewer inspects every page read-only: the transform tools, Delete,
+        // Duplicate, Aim, Swap, attachment, rig / pose, light and FX controls
+        // all grey out (and their sends refuse), while Focus stays live
+        // (dolly_rail_drawers.cpp) and the header's Deselect sits outside.
+        const bool insp_view_only = collab_insp && collab_insp->view_only();
+        const float name_room = (chip_x - 6.0f * s - name_x - 8.0f * s - kind_w) / s;
         const std::string name =
             fit_text(item_display_name(item), std::max(24.0f, name_room), k::Role::Title);
         k::PaintText(dl, k::Role::Title, name.c_str(), ImVec2(name_x, head_cy - 9.0f * s), 18,
@@ -1650,7 +1265,10 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             // never scroll the header off-screen.
             const ImVec2 rig_head_pos(a.x + kPad * s, a.y + cursor * s);
             k::BeginRegion(rig_head_pos, kBody);
-            draw_rig_drawer(state, false, true);
+            {
+                f::Greyed viewer(insp_view_only);
+                draw_rig_drawer(state, false, true);
+            }
             const float head = k::EndRegion();
             const float body_offset = head + 12.0f;
             if (scroll)
@@ -1662,6 +1280,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                 ImVec2(a.x + kPad * s, a.y + (cursor + body_offset) * s), kBody, rig_view_h,
                 scroll, [&](ImVec2 origin) {
                     k::BeginRegion(origin, kBody);
+                    f::Greyed viewer(insp_view_only);
                     draw_kara_drawer(state, 7, false);
                 });
             studio_insp_body_ = body_offset + page_h;
@@ -1672,6 +1291,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                 "##studio-insp-scroll", ImVec2(a.x + kPad * s, a.y + cursor * s), kBody, view_h,
                 scroll, [&](ImVec2 origin) {
                     k::BeginRegion(origin, kBody);
+                    f::Greyed viewer(insp_view_only);
                     draw_kara_drawer(state, 6, false);
                 });
             studio_inspector_only_ = false;
@@ -1711,6 +1331,18 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         search_pill.label = "Search";
         search_pill.key = search_key;
         search_pill.on = studio_palette_open_;
+        // Stage Collab: a live dot and the room's head count while connected.
+        const auto collab_strip = editor_collab_snapshot();
+        const bool collab_live = collab_strip && collab_strip->state != kCollabDisconnected;
+        char collab_count[16]{};
+        if (collab_strip && collab_strip->connected())
+            std::snprintf(collab_count, sizeof(collab_count), "%u",
+                          unsigned(collab_strip->peer_count));
+        Pill collab_pill;
+        collab_pill.glyph = Ico::People;
+        collab_pill.label = "Collab";
+        collab_pill.count = collab_count;
+        collab_pill.on = studio_collab_open_;
         Pill classic_pill;
         classic_pill.glyph = Ico::Classic;
         classic_pill.label = "Classic";
@@ -1736,6 +1368,8 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         if (rec_active)
             width += kSep - kGap + pill_width(rec_pill) + kGap;
         width += kSep - kGap + pill_width(outliner_pill) + kGap + pill_width(search_pill);
+        if (!is_replay)
+            width += kGap + pill_width(collab_pill);
         if (is_replay)
             width += kSep + pill_width(classic_pill);
         width += kSep + kCollapseW + kEdge;
@@ -1800,6 +1434,22 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             studio_palette_query_[0] = '\0';
         }
         x += (pill_width(search_pill) + kGap) * s;
+        if (!is_replay) {
+            if (pill("##studio-tool-collab", collab_pill, ImVec2(x, pill_y), s,
+                     "Stage Collab: host or join a room, see who is here and who edits what."))
+                set_studio_collab_open(!studio_collab_open_);
+            if (collab_live) {
+                // The room's live dot on the glyph's top-right shoulder.
+                const ImVec2 dot(x + 23.0f * s, pill_y + 7.0f * s);
+                dl->AddCircleFilled(dot, 4.2f * s, t::U32(t::bg_surface), 14);
+                const ImVec4 ink = collab_strip->connected()                    ? kCollabLive
+                                   : collab_strip->state == kCollabConnecting ? kCollabAmber
+                                                                             : t::status_error;
+                dl->AddCircleFilled(dot, 3.0f * s, t::U32(ink), 14);
+            }
+            collab_frame_drawn().strip_pill = true;
+            x += (pill_width(collab_pill) + kGap) * s;
+        }
         if (is_replay) {
             separator();
             if (pill("##studio-tool-classic", classic_pill, ImVec2(x, pill_y), s,
@@ -2006,6 +1656,8 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         draw_studio_palette(state);
     if (studio_settings_open_)
         draw_studio_settings(state);
+    if (studio_collab_open_)
+        draw_studio_collab(state);
 
     // Click on empty viewport closes upward drawer (keeps Left Outliner & Right Card open).
     if (studio_drawer_tab_ >= 0 && !hovered_studio && !ImGui::IsAnyItemHovered() &&
@@ -2215,6 +1867,9 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
              layout_key);
     push(Ico::Settings, "Settings",
          "Gizmo size, constant screen-space gizmos, viewport preferences", 1, 8, settings_key);
+    if (state.stage)
+        push(Ico::People, "Stage Collab",
+             "Collab: host or join a room, see who is here, workshop controls", 1, 12);
     const auto rec_pal = editor_recording_status();
     if (editor_recording_locks_cameras(rec_pal.state) &&
         rec_pal.state != video::State::finalizing)
@@ -2298,6 +1953,8 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
                 d.send(EditorAction::Console);
             } else if (e.arg == 11) {
                 d.send(EditorAction::StopVideo);
+            } else if (e.arg == 12) {
+                set_studio_collab_open(true);
             }
         } else if (e.kind == 2 && unsigned(e.arg) < scene_count) {
             sandbox.selected = unsigned(e.arg);

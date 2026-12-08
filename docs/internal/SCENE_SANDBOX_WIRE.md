@@ -23,11 +23,14 @@ the replay-event page:
 | **Character poses** (`DLYRIG01` ABI 2) | **2,191,360** | **12,288** |
 | **Anim timeline** (`DLYANM01` ABI 4, `DLYCUT01` at +56,640, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
 | **Anim waveform** (`DLYWAV01` ABI 1) | **2,269,184** | **8,192** |
-| total | | **2,277,376** |
+| **Stage Collab presence** (`DLYPER01` ABI 1) | **2,277,376** | **4,096** |
+| total | | **2,281,472** |
 
-`native_bridge.MAPPING_BYTES` and `object_wire.SCENE_ANIM_MAPPING_BYTES` are
-both 2,277,376 (`kMappingBytes = kEditorAnimWaveOffset +
-kEditorAnimWavePageBytes`); the Anim page still ends at 2,269,184
+`native_bridge.MAPPING_BYTES` and `object_wire.SCENE_COLLAB_MAPPING_BYTES` are
+both 2,281,472 (`kMappingBytes = kEditorCollabOffset +
+kEditorCollabPageBytes`, `kEditorCollabOffset = 2,277,376`, `kEditorCollabPageBytes = 4096`);
+the waveform page still ends at 2,277,376 (`object_wire.SCENE_ANIM_MAPPING_BYTES`),
+and the Anim page still ends at 2,269,184
 (`object_wire.SCENE_ANIM_WAVE_OFFSET`) where the waveform page starts (`kEditorAnimWaveOffset = kEditorSceneAnimOffset +
 kEditorSceneAnimPageBytes`, `kEditorAnimWavePageBytes = 8192`). The rig page still ends at 2,203,648
 (`object_wire.SCENE_RIG_MAPPING_BYTES`) where the Anim page starts
@@ -603,7 +606,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 217` (214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 218` (217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -674,6 +677,10 @@ preset action, 168 before the stage 3 rig actions).
 | 212 | `scene_sandbox_rename` | placed index (`0..63`) | `pose[0..5]` six little-endian uint32 words from `camera_cuts::encode_name` (up to 23 UTF-8 bytes), `pose[6] = 0`; one Undo step persisted in `Project.objects` |
 | 213 | `scene_anim_audio` | `0` | `pose[0]` op: `0` import (desktop file picker), `1` add marker at `pose[1]` s, `2` remove marker `int(pose[1])`, `3` toggle Snap to beats, `4` auto-detect beats, `5` gain `pose[1]` dB (`-36..12`, a drag merges), `6` toggle Mute, `7` toggle Include in MP4 export, `8` clear audio, `9` playback sync (`pose[1]` playing, `pose[2]` playhead, `pose[3..4]` loop), `10` move marker `int(pose[1])` to `pose[2]` s (rounded to 4 decimals, `0..4200`), `11` rename marker `int(pose[1])` (`pose[2..5]` the UTF-8 label, see below); ops `1..8`, `10` and `11` are one Undo step each, `9` never edits the shot |
 | 214 | `scene_open_face_capture` | `0` | no pose; opens or lifts the desktop Face Capture window |
+| 215 | `set_no_pop_in` | `0` or `1` | no pose; toggles Stage no-pop-in LOD guard |
+| 216 | `set_fog_height` | fog height falloff | no pose |
+| 217 | `set_sky_tint` | `0` | RGB tint in `pose[0..2]` |
+| 218 | `collab_command` | op-specific (`mode` 0=Relay/1=LAN for Host/Join, `peer_id` for Jump/Follow/Role/Kick, `default_role` for Workshop, `object_uid` for DragLock) | `pose[0]` op `0..11` (`0` open desktop dialog, `1` host room, `2` join room with up to 24-byte ASCII room code or `host:port` packed into 4 × 48-bit LE chunks in `pose[1..4]`, `3` leave, `4` copy code, `5` jump to peer, `6` follow peer (`0` stops), `7` set role (`pose[1]` role), `8` workshop mode, `9` kick peer, `10` summon all, `11` drag lock (`pose[1]` 1=acquire / 0=release)) |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 

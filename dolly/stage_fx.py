@@ -258,13 +258,36 @@ def active(cues, t) -> list[int]:
 
 # -- editing --------------------------------------------------------------------
 
+# Stage Collab: while in a room, each peer allocates new cue ids in its own
+# lane (``id % modulus == lane``), so two people adding an effect at the same
+# moment never write the same ``anim_fx:<id>`` key. None: plain max + 1.
+_ID_LANE: tuple[int, int] | None = None
+
+
+def set_id_lane(lane: int | None, modulus: int = 64) -> None:
+    """Allocate new cue ids in ``lane`` of ``modulus`` (None restores max + 1)."""
+    global _ID_LANE
+    if lane is None:
+        _ID_LANE = None
+        return
+    if isinstance(modulus, bool) or not isinstance(modulus, int) or not 2 <= modulus <= 4096:
+        raise ValueError("cue id lane modulus must be 2..4096")
+    _ID_LANE = (int(lane) % modulus, modulus)
+
+
 def next_id(cues) -> int:
     used = {cue["id"] for cue in cues or ()}
     candidate = max(used, default=0) + 1
+    step = 1
+    if _ID_LANE is not None:
+        lane, step = _ID_LANE
+        candidate += (lane - candidate) % step
+        if candidate < 1:
+            candidate += step
     if candidate > 0xFFFFFFFF:
-        candidate = 1
+        candidate = 1 if _ID_LANE is None else (_ID_LANE[0] or _ID_LANE[1])
     while candidate in used:
-        candidate += 1
+        candidate += step
     return candidate
 
 
@@ -535,7 +558,7 @@ __all__ = [
     "EDIT_MOVE", "EDIT_MUZZLE", "EDIT_PLACE", "EDIT_RETARGET", "FX_OFFSET", "MAGIC",
     "MAX_FX_CUES", "MUZZLE_ANCHORS", "MUZZLE_BURST", "OFFSET_LIMIT", "PAGE_OFFSET",
     "PLACE_ANGLES", "PLACE_OFFSET", "PLACE_RESET", "SCALE_RANGE", "START_RANGE", "active",
-    "add_cue", "anchor_index", "content_end", "cue_end", "delete_cue", "display_name",
+    "add_cue", "set_id_lane", "anchor_index", "content_end", "cue_end", "delete_cue", "display_name",
     "effect_path", "live", "next_id", "pack", "place_cue", "prune", "retime", "unpack",
     "update_cue", "valid_action", "valid_path", "validate", "validate_cue",
 ]

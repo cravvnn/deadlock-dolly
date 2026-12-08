@@ -203,7 +203,71 @@ def _library_values(raw: dict) -> dict:
         values["stage_map"] = raw["stage_map"]
     if type(raw.get("skip_game_mods")) is bool:
         values["skip_game_mods"] = raw["skip_game_mods"]
+    for name in COLLAB_PREF_FIELDS:
+        if name in raw and _valid_collab_pref(name, raw[name]):
+            values[name] = raw[name]
     return values
+
+
+# Stage Collab preferences, kept in library.json beside the session mode for the
+# same reason: settings.json must stay readable by older Dolly copies.
+COLLAB_PREF_FIELDS = ("collab_display_name", "collab_relay_url", "collab_lan_port")
+COLLAB_NAME_MAX = 32
+COLLAB_URL_MAX = 512
+
+
+def default_collab_display_name() -> str:
+    """The OS user name (clamped), else "Player"."""
+    try:
+        import getpass
+        name = getpass.getuser()
+    except Exception:  # noqa: BLE001 - no user name source on this machine
+        name = ""
+    name = "".join(ch for ch in str(name or "") if ch.isprintable()).strip()[:COLLAB_NAME_MAX]
+    return name or "Player"
+
+
+def _valid_collab_pref(name: str, value) -> bool:
+    if name == "collab_lan_port":
+        return type(value) is int and 1 <= value <= 65535
+    if not isinstance(value, str) or any(not ch.isprintable() for ch in value):
+        return False
+    if name == "collab_display_name":
+        return 0 < len(value.strip()) <= COLLAB_NAME_MAX
+    return 0 < len(value) <= COLLAB_URL_MAX and value.split("://", 1)[0].lower() in ("ws", "wss")
+
+
+@dataclass(frozen=True)
+class CollabPrefs:
+    collab_display_name: str = ""
+    collab_relay_url: str = ""
+    collab_lan_port: int = 47830
+
+    def __post_init__(self) -> None:
+        if not self.collab_display_name:
+            object.__setattr__(self, "collab_display_name", default_collab_display_name())
+        if not self.collab_relay_url:
+            from .collab_protocol import relay_url
+            object.__setattr__(self, "collab_relay_url", relay_url())
+        for name in COLLAB_PREF_FIELDS:
+            if not _valid_collab_pref(name, getattr(self, name)):
+                raise ValueError(f"{name} is invalid.")
+        object.__setattr__(self, "collab_display_name", self.collab_display_name.strip())
+
+
+def load_collab_prefs(path: str | os.PathLike[str] | None = None) -> CollabPrefs:
+    """Saved Stage Collab display name, relay URL and LAN port; defaults when missing."""
+    target = Path(path) if path is not None else library_state_path()
+    values = {name: value for name, value in _library_values(_read_library_state(target)).items()
+              if name in COLLAB_PREF_FIELDS}
+    return CollabPrefs(**values)
+
+
+def save_collab_prefs(prefs: CollabPrefs, path: str | os.PathLike[str] | None = None) -> None:
+    """Atomically save the Stage Collab preferences beside the settings file."""
+    if not isinstance(prefs, CollabPrefs):
+        raise ValueError("prefs must be CollabPrefs.")
+    _save_library_state({name: getattr(prefs, name) for name in COLLAB_PREF_FIELDS}, path)
 
 
 def load_skip_game_mods(path: str | os.PathLike[str] | None = None) -> bool:

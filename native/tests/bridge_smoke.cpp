@@ -3525,10 +3525,96 @@ void editor_heartbeat_reconnect_checks() {
             "A returning heartbeat did not restore the published editor owner");
 }
 
+void collab_wire_checks() {
+    // DLYPER01: the appended 4 KiB Stage Collab page is the mapping's last
+    // block; the worker publishes it through editor_collab_snapshot().
+    static_assert(kEditorCollabOffset + sizeof(CollabWireBlock) <= kMappingBytes,
+                  "DLYPER01 fits its page");
+    std::vector<unsigned char> memory(kMappingBytes);
+    EditorConfig config{};
+    std::memcpy(config.magic, "DLYEDIT1", 8);
+    config.sequence = 0x7400;
+    config.abi = kEditorAbi;
+    config.enabled = 1;
+    config.owner = std::uint32_t(EditorOwner::Panel);
+    config.owner_sequence = 0x7401;
+    config.speed = 400;
+    config.sensitivity = .08;
+    std::memcpy(memory.data() + kEditorConfigOffset, &config, sizeof(config));
+    CollabWireBlock block{};
+    std::memcpy(block.header.magic, kCollabMagic, 8);
+    block.header.sequence = 2;
+    block.header.abi = kCollabAbi;
+    block.header.state = kCollabConnected;
+    block.header.local_peer_id = 11;
+    block.header.local_role = kCollabRoleHost;
+    block.header.peer_count = 2;
+    std::snprintf(block.header.room_code, sizeof(block.header.room_code), "DOLLY-7K4M9P");
+    block.peers[0].peer_id = 11;
+    block.peers[0].role = kCollabRoleHost;
+    block.peers[0].flags = kPeerSelf;
+    std::snprintf(block.peers[0].name, sizeof(block.peers[0].name), "Andrew");
+    block.peers[1].peer_id = 12;
+    block.peers[1].role = kCollabRoleEditor;
+    block.peers[1].flags = kPeerCameraValid | kPeerDragging;
+    block.peers[1].dragging_uid = 9;
+    block.peers[1].color_rgba = 0x4FC3F7FF;
+    std::snprintf(block.peers[1].name, sizeof(block.peers[1].name), "Alex");
+    std::memcpy(memory.data() + kEditorCollabOffset, &block, sizeof(block));
+    editor_worker_tick(memory.data(), true);
+    auto got = editor_collab_snapshot();
+    require(got && got->connected() && got->host() && got->peer_count == 2 &&
+                std::strcmp(got->room_code, "DOLLY-7K4M9P") == 0 && got->editing(9) &&
+                std::strcmp(got->editing(9)->name, "Alex") == 0,
+            "DLYPER01 did not reach editor_collab_snapshot()");
+    // A torn (odd) write keeps the last accepted page.
+    block.header.sequence = 3;
+    block.header.peer_count = 1;
+    std::memcpy(memory.data() + kEditorCollabOffset, &block, sizeof(block));
+    editor_worker_tick(memory.data(), true);
+    got = editor_collab_snapshot();
+    require(got && got->peer_count == 2, "A torn DLYPER01 write replaced the presence page");
+    // A wrong ABI clears it.
+    block.header.sequence = 4;
+    block.header.abi = kCollabAbi + 1;
+    std::memcpy(memory.data() + kEditorCollabOffset, &block, sizeof(block));
+    editor_worker_tick(memory.data(), true);
+    require(!editor_collab_snapshot(), "A DLYPER01 block with a newer ABI was accepted");
+    block.header.sequence = 6;
+    block.header.abi = kCollabAbi;
+    std::memcpy(memory.data() + kEditorCollabOffset, &block, sizeof(block));
+    editor_worker_tick(memory.data(), true);
+    require(editor_collab_snapshot() != nullptr, "A valid DLYPER01 block was not re-accepted");
+    // CollabCommand argument shapes.
+    require(editor_action_accepts_pose(EditorAction::CollabCommand),
+            "CollabCommand must carry a pose");
+    CameraPose drag{double(kCollabOpDragLock), 1, 0, 0, 0, 0, 0};
+    require(valid_collab_command(9, drag), "A drag lock was rejected");
+    require(!valid_collab_command(0, drag), "A drag lock without a uid was accepted");
+    drag[1] = 2;
+    require(!valid_collab_command(9, drag), "A drag lock flag 2 was accepted");
+    CameraPose join{double(kCollabOpJoin), 0, 0, 0, 0, 0, 0};
+    require(encode_room_code_chunks("DOLLY-7K4M9P", &join[1]), "Room code did not pack");
+    require(valid_collab_command(0, join), "A packed join was rejected");
+    require(!valid_collab_command(2, join), "A join with mode 2 was accepted");
+    CameraPose lan{double(kCollabOpJoin), 0, 0, 0, 0, 0, 0};
+    require(encode_room_code_chunks("192.168.100.200:47830", &lan[1]) && lan[4] != 0,
+            "A 21-byte LAN host:port did not pack into pose[1..4]");
+    require(valid_collab_command(1, lan), "A packed LAN join was rejected");
+    lan[5] = 1;
+    require(!valid_collab_command(1, lan), "A join with a non-zero pose[5] was accepted");
+    CameraPose bad{double(kCollabOpCount), 0, 0, 0, 0, 0, 0};
+    require(!valid_collab_command(0, bad), "An unknown collab op was accepted");
+    // The session closing hides it.
+    editor_worker_tick(memory.data(), false);
+    require(!editor_collab_snapshot(), "DLYPER01 outlived the editor session");
+}
+
 void anim_wave_wire_checks() {
     // DLYWAV01: the appended 8 KiB high-resolution Anim waveform page sits
     // right after the Anim page and is the mapping's last block.
-    static_assert(kEditorAnimWaveOffset == 2269184 && kMappingBytes == 2277376,
+    static_assert(kEditorAnimWaveOffset == 2269184 && kEditorCollabOffset == 2277376 &&
+                      kMappingBytes == 2281472,
                   "DLYWAV01 page offset and mapping size");
     static_assert(kEditorAnimAudioOffset == kEditorSceneSandboxOffset + 29184 &&
                       sizeof(EditorAnimAudioConfig) == 3312,
@@ -4780,6 +4866,7 @@ void run() {
     f.unchanged();
     editor_heartbeat_reconnect_checks();
     anim_wave_wire_checks();
+    collab_wire_checks();
 
     std::cout
         << "Actual native callback smoke tests passed (synthetic Windows memory; no game runtime claim)\n";

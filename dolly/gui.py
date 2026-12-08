@@ -818,6 +818,7 @@ class DollyApp:
         self.root.bind("<Control-z>", self._history_shortcut)
         self.root.bind("<Control-y>", lambda event: self._history_shortcut(event, True))
         self.root.bind("<Control-Shift-Z>", lambda event: self._history_shortcut(event, True))
+        self._init_collab()
         self.root.after(80, self._poll)
         self.root.after(1500, self._tick_tracks_status)
         self._submit("Looking for Deadlock", _startup_scan, self._startup_scanned)
@@ -966,6 +967,7 @@ class DollyApp:
         file_menu.add_separator()
         file_menu.add_command(label="Controls…", command=defer(self._show_keybinds))
         file_menu.add_command(label="Face Capture…", command=defer(self._open_face_capture))
+        file_menu.add_command(label="Stage Collab…", command=defer(self._open_stage_collab))
         file_menu.add_command(label="Import Anim Audio…", command=defer(self._browse_anim_audio))
         file_menu.add_command(label="Export diagnostics…", command=defer(self._diagnostics))
         file_menu.add_command(label="Check Native DOF support", command=defer(self._check_dof))
@@ -5249,6 +5251,9 @@ class DollyApp:
         """Poll fast while live editing or a session is active."""
         if time.monotonic() < getattr(self, "_editor_active_until", 0.0):
             return 20
+        session = getattr(self, "collab_session", None)
+        if session is not None and session.active:
+            return 33   # Stage Collab presence and remote edits at up to 30 Hz
         if (getattr(self, "playing", False) or getattr(self, "busy", False)
                 or getattr(self, "startup_cancel", None) is not None
                 or getattr(self, "_poll_connected", False)):
@@ -5258,6 +5263,7 @@ class DollyApp:
     def _poll_once(self):
         if self.closed:
             return
+        self._poll_collab()
         for kind, label, payload in self.operations.pending_events():
             if kind == "capture_hotkey":
                 self._handle_capture_hotkey(payload)
@@ -7265,6 +7271,9 @@ class DollyApp:
                            merge_key=getattr(self, "_history_edit_group", None))
         self.dirty = True
         self._title()
+        session = getattr(self, "collab_session", None)
+        if session is not None and session.connected:
+            session.sync_local_project(self.project)
         if hasattr(self, "native_editor_active"):
             editor_session.configure(self)
 
@@ -7297,6 +7306,12 @@ class DollyApp:
         return "break"
 
     def _move_shot_history(self, redo=False):
+        session = getattr(self, "collab_session", None)
+        if session is not None and session.is_read_only_viewer():
+            # A Viewer's Undo would only be put back by the room, and the revert
+            # would cost this user's own Undo journal.
+            self.status_text.set("Read-only: Viewer. Undo and Redo are off in this Stage Collab room.")
+            return
         shot_commands.move_history(
             redo, ready=self._shot_edit_ready, sync=self._sync_options,
             move=lambda direction: self.shot_history.move(direction),
@@ -7524,6 +7539,139 @@ class DollyApp:
         from . import face_capture_ui
         face_capture_ui.open_face_capture_window(self)
 
+    # -- Stage Collab ------------------------------------------------------------
+
+    def _init_collab(self):
+        """The Stage Collab seat; idle (no thread, no socket) until a room is hosted or joined."""
+        from .collab_session import CollabSession
+        from .settings import CollabPrefs, load_collab_prefs
+        try:
+            prefs = load_collab_prefs()
+        except (OSError, ValueError):
+            prefs = CollabPrefs()
+        self.collab_prefs = prefs
+        self._collab_bridge = None
+        self.collab_session = CollabSession(
+            display_name=prefs.collab_display_name, relay_url=prefs.collab_relay_url,
+            lan_port=prefs.collab_lan_port, publisher=self._publish_collab_block,
+            camera_getter=self._collab_camera_pose, camera_setter=self._collab_move_camera,
+            model_checker=self._collab_model_available, on_project_changed=self._collab_project_changed,
+            map_getter=lambda: getattr(self.controller, "_stage_map", None) or "")
+        self.collab_session.app = self
+
+    def _poll_collab(self):
+        session = getattr(self, "collab_session", None)
+        if session is None:
+            return
+        from .editor_publication import _bridge
+        bridge = _bridge(self)
+        if bridge is not self._collab_bridge:
+            # A game was launched, restarted or closed: its mapping starts without
+            # the room, so publish DLYPER01 to the new one on this poll.
+            self._collab_bridge = bridge
+            session.republish()
+        try:
+            session.poll(self)
+        except Exception:
+            LOG.exception("Stage Collab poll failed; the room keeps running.")
+        window = getattr(self, "_stage_collab_window", None)
+        if window is not None:
+            window.refresh_if_due()
+
+    def _open_stage_collab(self):
+        from . import collab_ui
+        collab_ui.open_stage_collab_window(self)
+
+    def _publish_collab_block(self, data):
+        """DLYPER01 into the live game's mapping. False while no game runs, so the
+        session publishes it again once one is attached."""
+        from .editor_publication import _bridge
+        bridge = _bridge(self)
+        publish = getattr(bridge, "publish_collab_state", None)
+        if not callable(publish):
+            self._collab_bridge = None
+            return False
+        self._collab_bridge = bridge
+        publish(data)
+        return True
+
+    def _collab_camera_pose(self):
+        """The live native camera as [x, y, z, pitch, yaw, roll, fov], or None."""
+        if self._collab_bridge is None:
+            return None
+        from .editor_dispatch import _live_camera_pose
+        pose = _live_camera_pose(self)
+        if pose is None:
+            return None
+        keys = self.project.keyframes
+        fov = keys[-1].fov if keys else 90.0
+        return [*pose[0], *pose[1], fov]
+
+    def _collab_move_camera(self, pose, force=False):
+        """Jump / follow / summon: teleport the paused camera; the shot and Undo stay as they are.
+
+        Following streams poses at the session's ``FOLLOW_INTERVAL_S``; the
+        teleport runs at most that often. ``force`` (Jump, Summon, the last
+        Follow step) always goes through."""
+        if self.busy or self.playing or getattr(self, "preview_attach", False):
+            return
+        now = time.monotonic()
+        interval = getattr(self.collab_session, "FOLLOW_INTERVAL_S", 0.2) * 0.9
+        if not force and now - getattr(self, "_collab_camera_moved", 0.0) < interval:
+            return
+        self._collab_camera_moved = now
+        target = {"x": pose[0], "y": pose[1], "z": pose[2], "pitch": pose[3], "yaw": pose[4], "roll": pose[5]}
+        project = self.project
+        from .editor_publication import _value
+        shot_time = float(_value(self, "shot_time", 0) or 0)
+        self._submit("Moving to a collaborator's view",
+                     lambda: self.controller.focus_paused_camera(project, shot_time, target))
+
+    def _collab_model_available(self, model):
+        """Whether a remote placed model is in this install's catalog (True when unknown)."""
+        catalog = getattr(self, "_vpk_catalog", None)
+        if catalog is None:
+            return True
+        models = getattr(self, "_collab_catalog_models", None)
+        if models is None or models[0] is not catalog:
+            from .vpk_models import canonical_model_path
+            known = {canonical_model_path(row.model).casefold() for row in catalog.rows}
+            models = self._collab_catalog_models = (catalog, known)
+        from .vpk_models import canonical_model_path
+        low = canonical_model_path(model).casefold()
+        return low in models[1] or low.startswith(("models/heroes", "models/npc"))
+
+    def _collab_project_changed(self, project, domains):
+        """A collaborator changed the Stage: refresh the desktop and republish to the game."""
+        self._title()
+        if "scene" in domains or "anim" in domains:
+            self._native_object_cache = None
+            refresh = getattr(self, "_refresh_objects", None)
+            if callable(refresh):
+                refresh()
+        if "cameras" in domains:
+            # A collaborator's camera edit re-indexes the keys: rebuild the
+            # camera tree and the native editor's camera list.
+            self._native_editor_config_cache = None
+            self._native_camera_selected = None
+            try:
+                # No re-selection: selecting a key would also move this user's playhead.
+                self._refresh_keys()
+            except Exception:
+                LOG.debug("Stage Collab camera refresh deferred", exc_info=True)
+        if "weather" in domains:
+            refresh = getattr(self, "_refresh_weather", None)
+            if callable(refresh):
+                refresh()
+            try:
+                from .editor_dispatch import prepare_sky
+                prepare_sky(self, project.weather)
+                self.controller.set_native_weather(project.weather, project.start_tick)
+            except Exception:
+                LOG.debug("Stage Collab weather publish deferred", exc_info=True)
+        if hasattr(self, "native_editor_active"):
+            editor_session.configure(self)
+
     def _toggle_log(self):
         if self.show_log.get():
             self.log_dialog.deiconify()
@@ -7536,6 +7684,12 @@ class DollyApp:
         self.log_dialog.withdraw()
 
     def _on_close(self, discard_confirmed=False):
+        collab_win = getattr(self, "_stage_collab_window", None)
+        if collab_win is not None:
+            try:
+                collab_win.close()
+            except Exception:
+                pass
         fc_win = getattr(self, "_face_capture_window", None)
         if fc_win is not None:
             try:
@@ -7651,6 +7805,12 @@ class DollyApp:
                     except Exception:
                         LOG.debug("Face capture backend shutdown failed", exc_info=True)
         self._close_anim_audio()
+        session = getattr(self, "collab_session", None)
+        if session is not None:
+            try:
+                session.shutdown()
+            except Exception:
+                LOG.debug("Stage Collab shutdown failed", exc_info=True)
         presence = getattr(self, "_discord_presence", None)
         if presence is not None:
             try:

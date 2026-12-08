@@ -62,10 +62,31 @@ def _check_plume_room(items, adding: int = 1) -> None:
                          "delete one before adding another")
 
 
+# Stage Collab: while a room is joined each peer allocates new uids in its own
+# lane (``uid % modulus == lane``) so two peers placing at the same moment
+# never mint the same uid (the room keys objects by uid). None: plain +1.
+_UID_LANE: tuple[int, int] | None = None
+
+
+def set_uid_lane(lane: int | None, modulus: int = 64) -> None:
+    """Allocate new uids in ``lane`` of ``modulus`` (None restores +1)."""
+    global _UID_LANE
+    if lane is None:
+        _UID_LANE = None
+        return
+    if isinstance(modulus, bool) or not isinstance(modulus, int) or not 2 <= modulus <= 4096:
+        raise ValueError("uid lane modulus must be 2..4096")
+    _UID_LANE = (int(lane) % modulus, modulus)
+
+
 def _next_uid(items) -> int:
     """A stable non-zero identity for a new row (legacy rows may still carry 0)."""
     highest = max((getattr(item, "uid", 0) for item in items), default=0)
-    return min(0xFFFFFFFF, max(1, highest + 1))
+    uid = max(1, highest + 1)
+    if _UID_LANE is not None:
+        lane, modulus = _UID_LANE
+        uid += (lane - uid) % modulus
+    return min(0xFFFFFFFF, uid)
 
 
 def place(project, library_id, position, *, angles=None, scale=1.0, model="", name="",

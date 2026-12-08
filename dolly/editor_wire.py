@@ -423,6 +423,32 @@ EXTRA_ACTIONS += SCENE_APPEARANCE_EXTRA_ACTIONS
 # Exact ids: 216 set_fog_clear_indoors, 217 set_sky_tint.
 ATMOSPHERE_EXTRA_ACTIONS = ("set_fog_clear_indoors", "set_sky_tint")
 EXTRA_ACTIONS += ATMOSPHERE_EXTRA_ACTIONS
+# Stage Collab (dolly_editor.hpp CollabCommand), appended strictly after 217:
+#   collab_command: pose[0] is the op (COLLAB_OPS), ``value`` and pose[1..4] its
+#   arguments:
+#     0 open_desktop_dialog
+#     1 host_room      value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
+#     2 join_room      value 0 Relay | 1 LAN, pose[1..4] the room code: up to 24
+#                      ASCII bytes as four little-endian 48-bit integers
+#                      (collab_wire.encode_room_code_chunks); pose[5..6] are 0
+#     3 leave_room     4 copy_code
+#     5 jump_to_peer   value peer id
+#     6 follow_peer    value peer id (0 stops following)
+#     7 set_role       value peer id, pose[1] 0 Viewer | 1 Editor
+#     8 workshop_mode  value default role 0 | 1, pose[1] apply to existing 0 | 1
+#     9 kick_peer      value peer id
+#     10 summon_all
+#     11 drag_lock     value uid, pose[1] 1 acquire | 0 release
+# Exact id: 218 collab_command.
+COLLAB_ACTIONS = ("collab_command",)
+COLLAB_OPS = ("open_desktop_dialog", "host_room", "join_room", "leave_room", "copy_code",
+              "jump_to_peer", "follow_peer", "set_role", "workshop_mode", "kick_peer",
+              "summon_all", "drag_lock")
+EXTRA_ACTIONS += COLLAB_ACTIONS
+COLLAB_COMMAND_ACTION_ID = 218
+# The last native action id (dolly_editor.hpp kEditorActionLast);
+# tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
+LAST_ACTION = COLLAB_COMMAND_ACTION_ID
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

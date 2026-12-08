@@ -33,6 +33,30 @@ namespace t = rail_theme;
 namespace sc = sandbox_catalog;
 namespace ss = scene_sandbox;
 namespace {
+// Re-enables one read-only control inside a greyed group: a Stage Collab
+// Viewer's inspector is disabled as a whole (rail_fields::Greyed), but Focus
+// only moves the local camera and stays live.
+struct KeepEnabled {
+    bool on = false;
+    float alpha = 1.0f;
+    KeepEnabled() {
+        ImGuiContext& g = *GImGui;
+        on = (g.CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
+        if (!on)
+            return;
+        alpha = g.Style.Alpha;
+        g.Style.Alpha = g.DisabledAlphaBackup;
+        ImGui::PushItemFlag(ImGuiItemFlags_Disabled, false);
+    }
+    ~KeepEnabled() {
+        if (!on)
+            return;
+        ImGui::PopItemFlag();
+        GImGui->Style.Alpha = alpha;
+    }
+    KeepEnabled(const KeepEnabled&) = delete;
+    KeepEnabled& operator=(const KeepEnabled&) = delete;
+};
 // Spot / omni / barn Soft reflection preset (the rail font is Latin-1: ASCII
 // punctuation only).
 constexpr const char* kSoftReflectionTip =
@@ -6177,9 +6201,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         d.send(EditorAction::SceneSandboxDuplicate, selected_index);
                     k::ItemTooltip(
                         "Clones the selected object beside it and selects the new copy.");
-                    if (k::Button("Focus##sandbox-focus", action_width, k::Btn::Secondary,
-                                  selected_index >= scene_count))
-                        d.send(EditorAction::SceneSandboxFocusCamera, selected_index);
+                    {
+                        const KeepEnabled focus_live;
+                        if (k::Button("Focus##sandbox-focus", action_width, k::Btn::Secondary,
+                                      selected_index >= scene_count))
+                            d.send(EditorAction::SceneSandboxFocusCamera, selected_index);
+                    }
                     k::ItemTooltip(
                         "Moves only the paused camera to a framed view of the selected object.");
                 }

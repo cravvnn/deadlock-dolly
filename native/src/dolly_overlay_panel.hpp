@@ -78,7 +78,7 @@ public:
     bool rail_drawers_open() const noexcept {
         return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open() ||
                studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_settings_open_ ||
-               studio_swap_open();
+               studio_collab_open_ || studio_swap_open();
     }
     bool studio_swap_open() const noexcept;
     bool curve_gesture_active() const noexcept {
@@ -99,6 +99,7 @@ public:
         rail_paths_open_ = false;
         studio_drawer_tab_ = -1;
         studio_palette_open_ = false;
+        studio_collab_open_ = false;
     }
     // The editor's Escape: the Browse clips popup closes first (and an Escape
     // its own key handling just used is not spent twice), then the drawers.
@@ -144,7 +145,7 @@ public:
     // True while a top rail drawer or Campaths owns the top edge.
     bool rail_other_drawer_open() const noexcept {
         return (rail_selected_ >= 0 && rail_selected_ < 6) || rail_paths_open_ ||
-               studio_drawer_tab_ >= 0 || studio_palette_open_;
+               studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_collab_open_;
     }
     // Unified Studio overlay layout (UX1-UX4): default ON in live Stage mode,
     // toggleable anytime with U (or Quick Search K), and scriptable in tests.
@@ -159,6 +160,7 @@ public:
         } else {
             studio_drawer_tab_ = -1;
             studio_palette_open_ = false;
+            studio_collab_open_ = false;
         }
     }
     bool studio_outliner_open() const noexcept { return studio_outliner_open_; }
@@ -173,6 +175,30 @@ public:
     void set_studio_palette_open(bool open) noexcept { studio_palette_open_ = open; }
     bool studio_settings_open() const noexcept { return studio_settings_open_; }
     void set_studio_settings_open(bool open) noexcept { studio_settings_open_ = open; }
+    // Stage Collab modal (dolly_collab_ui.cpp): Quick Search's glass card with
+    // the room strip, the live peer list and the searchable room actions.
+    bool studio_collab_open() const noexcept { return studio_collab_open_; }
+    void set_studio_collab_open(bool open) noexcept {
+        studio_collab_open_ = open;
+        if (open) {
+            studio_palette_open_ = studio_settings_open_ = false;
+            studio_collab_focus_ = true;
+            studio_collab_cursor_ = 0;
+            studio_collab_query_[0] = '\0';
+        }
+    }
+    void set_studio_collab_query(const char* text) noexcept;
+    void set_studio_collab_code(const char* text) noexcept;
+    void set_studio_collab_mode(int mode) noexcept { studio_collab_mode_ = mode == 1 ? 1 : 0; }
+    // What the Collab surfaces drew this frame (tests and capture probes).
+    struct CollabDrawn {
+        int frame = -1;
+        unsigned frustums = 0, tags = 0, lock_badges = 0, outliner_badges = 0;
+        unsigned modal_rows = 0, peer_rows = 0;
+        bool strip_pill = false, view_only_badge = false;
+    };
+    const CollabDrawn& collab_drawn() const noexcept { return collab_drawn_; }
+    std::uint32_t collab_drag_lock_uid() const noexcept { return collab_drag_uid_; }
     bool studio_rig_mode() const noexcept { return studio_right_tab_ == 1; }
     int studio_drawer_tab() const noexcept { return studio_drawer_tab_; }
     void set_studio_drawer_tab(int tab) noexcept { studio_drawer_tab_ = tab; }
@@ -1252,6 +1278,41 @@ private:
     void draw_studio_palette(const EditorSnapshot& state);
     void draw_studio_settings(const EditorSnapshot& state);
     void handle_studio_hotkeys(const EditorSnapshot& state);
+    // Stage Collab (dolly_collab_ui.cpp): the searchable modal, the peers'
+    // camera frustums, name tags and soft-lock badges in the viewport, and
+    // the local gizmo drag's soft lock.
+    bool studio_collab_open_ = false;
+    bool studio_collab_focus_ = false;
+    bool studio_collab_scroll_ = false;
+    char studio_collab_query_[96]{};
+    char studio_collab_code_[25]{}; // kCollabCodeMaxBytes (24) + NUL
+    int studio_collab_cursor_ = 0;
+    int studio_collab_mode_ = 0;          // Host / Join transport: 0 Relay, 1 LAN
+    bool studio_collab_workshop_ = false; // Host as a How-to workshop (Viewers)
+    std::uint32_t collab_drag_uid_ = 0;   // the soft lock this editor holds (0 none)
+    CollabDrawn collab_drawn_{};
+    // This frame's draw record (reset on the first touch of a new frame).
+    CollabDrawn& collab_frame_drawn() noexcept {
+        const int frame = ImGui::GetFrameCount();
+        if (collab_drawn_.frame != frame) {
+            collab_drawn_ = CollabDrawn{};
+            collab_drawn_.frame = frame;
+        }
+        return collab_drawn_;
+    }
+    void draw_studio_collab(const EditorSnapshot& state);
+    // pass 0: frustums and soft-lock rings on the background list (under
+    // every gizmo); pass 1: the name tags and "Edited by" pills on the scene
+    // window, above the gizmo and light helper lines.
+    void draw_collab_presence(const EditorSnapshot& state, int pass);
+    void update_collab_drag_lock(const EditorSnapshot& state);
+    // Drops every live viewport gesture (drop preview, gizmo, rings, IK
+    // diamonds, bone modal) without committing (dolly_sandbox_scene_ui.cpp).
+    void abandon_sandbox_gestures();
+    // Sends the release for a held soft lock (when still connected) and
+    // forgets it. ImGui-free, so cancel_sandbox_interaction() can call it on
+    // frames the viewport never draws.
+    void release_collab_drag_lock() noexcept;
 };
 
 // Shared Scene Builder key helpers (implemented in dolly_sandbox_scene_ui.cpp).

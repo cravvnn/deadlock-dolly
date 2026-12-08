@@ -359,7 +359,10 @@ def _scene_changed(app, publish, message=None, merge_key=None):
 
 
 def _scene_uid(app, index):
+    """The uid of placed object ``index`` (0 for none, a deselect ``-1`` included)."""
     try:
+        if index < 0:
+            return 0
         return int(getattr(app.project.objects[index], "uid", 0) or 0)
     except (AttributeError, IndexError, TypeError, ValueError):
         return 0
@@ -3131,8 +3134,249 @@ def _tick_matches_key(app, index, tick):
     return abs(tick - key_tick) <= PARKED_TICK_TOLERANCE
 
 
+# -- Stage Collab (editor_wire.COLLAB_ACTIONS, action 218) ------------------------
+
+# Stage actions that change the shared Stage: refused for a room Viewer and
+# synced to the room after they run. Selection, thumbnails, favorites, camera
+# focus and Anim audio stay local and are never blocked.
+_COLLAB_LOCAL_ACTIONS = frozenset({
+    "scene_sandbox_active", "scene_sandbox_select", "scene_sandbox_request_thumbnail",
+    "scene_sandbox_prewarm", "scene_sandbox_toggle_favorite", "scene_sandbox_focus_camera",
+    "scene_anim_fx_favorite", "scene_anim_audio", "scene_open_face_capture",
+    "object_picker_open", "object_picker_cancel", "object_select",
+})
+# Ops of a mixed action that only change this user's view: the timeline's
+# playhead (1) and Auto-Key (3); selecting a camera (0). Its duration (0) and
+# loop (2), and adding / renaming / deleting a camera, change the shared shot.
+_COLLAB_LOCAL_OPS = {"scene_anim_timeline": frozenset({1, 3}), "scene_anim_camera": frozenset({0})}
+# Shot-camera edits (the ``cam:*`` keys) and Undo / Redo outside the Stage
+# namespaces: a Viewer may not run them either.
+_COLLAB_CAMERA_ACTIONS = frozenset({
+    "capture", "replace", "delete_camera", "clear_camera_path", "reset_camera_path", "set_camera_time",
+    "set_camera_roll", "set_camera_curve_value", "set_camera_position_tangents", "set_camera_ease",
+    "set_framing", "undo_shot", "redo_shot",
+})
+# Actions that change one placed object (``value`` is its index): refused while
+# another peer holds that object's lock. ``scene_sandbox_attach`` packs its
+# indices and is handled on its own; ``scene_sandbox_clear_all`` is refused while
+# any object is locked.
+_COLLAB_LOCKED_ACTIONS = frozenset({
+    "scene_sandbox_transform", "scene_sandbox_delete", "scene_sandbox_rename",
+    "scene_sandbox_aim_from_camera", "scene_sandbox_add_three_point_rig",
+    "scene_sandbox_set_color", "scene_sandbox_set_cone", "scene_sandbox_set_flags",
+    "scene_sandbox_set_intensity", "scene_sandbox_set_light_type", "scene_sandbox_set_model",
+    "scene_sandbox_set_radius", "scene_sandbox_set_softness",
+    "scene_sandbox_rig_bone", "scene_sandbox_rig_clip", "scene_sandbox_rig_cloth",
+    "scene_sandbox_rig_control", "scene_sandbox_rig_detail", "scene_sandbox_rig_freeze",
+    "scene_sandbox_rig_ik", "scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_mirror",
+    "scene_sandbox_rig_pose_lib", "scene_sandbox_rig_preset", "scene_sandbox_rig_prop",
+    "scene_sandbox_rig_reset", "object_transform", "object_delete",
+})
+
+
+def _event_op(event):
+    pose = (event or {}).get("pose") or ()
+    try:
+        op = pose[0]
+    except (IndexError, TypeError):
+        return None
+    if isinstance(op, bool) or not isinstance(op, (int, float)) or not math.isfinite(op) or op != int(op):
+        return None
+    return int(op)
+
+
+def collab_stage_edit(action, event=None) -> bool:
+    """Whether ``action`` (with its ``event``) edits the Stage a collab room shares."""
+    if action in _COLLAB_LOCAL_ACTIONS:
+        return False
+    if action in _COLLAB_LOCAL_OPS:
+        return _event_op(event) not in _COLLAB_LOCAL_OPS[action]
+    return (action.startswith(("scene_sandbox_", "scene_anim_", "object_"))
+            or action in WEATHER_FIELDS or action in ATMOSPHERE_ACTIONS)
+
+
+def _collab_session(app):
+    session = getattr(app, "collab_session", None)
+    return session if session is not None and getattr(session, "connected", False) else None
+
+
+def _collab_lock_targets(app, action, event):
+    """The uids of the placed objects ``action`` changes (empty when none apply)."""
+    if action == "scene_sandbox_attach":
+        from . import rig_pose
+        try:
+            index, op, parent, _target = rig_pose.decode_attach_request(event.get("value"))
+        except (ValueError, TypeError):
+            return []
+        indices = (index, parent) if op == rig_pose.ATTACH_OP_ATTACH else (index,)
+        return [uid for uid in (_scene_uid(app, i) for i in indices) if uid]
+    if action not in _COLLAB_LOCKED_ACTIONS:
+        return []
+    try:
+        uid = _scene_uid(app, _scene_index(event))
+    except ValueError:
+        return []
+    return [uid] if uid else []
+
+
+def _collab_guard(app, action, event):
+    """Refuse a Viewer's Stage edit, and an edit of an object another peer holds."""
+    session = _collab_session(app)
+    if session is None:
+        return
+    shared = collab_stage_edit(action, event)
+    if not shared and action not in _COLLAB_CAMERA_ACTIONS:
+        return
+    if session.is_read_only_viewer():
+        raise ValueError("Read-only: the host made you a Viewer in this Stage Collab room.")
+    if not shared or getattr(session, "is_host", False):
+        return
+    for uid in _collab_lock_targets(app, action, event):
+        if session.locked_by_other(uid):
+            raise ValueError(f"Locked: {session.lock_owner_name(uid)} is moving that object.")
+    if action == "scene_sandbox_clear_all":
+        held = getattr(session, "locked_uids_by_others", None)
+        locked = held() if callable(held) else set()
+        placed = {int(getattr(obj, "uid", 0) or 0) for obj in getattr(app.project, "objects", None) or ()}
+        uid = next(iter(sorted(locked & placed)), 0)
+        if uid:
+            raise ValueError(f"Locked: {session.lock_owner_name(uid)} is moving an object; "
+                             "clear the Stage once they let go.")
+
+
+def _collab_after(app, action, event):
+    """Tell the room about a Stage edit that ran, plus this user's selection and activity."""
+    session = _collab_session(app)
+    if session is None:
+        return
+    if action in ("scene_sandbox_select", "object_select"):
+        try:
+            session.set_selected(_scene_uid(app, _scene_index(event)))
+        except ValueError:
+            pass
+        return
+    if not collab_stage_edit(action, event):
+        return
+    if action in ("scene_sandbox_transform", "object_transform"):
+        try:
+            index = _scene_index(event)
+        except ValueError:
+            index = -1
+        uid = _scene_uid(app, index)
+        if uid:
+            name = getattr(app.project.objects[index], "name", "") or f"object {uid}"
+            session.note_drag(uid, name)
+    elif action.startswith("scene_sandbox_rig"):
+        session.set_activity("Posing a character")
+    elif action in WEATHER_FIELDS:
+        session.set_activity("Tweaking weather")
+    elif action in ATMOSPHERE_ACTIONS:
+        session.set_activity("Tweaking sky & fog")
+    elif action.startswith("scene_anim_"):
+        session.set_activity("Animating")
+    elif action.startswith(("scene_sandbox_set_", "scene_sandbox_place_light")):
+        session.set_activity("Lighting")
+    session.sync_local_project(app.project)
+
+
+def _collab_int(value, label, low=0, high=0xFFFFFFFF):
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            or value != int(value) or not low <= value <= high):
+        raise ValueError(f"Stage Collab {label} is invalid.")
+    return int(value)
+
+
+def _collab_command(app, event, publish):
+    """``collab_command`` (218): pose[0] is the op, ``value`` / pose[1..3] its arguments."""
+    from . import collab_protocol as cp, collab_wire
+    from .editor_wire import COLLAB_OPS
+    pose = list(event.get("pose") or ())
+    if not pose:
+        raise ValueError("Stage Collab command is missing its operation.")
+    op = COLLAB_OPS[_collab_int(pose[0], "operation", 0, len(COLLAB_OPS) - 1)]
+    value = event.get("value", 0)
+    arg = pose[1] if len(pose) > 1 else 0
+    if op == "open_desktop_dialog":
+        opener = getattr(app, "_open_stage_collab", None)
+        if not callable(opener):
+            raise ValueError("Open Stage Collab from the desktop File menu.")
+        root = getattr(app, "root", None)
+        after = getattr(root, "after", None)
+        if callable(after):
+            after(0, opener)
+        else:
+            opener()
+        app.status_text.set("Stage Collab is open on the desktop.")
+        publish()
+        return
+    session = getattr(app, "collab_session", None)
+    if session is None:
+        raise ValueError("Stage Collab is not available in this build.")
+    lan = _collab_int(value, "mode", 0, 1) == 1 if op in ("host_room", "join_room") else False
+    if op == "host_room":
+        role = "editor" if _collab_int(arg, "default role", 0, 1) else "viewer"
+        stage_map = getattr(getattr(app, "controller", None), "_stage_map", None) or ""
+        if lan:
+            session.host_lan(project=app.project, default_role=role, map_name=stage_map)
+        else:
+            session.host_relay(app.project, default_role=role, map_name=stage_map)
+        app.status_text.set("Opening a Stage Collab room...")
+    elif op == "join_room":
+        if len(pose) < 4:
+            raise ValueError("Stage Collab join is missing its room code.")
+        code = collab_wire.decode_room_code_chunks(pose[1:1 + collab_wire.COLLAB_CODE_CHUNKS])
+        if not code:
+            raise ValueError("Enter a room code to join.")
+        if lan and ":" in code and not cp.is_room_code(code):
+            # A LAN "host:port" from the panel: remember the host; the code comes next.
+            session.lan_host = code
+            app.status_text.set(f"LAN host set to {code}. Now enter the room code.")
+            publish()
+            return
+        if lan:
+            session.join_lan(session.lan_host, code, app.project)
+        else:
+            session.join_relay(code, app.project)
+        app.status_text.set("Joining the Stage Collab room...")
+    elif op == "leave_room":
+        session.leave(wait=False)
+        app.status_text.set("Left the Stage Collab room.")
+    elif op == "copy_code":
+        text = session.share_text()
+        if not text:
+            raise ValueError("Host or join a room first.")
+        root = getattr(app, "root", None)
+        if root is not None:
+            root.clipboard_clear()
+            root.clipboard_append(text)
+        app.status_text.set(f"Copied {text} to the clipboard.")
+    elif op == "jump_to_peer":
+        session.jump_to_peer(_collab_int(value, "peer"))
+    elif op == "follow_peer":
+        session.follow(_collab_int(value, "peer"))
+    elif op == "set_role":
+        session.set_peer_role(_collab_int(value, "peer"),
+                              "editor" if _collab_int(arg, "role", 0, 1) else "viewer")
+    elif op == "workshop_mode":
+        session.set_workshop_mode("editor" if _collab_int(value, "default role", 0, 1) else "viewer",
+                                  apply_to_existing=bool(_collab_int(arg, "apply flag", 0, 1)))
+    elif op == "kick_peer":
+        session.kick_peer(_collab_int(value, "peer"))
+    elif op == "summon_all":
+        session.summon_all()
+    elif op == "drag_lock":
+        uid = _collab_int(value, "object", 1)
+        if _collab_int(arg, "lock flag", 0, 1):
+            name = next((obj.name for obj in getattr(app.project, "objects", ()) if obj.uid == uid), "")
+            session.acquire_lock(uid, name)
+        else:
+            session.release_lock(uid)
+    publish()
+
+
 def dispatch(app, event, bridge, *, publish):
     action = event["action"]
+    _collab_guard(app, action, event)
     previous = getattr(app, "_history_edit_group", None)
     if action == "set_camera_roll":
         # A bank drag names its camera. The first step also selects that
@@ -3145,9 +3389,15 @@ def dispatch(app, event, bridge, *, publish):
                                        "set_camera_curve_value", "set_camera_position_tangents",
                                        "set_camera_ease", "set_debug_view") else None)
     try:
-        return _dispatch(app, event, bridge, publish=publish)
+        result = _dispatch(app, event, bridge, publish=publish)
     finally:
         app._history_edit_group = previous
+    if result is not False:
+        try:
+            _collab_after(app, action, event)
+        except Exception:  # noqa: BLE001 - the room must never break a local edit
+            LOG.warning("Stage Collab could not sync %s", action, exc_info=True)
+    return result
 
 
 def _dispatch(app, event, bridge, *, publish):
@@ -3569,6 +3819,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_anim_audio(app, event, publish)
     elif action == "scene_open_face_capture":
         _scene_open_face_capture(app, event, publish)
+    elif action == "collab_command":
+        _collab_command(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         from .cinema import FramingGuide

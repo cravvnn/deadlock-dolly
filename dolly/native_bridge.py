@@ -55,9 +55,10 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # after dolly/object_wire.OBJECT_MAPPING_BYTES, the Scene sandbox appends its
 # own 32 KiB page after that, the character poses (DLYRIG01) a 12 KiB rig
 # page after the sandbox, the animation timeline (DLYANM01) a 64 KiB Anim
-# page after the rig page, and the high-res waveform (DLYWAV01) an 8 KiB page
-# after that; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192
+# page after the rig page, the high-res waveform (DLYWAV01) an 8 KiB page
+# after that, and Stage Collab presence (DLYPER01) a 4 KiB page last; no
+# existing offsets move.
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -1225,6 +1226,25 @@ class NativeBridge(MediaTransport):
                     wire.ANIM_WAVE_OFFSET, "_editor_anim_wave_sequence",
                     lambda odd: wire.pack_anim_wave(odd, values.get("wave_peaks"), values.get("wave_rms")))
             return seq
+
+    def publish_collab_state(self, payload: bytes):
+        """Stage Collab room and peer presence block (DLYPER01) in its own
+        appended 4 KiB page (``object_wire.SCENE_COLLAB_OFFSET``).
+
+        ``payload`` is a ``collab_wire.pack_collab_state`` block; its sequence
+        word is replaced by this bridge's seqlock. Returns the even sequence.
+        """
+        from . import collab_wire, object_wire as wire
+        data = bytes(payload)
+        if len(data) != collab_wire.COLLAB_BLOCK_BYTES or data[:8] != collab_wire.COLLAB_MAGIC:
+            raise ValueError("Stage Collab block must be a packed DLYPER01 block")
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < wire.SCENE_COLLAB_OFFSET + len(data):
+                return 0
+            return self._publish_block(
+                wire.SCENE_COLLAB_OFFSET, "_editor_collab_sequence",
+                lambda odd: data[:8] + struct.pack("<I", odd) + data[12:])
 
     def scene_sandbox_status(self):
         """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""

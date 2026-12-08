@@ -87,6 +87,9 @@ std::shared_ptr<const EditorAnimAudioConfig> gAnimAudioConfig;
 std::uint32_t gAnimAudioSequence = 0;
 std::shared_ptr<const EditorAnimWaveConfig> gAnimWaveConfig;
 std::uint32_t gAnimWaveSequence = 0;
+// DLYPER01: the Stage Collab room and peer presence page.
+std::shared_ptr<const CollabSnapshot> gCollabSnapshot;
+std::uint32_t gCollabSequence = 0;
 std::uint32_t gCameraCutsSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
@@ -1161,6 +1164,15 @@ std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept
         return {};
     return config;
 }
+std::shared_ptr<const CollabSnapshot> editor_collab_snapshot() noexcept {
+    auto config = std::atomic_load(&gCollabSnapshot);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
+void editor_set_collab_snapshot_for_test(std::shared_ptr<const CollabSnapshot> snapshot) noexcept {
+    std::atomic_store(&gCollabSnapshot, std::move(snapshot));
+}
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
     return scene_sandbox_runtime::status();
 }
@@ -1293,6 +1305,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if (action == EditorAction::SetSkyTint &&
         (value != 0 || !pose_override || !atmosphere::valid_fog_color(pose_override->data())))
+        return false;
+    // Stage Collab: a known op with op-shaped arguments; never a camera edit.
+    if (action == EditorAction::CollabCommand &&
+        (!pose_override || !valid_collab_command(value, *pose_override)))
         return false;
     const bool camera_mutation =
         action == EditorAction::Capture || action == EditorAction::Replace ||
@@ -2857,6 +2873,34 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYPER01: Stage Collab room state and up to eight peers in the
+            // last appended page. A block that fails decode (wrong magic or
+            // ABI, a bad row) clears the copy, so presence never shows stale.
+            {
+                auto* collab_source = memory + kEditorCollabOffset;
+                auto* collab_sequence = reinterpret_cast<volatile LONG*>(collab_source + 8);
+                const LONG collab_first = InterlockedCompareExchange(collab_sequence, 0, 0);
+                if (!(collab_first & 1) && collab_first &&
+                    std::uint32_t(collab_first) != gCollabSequence) {
+                    try {
+                        CollabWireBlock raw;
+                        std::memcpy(&raw, collab_source, sizeof(raw));
+                        MemoryBarrier();
+                        if (collab_first == InterlockedCompareExchange(collab_sequence, 0, 0)) {
+                            gCollabSequence = std::uint32_t(collab_first);
+                            auto decoded = std::make_shared<CollabSnapshot>();
+                            if (decode_collab_block(&raw, sizeof(raw), *decoded))
+                                std::atomic_store(
+                                    &gCollabSnapshot,
+                                    std::shared_ptr<const CollabSnapshot>(decoded));
+                            else
+                                std::atomic_store(&gCollabSnapshot,
+                                                  std::shared_ptr<const CollabSnapshot>{});
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             if (anim_changed) {
                 try {
                     anim::Timeline timeline =
@@ -3061,6 +3105,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gAnimAudioSequence = 0;
             std::atomic_store(&gAnimWaveConfig, std::shared_ptr<const EditorAnimWaveConfig>{});
             gAnimWaveSequence = 0;
+            std::atomic_store(&gCollabSnapshot, std::shared_ptr<const CollabSnapshot>{});
+            gCollabSequence = 0;
             gCameraCutsSequence = 0;
             stage_fx_runtime::disable();
             gSceneSandboxCleared = true;

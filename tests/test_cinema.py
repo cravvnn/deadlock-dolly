@@ -290,16 +290,16 @@ class DispatchTests(unittest.TestCase):
 
     def test_actions_are_appended_after_the_filmmaker_pack(self):
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-30:-26], editor_wire.CINEMA_ACTIONS)
+        self.assertEqual(names[-31:-27], editor_wire.CINEMA_ACTIONS)
         # Stage FX (192, 193) follows the cinematography pack, then the prop
         # attachment action (194), the camera cut switcher (195, 196), the Stage
         # map events setting (197) and the reference SFX export (198).
-        self.assertEqual(names[-26:-24], editor_wire.STAGE_FX_ACTIONS)
+        self.assertEqual(names[-27:-25], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 217", header)
+        self.assertIn("kEditorActionLast) == 218", header)
         self.assertIn("EditorAction::SetFramingGuide) == 188", header)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
-        for text in ("kEditorActionLast) == 217", "DLYCINE1", "kFramingExtended",
+        for text in ("kEditorActionLast) == 218", "DLYCINE1", "kFramingExtended",
                      "`set_camera_shake`"):
             self.assertIn(text, doc)
 

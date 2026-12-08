@@ -98,6 +98,9 @@ if(BUILD_TESTING)
     add_executable(video_math_tests tests/video_math_tests.cpp)
     target_include_directories(video_math_tests PRIVATE include)
     add_test(NAME native_video_math_tests COMMAND video_math_tests)
+    add_executable(collab_wire_tests tests/collab_wire_tests.cpp)
+    target_include_directories(collab_wire_tests PRIVATE include)
+    add_test(NAME native_collab_wire_tests COMMAND collab_wire_tests)
     add_executable(capture_estimate_tests tests/capture_estimate_tests.cpp)
     target_include_directories(capture_estimate_tests PRIVATE include)
     add_test(NAME native_capture_estimate_tests COMMAND capture_estimate_tests)
@@ -226,6 +229,7 @@ if(WIN32)
         src/dolly_object_picker_ui.cpp
         src/dolly_sandbox_scene_ui.cpp
         src/dolly_clip_popup.cpp
+        src/dolly_collab_ui.cpp
         src/dolly_anim_panel.cpp
         src/dolly_cut_thumbs.cpp
         src/dolly_renderer_diagnostics_win.cpp
@@ -298,6 +302,8 @@ if(WIN32)
         add_test(NAME native_dx11_rail COMMAND overlay_smoke --rail-check)
         set_tests_properties(native_dx11_rail PROPERTIES TIMEOUT 30)
         add_test(NAME native_dx11_rail_hook COMMAND overlay_smoke --rail-hook-check)
+        add_test(NAME native_dx11_collab COMMAND overlay_smoke --collab-check)
+        set_tests_properties(native_dx11_collab PROPERTIES TIMEOUT 30)
         set_tests_properties(native_dx11_rail_hook PROPERTIES TIMEOUT 15)
         set_tests_properties(native_dx11_overlay_smoke PROPERTIES TIMEOUT 45)
         # CI runners lack the GPU/Media Foundation hardware to encode MP4s.

@@ -529,10 +529,15 @@ void OverlayPanel::escape_rail_drawers() noexcept {
     // Escape also stops the Anim dock's own playback and any scrub.
     stop_anim_transport();
     // Studio overlays dismiss in priority order before Clip Browser & Classic drawers:
-    // Settings -> Quick Search -> Clip Browser -> Swap model pick -> upward drawer -> Classic.
+    // Settings -> Collab -> Quick Search -> Clip Browser -> Swap model pick -> upward drawer -> Classic.
     const int esc_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : -1;
     if (studio_settings_open_) {
         studio_settings_open_ = false;
+        escape_handled_frame_ = esc_frame;
+        return;
+    }
+    if (studio_collab_open_) {
+        studio_collab_open_ = false;
         escape_handled_frame_ = esc_frame;
         return;
     }

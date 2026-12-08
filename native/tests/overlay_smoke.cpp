@@ -1071,6 +1071,14 @@ std::shared_ptr<const EditorAnimWaveConfig> anim_wave_stub;
 std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept {
     return anim_wave_stub;
 }
+// DLYPER01 Stage Collab presence (empty unless a test sets it).
+std::shared_ptr<const CollabSnapshot> collab_stub;
+std::shared_ptr<const CollabSnapshot> editor_collab_snapshot() noexcept {
+    return collab_stub;
+}
+void editor_set_collab_snapshot_for_test(std::shared_ptr<const CollabSnapshot> value) noexcept {
+    collab_stub = std::move(value);
+}
 bool anim_camera_solo_stub = false;
 void editor_set_anim_camera_solo(bool solo) noexcept {
     anim_camera_solo_stub = solo;
@@ -1631,6 +1639,7 @@ static void shader_notice_regressions(float scale) {
 #include "stage_dock_regressions.hpp"
 #include "stage_ui_regressions.hpp"
 #include "studio_ui_regressions.hpp"
+#include "collab_ui_regressions.hpp"
 // The drag-start surface snapshot (no GPU): every depth format decodes row by
 // row with its real pitch and texel stride, sky and invalid texels read as
 // empty, a Ready snapshot answers O(1) lookups, a session without scene depth
@@ -1824,6 +1833,14 @@ int main(int argc, char** argv) {
             studio_ui_regressions(argv[2], ImVec2(1920, 1080), 1.0f, "1080p");
             studio_ui_regressions(argv[2], ImVec2(2560, 1440), 1.0f, "1440p");
             studio_ui_regressions(argv[2], ImVec2(3840, 2160), 1.5f, "2160p");
+            return 0;
+        }
+        if (argc == 2 && std::strcmp(argv[1], "--collab-check") == 0) {
+            collab_ui_regressions(nullptr);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--collab-preview") == 0) {
+            collab_ui_regressions(argv[2]);
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-motion") == 0) {

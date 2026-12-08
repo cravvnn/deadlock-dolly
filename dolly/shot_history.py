@@ -73,6 +73,37 @@ class ShotHistory:
         self._advance()
         return True
 
+    def rebase(self, transform, *, advance_revision=False):
+        """Carry a remote (Stage Collab) edit into every recorded state.
+
+        ``transform(project) -> project`` patches one state. The index and the
+        merge stream stay put, so Undo / Redo keep stepping through only this
+        user's own edits and never revert a collaborator's. The saved marker is
+        left alone: a remote edit makes the shot unsaved.
+
+        ``advance_revision`` (a remote camera edit re-indexed the shot's keys)
+        moves the revision on, so queued native actions naming an old camera
+        key go stale. Two neighbouring states the patch made identical (a
+        refused Viewer or locked edit put back) collapse into one, so Undo
+        never offers a step that changes nothing.
+        """
+        for state in self._states:
+            state.project = transform(state.project)
+        collapsed = False
+        position = 1
+        while position < len(self._states):
+            if self._states[position].project == self._states[position - 1].project:
+                del self._states[position]
+                if position <= self._index:
+                    self._index -= 1
+                collapsed = True
+            else:
+                position += 1
+        if collapsed:
+            self._merge_key = None
+        if advance_revision or collapsed:
+            self._advance()
+
     def mark_saved(self, project):
         current = self._states[self._index].project
         self._saved = current if project == current else deepcopy(project)

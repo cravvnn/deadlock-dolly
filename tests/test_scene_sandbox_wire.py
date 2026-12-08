@@ -69,9 +69,11 @@ class WireLayoutTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_ANIM_OFFSET, object_wire.SCENE_RIG_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_ANIM_WAVE_OFFSET,
                          object_wire.SCENE_ANIM_OFFSET + object_wire.SCENE_ANIM_PAGE_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_ANIM_MAPPING_BYTES)
+        # The Stage Collab page (DLYPER01) follows the wave page and ends the mapping.
+        self.assertEqual(object_wire.SCENE_COLLAB_OFFSET, object_wire.SCENE_ANIM_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_COLLAB_MAPPING_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES,
-                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192)
+                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096)
 
     def test_anim_audio_block_sits_in_the_sandbox_page_tail_without_overlap(self):
         from dolly import editor_wire as wire
@@ -419,10 +421,13 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-22], "scene_anim_cut")
-        self.assertEqual(names[-21], "set_stage_map_events")
-        self.assertEqual(names[-20], "set_video_sfx_ref")
-        self.assertEqual(len(names), 218)
+        self.assertEqual(names[-23], "scene_anim_cut")
+        self.assertEqual(names[-22], "set_stage_map_events")
+        self.assertEqual(names[-21], "set_video_sfx_ref")
+        # Stage Collab (218) is appended last.
+        self.assertEqual(names[218:219], editor_wire.COLLAB_ACTIONS)
+        self.assertEqual(names[218], "collab_command")
+        self.assertEqual(len(names), 219)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],

@@ -1,26 +1,26 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 1669,
+  "accounted_units": 1700,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
-    "entrypoint delegated contract open": 4,
-    "no independent lifecycle": 62,
-    "stateful partial/open": 129,
+    "entrypoint delegated contract open": 5,
+    "no independent lifecycle": 67,
+    "stateful partial/open": 133,
     "generated data/schema": 11,
     "child-job contract open": 4,
-    "native owner/delegated contract open": 191,
-    "offline-tool scope": 29
+    "native owner/delegated contract open": 193,
+    "offline-tool scope": 30
   },
   "families": {
-    "L05": 24,
+    "L05": 27,
     "L03": 30,
-    "value": 62,
+    "value": 67,
     "generated": 11,
     "L01": 137,
     "L02": 60,
-    "L04": 77,
-    "L06": 29
+    "L04": 81,
+    "L06": 30
   },
   "backlog": {
     "L01": {
@@ -848,6 +848,150 @@
       "reconciliation_20261118": "2026-11-18: Mux decodes UTF-8, has a duration-scaled timeout and no stdin.",
       "reconciliation_20261118_ffmpeg_run": "2026-11-18: Mux uses the shared FFmpeg runner; same timeout and messages.",
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged)."
+    },
+    {
+      "path": "dolly/collab_crdt.py",
+      "sha256": "f804e914e0965b850cbd4f424e7b25ab75d29e85999e7ccf83d717f5c8b33964",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Pure Hybrid Logical Clock, LWW-Element-Map CRDT, snapshot diff, and soft-lock table for Stage Mode Collab; deterministic merge verified by unit tests and CollabRoom.tla.",
+      "bounded_models": [
+        {
+          "spec": "dolly/CollabRoom.tla",
+          "configs": [
+            "dolly/CollabRoom.cfg"
+          ]
+        }
+      ],
+      "test_reference_leads": [
+        "tests/test_collab_crdt.py",
+        "tests/test_collab_session.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/collab_protocol.py",
+      "sha256": "215e8eabbaf1f0f7a934f7182500119e02d9e16d2752bd70c3f19f65a1c01ebe",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Pure wire schema, constants, room-code normalization, and salted passcode hashing for Stage Mode Collab; no persistent threads or sockets.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_collab_crdt.py",
+        "tests/test_collab_ws.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/collab_session.py",
+      "sha256": "5258a895b336e79f41202c34fefe65417237d35f171ee187d592010e378b166b",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "stateful partial/open",
+      "reason": "Live Stage Mode Collab session controller bridging the background asyncio thread to Tk UI polling, ShotHistory rebase, uid/FX lanes, soft-locks, presence follow, and DLYPER01 publication.",
+      "bounded_models": [
+        {
+          "spec": "dolly/CollabRoom.tla",
+          "configs": [
+            "dolly/CollabRoom.cfg"
+          ]
+        }
+      ],
+      "test_reference_leads": [
+        "tests/test_collab_session.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/collab_ui.py",
+      "sha256": "9d63a4bb95dfd4c444e56a80c5aad806b4e5291b02fa9171bf1b5f479c7f99b8",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "stateful partial/open",
+      "reason": "Desktop Kara-styled Stage Collab dialog for hosting/joining Relay or Local LAN rooms, managing Workshop roles, and jumping/following peers.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_collab_session.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/collab_wire.py",
+      "sha256": "901813a224acd4a6803dd4cb50386f49491fb04f8231f454fee539c494f8d437",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Pure binary packer/unpacker for the 1472-byte DLYPER01 shared-memory page and 4x48-bit room-code chunks; mirrors native/include/dolly_collab_wire.hpp.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_collab_session.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/collab_ws.py",
+      "sha256": "bbb967349ef0fab5346793abe62ff42bd2224e053763e622106aff4079b44d15",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "stateful partial/open",
+      "reason": "Stdlib asyncio RFC 6455 WebSocket client and local LAN room server for Stage Mode Collab; role, lock exclusivity, viewer immutability, host failover, and convergence invariants are bounded by CollabRoom.tla.",
+      "bounded_models": [
+        {
+          "spec": "dolly/CollabRoom.tla",
+          "configs": [
+            "dolly/CollabRoom.cfg"
+          ]
+        }
+      ],
+      "test_reference_leads": [
+        "tests/test_collab_ws.py",
+        "tests/test_collab_session.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
     },
     {
       "path": "dolly/compatibility.py",
@@ -2005,7 +2149,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "b73ca900762fda9b09a2baf9adeadb4b111b465b08c293667685bc99dce703b4",
+      "sha256": "937567f8be1b52d7a55527004b0c8baa788ed94dbc9500ec74b71b75ae3985ad",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2361,7 +2505,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "448f767f23eacfafebddac6c07fcee44edb75fb77b1ebc5310b37457ee204286",
+      "sha256": "1163a117d6fecf72b9044b7caa1e2b014a6e223c44cc507c5f32a19c79d9026a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3117,7 +3261,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "500c3a49a69ed54df9ee6621be107c75f002a6edca88339b56d3c4f24efc894b",
+      "sha256": "77fdbe48d69b3c820a253f7b352127f920e4b8079d975042e72d6d4537429e81",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3928,7 +4072,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "7a7e93c6fc37f0e788d6863e3264c68e33e63c3f147ef9a0644ba67a2aca329e",
+      "sha256": "63a085556e1eede1126c43cc8ff151602cf39344d210d6f2603cbbe944a8ed4b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -4250,7 +4394,7 @@
     },
     {
       "path": "dolly/object_picker.py",
-      "sha256": "caae29ffd09334b6b0999211d42c8a618bea6247c39b93881439b45e72e0f91d",
+      "sha256": "344914122d17e614c381c22409db49eda88413c354b8fa38232ad0fcb9eca6fa",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4287,7 +4431,7 @@
     },
     {
       "path": "dolly/object_wire.py",
-      "sha256": "39c3775db847ed81ac521c2727ce84c43d2c3360118c019d2fdd5e824f53073e",
+      "sha256": "fad895da72fe919e952ac18088a3ecb5b22761d8939246b46a3b0ab4b177def5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -5678,7 +5822,7 @@
     },
     {
       "path": "dolly/settings.py",
-      "sha256": "97476d597bdea3b44d348c70cbe566c86cef49de8e066e05f66ad8f1fbdcfff2",
+      "sha256": "5cafbf2881b31e07698492260dce7c4a8d7492f3f5dd55bcbc63e1440529b004",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L03",
       "disposition": "stateful partial/open",
@@ -5751,7 +5895,7 @@
     },
     {
       "path": "dolly/shot_history.py",
-      "sha256": "f571a39696ee41a23de16c6e75d6121c53829b385b0211ca4328e9f660d784fb",
+      "sha256": "56c932598856105637b671343b44e97864ee4032545d166740759ad0a681baa4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -5943,7 +6087,7 @@
     },
     {
       "path": "dolly/stage_fx.py",
-      "sha256": "7328857230737f5f58079ee542ecce92bb73ab0b013c229423a5dbb81e71550a",
+      "sha256": "f4e2c782a85b07382f063630528aa6bfa83b7d2f8e21c63714ced7f01645986e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -8884,6 +9028,26 @@
       "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
+      "path": "native/include/dolly_collab_wire.hpp",
+      "sha256": "82be5e7dc4e65b3927343cdd52a281f463168d664bec94e7444b15954434fd7c",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Pure packed wire structures and validation helpers for the DLYPER01 shared-memory page and 4x48-bit CollabCommand room-code chunks.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/collab_wire_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/include/dolly_confetti.hpp",
       "sha256": "953f00466a363ac1f837170b9a3e659f7ff901e7bc72801df29ec72c82d64d44",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -9011,7 +9175,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "addc3ac96892f9144acb96f3e814cb1d27a7f4c886cfafcba4bd2c2d3f1ee64e",
+      "sha256": "04bdde95e73e1b20d8338a7002b8126d6f91d138a4d495c3d51f4e017619c45b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -9913,7 +10077,7 @@
     },
     {
       "path": "native/include/dolly_protocol.hpp",
-      "sha256": "2831e8902bb6c5c1da59665f969d5a8fc67d18531914a4330d5a138a79740f7a",
+      "sha256": "434fabf1fc26cdfb10f144b820d2c0b1f18507ec5179df9f495cd32d9df08d12",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11271,7 +11435,7 @@
     },
     {
       "path": "native/src/dolly_clip_popup.cpp",
-      "sha256": "9151bd4cd8e244add9403c1d1c8067b1bee29cfb31eba26e35b795cd0edddf74",
+      "sha256": "b36064f07ae24f811b667a0e4de89dc34c6b0cc95aa60692ebca0aa4900123ac",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11363,6 +11527,27 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: added. floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression."
+    },
+    {
+      "path": "native/src/dolly_collab_ui.cpp",
+      "sha256": "63f589103c3e6f66f3554e6e8daae85ecffc5e037b2b7a3fe933f48d542d053a",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "native owner/delegated contract open",
+      "reason": "In-game DX11/ImGui Searchable Kara Collab modal, 3D peer camera frustums, name tags, and soft-lock drag badges reading the DLYPER01 seqlocked page.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/collab_ui_regressions.hpp",
+        "native/tests/overlay_smoke.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
     },
     {
       "path": "native/src/dolly_compat_generated.hpp",
@@ -11677,7 +11862,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "f62414fcb375c6153f7f5b5ff7a173bac54278122bd60ae765048b406ad6ff6b",
+      "sha256": "4a583cf0c1a92127964453278b5f3e8a970916fdc23b80cb392013300fff8f76",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -12288,7 +12473,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "494e05f0279701ab1a68f87c76750f836a1260c6edee6df107c76cabf7ec080c",
+      "sha256": "467ccd86771c32ff5228c857500f21bd5709e01e5f5ec858db1b841442d4cbd4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -12599,7 +12784,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "370b70233f061f2a03504dc7b44014c1e894e25411afe7fbc3bf1e9a869835ec",
+      "sha256": "a94babf3401cee96929a256946cb03b917c99e6bbb1a6391bdc3dccbe2041352",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13345,7 +13530,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "ad8b13a2c2ff7265c804e8d8a5b37c9596696011b204e6769389a0b813f8cdb3",
+      "sha256": "a4b0f2e318ead6bcd581dc1d3afc8509d1908ebae36429e7807d596127e50cb3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13690,8 +13875,29 @@
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
+      "path": "native/src/dolly_studio_kit.hpp",
+      "sha256": "493fc3c277894577afe51f67d438fd1442ed430e14d82f91b7a89a5165d23e5c",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Shared internal Kara widget helpers factored out of dolly_studio_panel.cpp for reuse by Unified Studio and the Searchable Kara Collab modal.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/studio_ui_regressions.hpp",
+        "native/tests/collab_ui_regressions.hpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/src/dolly_studio_panel.cpp",
-      "sha256": "b4f5b44c877375f756f7880996937867e041b0dc7d90f9bf4fe526f52e3904ca",
+      "sha256": "3ce8ee6eabb403e0b32aa5609fed2de440e678ca5b97221d5704e54952b66c80",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14464,6 +14670,93 @@
       "full_formal_signoff": false
     },
     {
+      "path": "relay/src/index.ts",
+      "sha256": "3d8127639c745e68a351d0f66fe5d3ec33155cdff6faec0126430642ecebbd03",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "entrypoint delegated contract open",
+      "reason": "Cloudflare Workers HTTP/WebSocket fetch entrypoint routing /health and /ws/<roomCode> upgrades to the CollabRoom Durable Object.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "relay/tests/room.test.ts"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "relay/src/protocol.ts",
+      "sha256": "b3a775843dd36cee4f3ff165be5f9eba002c1ad1e2591415d941a8c0063ef16b",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Cloudflare Workers relay wire protocol v1 types, room-code normalization, validation, and salted passcode hashing matching dolly/collab_protocol.py.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "relay/tests/room.test.ts"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "relay/src/room.ts",
+      "sha256": "44c92d7f8cb942d24e453b82a81cbd903e456d9996f353f6a727471dcc3b4334",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "stateful partial/open",
+      "reason": "Cloudflare Workers SQLite Durable Object WebSocket Hibernation room state machine enforcing role permissions, soft-locks, HLC LWW merges, chunking, rate limits, and 30-min cleanup alarms.",
+      "bounded_models": [
+        {
+          "spec": "dolly/CollabRoom.tla",
+          "configs": [
+            "dolly/CollabRoom.cfg"
+          ]
+        }
+      ],
+      "test_reference_leads": [
+        "relay/tests/room.test.ts"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "stage mode collab"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "relay/vitest.config.ts",
+      "sha256": "3215a657bf4de4ce269dfc08bda0853becf74ef7bf9cf1a35d2a3d936704ba53",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L06",
+      "disposition": "offline-tool scope",
+      "reason": "Vitest test runner configuration for the Cloudflare Workers relay unit test suite; offline development/test scope only.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "relay/tests/room.test.ts"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "offline test configuration"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "tools/build_desktop.py",
       "sha256": "6315669c00004c0c3aa4a5063427aa80dafd3b0beeff494c230471b7a0ed8393",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -14786,7 +15079,7 @@
     },
     {
       "path": "tools/check_tla.py",
-      "sha256": "6a68a795fce448e26f9191289da7ae7aa45b68617fd8f591eab22f34129d115c",
+      "sha256": "e344efb43eb05ef05f960dc6f064a252071558ba7987450a200ae533234a9810",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -15613,7 +15906,7 @@
       "instances": [
         "BackupPublishApi"
       ],
-      "owner_utf8_lf_sha256": "97476d597bdea3b44d348c70cbe566c86cef49de8e066e05f66ad8f1fbdcfff2"
+      "owner_utf8_lf_sha256": "5cafbf2881b31e07698492260dce7c4a8d7492f3f5dd55bcbc63e1440529b004"
     },
     "dolly/BonePickerTransaction.tla": {
       "path": "dolly/bone_picker.py",
@@ -15633,7 +15926,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "7a7e93c6fc37f0e788d6863e3264c68e33e63c3f147ef9a0644ba67a2aca329e"
+      "owner_utf8_lf_sha256": "63a085556e1eede1126c43cc8ff151602cf39344d210d6f2603cbbe944a8ed4b"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -15704,7 +15997,18 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "500c3a49a69ed54df9ee6621be107c75f002a6edca88339b56d3c4f24efc894b"
+      "owner_utf8_lf_sha256": "77fdbe48d69b3c820a253f7b352127f920e4b8079d975042e72d6d4537429e81"
+    },
+    "dolly/CollabRoom.tla": {
+      "path": "dolly/collab_ws.py",
+      "scope": "Stage Mode Collab room roles, soft-locks, viewer immutability, disconnect cleanup, host failover, and LWW convergence",
+      "configs": [
+        "dolly/CollabRoom.cfg"
+      ],
+      "instances": [
+        "CollabRoom"
+      ],
+      "owner_utf8_lf_sha256": "bbb967349ef0fab5346793abe62ff42bd2224e053763e622106aff4079b44d15"
     },
     "dolly/ConfigMode.tla": {
       "path": "dolly/file_ops.py",
@@ -15766,7 +16070,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "500c3a49a69ed54df9ee6621be107c75f002a6edca88339b56d3c4f24efc894b"
+      "owner_utf8_lf_sha256": "77fdbe48d69b3c820a253f7b352127f920e4b8079d975042e72d6d4537429e81"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -15844,7 +16148,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7a7e93c6fc37f0e788d6863e3264c68e33e63c3f147ef9a0644ba67a2aca329e"
+      "owner_utf8_lf_sha256": "63a085556e1eede1126c43cc8ff151602cf39344d210d6f2603cbbe944a8ed4b"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -15884,7 +16188,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "7a7e93c6fc37f0e788d6863e3264c68e33e63c3f147ef9a0644ba67a2aca329e"
+      "owner_utf8_lf_sha256": "63a085556e1eede1126c43cc8ff151602cf39344d210d6f2603cbbe944a8ed4b"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -15907,7 +16211,7 @@
       "instances": [
         "HistoryShareApi"
       ],
-      "owner_utf8_lf_sha256": "f571a39696ee41a23de16c6e75d6121c53829b385b0211ca4328e9f660d784fb"
+      "owner_utf8_lf_sha256": "56c932598856105637b671343b44e97864ee4032545d166740759ad0a681baa4"
     },
     "dolly/HotkeyStart.tla": {
       "path": "dolly/hotkey.py",
@@ -16106,7 +16410,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "500c3a49a69ed54df9ee6621be107c75f002a6edca88339b56d3c4f24efc894b"
+      "owner_utf8_lf_sha256": "77fdbe48d69b3c820a253f7b352127f920e4b8079d975042e72d6d4537429e81"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -16159,7 +16463,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "7a7e93c6fc37f0e788d6863e3264c68e33e63c3f147ef9a0644ba67a2aca329e",
+      "owner_utf8_lf_sha256": "63a085556e1eede1126c43cc8ff151602cf39344d210d6f2603cbbe944a8ed4b",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -16206,7 +16510,7 @@
       "instances": [
         "SaveResultApi"
       ],
-      "owner_utf8_lf_sha256": "97476d597bdea3b44d348c70cbe566c86cef49de8e066e05f66ad8f1fbdcfff2"
+      "owner_utf8_lf_sha256": "5cafbf2881b31e07698492260dce7c4a8d7492f3f5dd55bcbc63e1440529b004"
     },
     "dolly/SavedSnapshot.tla": {
       "path": "dolly/shot_history.py",
@@ -16217,7 +16521,7 @@
       "instances": [
         "SavedSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "f571a39696ee41a23de16c6e75d6121c53829b385b0211ca4328e9f660d784fb"
+      "owner_utf8_lf_sha256": "56c932598856105637b671343b44e97864ee4032545d166740759ad0a681baa4"
     },
     "dolly/SceneOpacity.tla": {
       "path": "dolly/controller.py",
@@ -16282,7 +16586,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "7a7e93c6fc37f0e788d6863e3264c68e33e63c3f147ef9a0644ba67a2aca329e"
+      "owner_utf8_lf_sha256": "63a085556e1eede1126c43cc8ff151602cf39344d210d6f2603cbbe944a8ed4b"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -18477,6 +18781,21 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/CollabRoom.cfg",
+      "category": "formal model / mutant suite",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/CollabRoom.mutants.json",
+      "category": "formal model / mutant suite",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/CollabRoom.tla",
+      "category": "formal model / mutant suite",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/ConfigMode.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -19796,6 +20115,36 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "8c39bfe524cb760cb1916c734fec27e1c1f41c88ef0d139fe610bd09d9894710"
+    },
+    {
+      "path": "dolly/collab_crdt.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_protocol.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_session.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_ui.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_wire.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_ws.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "dolly/compatibility.py",
@@ -21119,6 +21468,11 @@
       "sha256": "570184a6effc3176b50ba7196ca594d2823cd2c49e9952d4a250935f27da6100"
     },
     {
+      "path": "native/include/dolly_collab_wire.hpp",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/include/dolly_confetti.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -22430,6 +22784,11 @@
       "sha256": "24a1a500f2b6501ee5db0600d3419daef6d03136e4e789be6b803cf9e136ccfb"
     },
     {
+      "path": "native/src/dolly_collab_ui.cpp",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/src/dolly_compat_generated.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -22873,6 +23232,11 @@
       "sha256": "fe84918ff023269ff09c3a0438c8abbf06b5808de507eac9be56f75ae0514b37"
     },
     {
+      "path": "native/src/dolly_studio_kit.hpp",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/src/dolly_studio_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -23078,6 +23442,16 @@
     {
       "path": "native/tests/clip_service_tests.cpp",
       "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/collab_ui_regressions.hpp",
+      "category": "verification/test asset",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/collab_wire_tests.cpp",
+      "category": "verification/test asset",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
@@ -23649,6 +24023,71 @@
       "sha256": "0cd4b56dd627ecc75f4cf404afc97f18bc5502d6c36851f74fffb20c26f6fd54"
     },
     {
+      "path": "relay/.gitignore",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/README.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/package-lock.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/package.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/src/index.ts",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/src/protocol.ts",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/src/room.ts",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/tests/room.test.ts",
+      "category": "verification/test asset",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/tests/stubs/cloudflare-workers.ts",
+      "category": "verification/test asset",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/tests/stubs/node-shims.d.ts",
+      "category": "verification/test asset",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/tsconfig.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/vitest.config.ts",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/wrangler.toml",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "requirements-build.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -23788,6 +24227,21 @@
     {
       "path": "tests/test_cinematic_prepare_failure.py",
       "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_collab_crdt.py",
+      "category": "verification/test asset",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_collab_session.py",
+      "category": "verification/test asset",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_collab_ws.py",
+      "category": "verification/test asset",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
