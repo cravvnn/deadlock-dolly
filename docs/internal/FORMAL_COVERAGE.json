@@ -879,7 +879,7 @@
     },
     {
       "path": "dolly/collab_protocol.py",
-      "sha256": "215e8eabbaf1f0f7a934f7182500119e02d9e16d2752bd70c3f19f65a1c01ebe",
+      "sha256": "6e19298aee84ce2c152b43f3394af96ab53cefcfd1e2f0d7680120331ef9f9d0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -967,7 +967,7 @@
     },
     {
       "path": "dolly/collab_ws.py",
-      "sha256": "bbb967349ef0fab5346793abe62ff42bd2224e053763e622106aff4079b44d15",
+      "sha256": "4b0689f628de1b6a22899189bd7e453a4b7385ac517dbc62d2ea402c9f49b60b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "stateful partial/open",
@@ -2149,7 +2149,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "937567f8be1b52d7a55527004b0c8baa788ed94dbc9500ec74b71b75ae3985ad",
+      "sha256": "e0f8892a1ee52215c435d662c7e15ed97fc1b5cfd2cd802f1b4a5afc99276490",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -13897,7 +13897,7 @@
     },
     {
       "path": "native/src/dolly_studio_panel.cpp",
-      "sha256": "3ce8ee6eabb403e0b32aa5609fed2de440e678ca5b97221d5704e54952b66c80",
+      "sha256": "c75e9377424d3228171225d375769c42b50120d8508ecfff7cc23227cd4e639c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16008,7 +16008,7 @@
       "instances": [
         "CollabRoom"
       ],
-      "owner_utf8_lf_sha256": "bbb967349ef0fab5346793abe62ff42bd2224e053763e622106aff4079b44d15"
+      "owner_utf8_lf_sha256": "4b0689f628de1b6a22899189bd7e453a4b7385ac517dbc62d2ea402c9f49b60b"
     },
     "dolly/ConfigMode.tla": {
       "path": "dolly/file_ops.py",

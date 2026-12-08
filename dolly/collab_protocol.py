@@ -95,7 +95,7 @@ PRESENCE_MIN_INTERVAL_S = 1.0 / 30.0
 PING_INTERVAL_S = 20.0
 
 DEFAULT_LAN_PORT = 47830
-DEFAULT_RELAY_URL = "wss://dolly-collab-relay.workers.dev"
+DEFAULT_RELAY_URL = "wss://dolly-collab-relay.dolly-collab-relay.workers.dev"
 RELAY_URL_ENV = "DOLLY_COLLAB_RELAY_URL"
 
 # One color per peer slot, RGBA uint32 (0xRRGGBBAA), in the desktop theme's

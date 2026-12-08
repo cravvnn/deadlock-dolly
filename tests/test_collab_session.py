@@ -391,10 +391,13 @@ class CollabGuardTests(unittest.TestCase):
         for action in ("scene_anim_cut", "capture", "replace", "delete_camera", "clear_camera_path",
                        "reset_camera_path", "set_camera_time", "set_camera_roll", "set_camera_curve_value",
                        "set_camera_position_tangents", "set_camera_ease", "set_framing", "undo_shot",
-                       "redo_shot", "scene_sandbox_rig_control", "scene_sandbox_rename"):
+                       "redo_shot", "scene_sandbox_rig_control", "scene_sandbox_rename",
+                       "start_video", "take_screenshot", "export_renderlock", "set_video_fps",
+                       "set_citadel_dof_enabled", "toggle_citadel_glow", "reshade", "set_framing_guide"):
             with self.assertRaises(ValueError, msg=action):
                 self.guard(action)
-        for action in ("scene_sandbox_select", "select_camera", "view_camera", "scene_anim_audio"):
+        for action in ("scene_sandbox_select", "select_camera", "view_camera", "scene_anim_audio",
+                       "stop_video", "cancel_renderlock"):
             self.guard(action)
         self.assertFalse(editor_dispatch.collab_stage_edit("scene_anim_timeline", {"pose": [1.0]}))
         self.assertTrue(editor_dispatch.collab_stage_edit("scene_anim_timeline", {"pose": [0.0]}))

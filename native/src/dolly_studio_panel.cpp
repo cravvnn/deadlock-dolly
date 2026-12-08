@@ -1550,14 +1550,25 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         const float esc_x = close_x - 8.0f * s - keycap_width("Esc") * s;
         keycap(dl, "Esc", ImVec2(esc_x, handle_cy - 10.0f * s), s);
         float right_limit = esc_x - 8.0f * s;
+        const auto drawer_collab = editor_collab_snapshot();
+        const bool drawer_view_only = !is_replay && drawer_collab && drawer_collab->view_only();
+        if (drawer_view_only) {
+            const float vw = badge_width("View only") * s;
+            const float vx = right_limit - vw;
+            badge(dl, "View only", ImVec2(vx, handle_cy - 9.0f * s), s,
+                  tint(kCollabAmber, .26f), t::U32(t::text_primary));
+            right_limit = vx - 8.0f * s;
+            collab_frame_drawn().view_only_badge = true;
+        }
         // Look's ReShade shortcut lives in the handle bar with the footer gone.
         if (tab == 3 && reshade_available()) {
             const float rs_w = std::ceil(k::TextWidth("ReShade menu") + 22.0f);
-            const float rs_x = esc_x - (10.0f + rs_w) * s;
+            const float rs_x = right_limit - rs_w * s - 2.0f * s;
             right_limit = rs_x - 8.0f * s;
             k::BeginRegion(ImVec2(rs_x, handle_cy - 15.0f * s), rs_w);
+            f::Greyed viewer_rs(drawer_view_only);
             k::BeginRow(30, 0);
-            if (k::Button("ReShade menu##studio-handle", rs_w, k::Btn::Quiet))
+            if (k::Button("ReShade menu##studio-handle", rs_w, k::Btn::Quiet) && !drawer_view_only)
                 rail_design_->send(EditorAction::ReShade);
             k::EndRow();
             k::EndRegion();
@@ -1618,7 +1629,10 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             scroll_id, ImVec2(a.x + pad * s, a.y + (kHandle + kBodyGap) * s), content, view_h,
             scroll, [&](ImVec2 origin) {
                 k::BeginRegion(origin, content);
-                draw_kara_drawer(state, tab, false);
+                {
+                    f::Greyed viewer_drawer(drawer_view_only);
+                    draw_kara_drawer(state, tab, false);
+                }
                 // Soft edge dissolve into Kara's surface when a sub-tab scrolls.
                 ImGuiWindow* view = ImGui::GetCurrentWindow();
                 if (scroll && view->ScrollMax.y > 0.0f) {

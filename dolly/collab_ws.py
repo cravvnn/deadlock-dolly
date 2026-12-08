@@ -417,6 +417,38 @@ def room_url(base: str, code: str) -> str:
     return base.rstrip("/") + "/room/" + cp.normalize_room_code(code)
 
 
+# Public ISRG Root X2 (Let's Encrypt ECDSA root, valid 2020-09-04..2040-09-17,
+# SHA-256 69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470).
+# Windows's root store loads ISRG Root X2 lazily via AuthRoot CTL while keeping
+# the expired 2020-2025 cross-signed intermediate in CurrentUser\CA; loading
+# the self-signed root with VERIFY_X509_TRUSTED_FIRST lets OpenSSL verify
+# Cloudflare workers.dev and Let's Encrypt ECDSA chains strictly on clean PCs.
+_ISRG_ROOT_X2_PEM = (
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQsw\n"
+    "CQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2gg\n"
+    "R3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00\n"
+    "MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVTMSkwJwYDVQQKEyBJbnRlcm5ldCBT\n"
+    "ZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNSRyBSb290IFgyMHYw\n"
+    "EAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0HttwW\n"
+    "+1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9\n"
+    "ItgKbppbd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0T\n"
+    "AQH/BAUwAwEB/zAdBgNVHQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZI\n"
+    "zj0EAwMDaAAwZQIwe3lORlCEwkSHRhtFcP9Ymd70/aTSVaYgLXTWNLxBo1BfASdW\n"
+    "tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1\n"
+    "/q4AaOeMSQ+2b1tbFfLn\n"
+    "-----END CERTIFICATE-----\n"
+)
+
+
+def _default_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    if hasattr(ssl, "VERIFY_X509_TRUSTED_FIRST"):
+        ctx.verify_flags |= ssl.VERIFY_X509_TRUSTED_FIRST
+    ctx.load_verify_locations(cadata=_ISRG_ROOT_X2_PEM)
+    return ctx
+
+
 async def connect_websocket(url: str, *, ssl_context: ssl.SSLContext | None = None,
                             max_size: int = cp.MAX_FRAME_BYTES, timeout: float = 10.0,
                             headers: dict[str, str] | None = None) -> WebSocket:
@@ -426,7 +458,7 @@ async def connect_websocket(url: str, *, ssl_context: ssl.SSLContext | None = No
         raise ValueError(f"not a ws:// or wss:// URL: {url!r}")
     secure = parts.scheme == "wss"
     port = parts.port or (443 if secure else 80)
-    context = (ssl_context or ssl.create_default_context()) if secure else None
+    context = (ssl_context or _default_ssl_context()) if secure else None
     path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     host_name = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname  # IPv6 literal
     host_header = host_name if parts.port is None else f"{host_name}:{parts.port}"

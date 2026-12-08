@@ -27,7 +27,7 @@ import copy
 import logging
 import math
 import time
-from .editor_wire import ATTACH_OFFSET_LIMIT
+from .editor_wire import ATTACH_OFFSET_LIMIT, DOF_ACTIONS
 from .native_effects import model_token
 from .path import AttachKey, channel_value
 from .video_export import BITRATE_PRESETS
@@ -3156,6 +3156,20 @@ _COLLAB_CAMERA_ACTIONS = frozenset({
     "set_camera_roll", "set_camera_curve_value", "set_camera_position_tangents", "set_camera_ease",
     "set_framing", "undo_shot", "redo_shot",
 })
+# Upward-drawer controls (Export, Look, Camera guides/targets) refused for a
+# read-only Viewer so a guest cannot start an export or mutate look settings.
+_COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
+    "start_video", "take_screenshot", "export_renderlock",
+    "set_video_fps", "set_video_bitrate", "set_video_encoder", "set_video_fixed_step",
+    "set_video_speed", "set_video_depth", "set_video_depth_exr",
+    "set_video_layer_world", "set_video_layer_players", "set_video_layer_effects",
+    "set_video_source", "set_pov_duration", "set_pause_after_capture",
+    "set_video_ae_camera", "set_video_usd_camera", "set_video_sfx_ref",
+    "set_framing_guide", "set_camera_look_at", "set_camera_focus_target",
+    "set_citadel_dof_enabled", "set_citadel_dof_sensor_size", "set_citadel_dof_focus_distance",
+    "toggle_citadel_glow", "toggle_healthbars", "near_player_opacity_fix",
+    "destroy_ragdolls", "reshade",
+}) | frozenset(DOF_ACTIONS)
 # Actions that change one placed object (``value`` is its index): refused while
 # another peer holds that object's lock. ``scene_sandbox_attach`` packs its
 # indices and is handled on its own; ``scene_sandbox_clear_all`` is refused while
@@ -3225,7 +3239,7 @@ def _collab_guard(app, action, event):
     if session is None:
         return
     shared = collab_stage_edit(action, event)
-    if not shared and action not in _COLLAB_CAMERA_ACTIONS:
+    if not shared and action not in _COLLAB_CAMERA_ACTIONS and action not in _COLLAB_VIEWER_ONLY_BLOCKED:
         return
     if session.is_read_only_viewer():
         raise ValueError("Read-only: the host made you a Viewer in this Stage Collab room.")
