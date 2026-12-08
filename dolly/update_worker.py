@@ -311,10 +311,24 @@ def _run_bounded(command, cwd, timeout):
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
     api.CreateJobObjectW.restype = ctypes.c_void_p
+    api.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    api.SetInformationJobObject.restype = ctypes.c_int
     api.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     api.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
     api.CloseHandle.argtypes = [ctypes.c_void_p]
     job = api.CreateJobObjectW(None, None)
+    if job:
+        class _Basic(ctypes.Structure):
+            _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("flags", ctypes.c_uint32),
+                        ("c", ctypes.c_size_t), ("d", ctypes.c_size_t), ("e", ctypes.c_uint32),
+                        ("f", ctypes.c_size_t), ("g", ctypes.c_uint32), ("h", ctypes.c_uint32)]
+        class _Extended(ctypes.Structure):
+            _fields_ = [("basic", _Basic), ("io", ctypes.c_uint64 * 6),
+                        ("pm", ctypes.c_size_t), ("jm", ctypes.c_size_t),
+                        ("pp", ctypes.c_size_t), ("pj", ctypes.c_size_t)]
+        limits = _Extended()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        api.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
     try:
         process = subprocess.Popen(command, cwd=cwd)
         # Processes it starts from here on join the job with it.

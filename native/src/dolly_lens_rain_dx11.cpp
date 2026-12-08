@@ -241,12 +241,14 @@ public:
         c->DSSetShader(ds_, nullptr, 0);
         c->PSSetShader(ps_, nullptr, 0);
         c->PSSetConstantBuffers(0, 1, &ps_cb_);
+        // Restore RTVs before SRVs so D3D11 never sees an RTV/SRV hazard if the
+        // previous target is among the saved shader resources.
+        c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs_, dsv_);
         c->PSSetShaderResources(0, 2, ps_srv_);
         c->PSSetSamplers(0, 1, &ps_sampler_);
         c->RSSetState(raster_);
         c->RSSetViewports(viewport_count_, viewports_);
         c->RSSetScissorRects(scissor_count_, scissors_);
-        c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs_, dsv_);
         c->OMSetBlendState(blend_, blend_factor_, sample_mask_);
         c->OMSetDepthStencilState(depth_, stencil_ref_);
         release(layout_, vb_, ib_, vs_, vs_cb_, vs_srv_, gs_, hs_, ds_, ps_, ps_cb_, ps_srv_[0],

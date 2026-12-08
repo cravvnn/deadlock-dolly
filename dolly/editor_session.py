@@ -163,15 +163,32 @@ def poll(app):
         _anim_batch_actions = {"scene_anim_clip", "scene_anim_pose_key",
                                "scene_anim_move_key", "scene_anim_fx_add",
                                "scene_anim_fx_edit", "scene_anim_cut"}
-        anim_batch_count = sum(1 for ev in events if ev.get("action") in _anim_batch_actions)
-        batch_key = (("anim:batch", events[0].get("sequence"))
-                     if anim_batch_count >= 2 else None)
+        _sandbox_batch_actions = {"scene_sandbox_transform"}
+        anim_events = [ev for ev in events if ev.get("action") in _anim_batch_actions]
+        anim_batch_key = None
+        if len(anim_events) >= 2:
+            sig = tuple(sorted((ev.get("action"), int(ev.get("value", 0))) for ev in anim_events))
+            anim_batch_key = {
+                "once": ("anim:batch", anim_events[0].get("sequence")),
+                "drag": ("anim:batch:drag", sig),
+            }
+        sandbox_events = [ev for ev in events if ev.get("action") in _sandbox_batch_actions]
+        sandbox_batch_key = (
+            ("sandbox:batch:transform", sandbox_events[0].get("sequence"))
+            if len(sandbox_events) >= 2 else None
+        )
         previous_batch = getattr(app, "_anim_batch_merge_key", None)
-        app._anim_batch_merge_key = batch_key
         try:
             for event in events:
                 if app.busy and event.get("action") != "save_shot":
                     break
+                action = event.get("action")
+                if action in _anim_batch_actions and anim_batch_key is not None:
+                    app._anim_batch_merge_key = anim_batch_key
+                elif action in _sandbox_batch_actions and sandbox_batch_key is not None:
+                    app._anim_batch_merge_key = sandbox_batch_key
+                else:
+                    app._anim_batch_merge_key = None
                 try:
                     accepted = dispatch(app, event, bridge)
                 except NativeStatusBusy:

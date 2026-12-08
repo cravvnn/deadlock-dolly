@@ -550,7 +550,7 @@ def detach(project, index, *, position, angles, scale):
 _LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_cone",
                            "outer_cone", "cast_shadows", "include_in_players", "visible",
                            "name", "softness", "volumetric_fog", "soft_y",
-                           "luminaire_scale"))
+                           "luminaire_scale", "attach_camera", "natural_falloff"))
 
 
 def set_properties(project, index, **changes):
@@ -597,6 +597,18 @@ def set_properties(project, index, **changes):
             if not item.is_light:
                 raise ValueError("Only a light scatters in volumetric fog")
             item.volumetric_fog = value
+        elif name == "attach_camera":
+            if type(value) is not bool:
+                raise ValueError("attach camera must be true or false")
+            if not item.is_light:
+                raise ValueError("Only a light can attach to the camera")
+            item.attach_camera = value
+        elif name == "natural_falloff":
+            if type(value) is not bool:
+                raise ValueError("natural falloff must be true or false")
+            if not item.is_light:
+                raise ValueError("Only a light has a falloff curve")
+            item.natural_falloff = value
         elif name == "soft_y":
             if not item.is_light:
                 raise ValueError("A placed prop is not a light")

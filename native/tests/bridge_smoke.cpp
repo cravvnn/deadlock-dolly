@@ -4572,9 +4572,9 @@ void run() {
                 "Busy editor changed capture pause preference");
         require(editor_snapshot().scene_appearance_flags == 7,
                 "Scene appearance state was lost in the desktop/native publication");
-        // Bit 3 (Stage map events paused) is known; bit 4 and up are not.
+        // Bit 3 (Stage map events paused) and bit 4 (No pop-in) are known; bit 5 and up are not.
         config.sequence += 2;
-        config.scene_appearance_flags = 16;
+        config.scene_appearance_flags = 32;
         std::memcpy(f.mapping.data() + kEditorConfigOffset, &config, sizeof(config));
         editor_worker_tick(f.mapping.data(), true);
         require(editor_snapshot().scene_appearance_flags == 7,

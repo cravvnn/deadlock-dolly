@@ -399,6 +399,11 @@ struct SandboxUiState {
     // prop `swap_uid` (row `swap_index`); ~0u / 0 when not swapping.
     unsigned swap_index = ~0u;
     std::uint32_t swap_uid = 0;
+    // Pilot a Light (B-05): while non-zero, flying the free camera drives that
+    // light's live world position/angles at frame rate and commits on exit.
+    std::uint32_t pilot_light_uid = 0;
+    unsigned pilot_light_index = ~0u;
+    float pilot_light_scale = 1.0f;
     // The viewport camera's position this frame (the Rig drawer's Look at
     // target "From camera").
     double camera_position[3]{};
@@ -787,6 +792,14 @@ struct RailDesignState {
     double fog_edit[3]{};
     bool fog_dirty = false;
     double fog_commit_at = 0, fog_hold_until = -1;
+    double sky_tint_edit[3]{1, 1, 1};
+    bool sky_tint_dirty = false;
+    double sky_tint_commit_at = 0, sky_tint_hold_until = -1;
+    bool sky_lock_sun = false;
+    bool sky_lock_dirty = false;
+    unsigned sky_lock_sun_idx = 0;
+    double sky_lock_prev_yaw = -1.0;
+    CameraPose sky_lock_sun_pose{};
     bool reset = false, clear = false, remove = false;
     unsigned selected = ~0u;
     std::uint32_t revision = 0, confirm_revision = 0, confirm_selected = 0;

@@ -133,6 +133,9 @@ struct EnvRenderParams {
     // opacity, and a ground fog thickens with it. 0 (the default) changes nothing.
     float fog_tint[3] = {0.0f, 0.0f, 0.0f};
     float fog_tint_alpha = 0.0f;
+    // Clear indoors: when set, roofed spaces attenuate ground fog and volumetric haze to 0
+    // using the map openness grid instead of keeping the default indoor residual floor.
+    bool clear_indoors = false;
     // Wet ground 0..1 (the Weather drawer's Wet ground): near-horizontal upward ground
     // darkens and takes a sky / sun sheen, low-frequency puddle basins fill with it, and
     // hero footsteps on the trails (set_hero_trails) leave expanding ripple rings and

@@ -30,6 +30,7 @@ struct PackedPanorama {
 struct SkyParams {
     float yaw_degrees = 0.0f; // turns the sky about world up
     float exposure = 1.0f;
+    float tint[3] = {kSkyTintDefault[0], kSkyTintDefault[1], kSkyTintDefault[2]};
     // Write display (gamma) values into a non-sRGB target; off for *_SRGB targets, which
     // encode in hardware.
     bool encode_srgb = true;
@@ -40,6 +41,12 @@ struct FogParams {
     float alpha = 0.0f;
     float start = kFogStartDefault;
     float end = kFogEndDefault;
+    // Clear indoors: when set and `air_srv` carries the map's openness grid, distance fog
+    // attenuates to 0 under roofs while keeping the far sky fogged.
+    bool clear_indoors = false;
+    ID3D11ShaderResourceView* air_srv = nullptr;
+    float grid_origin[2] = {0.0f, 0.0f};
+    float grid_inv_span[2] = {0.0f, 0.0f};
 };
 
 // Whether a render target format stores display values as is (UNORM / float) and the
@@ -83,7 +90,8 @@ private:
     template <typename T> using Ptr = Microsoft::WRL::ComPtr<T>;
     bool draw(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
               ID3D11RenderTargetView* out, const dolly::env::EnvCamera& camera,
-              ID3D11PixelShader* ps, ID3D11BlendState* blend, const float extra[12]);
+              ID3D11PixelShader* ps, ID3D11BlendState* blend, const float extra[12],
+              bool encode_srgb = false, ID3D11ShaderResourceView* air_srv = nullptr);
 
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11VertexShader> vs_;
@@ -91,7 +99,7 @@ private:
     Ptr<ID3D11BlendState> opaque_, over_;
     Ptr<ID3D11RasterizerState> raster_;
     Ptr<ID3D11DepthStencilState> no_depth_;
-    Ptr<ID3D11SamplerState> wrap_;
+    Ptr<ID3D11SamplerState> wrap_, clamp_;
     Ptr<ID3D11Buffer> constants_;
     Ptr<ID3D11ShaderResourceView> panorama_, cube_;
     std::uint32_t sky_kind_ = 0; // 0 none, 1 panorama, 2 cube

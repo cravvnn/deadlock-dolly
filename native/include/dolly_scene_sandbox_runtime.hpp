@@ -364,7 +364,7 @@ double stage_timescale() noexcept;
 // Game thread (the main view hook): the world position the main view
 // renders from this frame. Characters with Look at camera re-solve toward it
 // whenever it moves; a camera not published for a moment counts as unknown.
-void set_view_camera(const double position[3]) noexcept;
+void set_view_camera(const double position[3], const double angles[3] = nullptr) noexcept;
 // View thread: active Look-At / rack-focus target uids (0 = none). Targeted
 // characters bypass the 15 Hz RigInfo publish throttle so bone tracking stays
 // smooth at full frame rate during clips and cloth drapes.

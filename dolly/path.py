@@ -72,7 +72,13 @@ EASE_FORMAT_VERSION = 21
 # opt-in, dolly.anim_audio). Written only while the track holds a file or a
 # marker, so every other shot keeps its older version and its exact bytes.
 ANIM_AUDIO_FORMAT_VERSION = 22
-LATEST_FORMAT_VERSION = ANIM_AUDIO_FORMAT_VERSION
+# Configurable per-shot replay pre-roll (warmup_seconds, 0..600 s, default 2 s).
+# Written only when non-default so existing shots keep their older version and bytes.
+WARMUP_FORMAT_VERSION = 23
+LATEST_FORMAT_VERSION = WARMUP_FORMAT_VERSION
+WARMUP_SECONDS_DEFAULT = 2.0
+WARMUP_SECONDS_MIN = 0.0
+WARMUP_SECONDS_MAX = 600.0
 MAX_OBJECTS = 64
 CONFETTI_SPAWN_HEIGHT_DEFAULT = 250.0
 CONFETTI_SPAWN_HEIGHT_MIN = 100.0
@@ -960,6 +966,7 @@ class Project:
     rotation_mode: str = "shortest"
     start_tick: int = 0
     tick_rate: float = 64.0
+    warmup_seconds: float = WARMUP_SECONDS_DEFAULT
     setup_values: dict[str, CvarValue] = field(default_factory=dict)
     standard_aspect: float = STANDARD_ASPECT
     lens_interpolation: str = "smooth"
@@ -1010,6 +1017,11 @@ class Project:
             raise ValueError(
                 f"Particle intensity must be between {PARTICLE_INTENSITY_MIN:g} "
                 f"and {PARTICLE_INTENSITY_MAX:g}")
+        warmup = _finite(self.warmup_seconds, "Replay pre-roll")
+        if not WARMUP_SECONDS_MIN <= warmup <= WARMUP_SECONDS_MAX:
+            raise ValueError(
+                f"Replay pre-roll must be between {WARMUP_SECONDS_MIN:g} "
+                f"and {WARMUP_SECONDS_MAX:g} seconds")
         if not isinstance(self.weather, WeatherSettings):
             raise ValueError("Weather settings are invalid")
         self.weather.validate()
@@ -1677,6 +1689,10 @@ class Project:
         if audio:
             version = ANIM_AUDIO_FORMAT_VERSION
             particles_used = True
+        warmup_custom = abs(float(self.warmup_seconds) - WARMUP_SECONDS_DEFAULT) > 1e-9
+        if warmup_custom:
+            version = WARMUP_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1699,6 +1715,7 @@ class Project:
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
+            **({"warmup_seconds": float(self.warmup_seconds)} if warmup_custom else {}),
             "setup_values": {name: _json_cvar_value(value) for name, value in self.setup_values.items()},
             "keyframes": [_keyframe_dict(key) for key in self.camera_keys(0)],
             "tracks": [{"name": track.name, "interpolation": track.interpolation,
@@ -1758,6 +1775,8 @@ class Project:
             allowed += ("cameras", "camera_cuts", "active_camera")
         if version >= ANIM_AUDIO_FORMAT_VERSION:
             allowed += ("anim_audio",)
+        if version >= WARMUP_FORMAT_VERSION:
+            allowed += ("warmup_seconds",)
         _members(obj, allowed, "project")
         keyframes = _parse_keyframes(obj.get("keyframes", []), version)
         tracks: list[CvarTrack] = []
@@ -1789,6 +1808,7 @@ class Project:
                       interpolation=obj.get("interpolation", "smooth"),
                       rotation_mode=obj.get("rotation_mode", "shortest"),
                       start_tick=obj.get("start_tick", 0), tick_rate=obj.get("tick_rate", 64.0),
+                      warmup_seconds=obj.get("warmup_seconds", WARMUP_SECONDS_DEFAULT),
                       setup_values=obj.get("setup_values", {}),
                       standard_aspect=obj.get("standard_aspect", STANDARD_ASPECT),
                       lens_interpolation=obj.get("lens_interpolation", "smooth"),

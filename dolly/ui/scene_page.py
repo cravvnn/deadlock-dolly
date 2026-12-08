@@ -468,6 +468,8 @@ class ScenePage:
             ("include_in_players", tk.BooleanVar, False),
             ("visible", tk.BooleanVar, True),
             ("volumetric_fog", tk.BooleanVar, False),
+            ("attach_camera", tk.BooleanVar, False),
+            ("natural_falloff", tk.BooleanVar, False),
         ):
             variables[name] = self._object_var(state, name, factory, value)
 
@@ -537,6 +539,16 @@ class ScenePage:
         row.gap(10)
         self.fog_checkbox = row.widget(
             ttk.Checkbutton(row.host, text="Fog", variable=variables["volumetric_fog"],
+                            command=lambda: commands.object_changed("flags"),
+                            style="Kit.TCheckbutton"))
+        row = light_card.row(top=ROW_GAP, height=20)
+        self.attach_camera_checkbox = row.widget(
+            ttk.Checkbutton(row.host, text="Camera mount", variable=variables["attach_camera"],
+                            command=lambda: commands.object_changed("flags"),
+                            style="Kit.TCheckbutton"))
+        row.gap(10)
+        self.natural_falloff_checkbox = row.widget(
+            ttk.Checkbutton(row.host, text="Natural falloff", variable=variables["natural_falloff"],
                             command=lambda: commands.object_changed("flags"),
                             style="Kit.TCheckbutton"))
 
@@ -1258,6 +1270,8 @@ class ScenePage:
             "include_in_players": getattr(obj, "include_in_players", False),
             "visible": getattr(obj, "visible", True),
             "volumetric_fog": bool(getattr(obj, "volumetric_fog", False)),
+            "attach_camera": bool(getattr(obj, "attach_camera", False)),
+            "natural_falloff": bool(getattr(obj, "natural_falloff", False)),
         }
         from ..vpk_thumbnails import LIGHT_LABELS
         values["light_type"] = LIGHT_LABELS.get(getattr(obj, "light_type", "spot"), "Spot")

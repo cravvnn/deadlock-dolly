@@ -76,7 +76,8 @@ _LEGACY_FIELDS = ("library_id", "model", "position", "angles", "scale")
 _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "inner_cone", "outer_cone", "cast_shadows", "include_in_players",
                    "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness",
-                   "volumetric_fog", "soft_y", "luminaire_scale")
+                   "volumetric_fog", "soft_y", "luminaire_scale", "attach_camera",
+                   "natural_falloff")
 # Stock model folders whose skinned models are posable characters (heroes, their
 # work-in-progress and staging variants, NPCs). A model here that turns out to
 # carry no character skeleton is spawned as an ordinary static prop.
@@ -149,6 +150,10 @@ class PlacedObject:
     volumetric_fog: bool = False
     soft_y: float | None = None
     luminaire_scale: float = DEFAULT_LUMINAIRE_SCALE
+    # Camera-mounted lights (B-05) and natural inverse-square falloff (B-09),
+    # each omitted from saved JSON while False so older shots stay byte-identical.
+    attach_camera: bool = False
+    natural_falloff: bool = False
 
     @property
     def resolved_kind(self) -> str:
@@ -209,13 +214,18 @@ class PlacedObject:
         _number(self.softness, SOFTNESS_MIN, SOFTNESS_MAX, label + " softness")
         if type(self.volumetric_fog) is not bool:
             raise ValueError(f"{label} volumetric fog must be true or false")
+        if type(self.attach_camera) is not bool:
+            raise ValueError(f"{label} attach camera must be true or false")
+        if type(self.natural_falloff) is not bool:
+            raise ValueError(f"{label} natural falloff must be true or false")
         if self.soft_y is not None:
             _number(self.soft_y, SOFT_Y_MIN, SOFT_Y_MAX, label + " vertical softness")
         _number(self.luminaire_scale, LUMINAIRE_SCALE_MIN, LUMINAIRE_SCALE_MAX,
                 label + " luminaire scale")
-        if not self.is_light and (self.volumetric_fog or self.soft_y is not None
+        if not self.is_light and (self.volumetric_fog or self.attach_camera or self.natural_falloff
+                                  or self.soft_y is not None
                                   or self.luminaire_scale != DEFAULT_LUMINAIRE_SCALE):
-            raise ValueError(f"{label} only a light has fog, barn and luminaire settings")
+            raise ValueError(f"{label} only a light has fog, barn, camera-mount, falloff and luminaire settings")
         if self.is_plume:
             _number(self.intensity, PLUME_DENSITY_MIN, PLUME_DENSITY_MAX, label + " density")
             _number(self.radius, PLUME_RADIUS_MIN, PLUME_RADIUS_MAX, label + " radius")
@@ -283,6 +293,10 @@ class PlacedObject:
             result["softness"] = float(self.softness)
         if self.volumetric_fog:
             result["volumetric_fog"] = True
+        if self.attach_camera:
+            result["attach_camera"] = True
+        if self.natural_falloff:
+            result["natural_falloff"] = True
         if self.soft_y is not None:
             result["soft_y"] = float(self.soft_y)
         if self.luminaire_scale != DEFAULT_LUMINAIRE_SCALE:

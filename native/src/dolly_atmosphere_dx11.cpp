@@ -23,8 +23,8 @@ cbuffer Constants : register(b0) {
     float4 screenInfo; // x width, y height, z 1/width, w 1/height
     float4 mode;       // x 1 = gpuView, y sky source (1 panorama, 2 cube), z 1 = tone-map, w 1 = encode
     float4 extraA;     // sky: x yaw (radians), y exposure. fog: rgb colour, a opacity
-    float4 extraB;     // fog: x start, y end, z height falloff (per unit)
-    float4 extraC;     // reserved
+    float4 extraB;     // fog: x start, y end, z height falloff (per unit), w 1 = clear indoors
+    float4 extraC;     // sky: rgb tint. fog: xy grid origin, zw grid inv span
 };
 Texture2D<float> sceneDepth : register(t0);
 Texture2D<float4> panorama : register(t1);
@@ -37,7 +37,9 @@ struct ViewData {
     float4 up;
 };
 StructuredBuffer<ViewData> gpuView : register(t3);
+Texture2D<float> airMap : register(t4);
 SamplerState wrapSampler : register(s0);
+SamplerState clampSampler : register(s1);
 
 static float4x4 gInvViewProj;
 static float3 gCamPos;
@@ -119,7 +121,7 @@ float4 SkyPS(VSOut i) : SV_Target {
         // One level: the seam at u = 0 must not pick a tiny mip.
         color = panorama.SampleLevel(wrapSampler, float2(u, v), 0).rgb;
     }
-    color = max(color, 0.0) * extraA.y;
+    color = max(color, 0.0) * extraA.y * extraC.rgb;
     if (mode.z > 0.5)
         color = Aces(color);
     if (mode.w > 0.5)
@@ -134,8 +136,9 @@ float4 FogPS(VSOut i) : SV_Target {
     float depth = ReadDepthPx(px);
     float3 ray = RayDir(px);
     float start = extraB.x, end = extraB.y;
-    float dist = IsSky(depth) ? start + 2.0 * (end - start)
-                              : length(WorldFromPixelDepth(px, depth) - gCamPos);
+    bool sky = IsSky(depth);
+    float3 worldPos = sky ? float3(0.0, 0.0, 0.0) : WorldFromPixelDepth(px, depth);
+    float dist = sky ? start + 2.0 * (end - start) : length(worldPos - gCamPos);
     float fogged = dist - start;
     if (!(fogged > 0.0))
         discard;
@@ -144,6 +147,14 @@ float4 FogPS(VSOut i) : SV_Target {
     float f = abs(x) < 1e-4 ? 1.0 - 0.5 * x : (1.0 - exp(-x)) / x;
     float tau = 3.0 / max(end - start, 1.0) * fogged * f;
     float amount = extraA.a * (1.0 - exp(-tau));
+    if (extraB.w > 0.5 && !sky) {
+        float2 uv = (worldPos.xy - extraC.xy) * extraC.zw;
+        if (all(uv >= 0.0) && all(uv <= 1.0)) {
+            float m = airMap.SampleLevel(clampSampler, uv, 0);
+            float open = m > 0.5 ? 0.0 : saturate(m * 255.0 / 127.0);
+            amount *= smoothstep(0.08, 0.55, open);
+        }
+    }
     if (!(amount > 0.0))
         discard;
     return float4(extraA.rgb, amount);
@@ -171,8 +182,8 @@ public:
         c->DSGetShader(&ds_, nullptr, nullptr);
         c->PSGetShader(&ps_, nullptr, nullptr);
         c->PSGetConstantBuffers(0, 1, &ps_cb_);
-        c->PSGetShaderResources(0, 4, ps_srv_);
-        c->PSGetSamplers(0, 1, &ps_sampler_);
+        c->PSGetShaderResources(0, 5, ps_srv_);
+        c->PSGetSamplers(0, 2, ps_samplers_);
         c->RSGetState(&raster_);
         viewport_count_ = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         c->RSGetViewports(&viewport_count_, viewports_);
@@ -192,8 +203,8 @@ public:
         // Restore RTVs before SRVs so D3D11 never sees an RTV/SRV hazard if the
         // previous target is among the saved shader resources.
         c_->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs_, dsv_);
-        c_->PSSetShaderResources(0, 4, ps_srv_);
-        c_->PSSetSamplers(0, 1, &ps_sampler_);
+        c_->PSSetShaderResources(0, 5, ps_srv_);
+        c_->PSSetSamplers(0, 2, ps_samplers_);
         c_->RSSetState(raster_);
         c_->RSSetViewports(viewport_count_, viewports_);
         c_->OMSetBlendState(blend_, blend_factor_, sample_mask_);
@@ -212,7 +223,8 @@ public:
         release(ps_cb_);
         for (auto*& srv : ps_srv_)
             release(srv);
-        release(ps_sampler_);
+        for (auto*& sampler : ps_samplers_)
+            release(sampler);
         release(raster_);
         for (auto*& rtv : rtvs_)
             release(rtv);
@@ -233,8 +245,8 @@ private:
     ID3D11DomainShader* ds_ = nullptr;
     ID3D11PixelShader* ps_ = nullptr;
     ID3D11Buffer* ps_cb_ = nullptr;
-    ID3D11ShaderResourceView* ps_srv_[4]{};
-    ID3D11SamplerState* ps_sampler_ = nullptr;
+    ID3D11ShaderResourceView* ps_srv_[5]{};
+    ID3D11SamplerState* ps_samplers_[2]{};
     ID3D11RasterizerState* raster_ = nullptr;
     UINT viewport_count_ = 0;
     D3D11_VIEWPORT viewports_[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
@@ -383,6 +395,8 @@ bool RendererDX11::initialize(ID3D11Device* device, std::string* error) {
     sampler.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
     sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     sampler.MaxLOD = D3D11_FLOAT32_MAX;
+    D3D11_SAMPLER_DESC clamp_sampler = sampler;
+    clamp_sampler.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
     D3D11_BUFFER_DESC constants{};
     constants.ByteWidth = sizeof(Constants);
     constants.Usage = D3D11_USAGE_DYNAMIC;
@@ -399,6 +413,7 @@ bool RendererDX11::initialize(ID3D11Device* device, std::string* error) {
         FAILED(device->CreateRasterizerState(&raster, &raster_)) ||
         FAILED(device->CreateDepthStencilState(&depth, &no_depth_)) ||
         FAILED(device->CreateSamplerState(&sampler, &wrap_)) ||
+        FAILED(device->CreateSamplerState(&clamp_sampler, &clamp_)) ||
         FAILED(device->CreateBuffer(&constants, nullptr, &constants_))) {
         shutdown();
         return set_error(error, "atmosphere resources could not be created");
@@ -417,6 +432,7 @@ void RendererDX11::shutdown() {
     raster_.Reset();
     no_depth_.Reset();
     wrap_.Reset();
+    clamp_.Reset();
     constants_.Reset();
     device_.Reset();
 }
@@ -537,7 +553,8 @@ bool RendererDX11::set_cube(const Cube& cube, std::string* error) {
 
 bool RendererDX11::draw(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
                         ID3D11RenderTargetView* out, const dolly::env::EnvCamera& camera,
-                        ID3D11PixelShader* ps, ID3D11BlendState* blend, const float extra[12]) {
+                        ID3D11PixelShader* ps, ID3D11BlendState* blend, const float extra[12],
+                        bool encode_srgb, ID3D11ShaderResourceView* air_srv) {
     if (!ready() || !ctx || !depth || !out || !camera.width || !camera.height)
         return false;
     Constants k{};
@@ -553,17 +570,16 @@ bool RendererDX11::draw(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     k.mode[0] = camera.gpu_view ? 1.0f : 0.0f;
     k.mode[1] = float(sky_kind_);
     k.mode[2] = sky_hdr_ ? 1.0f : 0.0f;
+    k.mode[3] = encode_srgb ? 1.0f : 0.0f;
     std::memcpy(k.extra, extra, sizeof(k.extra));
-    k.mode[3] = extra[11]; // the sky's encode switch rides in the last reserved slot
-    k.extra[11] = 0.0f;
     StateScope scope(ctx);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(ctx->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         return false;
     std::memcpy(mapped.pData, &k, sizeof(k));
     ctx->Unmap(constants_.Get(), 0);
-    ID3D11ShaderResourceView* none[4] = {};
-    ctx->PSSetShaderResources(0, 4, none);
+    ID3D11ShaderResourceView* none[5] = {};
+    ctx->PSSetShaderResources(0, 5, none);
     ctx->OMSetRenderTargets(1, &out, nullptr);
     D3D11_VIEWPORT viewport{0.0f, 0.0f, float(camera.width), float(camera.height), 0.0f, 1.0f};
     ctx->RSSetViewports(1, &viewport);
@@ -580,12 +596,13 @@ bool RendererDX11::draw(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     ctx->PSSetShader(ps, nullptr, 0);
     ID3D11Buffer* cb = constants_.Get();
     ctx->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* views[4] = {depth, panorama_.Get(), cube_.Get(), camera.gpu_view};
-    ctx->PSSetShaderResources(0, 4, views);
-    ID3D11SamplerState* sampler = wrap_.Get();
-    ctx->PSSetSamplers(0, 1, &sampler);
+    ID3D11ShaderResourceView* views[5] = {depth, panorama_.Get(), cube_.Get(), camera.gpu_view,
+                                          air_srv};
+    ctx->PSSetShaderResources(0, 5, views);
+    ID3D11SamplerState* samplers[2] = {wrap_.Get(), clamp_.Get()};
+    ctx->PSSetSamplers(0, 2, samplers);
     ctx->Draw(3, 0);
-    ctx->PSSetShaderResources(0, 4, none);
+    ctx->PSSetShaderResources(0, 5, none);
     return true;
 }
 
@@ -595,11 +612,15 @@ bool RendererDX11::render_sky(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView
     if (!has_sky() || !std::isfinite(params.yaw_degrees) || !std::isfinite(params.exposure) ||
         !(params.exposure > 0.0f))
         return false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(params.tint[i]))
+            return false;
     float extra[12]{};
     extra[0] = params.yaw_degrees * 3.14159265358979f / 180.0f;
     extra[1] = params.exposure;
-    extra[11] = params.encode_srgb ? 1.0f : 0.0f;
-    return draw(ctx, depth, out, camera, sky_ps_.Get(), opaque_.Get(), extra);
+    for (int i = 0; i < 3; ++i)
+        extra[8 + i] = std::clamp(params.tint[i], 0.0f, 1.0f);
+    return draw(ctx, depth, out, camera, sky_ps_.Get(), opaque_.Get(), extra, params.encode_srgb);
 }
 
 bool RendererDX11::render_fog(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
@@ -618,7 +639,21 @@ bool RendererDX11::render_fog(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView
     extra[4] = params.start;
     extra[5] = params.end;
     extra[6] = kFogHeightFalloff;
-    return draw(ctx, depth, out, camera, fog_ps_.Get(), over_.Get(), extra);
+    const bool indoor_mask = params.clear_indoors && params.air_srv &&
+                             std::isfinite(params.grid_origin[0]) &&
+                             std::isfinite(params.grid_origin[1]) &&
+                             std::isfinite(params.grid_inv_span[0]) &&
+                             std::isfinite(params.grid_inv_span[1]) &&
+                             params.grid_inv_span[0] > 0.0f && params.grid_inv_span[1] > 0.0f;
+    extra[7] = indoor_mask ? 1.0f : 0.0f;
+    if (indoor_mask) {
+        extra[8] = params.grid_origin[0];
+        extra[9] = params.grid_origin[1];
+        extra[10] = params.grid_inv_span[0];
+        extra[11] = params.grid_inv_span[1];
+    }
+    return draw(ctx, depth, out, camera, fog_ps_.Get(), over_.Get(), extra, false,
+                indoor_mask ? params.air_srv : nullptr);
 }
 
 } // namespace atmosphere

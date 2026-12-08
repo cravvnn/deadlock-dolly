@@ -1288,6 +1288,12 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          (action == EditorAction::SetFogColor) != bool(pose_override) ||
          (pose_override && !atmosphere::valid_fog_color(pose_override->data()))))
         return false;
+    if (action == EditorAction::SetFogClearIndoors &&
+        (pose_override || (value != 0 && value != 1)))
+        return false;
+    if (action == EditorAction::SetSkyTint &&
+        (value != 0 || !pose_override || !atmosphere::valid_fog_color(pose_override->data())))
+        return false;
     const bool camera_mutation =
         action == EditorAction::Capture || action == EditorAction::Replace ||
         action == EditorAction::ResetCameraPath || action == EditorAction::ClearCameraPath ||
@@ -2964,7 +2970,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                  c.video_fps == 300 || c.video_fps == 600) &&
                 (c.video_bitrate_mbps == 0 || c.video_bitrate_mbps == 10 ||
                  c.video_bitrate_mbps == 20 || c.video_bitrate_mbps == 40) &&
-                c.video_encoder <= 10 && (c.scene_appearance_flags & ~15u) == 0 && (c.camera_export_flags & ~7u) == 0 && c.video_speed >= 0 &&
+                c.video_encoder <= 10 && (c.scene_appearance_flags & ~31u) == 0 && (c.camera_export_flags & ~7u) == 0 && c.video_speed >= 0 &&
                 c.video_speed <= 4 && std::memchr(c.shot_name, 0, sizeof(c.shot_name)) &&
                 std::memchr(c.message, 0, sizeof(c.message));
             for (auto& b : c.bindings)

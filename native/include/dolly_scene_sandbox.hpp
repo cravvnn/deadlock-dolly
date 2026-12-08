@@ -60,7 +60,10 @@ inline constexpr std::uint32_t kRowLight = 8;
 inline constexpr std::uint32_t kRowRig = 16;
 inline constexpr std::uint32_t kRowPlume = 128;
 inline constexpr std::uint32_t kRowVolumetricFog = 256;
-inline constexpr std::uint32_t kRowFlagMask = 31 | kRowPlume | kRowVolumetricFog;
+inline constexpr std::uint32_t kRowAttachCamera = 512;
+inline constexpr std::uint32_t kRowNaturalFalloff = 1024;
+inline constexpr std::uint32_t kRowFlagMask =
+    31 | kRowPlume | kRowVolumetricFog | kRowAttachCamera | kRowNaturalFalloff;
 inline constexpr std::uint32_t kRowRetiredLightMode = 96;
 static_assert((kRowFlagMask & kRowRetiredLightMode) == 0, "retired bits are never reused");
 
@@ -264,6 +267,8 @@ struct Item {
     bool rig() const noexcept { return (flags & kRowRig) != 0; }
     bool plume() const noexcept { return (flags & kRowPlume) != 0; }
     bool volumetric_fog() const noexcept { return (flags & kRowVolumetricFog) != 0; }
+    bool attach_camera() const noexcept { return (flags & kRowAttachCamera) != 0; }
+    bool natural_falloff() const noexcept { return (flags & kRowNaturalFalloff) != 0; }
 };
 
 struct Config {
@@ -830,6 +835,12 @@ inline void rebase_emitter_floor(env::DirectionalEmitter& emitter, float floor_z
     emitter.height_min -= floor_z;
     emitter.height_max -= floor_z;
 }
+
+// Camera-mounted lights (B-05): resolve a light's camera-local offset (forward,
+// right, up) and local (pitch, yaw, roll) against the rendered camera pose
+// (pos[3], angles[3]) into Source world coordinates. Returns false if non-finite.
+bool resolve_camera_attached_light(Item& item, const double cam_pos[3],
+                                   const double cam_angles[3]) noexcept;
 
 // Live gizmo preview: copy the drag pose onto the row with `uid` (clamped to the
 // editor limits). The runtime applies this to a private copy of the desired

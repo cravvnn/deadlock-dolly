@@ -1126,10 +1126,15 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     struct PublishViewCamera {
         std::uintptr_t view;
         ~PublishViewCamera() {
-            float xyz[3]{};
+            float xyz[3]{}, ang[3]{};
             if (read_memory(view + 0x4a0, xyz, sizeof(xyz))) {
                 const double position[3] = {xyz[0], xyz[1], xyz[2]};
-                scene_sandbox_runtime::set_view_camera(position);
+                if (read_memory(view + 0x4b8, ang, sizeof(ang))) {
+                    const double angles[3] = {ang[0], ang[1], ang[2]};
+                    scene_sandbox_runtime::set_view_camera(position, angles);
+                } else {
+                    scene_sandbox_runtime::set_view_camera(position);
+                }
             }
         }
     } publish_view_camera{view};

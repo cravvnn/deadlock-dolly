@@ -373,7 +373,15 @@ enum class EditorAction : std::uint32_t {
     SceneAnimAudio,
     // The Rig drawer's Face Cap button: value 0, no pose. The desktop opens
     // (or lifts) its Face Capture window.
-    SceneOpenFaceCapture
+    SceneOpenFaceCapture,
+    // Scene appearance extra (Scene drawer), appended strictly after 214:
+    // value 0, no pose; published back as bit 4 of scene_appearance_flags.
+    ToggleNoPopIn,
+    // Atmosphere extras (Scene drawer Weather page), appended strictly after 215
+    // (editor_wire.ATMOSPHERE_EXTRA_ACTIONS): SetFogClearIndoors (value 0/1, no pose)
+    // and SetSkyTint (value 0, pose[0..2] RGB 0..1, pose[3] merge flag).
+    SetFogClearIndoors,
+    SetSkyTint
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -502,10 +510,13 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimFxFavorite) == 2
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRename) == 212,
               "Stable Scene sandbox rename action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimAudio) == 213 &&
-                  static_cast<std::uint32_t>(EditorAction::SceneOpenFaceCapture) == 214,
-              "Stable Anim audio and Face Capture action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneOpenFaceCapture;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 214, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::SceneOpenFaceCapture) == 214 &&
+                  static_cast<std::uint32_t>(EditorAction::ToggleNoPopIn) == 215 &&
+                  static_cast<std::uint32_t>(EditorAction::SetFogClearIndoors) == 216 &&
+                  static_cast<std::uint32_t>(EditorAction::SetSkyTint) == 217,
+              "Stable Anim audio, Face Capture, no-pop-in and atmosphere extra action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SetSkyTint;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 217, "Last editor action ID");
 // SceneAnimAudio ops (pose[0]); editor_wire.ANIM_AUDIO_OPS.
 constexpr unsigned kAnimAudioImport = 0, kAnimAudioAddMarker = 1, kAnimAudioRemoveMarker = 2,
                    kAnimAudioToggleSnap = 3, kAnimAudioDetectBeats = 4, kAnimAudioSetGain = 5,
@@ -665,6 +676,7 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SceneAnimCamera:
     case A::SceneAnimCut:
     case A::SetFogColor:
+    case A::SetSkyTint:
     case A::SetCameraEase:
     case A::SceneAnimClipboard:
     case A::ClearCameraPath:

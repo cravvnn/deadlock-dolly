@@ -366,7 +366,7 @@ class StageControllerTests(unittest.TestCase):
     def test_pause_map_events_action_is_stage_only(self):
         from dolly import editor_dispatch
         self.assertEqual(editor_wire.STAGE_SETTING_ACTIONS, ("set_stage_map_events",))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-18], "set_stage_map_events")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-21], "set_stage_map_events")
         header = (Path(__file__).resolve().parents[1] / "native" / "include"
                   / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SetStageMapEvents) == 197", header)

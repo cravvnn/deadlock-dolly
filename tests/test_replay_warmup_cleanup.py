@@ -197,5 +197,50 @@ class ReplayTickRateFallbackTests(unittest.TestCase):
             self.assertAlmostEqual(controller.replay_tick_rate(), 32.0)
 
 
+class WarmupAndSeekB06Tests(unittest.TestCase):
+    def test_project_warmup_seconds_roundtrip_and_bounds(self):
+        from dolly.path import Project, Keyframe, WARMUP_FORMAT_VERSION, WARMUP_SECONDS_DEFAULT
+        base = Project(name="default", keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0, 90)])
+        self.assertEqual(base.warmup_seconds, WARMUP_SECONDS_DEFAULT)
+        self.assertNotIn("warmup_seconds", base.to_dict())
+        custom = Project(name="long", warmup_seconds=12.5, keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0, 90)])
+        raw = custom.to_dict()
+        self.assertEqual(raw["version"], WARMUP_FORMAT_VERSION)
+        self.assertEqual(raw["warmup_seconds"], 12.5)
+        loaded = Project.from_dict(raw)
+        self.assertAlmostEqual(loaded.warmup_seconds, 12.5)
+        with self.assertRaises(ValueError):
+            Project(warmup_seconds=-1.0).validate()
+        with self.assertRaises(ValueError):
+            Project(warmup_seconds=601.0).validate()
+
+    def test_zero_warmup_seconds_skips_warmup_immediately(self):
+        from dolly.path import Project
+        class Host(replay_warmup.ReplayWarmupMixin):
+            _last_seek_details = {"verified": True, "actual_tick": 500, "game_tick_offset": 10}
+            def _supports_native_flight(self):
+                return True
+        host = Host()
+        project = Project(start_tick=500, warmup_seconds=0.0)
+        res = host._warm_replay_for_shot(project, 0.0, {"tick": 500})
+        self.assertFalse(res["replay_warmup"]["performed"])
+        self.assertEqual(res["replay_warmup"]["reason"], "disabled")
+        self.assertEqual(res["replay_warmup"]["seconds"], 0.0)
+
+    def test_retry_last_seek_uses_last_target_tick(self):
+        from dolly import controller as ctrl
+        from dolly.path import Project
+        c = ctrl.Controller()
+        with self.assertRaisesRegex(RuntimeError, "No previous replay seek"):
+            c.retry_last_seek(Project(start_tick=100, tick_rate=64.0))
+        c._last_seek_details = {"target_tick": 228, "actual_tick": 228, "verified": True, "elapsed_ms": 42.5}
+        self.assertEqual(c.status()["last_seek"]["elapsed_ms"], 42.5)
+        called = []
+        c.seek = lambda project, shot_time: called.append(shot_time) or {"tick": 228}
+        c.retry_last_seek(Project(start_tick=100, tick_rate=64.0))
+        self.assertEqual(len(called), 1)
+        self.assertAlmostEqual(called[0], 2.0)
+
+
 if __name__ == "__main__":
     unittest.main()

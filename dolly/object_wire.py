@@ -163,7 +163,9 @@ SCENE_SANDBOX_ROW_FLAG_LIGHT = 8
 SCENE_SANDBOX_ROW_FLAG_RIG = 16
 SCENE_SANDBOX_ROW_FLAG_PLUME = 128
 SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG = 256
-SCENE_SANDBOX_ROW_FLAGS = 0b110011111
+SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA = 512
+SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF = 1024
+SCENE_SANDBOX_ROW_FLAGS = 0b11110011111
 # Retired light-mode bits (scene_sandbox.hpp kRowRetiredLightMode).
 SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE = 0b1100000
 
@@ -239,6 +241,10 @@ def scene_row_flags(obj) -> int:
         flags |= SCENE_SANDBOX_ROW_FLAG_LIGHT
         if _truth(obj, "volumetric_fog", False):
             flags |= SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG
+        if _truth(obj, "attach_camera", False):
+            flags |= SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA
+        if _truth(obj, "natural_falloff", False):
+            flags |= SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF
     elif kind == "plume" or is_plume_id(library_id):
         flags |= SCENE_SANDBOX_ROW_FLAG_PLUME
     elif is_character_model(_attr(obj, "model", "") or ""):

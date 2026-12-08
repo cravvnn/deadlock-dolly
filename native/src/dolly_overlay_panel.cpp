@@ -2160,6 +2160,14 @@ void OverlayPanel::draw_controls(const EditorSnapshot& state) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip(
                     "Force full opacity on the near-player camera fades used while editing.");
+            ImGui::BeginDisabled(state.playing);
+            bool no_pop_in = (state.scene_appearance_flags & 16) != 0;
+            if (compact_checkbox("No pop-in (draw distance)", &no_pop_in, panel_scale))
+                editor_enqueue(EditorAction::ToggleNoPopIn);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(
+                    "Disable prop fade/size-cull pop-in; uncheck to restore original values.");
         }
         end_panel_card();
         if (begin_panel_card("##confetti-card")) {

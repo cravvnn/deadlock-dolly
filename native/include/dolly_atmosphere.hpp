@@ -17,6 +17,7 @@
 namespace atmosphere {
 
 constexpr float kFogColorDefault[3] = {0.72f, 0.78f, 0.86f};
+constexpr float kSkyTintDefault[3] = {1.0f, 1.0f, 1.0f};
 constexpr float kFogAlphaMin = 0.0f, kFogAlphaMax = 1.0f;
 constexpr float kFogStartMin = 0.0f, kFogStartMax = 20000.0f;
 constexpr float kFogEndMin = 100.0f, kFogEndMax = 40000.0f;
@@ -49,6 +50,7 @@ constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'A', 'T', 'M', 'O', '1'};
 constexpr std::uint32_t kWireAbi = 1;
 constexpr std::uint32_t kFlagFog = 1;
 constexpr std::uint32_t kFlagSky = 2;
+constexpr std::uint32_t kFlagClearIndoors = 4;
 constexpr std::size_t kPathBytes = 520;
 // Seqlocked (magic at 0, sequence at 8, ABI at 12) in the mapping tail after the
 // cinematography block (which ends at 2 MiB + 60204), before the scene sandbox page.
@@ -79,15 +81,37 @@ static_assert(kWireOffset >= 2 * 1024 * 1024 + 60128 + 76, "Atmosphere follows t
 static_assert(kWireOffset + sizeof(Wire) <= 2 * 1024 * 1024 + 61440,
               "Atmosphere block fits before the scene sandbox page");
 
+// Sidecar block for additive atmosphere fields (sky tint), placed cleanly after
+// the 580-byte DLYATMO1 block and before the scene sandbox page at 2 MiB + 61440.
+constexpr char kWireExtMagic[8] = {'D', 'L', 'Y', 'A', 'T', 'M', 'X', '1'};
+constexpr std::uint32_t kWireExtAbi = 1;
+constexpr std::size_t kWireExtOffset = 2 * 1024 * 1024 + 61008;
+#pragma pack(push, 1)
+struct WireExt {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    float sky_tint[3];
+};
+#pragma pack(pop)
+static_assert(sizeof(WireExt) == 28, "Python atmosphere ext wire layout must match");
+static_assert(offsetof(WireExt, sequence) == 8, "Seqlocked ext block layout");
+static_assert(kWireExtOffset >= kWireOffset + sizeof(Wire),
+              "Atmosphere ext block follows the primary atmosphere block");
+static_assert(kWireExtOffset + sizeof(WireExt) <= 2 * 1024 * 1024 + 61440,
+              "Atmosphere ext block fits before the scene sandbox page");
+
 struct Settings {
     float fog_color[3] = {kFogColorDefault[0], kFogColorDefault[1], kFogColorDefault[2]};
     float fog_alpha = 0.0f;
     float fog_start = kFogStartDefault;
     float fog_end = kFogEndDefault;
+    bool fog_clear_indoors = false;
     SkyKind sky_kind = SkyKind::Off;
     std::uint32_t sky_index = 0;
     float sky_yaw = 0.0f;
     float sky_exposure = 1.0f;
+    float sky_tint[3] = {kSkyTintDefault[0], kSkyTintDefault[1], kSkyTintDefault[2]};
     std::string sky_path;
 
     bool fog_on() const noexcept { return fog_alpha > 0.0f; }
@@ -101,6 +125,8 @@ Wire encode(const Settings& settings, std::uint32_t sequence) noexcept;
 // a fog end not past its start, a path that is not NUL-terminated, and a stock or custom
 // sky without a path. A zeroed block (nothing published yet) is rejected the same way.
 std::optional<Settings> decode(const Wire& wire);
+WireExt encode_ext(const float sky_tint[3], std::uint32_t sequence) noexcept;
+bool decode_ext(const WireExt& wire, float out_sky_tint[3]) noexcept;
 
 // Drawer actions SetFogColor .. ResetAtmosphere in order: fog colour (value 0, the colour
 // rides in the pose), opacity (percent, 0..100), start, end, sky choice, yaw, exposure,

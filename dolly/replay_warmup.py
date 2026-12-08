@@ -29,9 +29,15 @@ class ReplayWarmupMixin:
         keeps the opening camera visible while the replay runs; no warm-up frames
         are recorded. Once the target is reached, never issue a correcting seek.
         """
-        details = {"performed": False, "seconds": WARMUP_SECONDS,
+        warmup_seconds = float(getattr(project, "warmup_seconds", WARMUP_SECONDS))
+        if not math.isfinite(warmup_seconds) or warmup_seconds < 0.0:
+            warmup_seconds = WARMUP_SECONDS
+        details = {"performed": False, "seconds": warmup_seconds,
                    "target_tick": positioned["tick"]}
         result = dict(positioned, replay_warmup=details)
+        if warmup_seconds <= 0.0:
+            details["reason"] = "disabled"
+            return result
         target = int(positioned["tick"])
         target_seek = deepcopy(self._last_seek_details)
         offset = target_seek.get("game_tick_offset")
@@ -42,7 +48,7 @@ class ReplayWarmupMixin:
                 target_seek.get("actual_tick", target_seek.get("target_tick")) != target):
             details["reason"] = "seek_clock_unavailable"
             return result
-        lead = target - int(round(WARMUP_SECONDS * project.tick_rate))
+        lead = target - int(round(warmup_seconds * project.tick_rate))
         if lead < 2:
             details["reason"] = "insufficient_replay_history"
             return result
@@ -114,7 +120,7 @@ class ReplayWarmupMixin:
                     goal_owned = True
                     # resume CLEARS a previous goal. Arm the stock one-shot command last.
                     self._request(f"demo_timescale 1; demo_resume; demo_pauseatservertick {server_target}")
-                    deadline = time.perf_counter() + 8.0
+                    deadline = time.perf_counter() + max(8.0, warmup_seconds + 8.0)
                     last_frame = int(before["frame_count"])
                     first_paused_frame = None
                     stable_frames = 0

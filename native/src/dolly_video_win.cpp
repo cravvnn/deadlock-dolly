@@ -1014,6 +1014,7 @@ std::wstring read_log_error(const std::wstring& path) {
 }
 struct Child {
     HANDLE process = nullptr;
+    HANDLE job = nullptr;
     HANDLE input = nullptr;
     std::wstring log;
     void close_input() noexcept {
@@ -1030,6 +1031,10 @@ struct Child {
             }
             CloseHandle(process);
             process = nullptr;
+        }
+        if (job) {
+            CloseHandle(job);
+            job = nullptr;
         }
     }
 };
@@ -1134,8 +1139,9 @@ bool spawn_encoder(Session& s, Child& child, const std::wstring& command,
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> mutable_command(command.begin(), command.end());
     mutable_command.push_back(0);
-    const BOOL started = CreateProcessW(s.ffmpeg.c_str(), mutable_command.data(), nullptr, nullptr,
-                                        TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    const BOOL started =
+        CreateProcessW(s.ffmpeg.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
+                       CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
     CloseHandle(read_end);
     CloseHandle(nul);
     CloseHandle(log);
@@ -1144,6 +1150,23 @@ bool spawn_encoder(Session& s, Child& child, const std::wstring& command,
         error = L"FFmpeg could not start. Check the selected ffmpeg.exe path and codec support.";
         return false;
     }
+    // Bind FFmpeg to a kill-on-close Job Object before resuming so an abrupt
+    // game crash never leaves a zombie encoder holding the output file open.
+    // Best-effort: if an unusual sandbox denies nested job assignment, still
+    // resume FFmpeg so recording never breaks.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits,
+                                    sizeof(limits)) &&
+            AssignProcessToJobObject(job, pi.hProcess)) {
+            child.job = job;
+        } else {
+            CloseHandle(job);
+        }
+    }
+    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     child.process = pi.hProcess;
     child.input = write_end;

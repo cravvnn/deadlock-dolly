@@ -99,10 +99,42 @@ class SceneAppearance(unittest.TestCase):
     def test_wire_uses_only_previously_reserved_last_byte(self):
         baseline = pack_config(2, 0, 0, {})
         self.assertEqual(len(baseline), 448)
-        for flags in range(16):
+        for flags in range(32):
             data = pack_config(2, 0, 0, {"scene_appearance_flags": flags})
             self.assertEqual(data[:-1], baseline[:-1])
             self.assertEqual(data[-1], flags)
-        for flags in (-1, 16, True, 1.5):
+        for flags in (-1, 32, True, 1.5):
             with self.assertRaises(ValueError):
                 pack_config(2, 0, 0, {"scene_appearance_flags": flags})
+
+    def test_b01_friendly_trooper_glow_clip_sphere_no_pop_in_and_particle_cleanup(self):
+        from dolly.controller import NO_POP_IN_CVARS, REPLAY_CLEANUP_COMMANDS
+        self.assertIn("particle_stop_all", REPLAY_CLEANUP_COMMANDS)
+        self.console.values.update({
+            "citadel_boss_glow_disabled": 0,
+            "citadel_player_glow_disabled": 0,
+            "citadel_trooper_glow_disabled": 0,
+            "citadel_trooper_friendly_glow_disabled": 0,
+            "r_citadel_glow_health_bars": 1,
+            "r_citadel_clip_sphere_min_opacity": 0.1,
+            "sc_fade_distance_scale_override": -1.0,
+            "r_size_cull_threshold": 0.8,
+            "r_size_cull_threshold_fade": 0.2,
+        })
+        self.c.toggle_citadel_glow()
+        self.assertEqual(self.console.values["citadel_trooper_friendly_glow_disabled"], 1)
+        self.c.toggle_citadel_glow()
+        self.assertEqual(self.console.values["citadel_trooper_friendly_glow_disabled"], 0)
+        self.c.near_player_opacity_fix()
+        self.assertEqual(self.console.values["r_citadel_clip_sphere_min_opacity"], 1)
+        self.c.near_player_opacity_fix()
+        self.assertEqual(self.console.values["r_citadel_clip_sphere_min_opacity"], 0.1)
+        self.c.toggle_no_pop_in()
+        self.assertEqual(self.c.status()["scene_appearance_flags"], 16)
+        for name, target in NO_POP_IN_CVARS.items():
+            self.assertEqual(self.console.values[name], target)
+        self.c.toggle_no_pop_in()
+        self.assertEqual(self.c.status()["scene_appearance_flags"], 0)
+        self.assertEqual(self.console.values["sc_fade_distance_scale_override"], -1.0)
+        self.assertEqual(self.console.values["r_size_cull_threshold"], 0.8)
+        self.assertEqual(self.console.values["r_size_cull_threshold_fade"], 0.2)

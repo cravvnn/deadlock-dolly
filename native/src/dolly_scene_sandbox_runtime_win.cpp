@@ -718,6 +718,10 @@ std::atomic<std::uint32_t> gClothResetUid{0};
 // across the three values is one frame of a moving camera; it is never used
 // once it is older than kViewCameraTicks.
 std::atomic<double> gViewCamera[3]{};
+std::atomic<double> gViewCameraAngles[3]{};
+std::atomic<bool> gViewCameraAnglesSet{false};
+std::atomic<std::uint64_t> gViewCameraRevision{0};
+std::uint64_t gAppliedCamLightRevision = 0;
 std::atomic<std::uint32_t> gViewCameraStamp{0};
 std::atomic<bool> gViewCameraSet{false};
 constexpr std::uint32_t kViewCameraTicks = 30;
@@ -5155,14 +5159,31 @@ bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) no
     return true;
 }
 
-void set_view_camera(const double position[3]) noexcept {
+void set_view_camera(const double position[3], const double angles[3]) noexcept {
     if (!position || !std::isfinite(position[0]) || !std::isfinite(position[1]) ||
         !std::isfinite(position[2]))
         return;
-    for (int axis = 0; axis < 3; ++axis)
+    bool changed = false;
+    for (int axis = 0; axis < 3; ++axis) {
+        const double prev = gViewCamera[axis].load(std::memory_order_relaxed);
+        if (std::abs(prev - position[axis]) > 1e-4)
+            changed = true;
         gViewCamera[axis].store(position[axis], std::memory_order_relaxed);
+    }
+    if (angles && std::isfinite(angles[0]) && std::isfinite(angles[1]) &&
+        std::isfinite(angles[2])) {
+        for (int axis = 0; axis < 3; ++axis) {
+            const double prev = gViewCameraAngles[axis].load(std::memory_order_relaxed);
+            if (std::abs(prev - angles[axis]) > 1e-4)
+                changed = true;
+            gViewCameraAngles[axis].store(angles[axis], std::memory_order_relaxed);
+        }
+        gViewCameraAnglesSet.store(true, std::memory_order_release);
+    }
     gViewCameraStamp.store(gTicks.load(std::memory_order_relaxed), std::memory_order_release);
     gViewCameraSet.store(true, std::memory_order_release);
+    if (changed)
+        gViewCameraRevision.fetch_add(1, std::memory_order_release);
 }
 
 void submit_timeline(std::shared_ptr<const anim::Timeline> timeline) noexcept {
@@ -5459,6 +5480,18 @@ void tick_on_game_thread() noexcept {
     const auto revision = gLoadRevision.load(std::memory_order_acquire);
     const auto generation = gWorldGeneration.load(std::memory_order_acquire);
     const auto pose_revision = gPoseRevision.load(std::memory_order_acquire);
+    bool has_cam_lights = false;
+    for (std::uint32_t i = 0; i < desired->count; ++i) {
+        if (desired->items[i].is_light && desired->items[i].attach_camera()) {
+            has_cam_lights = true;
+            break;
+        }
+    }
+    const auto cam_rev = gViewCameraRevision.load(std::memory_order_acquire);
+    const bool cam_lights_changed =
+        has_cam_lights && gViewCameraSet.load(std::memory_order_acquire) &&
+        gViewCameraAnglesSet.load(std::memory_order_acquire) &&
+        cam_rev != gAppliedCamLightRevision;
     // Nothing changed: leave before the 42 KiB private copy. A stationary frame
     // of a 120 fps drag must stay cheap.
     static Config override_config;
@@ -5466,7 +5499,8 @@ void tick_on_game_thread() noexcept {
     if (desired->sequence == gAppliedSequence && revision == gAppliedLoadRevision &&
         gHandlesGeneration == generation && drag_revision == gAppliedDragRevision &&
         pose_revision == gAppliedPoseRevision && bone_revision == gAppliedBoneDragRevision &&
-        ik_revision == gAppliedIkDragRevision && !anim_changed && anim_moves == gAnimMoves) {
+        ik_revision == gAppliedIkDragRevision && !anim_changed && anim_moves == gAnimMoves &&
+        !cam_lights_changed) {
         // Playing clips still move every frame (the held gizmo pose and the
         // timeline's moves stay on the private copy while they rest).
         const Config& current = override_used ? override_config : *desired;
@@ -5481,11 +5515,28 @@ void tick_on_game_thread() noexcept {
         gAppliedPose = std::atomic_load(&gDesiredPose);
     const Config* effective = desired.get();
     override_used = false;
-    if (drag.active || anim_moves) {
+    if (drag.active || anim_moves || has_cam_lights) {
         override_config = *desired;
-        // Keyed moves first; a live gizmo drag of the same row wins.
+        // Keyed moves first; camera-mounted lights resolve against live view;
+        // a live gizmo drag of the same row wins.
         if (anim_moves && apply_anim_moves(override_config))
             override_used = true;
+        if (has_cam_lights && gViewCameraSet.load(std::memory_order_acquire) &&
+            gViewCameraAnglesSet.load(std::memory_order_acquire)) {
+            double cam_pos[3]{}, cam_ang[3]{};
+            for (int axis = 0; axis < 3; ++axis) {
+                cam_pos[axis] = gViewCamera[axis].load(std::memory_order_relaxed);
+                cam_ang[axis] = gViewCameraAngles[axis].load(std::memory_order_relaxed);
+            }
+            for (std::uint32_t i = 0; i < override_config.count; ++i) {
+                if (override_config.items[i].is_light &&
+                    override_config.items[i].attach_camera() &&
+                    scene_sandbox::resolve_camera_attached_light(override_config.items[i], cam_pos,
+                                                                 cam_ang))
+                    override_used = true;
+            }
+            gAppliedCamLightRevision = cam_rev;
+        }
         if (drag.active &&
             scene_sandbox::apply_drag_override(override_config, drag.uid, drag.position,
                                                drag.angles, drag.scale))

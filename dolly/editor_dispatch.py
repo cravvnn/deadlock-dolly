@@ -204,7 +204,8 @@ def _scene_position(app):
 
 
 ATMOSPHERE_ACTIONS = ("set_fog_color", "set_fog_opacity", "set_fog_start", "set_fog_end",
-                      "set_sky", "set_sky_yaw", "set_sky_exposure", "reset_atmosphere")
+                      "set_sky", "set_sky_yaw", "set_sky_exposure", "reset_atmosphere",
+                      "set_fog_clear_indoors", "set_sky_tint")
 # Slider actions and the WeatherSettings field each sets (opacity arrives in percent).
 _ATMOSPHERE_SLIDERS = {"set_fog_opacity": "fog_alpha", "set_fog_start": "fog_start",
                        "set_fog_end": "fog_end", "set_sky_yaw": "sky_yaw",
@@ -247,6 +248,26 @@ def _atmosphere_action(app, action, event, publish):
         settings = replace(current, fog_color=tuple(channels))
         merge_key = "weather:fog_color" if pose[3] else None
         message = "Fog colour changed."
+    elif action == "set_fog_clear_indoors":
+        if value not in (0, 1):
+            raise ValueError("Clear indoors fog must be on or off.")
+        settings = replace(current, fog_clear_indoors=bool(value))
+        message = "Clear indoors fog enabled." if value else "Clear indoors fog disabled."
+    elif action == "set_sky_tint":
+        pose = event.get("pose") or ()
+        if value != 0 or len(pose) < 4:
+            raise ValueError("Choose a sky tint colour.")
+        channels = []
+        for channel in pose[:3]:
+            if isinstance(channel, bool) or not isinstance(channel, (int, float)) \
+                    or not math.isfinite(channel) or not 0.0 <= channel <= 1.0:
+                raise ValueError("Sky tint channels must be between 0 and 1.")
+            channels.append(float(channel))
+        if pose[3] not in (0, 1):
+            raise ValueError("Sky tint merge flag must be 0 or 1.")
+        settings = replace(current, sky_tint=tuple(channels))
+        merge_key = "weather:sky_tint" if pose[3] else None
+        message = "Sky tint changed."
     elif action in _ATMOSPHERE_SLIDERS:
         field = _ATMOSPHERE_SLIDERS[action]
         number = float(value) / 100.0 if field == "fog_alpha" else float(value)
@@ -316,7 +337,13 @@ def _scene_changed(app, publish, message=None, merge_key=None):
     object's stable ``uid``, so two different lights never merge.
     """
     _anim_prune(app)
-    effective_merge = merge_key if merge_key is not None else getattr(app, "_anim_batch_merge_key", None)
+    batch_merge = getattr(app, "_anim_batch_merge_key", None)
+    if isinstance(batch_merge, dict):
+        effective_merge = batch_merge["drag"] if merge_key is not None else batch_merge["once"]
+    elif batch_merge is not None:
+        effective_merge = batch_merge
+    else:
+        effective_merge = merge_key
     previous = getattr(app, "_history_edit_group", None)
     app._history_edit_group = effective_merge
     try:
@@ -582,6 +609,8 @@ def _scene_set_cone(app, event, publish):
 
 def _scene_set_flags(app, event, publish):
     from .object_wire import (SCENE_SANDBOX_ROW_FLAG_PLAYERS,
+                              SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA,
+                              SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF,
                               SCENE_SANDBOX_ROW_FLAG_PLUME,
                               SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE,
                               SCENE_SANDBOX_ROW_FLAG_SHADOWS,
@@ -589,20 +618,24 @@ def _scene_set_flags(app, event, publish):
                               SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
     raw = _scene_pose_values(event, 1)[0]
     # Retired light-mode bits (5..6) and the derived plume bit (7) are
-    # tolerated and ignored; bit 8 is a light's Volumetric fog.
+    # tolerated and ignored; bits 8..10 are light-only flags.
     allowed = (0b1111 | SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE | SCENE_SANDBOX_ROW_FLAG_PLUME
-               | SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
+               | SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG | SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA
+               | SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF)
     if raw != int(raw) or int(raw) < 0 or int(raw) & ~allowed:
         raise ValueError("Unknown scene sandbox flags")
     flags = int(raw)
     visible = bool(flags & SCENE_SANDBOX_ROW_FLAG_VISIBLE)
     index = _scene_index(event)
-    fog = {}
+    light_extras = {}
     objects = list(getattr(app.project, "objects", None) or ())
     if 0 <= index < len(objects) and objects[index].is_light:
-        fog["volumetric_fog"] = bool(flags & SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
-    elif flags & SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG:
-        raise ValueError("Only a light scatters in volumetric fog")
+        light_extras["volumetric_fog"] = bool(flags & SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
+        light_extras["attach_camera"] = bool(flags & SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA)
+        light_extras["natural_falloff"] = bool(flags & SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF)
+    elif flags & (SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG | SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA
+                  | SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF):
+        raise ValueError("Only a light supports fog, camera-mount, or falloff flags")
     if flags & SCENE_SANDBOX_ROW_FLAG_PLUME and not (
             0 <= index < len(objects) and objects[index].is_plume):
         raise ValueError("Unknown scene sandbox flags")
@@ -613,7 +646,7 @@ def _scene_set_flags(app, event, publish):
     _scene_set(app, event, publish, kind="flags", move=visible_changed,
                visible=visible,
                cast_shadows=bool(flags & SCENE_SANDBOX_ROW_FLAG_SHADOWS),
-               include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS), **fog)
+               include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS), **light_extras)
 
 
 def _scene_set_model(app, event, publish):
@@ -3599,6 +3632,9 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "near_player_opacity_fix":
         _native_operation(app, "Toggling near-player opacity",
                           app.controller.near_player_opacity_fix, bridge)
+    elif action == "toggle_no_pop_in":
+        _native_operation(app, "Toggling no pop-in",
+                          app.controller.toggle_no_pop_in, bridge)
     elif action == "set_debug_view":
         from .debug_view import DEBUG_VIEW_DEFAULT, DEBUG_VIEW_IDS, debug_view_label
         from .video_export import ACTIVE_STATES

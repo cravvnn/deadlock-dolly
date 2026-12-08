@@ -28,7 +28,8 @@ from .particles import (PARTICLE_DEFAULT, PARTICLE_IDS, PARTICLE_INTENSITY_DEFAU
                         PARTICLE_INTENSITY_MAX, PARTICLE_INTENSITY_MIN)
 from .runtime import resource_root
 from . import skybox
-from .weather import (ATMO_WIRE_OFFSET, LENS_WIRE_OFFSET, TRAILS_WIRE_OFFSET, WEATHER_OFF,
+from .weather import (ATMO_EXT_WIRE_OFFSET, ATMO_WIRE_OFFSET, LENS_WIRE_OFFSET,
+                      TRAILS_WIRE_OFFSET, WEATHER_OFF,
                       WIRE_OFFSET as WEATHER_OFFSET, WeatherSettings, pack_trails_wire)
 from .media_transport import MediaTransport
 
@@ -262,6 +263,7 @@ class NativeBridge(MediaTransport):
         self._weather_sequence = 0
         self._lens_sequence = 0
         self._atmosphere_sequence = 0
+        self._atmosphere_ext_sequence = 0
         self._trails_sequence = 0
         self._trails = ("", 0.0, 0.0)  # track store, shot window start and end (s)
         self._start = 0.0
@@ -774,6 +776,9 @@ class NativeBridge(MediaTransport):
         self._publish_block(
             ATMO_WIRE_OFFSET, "_atmosphere_sequence",
             lambda sequence: self._weather.pack_atmosphere_wire(sequence, sky_file))
+        self._publish_block(
+            ATMO_EXT_WIRE_OFFSET, "_atmosphere_ext_sequence",
+            lambda sequence: self._weather.pack_atmosphere_ext_wire(sequence))
 
     def set_weather(self, settings, start_tick=None):
         """Apply the shot's weather immediately to the active native view."""

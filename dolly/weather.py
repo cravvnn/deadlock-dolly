@@ -168,6 +168,7 @@ FOG_END_MIN, FOG_END_MAX = 100.0, 40000.0
 FOG_START_DEFAULT, FOG_END_DEFAULT = 200.0, 4000.0
 SKY_YAW_MIN, SKY_YAW_MAX = 0.0, 360.0
 SKY_EXPOSURE_MIN, SKY_EXPOSURE_MAX = 0.1, 4.0
+SKY_TINT_DEFAULT = (1.0, 1.0, 1.0)
 SKY_DEFAULT = "off"
 SKY_CUSTOM = "custom"
 # Atmosphere fields and their defaults, in JSON order. Each is written only when it differs
@@ -175,10 +176,12 @@ SKY_CUSTOM = "custom"
 ATMOSPHERE_DEFAULTS = {
     "fog_color": FOG_COLOR_DEFAULT, "fog_alpha": 0.0,
     "fog_start": FOG_START_DEFAULT, "fog_end": FOG_END_DEFAULT,
+    "fog_clear_indoors": False,
     "sky": SKY_DEFAULT, "sky_path": "", "sky_yaw": 0.0, "sky_exposure": 1.0,
+    "sky_tint": SKY_TINT_DEFAULT,
 }
-FOG_FIELDS = ("fog_color", "fog_alpha", "fog_start", "fog_end")
-SKY_FIELDS = ("sky", "sky_path", "sky_yaw", "sky_exposure")
+FOG_FIELDS = ("fog_color", "fog_alpha", "fog_start", "fog_end", "fog_clear_indoors")
+SKY_FIELDS = ("sky", "sky_path", "sky_yaw", "sky_exposure", "sky_tint")
 # The block sits in the mapping tail after the cinematography block (DLYCINE1 ends at
 # 2 MiB + 60204) and before the scene sandbox page at 2 MiB + 61440. The weather block
 # (DLYWTHR1) fills its own slot exactly, so the atmosphere rides in this one, the way
@@ -191,6 +194,14 @@ ATMO_WIRE_FORMAT = f"<8sIIIII4f2f2f{ATMO_PATH_BYTES}s"
 ATMO_WIRE_BYTES = struct.calcsize(ATMO_WIRE_FORMAT)
 ATMO_FLAG_FOG = 1
 ATMO_FLAG_SKY = 2
+ATMO_FLAG_CLEAR_INDOORS = 4
+# Optional atmosphere extras (sky_tint RGB) right after DLYATMO1 (ends 60996),
+# well before the scene sandbox page at 61440.
+ATMO_EXT_WIRE_OFFSET = 2 * 1024 * 1024 + 61008
+ATMO_EXT_WIRE_MAGIC = b"DLYATMX1"
+ATMO_EXT_WIRE_ABI = 1
+ATMO_EXT_WIRE_FORMAT = "<8sII3f"
+ATMO_EXT_WIRE_BYTES = struct.calcsize(ATMO_EXT_WIRE_FORMAT)
 # Sky kinds on the wire.
 ATMO_SKY_OFF, ATMO_SKY_PROCEDURAL, ATMO_SKY_STOCK, ATMO_SKY_CUSTOM = 0, 1, 2, 3
 
@@ -233,10 +244,12 @@ class WeatherSettings:
     fog_alpha: float = 0.0
     fog_start: float = FOG_START_DEFAULT
     fog_end: float = FOG_END_DEFAULT
+    fog_clear_indoors: bool = False
     sky: str = SKY_DEFAULT
     sky_path: str = ""
     sky_yaw: float = 0.0
     sky_exposure: float = 1.0
+    sky_tint: tuple = SKY_TINT_DEFAULT
 
     @property
     def fog_on(self) -> bool:
@@ -321,6 +334,13 @@ class WeatherSettings:
             validate_custom_path(self.sky_path)
         _number(self.sky_yaw, "sky yaw", SKY_YAW_MIN, SKY_YAW_MAX)
         _number(self.sky_exposure, "sky exposure", SKY_EXPOSURE_MIN, SKY_EXPOSURE_MAX)
+        if type(self.fog_clear_indoors) is not bool:
+            raise ValueError("Clear indoors fog must be true or false")
+        tint = self.sky_tint
+        if not isinstance(tint, tuple) or len(tint) != 3:
+            raise ValueError("Sky tint must be three numbers")
+        for channel in tint:
+            _number(channel, "sky tint", 0.0, 1.0)
 
     def with_fog_reset(self) -> "WeatherSettings":
         """The fog layer back to its defaults (off)."""
@@ -360,7 +380,7 @@ class WeatherSettings:
         for name, default in ATMOSPHERE_DEFAULTS.items():
             value = getattr(self, name)
             if value != default:
-                out[name] = list(value) if name == "fog_color" else value
+                out[name] = list(value) if name in ("fog_color", "sky_tint") else value
         return out
 
     @classmethod
@@ -457,10 +477,17 @@ class WeatherSettings:
                 # open: it keeps the map's sky and still draws the fog.
                 kind, index, path = ATMO_SKY_OFF, 0, b""
         flags = ((ATMO_FLAG_FOG if self.fog_on else 0) |
-                 (ATMO_FLAG_SKY if kind != ATMO_SKY_OFF else 0))
+                 (ATMO_FLAG_SKY if kind != ATMO_SKY_OFF else 0) |
+                 (ATMO_FLAG_CLEAR_INDOORS if self.fog_clear_indoors else 0))
         return struct.pack(ATMO_WIRE_FORMAT, ATMO_WIRE_MAGIC, sequence & 0xffffffff,
                            ATMO_WIRE_ABI, flags, kind, index, *self.fog_color, self.fog_alpha,
                            self.fog_start, self.fog_end, self.sky_yaw, self.sky_exposure, path)
+
+    def pack_atmosphere_ext_wire(self, sequence: int) -> bytes:
+        """Optional atmosphere extras block (DLYATMX1: sky_tint RGB)."""
+        self.validate()
+        return struct.pack(ATMO_EXT_WIRE_FORMAT, ATMO_EXT_WIRE_MAGIC, sequence & 0xffffffff,
+                           ATMO_EXT_WIRE_ABI, *self.sky_tint)
 
 
 def _atmosphere_from_dict(value: dict) -> dict[str, Any]:
@@ -482,6 +509,16 @@ def _atmosphere_from_dict(value: dict) -> dict[str, Any]:
             if not isinstance(value[name], str):
                 raise ValueError(f"Weather {name.replace('_', ' ')} must be text")
             out[name] = value[name]
+    if "fog_clear_indoors" in value:
+        if type(value["fog_clear_indoors"]) is not bool:
+            raise ValueError("Clear indoors fog must be true or false")
+        out["fog_clear_indoors"] = value["fog_clear_indoors"]
+    if "sky_tint" in value:
+        tint = value["sky_tint"]
+        if not isinstance(tint, list) or len(tint) != 3 or any(
+                isinstance(c, bool) or not isinstance(c, (int, float)) for c in tint):
+            raise ValueError("Sky tint must be three numbers")
+        out["sky_tint"] = tuple(float(c) for c in tint)
     return out
 
 

@@ -44,8 +44,10 @@ namespace dolly {
 namespace {
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+using ReleaseFn = ULONG(STDMETHODCALLTYPE*)(IDXGISwapChain*);
 PresentFn original_present = nullptr;
 ResizeFn original_resize = nullptr;
+ReleaseFn original_release = nullptr;
 std::atomic<bool> installed{false}, enabled{false}, resizing{false};
 // Set by the renderer probe when the engine's vertex-buffer retirement queue
 // nears its 16-bit capacity. Stops Dolly's optional draw submissions.
@@ -85,6 +87,7 @@ std::mutex input_mutex;
 std::deque<InputMessage> pending_input;
 bool input_overflow = false;
 IDXGISwapChain* swapchain = nullptr; // Identity only: do not retain a dead game's swapchain.
+std::atomic<IDXGISwapChain*> swapchain_identity{nullptr};
 UINT target_width = 0, target_height = 0;
 ID3D11Device* device = nullptr;
 ID3D11DeviceContext* immediate = nullptr;
@@ -375,6 +378,7 @@ void release_device() noexcept {
     }
     game_window = nullptr;
     swapchain = nullptr;
+    swapchain_identity.store(nullptr, std::memory_order_release);
     editor_attach_window(nullptr);
 }
 
@@ -740,6 +744,7 @@ bool initialize_device(IDXGISwapChain* chain) {
     // shaders or output UAVs. Context swapping covers those and other overlays.
     game_window = description.OutputWindow;
     swapchain = chain;
+    swapchain_identity.store(chain, std::memory_order_release);
     mark("device_state");
     if (!create_target(chain)) {
         last_error = "Could not create the editor render target.";
@@ -1295,6 +1300,17 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
     }
     return result; // Recreate lazily at the next Present, including failed resizes.
 }
+ULONG STDMETHODCALLTYPE release_hook(IDXGISwapChain* chain) {
+    const ULONG refs = original_release(chain);
+    if (refs == 0 && chain && swapchain_identity.load(std::memory_order_acquire) == chain) {
+        std::lock_guard<std::recursive_mutex> lock(render_mutex);
+        if (chain == swapchain) {
+            last_error = "DirectX swapchain released; waiting for the game renderer.";
+            release_device();
+        }
+    }
+    return refs;
+}
 
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     auto previous = reinterpret_cast<WNDPROC>(GetPropW(window, kWindowProperty));
@@ -1339,7 +1355,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 // Build a temporary hidden swapchain solely to discover public DXGI method
 // addresses; never create graphics resources under the loader lock. Hardware
 // first, WARP fallback supports headless/CI and systems without an adapter.
-bool discover_swapchain_methods(void*& present, void*& resize) noexcept {
+bool discover_swapchain_methods(void*& present, void*& resize, void*& release_fn) noexcept {
     const wchar_t class_name[] = L"DeadlockDolly.DX11.Discovery";
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
@@ -1383,6 +1399,7 @@ bool discover_swapchain_methods(void*& present, void*& resize) noexcept {
     }
     if (SUCCEEDED(hr) && dummy) {
         auto table = *reinterpret_cast<void***>(dummy);
+        release_fn = table[2];
         present = table[8];
         resize = table[13];
         // The reviewed startup worker has already configured Players support.
@@ -1409,7 +1426,8 @@ bool install_overlay_hooks() noexcept {
     try {
         void* present = nullptr;
         void* resize = nullptr;
-        if (!discover_swapchain_methods(present, resize)) {
+        void* release_fn = nullptr;
+        if (!discover_swapchain_methods(present, resize, release_fn)) {
             last_error =
                 "Could not discover DirectX 11 presentation; external controls remain available.";
             return false;
@@ -1436,6 +1454,12 @@ bool install_overlay_hooks() noexcept {
             MH_DisableHook(resize);
             MH_RemoveHook(present);
             return false;
+        }
+        if (release_fn &&
+            MH_CreateHook(release_fn, reinterpret_cast<void*>(release_hook),
+                          reinterpret_cast<void**>(&original_release)) == MH_OK) {
+            if (MH_EnableHook(release_fn) != MH_OK)
+                MH_RemoveHook(release_fn);
         }
         installed = true;
         enabled = true;

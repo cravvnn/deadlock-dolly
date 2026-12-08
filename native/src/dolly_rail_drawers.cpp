@@ -310,14 +310,22 @@ void scene_send_place(RailDesignState& d, const SandboxUiState& sandbox, const E
 // Players matte replaced: the derived light / plume bits and a light's
 // Volumetric fog ride along unchanged.
 double scene_flag_word(const ss::Item& item, bool visible, bool shadows, bool players,
-                       bool volumetric_fog) {
+                       bool volumetric_fog, bool attach_camera, bool natural_falloff) {
     return double((visible ? ss::kRowVisible : 0u) | (shadows ? ss::kRowShadows : 0u) |
                   (players ? ss::kRowPlayers : 0u) | (item.is_light ? ss::kRowLight : 0u) |
                   (item.plume() ? ss::kRowPlume : 0u) |
-                  (item.is_light && volumetric_fog ? ss::kRowVolumetricFog : 0u));
+                  (item.is_light && volumetric_fog ? ss::kRowVolumetricFog : 0u) |
+                  (item.is_light && attach_camera ? ss::kRowAttachCamera : 0u) |
+                  (item.is_light && natural_falloff ? ss::kRowNaturalFalloff : 0u));
+}
+double scene_flag_word(const ss::Item& item, bool visible, bool shadows, bool players,
+                       bool volumetric_fog) {
+    return scene_flag_word(item, visible, shadows, players, volumetric_fog, item.attach_camera(),
+                           item.natural_falloff());
 }
 double scene_flag_word(const ss::Item& item, bool visible, bool shadows, bool players) {
-    return scene_flag_word(item, visible, shadows, players, item.volumetric_fog());
+    return scene_flag_word(item, visible, shadows, players, item.volumetric_fog(),
+                           item.attach_camera(), item.natural_falloff());
 }
 // How many volumetric plumes `scene` holds (the Scene drawer's N / 16).
 unsigned scene_plume_count(const SceneSandboxConfig& scene, unsigned count) {
@@ -5106,7 +5114,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::VGap(10);
             scene_toggle("Near player opacity fix", (s.scene_appearance_flags & 4) != 0,
                   EditorAction::NearPlayerOpacityFix, s.playing || locked);
-            k::ItemTooltip("Force full opacity on near-player camera fades; uncheck to restore both original fade values.");
+            k::ItemTooltip("Force full opacity on near-player camera fades; uncheck to restore original fade values.");
+            k::VGap(10);
+            scene_toggle("No pop-in (draw distance)", (s.scene_appearance_flags & 16) != 0,
+                  EditorAction::ToggleNoPopIn, s.playing || locked);
+            k::ItemTooltip("Disable prop fade/size-cull pop-in during cinematics; uncheck to restore original CVARs.");
             stage_map_events_rect_ = ImVec4();
             if (s.stage) {
                 // Stage only: Midtown's passive soul payouts and soul crates
@@ -5973,12 +5985,20 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const bool eff_shadows = (eff_flags & ss::kRowShadows) != 0;
                 const bool eff_players = (eff_flags & ss::kRowPlayers) != 0;
                 const bool eff_fog = (eff_flags & ss::kRowVolumetricFog) != 0;
-                auto send_flags_ex = [&](bool visible, bool shadows, bool players, bool fog) {
-                    const double word = scene_flag_word(*item, visible, shadows, players, fog);
+                const bool eff_attach_cam = (eff_flags & ss::kRowAttachCamera) != 0;
+                const bool eff_natural_falloff = (eff_flags & ss::kRowNaturalFalloff) != 0;
+                auto send_flags_all = [&](bool visible, bool shadows, bool players, bool fog,
+                                          bool attach_cam, bool natural_falloff) {
+                    const double word = scene_flag_word(*item, visible, shadows, players, fog,
+                                                        attach_cam, natural_falloff);
                     CameraPose p{};
                     p[0] = word;
                     if (d.send(EditorAction::SceneSandboxSetFlags, selected_index, &p))
                         sandbox.set_pending_flags(item->uid, std::uint32_t(word), now);
+                };
+                auto send_flags_ex = [&](bool visible, bool shadows, bool players, bool fog) {
+                    send_flags_all(visible, shadows, players, fog, eff_attach_cam,
+                                   eff_natural_falloff);
                 };
                 auto send_flags = [&](bool visible, bool shadows, bool players) {
                     send_flags_ex(visible, shadows, players, eff_fog);
@@ -6064,6 +6084,37 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         "Moves only the paused camera to a framed view of the selected object.");
                 }
                 k::EndRow();
+                if (item->is_light) {
+                    k::VGap(8);
+                    k::BeginRow(30, 8);
+                    const bool piloting = sandbox.pilot_light_uid == item->uid;
+                    if (k::Button(piloting ? "Exit pilot light##sandbox-pilot"
+                                           : "Pilot light##sandbox-pilot",
+                                  k::Avail(), piloting ? k::Btn::Primary : k::Btn::Secondary,
+                                  eff_attach_cam || s.playing) &&
+                        !measuring) {
+                        if (piloting) {
+                            CameraPose commit = s.pose;
+                            commit[6] = double(item->scale);
+                            d.send(EditorAction::SceneSandboxTransform, selected_index, &commit);
+                            sandbox.pilot_light_uid = 0;
+                            sandbox.pilot_light_index = ~0u;
+                            clear_sandbox_override();
+                        } else {
+                            sandbox.pilot_light_uid = item->uid;
+                            sandbox.pilot_light_index = selected_index;
+                            sandbox.pilot_light_scale = item->scale;
+                            d.send(EditorAction::SceneSandboxFocusCamera, selected_index);
+                        }
+                    }
+                    k::ItemTooltip(
+                        eff_attach_cam
+                            ? "Camera-mounted lights already follow the camera."
+                            : (piloting
+                                   ? "Commit the piloted light position (one Undo step) and exit Pilot mode."
+                                   : "Drive this light live with free-cam fly/orbit controls (RMB fly or WASD). Press Esc or click again to commit."));
+                    k::EndRow();
+                }
                 k::VGap(15);
                 if (item->is_light) {
                     static const char* const types[]{"Spot", "Omni", "Barn", "Directional",
@@ -6437,6 +6488,33 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 send_flags_ex(eff_visible, eff_shadows, eff_players, fog);
                             k::ItemTooltip("Scatters this light in the map's volumetric fog, so "
                                            "its beam shows in the haze. Off by default.");
+                            k::VGap(10);
+                        }
+                        {
+                            bool attach_cam = eff_attach_cam;
+                            if (k::Checkbox("Attach to camera##sandbox-attach-cam", &attach_cam) &&
+                                !measuring) {
+                                if (attach_cam && sandbox.pilot_light_uid == item->uid) {
+                                    sandbox.pilot_light_uid = 0;
+                                    clear_sandbox_override();
+                                }
+                                send_flags_all(eff_visible, eff_shadows, eff_players, eff_fog,
+                                               attach_cam, eff_natural_falloff);
+                            }
+                            k::ItemTooltip("Mount this light to the active camera. Position X/Y/Z "
+                                           "becomes Forward/Right/Up local offset and Rotation "
+                                           "becomes local pitch/yaw/roll offset.");
+                            k::VGap(10);
+                        }
+                        if (item->light_type != ss::kWireDirectional &&
+                            item->light_type != ss::kWireOrtho) {
+                            bool natural = eff_natural_falloff;
+                            if (k::Checkbox("Natural falloff##sandbox-natural-falloff", &natural) &&
+                                !measuring)
+                                send_flags_all(eff_visible, eff_shadows, eff_players, eff_fog,
+                                               eff_attach_cam, natural);
+                            k::ItemTooltip("Smooth inverse-square falloff across the full radius "
+                                           "instead of a sharp cut at range.");
                             k::VGap(10);
                         }
                         if (item->light_type == ss::kWireOrtho) {
@@ -7373,7 +7451,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         ImGui::PopStyleVar(2);
                         k::Spring(72);
                         if (k::Button("Reset##fog-reset", 72, k::Btn::Secondary,
-                                      !atmo.fog_on() &&
+                                      !atmo.fog_on() && !atmo.fog_clear_indoors &&
                                           atmo.fog_start == atmosphere::kFogStartDefault &&
                                           atmo.fog_end == atmosphere::kFogEndDefault &&
                                           atmo.fog_color[0] == atmosphere::kFogColorDefault[0] &&
@@ -7401,6 +7479,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                  atmosphere::kFogEndMax, "%.0f u", EditorAction::SetFogEnd,
                                  f::Resets(atmosphere::kFogEndDefault, f::Map::Log));
                         }
+                        k::VGap(10);
+                        check("Clear indoors", atmo.fog_clear_indoors,
+                              EditorAction::SetFogClearIndoors);
+                        k::ItemTooltip("Removes distance fog and volumetric ground fog inside "
+                                       "roofed buildings using the map openness grid.");
                         k::VGap(10);
                         static const auto sky_labels = [] {
                             std::array<const char*, atmosphere::kSkyChoiceCount> out{};
@@ -7449,12 +7532,209 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                  atmosphere::kSkyExposureMin, atmosphere::kSkyExposureMax, "%.2fx",
                                  EditorAction::SetSkyExposure, f::Resets(1, f::Map::Log));
                             k::VGap(10);
+                            if (!d.sky_tint_dirty && now >= d.sky_tint_hold_until)
+                                for (int c = 0; c < 3; ++c)
+                                    d.sky_tint_edit[c] = atmo.sky_tint[c];
+                            auto send_sky_tint = [&](const double colour[3]) {
+                                CameraPose p{};
+                                for (int c = 0; c < 3; ++c)
+                                    p[c] = std::clamp(colour[c], 0.0, 1.0);
+                                p[3] = 1; // a picker drag merges into one Undo step
+                                if (d.send(EditorAction::SetSkyTint, 0, &p))
+                                    d.sky_tint_hold_until = now + 1;
+                            };
                             k::BeginRow(30, 6);
+                            k::Label("Tint", 76);
+                            const ImRect tint_swatch = k::Place(78, 30);
+                            ImGui::SetCursorScreenPos(tint_swatch.Min);
+                            const ImGuiID tint_id = ImGui::GetID("##sky-tint-swatch");
+                            ImGui::ItemAdd(tint_swatch, tint_id);
+                            bool tint_hov = false, tint_held = false;
+                            const bool tint_pressed =
+                                !measuring && ImGui::ButtonBehavior(tint_swatch, tint_id,
+                                                                    &tint_hov, &tint_held);
+                            const ImVec4 tint_fill(float(d.sky_tint_edit[0]),
+                                                   float(d.sky_tint_edit[1]),
+                                                   float(d.sky_tint_edit[2]), 1);
+                            dl->AddRectFilled(tint_swatch.Min, tint_swatch.Max, t::U32(tint_fill),
+                                              4 * scale);
+                            dl->AddRect(ImVec2(tint_swatch.Min.x + .5f * scale,
+                                               tint_swatch.Min.y + .5f * scale),
+                                        ImVec2(tint_swatch.Max.x - .5f * scale,
+                                               tint_swatch.Max.y - .5f * scale),
+                                        t::U32(tint_hov ? t::accent_default : t::border_default),
+                                        4 * scale, 0, scale);
+                            char tint_hex[16];
+                            std::snprintf(tint_hex, sizeof(tint_hex), "#%02X%02X%02X",
+                                          int(std::lround(d.sky_tint_edit[0] * 255.0)),
+                                          int(std::lround(d.sky_tint_edit[1] * 255.0)),
+                                          int(std::lround(d.sky_tint_edit[2] * 255.0)));
+                            const float tint_lum = float(.2126 * tint_fill.x + .7152 * tint_fill.y +
+                                                         .0722 * tint_fill.z);
+                            k::PaintText(dl, k::Role::Small, tint_hex,
+                                         ImVec2(tint_swatch.Min.x + 9 * scale,
+                                                tint_swatch.Min.y + 7 * scale),
+                                         16,
+                                         t::U32(tint_lum > .55f ? t::bg_window : t::text_primary));
+                            if (tint_pressed && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
+                                ImGui::OpenPopup("##sky-tint-popup");
+                            if (tint_hov)
+                                k::ShowTooltip("Tint the swapped sky (white is neutral).");
+                            {
+                                constexpr float kTintPopupW = 240;
+                                constexpr float kTintPopupH = 264;
+                                const float pw = kTintPopupW * scale;
+                                const float ph = kTintPopupH * scale;
+                                const ImVec2 display = ImGui::GetIO().DisplaySize;
+                                float px = tint_swatch.Min.x;
+                                float py = tint_swatch.Max.y + 6 * scale;
+                                if (py + ph > display.y - 4 * scale)
+                                    py = std::max(4 * scale, tint_swatch.Min.y - 6 * scale - ph);
+                                if (px + pw > display.x - 4 * scale)
+                                    px = std::max(4 * scale, display.x - pw - 4 * scale);
+                                ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
+                            }
+                            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                                                ImVec2(10 * scale, 10 * scale));
+                            ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
+                            ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+                            ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+                            if (ImGui::BeginPopup("##sky-tint-popup")) {
+                                const ImVec2 display = ImGui::GetIO().DisplaySize;
+                                const ImVec2 psz = ImGui::GetWindowSize();
+                                const ImVec2 ppos = ImGui::GetWindowPos();
+                                if (psz.y > 0 && ppos.y + psz.y > display.y - 4 * scale)
+                                    ImGui::SetWindowPos(
+                                        ImVec2(ppos.x, std::max(4 * scale,
+                                                                display.y - psz.y - 4 * scale)));
+                                float rgb[3] = {float(d.sky_tint_edit[0]),
+                                                float(d.sky_tint_edit[1]),
+                                                float(d.sky_tint_edit[2])};
+                                ImGui::SetNextItemWidth(220 * scale);
+                                if (ImGui::ColorPicker3("##sky-tint-hsv", rgb,
+                                                        ImGuiColorEditFlags_NoSidePreview |
+                                                            ImGuiColorEditFlags_NoSmallPreview |
+                                                            ImGuiColorEditFlags_NoLabel |
+                                                            ImGuiColorEditFlags_NoOptions |
+                                                            ImGuiColorEditFlags_PickerHueBar |
+                                                            ImGuiColorEditFlags_DisplayHex)) {
+                                    for (int c = 0; c < 3; ++c)
+                                        d.sky_tint_edit[c] = rgb[c];
+                                    d.sky_tint_dirty = true;
+                                }
+                                if (!measuring && d.sky_tint_dirty &&
+                                    (now >= d.sky_tint_commit_at ||
+                                     ImGui::IsItemDeactivatedAfterEdit() ||
+                                     !ImGui::IsMouseDown(0))) {
+                                    send_sky_tint(d.sky_tint_edit);
+                                    d.sky_tint_dirty = false;
+                                    d.sky_tint_commit_at = now + .08;
+                                }
+                                ImGui::EndPopup();
+                            } else if (d.sky_tint_dirty && !measuring) {
+                                send_sky_tint(d.sky_tint_edit);
+                                d.sky_tint_dirty = false;
+                            }
+                            ImGui::PopStyleColor(2);
+                            ImGui::PopStyleVar(2);
                             k::Spring(110);
-                            if (k::Button("Reset sky##sky-reset", 110, k::Btn::Secondary))
+                            if (k::Button("Reset sky##sky-reset", 110, k::Btn::Secondary)) {
+                                d.sky_tint_hold_until = -1;
+                                d.sky_tint_dirty = false;
                                 d.send(EditorAction::ResetAtmosphere, 1);
+                            }
                             k::ItemTooltip("Back to the map's own sky.");
                             k::EndRow();
+                            // Find a Directional (Sun) light in the scene for Align / Lock.
+                            int sun_idx = -1;
+                            if (scene_published) {
+                                if (scene.selected < scene_count &&
+                                    scene.items[scene.selected].is_light &&
+                                    scene.items[scene.selected].light_type ==
+                                        ss::kWireDirectional) {
+                                    sun_idx = int(scene.selected);
+                                } else {
+                                    for (unsigned i = 0; i < scene_count; ++i) {
+                                        if (scene.items[i].is_light &&
+                                            scene.items[i].light_type == ss::kWireDirectional) {
+                                            sun_idx = int(i);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            k::VGap(10);
+                            k::BeginRow(30, 8);
+                            if (k::Button("Align sky to sun##sky-align-sun", 148,
+                                          k::Btn::Secondary, sun_idx < 0)) {
+                                const auto& sun = scene.items[sun_idx];
+                                double target_yaw =
+                                    std::fmod(std::fmod(sun.angles[1] + 180.0, 360.0) + 360.0,
+                                              360.0);
+                                d.sky_lock_prev_yaw = target_yaw;
+                                d.send(EditorAction::SetSkyYaw, target_yaw);
+                            }
+                            k::ItemTooltip(sun_idx >= 0
+                                               ? "Rotates the sky yaw to face the scene's "
+                                                 "Directional (Sun) light."
+                                               : "Place a Directional light in the Scene tab to "
+                                                 "align or lock the sun with the sky.");
+                            bool lock_sun = d.sky_lock_sun && sun_idx >= 0;
+                            if (k::Checkbox("Lock sun to sky##sky-lock-sun", &lock_sun,
+                                            sun_idx < 0)) {
+                                d.sky_lock_sun = lock_sun;
+                                d.sky_lock_prev_yaw = atmo.sky_yaw;
+                                if (!d.sky_lock_sun && d.sky_lock_dirty) {
+                                    scene_sandbox_runtime::clear_drag_override();
+                                    d.sky_lock_dirty = false;
+                                }
+                            }
+                            k::ItemTooltip("Rotates the scene's Directional light whenever you "
+                                           "rotate the sky yaw.");
+                            k::EndRow();
+                            if (!measuring && d.sky_lock_sun && sun_idx >= 0) {
+                                const auto& sun = scene.items[sun_idx];
+                                if (d.sky_lock_prev_yaw < 0.0)
+                                    d.sky_lock_prev_yaw = atmo.sky_yaw;
+                                const double raw_delta = atmo.sky_yaw - d.sky_lock_prev_yaw;
+                                if (std::abs(raw_delta) > 1e-3) {
+                                    double delta = std::fmod(raw_delta + 540.0, 360.0) - 180.0;
+                                    if (!d.sky_lock_dirty ||
+                                        d.sky_lock_sun_idx != unsigned(sun_idx)) {
+                                        d.sky_lock_sun_pose = {
+                                            sun.position[0], sun.position[1], sun.position[2],
+                                            sun.angles[0],   sun.angles[1],   sun.angles[2],
+                                            sun.scale};
+                                        d.sky_lock_sun_idx = unsigned(sun_idx);
+                                    }
+                                    double next_yaw =
+                                        std::fmod(std::fmod(d.sky_lock_sun_pose[4] + delta + 180.0,
+                                                            360.0) +
+                                                      360.0,
+                                                  360.0) -
+                                        180.0;
+                                    d.sky_lock_sun_pose[4] = next_yaw;
+                                    const float pos[3] = {float(d.sky_lock_sun_pose[0]),
+                                                          float(d.sky_lock_sun_pose[1]),
+                                                          float(d.sky_lock_sun_pose[2])};
+                                    const float ang[3] = {float(d.sky_lock_sun_pose[3]),
+                                                          float(d.sky_lock_sun_pose[4]),
+                                                          float(d.sky_lock_sun_pose[5])};
+                                    scene_sandbox_runtime::set_drag_override(
+                                        sun.uid, pos, ang, float(d.sky_lock_sun_pose[6]));
+                                    d.sky_lock_dirty = true;
+                                    d.sky_lock_prev_yaw = atmo.sky_yaw;
+                                }
+                                if (d.sky_lock_dirty && !ImGui::IsMouseDown(0)) {
+                                    scene_sandbox_runtime::clear_drag_override();
+                                    d.send(EditorAction::SceneSandboxTransform,
+                                           double(d.sky_lock_sun_idx), &d.sky_lock_sun_pose);
+                                    d.sky_lock_dirty = false;
+                                }
+                            } else if (!measuring && d.sky_lock_dirty) {
+                                scene_sandbox_runtime::clear_drag_override();
+                                d.sky_lock_dirty = false;
+                            }
                         }
                     }
                 }

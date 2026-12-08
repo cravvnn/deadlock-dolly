@@ -604,6 +604,7 @@ class DollyApp:
         self.busy_text = tk.StringVar(value="")
         self.start_tick = tk.StringVar(value="0")
         self.tick_rate = tk.StringVar(value="64")
+        self.warmup_seconds = tk.StringVar(value="2")
         self.interpolation = tk.StringVar(value=NEW_SHOT_INTERPOLATION)
         self.rotation = tk.StringVar(value="shortest")
         self.standard_aspect = tk.StringVar(value="16:9")
@@ -4156,6 +4157,7 @@ class DollyApp:
         ttk.Label(timing_card, text="Shot Timing & Movement", style="CardTitle.TLabel").grid(
             row=0, column=0, columnspan=2, sticky="w", pady=self._px((0, 15)))
         for index, (label, variable, values) in enumerate((("Start replay tick", self.start_tick, None), ("Ticks / second", self.tick_rate, None),
+                                                         ("Pre-roll (s)", self.warmup_seconds, None),
                                                          ("Position curve", self.interpolation, ("smooth", "spline", "linear", "track")),
                                                          ("Rotation", self.rotation, ("shortest", "unwrapped")))):
             cell = ttk.Frame(timing_card, style="Card.TFrame")
@@ -4167,9 +4169,10 @@ class DollyApp:
                       if values else ttk.Entry(cell, textvariable=variable, width=1, style="Card.TEntry"))
             widget.grid(row=0, column=1, sticky="ew")
         actions = ttk.Frame(timing_card, style="Card.TFrame")
-        actions.grid(row=3, column=0, columnspan=2, sticky="ew", pady=self._px((5, 0)))
+        actions.grid(row=4, column=0, columnspan=2, sticky="ew", pady=self._px((5, 0)))
         ttk.Button(actions, text="Use current replay tick", style="Card.TButton", command=self._use_current_tick).pack(side="left")
         ttk.Button(actions, text="Retime to replay", style="Card.TButton", command=self._retime_to_replay).pack(side="left", padx=self._px(10))
+        ttk.Button(actions, text="Retry seek", style="Card.TButton", command=self._retry_last_seek).pack(side="left", padx=self._px((0, 10)))
         ttk.Button(actions, text="Apply settings", style="Card.TButton", command=self._apply_options).pack(side="left")
         ttk.Label(body, text="Captured positions stay in view coordinates. Height is Z.\nBank uses Dolly’s last applied value; capture starts with bank 0.",
                   style="Muted.TLabel", wraplength=self._px(570)).grid(row=3, column=0, sticky="w", pady=self._px((15, 20)))
@@ -4696,16 +4699,18 @@ class DollyApp:
             elif field == "flags":
                 visible = bool(self.scene_object_vars["visible"].get())
                 visible_changed = visible != bool(base.objects[index].visible)
-                fog = {}
-                fog_var = self.scene_object_vars.get("volumetric_fog")
-                if item.is_light and fog_var is not None:
-                    fog["volumetric_fog"] = bool(fog_var.get())
+                light_extras = {}
+                if item.is_light:
+                    for key in ("volumetric_fog", "attach_camera", "natural_falloff"):
+                        var = self.scene_object_vars.get(key)
+                        if var is not None:
+                            light_extras[key] = bool(var.get())
                 candidate = picks.set_properties(
                     candidate if visible_changed else self.project, index,
                     visible=visible,
                     cast_shadows=bool(self.scene_object_vars["cast_shadows"].get()),
                     include_in_players=bool(self.scene_object_vars["include_in_players"].get()),
-                    **fog)
+                    **light_extras)
             elif field == "color":
                 candidate = picks.set_properties(
                     candidate, index,
@@ -6153,10 +6158,15 @@ class DollyApp:
             return original if raw.strip() == _number(original) else value
         tick = numeric(self.start_tick, self.project.start_tick, "Shot start tick")
         rate = numeric(self.tick_rate, self.project.tick_rate, "Ticks per second")
+        warmup_var = getattr(self, "warmup_seconds", None)
+        warmup = (numeric(warmup_var, self.project.warmup_seconds, "Replay pre-roll")
+                  if warmup_var is not None else self.project.warmup_seconds)
         if tick < 0 or int(tick) != tick:
             raise ValueError("Shot start tick must be a non-negative whole number.")
         if rate <= 0:
             raise ValueError("Ticks per second must be greater than zero.")
+        if not 0.0 <= warmup <= 600.0:
+            raise ValueError("Replay pre-roll must be between 0 and 600 seconds.")
         confetti_enabled = getattr(self, "confetti_enabled", None)
         confetti_height = getattr(self, "confetti_spawn_height", None)
         confetti_despawn = getattr(self, "confetti_despawn_on_ground", None)
@@ -6168,7 +6178,8 @@ class DollyApp:
                               _number(self.project.standard_aspect))
         if self.standard_aspect.get().strip() == aspect_display:
             aspect = self.project.standard_aspect
-        values = dict(start_tick=int(tick), tick_rate=rate, interpolation=self.interpolation.get(),
+        values = dict(start_tick=int(tick), tick_rate=rate, warmup_seconds=float(warmup),
+                      interpolation=self.interpolation.get(),
                       rotation_mode=self.rotation.get(), standard_aspect=aspect,
                       lens_interpolation=self.lens_interpolation.get(),
                       confetti_enabled=(bool(confetti_enabled.get()) if confetti_enabled is not None
@@ -6895,6 +6906,12 @@ class DollyApp:
             self._submit(label, lambda: self.controller.seek(project, time))
         self._guard("Seek stage" if allow_stage else "Seek replay", operation)
 
+    def _retry_last_seek(self):
+        def operation():
+            project = self._snapshot()
+            self._submit("Retrying replay seek", lambda: self.controller.retry_last_seek(project))
+        self._guard("Retry seek", operation)
+
     def _set_seek_relief(self):
         """Toggle the native render relief that prevents seek-time overload."""
         self.controller.set_seek_relief(self.seek_relief.get())
@@ -7143,6 +7160,8 @@ class DollyApp:
     def _refresh_project(self):
         self.start_tick.set(_number(self.project.start_tick))
         self.tick_rate.set(_number(self.project.tick_rate))
+        if hasattr(self, "warmup_seconds"):
+            self.warmup_seconds.set(_number(self.project.warmup_seconds))
         self.interpolation.set(self.project.interpolation)
         self.rotation.set(self.project.rotation_mode)
         standard_label = next((label for label, value in ASPECT_PRESETS.items()

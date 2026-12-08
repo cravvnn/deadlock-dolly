@@ -577,8 +577,9 @@ void test_drag_override() {
 // (an older shot) still decodes, the bits are dropped, and every light writes
 // diffuse, specular and transmissive together.
 void test_light_mode() {
-    require(kRowFlagMask == (31u | kRowPlume | kRowVolumetricFog) && kRowRetiredLightMode == 96 &&
-                (kRowFlagMask & kRowRetiredLightMode) == 0,
+    require(kRowFlagMask == (31u | kRowPlume | kRowVolumetricFog | kRowAttachCamera |
+                             kRowNaturalFalloff) &&
+                kRowRetiredLightMode == 96 && (kRowFlagMask & kRowRetiredLightMode) == 0,
             "bits 5..6 are retired and never reused");
     alignas(16) unsigned char desc[kLightDescBytes]{};
     alignas(16) unsigned char legacy[kLightDescBytes]{};
@@ -1871,11 +1872,50 @@ void test_position_slider() {
             "an infinite entry keeps the saved value");
 }
 
+void test_camera_attach_and_natural_falloff() {
+    auto row = light_row(701, kWireSpot);
+    row.flags |= kRowAttachCamera | kRowNaturalFalloff;
+    row.position[0] = 20.0f;
+    row.position[1] = 10.0f;
+    row.position[2] = 5.0f;
+    row.angles[0] = 0.0f;
+    row.angles[1] = 0.0f;
+    row.angles[2] = 0.0f;
+    Item item = decoded_item(row);
+    require(item.attach_camera() && item.natural_falloff(),
+            "decode keeps attach_camera and natural_falloff");
+    const double cam_pos[3] = {100.0, 200.0, 50.0};
+    const double cam_ang[3] = {0.0, 90.0, 0.0}; // forward = +Y, right = +X, up = +Z
+    Item resolved = item;
+    require(resolve_camera_attached_light(resolved, cam_pos, cam_ang),
+            "resolve_camera_attached_light resolves camera-mounted light");
+    close_to(resolved.position[0], 110.0, "camera-mounted light right offset maps to +X", 1e-3);
+    close_to(resolved.position[1], 220.0, "camera-mounted light forward offset maps to +Y", 1e-3);
+    close_to(resolved.position[2], 55.0, "camera-mounted light up offset maps to +Z", 1e-3);
+    close_to(resolved.angles[1], 90.0, "camera-mounted light inherits camera yaw", 1e-3);
+
+    BarnLight natural_barn{}, linear_barn{};
+    Item linear_item = item;
+    linear_item.flags &= ~kRowNaturalFalloff;
+    require(build_barn_light(item, natural_barn) && build_barn_light(linear_item, linear_barn),
+            "natural falloff barn light builds");
+    require(desc_f32(natural_barn.descs[0].data(), 0xCC) !=
+                desc_f32(linear_barn.descs[0].data(), 0xCC),
+            "natural falloff widens the range fade skirt");
+
+    unsigned char spot_nat[kLightDescBytes]{}, spot_lin[kLightDescBytes]{};
+    require(build_light_desc(item, spot_nat) && build_light_desc(linear_item, spot_lin),
+            "spot light desc builds for both falloff modes");
+    close_to(desc_f32(spot_nat, 0x20), 2.0, "natural falloff sets local desc falloff to 2.0");
+    close_to(desc_f32(spot_lin, 0x20), 1.0, "linear falloff keeps local desc falloff at 1.0");
+}
+
 int main() {
     try {
         test_wire_layout();
         test_kelvin();
         test_light_softness();
+        test_camera_attach_and_natural_falloff();
         test_decode();
         test_model_paths();
         test_light_type_mapping();

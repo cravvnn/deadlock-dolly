@@ -449,7 +449,8 @@ def configure(app):
                             obj.outer_cone, obj.cast_shadows, obj.include_in_players,
                             obj.visible, tuple(rig_pose.wire_rows(obj.rig_pose)),
                             obj.attach_uid, obj.attach_bone, obj.softness,
-                            obj.volumetric_fog, obj.soft_y, obj.luminaire_scale)
+                            obj.volumetric_fog, obj.attach_camera, obj.natural_falloff,
+                            obj.soft_y, obj.luminaire_scale)
                            for obj in objects),
                      sandbox_active, sandbox_selected, cache,
                      bool(getattr(app, "_vpk_thumbs_warmed", False)),

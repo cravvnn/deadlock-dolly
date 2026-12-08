@@ -168,15 +168,21 @@ class NativeSync(unittest.TestCase):
 
     def test_action_ids_follow_native(self):
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-16:-8], editor_wire.ATMOSPHERE_ACTIONS)
-        self.assertEqual(editor_wire.ATMOSPHERE_ACTIONS, editor_dispatch.ATMOSPHERE_ACTIONS)
+        start = names.index(editor_wire.ATMOSPHERE_ACTIONS[0])
+        self.assertEqual(names[start:start + len(editor_wire.ATMOSPHERE_ACTIONS)],
+                         editor_wire.ATMOSPHERE_ACTIONS)
+        self.assertEqual(editor_wire.ATMOSPHERE_ACTIONS + editor_wire.ATMOSPHERE_EXTRA_ACTIONS,
+                         editor_dispatch.ATMOSPHERE_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SetFogColor) == 199", header)
         self.assertIn("EditorAction::ResetAtmosphere) == 206", header)
-        self.assertIn("kEditorActionLast) == 214", header)
+        self.assertIn("EditorAction::SetFogClearIndoors) == 216", header)
+        self.assertIn("EditorAction::SetSkyTint) == 217", header)
+        self.assertIn("kEditorActionLast) == 217", header)
         drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
         for action in ("SetFogColor", "SetFogOpacity", "SetFogStart", "SetFogEnd", "SetSky",
-                       "SetSkyYaw", "SetSkyExposure", "ResetAtmosphere"):
+                       "SetSkyYaw", "SetSkyExposure", "ResetAtmosphere", "SetFogClearIndoors",
+                       "SetSkyTint"):
             self.assertIn(f"EditorAction::{action}", drawer)
         # A custom sky shows its file name and a Browse... that reopens the picker.
         self.assertIn("##sky-browse", drawer)
@@ -284,6 +290,28 @@ class DrawerActions(unittest.TestCase):
         self.assertEqual(app.sent[-1].preset, WEATHER_OFF.preset)
         self.assertTrue(app.sent[-1].fog_on)
         self.assertFalse(app.sent[-1].enabled)
+
+    def test_b09_clear_indoors_and_sky_tint_roundtrip_and_reset(self):
+        app = self._app(_foggy())
+        self._send(app, "set_fog_clear_indoors", 1.0)
+        self.assertTrue(app.project.weather.fog_clear_indoors)
+        atmo_wire = app.project.weather.pack_atmosphere_wire(1)
+        flags = struct.unpack_from("<I", atmo_wire, 16)[0]
+        self.assertTrue(flags & weather.ATMO_FLAG_CLEAR_INDOORS)
+        self._send(app, "set_sky_tint", 0.0, pose=(0.8, 0.6, 0.4, 1.0, 0.0, 0.0, 0.0))
+        self.assertEqual(app.project.weather.sky_tint, (0.8, 0.6, 0.4))
+        ext_wire = app.project.weather.pack_atmosphere_ext_wire(2)
+        self.assertEqual(len(ext_wire), 28)
+        magic, seq, abi, r, g, b = struct.unpack("<8sII3f", ext_wire)
+        self.assertEqual((magic, seq, abi), (weather.ATMO_EXT_WIRE_MAGIC, 2, weather.ATMO_EXT_WIRE_ABI))
+        self.assertAlmostEqual(r, 0.8, places=5)
+        self.assertAlmostEqual(g, 0.6, places=5)
+        self.assertAlmostEqual(b, 0.4, places=5)
+        # Resetting fog clears fog_clear_indoors; resetting sky clears sky_tint.
+        self._send(app, "reset_atmosphere", 0.0)
+        self.assertFalse(app.project.weather.fog_clear_indoors)
+        self._send(app, "reset_atmosphere", 1.0)
+        self.assertEqual(app.project.weather.sky_tint, weather.SKY_TINT_DEFAULT)
 
 
 def _vtex(face, mips):

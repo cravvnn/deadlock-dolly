@@ -261,7 +261,7 @@ def _mount_listing(overlay, limit: int = 60) -> dict:
 
 CAMERA_AXES = ("x", "y", "z")
 REPLAY_HUD_NAMES = ("citadel_hud_visible", "citadel_hide_replay_hud", "hud_free_cursor")
-CAMERA_SETTLE_INTERVAL = .05
+CAMERA_SETTLE_INTERVAL = .02
 CAMERA_SETTLE_SAMPLES = 3
 CAMERA_SETTLE_LIMIT = 18
 # Replays recorded before this client build can fatal Deadlock during a far seek.
@@ -275,7 +275,7 @@ CAMERA_STABILITY_TOLERANCE = .2
 CAMERA_MAX_OFFSET = 256.0
 CAMERA_HEIGHT_PROBE = 16.0
 CAMERA_CORRECTION_LIMIT = 12
-SEEK_SETTLE_INTERVAL = .025
+SEEK_SETTLE_INTERVAL = .01
 SEEK_SETTLE_SAMPLES = 3
 SEEK_FORWARD_OVERSHOOT_TICKS = 4
 # The engine reported an adjacent forward seek to tick 97, but paused at 103.
@@ -307,7 +307,7 @@ STAGE_NO_REPLAY_SEEK = "A stage has no replay to seek. Play the shot or move the
 # is part of the demo timeline, so ordinary packet-ordered playback at a higher
 # demo_timescale shortens it without a seek, a faked game state or any guard
 # bypass. Dolly restores 1x before pausing for the editor. 1.0 disables it.
-REPLAY_PRESHOW_TIMESCALE = 4.0
+REPLAY_PRESHOW_TIMESCALE = 10.0
 # A shot reload re-opens the whole replay in the same game process. That load is
 # the same work as the initial "waiting for the selected replay" stage, and it is
 # dominated by the game parsing the demo: 45 s was reached on ordinary machines
@@ -343,7 +343,14 @@ REPLAY_CLEANUP_COMMANDS = (
     "cl_ent_remove_all C_Citadel_Artist_StrokeBlocker",
     "cl_ent_remove_all citadel_artist_solidblocker",
     "cl_ent_remove_all C_Citadel_Artist_SolidBlocker",
+    "particle_stop_all",
 )
+# Journaled No Pop-In CVAR overrides (restored to exact prior values on off/stop).
+NO_POP_IN_CVARS = {
+    "sc_fade_distance_scale_override": 100.0,
+    "r_size_cull_threshold": 0.0,
+    "r_size_cull_threshold_fade": 0.0,
+}
 
 
 def _reported_forward_seek(output, target):
@@ -443,6 +450,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         self._native_dof_unavailable = None
         self._layer_hidden = None
         self._near_opacity_restore = {}
+        self._no_pop_in_restore = {}
         self._healthbar_restore = {}
         self._healthbars_hidden = False
         self._look_restore = {}
@@ -520,7 +528,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         state["scene_appearance_flags"] = (int(self._glow_disabled)
                                            | int(self._healthbars_hidden) << 1
                                            | int(bool(self._near_opacity_restore)) << 2
-                                           | int(self.stage_map_events_paused()) << 3)
+                                           | int(self.stage_map_events_paused()) << 3
+                                           | int(bool(self._no_pop_in_restore)) << 4)
         state["debug_view"] = self._debug_view.current if self._alive() else DEBUG_VIEW_DEFAULT
         state["game_ui_visible"] = self._game_ui_visible
         state["health_panel_restore_pending"] = self._game_ui_restore.get(OWN_HEALTH_HUD) == 0
@@ -530,6 +539,14 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         state["participant_follow_player_id"] = participant['identifier'] if participant is not None else None
         state["game_running"] = self._alive()
         state["stage_map"] = self._stage_map
+        if self._last_seek_details:
+            state["last_seek"] = {
+                "target_tick": self._last_seek_details.get("target_tick"),
+                "actual_tick": self._last_seek_details.get("actual_tick", self._last_seek_details.get("target_tick")),
+                "verified": bool(self._last_seek_details.get("verified")),
+                "elapsed_ms": self._last_seek_details.get("elapsed_ms"),
+                "boundary": self._last_seek_details.get("boundary"),
+            }
         if self._session and not self._alive():
             exit_code = self._session.process.poll()
             state.update(playing=False, paused_flight=False, paused_camera=False,
@@ -1073,6 +1090,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._game_ui_restore.clear()
             self._game_hero_restore = None
             self._near_opacity_restore.clear()
+            self._no_pop_in_restore.clear()
             self._healthbar_restore.clear()
             self._healthbars_hidden = False
             self._look_restore.clear()
@@ -1169,7 +1187,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Editing startup cancelled. The launched game remains open; close it before starting again.")
 
-    def _startup_wait(self, check, label, cancel_event, timeout=120):
+    def _startup_wait(self, check, label, cancel_event, timeout=120, *, poll=.05):
         """Poll observed state, with a deadline; elapsed time is not readiness."""
         deadline = time.perf_counter() + timeout
         waiter = cancel_event if cancel_event is not None else threading.Event()
@@ -1202,7 +1220,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     f"Timed out after {timeout:g}s " + label
                     + ". The replay was not marked ready. Use the manual startup controls, or export "
                       "diagnostics to inspect the last recorded startup stage.")
-            waiter.wait(.25)
+            waiter.wait(poll)
 
     def _console_command_available(self, name, timeout=2.0):
         """Tri-state availability of a console name: True, False, or None.
@@ -2154,6 +2172,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._replay_recovery.update(stage="ready", initial_update=ready, paused_tick=checked["tick"])
             if self._near_opacity_restore:
                 self._write_look_values(dict.fromkeys(self._near_opacity_restore, 1))
+            if self._no_pop_in_restore:
+                self._write_look_values({name: NO_POP_IN_CVARS[name] for name in self._no_pop_in_restore})
             if self._healthbars_hidden:
                 self._write_look_values({name: 0 for name in self._healthbar_restore})
             if self._glow_disabled:
@@ -4419,6 +4439,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         state = int(self._glow_disabled if disabled is None else disabled)
         values = {name: state for name in ("citadel_boss_glow_disabled", "citadel_player_glow_disabled",
                                            "citadel_trooper_glow_disabled")}
+        if self._console_cvar("citadel_trooper_friendly_glow_disabled") is not None:
+            values["citadel_trooper_friendly_glow_disabled"] = state
         values["r_citadel_glow_health_bars"] = 1 - state
         self._write_look_values(values)
 
@@ -4503,6 +4525,9 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             if any(value is None for value in values.values()):
                 raise RuntimeError("This Deadlock build does not expose the near-player opacity controls. "
                                    "No settings were changed.")
+            clip_opacity = self._console_cvar("r_citadel_clip_sphere_min_opacity")
+            if clip_opacity is not None:
+                values["r_citadel_clip_sphere_min_opacity"] = clip_opacity
             self._write_look_values(dict.fromkeys(values, 1))
             self._near_opacity_restore = values
             self._message("Near-player opacity fix enabled.")
@@ -4510,6 +4535,30 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
     def _restore_near_player_opacity(self):
         self._restore_cvar_journal(
             self._near_opacity_restore, "Near-player opacity restoration remains pending; retry the toggle.")
+
+    def toggle_no_pop_in(self):
+        """Toggle draw-distance pop-in suppression, restoring exact original CVARs."""
+        with self._op_lock:
+            self._require_quiet_session("toggling no pop-in")
+            if self._no_pop_in_restore:
+                self._restore_no_pop_in()
+                self._message("Draw-distance culling restored.")
+                return
+            originals = {}
+            for name in NO_POP_IN_CVARS:
+                val = self._console_cvar(name)
+                if val is not None:
+                    originals[name] = val
+            if not originals:
+                raise RuntimeError("This Deadlock build does not expose draw-distance fade controls. "
+                                   "No settings were changed.")
+            self._write_look_values({name: NO_POP_IN_CVARS[name] for name in originals})
+            self._no_pop_in_restore = originals
+            self._message("No pop-in draw distance enabled.")
+
+    def _restore_no_pop_in(self):
+        self._restore_cvar_journal(
+            self._no_pop_in_restore, "Draw-distance restoration remains pending; retry the toggle.")
 
     def set_debug_view(self, option):
         """Apply a live rendering debug view for this session (never persisted)."""
@@ -5274,11 +5323,19 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         renderer_error = None
         pause_confirmed = False
         corrections = []
+        seek_started_at = time.perf_counter()
         self._last_seek_details = {"target_tick": target, "verified": False,
                                    "corrections": corrections}
         clock_offset = seek_game_tick_offset(seek_output, target)
         if clock_offset is not None:
             self._last_seek_details["game_tick_offset"] = clock_offset
+        def _finish_seek(info_out, *, actual_tick=None):
+            self._last_seek_details["elapsed_ms"] = round((time.perf_counter() - seek_started_at) * 1000.0, 1)
+            if actual_tick is not None:
+                self._last_seek_details["actual_tick"] = actual_tick
+            elif "actual_tick" not in self._last_seek_details:
+                self._last_seek_details["actual_tick"] = int(info_out.get("tick", target))
+            return info_out
         while time.perf_counter() < end:
             self._check_position_cancelled()
             if wait_for_view:
@@ -5325,8 +5382,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                             boundary_delta_ticks=1)
                         # Return the real tick. Playback must evaluate the path
                         # at that tick rather than silently move every keyframe.
-                        return dict(info, seek_boundary={"requested_tick": 0,
-                            "actual_tick": 1, "reason": "first_full_packet"})
+                        return _finish_seek(dict(info, seek_boundary={"requested_tick": 0,
+                            "actual_tick": 1, "reason": "first_full_packet"}), actual_tick=1)
                     self._request("demo_pause")
                     boundary_pause_confirmed = True
                     boundary_samples = 0
@@ -5334,7 +5391,14 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 boundary_samples = 0
                 boundary_pause_confirmed = False
             stable = stable + 1 if observed == target else 0
-            if stable >= SEEK_SETTLE_SAMPLES:
+            native_paused_at_target = False
+            if pause_confirmed and stable == 1 and native is not None:
+                try:
+                    ns = native.status()
+                    native_paused_at_target = bool(ns.get("paused") and int(ns.get("tick", -1)) == target)
+                except Exception:
+                    native_paused_at_target = False
+            if stable >= SEEK_SETTLE_SAMPLES or (pause_confirmed and native_paused_at_target):
                 if pause_confirmed:
                     if clamped_start:
                         self._last_seek_details.update(verified=True, target_tick=requested,
@@ -5342,11 +5406,11 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                             boundary="first_full_packet",
                             boundary_delta_ticks=target - requested)
                         if allow_start_boundary:
-                            return dict(info, seek_boundary={"requested_tick": requested,
-                                "actual_tick": target, "reason": "first_full_packet"})
-                        return info
+                            return _finish_seek(dict(info, seek_boundary={"requested_tick": requested,
+                                "actual_tick": target, "reason": "first_full_packet"}), actual_tick=target)
+                        return _finish_seek(info, actual_tick=target)
                     self._last_seek_details["verified"] = True
-                    return info
+                    return _finish_seek(info, actual_tick=target)
                 self._request("demo_pause")
                 pause_confirmed = True
                 stable = 0
@@ -5390,10 +5454,10 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     self._last_seek_details.update(verified=True, actual_tick=undershoot_tick,
                                                    boundary="recorded_packet",
                                                    boundary_delta_ticks=undershoot_tick - target)
-                    return dict(self._require_demo(require_tick=False),
+                    return _finish_seek(dict(self._require_demo(require_tick=False),
                                 seek_boundary={"requested_tick": target,
                                                "actual_tick": undershoot_tick,
-                                               "reason": "recorded_packet"})
+                                               "reason": "recorded_packet"}), actual_tick=undershoot_tick)
             if overshoot_samples >= SEEK_SETTLE_SAMPLES and not corrections:
                 # A small forward seek can stop late. Reissuing the SAME target
                 # from there takes the backward-seek route. The wider six-tick
@@ -5492,15 +5556,25 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 self._set_paused_pose(frame, int(status["tick"]))
                 bridge.configure_editor(owner="panel")
             boundary = positioned_demo.get("seek_boundary")
+            elapsed_ms = self._last_seek_details.get("elapsed_ms")
+            timing_note = f" ({elapsed_ms:.0f} ms)" if isinstance(elapsed_ms, (int, float)) else ""
             if boundary:
                 endpoint = ((positioned_demo["tick"] - project.start_tick) / project.tick_rate
                             > project.duration)
                 held = "Final camera held at the saved shot end. " if endpoint else ""
-                self._message(f"Replay paused at recorded tick {positioned_demo['tick']} "
+                self._message(f"Replay paused at recorded tick {positioned_demo['tick']}{timing_note} "
                               f"({shot_time:.6f} shot seconds); requested tick {boundary['requested_tick']}. "
                               f"{held}Saved camera and effect times are unchanged.", time=shot_time)
             else:
-                self._message("Replay paused at the requested path time.", time=shot_time)
+                self._message(f"Replay paused at tick {positioned_demo['tick']}{timing_note}.", time=shot_time)
+
+    def retry_last_seek(self, project):
+        """Re-issue the most recent seek target using the current shot project."""
+        target = self._last_seek_details.get("target_tick")
+        if target is None:
+            raise RuntimeError("No previous replay seek to retry.")
+        shot_time = max(0.0, (int(target) - int(project.start_tick)) / float(project.tick_rate))
+        return self.seek(project, shot_time)
 
     def _stop_before_new_shot(self, *, preserve_layers=False):
         # Play's internal Stop may consume the verified prior-hero intent while
@@ -6558,6 +6632,11 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 self._restore_near_player_opacity()
             except Exception:
                 LOG.warning("Could not restore near-player opacity during disconnect", exc_info=True)
+        if self._no_pop_in_restore and console_connected(self._console) and self._alive():
+            try:
+                self._restore_no_pop_in()
+            except Exception:
+                LOG.warning("Could not restore no pop-in settings during disconnect", exc_info=True)
         if self._healthbar_restore and console_connected(self._console) and self._alive():
             try:
                 self._restore_healthbar_values()
@@ -6634,7 +6713,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._recording_warmup = None
             self._recording_pending = False
             for journal in ('_game_ui_restore','_playback_restore','_replay_hud_restore',
-                            '_healthbar_restore','_near_opacity_restore','_look_restore',
+                            '_healthbar_restore','_near_opacity_restore','_no_pop_in_restore','_look_restore',
                             '_dof_shader_restore','_stage_restore','_restore'):
                 getattr(self,journal,{}).clear()
             self._stage_particles_hidden_at = None
@@ -6742,7 +6821,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                   "scene_appearance_flags": (int(self._glow_disabled)
                                              | int(self._healthbars_hidden) << 1
                                              | int(bool(self._near_opacity_restore)) << 2
-                                             | int(self.stage_map_events_paused()) << 3),
+                                             | int(self.stage_map_events_paused()) << 3
+                                             | int(bool(self._no_pop_in_restore)) << 4),
                   "debug_view": self._debug_view.current,
                   "pending_playback_restoration": dict(self._playback_restore),
                   "pending_dof_shader_restoration": dict(self._dof_shader_restore),

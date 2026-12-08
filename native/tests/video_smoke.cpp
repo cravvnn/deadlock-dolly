@@ -300,6 +300,113 @@ int main(int argc, char** argv) {
         DestroyWindow(window);
         return ok ? 0 : 1;
     }
+    if (argc == 2 && std::strcmp(argv[1], "--camera-pairing") == 0) {
+        bool ok = check(SUCCEEDED(hr), "camera-pairing backbuffer view");
+        const CameraSample samples[6] = {
+            {{100, 200, 300}, {5, 10, 0}, 90},
+            {{110, 200, 300}, {5, 10, 0}, 90},
+            {{120, 200, 300}, {5, 10, 0}, 90},
+            {{-500, 800, 120}, {-15, -135, 2}, 45},
+            {{-490, 800, 120}, {-15, -135, 2}, 45},
+            {{-480, 800, 120}, {-15, -135, 2}, 45},
+        };
+        for (bool camera_only : {true, false}) {
+            if (!ok)
+                break;
+            const auto out_path =
+                path + (camera_only ? L"-pair-only.json" : L"-pair-mp4.mp4");
+            const auto trace_path =
+                camera_only ? out_path : (out_path + L".camera-track.json");
+            Options options;
+            options.path = out_path.c_str();
+            options.fps = 30;
+            options.bitrate = 2000000;
+            options.fixed_step = true;
+            options.shot_only = true;
+            options.camera_track = true;
+            options.camera_only = camera_only;
+            options.max_frames = 6;
+            ok = check(start(options), "start camera-pairing capture");
+            // Pre-shot warmup Presents without a native clock supply dimensions
+            // to Media Foundation and must never be admitted as shot frames.
+            const auto until = GetTickCount64() + 10000;
+            while (ok && status().state == State::starting && GetTickCount64() < until) {
+                const float clear[4] = {0.1f, 0.2f, 0.3f, 1.0f};
+                context->ClearRenderTargetView(view, clear);
+                capture(swapchain, device, context, nullptr, -1.0, false);
+                swapchain->Present(0, 0);
+                Sleep(5);
+            }
+            ok = ok && check(status().state == State::recording, "camera-pairing recording");
+            for (int w = 0; w < 2 && ok; ++w) {
+                const float clear[4] = {0.1f, 0.2f, 0.3f, 1.0f};
+                context->ClearRenderTargetView(view, clear);
+                capture(swapchain, device, context, nullptr, -1.0, false);
+                swapchain->Present(0, 0);
+            }
+            for (unsigned i = 0; i < 6 && ok; ++i) {
+                const double phase = double(i) / 30.0;
+                const float clear[4] = {i < 3 ? 0.2f : 0.8f, 0.2f, i < 3 ? 0.8f : 0.2f, 1.0f};
+                context->ClearRenderTargetView(view, clear);
+                publish_path_replay_time(true, phase, false, &samples[i]);
+                capture(swapchain, device, context, nullptr, phase, true);
+                swapchain->Present(0, 0);
+                if (i == 0) {
+                    // Repeated warmup frame-0 Presents must not duplicate or shift pairing.
+                    capture(swapchain, device, context, nullptr, phase, true);
+                    swapchain->Present(0, 0);
+                    publish_path_replay_time(true, phase, false, &samples[i]);
+                    capture(swapchain, device, context, nullptr, phase, true);
+                    swapchain->Present(0, 0);
+                }
+            }
+            // Keep pumping Presents so GPU staging copies drain and auto-finalize.
+            const auto drain_until = GetTickCount64() + 15000;
+            while (ok && !terminal(status().state) && GetTickCount64() < drain_until) {
+                capture(swapchain, device, context);
+                swapchain->Present(0, 0);
+                Sleep(2);
+            }
+            ok = ok && check(terminal(status().state), "camera-pairing reaches terminal state");
+            const auto result = status();
+            ok = ok && check(result.state == State::completed && result.frames_written == 6,
+                             "camera-pairing completes with 6 frames");
+            std::ifstream input(trace_path, std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(input)), {});
+            input.close();
+            ok = ok && check(text.find("\"complete\": true") != std::string::npos &&
+                             text.find("\"frames_written\": 6") != std::string::npos,
+                             "camera-pairing trace is complete");
+            for (unsigned i = 0; i < 6 && ok; ++i) {
+                const double expected_phase = double(i) / 30.0;
+                const double expected_video_time =
+                    camera_only ? expected_phase
+                                : double((std::uint64_t(i) * 10000000ull) / 30ull) / 10000000.0;
+                char row[256]{};
+                std::snprintf(row, sizeof(row),
+                              "[%u, %.9f, %.9f, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g, %.17g,",
+                              i, expected_video_time, expected_phase, samples[i].position[0],
+                              samples[i].position[1], samples[i].position[2], samples[i].angles[0],
+                              samples[i].angles[1], samples[i].angles[2], samples[i].horizontal_fov);
+                ok = ok && check(text.find(row) != std::string::npos,
+                                 "camera-pairing matches evaluated pose across warmup and cut");
+            }
+            DeleteFileW(trace_path.c_str());
+            if (!camera_only)
+                DeleteFileW(out_path.c_str());
+            reset_resources();
+        }
+        shutdown();
+        release(view);
+        release(buffer);
+        release(context);
+        release(device);
+        release(swapchain);
+        DestroyWindow(window);
+        if (ok)
+            std::puts("Camera trace frame pairing across warmup and cut boundary passed.");
+        return ok ? 0 : 1;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--cap-only") == 0) {
         bool ok = check(SUCCEEDED(hr), "bounded backbuffer view");
         for (unsigned variant = 0; variant < 4; ++variant) {

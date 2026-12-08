@@ -5,6 +5,8 @@ import logging
 from pathlib import Path
 import subprocess
 
+from .process_job import run_in_job
+
 LOG = logging.getLogger(__name__)
 
 
@@ -41,10 +43,10 @@ def run_ffmpeg(command, *, timeout: float, env=None, partial: "Path | None" = No
     a RuntimeError with that text.
     """
     try:
-        result = subprocess.run(list(command), capture_output=True, text=True,
-                                encoding="utf-8", errors="replace",
-                                stdin=subprocess.DEVNULL, timeout=timeout, env=env,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = run_in_job(list(command), capture_output=True, text=True,
+                            encoding="utf-8", errors="replace",
+                            stdin=subprocess.DEVNULL, timeout=timeout, env=env,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired as exc:
         remove_partial(partial)
         if timeout_message is not None:

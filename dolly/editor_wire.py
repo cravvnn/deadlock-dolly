@@ -410,6 +410,19 @@ ANIM_AUDIO_ACTIONS = ("scene_anim_audio", "scene_open_face_capture")
 ANIM_AUDIO_OPS = ("import", "add_marker", "remove_marker", "toggle_snap", "detect_beats",
                   "set_gain", "toggle_mute", "toggle_export", "clear", "playback")
 EXTRA_ACTIONS += ANIM_AUDIO_ACTIONS
+# Scene appearance extras, appended strictly after 214 (dolly_editor.hpp
+# ToggleNoPopIn):
+#   toggle_no_pop_in: value 0, no pose. Toggles journaled draw-distance pop-in
+#                     suppression; published back as bit 4 of scene_appearance_flags.
+# Exact id: 215 toggle_no_pop_in.
+SCENE_APPEARANCE_EXTRA_ACTIONS = ("toggle_no_pop_in",)
+EXTRA_ACTIONS += SCENE_APPEARANCE_EXTRA_ACTIONS
+# Atmosphere extras (B-09), appended strictly after 215:
+#   set_fog_clear_indoors: value 0|1, no pose.
+#   set_sky_tint: value 0, pose[0..2] RGB 0..1, pose[3] merge flag 0|1.
+# Exact ids: 216 set_fog_clear_indoors, 217 set_sky_tint.
+ATMOSPHERE_EXTRA_ACTIONS = ("set_fog_clear_indoors", "set_sky_tint")
+EXTRA_ACTIONS += ATMOSPHERE_EXTRA_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
@@ -1019,7 +1032,7 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     if type(pause_after_capture) is not bool:
         raise ValueError("Pause after capture must be a boolean")
     scene_appearance_flags = _uint(values.get("scene_appearance_flags", 0), "scene appearance flags")
-    if scene_appearance_flags > 15:
+    if scene_appearance_flags > 31:
         raise ValueError("Unknown scene appearance flags")
     owner = values.get("owner", "disabled")
     if owner not in OWNERS or owner == "unfocused":

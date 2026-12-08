@@ -45,6 +45,13 @@ namespace {
 std::shared_ptr<const weather::Wire> gBlock;
 // The shot's atmosphere (fog layer and sky swap): drawn with the weather or on its own.
 std::shared_ptr<const atmosphere::Wire> gAtmoBlock;
+std::shared_ptr<const atmosphere::WireExt> gAtmoExtBlock;
+
+void apply_atmo_ext(atmosphere::Settings& out) noexcept {
+    const auto ext = std::atomic_load(&gAtmoExtBlock);
+    if (ext)
+        atmosphere::decode_ext(*ext, out.sky_tint);
+}
 // ---- hero trails (bridge worker + view thread -> Present) ----
 std::shared_ptr<const weather::trails::Wire> gTrailsBlock;
 // This replay's hero track store: filled while the replay plays (the view thread), saved by
@@ -435,6 +442,44 @@ struct Gpu {
     GpuProfiler profiler;
 };
 std::unique_ptr<Gpu> gGpu;
+constexpr uint32_t kIdleReclaimFrames = 120;
+uint32_t gIdleFrames = 0;
+
+// Reclaim GPU render targets, fluid ping-pong textures, and sky textures after
+// sustained idle time when weather, atmosphere, wet ground and plumes are all
+// off. Keeps `grid_cpu` so Stage Mode ground height queries stay available;
+// surfaces re-allocate lazily with identical quality when re-enabled.
+void reclaim_gpu_surfaces() noexcept {
+    if (!gGpu)
+        return;
+    gGpu->atmo.shutdown();
+    gGpu->sky_key.clear();
+    gGpu->sky_failed.clear();
+    gGpu->sky_load.reset();
+    gGpu->solver.shutdown();
+    gGpu->env.shutdown();
+    gGpu->precip.shutdown();
+    gGpu->view.shutdown();
+    gGpu->color_srv.Reset();
+    gGpu->color.Reset();
+    gGpu->color_desc = {};
+    gGpu->depth_srv.Reset();
+    gGpu->depth.Reset();
+    gGpu->depth_desc = {};
+    gGpu->trails_path.clear();
+    gGpu->trails_generation = 0;
+    gGpu->trails_start = -1.0;
+    gGpu->trails_end = -1.0;
+    gGpu->trails_journal = 0;
+    gGpu->grid_map.clear();
+    gGpu->drift_grid = nullptr;
+    gGpu->reach_grid = nullptr;
+    gGpu->drift_direction = -1;
+    gGpu->drift_strength = -1;
+    gGpu->base_ready = false;
+    gGpu->weather_ready = false;
+    gGpu->failed = false;
+}
 
 // The drift potential is baked at half the grid's resolution (44 u cells on Midtown): it
 // says where and how much, the shader draws every edge from depth and noise.
@@ -1014,6 +1059,11 @@ void poll_editor_block(const unsigned char* memory) noexcept {
     update_trail_recording();
     accept_seqlocked(memory + atmosphere::kWireOffset, gAtmoBlock,
                      [](const atmosphere::Wire& w) { return atmosphere::decode(w).has_value(); });
+    accept_seqlocked(memory + atmosphere::kWireExtOffset, gAtmoExtBlock,
+                     [](const atmosphere::WireExt& w) {
+                         float tint[3];
+                         return atmosphere::decode_ext(w, tint);
+                     });
     weather::Wire wire{};
     if (accept_seqlocked(
             memory + weather::kWireOffset, gBlock,
@@ -1939,6 +1989,7 @@ bool panel_atmosphere(atmosphere::Settings& out) noexcept {
         if (!settings)
             return false;
         out = *settings;
+        apply_atmo_ext(out);
         return true;
     } catch (...) {
         return false;
@@ -2114,7 +2165,9 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         const auto block = std::atomic_load(&gBlock);
         const auto settings = block ? weather::decode(*block) : std::nullopt;
         const auto atmo_block = std::atomic_load(&gAtmoBlock);
-        const auto atmo = atmo_block ? atmosphere::decode(*atmo_block) : std::nullopt;
+        auto atmo = atmo_block ? atmosphere::decode(*atmo_block) : std::nullopt;
+        if (atmo)
+            apply_atmo_ext(*atmo);
         const float wet_amount = lens_rain_runtime::wet_ground();
         const bool wet_on = wet_amount > 0.0f;
         const bool weather_on = settings && settings->enabled();
@@ -2125,9 +2178,20 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             gGpu->sky_key.clear();
         }
         if (!weather_on && !atmo_on && !wet_on && !plumes_on) {
+            const auto rec = video::status().state;
+            const bool rec_active =
+                rec == video::State::starting || rec == video::State::recording;
+            if (!rec_active && gGpu &&
+                (gGpu->base_ready || gGpu->weather_ready || gGpu->color || gGpu->depth)) {
+                if (++gIdleFrames >= kIdleReclaimFrames) {
+                    reclaim_gpu_surfaces();
+                    gIdleFrames = 0;
+                }
+            }
             set_status("weather off");
             return;
         }
+        gIdleFrames = 0;
         if (!device || !ctx || !chain || !target)
             return;
         // Layered takes: weather belongs in Color and World, in the Effects passes only when
@@ -2177,6 +2241,13 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 draw_wet = false;
                 draw_plumes = false;
             }
+        } else if (draw_atmo && atmo && atmo->fog_on() && atmo->fog_clear_indoors) {
+            // Best-effort grid load so Clear indoors can mask roofed spaces even with Weather Off.
+            std::string map = block ? weather::map_name(*block) : std::string();
+            if (map.empty() && gGpu)
+                map = gGpu->grid_map;
+            if (!map.empty() && shaders_ready() && ensure_gpu(device))
+                ensure_grid(map);
         }
         if (!draw_weather && !draw_wet && !draw_atmo && !draw_plumes)
             return;
@@ -2256,6 +2327,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             atmosphere::SkyParams sky;
             sky.yaw_degrees = atmo->sky_yaw;
             sky.exposure = atmo->sky_exposure;
+            std::memcpy(sky.tint, atmo->sky_tint, sizeof(sky.tint));
             sky.encode_srgb = atmosphere::format_needs_encode(rd.Format);
             sky_drawn = gpu.atmo.render_sky(ctx, gpu.depth_srv.Get(), target, camera, sky);
         }
@@ -2318,6 +2390,17 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 fog.alpha = atmo->fog_alpha;
                 fog.start = atmo->fog_start;
                 fog.end = atmo->fog_end;
+                fog.clear_indoors = atmo->fog_clear_indoors;
+                if (fog.clear_indoors && gpu.solver.has_grid()) {
+                    const env::FluidGridInfo mg = gpu.solver.map_grid_info();
+                    fog.air_srv = gpu.solver.air_map_srv();
+                    fog.grid_origin[0] = mg.origin_x;
+                    fog.grid_origin[1] = mg.origin_y;
+                    fog.grid_inv_span[0] =
+                        mg.width && mg.cell_units > 0.0f ? 1.0f / (float(mg.width) * mg.cell_units) : 0.0f;
+                    fog.grid_inv_span[1] =
+                        mg.height && mg.cell_units > 0.0f ? 1.0f / (float(mg.height) * mg.cell_units) : 0.0f;
+                }
                 gpu.atmo.render_fog(ctx, gpu.depth_srv.Get(), target, camera, fog);
             }
             profiler.end(ctx);
@@ -2342,6 +2425,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             std::memcpy(resolved.render.fog_tint, atmo->fog_color, sizeof(resolved.render.fog_tint));
             resolved.render.fog_tint_alpha = atmo->fog_alpha;
         }
+        if (atmo)
+            resolved.render.clear_indoors = atmo->fog_clear_indoors;
         // Wet ground rides in the lens rain block's ABI 2 extras (0 when off or unpublished).
         resolved.render.wet_ground = lens_rain_runtime::wet_ground();
         const double start =
@@ -2433,6 +2518,17 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             fog.alpha = atmo->fog_alpha;
             fog.start = atmo->fog_start;
             fog.end = atmo->fog_end;
+            fog.clear_indoors = atmo->fog_clear_indoors;
+            if (fog.clear_indoors && gpu.solver.has_grid()) {
+                const env::FluidGridInfo mg = gpu.solver.map_grid_info();
+                fog.air_srv = gpu.solver.air_map_srv();
+                fog.grid_origin[0] = mg.origin_x;
+                fog.grid_origin[1] = mg.origin_y;
+                fog.grid_inv_span[0] =
+                    mg.width && mg.cell_units > 0.0f ? 1.0f / (float(mg.width) * mg.cell_units) : 0.0f;
+                fog.grid_inv_span[1] =
+                    mg.height && mg.cell_units > 0.0f ? 1.0f / (float(mg.height) * mg.cell_units) : 0.0f;
+            }
             gpu.atmo.render_fog(ctx, gpu.depth_srv.Get(), target, camera, fog);
         }
         profiler.mark(ctx);
@@ -2450,6 +2546,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
 }
 
 void release() noexcept {
+    gIdleFrames = 0;
     gGpu.reset();
     gProbe.reset();
     publish_probe(false, nullptr, 0);

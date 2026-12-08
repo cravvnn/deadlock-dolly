@@ -166,7 +166,8 @@ Wire encode(const Settings& settings, std::uint32_t sequence) noexcept {
     std::memcpy(w.magic, kWireMagic, sizeof(w.magic));
     w.sequence = sequence;
     w.abi = kWireAbi;
-    w.flags = (settings.fog_on() ? kFlagFog : 0u) | (settings.sky_on() ? kFlagSky : 0u);
+    w.flags = (settings.fog_on() ? kFlagFog : 0u) | (settings.sky_on() ? kFlagSky : 0u) |
+              (settings.fog_clear_indoors ? kFlagClearIndoors : 0u);
     w.sky_kind = static_cast<std::uint32_t>(settings.sky_kind);
     w.sky_index = settings.sky_index;
     for (int i = 0; i < 3; ++i)
@@ -183,7 +184,7 @@ Wire encode(const Settings& settings, std::uint32_t sequence) noexcept {
 
 std::optional<Settings> decode(const Wire& wire) {
     if (std::memcmp(wire.magic, kWireMagic, sizeof(wire.magic)) != 0 || wire.abi != kWireAbi ||
-        (wire.flags & ~(kFlagFog | kFlagSky)) != 0 || wire.sky_kind > 3)
+        (wire.flags & ~(kFlagFog | kFlagSky | kFlagClearIndoors)) != 0 || wire.sky_kind > 3)
         return std::nullopt;
     Settings s;
     for (int i = 0; i < 3; ++i) {
@@ -229,7 +230,30 @@ std::optional<Settings> decode(const Wire& wire) {
     const bool fog_flag = (wire.flags & kFlagFog) != 0, sky_flag = (wire.flags & kFlagSky) != 0;
     if (fog_flag != s.fog_on() || sky_flag != s.sky_on())
         return std::nullopt;
+    s.fog_clear_indoors = (wire.flags & kFlagClearIndoors) != 0;
     return s;
+}
+
+WireExt encode_ext(const float sky_tint[3], std::uint32_t sequence) noexcept {
+    WireExt w{};
+    std::memcpy(w.magic, kWireExtMagic, sizeof(w.magic));
+    w.sequence = sequence;
+    w.abi = kWireExtAbi;
+    for (int i = 0; i < 3; ++i)
+        w.sky_tint[i] = sky_tint ? std::clamp(sky_tint[i], 0.0f, 1.0f) : kSkyTintDefault[i];
+    return w;
+}
+
+bool decode_ext(const WireExt& wire, float out_sky_tint[3]) noexcept {
+    if (std::memcmp(wire.magic, kWireExtMagic, sizeof(wire.magic)) != 0 || wire.abi != kWireExtAbi)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!in_range(wire.sky_tint[i], 0.0f, 1.0f))
+            return false;
+    if (out_sky_tint)
+        for (int i = 0; i < 3; ++i)
+            out_sky_tint[i] = wire.sky_tint[i];
+    return true;
 }
 
 bool valid_panel_value(unsigned index, double value) noexcept {

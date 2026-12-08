@@ -189,10 +189,32 @@ void test_images() {
            "half conversion");
 }
 
+void test_b09_clear_indoors_and_ext() {
+    using namespace atmosphere;
+    Settings s;
+    s.fog_alpha = 0.4f;
+    s.fog_clear_indoors = true;
+    const Wire w = encode(s, 9);
+    expect((w.flags & kFlagClearIndoors) != 0, "clear indoors flag encoded");
+    const auto decoded = decode(w);
+    expect(decoded.has_value() && decoded->fog_clear_indoors, "clear indoors flag decoded");
+
+    const float tint[3] = {0.9f, 0.7f, 0.5f};
+    const WireExt ext = encode_ext(tint, 12);
+    float out[3]{};
+    expect(decode_ext(ext, out) && std::abs(out[0] - 0.9f) < 1e-6f &&
+               std::abs(out[1] - 0.7f) < 1e-6f && std::abs(out[2] - 0.5f) < 1e-6f,
+           "sky tint ext round trips");
+    WireExt bad = ext;
+    bad.sky_tint[1] = 1.5f;
+    expect(!decode_ext(bad, out), "out of range sky tint rejected");
+}
+
 } // namespace
 
 int main() {
     test_wire();
+    test_b09_clear_indoors_and_ext();
     test_choices();
     test_fog_curve();
     test_images();

@@ -728,6 +728,7 @@ dolly/path.py
 dolly/paused_flight.py
 dolly/playback.py
 dolly/player_encode.py
+dolly/process_job.py
 dolly/player_layer.py
 dolly/player_pixels.py
 dolly/player_scratch.py
@@ -1378,6 +1379,7 @@ tests/test_crav_capture.py
 tests/test_crav_export.py
 tests/test_debug_view.py
 tests/test_display.py
+tests/test_e04_undo_and_capture.py
 tests/test_export_hardening.py
 tests/test_face_capture.py
 tests/test_focus_manual.py
@@ -1409,6 +1411,7 @@ tests/test_rig_appearance.py
 tests/test_rig_pose.py
 tests/test_scene_anim_integration.py
 tests/test_scene_appearance.py
+tests/test_process_job.py
 tests/test_scene_builder_keys.py
 tests/test_scene_sandbox_ui.py
 tests/test_scene_sandbox_wire.py

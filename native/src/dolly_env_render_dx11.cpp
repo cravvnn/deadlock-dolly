@@ -41,7 +41,7 @@ namespace {
 constexpr char kEnvRenderHlsl[] = R"HLSL(
 #define EMITTERS 16
 static const float kNoFloor = -5.0e5;
-static const float kVolumeTop = 1.7; // global volume extent above the floor, in multiples of heightCeiling
+static const float kVolumeTop = 1.86; // global volume extent above the floor, in multiples of heightCeiling
 
 struct EmitterGPU {
     float4 posRadius;        // xyz world position, w core radius (u)
@@ -71,7 +71,7 @@ cbuffer EnvConstants : register(b0) {
     float4 netInfo;       // x 2 = composite the air from halfMarch, y edge threshold,
                           // z 1 = driftMap holds a drift potential, w hero count
     float4 trailInfo;     // x 1 = hero trails (2 = and kick-up), y fill-in time (s), z shot start (s), w build-up (s)
-    float4 qualityInfo;   // x 1 = high quality, yzw reserved
+    float4 qualityInfo;   // x 1 = high quality, y 1 = clear indoors, zw reserved
     EmitterGPU emitters[EMITTERS];
     float4 heroes[12];    // xyz feet position of a hero the coating leaves clean
     float4 wetInfo;       // x wet ground 0..1 (0 = off), y footstep ripple count,
@@ -1526,7 +1526,8 @@ float SampleVolumeAt(float3 q, float floorZ, bool noisy, out float3 outTint, out
     if (h >= -18.0 && h <= ceilH * kVolumeTop) {
         float carried = max(air.z, 0.0);
         float open = SampleOpenness(uv);
-        float roofAllow = lerp(0.18, 1.0, open);
+        bool clearIndoors = qualityInfo.y > 0.5;
+        float roofAllow = clearIndoors ? smoothstep(0.08, 0.55, open) : lerp(0.18, 1.0, open);
 
         if (preset == 3) {
             // Ground Fog: dense floor-hugging undulating blanket parted by wakes/wind
@@ -1535,7 +1536,8 @@ float SampleVolumeAt(float3 q, float floorZ, bool noisy, out float3 outTint, out
             float hNorm = saturate(h / max(topH, 8.0));
             float profile = (1.0 - smoothstep(0.62, 1.0, hNorm)) * smoothstep(-16.0, 6.0, h);
             float baseFog = saturate(0.45 + carried * 0.75);
-            float gSigma = baseFog * profile * intensity * densScale * 0.011 * lerp(0.45, 1.0, open);
+            float gIndoor = clearIndoors ? smoothstep(0.08, 0.55, open) : lerp(0.45, 1.0, open);
+            float gSigma = baseFog * profile * intensity * densScale * 0.011 * gIndoor;
             if (gSigma > 1e-5) {
                 sigma += gSigma;
                 float3 col = lerp(thinColor.rgb, denseColor.rgb, saturate(baseFog * (1.0 - hNorm * 0.4)));
@@ -2797,6 +2799,7 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     cb.trail_info[2] = params.shot_start_time;
     cb.trail_info[3] = std::max(params.coating_build_up, 0.0f);
     cb.quality_info[0] = params.high_quality ? 1.0f : 0.0f;
+    cb.quality_info[1] = params.clear_indoors ? 1.0f : 0.0f;
     ctx->UpdateSubresource(impl_->constants.Get(), 0, nullptr, &cb, 0, 0);
     ID3D11Buffer* stamp_cbs[1] = {impl_->constants.Get()};
     if (trails || splashes) {

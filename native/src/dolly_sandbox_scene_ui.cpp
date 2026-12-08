@@ -1667,6 +1667,63 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // any view, empty scene included.
     update_viewport_fly(state, !in_scene, cancel_requested);
     update_viewport_orbit(state, !in_scene);
+    // Pilot a Light (B-05): while active, stream the live camera pose into the
+    // piloted light's drag override at frame rate and commit in one Undo step on exit.
+    if (sandbox.pilot_light_uid != 0) {
+        unsigned pilot_idx = ~0u;
+        for (unsigned i = 0; i < scene_count; ++i) {
+            if (scene.items[i].uid == sandbox.pilot_light_uid && scene.items[i].is_light &&
+                !scene.items[i].attach_camera()) {
+                pilot_idx = i;
+                break;
+            }
+        }
+        if (pilot_idx == ~0u || state.playing || !state.ready) {
+            sandbox.pilot_light_uid = 0;
+            sandbox.pilot_light_index = ~0u;
+            scene_sandbox_runtime::clear_drag_override();
+        } else {
+            sandbox.pilot_light_index = pilot_idx;
+            const auto& light_item = scene.items[pilot_idx];
+            float ppos[3] = {float(state.pose[0]), float(state.pose[1]), float(state.pose[2])};
+            float pang[3] = {float(state.pose[3]), float(state.pose[4]), float(state.pose[5])};
+            scene_sandbox_runtime::set_drag_override(light_item.uid, ppos, pang, light_item.scale);
+            const bool exit_key =
+                !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            bool exit_clicked = false;
+            const char* light_name = light_item.name[0] ? light_item.name : "Light";
+            char banner[160];
+            std::snprintf(banner, sizeof(banner),
+                          "Piloting %s \xC2\xB7 RMB fly / MMB orbit to aim \xC2\xB7 Esc to commit",
+                          light_name);
+            ImGui::SetNextWindowPos(ImVec2(display_w * 0.5f, top + 14.0f * scale),
+                                    ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+            ImGui::SetNextWindowBgAlpha(0.88f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * scale);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                                ImVec2(12.0f * scale, 6.0f * scale));
+            if (ImGui::Begin("##pilot-light-hud", nullptr,
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
+                                 ImGuiWindowFlags_NoSavedSettings)) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(banner);
+                ImGui::SameLine(0.0f, 10.0f * scale);
+                if (ImGui::SmallButton("Exit Pilot"))
+                    exit_clicked = true;
+            }
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+            if (exit_key || exit_clicked) {
+                CameraPose commit = state.pose;
+                commit[6] = double(light_item.scale);
+                editor_enqueue(EditorAction::SceneSandboxTransform, double(pilot_idx), &commit);
+                sandbox.pilot_light_uid = 0;
+                sandbox.pilot_light_index = ~0u;
+                scene_sandbox_runtime::clear_drag_override();
+            }
+        }
+    }
     const bool studio_modal_open = studio_palette_open_ || studio_settings_open_;
     const bool allowed =
         state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&

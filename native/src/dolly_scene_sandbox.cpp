@@ -247,9 +247,9 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
             *error = "a plume row cannot be a rig";
         return false;
     }
-    if (!light && (row.flags & kRowVolumetricFog)) {
+    if (!light && (row.flags & (kRowVolumetricFog | kRowAttachCamera | kRowNaturalFalloff))) {
         if (error)
-            *error = "only a light row scatters in volumetric fog";
+            *error = "only a light row supports fog, camera-mount, or falloff flags";
         return false;
     }
     if (!finite3(row.position) || !finite3(row.angles) || !finite3(row.color) ||
@@ -608,8 +608,11 @@ bool build_light_desc(const Item& item, unsigned char* out) noexcept {
     const float reach = item.light_type == kWireDirectional ? kDirectionalReach : item.radius;
     store_f32(out, kDescRange, reach);
     // Softness widens the parallel (directional / ortho) beam falloff; local
-    // lights soften through their barn-light path instead.
-    store_f32(out, kDescFalloff, parallel ? directional_falloff(item.softness) : 1.0f);
+    // lights soften through their barn-light path instead. Natural falloff
+    // uses a steeper physical exponent when falling back to CLightObjectDesc.
+    store_f32(out, kDescFalloff,
+              parallel ? directional_falloff(item.softness)
+                       : (item.natural_falloff() ? 2.0f : 1.0f));
     store_f32(out, kDescAttenConst, atten_const);
     store_f32(out, kDescAttenLinear, atten_linear);
     store_f32(out, kDescAttenQuad, atten_quad);
@@ -1111,7 +1114,8 @@ bool build_barn_light(const Item& item, BarnLight& out) noexcept {
     // Softness 0 is exactly the legacy hard light (skirt 0.1, no luminaire,
     // hard barn doors, the authored inner cone).
     const float softness = clamp_softness(item.softness);
-    const float skirt = barn_skirt(softness);
+    const float skirt = item.natural_falloff() ? std::max(0.95f, barn_skirt(softness))
+                                               : barn_skirt(softness);
     const float size_y = luminaire_size(softness, range);
     const float luminaire = clamp_luminaire_scale(item.luminaire_scale);
     const float soft_y = item.soft_y == kSoftYLinked ? kSoftYLinked : clamp_softness(item.soft_y);
@@ -1426,6 +1430,44 @@ std::uint32_t collect_plume_emitters(const Config& config, env::DirectionalEmitt
         if (build_directional_emitter(config.items[index], 0.0f, out[count]))
             ++count;
     return count;
+}
+
+bool resolve_camera_attached_light(Item& item, const double cam_pos[3],
+                                   const double cam_angles[3]) noexcept {
+    if (!item.is_light || !item.attach_camera() || !cam_pos || !cam_angles)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(cam_pos[i]) || !std::isfinite(cam_angles[i]))
+            return false;
+    Item cam_basis{};
+    for (int i = 0; i < 3; ++i) {
+        cam_basis.position[i] = float(cam_pos[i]);
+        cam_basis.angles[i] = float(cam_angles[i]);
+    }
+    cam_basis.scale = 1.0f;
+    Transform t{};
+    if (!build_transform(cam_basis, t))
+        return false;
+    // Source matrix columns: col 0 = forward, col 1 = left (-right), col 2 = up.
+    const float fwd = item.position[0];
+    const float right = item.position[1];
+    const float up = item.position[2];
+    for (int axis = 0; axis < 3; ++axis) {
+        const float wx = float(cam_pos[axis]) + t.matrix[axis][0] * fwd -
+                         t.matrix[axis][1] * right + t.matrix[axis][2] * up;
+        if (!std::isfinite(wx))
+            return false;
+        item.position[axis] = std::clamp(wx, -kPositionLimit, kPositionLimit);
+    }
+    const double local_ang[3] = {item.angles[0], item.angles[1], item.angles[2]};
+    const Quat q_cam = quat_from_angles(cam_angles);
+    const Quat q_loc = quat_from_angles(local_ang);
+    double world_ang[3]{};
+    if (!angles_from_quat(quat_multiply(q_cam, q_loc), world_ang))
+        return false;
+    for (int i = 0; i < 3; ++i)
+        item.angles[i] = float(world_ang[i]);
+    return true;
 }
 
 bool apply_drag_override(Config& config, std::uint32_t uid, const float position[3],
