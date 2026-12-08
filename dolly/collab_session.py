@@ -626,6 +626,9 @@ class CollabSession:
     # A held drag lock is renewed by presence; resend it this often even while
     # the gizmo holds still, well inside the room's ``LOCK_TTL_S`` (15 s).
     DRAG_KEEPALIVE_S = 5.0
+    # Cap rapid reconnect loops if a faulty proxy accepts welcome then drops immediately.
+    RECONNECT_STORM_MAX = 5
+    RECONNECT_STORM_WINDOW_S = 60.0
     STOP_TIMEOUT_S = 3.0
     THREAD_NAME = "dolly-collab-loop"
 
@@ -968,6 +971,7 @@ class CollabSession:
             self._doc_post = (flat, self._loop_applied)
 
     async def _pump(self, client, generation: int) -> None:
+        reconnect_times: list[float] = []
         while True:
             try:
                 message = await client.recv()
@@ -1007,6 +1011,13 @@ class CollabSession:
                 if message.get("code") in (cp.CLOSE_NORMAL, cp.CLOSE_GOING_AWAY):
                     self._events.put(("ended", "The room closed."))
                     return
+                now = self.clock()
+                cutoff = now - self.RECONNECT_STORM_WINDOW_S
+                reconnect_times = [t for t in reconnect_times if t >= cutoff]
+                if len(reconnect_times) >= self.RECONNECT_STORM_MAX:
+                    self._events.put(("ended", "Disconnected: room connection kept dropping."))
+                    return
+                reconnect_times.append(now)
                 try:
                     await client.reconnect(attempts=3)
                     if not self._current(generation):

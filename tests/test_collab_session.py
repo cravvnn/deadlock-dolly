@@ -852,6 +852,43 @@ class TwoSessionTests(unittest.TestCase):
         self.assertEqual(collab_threads(), self.baseline_threads)
         self.guest.leave()   # leaving twice is harmless
 
+    def test_rapid_reconnect_storm_stops_instead_of_looping(self):
+        import asyncio
+        from types import SimpleNamespace
+        now = [100.0]
+        session = CollabSession(display_name="Guest", clock=lambda: now[0])
+        session._generation = 1
+
+        class FlappingClient:
+            kicked = None
+            peer_id = 2
+            role = cp.ROLE_EDITOR
+            default_role = cp.ROLE_EDITOR
+            room_code = "ABC234"
+            map_name = ""
+            peers = []
+            lock_info = {}
+            document = SimpleNamespace(flat_map=lambda: {})
+            reconnects = 0
+
+            async def recv(self):
+                now[0] += 1.0
+                return {"t": "closed", "code": 1006, "reason": "drop"}
+
+            async def reconnect(self, attempts=3):
+                self.reconnects += 1
+                self.peer_id += 1
+                return {"t": cp.T_WELCOME}
+
+        client = FlappingClient()
+        asyncio.run(session._pump(client, 1))
+        self.assertEqual(client.reconnects, CollabSession.RECONNECT_STORM_MAX)
+        events = []
+        while not session._events.empty():
+            events.append(session._events.get_nowait())
+        self.assertEqual(events[-1][0], "ended")
+        self.assertIn("dropping", events[-1][1].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

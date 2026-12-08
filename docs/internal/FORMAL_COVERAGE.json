@@ -900,7 +900,7 @@
     },
     {
       "path": "dolly/collab_session.py",
-      "sha256": "5258a895b336e79f41202c34fefe65417237d35f171ee187d592010e378b166b",
+      "sha256": "f6c2cc9bcc009d25a13f8f97658b23014badc7b6d788bab0ce452c36c83f4942",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
