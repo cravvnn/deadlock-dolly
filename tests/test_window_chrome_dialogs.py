@@ -173,6 +173,10 @@ class WindowChromeAndRetainedSurfaceTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(seen, [Path(r"C:\shots\abrams.json")])
 
+    def test_select_page_does_not_use_wm_setredraw_or_hide_window(self):
+        from dolly import gui
+        self.assertFalse(hasattr(gui.DollyApp, "_set_window_redraw"))
+
 
 if __name__ == "__main__":
     unittest.main()

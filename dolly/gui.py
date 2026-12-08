@@ -1149,31 +1149,6 @@ class DollyApp:
             os.startfile(str(path))
         self._guard("Open output folder", open_folder)
 
-    def _set_window_redraw(self, enabled: bool) -> None:
-        """Freeze / thaw native Win32 painting on the root window during tab switches
-        so reparenting Shot Playback, resizing, and syncing the backdrop present in
-        one clean frame with zero flicker."""
-        if sys.platform != "win32":
-            return
-        root = getattr(self, "root", None)
-        if root is None:
-            return
-        try:
-            if not root.winfo_ismapped():
-                return
-            import ctypes
-            user32 = ctypes.windll.user32
-            hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
-            if not hwnd:
-                return
-            WM_SETREDRAW = 0x000B
-            user32.SendMessageW(hwnd, WM_SETREDRAW, 1 if enabled else 0, 0)
-            if enabled:
-                # RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW
-                user32.RedrawWindow(hwnd, None, None, 0x0585)
-        except Exception:
-            pass
-
     def _select_page(self, tab):
         """Switch to ``tab`` with Shot Playback already in that page's host card.
 
@@ -1182,12 +1157,16 @@ class DollyApp:
         before the switch lets the page lay out once at its final size;
         ``<<NotebookTabChanged>>`` (still the fallback) would lay it out twice. The page
         already shown keeps the window as it is.
+
+        Never send ``WM_SETREDRAW`` to the top-level HWND here: Win32 clears
+        ``WS_VISIBLE`` on ``WM_SETREDRAW(FALSE)``, which discards ``WS_EX_LAYERED``
+        child card surfaces and causes Tk to mark the window ``withdrawn`` during
+        ``root.geometry`` / ``update_idletasks``.
         """
         if str(tab) == self.notebook.select():
             self._host_timeline(tab)
             return
         self._switching_tab = True
-        self._set_window_redraw(False)
         try:
             self._host_timeline(tab)
             self._fit_window_to_page(tab)
@@ -1210,9 +1189,13 @@ class DollyApp:
                     bd._catch_up()
                 except Exception:
                     pass
+            try:
+                from .ui.stage_page import refresh_retained_surfaces
+                refresh_retained_surfaces(self.root)
+            except Exception:
+                pass
         finally:
             self._switching_tab = False
-            self._set_window_redraw(True)
 
     def _tall_page(self, tab):
         """The kit page of ``tab`` when it is Camera, Look or Scene (shown in a taller window), else None."""

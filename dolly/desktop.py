@@ -70,11 +70,13 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
         app_ui.update_manager = UpdateUI(app_ui, skip_startup=True)
         root.update_idletasks()
         root.update()
-        # Exercise the new export controls at the supported minimum size.
-        # This runs on the actual frozen Windows GUI in CI without a game.
+        # Exercise the sidebar tab-switch path (_select_page) as well as minimum-size
+        # export controls on the actual frozen Windows GUI without a game.
         root.geometry(app_ui._main_size(1000, 700))
-        app_ui.notebook.select(app_ui.export_tab)
+        app_ui._select_page(app_ui.export_tab)
         root.update()
+        if not hidden and (str(root.wm_state()) != "normal" or not root.winfo_ismapped()):
+            raise RuntimeError("Switching to Export hid or unmapped the main window")
         def visible(name):
             widget = getattr(app_ui, name)
             root.update_idletasks()
@@ -112,12 +114,16 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
         report["checks"]["library_capture_switch"] = True
         app_ui.full_editor.set(True)
         app_ui._apply_editor_mode()
-        app_ui.notebook.select(app_ui.camera_tab)
+        app_ui._select_page(app_ui.camera_tab)
         root.update()
+        if not hidden and (str(root.wm_state()) != "normal" or not root.winfo_ismapped()):
+            raise RuntimeError("Switching to Camera hid or unmapped the main window")
         visible("slider")
         # Citadel DOF lives on Look; widgets on a page stay mapped while scrolled away.
-        app_ui.notebook.select(app_ui.cvar_tab)
+        app_ui._select_page(app_ui.cvar_tab)
         root.update()
+        if not hidden and (str(root.wm_state()) != "normal" or not root.winfo_ismapped()):
+            raise RuntimeError("Switching to Look hid or unmapped the main window")
         app_ui.look_page.reveal(app_ui.citadel_dof_checkbox)
         root.update_idletasks()
         report["checks"]["citadel_dof_card"] = bool(app_ui.citadel_dof_checkbox.winfo_ismapped())
