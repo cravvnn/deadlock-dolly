@@ -1089,5 +1089,48 @@ class LostFrames(unittest.TestCase):
         self.assertIsNone(self.started(fixed_step=True))
 
 
+class DiscordPresenceLoggingTests(unittest.TestCase):
+    def test_missing_discord_logs_once_without_traceback_until_recovered(self):
+        import logging
+        from dolly import discord_presence as dp
+
+        now = [0.0]
+        attempts = [0]
+        should_succeed = [False]
+
+        class DummyRPC:
+            def poll(self):
+                pass
+
+            def set_activity(self, payload, cancelled):
+                pass
+
+            def close(self):
+                pass
+
+        def factory(_app_id, _cancelled):
+            attempts[0] += 1
+            if not should_succeed[0]:
+                raise OSError("Discord desktop is not running")
+            return DummyRPC()
+
+        client = dp.RichPresence(rpc_factory=factory, clock=lambda: now[0])
+        client.update(dp.Activity("Editing", "Idle"), enabled=True)
+        client._wake.wait = lambda _timeout=None: client._stop.set() if attempts[0] >= 3 else now.__setitem__(0, now[0] + dp.RECONNECT_INTERVAL + 1.0)
+        with self.assertLogs("dolly", level=logging.DEBUG) as captured:
+            client._run()
+        self.assertEqual(attempts[0], 3)
+        self.assertEqual(len(captured.records), 1)
+        self.assertIsNone(captured.records[0].exc_info)
+        self.assertIn("Discord desktop is not running", captured.records[0].getMessage())
+
+        # Reconnecting resets the streak so a later disconnect is logged once again.
+        client._stop.clear()
+        should_succeed[0] = True
+        now[0] += dp.RECONNECT_INTERVAL + 1.0
+        client._step()
+        self.assertIsNone(client._last_error)
+
+
 if __name__ == '__main__':
     unittest.main()
