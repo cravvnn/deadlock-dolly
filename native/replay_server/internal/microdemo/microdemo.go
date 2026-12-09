@@ -155,6 +155,9 @@ func (w *writer) modifiersOnMove(sh rebase.Shift) func(*tables.Table) bool {
 
 // Write generates a micro-demo.
 func Write(ix *index.Index, opt Options) (*Report, error) {
+	if opt.Start < ix.FirstTick {
+		opt.Start = ix.FirstTick
+	}
 	if opt.Start > ix.LastTick {
 		return nil, errors.New("microdemo: start is past the end of the replay")
 	}

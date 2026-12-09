@@ -65,6 +65,7 @@ class FastReplayMixin:
         if reason:
             LOG.info("Fast Replay Engine not used: %s", reason)
             self._fast_note(enabled=True, used=False, reason=reason)
+            self._message(f"Fast Replay Engine unavailable ({reason}); opening replay classically.")
             return None
         index = packet_index(path)
         fast = FastReplay(path, game_pid=self._session.pid, stub_dir=stream_cache_dir(game_path),
@@ -76,6 +77,7 @@ class FastReplayMixin:
             fast.close()
             LOG.warning("Fast Replay Engine could not start; opening the replay classically: %s", exc)
             self._fast_note(enabled=True, used=False, reason=str(exc))
+            self._message(f"Fast Replay Engine fallback (classic replay): {exc}")
             return None
         self._fast = fast
         self._fast_note(enabled=True, used=True, stub=str(stub),
@@ -119,6 +121,7 @@ class FastReplayMixin:
                 raise RuntimeError("Replay loading was cancelled.") from exc
             LOG.warning("Fast Replay Engine did not attach; opening the replay classically: %s", exc)
             self._fast_note(used=False, reason=str(exc))
+            self._message(f"Fast Replay Engine fallback (classic replay): {exc}")
             self._close_fast_replay()
             return False
         self._fast_note(attached=True, attach_ms=round((time.perf_counter() - started) * 1000.0, 1))

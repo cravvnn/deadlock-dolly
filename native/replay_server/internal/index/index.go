@@ -147,6 +147,7 @@ type Index struct {
 	// Blocks[k] holds the PacketEntities and string-table messages of ticks (k*Stride, (k+1)*Stride].
 	Blocks    [][]byte
 	Segments  []Segment
+	FirstTick uint32
 	LastTick  uint32
 	Particles *particles.Index
 	// TickOffsets[t] is the file offset of the first record with tick >= t.
@@ -207,6 +208,7 @@ func Build(path string, opt Options) (*Index, error) {
 	segs := []Segment{{Start: sg.End}}
 	var offsets []int64
 	var end int64
+	haveFirst := false
 	for {
 		rec, err := r.NextHeader()
 		if err == io.EOF {
@@ -222,13 +224,18 @@ func Build(path string, opt Options) (*Index, error) {
 		}
 		if rec.Kind == demofile.Stop {
 			end = rec.Offset
-			ix.LastTick = rec.Tick
+			ix.LastTick = max(ix.LastTick, rec.Tick)
 			break
+		}
+		if !haveFirst {
+			ix.FirstTick = rec.Tick
+			segs[0].Tick = rec.Tick
+			haveFirst = true
 		}
 		for uint32(len(offsets)) <= rec.Tick {
 			offsets = append(offsets, rec.Offset)
 		}
-		if rec.Kind == demofile.FullPacket && rec.Tick > 0 {
+		if rec.Kind == demofile.FullPacket && rec.Tick > ix.FirstTick {
 			segs[len(segs)-1].End = rec.Offset
 			segs = append(segs, Segment{Start: rec.Offset, Tick: rec.Tick})
 		}
@@ -300,11 +307,11 @@ func Build(path string, opt Options) (*Index, error) {
 			ix.Blobs = append(ix.Blobs, b)
 		}
 		ix.Chunks = append(ix.Chunks, res.chunks...)
-		for _, kf := range res.keyframes {
-			for i := range kf.Ents {
-				kf.Ents[i] += blobBase
+		for _, ikf := range res.keyframes {
+			for i := range ikf.kf.Ents {
+				ikf.kf.Ents[i] += blobBase
 			}
-			ix.Keyframes[kf.Tick/opt.Stride] = kf
+			ix.Keyframes[ikf.slot] = ikf.kf
 		}
 		for k, b := range res.blocks {
 			ix.Blocks[k] = b
@@ -321,6 +328,12 @@ func Build(path string, opt Options) (*Index, error) {
 		ix.Stats.UniqueBlobs += res.uniqueBlobs
 		ix.Stats.BlobBytes += res.blobBytes
 		ix.Stats.ChunkBytes += res.chunkBytes
+	}
+	firstSlot := int(ix.FirstTick / opt.Stride)
+	if firstSlot < len(ix.Keyframes) && ix.Keyframes[firstSlot] != nil {
+		for k := 0; k < firstSlot; k++ {
+			ix.Keyframes[k] = ix.Keyframes[firstSlot]
+		}
 	}
 	for k, kf := range ix.Keyframes {
 		if kf == nil {
@@ -355,8 +368,13 @@ type particleMsg struct {
 	data []byte
 }
 
+type indexedKeyframe struct {
+	slot int
+	kf   *Keyframe
+}
+
 type segResult struct {
-	keyframes []*Keyframe
+	keyframes []indexedKeyframe
 	blobs     []Blob
 	chunks    [][]byte
 	blocks    map[int][]byte
@@ -513,10 +531,18 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 	for i := range prev {
 		prev[i] = none
 	}
-	keyframe := func(t uint32) {
-		if t%S != 0 || t >= next {
-			return
+	slotTick := func(k int) uint32 {
+		t := uint32(k) * S
+		if t < ix.FirstTick {
+			return ix.FirstTick
 		}
+		return t
+	}
+	nextK := int(seg.Tick / S)
+	for slotTick(nextK) < seg.Tick {
+		nextK++
+	}
+	emitKeyframe := func(slot int, t uint32) {
 		kf := &Keyframe{Tick: t, ServerTick: pl.ServerTick, Tables: pl.Tables.Snapshot()}
 		kf.Ents = make([]uint32, 0, pl.State.Count())
 		chunkID := uint32(len(res.chunks))
@@ -547,7 +573,17 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 		res.chunks = append(res.chunks, z)
 		res.chunkBytes += int64(len(z))
 		kf.Ents = slices.Clip(kf.Ents)
-		res.keyframes = append(res.keyframes, kf)
+		res.keyframes = append(res.keyframes, indexedKeyframe{slot: slot, kf: kf})
+	}
+	flushKeyframes := func(curTick, limit uint32) {
+		for {
+			target := slotTick(nextK)
+			if target >= limit || target >= next {
+				return
+			}
+			emitKeyframe(nextK, curTick)
+			nextK++
+		}
 	}
 	pl.OnMessage = func(rec *demofile.Record, m demofile.Message, full bool) error {
 		res.messages++
@@ -584,7 +620,7 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 			return nil, err
 		}
 		if have && rec.Tick != cur {
-			keyframe(cur)
+			flushKeyframes(cur, rec.Tick)
 		}
 		if err := pl.Apply(&rec); err != nil {
 			return nil, err
@@ -592,7 +628,11 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 		cur, have = rec.Tick, true
 	}
 	if have {
-		keyframe(cur)
+		limit := next
+		if limit == ^uint32(0) {
+			limit = ix.LastTick + 1
+		}
+		flushKeyframes(cur, limit)
 	}
 	flush()
 	return res, nil
@@ -622,6 +662,9 @@ type Target struct {
 // StateAt rebuilds the replay state after every record of tick t: the keyframe at or before
 // t, then at most Stride-1 ticks of deltas.
 func (ix *Index) StateAt(t uint32) (*Target, error) {
+	if t < ix.FirstTick {
+		t = ix.FirstTick
+	}
 	if t > ix.LastTick {
 		t = ix.LastTick
 	}
@@ -629,7 +672,7 @@ func (ix *Index) StateAt(t uint32) (*Target, error) {
 	kf := ix.Keyframes[k]
 	st, ts := ix.Restore(kf)
 	tg := &Target{Tick: t, ServerTick: kf.ServerTick, State: st, Tables: ts}
-	if t == kf.Tick {
+	if t <= kf.Tick {
 		return tg, nil
 	}
 	var dec entity.Decoder

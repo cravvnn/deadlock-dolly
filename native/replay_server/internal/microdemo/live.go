@@ -135,6 +135,9 @@ func LiveBase(ix *index.Index) uint32 {
 
 // NewLive prepares a stream. WriteStub must run before any record is produced.
 func NewLive(ix *index.Index, opt LiveOptions) (*Live, error) {
+	if opt.Start < ix.FirstTick {
+		opt.Start = ix.FirstTick
+	}
 	if opt.Start > ix.LastTick {
 		return nil, errors.New("live: start is past the end of the replay")
 	}
@@ -328,6 +331,9 @@ func (l *Live) Idle() (Record, error) {
 // interpolation frame of moved entities so they do not slide. full sends a non-delta
 // frame, which the client applies whatever frame it holds.
 func (l *Live) Seek(to uint32, snap, full bool) (Record, error) {
+	if to < l.w.ix.FirstTick {
+		to = l.w.ix.FirstTick
+	}
 	if to > l.w.ix.LastTick {
 		to = l.w.ix.LastTick
 	}
