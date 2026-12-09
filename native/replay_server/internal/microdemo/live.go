@@ -77,11 +77,11 @@ func (s *StubInfo) HandedAt(offset uint64) (StubMark, bool) {
 // Live re-encodes the replay as a monotonic stream: a stub demo for playdemo, then one
 // record per call. Records are deltas against what the client already holds.
 type Live struct {
-	w        *writer
-	cap      *capture
-	src      *source
-	t        uint32
-	replay   uint32
+	w          *writer
+	cap        *capture
+	src        *source
+	t          uint32
+	replay     uint32
 	stub       *StubInfo
 	needSync   bool
 	attachSync bool

@@ -18,15 +18,17 @@ import (
 
 // Packet message kinds the replay server reads.
 const (
-	MsgTick              = int32(protocol.NET_Messages_net_Tick)
-	MsgSpawnGroupLoad    = int32(protocol.NET_Messages_net_SpawnGroup_Load)
-	MsgServerInfo        = int32(protocol.SVC_Messages_svc_ServerInfo)
-	MsgClassInfo         = int32(protocol.SVC_Messages_svc_ClassInfo)
-	MsgCreateStringTable = int32(protocol.SVC_Messages_svc_CreateStringTable)
-	MsgUpdateStringTable = int32(protocol.SVC_Messages_svc_UpdateStringTable)
-	MsgPacketEntities    = int32(protocol.SVC_Messages_svc_PacketEntities)
-	MsgUserCmds          = int32(protocol.SVC_Messages_svc_UserCmds)
-	MsgParticleManager   = int32(protocol.EBaseUserMessages_UM_ParticleManager)
+	MsgTick                     = int32(protocol.NET_Messages_net_Tick)
+	MsgSpawnGroupLoad           = int32(protocol.NET_Messages_net_SpawnGroup_Load)
+	MsgSpawnGroupManifestUpdate = int32(protocol.NET_Messages_net_SpawnGroup_ManifestUpdate)
+	MsgSpawnGroupSetCreation    = int32(protocol.NET_Messages_net_SpawnGroup_SetCreationTick)
+	MsgServerInfo               = int32(protocol.SVC_Messages_svc_ServerInfo)
+	MsgClassInfo                = int32(protocol.SVC_Messages_svc_ClassInfo)
+	MsgCreateStringTable        = int32(protocol.SVC_Messages_svc_CreateStringTable)
+	MsgUpdateStringTable        = int32(protocol.SVC_Messages_svc_UpdateStringTable)
+	MsgPacketEntities           = int32(protocol.SVC_Messages_svc_PacketEntities)
+	MsgUserCmds                 = int32(protocol.SVC_Messages_svc_UserCmds)
+	MsgParticleManager          = int32(protocol.EBaseUserMessages_UM_ParticleManager)
 )
 
 // Baselines decodes instance baselines from the instancebaseline table, caching each class's

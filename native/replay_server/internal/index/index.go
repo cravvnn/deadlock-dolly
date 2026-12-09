@@ -138,6 +138,14 @@ type Stats struct {
 	Elapsed         time.Duration
 }
 
+// SpawnGroupMsg is a post-signon spawn-group message (e.g. net_SpawnGroup_Load delivered
+// on tick 1 instead of DEM_SpawnGroups in signon) needed to load the world in stub demos.
+type SpawnGroupMsg struct {
+	Tick uint32
+	Kind int32
+	Data []byte
+}
+
 // Index is the seekable model of one replay.
 type Index struct {
 	Path      string
@@ -150,6 +158,8 @@ type Index struct {
 	FirstTick uint32
 	LastTick  uint32
 	Particles *particles.Index
+	// SpawnGroupMsgs holds post-signon spawn-group messages in tick order.
+	SpawnGroupMsgs []SpawnGroupMsg
 	// TickOffsets[t] is the file offset of the first record with tick >= t.
 	TickOffsets []int64
 	// Tail holds the records after DEM_Stop's tick: DEM_Stop, DEM_SpawnGroups, DEM_FileInfo.
@@ -322,6 +332,7 @@ func Build(path string, opt Options) (*Index, error) {
 				return nil, err
 			}
 		}
+		ix.SpawnGroupMsgs = append(ix.SpawnGroupMsgs, res.spawnGroups...)
 		ix.Stats.Messages += res.messages
 		ix.Stats.ParticleMsg += len(res.particles)
 		ix.Stats.SpawnGroupLoads += res.spawnGroupLoads
@@ -379,7 +390,9 @@ type segResult struct {
 	chunks    [][]byte
 	blocks    map[int][]byte
 	particles []particleMsg
-	// spawnGroupLoads counts net_SpawnGroup_Load after signon, which a seek cannot replay.
+	// spawnGroups holds post-signon spawn-group messages in record order.
+	spawnGroups []SpawnGroupMsg
+	// spawnGroupLoads counts net_SpawnGroup_Load after signon.
 	spawnGroupLoads int
 	messages        int
 	uniqueBlobs     int
@@ -593,6 +606,9 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 		switch m.Kind {
 		case MsgSpawnGroupLoad:
 			res.spawnGroupLoads++
+			res.spawnGroups = append(res.spawnGroups, SpawnGroupMsg{rec.Tick, m.Kind, append([]byte(nil), m.Data...)})
+		case MsgSpawnGroupManifestUpdate, MsgSpawnGroupSetCreation:
+			res.spawnGroups = append(res.spawnGroups, SpawnGroupMsg{rec.Tick, m.Kind, append([]byte(nil), m.Data...)})
 		case MsgParticleManager:
 			res.particles = append(res.particles, particleMsg{rec.Tick, append([]byte(nil), m.Data...)})
 		case MsgPacketEntities, MsgUpdateStringTable, MsgCreateStringTable:

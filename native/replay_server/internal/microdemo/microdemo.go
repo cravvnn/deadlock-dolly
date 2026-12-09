@@ -279,6 +279,15 @@ func (w *writer) run() (demofile.Header, error) {
 func (w *writer) opening(r uint32) error {
 	sh := w.shift(0, r)
 	w.pk.Reset()
+	// Some replays deliver net_SpawnGroup_Load (dl_midtown) on the opening packet instead
+	// of DEM_SpawnGroups in signon. Replay every spawn-group message at or before r so the
+	// client loads the playable world instead of waiting on the bootstrap "start" map.
+	for _, sg := range w.ix.SpawnGroupMsgs {
+		if sg.Tick > r {
+			break
+		}
+		w.add(sg.Kind, sg.Data)
+	}
 	w.addTick(0)
 	snap := w.tables.Snapshot()
 	if err := w.addTableUpdates(tables.Diff(w.client.Snapshot(), snap, w.modifiersOnMove(sh)), snap, sh); err != nil {
