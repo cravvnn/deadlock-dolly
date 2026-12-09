@@ -6874,7 +6874,7 @@
     },
     {
       "path": "dolly/ui/fade.py",
-      "sha256": "c94f182933ca3d8df7134f5dc8b09fd549770873662f08a1d99b46721d272011",
+      "sha256": "14a8183d63f72203dea866e0c4cff00edbed0d28923f26d7d6f7470d61720aba",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -6921,7 +6921,8 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123": "2026-11-23: dead widgets removed, one safe_unbind helper, one restoring_grab helper (behaviour-preserving)"
+      "reconciliation_20261123": "2026-11-23: dead widgets removed, one safe_unbind helper, one restoring_grab helper (behaviour-preserving)",
+      "reconciliation_20261209": "2026-12-09: available() returns False under Wine/Proton so scroll-edge fade popups are not created; Win32Backend._surface (FadeSurface) unchanged."
     },
     {
       "path": "dolly/ui/fonts.py",
@@ -16699,7 +16700,7 @@
       "instances": [
         "FadeSurfaceApi"
       ],
-      "owner_utf8_lf_sha256": "c94f182933ca3d8df7134f5dc8b09fd549770873662f08a1d99b46721d272011"
+      "owner_utf8_lf_sha256": "14a8183d63f72203dea866e0c4cff00edbed0d28923f26d7d6f7470d61720aba"
     },
     "dolly/ui/LayerAdmission.tla": {
       "path": "dolly/ui/layer_pipeline.py",
