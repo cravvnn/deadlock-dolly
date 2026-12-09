@@ -402,7 +402,10 @@ Gate check_swap(const SwapInputs& in, const SharedHeader& ring, void*& original,
     std::int32_t queue = 0;
     if (!in.read(in.player + p.queue_read, &queue, sizeof(queue)))
         return Gate::Unreadable;
-    if (queue != -1)
+    // While paused on a live demo, CDemoPlayer commonly holds one pre-fetched stub
+    // packet in its read-ahead queue (queue_read >= 0), and CUtlBuffer::m_Get already
+    // sits on the exact boundary past it. Reject only corrupt/out-of-range cursors.
+    if (queue < -1 || queue >= 64)
         return Gate::ReadQueueBusy;
     unsigned char proof[256];
     if (p.proof_size > sizeof(proof) ||
@@ -431,7 +434,10 @@ Gate swap_in(const SwapInputs& in, SharedHeader& ring, std::size_t mapping_size,
         ring.client_status.store(static_cast<std::uint32_t>(gate), std::memory_order_release);
         return gate;
     }
-    const std::uint32_t demo_tick = in.demo_tick >= 0 ? std::uint32_t(in.demo_tick) : 0;
+    std::int32_t queue = -1;
+    in.read(in.player + in.profile->queue_read, &queue, sizeof(queue));
+    const std::uint32_t demo_tick =
+        (in.demo_tick >= 0 ? std::uint32_t(in.demo_tick) : 0u) + (queue >= 0 ? 1u : 0u);
     buffer.arm(RingReader(&ring, mapping_size), original, demo_tick, offset);
     ring.attach_stub_offset.store(offset, std::memory_order_release);
     ring.attach_demo_tick.store(in.demo_tick >= 0 ? std::uint32_t(in.demo_tick) : kNoTick,

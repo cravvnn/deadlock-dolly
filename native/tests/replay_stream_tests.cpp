@@ -390,6 +390,10 @@ static void test_gate_swap_and_teardown() {
         REQUIRE(gate(in) == Gate::BufferVtable);
         player.disk.vtable = engine.base + profile.disk_vtable;
         player.put<std::int32_t>(profile.queue_read, 0);
+        REQUIRE(gate(in) == Gate::Attached);
+        player.put<std::int32_t>(profile.queue_read, 100);
+        REQUIRE(gate(in) == Gate::ReadQueueBusy);
+        player.put<std::int32_t>(profile.queue_read, -2);
         REQUIRE(gate(in) == Gate::ReadQueueBusy);
         player.put<std::int32_t>(profile.queue_read, -1);
         engine.image[profile.read_header_fn + profile.proof_offset + 3] ^= 0xff;
