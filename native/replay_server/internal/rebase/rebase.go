@@ -68,31 +68,45 @@ func valueDecoder(f *s2.Field) *s2.Decoder {
 	return f.Dec
 }
 
+// isScale reports whether a field name names a scale.
+func isScale(n string) bool {
+	for i := 0; i+5 <= len(n); i++ {
+		if n[i:i+5] == "Scale" {
+			return true
+		}
+	}
+	return false
+}
+
 // KindOf classifies a field.
 func KindOf(f *s2.Field) Kind {
 	d := valueDecoder(f)
 	if d == nil || durations[f.Name] {
 		return None
 	}
-	isScale := func(n string) bool {
-		for i := 0; i+5 <= len(n); i++ {
-			if n[i:i+5] == "Scale" {
-				return true
-			}
-		}
-		return false
-	}
-	if isScale(f.Name) {
-		return None
-	}
 	switch {
 	case d.Kind == s2.DSimTime:
 		return SimTime
-	case f.Time == s2.TimeGameTime || untypedTimes[f.Name]:
+	case f.Time == s2.TimeGameTime:
+		// The schema type decides; a typed game time named after a time scale (such as
+		// m_flLatchedTimeScaleFracChangeTime) is still a point in time.
 		if d.Kind == s2.DFloat32 {
 			return Time
 		}
-	case f.Time == s2.TimeGameTick || untypedTicks[f.Name]:
+	case f.Time == s2.TimeGameTick:
+		switch d.Kind {
+		case s2.DUvarint32:
+			return Tick
+		case s2.DVarint32:
+			return SignedTick
+		}
+	case isScale(f.Name):
+		// Untyped names only: scales never move.
+	case untypedTimes[f.Name]:
+		if d.Kind == s2.DFloat32 {
+			return Time
+		}
+	case untypedTicks[f.Name]:
 		switch d.Kind {
 		case s2.DUvarint32:
 			return Tick

@@ -95,7 +95,12 @@ struct SharedHeader {
     std::atomic<std::uint32_t> records_handed;
     std::atomic<std::uint32_t> client_status;
     std::uint32_t stub_base_tick;
-    unsigned char reserved0[kStubNameOffset - 128];
+    // Stream buffer diagnostics: reads past a record's end, seeks the stream cannot honour,
+    // and calls to slots the engine is not expected to make.
+    std::atomic<std::uint32_t> short_reads;
+    std::atomic<std::uint32_t> refused_seeks;
+    std::atomic<std::uint32_t> unexpected_calls;
+    unsigned char reserved0[kStubNameOffset - 140];
     char stub_name[kStubNameBytes];
     unsigned char reserved1[kHeaderBytes - kStubNameOffset - kStubNameBytes];
 };
@@ -131,6 +136,10 @@ static_assert(offsetof(SharedHeader, tick_interval_bits) == 84 &&
                   offsetof(SharedHeader, client_status) == 120 &&
                   offsetof(SharedHeader, stub_base_tick) == 124,
               "attach and diagnostics");
+static_assert(offsetof(SharedHeader, short_reads) == 128 &&
+                  offsetof(SharedHeader, refused_seeks) == 132 &&
+                  offsetof(SharedHeader, unexpected_calls) == 136,
+              "stream buffer diagnostics");
 static_assert(offsetof(SharedHeader, stub_name) == kStubNameOffset, "stub name");
 
 struct Envelope {
@@ -255,6 +264,10 @@ public:
 private:
     // Loads the next record (or a stall record) into current_.
     void next_record() noexcept;
+    // Counts one diagnostic event locally and in the ring header.
+    void count_short_read() noexcept;
+    void count_refused_seek() noexcept;
+    void count_unexpected_call() noexcept;
     std::size_t remaining() const noexcept { return current_.size() - cursor_; }
 
     const void* const* vtable_;

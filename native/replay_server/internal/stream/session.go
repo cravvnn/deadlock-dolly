@@ -80,6 +80,7 @@ type Session struct {
 type seekReq struct {
 	tick uint32
 	snap bool
+	full bool
 	seq  uint32
 }
 
@@ -187,7 +188,7 @@ func (s *Session) tryAttach() error {
 		demoTick: demoTick, snap: s.live.Snapshot()}
 	if p := s.pendingSeek; p != nil {
 		s.pendingSeek = nil
-		if _, err := s.seekLocked(p.tick, p.snap, p.seq, ipc.RecordSeek); err != nil {
+		if _, err := s.seekLocked(p.tick, p.snap, p.full, p.seq, ipc.RecordSeek); err != nil {
 			return err
 		}
 	}
@@ -238,7 +239,7 @@ func (s *Session) advance(step bool) (bool, error) {
 	cur := s.live.Replay()
 	if s.loop.enabled && cur >= s.loop.out {
 		s.stats.loops++
-		_, err := s.seekLocked(s.loop.in, true, s.seekSeq, flags|ipc.RecordLoop|ipc.RecordSeek)
+		_, err := s.seekLocked(s.loop.in, true, false, s.seekSeq, flags|ipc.RecordLoop|ipc.RecordSeek)
 		return err == nil, err
 	}
 	r, ok, err := s.live.Next()
@@ -256,17 +257,19 @@ func (s *Session) advance(step bool) (bool, error) {
 
 // SeekResult reports an applied seek.
 type SeekResult struct {
-	Seq        uint32  `json:"seq"`
-	ReplayTick uint32  `json:"replay_tick"`
-	ServerTick uint32  `json:"server_tick"`
-	DeltaFrom  uint32  `json:"delta_from"`
-	PlanMs     float64 `json:"plan_ms"`
-	Bytes      int     `json:"bytes"`
+	Seq        uint32 `json:"seq"`
+	ReplayTick uint32 `json:"replay_tick"`
+	ServerTick uint32 `json:"server_tick"`
+	DeltaFrom  uint32 `json:"delta_from"`
+	// Full marks a non-delta entity frame; DeltaFrom is then the tick the client held.
+	Full   bool    `json:"full,omitempty"`
+	PlanMs float64 `json:"plan_ms"`
+	Bytes  int     `json:"bytes"`
 }
 
 // seekLocked emits a seek record. A seek from a command first discards unread records; a
-// loop jump is produced in order and keeps them.
-func (s *Session) seekLocked(tick uint32, snap bool, seq uint32, flags uint32) (*SeekResult, error) {
+// loop jump is produced in order and keeps them. full sends a non-delta entity frame.
+func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uint32) (*SeekResult, error) {
 	t0 := time.Now()
 	if flags&ipc.RecordLoop == 0 {
 		if err := s.rewind(seq); err != nil {
@@ -274,7 +277,7 @@ func (s *Session) seekLocked(tick uint32, snap bool, seq uint32, flags uint32) (
 		}
 	}
 	from := s.live.ServerTick()
-	r, err := s.live.Seek(tick, snap)
+	r, err := s.live.Seek(tick, snap, full)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +290,7 @@ func (s *Session) seekLocked(tick uint32, snap bool, seq uint32, flags uint32) (
 	s.stats.lastSeekMs = ms
 	s.ring.ClearFlags(ipc.FlagAtEnd)
 	return &SeekResult{Seq: seq, ReplayTick: r.ReplayTick, ServerTick: r.ServerTick, DeltaFrom: from,
-		PlanMs: ms, Bytes: len(r.Payload)}, nil
+		Full: full, PlanMs: ms, Bytes: len(r.Payload)}, nil
 }
 
 // fresh applies Collab ordering: requests carrying a seq must be newer than the last one
@@ -344,11 +347,11 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		snap := req.Snap == nil || *req.Snap
 		tick := min(*req.ReplayTick, s.ix.LastTick)
 		if !s.attached {
-			s.pendingSeek = &seekReq{tick: tick, snap: snap, seq: req.Seq}
+			s.pendingSeek = &seekReq{tick: tick, snap: snap, full: req.Full, seq: req.Seq}
 			rep.Pending = true
 			break
 		}
-		res, err := s.seekLocked(tick, snap, req.Seq, ipc.RecordSeek)
+		res, err := s.seekLocked(tick, snap, req.Full, req.Seq, ipc.RecordSeek)
 		if err != nil {
 			return fail(err)
 		}
@@ -398,7 +401,7 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		s.live.SetHide(mask)
 		if s.attached {
 			// Re-send the current tick under the new filter, without snapping.
-			res, err := s.seekLocked(s.handedReplay(), false, req.Seq, ipc.RecordSeek|ipc.RecordFilter)
+			res, err := s.seekLocked(s.handedReplay(), false, false, req.Seq, ipc.RecordSeek|ipc.RecordFilter)
 			if err != nil {
 				return fail(err)
 			}
@@ -462,6 +465,9 @@ type Status struct {
 	Loops            uint64  `json:"loops"`
 	LastSeekMs       float64 `json:"last_seek_ms"`
 	Stalls           uint32  `json:"stalls"`
+	ShortReads       uint32  `json:"short_reads"`
+	RefusedSeeks     uint32  `json:"refused_seeks"`
+	UnexpectedCalls  uint32  `json:"unexpected_calls"`
 	LastError        string  `json:"last_error,omitempty"`
 }
 
@@ -473,7 +479,8 @@ func (s *Session) statusLocked() *Status {
 		LoopEnabled: s.loop.enabled, LoopIn: s.loop.in, LoopOut: s.loop.out, StepQueue: s.stepQueue,
 		PendingSeek: s.pendingSeek != nil, Records: s.stats.records, Seeks: s.stats.seeks,
 		Discarded: s.stats.discarded, Loops: s.stats.loops, LastSeekMs: s.stats.lastSeekMs,
-		Stalls: s.ring.StallCount(), LastError: s.lastErr}
+		Stalls: s.ring.StallCount(), ShortReads: s.ring.ShortReads(), RefusedSeeks: s.ring.RefusedSeeks(),
+		UnexpectedCalls: s.ring.UnexpectedCalls(), LastError: s.lastErr}
 	if s.attached {
 		st.HandedServerTick, st.HandedReplayTick = s.handed.server, s.handed.replay
 		st.ProducedServer, st.ProducedReplay = s.live.ServerTick(), s.live.Replay()

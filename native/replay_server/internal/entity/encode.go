@@ -3,6 +3,7 @@ package entity
 import (
 	"encoding/binary"
 	"runtime"
+	"sort"
 	"sync"
 
 	"dolly/replay_server/internal/bitio"
@@ -347,4 +348,53 @@ func transformPaths(c *s2.Class) []s2.Path {
 		}
 	}
 	return nil
+}
+
+// FullFrameFrom is FullFrame for a client that holds from (filtered by keepFrom). With snap,
+// an entity that keeps its class and serial but moves gets an interpolation frame one past
+// the value the client holds, so the client snaps instead of sliding.
+func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, resend Resend, snap bool) ([]Op, error) {
+	ops, err := s.FullFrame(keep, resend)
+	if err != nil || !snap || from == nil {
+		return ops, err
+	}
+	var d Decoder
+	var fa, fb Flat
+	for i := range ops {
+		op := &ops[i]
+		if int(op.Index) >= len(from.Ents) {
+			continue
+		}
+		a, b := from.Ents[op.Index], s.Ents[op.Index]
+		if a == nil || !a.Active || keepFrom != nil && !keepFrom(a) || a.Class != b.Class || a.Serial != b.Serial {
+			continue
+		}
+		p, ok := InterpFramePath(b.Class)
+		if !ok {
+			continue
+		}
+		if l, ok := b.Class.Serializer.Resolve(p); !ok || l.Dec.Kind != s2.DFixed8 {
+			continue
+		}
+		if fa, err = Flatten(a, fa, &d); err != nil {
+			return nil, err
+		}
+		if fb, err = Flatten(b, fb, &d); err != nil {
+			return nil, err
+		}
+		if !movedFlat(b.Class, fa, fb) {
+			continue
+		}
+		cur, _ := fa.Get(p)
+		ch := change(b.Class, p, s2.Value{W: (cur.W + 1) & 3, N: 8})
+		j := sort.Search(len(op.Changes), func(j int) bool { return !op.Changes[j].Path.Less(p) })
+		if j < len(op.Changes) && op.Changes[j].Path == p {
+			op.Changes[j] = ch
+			continue
+		}
+		op.Changes = append(op.Changes, Change{})
+		copy(op.Changes[j+1:], op.Changes[j:])
+		op.Changes[j] = ch
+	}
+	return ops, nil
 }

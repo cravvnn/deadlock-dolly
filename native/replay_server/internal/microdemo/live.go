@@ -26,6 +26,9 @@ type LiveOptions struct {
 	Hide index.Mask
 	// StripMessages lists packet message kinds never sent.
 	StripMessages map[int32]bool
+	// DeltaAttach syncs the client after the swap with a delta from the stub frame it last
+	// read instead of a non-delta frame.
+	DeltaAttach bool
 }
 
 // Record is one DEM_Packet of the live stream. Tick is the output tick; the session picks
@@ -81,6 +84,8 @@ type Live struct {
 	replay   uint32
 	stub     *StubInfo
 	needSync bool
+	// deltaSync is LiveOptions.DeltaAttach.
+	deltaSync bool
 }
 
 // LiveSnapshot is the client-side state after one record, used to rewind the stream when
@@ -141,7 +146,7 @@ func NewLive(ix *index.Index, opt LiveOptions) (*Live, error) {
 	w.setHide(opt.Hide)
 	w.clientHide = opt.Hide
 	w.opt = Options{Start: opt.Start, Ticks: opt.IdleTicks}
-	return &Live{w: w, cap: &capture{}, replay: opt.Start}, nil
+	return &Live{w: w, cap: &capture{}, replay: opt.Start, deltaSync: opt.DeltaAttach}, nil
 }
 
 // WriteStub writes the stub demo: signon, the opening frame at the start tick and the idle
@@ -261,7 +266,8 @@ func (l *Live) Attach(handed uint32) error {
 	l.w.lastServer = handed
 	// Idle ticks shifted the client's server_tick ahead of the opening frame's w.held
 	// (or attaching at tick 0 skipped idle tick 1's initial particle flush). Sync on the
-	// first Next unless a Seek supersedes it.
+	// first Next unless a Seek supersedes it. The sync is a non-delta frame: it does not
+	// depend on which stub frame the client last applied before the buffer swap.
 	l.needSync = true
 	l.src.close()
 	src, err := l.w.source(l.replay + 1)
@@ -291,7 +297,7 @@ func (l *Live) Next() (Record, bool, error) {
 		return Record{}, false, nil
 	}
 	if l.needSync {
-		r, err := l.Seek(l.replay+1, false)
+		r, err := l.Seek(l.replay+1, false, !l.deltaSync)
 		return r, err == nil, err
 	}
 	l.t++
@@ -304,15 +310,16 @@ func (l *Live) Next() (Record, bool, error) {
 }
 
 // Seek produces a record that moves the client to replay tick to. snap bumps the
-// interpolation frame of moved entities so they do not slide.
-func (l *Live) Seek(to uint32, snap bool) (Record, error) {
+// interpolation frame of moved entities so they do not slide. full sends a non-delta
+// frame, which the client applies whatever frame it holds.
+func (l *Live) Seek(to uint32, snap, full bool) (Record, error) {
 	if to > l.w.ix.LastTick {
 		to = l.w.ix.LastTick
 	}
 	l.needSync = false
 	l.src.close()
 	l.t++
-	if err := l.w.jump(l.t, to, snap); err != nil {
+	if err := l.w.jump(l.t, to, snap, full); err != nil {
 		return Record{}, err
 	}
 	l.replay = to

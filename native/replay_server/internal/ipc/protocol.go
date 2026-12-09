@@ -31,12 +31,14 @@ type Request struct {
 	ReplaySHA256 string  `json:"replay_sha256,omitempty"`
 	ReplayTick   *uint32 `json:"replay_tick,omitempty"`
 	Snap         *bool   `json:"snap,omitempty"`
-	Rate         float64 `json:"rate,omitempty"`
-	Count        uint32  `json:"count,omitempty"`
-	InTick       uint32  `json:"in_tick,omitempty"`
-	OutTick      uint32  `json:"out_tick,omitempty"`
-	Enabled      *bool   `json:"enabled,omitempty"`
-	HideMask     *uint32 `json:"hide_mask,omitempty"`
+	// Full makes a seek send a non-delta entity frame.
+	Full     bool    `json:"full,omitempty"`
+	Rate     float64 `json:"rate,omitempty"`
+	Count    uint32  `json:"count,omitempty"`
+	InTick   uint32  `json:"in_tick,omitempty"`
+	OutTick  uint32  `json:"out_tick,omitempty"`
+	Enabled  *bool   `json:"enabled,omitempty"`
+	HideMask *uint32 `json:"hide_mask,omitempty"`
 }
 
 // Reply answers one request. Fields beyond OK/Error depend on the op.

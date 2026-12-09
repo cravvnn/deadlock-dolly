@@ -35,7 +35,7 @@ func run(t *testing.T, opt microdemo.Options) {
 	}
 }
 
-// TestCases are the five manual parity cases.
+// TestCases are the manual parity cases.
 func TestCases(t *testing.T) {
 	dir := t.TempDir()
 	cases := []struct {
@@ -47,6 +47,8 @@ func TestCases(t *testing.T) {
 		{"c_rebase", microdemo.Options{Rebase: 6400}},
 		{"d_keyframes", microdemo.Options{KeyframeEvery: 64}},
 		{"e_jump", microdemo.Options{Jump: &microdemo.Jump{At: 640, To: 60000}}},
+		{"f_jump_full", microdemo.Options{Jump: &microdemo.Jump{At: 640, To: 60000, Full: true}}},
+		{"g_jump_full_strip", microdemo.Options{Strip: true, Jump: &microdemo.Jump{At: 640, To: 15000, Full: true}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,7 +89,7 @@ func TestRandom(t *testing.T) {
 			opt.KeyframeEvery = 32 << rng.IntN(3)
 		}
 		if rng.IntN(3) > 0 {
-			opt.Jump = &microdemo.Jump{At: 1 + rng.Uint32N(opt.Ticks-1), To: rng.Uint32N(ix.LastTick - 400)}
+			opt.Jump = &microdemo.Jump{At: 1 + rng.Uint32N(opt.Ticks-1), To: rng.Uint32N(ix.LastTick - 400), Full: rng.IntN(2) == 0}
 		}
 		t.Run(fmt.Sprintf("%d_start%d", i, opt.Start), func(t *testing.T) { run(t, opt) })
 	}

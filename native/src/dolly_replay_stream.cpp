@@ -207,6 +207,24 @@ void StreamBuffer::next_record() noexcept {
     }
 }
 
+void StreamBuffer::count_short_read() noexcept {
+    counters_.short_reads.fetch_add(1, std::memory_order_relaxed);
+    if (SharedHeader* header = reader_.header())
+        header->short_reads.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void StreamBuffer::count_refused_seek() noexcept {
+    counters_.refused_seeks.fetch_add(1, std::memory_order_relaxed);
+    if (SharedHeader* header = reader_.header())
+        header->refused_seeks.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void StreamBuffer::count_unexpected_call() noexcept {
+    counters_.unexpected_calls.fetch_add(1, std::memory_order_relaxed);
+    if (SharedHeader* header = reader_.header())
+        header->unexpected_calls.fetch_add(1, std::memory_order_acq_rel);
+}
+
 void* StreamBuffer::slot_destroy(StreamBuffer* self, unsigned flags) noexcept {
     // CDemoFile::Close deletes its buffer through slot 0. The engine believes it owns the
     // buffer it originally created, so that one is destroyed with the engine's own flags;
@@ -225,7 +243,7 @@ void* StreamBuffer::slot_destroy(StreamBuffer* self, unsigned flags) noexcept {
 }
 
 bool StreamBuffer::slot_init(StreamBuffer* self, void*) noexcept {
-    self->counters_.unexpected_calls.fetch_add(1, std::memory_order_relaxed);
+    self->count_unexpected_call();
     return false;
 }
 
@@ -240,7 +258,7 @@ bool StreamBuffer::slot_is_valid(StreamBuffer* self) noexcept {
 }
 
 void StreamBuffer::slot_seek_put(StreamBuffer* self, bool, int) noexcept {
-    self->counters_.unexpected_calls.fetch_add(1, std::memory_order_relaxed);
+    self->count_unexpected_call();
 }
 
 void StreamBuffer::slot_seek_get(StreamBuffer* self, bool absolute, int offset) noexcept {
@@ -251,7 +269,7 @@ void StreamBuffer::slot_seek_get(StreamBuffer* self, bool absolute, int offset) 
     if (delta == 0)
         return;
     if (delta < 0 || std::uint64_t(delta) > self->remaining()) {
-        self->counters_.refused_seeks.fetch_add(1, std::memory_order_relaxed);
+        self->count_refused_seek();
         return;
     }
     self->cursor_ += static_cast<std::size_t>(delta);
@@ -259,7 +277,7 @@ void StreamBuffer::slot_seek_get(StreamBuffer* self, bool absolute, int offset) 
 }
 
 int StreamBuffer::slot_tell_put(StreamBuffer* self) noexcept {
-    self->counters_.unexpected_calls.fetch_add(1, std::memory_order_relaxed);
+    self->count_unexpected_call();
     return INT_MAX;
 }
 
@@ -282,7 +300,7 @@ void StreamBuffer::slot_get(StreamBuffer* self, void* out, int size) noexcept {
     // only happens if the engine reads more than it framed, which is counted.
     for (int guard = 0; want && guard < 2; ++guard) {
         if (!self->remaining()) {
-            self->counters_.short_reads.fetch_add(1, std::memory_order_relaxed);
+            self->count_short_read();
             self->next_record();
         }
         const std::size_t n = std::min(want, self->remaining());
@@ -295,12 +313,12 @@ void StreamBuffer::slot_get(StreamBuffer* self, void* out, int size) noexcept {
     if (want) {
         std::memset(dst, 0, want);
         self->logical_ += static_cast<std::int64_t>(want);
-        self->counters_.short_reads.fetch_add(1, std::memory_order_relaxed);
+        self->count_short_read();
     }
 }
 
 void StreamBuffer::slot_put(StreamBuffer* self, const void*, int) noexcept {
-    self->counters_.unexpected_calls.fetch_add(1, std::memory_order_relaxed);
+    self->count_unexpected_call();
 }
 
 int StreamBuffer::slot_get_varint32(StreamBuffer* self) noexcept {
@@ -310,7 +328,7 @@ int StreamBuffer::slot_get_varint32(StreamBuffer* self) noexcept {
     std::uint32_t value = 0;
     if (!decode_varint32(self->current_.data(), self->current_.size(), pos, value)) {
         // Framing never splits a varint; a malformed record is dropped whole.
-        self->counters_.short_reads.fetch_add(1, std::memory_order_relaxed);
+        self->count_short_read();
         self->logical_ += static_cast<std::int64_t>(self->remaining());
         self->cursor_ = self->current_.size();
         return 0;
@@ -321,12 +339,12 @@ int StreamBuffer::slot_get_varint32(StreamBuffer* self) noexcept {
 }
 
 int StreamBuffer::slot_13(StreamBuffer* self) noexcept {
-    self->counters_.unexpected_calls.fetch_add(1, std::memory_order_relaxed);
+    self->count_unexpected_call();
     return 0;
 }
 
 void* StreamBuffer::slot_copy_out(StreamBuffer* self, void* out) noexcept {
-    self->counters_.unexpected_calls.fetch_add(1, std::memory_order_relaxed);
+    self->count_unexpected_call();
     return out;
 }
 

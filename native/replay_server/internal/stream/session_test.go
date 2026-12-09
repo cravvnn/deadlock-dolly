@@ -29,6 +29,8 @@ type client struct {
 	replay   uint32
 	records  int
 	lastDemo uint32
+	// full counts the non-delta entity frames applied from the ring.
+	full int
 }
 
 func newClient(t *testing.T, idle uint32, swapAfter int) *client {
@@ -109,6 +111,9 @@ func (c *client) onEntities(rec *demofile.Record, e *index.Entities) error {
 		return fmt.Errorf("server tick %d after %d", st, c.server)
 	}
 	c.server = st
+	if e.Full && !e.InFullPacket && c.sess != nil && c.sess.Status().Attached {
+		c.full++
+	}
 	return nil
 }
 
@@ -368,5 +373,55 @@ func TestSeekBeforeAttach(t *testing.T) {
 	env, _, ok := ring.Claim()
 	if !ok || env.ReplayTick != 30000 || env.ServerTick != stub.Base+6 {
 		t.Fatalf("pending seek: %+v", env)
+	}
+}
+
+// TestAttachSyncFullFrame checks that the first record after the swap is a non-delta frame
+// that brings the client to the replay, and that deltas follow it.
+func TestAttachSyncFullFrame(t *testing.T) {
+	c := newClient(t, 320, 100)
+	c.do(ipc.Request{Op: ipc.OpPlay, Seq: 1, Rate: 1})
+	envs := c.claim(1)
+	if len(envs) != 1 || c.full != 1 || envs[0].ServerTick != microdemo.LiveBase(c.ix)+101 {
+		t.Fatalf("attach sync: %d records, %d full frames", len(envs), c.full)
+	}
+	c.same(0)
+	envs = c.claim(32)
+	if len(envs) != 32 || c.full != 1 {
+		t.Fatalf("after sync: %d records, %d full frames", len(envs), c.full)
+	}
+	c.same(0)
+}
+
+// TestFullSeek checks seeks that send a non-delta frame, with and without a filter, and that
+// delta seeks and playback continue from them.
+func TestFullSeek(t *testing.T) {
+	c := newClient(t, 320, 50)
+	rep := c.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(60000), Full: true})
+	res := rep.Seek.(*stream.SeekResult)
+	if !res.Full || res.ServerTick != c.server+1 {
+		t.Fatalf("full seek: %+v, client holds %d", res, c.server)
+	}
+	if envs := c.claim(4); len(envs) != 1 || c.full != 1 {
+		t.Fatalf("full seek: %d records, %d full frames", len(envs), c.full)
+	}
+	c.same(0)
+	c.do(ipc.Request{Op: ipc.OpPlay, Seq: 2, Rate: 1})
+	if envs := c.claim(40); len(envs) != 40 {
+		t.Fatalf("play after full seek: %d records", len(envs))
+	}
+	c.same(0)
+	// A delta seek after the full frame.
+	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 3, ReplayTick: u32(15000)})
+	c.claim(20)
+	c.same(0)
+	// A filter, then a full seek under it: the full frame leaves the hidden classes out.
+	c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 4, HideMask: u32(2)})
+	c.claim(10)
+	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 5, ReplayTick: u32(45000), Full: true})
+	c.claim(20)
+	c.same(2)
+	if c.full < 2 {
+		t.Fatalf("%d full frames", c.full)
 	}
 }

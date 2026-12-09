@@ -30,6 +30,9 @@ type serveArgs struct {
 	idleSeconds         float64
 	start               uint32
 	hide                uint32
+	// deltaAttach makes the first record after the swap a delta from the stub frame the
+	// game holds instead of a non-delta frame.
+	deltaAttach bool
 }
 
 func parseServe(args []string) (*serveArgs, error) {
@@ -69,6 +72,15 @@ func parseServe(args []string) (*serveArgs, error) {
 			var n uint64
 			n, err = strconv.ParseUint(v, 10, 32)
 			a.start = uint32(n)
+		case "attach-sync":
+			switch v {
+			case "full":
+				a.deltaAttach = false
+			case "delta":
+				a.deltaAttach = true
+			default:
+				err = errors.New("want full or delta")
+			}
 		case "hide":
 			var n uint64
 			n, err = strconv.ParseUint(v, 0, 8)
@@ -158,6 +170,7 @@ func serve(a *serveArgs) error {
 		IdleTicks:     uint32(a.idleSeconds/float64(interval) + 0.5),
 		Hide:          index.Mask(a.hide) &^ index.Preserve,
 		StripMessages: stream.StripMessages,
+		DeltaAttach:   a.deltaAttach,
 	})
 	if err != nil {
 		return err
@@ -193,12 +206,16 @@ func serve(a *serveArgs) error {
 	if err != nil {
 		return err
 	}
+	attachSync := "full"
+	if a.deltaAttach {
+		attachSync = "delta"
+	}
 	info := map[string]any{
 		"ready": true, "pipe": a.pipe, "shm": a.shm, "stub": a.stub, "ticks": ix.LastTick,
 		"tick_rate": 1 / float64(interval), "tick_interval": interval, "index_ms": indexMs,
 		"sha256": d.sum, "base_tick": stub.Base, "idle_ticks": stub.IdleTicks,
 		"stub_bytes": stub.Bytes, "ring_bytes": capacity, "server_pid": os.Getpid(),
-		"start_tick": live.Replay(),
+		"start_tick": live.Replay(), "attach_sync": attachSync,
 	}
 	ring.SetFlags(ipc.FlagServerReady | ipc.FlagArmed | ipc.FlagPaused)
 	ready(info)

@@ -159,13 +159,14 @@ class GameSide:
         assert tick > self.demo_tick, 'demo ticks must increase'
         self.demo_tick = tick
         self.ring.store_u32('handed_demo_tick', tick)
-        self.check_packet(frame[pos:], server)
-        record = {'server': server, 'replay': replay, 'seq': seq, 'flags': flags,
+        full = self.check_packet(frame[pos:], server)
+        record = {'server': server, 'replay': replay, 'seq': seq, 'flags': flags, 'full': full,
                   'time': struct.unpack('<f', struct.pack('<I', time_bits))[0], 'bytes': size}
         self.records.append(record)
         return record
 
-    def check_packet(self, payload: bytes, server: int) -> None:
+    def check_packet(self, payload: bytes, server: int) -> bool:
+        """Checks one record and returns whether its entities are a non-delta frame."""
         kinds = []
         entities = None
         for kind, body in packet_messages(payload):
@@ -177,9 +178,12 @@ class GameSide:
         assert SVC_USER_CMDS not in kinds, 'svc_UserCmds must be stripped'
         assert entities is not None, 'every record carries PacketEntities'
         assert entities[12][0] == server, 'server_tick'
-        assert entities.get(3, [0])[0] == 1, 'live records are deltas'
-        assert entities[6][0] == self.server, f'delta_from {entities[6][0]} != handed {self.server}'
+        assert server == self.server + 1, f'server_tick {server} after {self.server}'
+        full = entities.get(3, [0])[0] == 0
+        if not full:
+            assert entities[6][0] == self.server, f'delta_from {entities[6][0]} != handed {self.server}'
         self.server = server
+        return full
 
     def take(self, count: int, timeout: float = 10.0) -> list[dict]:
         out, deadline = [], time.monotonic() + timeout
@@ -242,6 +246,8 @@ class ReplayStreamEndToEnd(unittest.TestCase):
         self.assertTrue({'server_ready', 'armed', 'paused'} <= set(header['flags']))
         self.assertEqual(header['handed_server_tick'], rs.NO_TICK)
         self.assertEqual(header['client_gate'], 'none')
+        for counter in ('short_reads', 'refused_seeks', 'unexpected_calls'):
+            self.assertEqual(header[counter], 0)
 
         # A seek before the swap waits for it.
         self.assertFalse(client.status()['attached'])
@@ -270,7 +276,7 @@ class ReplayStreamEndToEnd(unittest.TestCase):
         played = game.take(64)
         self.assertEqual([r['replay'] for r in played], list(range(50001, 50065)))
         time.sleep(0.05)
-        self.assertLessEqual(client.status()['unread_records'], 3)
+        self.assertLessEqual(client.status()['unread_records'], 8)  # the server's lead
 
         # Backward and forward seeks discard the unread lead and diff from the last record
         # claimed (checked inside GameSide.check_packet).
@@ -284,6 +290,19 @@ class ReplayStreamEndToEnd(unittest.TestCase):
             following = game.take(16)
             self.assertEqual([r['replay'] for r in following], list(range(target + 1, target + 17)))
         self.assertGreater(client.status()['discarded'], 0)
+        self.assertFalse(any(r['full'] for r in game.records))
+
+        # A full seek sends a non-delta frame; deltas chain from it.
+        reply = client.seek(40000, full=True)
+        self.assertTrue(reply['seek']['full'])
+        record = game.take(1)[0]
+        self.assertEqual(record['replay'], 40000)
+        self.assertTrue(record['full'])
+        following = game.take(8)
+        self.assertEqual([r['replay'] for r in following], list(range(40001, 40009)))
+        self.assertFalse(any(r['full'] for r in following))
+        status = client.status()
+        self.assertEqual((status['short_reads'], status['refused_seeks'], status['unexpected_calls']), (0, 0, 0))
 
         # Pause queues nothing; step produces exactly what is asked.
         client.pause()

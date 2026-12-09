@@ -249,6 +249,7 @@ static void test_scalar_slots() {
     int sink = 0;
     REQUIRE(call_slot<void*>(object, kSlotCopyOut, static_cast<void*>(&sink)) == &sink);
     REQUIRE(buffer.counters().unexpected_calls.load() == 6);
+    REQUIRE(ring.header->unexpected_calls.load() == 6);
 
     // SeekGet: the header reader skips an unknown command's payload with a relative seek.
     REQUIRE(ring.write(64001, 1, 1, 20));
@@ -262,11 +263,20 @@ static void test_scalar_slots() {
     call_slot<void>(object, kSlotSeekGet, true, at);     // backward: refused
     call_slot<void>(object, kSlotSeekGet, false, 100);   // past the record: refused
     REQUIRE(buffer.counters().refused_seeks.load() == 2);
+    REQUIRE(ring.header->refused_seeks.load() == 2);
     REQUIRE(call_slot<int>(object, kSlotTellGet) == at + 8);
     unsigned char rest[12];
     call_slot<void>(object, kSlotGet, static_cast<void*>(rest), 12);
     REQUIRE(rest[11] == static_cast<unsigned char>(64001 + 19));
     REQUIRE(buffer.counters().short_reads.load() == 0);
+    REQUIRE(ring.header->short_reads.load() == 0);
+
+    // Reading past the record's end is counted in the ring header as well.
+    REQUIRE(ring.write(64002, 2, 2, 4));
+    unsigned char over[40];
+    call_slot<void>(object, kSlotGet, static_cast<void*>(over), 40);
+    REQUIRE(buffer.counters().short_reads.load() >= 1);
+    REQUIRE(ring.header->short_reads.load() == buffer.counters().short_reads.load());
 }
 
 // A fake engine image: the demo player vtable, both buffer vtables and the header-reader

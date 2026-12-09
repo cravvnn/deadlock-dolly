@@ -59,6 +59,9 @@ HEADER = {
     'records_handed': (116, '<I'),
     'client_status': (120, '<I'),
     'stub_base_tick': (124, '<I'),
+    'short_reads': (128, '<I'),
+    'refused_seeks': (132, '<I'),
+    'unexpected_calls': (136, '<I'),
 }
 
 FLAGS = {
@@ -144,7 +147,7 @@ class RingView:
         return value
 
     def header(self) -> dict:
-        data = self._c.string_at(self.address, 128)
+        data = self._c.string_at(self.address, 140)
         out = {name: struct.unpack_from(fmt, data, offset)[0] for name, (offset, fmt) in HEADER.items()}
         out['flags'] = sorted(k for k, bit in FLAGS.items() if out['state_flags'] & bit)
         out['active_replay_time'] = struct.unpack('<f', struct.pack('<I', out['active_replay_time_bits']))[0]
@@ -251,6 +254,7 @@ class ReplayStreamClient:
     def __init__(self, replay, *, owner_pid: int | None = None, helper: Path | None = None,
                  stub_dir: Path | None = None, ring_mb: int = 8, idle_seconds: float = 15.0,
                  start_tick: int = 0, hide_mask: int = 0, ready_timeout: float = 120.0,
+                 attach_sync: str = 'full',
                  request_timeout: float = 30.0):
         self.replay = Path(replay)
         self.owner_pid = int(owner_pid or os.getpid())
@@ -259,6 +263,9 @@ class ReplayStreamClient:
         self.idle_seconds = float(idle_seconds)
         self.start_tick = int(start_tick)
         self.hide_mask = int(hide_mask)
+        if attach_sync not in ('full', 'delta'):
+            raise ValueError("attach_sync must be 'full' or 'delta'")
+        self.attach_sync = attach_sync
         self.ready_timeout = float(ready_timeout)
         self.request_timeout = float(request_timeout)
         self._stub_dir = Path(stub_dir) if stub_dir else None
@@ -293,7 +300,7 @@ class ReplayStreamClient:
         command = [str(self.helper), 'serve', str(self.replay), '--pid', str(self.owner_pid),
                    '--stub', str(stub), f'--ring-mb={self.ring_mb}',
                    f'--idle-seconds={self.idle_seconds:g}', f'--start={self.start_tick}',
-                   f'--hide={self.hide_mask}']
+                   f'--hide={self.hide_mask}', f'--attach-sync={self.attach_sync}']
         try:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE,
@@ -450,8 +457,12 @@ class ReplayStreamClient:
         return self.request('open', ordered=False,
                             replay_sha256=replay_sha256 or (self.info or {}).get('sha256'))['info']
 
-    def seek(self, replay_tick: int, *, snap: bool = True) -> dict:
-        return self.request('seek', replay_tick=int(replay_tick), snap=bool(snap))
+    def seek(self, replay_tick: int, *, snap: bool = True, full: bool = False) -> dict:
+        """Seeks; ``full`` sends a non-delta entity frame instead of a delta."""
+        fields = {'replay_tick': int(replay_tick), 'snap': bool(snap)}
+        if full:
+            fields['full'] = True
+        return self.request('seek', **fields)
 
     def play(self, rate: float = 1.0) -> dict:
         return self.request('play', rate=float(rate))

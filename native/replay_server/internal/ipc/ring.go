@@ -29,6 +29,9 @@
 //	116  4     records_handed            client
 //	120  4     client_status             client (swap gate result)
 //	124  4     stub_base_tick            server (server tick of stub demo tick 0)
+//	128  4     short_reads               client (reads past a record's end)
+//	132  4     refused_seeks             client (seeks the stream cannot honour)
+//	136  4     unexpected_calls          client (buffer slots the engine should not call)
 //	256  512   stub_name                 server, UTF-8 file name, NUL terminated
 //
 // write_pos and read_pos are monotonically increasing byte offsets; the byte at offset p
@@ -86,6 +89,9 @@ const (
 	offRecordsHanded    = 116
 	offClientStatus     = 120
 	offStubBaseTick     = 124
+	offShortReads       = 128
+	offRefusedSeeks     = 132
+	offUnexpectedCalls  = 136
 )
 
 // State flags.
@@ -229,6 +235,15 @@ func (r *Ring) ActiveSeekSeq() uint32 { return atomic.LoadUint32(r.u32(offActive
 
 // StallCount returns how many stall records the client synthesized on an empty ring.
 func (r *Ring) StallCount() uint32 { return atomic.LoadUint32(r.u32(offStallCount)) }
+
+// ShortReads returns how many reads ran past the end of a record.
+func (r *Ring) ShortReads() uint32 { return atomic.LoadUint32(r.u32(offShortReads)) }
+
+// RefusedSeeks returns how many buffer seeks the stream could not honour.
+func (r *Ring) RefusedSeeks() uint32 { return atomic.LoadUint32(r.u32(offRefusedSeeks)) }
+
+// UnexpectedCalls returns how many calls reached buffer slots the engine should not use.
+func (r *Ring) UnexpectedCalls() uint32 { return atomic.LoadUint32(r.u32(offUnexpectedCalls)) }
 
 // RecordsHanded returns how many ring records the client consumed.
 func (r *Ring) RecordsHanded() uint32 { return atomic.LoadUint32(r.u32(offRecordsHanded)) }

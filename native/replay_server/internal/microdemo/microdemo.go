@@ -25,6 +25,8 @@ import (
 type Jump struct {
 	At uint32
 	To uint32
+	// Full sends the jump as a non-delta entity frame.
+	Full bool
 }
 
 // Options describe one micro-demo.
@@ -117,6 +119,15 @@ func (w *writer) filtered(st *entity.State, m index.Mask) *entity.State {
 		}
 	}
 	return out
+}
+
+// clientKeep selects the entities the client holds under clientHide.
+func (w *writer) clientKeep() func(*entity.Entity) bool {
+	if w.clientHide == 0 {
+		return nil
+	}
+	ix, m := w.ix, w.clientHide
+	return func(e *entity.Entity) bool { return !ix.Masks.Hidden(e.Class.ID, m) }
 }
 
 // view returns st with the client's baselines, for encoding creates.
@@ -238,7 +249,7 @@ func (w *writer) run() (demofile.Header, error) {
 	for t := uint32(1); t <= opt.Ticks; t++ {
 		if opt.Jump != nil && t == opt.Jump.At {
 			src.close()
-			if err := w.jump(t, opt.Jump.To, true); err != nil {
+			if err := w.jump(t, opt.Jump.To, true, opt.Jump.Full); err != nil {
 				return demofile.Header{}, err
 			}
 			replay = opt.Jump.To
@@ -774,7 +785,9 @@ func (w *writer) filterNonTransmitted(nt *protocol.CSVCMsg_PacketEntitiesNonTran
 
 // jump moves the client from the current state to replay tick to, as a seek would: string
 // tables, an entity delta with snapping, particle teardown now and re-emission next tick.
-func (w *writer) jump(t, to uint32, snapJump bool) error {
+// full sends the entities as a non-delta frame instead, which the client applies without
+// holding any earlier frame.
+func (w *writer) jump(t, to uint32, snapJump, full bool) error {
 	ix := w.ix
 	tg, err := ix.StateAt(to)
 	if err != nil {
@@ -799,27 +812,42 @@ func (w *writer) jump(t, to uint32, snapJump bool) error {
 	if err := w.addTableUpdates(tables.Diff(w.client.Snapshot(), snap, w.modifiersOnMove(sh)), snap, sh); err != nil {
 		return err
 	}
-	// Unchanged values still hold the old shift, and creates must shift baseline times.
-	// Each side is filtered by its own mask, so a filter change deletes newly hidden
-	// entities and creates newly shown ones.
-	dopt := entity.DiffOptions{Snap: snapJump}
-	if sh.Ticks != w.held || sh.Ticks != 0 {
-		dopt.Resend = w.rt.Resend()
-	}
-	w.held = sh.Ticks
-	ops, err := entity.Diff(w.filtered(w.state, w.clientHide), w.filtered(w.view(tg.State), w.hide), dopt)
-	w.clientHide = w.hide
-	if err != nil {
-		return err
-	}
-	w.rep.JumpOps = len(ops)
+	var ops []entity.Op
 	var nt []NonTransmitted
-	for _, op := range ops {
-		if op.Cmd == entity.CmdLeave {
-			nt = append(nt, NonTransmitted{op.Index, true})
+	if full {
+		// Every value is written in the new shift; creates rebuild from the client's
+		// baselines. Entities left out are deleted by the client.
+		ops, err = w.view(tg.State).FullFrameFrom(w.state, w.clientKeep(), w.keep, w.baselineTimes(sh), snapJump)
+		if err != nil {
+			return err
+		}
+		for _, e := range tg.State.Ents {
+			if e != nil && !e.Active && (w.keep == nil || w.keep(e)) {
+				nt = append(nt, NonTransmitted{e.Index, true})
+			}
+		}
+	} else {
+		// Unchanged values still hold the old shift, and creates must shift baseline times.
+		// Each side is filtered by its own mask, so a filter change deletes newly hidden
+		// entities and creates newly shown ones.
+		dopt := entity.DiffOptions{Snap: snapJump}
+		if sh.Ticks != w.held || sh.Ticks != 0 {
+			dopt.Resend = w.rt.Resend()
+		}
+		ops, err = entity.Diff(w.filtered(w.state, w.clientHide), w.filtered(w.view(tg.State), w.hide), dopt)
+		if err != nil {
+			return err
+		}
+		for _, op := range ops {
+			if op.Cmd == entity.CmdLeave {
+				nt = append(nt, NonTransmitted{op.Index, true})
+			}
 		}
 	}
-	pe := w.synthesized(t, ops, sh, true, nt)
+	w.held = sh.Ticks
+	w.clientHide = w.hide
+	w.rep.JumpOps = len(ops)
+	pe := w.synthesized(t, ops, sh, !full, nt)
 	b, _ := pe.MarshalVT()
 	w.add(index.MsgPacketEntities, b)
 	w.state, w.tables = tg.State, tg.Tables

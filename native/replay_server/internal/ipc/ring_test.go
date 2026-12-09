@@ -48,16 +48,27 @@ func TestLayout(t *testing.T) {
 		"active_seek_seq": offActiveSeekSeq, "state_flags": offStateFlags, "tick_interval_bits": offTickInterval,
 		"total_ticks": offTotalTicks, "handed_demo_tick": offHandedDemoTick, "attach_stub_offset": offAttachStubOffset,
 		"attach_demo_tick": offAttachDemoTick, "server_pid": offServerPID, "stall_count": offStallCount,
-		"records_handed": offRecordsHanded, "client_status": offClientStatus, "stub_base_tick": offStubBaseTick}
+		"records_handed": offRecordsHanded, "client_status": offClientStatus, "stub_base_tick": offStubBaseTick,
+		"short_reads": offShortReads, "refused_seeks": offRefusedSeeks, "unexpected_calls": offUnexpectedCalls}
 	pinned := map[string]int{"write_pos": 32, "read_pos": 40, "ring_generation": 48, "cancel_generation": 56,
 		"handed_server_tick": 64, "active_replay_tick": 68, "active_replay_time_bits": 72, "active_seek_seq": 76,
 		"state_flags": 80, "tick_interval_bits": 84, "total_ticks": 88, "handed_demo_tick": 92,
 		"attach_stub_offset": 96, "attach_demo_tick": 104, "server_pid": 108, "stall_count": 112,
-		"records_handed": 116, "client_status": 120, "stub_base_tick": 124}
+		"records_handed": 116, "client_status": 120, "stub_base_tick": 124,
+		"short_reads": 128, "refused_seeks": 132, "unexpected_calls": 136}
 	for k, v := range pinned {
 		if want[k] != v {
 			t.Errorf("%s at %d, want %d", k, want[k], v)
 		}
+	}
+	if r.ShortReads() != 0 || r.RefusedSeeks() != 0 || r.UnexpectedCalls() != 0 {
+		t.Fatal("diagnostic counters should start at zero")
+	}
+	le.PutUint32(m[128:], 3)
+	le.PutUint32(m[132:], 5)
+	le.PutUint32(m[136:], 7)
+	if r.ShortReads() != 3 || r.RefusedSeeks() != 5 || r.UnexpectedCalls() != 7 {
+		t.Fatal("diagnostic counters")
 	}
 	if _, err := Open(m); err != nil {
 		t.Fatal(err)

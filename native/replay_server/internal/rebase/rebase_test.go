@@ -115,6 +115,41 @@ func TestSchemaKinds(t *testing.T) {
 	}
 }
 
+// TestKindOfTypedScaleNames checks that a typed game time whose name contains "Scale" is
+// still a time, while untyped scale names never move.
+func TestKindOfTypedScaleNames(t *testing.T) {
+	f32 := &s2.Decoder{Kind: s2.DFloat32}
+	cases := []struct {
+		field s2.Field
+		want  rebase.Kind
+	}{
+		{s2.Field{Name: "m_flLatchedTimeScaleFracChangeTime", Dec: f32, Time: s2.TimeGameTime}, rebase.Time},
+		{s2.Field{Name: "m_flShotTimeScaleEndTime", Dec: f32, Time: s2.TimeGameTime}, rebase.Time},
+		{s2.Field{Name: "m_flTimeScale", Dec: f32}, rebase.None},
+		{s2.Field{Name: "m_flGlowStartTime", Dec: f32}, rebase.Time},
+		{s2.Field{Name: "m_flLifeTime", Dec: f32, Time: s2.TimeGameTime}, rebase.None},
+	}
+	for _, c := range cases {
+		if got := rebase.KindOf(&c.field); got != c.want {
+			t.Errorf("%s: kind %d, want %d", c.field.Name, got, c.want)
+		}
+	}
+	// The replay's schema carries both typed fields; neither may be left unshifted.
+	sg := testdemo.Signon(t)
+	tb := rebase.Bind(sg.Schema)
+	found := map[string]bool{}
+	for _, f := range sg.Schema.Fields {
+		switch f.Name {
+		case "m_flLatchedTimeScaleFracChangeTime", "m_flShotTimeScaleEndTime":
+			found[f.Name] = true
+			if f.Time == s2.TimeGameTime && tb.Kind(f) != rebase.Time {
+				t.Errorf("schema field %s rebases as %d, want time", f.Name, tb.Kind(f))
+			}
+		}
+	}
+	t.Logf("typed scale-named times in schema: %v", found)
+}
+
 // TestStateInverse shifts every value of a real state forward and back.
 func TestStateInverse(t *testing.T) {
 	ix := testdemo.Index(t)
