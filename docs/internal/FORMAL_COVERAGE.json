@@ -10489,7 +10489,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
-      "sha256": "a090aa974da384276394d8e287bf58d0c7b66ba05cfb67658d7ce041314b3032",
+      "sha256": "1605e1b4edf33ad931a7491e560a3e4366d49466474e9cbb1b2544afd28fcdbb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11030,7 +11030,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "46e05821cdc35404b3e2d2b6dd5146c741e7447dc92066534cbee3e2c7f0e72f",
+      "sha256": "2c95cfee8d5af0efa978b435abde36ccd5564ac3c4db459b1d7226d6e59365e3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11531,7 +11531,7 @@
     },
     {
       "path": "native/src/dolly_collab_ui.cpp",
-      "sha256": "f1fd5b5958891eaf708bab4b6e8a69b5241868ee7e50c77fb7d3c028281373f5",
+      "sha256": "3d54d361850e73e395f40dc6770b32edf2780e9c06700618367c7a57f70839fa",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -12474,7 +12474,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "a6cee58411a0815a004bfb3a47a213d28bc4517c302ebf25eda08d8e078ccb37",
+      "sha256": "c87931af87f2a98d172a2ed134c48e9a667a06f4acd53d64b5611c17537cef04",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -12523,7 +12523,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "4cb2f4193b345566666a0fa8debbfa36e07d8dfdcc77b76aa05bf1b9a5298ca3",
+      "sha256": "b344b4878dfe2d6d50b47da48b859a2b4abab513971223e64f9e3a16bbff9709",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13612,7 +13612,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "d11cff663cc66063c38fa0644a845816ed41adc3719ef372e4bd5d66c87fb053",
+      "sha256": "fd0d77fb40eef90763618c7d0b911adb18c804380b309dc8c3c5b324cf3118a3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16764,7 +16764,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "46e05821cdc35404b3e2d2b6dd5146c741e7447dc92066534cbee3e2c7f0e72f"
+      "owner_utf8_lf_sha256": "2c95cfee8d5af0efa978b435abde36ccd5564ac3c4db459b1d7226d6e59365e3"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -16812,7 +16812,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "46e05821cdc35404b3e2d2b6dd5146c741e7447dc92066534cbee3e2c7f0e72f"
+      "owner_utf8_lf_sha256": "2c95cfee8d5af0efa978b435abde36ccd5564ac3c4db459b1d7226d6e59365e3"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",

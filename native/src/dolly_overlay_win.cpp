@@ -1071,6 +1071,12 @@ void render_overlay(IDXGISwapChain* chain) {
         return;
     }
     const bool draw_loading = panel_ui.shader_notice_visible(state);
+    {
+        static const auto collab_clock_start = std::chrono::steady_clock::now();
+        const double collab_now = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - collab_clock_start).count();
+        panel_ui.tick_collab_timeline(state, collab_now);
+    }
     if (!state.enabled && !draw_loading) {
         panel_ui.cancel_position_graph();
         clear_pending_input();

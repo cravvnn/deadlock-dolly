@@ -74,6 +74,9 @@ public:
     void cancel_position_graph() noexcept;
     // The Kara overlay (Classic top rail and Unified Studio).
     void draw_rail(const EditorSnapshot& state, ImTextureID background = 0);
+    // Keep Collab timeline mirroring/publication ticking even while the overlay
+    // is unfocused (when draw_rail is skipped), using a monotonic clock.
+    void tick_collab_timeline(const EditorSnapshot& state, double now_seconds);
     bool rail_enabled() const noexcept { return true; }
     bool rail_drawers_open() const noexcept {
         return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open() ||
@@ -1332,6 +1335,7 @@ private:
         float net_playhead = -1.0f;
         bool net_playing = false;
         double net_at = 0.0;
+        bool external_clock = false;
     } collab_tl_{};
     std::uint32_t collab_drag_uid_ = 0;   // the soft lock this editor holds (0 none)
     CollabDrawn collab_drawn_{};
@@ -1350,9 +1354,11 @@ private:
     // window, above the gizmo and light helper lines.
     void draw_collab_presence(const EditorSnapshot& state, int pass);
     void update_collab_drag_lock(const EditorSnapshot& state);
-    // Once per frame (draw_rail): publish this editor's Anim playback to the
-    // room, or drive the Anim clock from the followed peer's timeline.
+    // Once per frame (draw_rail or tick_collab_timeline): publish this editor's
+    // Anim playback to the room, or drive the Anim clock from the followed
+    // peer's timeline.
     void update_collab_timeline(const EditorSnapshot& state);
+    void update_collab_timeline_at(const EditorSnapshot& state, double now);
     // The Anim dock's "Following <Name> . Viewing timeline" pill, centred
     // above the dock (`dock`: screen x0, y0, x1, y1); drawn while mirroring.
     void draw_collab_timeline_banner(const ImVec4& dock);

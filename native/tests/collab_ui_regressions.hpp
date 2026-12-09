@@ -603,8 +603,39 @@ static void collab_ui_regressions(const char* output) {
         dolly::editor_set_collab_snapshot_for_test(follow);
         observed_actions.clear();
         settle(30);
-        require(panel.collab_timeline_mirroring() && sr::anim_clock_stub.scrubbing,
-                "Collab: the Anim clock does not mirror Alex's timeline");
+        require(panel.collab_timeline_mirroring() && sr::anim_clock_stub.scrubbing &&
+                    sr::anim_clock_stub.fx_active,
+                "Collab: the Anim clock does not mirror Alex's playing timeline");
+        // Pausing the followed peer keeps the held mirrored playhead for poses/camera,
+        // but disables Stage FX so particles do not start or loop while paused.
+        follow->peers[1].timeline_flags &= ~dolly::kPeerTlPlaying;
+        settle(4);
+        require(panel.collab_timeline_mirroring() && sr::anim_clock_stub.scrubbing &&
+                    !sr::anim_clock_stub.fx_active,
+                "Collab: paused mirrored timeline kept Stage FX active");
+        // An unfocused overlay ticks collab timeline outside draw_rail too, so
+        // Play/Pause transitions stay synced without stealing window focus.
+        {
+            dolly::OverlayPanel bg_panel;
+            dolly::EditorSnapshot unfocused = snapshot;
+            unfocused.focused = false;
+            bg_panel.tick_collab_timeline(unfocused, 1.0);
+            require(bg_panel.collab_timeline_mirroring() && sr::anim_clock_stub.scrubbing &&
+                        !sr::anim_clock_stub.fx_active,
+                    "Collab: unfocused paused viewer kept Stage FX active");
+            follow->peers[1].timeline_flags |= dolly::kPeerTlPlaying;
+            bg_panel.tick_collab_timeline(unfocused, 1.05);
+            require(sr::anim_clock_stub.fx_active,
+                    "Collab: unfocused playing viewer did not enable Stage FX");
+            follow->peers[1].timeline_flags &= ~dolly::kPeerTlPlaying;
+            bg_panel.tick_collab_timeline(unfocused, 1.10);
+            require(!sr::anim_clock_stub.fx_active,
+                    "Collab: unfocused paused viewer did not stop Stage FX");
+        }
+        follow->peers[1].timeline_flags |= dolly::kPeerTlPlaying;
+        settle(4);
+        require(sr::anim_clock_stub.fx_active,
+                "Collab: resuming mirrored playback did not re-enable Stage FX");
         require(sr::anim_clock_stub.time > 2.4 && sr::anim_clock_stub.time < 3.6,
                 "Collab: the mirrored clock is not near Alex's playhead");
         require(collab_ops(dolly::kCollabOpSetLocalPlayback).empty(),

@@ -391,7 +391,8 @@ void set_shot_clock(double shot_time) noexcept;
 // game thread rewinds before its next step, so no tick shows the end twice.
 void set_anim_playing(bool playing) noexcept;
 void set_anim_loop_range(bool active, double start, double end) noexcept;
-void set_anim_scrub(double time, double duration_override = 0.0) noexcept;
+void set_anim_scrub(double time, double duration_override = 0.0,
+                    bool fx_active = true) noexcept;
 void clear_anim_scrub() noexcept;
 // Escape, a session change or a teardown: stop the dock's Play and drop a
 // scrub with no editor action. Never touches ImGui.
@@ -404,7 +405,8 @@ struct AnimClock {
     bool running = false;
     double time = 0.0;       // timeline seconds
     bool playing = false;    // the dock's Play
-    bool scrubbing = false;  // a live scrub holds the time
+    bool scrubbing = false;  // a live scrub (or collab mirror) holds the time
+    bool fx_active = false;  // Stage FX cues may run (playing, live scrub, shot, replay)
     bool shot = false;       // a camera path drives it (shot seconds)
     bool replay = false;     // a moving replay drives it
     bool loop = true;

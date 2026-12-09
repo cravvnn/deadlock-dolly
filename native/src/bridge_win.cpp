@@ -1113,7 +1113,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             const auto clock = scene_sandbox_runtime::anim_clock();
             stage_fx_runtime::on_frame(
                 clock.time,
-                clock.active && (clock.playing || clock.scrubbing || clock.shot || clock.replay),
+                clock.active && clock.fx_active,
                 gDemoSeeking.load(std::memory_order_relaxed));
         }
     } tick_sandbox;

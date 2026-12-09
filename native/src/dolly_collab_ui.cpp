@@ -430,11 +430,21 @@ void set_collab_follow_tau(float seconds) noexcept {
 // eased toward each new one, so the timeline plays at the display's own
 // frame rate with no 10 Hz stutter. Stopping hands the clock back where the
 // ride ended.
+void OverlayPanel::tick_collab_timeline(const EditorSnapshot& state, double now_seconds) {
+    collab_tl_.external_clock = true;
+    update_collab_timeline_at(state, now_seconds);
+}
+
 void OverlayPanel::update_collab_timeline(const EditorSnapshot& state) {
+    if (collab_tl_.external_clock)
+        return;
+    update_collab_timeline_at(state, ImGui::GetTime());
+}
+
+void OverlayPanel::update_collab_timeline_at(const EditorSnapshot& state, double now) {
     auto& m = collab_tl_;
     const auto snap = editor_collab_snapshot();
-    const bool connected = snap && snap->connected() && state.stage;
-    const double now = ImGui::GetTime();
+    const bool connected = state.enabled && snap && snap->connected() && state.stage;
     const CollabPeer* followed =
         connected && snap->mirroring_timeline() ? snap->find(snap->follow_peer_id) : nullptr;
     const bool mirror = followed && !followed->self() &&
@@ -495,7 +505,11 @@ void OverlayPanel::update_collab_timeline(const EditorSnapshot& state) {
         else
             m.mirror_time += drift * (1.0 - std::exp(-dt / (playing ? 0.3 : 0.06)));
         m.mirror_time = wrap(m.mirror_time);
-        sr::set_anim_scrub(m.mirror_time, duration > 0.0 ? duration : std::max(m.mirror_time, 1.0));
+        // Only run Stage FX cues while the followed peer is actually playing,
+        // so paused viewers do not spawn or loop particles when the host adds
+        // or selects a cue at the held playhead.
+        sr::set_anim_scrub(m.mirror_time,
+                           duration > 0.0 ? duration : std::max(m.mirror_time, 1.0), playing);
         return;
     }
     // Leading: publish this editor's own playback and clean-view (Guides off)

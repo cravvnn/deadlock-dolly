@@ -1108,15 +1108,20 @@ void submit_timeline(std::shared_ptr<const anim::Timeline>) noexcept {}
 void set_shot_clock(double) noexcept {}
 bool anim_loop_range_active_stub = false;
 double anim_loop_in_stub = 0.0, anim_loop_out_stub = 0.0;
-void set_anim_playing(bool playing) noexcept { anim_clock_stub.playing = playing; }
+void set_anim_playing(bool playing) noexcept {
+    anim_clock_stub.playing = playing;
+    anim_clock_stub.fx_active = playing || anim_clock_stub.shot || anim_clock_stub.replay;
+}
 void set_anim_loop_range(bool active, double start, double end) noexcept {
     anim_loop_range_active_stub = active;
     anim_loop_in_stub = start;
     anim_loop_out_stub = end;
 }
-void set_anim_scrub(double time, double duration_override) noexcept {
+void set_anim_scrub(double time, double duration_override, bool fx_active) noexcept {
     ++anim_scrub_sets;
     anim_clock_stub.scrubbing = true;
+    anim_clock_stub.fx_active = anim_clock_stub.playing || fx_active || anim_clock_stub.shot ||
+                                anim_clock_stub.replay;
     anim_clock_stub.time = time;
     if (duration_override > 0.0)
         anim_clock_stub.duration = duration_override;
@@ -1124,10 +1129,12 @@ void set_anim_scrub(double time, double duration_override) noexcept {
 void clear_anim_scrub() noexcept {
     ++anim_scrub_clears;
     anim_clock_stub.scrubbing = false;
+    anim_clock_stub.fx_active = anim_clock_stub.playing || anim_clock_stub.shot ||
+                                anim_clock_stub.replay;
 }
 void clear_anim_overrides() noexcept {
     ++anim_override_clears;
-    anim_clock_stub.playing = anim_clock_stub.scrubbing = false;
+    anim_clock_stub.playing = anim_clock_stub.scrubbing = anim_clock_stub.fx_active = false;
 }
 AnimClock anim_clock() noexcept { return anim_clock_stub; }
 // Onion-skin ghosts the overlay reads back (null unless a test sets them) and
