@@ -30,8 +30,9 @@ type Options struct {
 	History int
 }
 
-// DefaultOptions keep a 3-record lead and 16 records of history.
-var DefaultOptions = Options{Lead: 3, History: 16}
+// DefaultOptions keep an 8-record lead (covering CDemoPlayer's 4-tick lookahead peek with
+// headroom) and 32 records of history for seek rewinds.
+var DefaultOptions = Options{Lead: 8, History: 32}
 
 // StripMessages are the packet messages a live stream never carries: raw player input.
 var StripMessages = map[int32]bool{index.MsgUserCmds: true}
