@@ -984,6 +984,7 @@ static bool read_demo(DemoState& result, bool stream_view = true) noexcept {
     return true;
 }
 #include "native_minimap_win.hpp"
+#include "native_clock_drift_win.hpp"
 static bool same_demo(const char* expected, const char* actual) noexcept {
     auto basename = [](const char* s) {
         const char* b = s;
@@ -2576,6 +2577,7 @@ static DWORD WINAPI worker(void*) {
                            "The replay minimap guard could not be verified; restart with a compatible Dolly build.");
             return 0;
         }
+        install_clock_drift_guard(engine);
         // Follow owns its reviewed correction independently of the core camera.
         // Failed/partially installed callbacks remain resident pass-through;
         // the editor must refuse Follow before any rig/target writes.

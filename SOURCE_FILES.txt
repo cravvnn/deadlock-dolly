@@ -1292,6 +1292,7 @@ native/src/dolly_weather_view_dx11.cpp
 native/src/dolly_wind_fluid_dx11.cpp
 native/src/dolly_zstd_lz4.hpp
 native/src/native_camera_view.hpp
+native/src/native_clock_drift_win.hpp
 native/src/native_effects_win.hpp
 native/src/native_feature_status_win.hpp
 native/src/native_follow_anchor_win.hpp
