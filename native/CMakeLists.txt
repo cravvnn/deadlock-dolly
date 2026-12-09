@@ -37,6 +37,12 @@ if(BUILD_TESTING)
     add_executable(replay_events_tests tests/replay_events_tests.cpp)
     target_include_directories(replay_events_tests PRIVATE include)
     add_test(NAME native_replay_events_tests COMMAND replay_events_tests)
+    add_executable(replay_stream_tests tests/replay_stream_tests.cpp src/dolly_replay_stream.cpp)
+    target_include_directories(replay_stream_tests PRIVATE include)
+    if(MSVC)
+        target_compile_options(replay_stream_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_replay_stream_tests COMMAND replay_stream_tests)
     add_executable(reviewed_contract_tests tests/reviewed_contract_tests.cpp)
     target_include_directories(reviewed_contract_tests PRIVATE include src)
     add_test(NAME native_reviewed_contract_tests COMMAND reviewed_contract_tests)
@@ -252,7 +258,8 @@ if(WIN32)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp src/dolly_prop_runtime.cpp
-        src/dolly_scene_sandbox_runtime_win.cpp src/dolly_stage_fx_runtime_win.cpp)
+        src/dolly_scene_sandbox_runtime_win.cpp src/dolly_stage_fx_runtime_win.cpp
+        src/dolly_replay_stream.cpp src/dolly_replay_stream_win.cpp)
     set(DOLLY_ASSET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
     set(DOLLY_NATIVE_ASSET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/assets")
     configure_file(src/dolly_overlay_assets.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dolly_overlay_assets.rc" @ONLY)
@@ -288,7 +295,8 @@ if(WIN32)
         set_tests_properties(native_module_residency_tests PROPERTIES TIMEOUT 10)
         add_executable(bridge_smoke tests/bridge_smoke.cpp src/dolly_confetti.cpp
             src/dolly_prop_runtime.cpp src/dolly_scene_sandbox_runtime_win.cpp
-            src/dolly_stage_fx_runtime_win.cpp)
+            src/dolly_stage_fx_runtime_win.cpp src/dolly_replay_stream.cpp
+            src/dolly_replay_stream_win.cpp)
         target_compile_definitions(bridge_smoke PRIVATE NOMINMAX)
         target_include_directories(bridge_smoke PRIVATE include)
         target_link_libraries(bridge_smoke PRIVATE dolly_path dolly_scene_sandbox dolly_clip_service dolly_overlay minhook bcrypt shell32)

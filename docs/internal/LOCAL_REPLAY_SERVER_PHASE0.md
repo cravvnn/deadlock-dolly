@@ -683,5 +683,55 @@ The Phase 0 audit above is confirmed **GO** on Option A2-Demo (`IDemoBuffer*` po
 6. **Authoritative `replay_tick` / `replay_time` in `bridge_win.cpp` + thread check.**
    - Because `CDemoPlayer` sees a monotonic `server_tick` while the replay jumps arbitrarily, `bridge_win.cpp` must publish `(replay_tick, replay_time)` from the `DollyReplayServer` SHM frame header (not `CDemoPlayer::GetDemoTick()`) whenever Fast Replay Mode is active, keeping camera splines, weather hero tracks (`DLYTRK03`), kill markers and the Studio playhead aligned to true match time.
    - Before Phase 2 pointer-swap implementation, verify statically that `CDemoPlayer::InternalReadPacket` (`0x2b240`) and `0x2ca60` run exclusively on the game main thread (no async prefetch worker calling `IDemoBuffer`).
+     - **Result (static, `engine2.dll` 6899, read-only):** `0x2b240` has exactly one caller, `CDemoPlayer` slot 22 (`0x2b1b0`, ReadPacket). `0x2ca60` is called only from inside `0x2b240` (`0x2b86c`) and from `CDemoPlayer` slot 24 (`0x2c8a0`). Neither function, nor slots 22/24, is referenced as data anywhere except the `CDemoPlayer` vtable (`0x4d8f38`, `0x4d8f48`): no `lea` of their addresses, no job, thread-pool or callback registration. Slots 22 and 24 are called virtually from `CNetworkGameClient` slot 22 (`0x63c20`) and from the broadcast path `0x10e170` (reached from a `CNetworkClientService` method, `0x1ce5b0`). `0x63c20` is called only from `0x1d1c90` and `0x1d1f20`, which `0x1cfd50` registers as the `CNetworkClientService` `OnClientAdvanceTick` / `OnClientPostAdvanceTick` listeners. All `IDemoBuffer` reads therefore happen on the client tick that also applies the decoded packets. Nothing prefetches the buffer asynchronously. The bridge swaps the pointer from its worker thread only while the player is paused and the read queue is empty (`[+0x1f8] == -1`), using one CAS.
+     - The header reader also uses slot 5 (`SeekGet`): it skips an unknown command's payload with a relative seek of its size (`dl=0`). `DollyStreamBuffer` allows forward seeks inside the current record and refuses (and counts) backward ones.
    - For Phase 1 manual parity signoff in Deadlock (client build 6899), generate the Micro-Demo from a replay build that Deadlock 6899 already opens cleanly via `playdemo`.
 
+## 7. Phase 2: live stream (implemented, not yet run in game)
+
+| Piece | Where |
+|---|---|
+| Ring and pipe ABI | `native/replay_server/internal/ipc/ring.go`, `protocol.go`; `native/include/dolly_replay_stream.hpp` (static-asserted); `dolly/replay_stream.py` (`HEADER`) |
+| Session (seek, play, pause, step, loop, filter, export) | `native/replay_server/internal/stream/session.go`; encoder in `internal/microdemo/live.go` |
+| CLI | `DollyReplayServer serve <in.dem> --pid <pid> --stub <stub.dem> [--pipe] [--shm]`; built by `tools/build_replay_server.py` |
+| Stream buffer and gate | `native/src/dolly_replay_stream.cpp` (portable), `native/src/dolly_replay_stream_win.cpp` (mapping, swap, restore), `native/src/bridge_win.cpp` (poll, clock) |
+| Profile | `engine.replay_stream` in `native/profiles/deadlock-2026-12-06-6899-complete.json`, generated into `native/include/dolly_replay_stream_generated.hpp` |
+
+**Shared memory** `Local\DollyReplayRing_<pid>`: a 4096-byte header (layout in `ring.go`) followed by an 8 MiB power-of-two ring. `write_pos` and `read_pos` are monotonic byte offsets. Each record is a 24-byte envelope `{total_bytes, server_tick, replay_tick, replay_time_bits, seek_seq, flags}` plus the framed PBDEMS2 record, padded to 8 bytes. The consumer copies a record and commits it with a CAS on `read_pos`. The server discards unread records by CAS-ing `read_pos` up to `write_pos` and bumping `ring_generation`. Every record ends up either handed or discarded, so `handed_server_tick` is exact without a lock.
+
+**Stub**: the signon is copied verbatim, except `server_start_tick = base = max(last_tick + offset + 6400, 64000)`. For `143834373.dem` the base is 114,293, so every seek moves time forward. The opening frame at replay tick 0 (`DEM_Packet` + `DEM_FullPacket`) follows, then 15 s of idle ticks (`net_Tick` + empty delta).
+
+**Attach**: the bridge publishes the original buffer's `TellGet` (`[[buffer+8]+0x10]`) and the demo tick, then sets `stream_attached`. The server maps that offset to the last stub packet read, which gives `handed_server_tick` and the next demo tick.
+
+**Seek**:
+1. Discard unread records.
+2. Rewind the encoder to the snapshot taken after the last claimed record: string tables, particle mirror, time shift and template are restored, and entities are rebuilt with `StateAt`.
+3. Emit one diff at `handed_server_tick + 1` with `delta_from = handed_server_tick`.
+
+Related cases:
+- Pause discards the lead the same way.
+- A filter change re-sends the current tick, filtering each side with its own mask.
+- Loops are emitted in order without a discard.
+- Only `svc_UserCmds` is stripped from packets.
+
+**Empty ring**: `DollyStreamBuffer` returns an empty `DEM_Packet` one demo tick after the last one it handed and increments `stall_count`. The packet carries no server tick. The server stamps later records after `handed_demo_tick`, so the player's tick gate keeps pacing them.
+
+**Swap gate** (`check_swap`). The pointer is swapped only when all of these hold:
+- The ring is armed and was never attached or detached before.
+- The engine hash has a compiled profile.
+- The player has the `CDemoPlayer` vtable.
+- The demo name equals the stub name.
+- The player is paused.
+- The `[player+0x48]` vtable is `CDiskDemoBuffer` or `CRealMemoryDemoBuffer`.
+- The read queue is empty.
+- The 89 header-reader bytes at `0x2ca90` match.
+
+The swap is one CAS on `[player+0x48]`. The result goes to `client_status`.
+
+**Teardown**: `CDemoFile::Close` calls slot 0 on the stream. It forwards the deleting destructor, with the engine's flags, to the saved original exactly once and marks the stream closed. The static stream object is never freed. The bridge restores the pointer itself only while the player is paused (server closing, bridge teardown). If the server dies during playback, the stream keeps serving stall records until the demo is stopped.
+
+**Not yet verified in game**:
+- the swap itself
+- `TellGet` being an absolute file offset for `CDiskDemoBuffer`
+- the packet path accepting the stall record
+- read-ahead depth (R7)

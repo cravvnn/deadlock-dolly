@@ -51,6 +51,7 @@
 // shadow the real global `dolly` and make dolly::... ambiguous (MSVC C2872).
 #include "dolly_pattern_scan.hpp"
 #include "dolly_sound_capture.hpp"
+#include "dolly_replay_stream.hpp"
 
 namespace {
 using namespace dolly;
@@ -144,6 +145,8 @@ constexpr EngineLayout kEngine6866Layout{0x5b9430, 0x4d8e88, 0x4e37c0, 0x2d560, 
 // Build 6864: every reviewed accessor, both tables and the demo pointer kept their RVAs.
 constexpr EngineLayout kEngine6861Layout{0x5b8430, 0x4d7e88, 0x4e27f0, 0x2d560, 0x73290, 0x34e70, 0x28b10, 0x34eb0, 0x732e0};
 EngineLayout gEngineLayout = kLegacyEngineLayout;
+// The reviewed engine.replay_stream profile of the running engine2.dll, or null.
+const dolly::replay_stream::EngineProfile* gReplayStreamProfile = nullptr;
 // Movie-audio capture stays reviewed per exact engine identity. A published
 // definitions entry cannot widen it.
 bool gReviewedMovieAudioEngine = false;
@@ -941,6 +944,17 @@ static bool read_demo(DemoState& result) noexcept {
         if (!read_value(globals + gCompat.render_fraction, fraction) ||
             !replay_view_time(result.tick, fraction, interval, result.time))
             return false;
+    }
+    // While the live replay stream is swapped in, CDemoPlayer counts the stream's
+    // monotonic server ticks. Match time is the replay tick of the record it is reading.
+    std::uint32_t stream_tick = 0;
+    double stream_time = 0;
+    if (dolly::replay_stream::win::active_clock(stream_tick, stream_time)) {
+        result.tick = static_cast<int>(stream_tick);
+        result.time = stream_time;
+        float fraction = 0;
+        if (gCompat.render_fraction && read_value(globals + gCompat.render_fraction, fraction))
+            replay_view_time(result.tick, fraction, interval, result.time);
     }
     result.interval = interval;
     return true;
@@ -2381,7 +2395,39 @@ static unsigned admit_control(const ControlHeader& control,
 }
 // Both worker exits hand everything back: relief cvars, editor input and
 // cursor, the viewer and media mappings, and any running recording.
+// Inputs for the live replay stream gate, read on the worker thread.
+static void replay_stream_inputs(dolly::replay_stream::win::PollInputs& in, DemoState& state) noexcept {
+    in.profile = gReplayStreamProfile;
+    in.engine = gEngine;
+    in.read = &read_memory;
+    std::uintptr_t demo = 0, table = 0;
+    if (!gEngine || !read_value(gEngine + gEngineLayout.demo_global, demo) ||
+        !read_value(demo, table) || table != gEngine + gEngineLayout.demo_table)
+        return;
+    in.player = demo;
+    if (!read_demo(state))
+        return;
+    in.playing = state.playing;
+    in.paused = state.paused;
+    in.demo_name = state.name;
+    in.demo_tick = state.tick;
+}
+static void replay_stream_poll() noexcept {
+    if (!dolly::replay_stream::win::interested())
+        return;
+    dolly::replay_stream::win::PollInputs in;
+    DemoState state;
+    replay_stream_inputs(in, state);
+    dolly::replay_stream::win::poll(in);
+}
+static void replay_stream_release() noexcept {
+    dolly::replay_stream::win::PollInputs in;
+    DemoState state;
+    replay_stream_inputs(in, state);
+    dolly::replay_stream::win::release(in.player, in.playing && in.paused);
+}
 static void release_worker_session() noexcept {
+    replay_stream_release();
     player_capture::set_stage_hidden_handle(0);
     seek_relief_release();
     editor_worker_tick(gMemory, false);
@@ -2438,6 +2484,11 @@ static DWORD WINAPI worker(void*) {
         }
         gClient = reinterpret_cast<std::uintptr_t>(client);
         gEngine = reinterpret_cast<std::uintptr_t>(engine);
+        // The live replay stream swap is admitted only on an engine2.dll whose
+        // engine.replay_stream block was reviewed; published definitions cannot add one.
+        for (const auto& profile : dolly::replay_stream::kEngineProfiles)
+            if (module_matches(engine, profile.sha256, profile.image_size))
+                gReplayStreamProfile = &profile;
         gCompat = resolve_client_profile(client, true, &gRemoteDefinitions);
         if (!gCompat.resolved) {
             startup_status(
@@ -2767,6 +2818,7 @@ static DWORD WINAPI worker(void*) {
                 }
             }
             publish_picker_result();
+            replay_stream_poll();
             Sleep(5);
         }
     } catch (...) {

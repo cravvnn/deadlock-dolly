@@ -59,7 +59,7 @@ type Report struct {
 type writer struct {
 	ix  *index.Index
 	opt Options
-	out *demofile.Writer
+	out recordWriter
 	rt  *rebase.Table
 	enc entity.Encoder
 	dec entity.Decoder
@@ -73,17 +73,50 @@ type writer struct {
 	clientBase *index.Baselines
 	parts      *particles.Client
 	keep       func(*entity.Entity) bool
-	serverBase uint32
-	offset     uint32
-	lastServer uint32
-	rep        Report
-	pending    [][]byte
-	pk         demofile.PacketWriter
+	// hide is the mask of classes the client must not see; clientHide is the mask the
+	// client's current entities were sent under, which differs after a filter change.
+	hide, clientHide index.Mask
+	stripMsgs        map[int32]bool
+	serverBase       uint32
+	offset           uint32
+	lastServer       uint32
+	rep              Report
+	pending          [][]byte
+	pk               demofile.PacketWriter
 	// tmpl carries the header fields of the last source PacketEntities.
 	tmpl *protocol.CSVCMsg_PacketEntities
 	// held is the shift of the time values the client holds.
 	held int32
 	err  error
+}
+
+// recordWriter receives demo records: a file for micro-demos, memory for the live stream.
+type recordWriter interface {
+	Write(kind int32, tick uint32, payload []byte) (int64, error)
+}
+
+// setHide selects the classes later frames leave out.
+func (w *writer) setHide(m index.Mask) {
+	w.hide = m
+	w.keep = nil
+	if m != 0 {
+		ix := w.ix
+		w.keep = func(e *entity.Entity) bool { return !ix.Masks.Hidden(e.Class.ID, m) }
+	}
+}
+
+// filtered returns st without the entities hidden under mask m. Entities are shared.
+func (w *writer) filtered(st *entity.State, m index.Mask) *entity.State {
+	if m == 0 {
+		return st
+	}
+	out := &entity.State{Schema: st.Schema, Baselines: st.Baselines, Ents: make([]*entity.Entity, len(st.Ents))}
+	for i, e := range st.Ents {
+		if e != nil && !w.ix.Masks.Hidden(e.Class.ID, m) {
+			out.Ents[i] = e
+		}
+	}
+	return out
 }
 
 // view returns st with the client's baselines, for encoding creates.
@@ -125,7 +158,9 @@ func Write(ix *index.Index, opt Options) (*Report, error) {
 	}
 	w.serverBase = uint32(base)
 	if opt.Strip {
-		w.keep = func(e *entity.Entity) bool { return !ix.Masks.Hidden(e.Class.ID, index.Strip) }
+		w.setHide(index.Strip)
+		w.clientHide = index.Strip
+		w.stripMsgs = index.StripMessages
 	}
 	out, err := demofile.Create(opt.Out)
 	if err != nil {
@@ -203,7 +238,7 @@ func (w *writer) run() (demofile.Header, error) {
 	for t := uint32(1); t <= opt.Ticks; t++ {
 		if opt.Jump != nil && t == opt.Jump.At {
 			src.close()
-			if err := w.jump(t, opt.Jump.To); err != nil {
+			if err := w.jump(t, opt.Jump.To, true); err != nil {
 				return demofile.Header{}, err
 			}
 			replay = opt.Jump.To
@@ -536,7 +571,7 @@ func (w *writer) tick(t, r uint32, src *source) error {
 }
 
 func (w *writer) message(t uint32, sh rebase.Shift, m demofile.Message) error {
-	if w.opt.Strip && index.StripMessages[m.Kind] {
+	if w.stripMsgs[m.Kind] {
 		return nil
 	}
 	switch m.Kind {
@@ -619,7 +654,7 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 	}
 	w.setTemplate(pe)
 	out := ops
-	if w.opt.Strip {
+	if w.hide != 0 {
 		out = make([]entity.Op, 0, len(ops))
 		for _, op := range ops {
 			cur := w.state.Ents[op.Index]
@@ -627,13 +662,13 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 			if class == nil && cur != nil {
 				class = cur.Class
 			}
-			if class == nil || !w.ix.Masks.Hidden(class.ID, index.Strip) {
+			if class == nil || !w.ix.Masks.Hidden(class.ID, w.hide) {
 				out = append(out, op)
 				continue
 			}
 			w.rep.Stripped++
 			// A hidden entity replacing a visible one: the client must drop the old one.
-			if op.Cmd == entity.CmdCreate && cur != nil && cur.Active && !w.ix.Masks.Hidden(cur.Class.ID, index.Strip) {
+			if op.Cmd == entity.CmdCreate && cur != nil && cur.Active && !w.ix.Masks.Hidden(cur.Class.ID, w.hide) {
 				out = append(out, entity.Op{Index: op.Index, Cmd: entity.CmdDelete})
 			}
 		}
@@ -641,7 +676,7 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 	switch {
 	case w.opt.OmitNonTransmitted:
 		pe.NonTransmittedEntities = nil
-	case w.opt.Strip && pe.NonTransmittedEntities != nil:
+	case w.hide != 0 && pe.NonTransmittedEntities != nil:
 		if pe.NonTransmittedEntities, err = w.filterNonTransmitted(pe.NonTransmittedEntities); err != nil {
 			return err
 		}
@@ -729,7 +764,7 @@ func (w *writer) filterNonTransmitted(nt *protocol.CSVCMsg_PacketEntitiesNonTran
 	}
 	out := list[:0]
 	for _, e := range list {
-		if x := w.state.Ents[e.Index]; x != nil && w.ix.Masks.Hidden(x.Class.ID, index.Strip) {
+		if x := w.state.Ents[e.Index]; x != nil && w.ix.Masks.Hidden(x.Class.ID, w.hide) {
 			continue
 		}
 		out = append(out, e)
@@ -739,7 +774,7 @@ func (w *writer) filterNonTransmitted(nt *protocol.CSVCMsg_PacketEntitiesNonTran
 
 // jump moves the client from the current state to replay tick to, as a seek would: string
 // tables, an entity delta with snapping, particle teardown now and re-emission next tick.
-func (w *writer) jump(t, to uint32) error {
+func (w *writer) jump(t, to uint32, snapJump bool) error {
 	ix := w.ix
 	tg, err := ix.StateAt(to)
 	if err != nil {
@@ -765,12 +800,15 @@ func (w *writer) jump(t, to uint32) error {
 		return err
 	}
 	// Unchanged values still hold the old shift, and creates must shift baseline times.
-	dopt := entity.DiffOptions{Keep: w.keep, Snap: true}
+	// Each side is filtered by its own mask, so a filter change deletes newly hidden
+	// entities and creates newly shown ones.
+	dopt := entity.DiffOptions{Snap: snapJump}
 	if sh.Ticks != w.held || sh.Ticks != 0 {
 		dopt.Resend = w.rt.Resend()
 	}
 	w.held = sh.Ticks
-	ops, err := entity.Diff(w.state, w.view(tg.State), dopt)
+	ops, err := entity.Diff(w.filtered(w.state, w.clientHide), w.filtered(w.view(tg.State), w.hide), dopt)
+	w.clientHide = w.hide
 	if err != nil {
 		return err
 	}

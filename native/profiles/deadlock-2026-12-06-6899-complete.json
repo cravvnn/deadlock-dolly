@@ -236,7 +236,42 @@
     "validated_by": "6899 offline: twelve named slot/body proofs and independently mapped globals against retained 6897 binary; no live qualification yet.",
     "notes": [
       "All twelve named getters and required globals independently relocated."
-    ]
+    ],
+    "replay_stream": {
+      "review": "static, engine2.dll build 6899; see docs/internal/LOCAL_REPLAY_SERVER_PHASE0.md",
+      "demo_player_file_offset": "0x20",
+      "demo_file_buffer_offset": "0x28",
+      "demo_buffer_vtables": {
+        "disk": "0x526eb8",
+        "memory": "0x526f38"
+      },
+      "demo_buffer_slots": {
+        "is_initialized": 2,
+        "is_valid": 3,
+        "seek_get": 5,
+        "tell_get": 7,
+        "tell_max": 8,
+        "get": 10,
+        "get_varint32": 12,
+        "count": 15
+      },
+      "demo_buffer_tell_get": {
+        "buffer": "0x8",
+        "get": "0x10"
+      },
+      "demo_player_read_queue": {
+        "size": "0x1ec",
+        "data": "0x1f0",
+        "read": "0x1f8",
+        "write": "0x1fc"
+      },
+      "demo_player_end_tick": "0x224",
+      "proof": {
+        "read_header_fn": "0x2ca60",
+        "offset": "0x30",
+        "bytes": "488b4b48418bec4885c97419488b01ff501084c0740f488b4b48488b01ff5038448bf8eb03458bfc488b4b484885c90f8442050000488b01ff501084c00f8434050000488b4b48488b01ff5038488b4b488bf0488b11ff5260"
+      }
+    }
   },
   "tier0": {
     "sha256": "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e",

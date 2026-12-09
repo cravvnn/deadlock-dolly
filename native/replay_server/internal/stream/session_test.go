@@ -1,0 +1,372 @@
+package stream_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"unsafe"
+
+	"github.com/paralin/s2replay/protocol"
+
+	"dolly/replay_server/internal/demofile"
+	"dolly/replay_server/internal/entity"
+	"dolly/replay_server/internal/index"
+	"dolly/replay_server/internal/ipc"
+	"dolly/replay_server/internal/microdemo"
+	"dolly/replay_server/internal/stream"
+	"dolly/replay_server/internal/testdemo"
+)
+
+// client plays the stub like the game, then consumes ring records like DollyStreamBuffer.
+type client struct {
+	t        *testing.T
+	ix       *index.Index
+	ring     *ipc.Ring
+	sess     *stream.Session
+	pl       *index.Player
+	server   uint32 // server tick the client holds
+	replay   uint32
+	records  int
+	lastDemo uint32
+}
+
+func newClient(t *testing.T, idle uint32, swapAfter int) *client {
+	ix := testdemo.Index(t)
+	live, err := microdemo.NewLive(ix, microdemo.LiveOptions{IdleTicks: idle, StripMessages: stream.StripMessages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(live.Close)
+	path := filepath.Join(t.TempDir(), "stub.dem")
+	stub, err := live.WriteStub(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.Base != microdemo.LiveBase(ix) || stub.IdleTicks != idle || len(stub.Marks) != int(idle)+1 {
+		t.Fatalf("stub: base %d, %d idle, %d marks", stub.Base, stub.IdleTicks, len(stub.Marks))
+	}
+	capacity := uint64(8 << 20)
+	words := make([]uint64, ipc.Size(capacity)/8)
+	mem := unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), len(words)*8)
+	ring, err := ipc.Init(mem, capacity, ipc.Meta{TotalTicks: ix.LastTick, StubBaseTick: stub.Base, StubName: "stub.dem"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := stream.New(ix, live, ring, stream.DefaultOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &client{t: t, ix: ix, ring: ring, sess: sess}
+	// Play the stub up to the swap point.
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	r, err := demofile.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg, err := index.ReadSignon(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg.Schema = ix.Signon.Schema
+	c.pl = index.NewPlayer(sg)
+	c.pl.OnEntities = c.onEntities
+	packets := 0
+	for packets <= swapAfter {
+		rec, err := r.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.pl.Apply(&rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Kind == demofile.Packet {
+			packets++
+			c.lastDemo = rec.Tick
+		}
+	}
+	if c.server != stub.Base+uint32(swapAfter) {
+		t.Fatalf("stub server tick %d, want %d", c.server, stub.Base+uint32(swapAfter))
+	}
+	ring.SimulateAttach(uint64(r.Offset()), c.lastDemo)
+	c.pump()
+	if !sess.Status().Attached {
+		t.Fatal("not attached")
+	}
+	return c
+}
+
+func (c *client) onEntities(rec *demofile.Record, e *index.Entities) error {
+	st := e.Msg.GetServerTick()
+	if !e.Full && c.server != 0 && uint32(e.Msg.GetDeltaFrom()) != c.server {
+		return fmt.Errorf("server tick %d: delta_from %d, client holds %d", st, e.Msg.GetDeltaFrom(), c.server)
+	}
+	if c.server != 0 && st != c.server+1 && !e.InFullPacket {
+		return fmt.Errorf("server tick %d after %d", st, c.server)
+	}
+	c.server = st
+	return nil
+}
+
+func (c *client) pump() {
+	if _, err := c.sess.Pump(); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *client) do(req ipc.Request) *ipc.Reply {
+	c.t.Helper()
+	rep := c.sess.Handle(&req, nil)
+	if !rep.OK {
+		c.t.Fatalf("%s: %s", req.Op, rep.Error)
+	}
+	return rep
+}
+
+// claim consumes up to n records and returns their envelopes.
+func (c *client) claim(n int) []ipc.Envelope {
+	c.t.Helper()
+	var out []ipc.Envelope
+	for len(out) < n {
+		env, frame, ok := c.ring.Claim()
+		if !ok {
+			c.pump()
+			if env, frame, ok = c.ring.Claim(); !ok {
+				break
+			}
+		}
+		cmd, tick, off, err := ipc.ParseFrameHeader(frame)
+		if err != nil || cmd != demofile.Packet {
+			c.t.Fatalf("frame: cmd %d, %v", cmd, err)
+		}
+		if tick <= c.lastDemo {
+			c.t.Fatalf("demo tick %d after %d", tick, c.lastDemo)
+		}
+		c.lastDemo = tick
+		rec := demofile.Record{Kind: cmd, Tick: tick, Payload: frame[off:]}
+		if err := c.pl.Apply(&rec); err != nil {
+			c.t.Fatalf("apply record %d: %v", c.records, err)
+		}
+		if c.server != env.ServerTick {
+			c.t.Fatalf("envelope server tick %d, packet %d", env.ServerTick, c.server)
+		}
+		c.checkStripped(rec.Payload)
+		c.replay = env.ReplayTick
+		c.records++
+		out = append(out, env)
+	}
+	return out
+}
+
+func (c *client) checkStripped(payload []byte) {
+	pkt := &protocol.CDemoPacket{}
+	if err := pkt.UnmarshalVT(payload); err != nil {
+		c.t.Fatal(err)
+	}
+	msgs, err := demofile.Messages(pkt.GetData(), nil)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.Kind == index.MsgUserCmds {
+			c.t.Fatal("svc_UserCmds reached the client")
+		}
+	}
+}
+
+// same compares the client's live entities with the replay at its replay tick.
+func (c *client) same(hide index.Mask) {
+	c.t.Helper()
+	tg, err := c.ix.StateAt(c.replay)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	shown := func(e *entity.Entity) bool {
+		return e != nil && e.Active && (hide == 0 || !c.ix.Masks.Hidden(e.Class.ID, hide))
+	}
+	bad := 0
+	for i := range tg.State.Ents {
+		a, b := c.pl.State.Ents[i], tg.State.Ents[i]
+		sa, sb := shown(a), shown(b)
+		if sa != sb || sa && (a.Class != b.Class || a.Serial != b.Serial) {
+			if bad < 5 {
+				c.t.Errorf("replay tick %d entity %d: client %v, replay %v", c.replay, i, sa, sb)
+			}
+			bad++
+		}
+	}
+	if bad > 0 {
+		c.t.Fatalf("%d entity mismatches at replay tick %d", bad, c.replay)
+	}
+}
+
+func u32(v uint32) *uint32 { return &v }
+func flag(v bool) *bool    { return &v }
+
+func TestLiveSession(t *testing.T) {
+	c := newClient(t, 640, 100)
+	st := c.sess.Status()
+	if st.HandedServerTick != microdemo.LiveBase(c.ix)+100 {
+		t.Fatalf("attached at %d", st.HandedServerTick)
+	}
+
+	// Forward seek while paused: one record, delta_from the stub tick the client holds.
+	rep := c.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(60000)})
+	res := rep.Seek.(*stream.SeekResult)
+	if res.DeltaFrom != c.server || res.ServerTick != c.server+1 {
+		t.Fatalf("seek delta_from %d server %d, client holds %d", res.DeltaFrom, res.ServerTick, c.server)
+	}
+	envs := c.claim(4)
+	if len(envs) != 1 || envs[0].Flags&ipc.RecordSeek == 0 || envs[0].SeekSeq != 1 || envs[0].ReplayTick != 60000 {
+		t.Fatalf("paused seek produced %d records", len(envs))
+	}
+	c.same(0)
+	t.Logf("forward seek %.1f ms, %d bytes", res.PlanMs, res.Bytes)
+
+	// Play keeps a short lead; consumed ticks follow the replay.
+	c.do(ipc.Request{Op: ipc.OpPlay, Seq: 2, Rate: 1})
+	c.pump()
+	if st := c.sess.Status(); st.Unread != stream.DefaultOptions.Lead {
+		t.Fatalf("lead %d", st.Unread)
+	}
+	envs = c.claim(64)
+	if len(envs) != 64 || envs[63].ReplayTick != 60064 {
+		t.Fatalf("play: %d records, last replay tick %d", len(envs), envs[len(envs)-1].ReplayTick)
+	}
+	c.same(0)
+
+	// Backward seek with unread records queued: they are discarded and the diff starts from
+	// the last claimed record.
+	c.pump()
+	if c.sess.Status().Unread == 0 {
+		t.Fatal("no speculative records to discard")
+	}
+	held := c.server
+	rep = c.do(ipc.Request{Op: ipc.OpSeek, Seq: 3, ReplayTick: u32(2000)})
+	res = rep.Seek.(*stream.SeekResult)
+	if res.DeltaFrom != held || c.sess.Status().Discarded == 0 {
+		t.Fatalf("backward seek delta_from %d, client holds %d", res.DeltaFrom, held)
+	}
+	envs = c.claim(1)
+	if envs[0].ReplayTick != 2000 || envs[0].Flags&ipc.RecordSeek == 0 {
+		t.Fatal("backward seek record")
+	}
+	c.same(0)
+	envs = c.claim(32)
+	if envs[31].ReplayTick != 2032 {
+		t.Fatalf("after backward seek at %d", envs[31].ReplayTick)
+	}
+	c.same(0)
+
+	// Pause drops the lead; step produces exactly the requested ticks.
+	c.do(ipc.Request{Op: ipc.OpPause, Seq: 4})
+	c.pump()
+	if st := c.sess.Status(); st.Unread != 0 || st.Playing {
+		t.Fatalf("paused with %d unread", st.Unread)
+	}
+	before := c.replay
+	c.do(ipc.Request{Op: ipc.OpStep, Seq: 5, Count: 2})
+	envs = c.claim(8)
+	if len(envs) != 2 || envs[1].ReplayTick != before+2 || envs[1].Flags&ipc.RecordStep == 0 {
+		t.Fatalf("step produced %d records", len(envs))
+	}
+	c.same(0)
+
+	// Filter: troopers disappear without a snap, then come back.
+	c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 6, HideMask: u32(uint32(index.Trooper | index.Neutral))})
+	envs = c.claim(4)
+	if len(envs) != 1 || envs[0].Flags&ipc.RecordFilter == 0 || envs[0].ReplayTick != c.replay {
+		t.Fatal("filter record")
+	}
+	c.same(index.Trooper | index.Neutral)
+	c.do(ipc.Request{Op: ipc.OpStep, Seq: 7, Count: 3})
+	c.claim(3)
+	c.same(index.Trooper | index.Neutral)
+	c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 8, HideMask: u32(0)})
+	c.claim(1)
+	c.same(0)
+
+	// Loop: playback wraps from out back to in.
+	in := c.replay + 10
+	c.do(ipc.Request{Op: ipc.OpSetLoop, Seq: 9, InTick: in, OutTick: in + 20, Enabled: flag(true)})
+	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 10, ReplayTick: u32(in)})
+	c.do(ipc.Request{Op: ipc.OpPlay, Seq: 11})
+	envs = c.claim(50)
+	loops := 0
+	for _, e := range envs {
+		if e.ReplayTick < in || e.ReplayTick > in+20 {
+			t.Fatalf("replay tick %d outside the loop", e.ReplayTick)
+		}
+		if e.Flags&ipc.RecordLoop != 0 {
+			loops++
+			if e.ReplayTick != in {
+				t.Fatal("loop jumped elsewhere")
+			}
+		}
+	}
+	if loops < 2 {
+		t.Fatalf("%d loops", loops)
+	}
+	c.same(0)
+	c.do(ipc.Request{Op: ipc.OpSetLoop, Seq: 12, Enabled: flag(false)})
+
+	// Lock-step export: nothing is produced unless stepped.
+	c.do(ipc.Request{Op: ipc.OpSetExport, Seq: 13, Enabled: flag(true)})
+	c.pump()
+	if st := c.sess.Status(); st.Unread != 0 {
+		t.Fatalf("export queued %d", st.Unread)
+	}
+	c.do(ipc.Request{Op: ipc.OpStep, Seq: 14, Count: 1})
+	if envs = c.claim(4); len(envs) != 1 {
+		t.Fatalf("export step produced %d", len(envs))
+	}
+	c.do(ipc.Request{Op: ipc.OpSetExport, Seq: 15, Enabled: flag(false)})
+
+	// Stale Collab commands are ignored.
+	rep = c.sess.Handle(&ipc.Request{Op: ipc.OpSeek, Seq: 3, ReplayTick: u32(10)}, nil)
+	if !rep.OK || !rep.Stale {
+		t.Fatal("stale seek applied")
+	}
+	rep = c.sess.Handle(&ipc.Request{Op: ipc.OpSeek, Seq: 1, Epoch: 1, ReplayTick: u32(90000)}, nil)
+	if !rep.OK || rep.Stale {
+		t.Fatal("new epoch rejected")
+	}
+	c.claim(1)
+	c.same(0)
+	t.Logf("%d records, %+v", c.records, *c.sess.Status())
+}
+
+// TestSeekBeforeAttach keeps a seek until the game attaches the stream.
+func TestSeekBeforeAttach(t *testing.T) {
+	ix := testdemo.Index(t)
+	live, err := microdemo.NewLive(ix, microdemo.LiveOptions{IdleTicks: 320, StripMessages: stream.StripMessages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	stub, err := live.WriteStub(filepath.Join(t.TempDir(), "s.dem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := make([]uint64, ipc.Size(8<<20)/8)
+	mem := unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), len(words)*8)
+	ring, _ := ipc.Init(mem, 8<<20, ipc.Meta{})
+	sess, _ := stream.New(ix, live, ring, stream.DefaultOptions)
+	rep := sess.Handle(&ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(30000)}, nil)
+	if !rep.OK || !rep.Pending {
+		t.Fatal("seek before attach")
+	}
+	if _, _, ok := ring.Claim(); ok {
+		t.Fatal("record before attach")
+	}
+	ring.SimulateAttach(uint64(stub.Marks[5].End), 5)
+	sess.Pump()
+	env, _, ok := ring.Claim()
+	if !ok || env.ReplayTick != 30000 || env.ServerTick != stub.Base+6 {
+		t.Fatalf("pending seek: %+v", env)
+	}
+}

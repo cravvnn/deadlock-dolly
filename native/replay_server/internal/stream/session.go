@@ -1,0 +1,491 @@
+// Package stream runs a live replay session: it produces framed demo records into the
+// shared memory ring a game-side DollyStreamBuffer reads, keeps a short history of what
+// the client may still hold, and applies control commands (seek, play, pause, step, loop,
+// filter, export).
+//
+// Ownership of server ticks: every record carries the next server tick after the last one
+// produced, and delta_from is the server tick the client holds. On a seek the session
+// discards every record the client has not claimed, rewinds to the state after the last
+// claimed record (handed_server_tick) and emits the seek diff at handed_server_tick + 1
+// with delta_from = handed_server_tick. The client never invents server ticks.
+package stream
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+	"time"
+
+	"dolly/replay_server/internal/index"
+	"dolly/replay_server/internal/ipc"
+	"dolly/replay_server/internal/microdemo"
+)
+
+// Options configure a session.
+type Options struct {
+	// Lead is the number of unread records kept in the ring while playing.
+	Lead int
+	// History bounds the records kept for rewinding; Lead must not exceed it.
+	History int
+}
+
+// DefaultOptions keep a 3-record lead and 16 records of history.
+var DefaultOptions = Options{Lead: 3, History: 16}
+
+// StripMessages are the packet messages a live stream never carries: raw player input.
+var StripMessages = map[int32]bool{index.MsgUserCmds: true}
+
+type histEntry struct {
+	end      uint64
+	server   uint32
+	replay   uint32
+	demoTick uint32
+	snap     *microdemo.LiveSnapshot
+}
+
+// Session is one live stream.
+type Session struct {
+	mu   sync.Mutex
+	ix   *index.Index
+	live *microdemo.Live
+	ring *ipc.Ring
+	opt  Options
+
+	attached bool
+	// handed is the state after the last record the client claimed.
+	handed histEntry
+	hist   []histEntry
+
+	playing   bool
+	rate      float64
+	stepQueue uint32
+	export    bool
+	loop      struct {
+		in, out uint32
+		enabled bool
+	}
+	pendingSeek *seekReq
+	seq, epoch  uint32
+	seekSeq     uint32
+	nextDemo    uint32
+	lastErr     string
+	stats       struct {
+		records, seeks, discarded, loops uint64
+		lastSeekMs                       float64
+	}
+}
+
+type seekReq struct {
+	tick uint32
+	snap bool
+	seq  uint32
+}
+
+// New starts a session on a ring. The stub must already be written.
+func New(ix *index.Index, live *microdemo.Live, ring *ipc.Ring, opt Options) (*Session, error) {
+	if opt.Lead <= 0 || opt.History < opt.Lead+1 {
+		return nil, errors.New("stream: history must exceed the lead")
+	}
+	if live.Stub() == nil {
+		return nil, errors.New("stream: no stub written")
+	}
+	return &Session{ix: ix, live: live, ring: ring, opt: opt, rate: 1}, nil
+}
+
+func timeBits(ix *index.Index, tick uint32) uint32 {
+	return math.Float32bits(float32(float64(tick) * float64(ix.Signon.Schema.TickInterval)))
+}
+
+// write frames one record and appends it to the ring.
+func (s *Session) write(r microdemo.Record, flags uint32) error {
+	demoTick := s.nextDemo
+	frame := ipc.Frame(nil, r.Kind, demoTick, r.Payload)
+	env := ipc.Envelope{ServerTick: r.ServerTick, ReplayTick: r.ReplayTick,
+		ReplayTimeBits: timeBits(s.ix, r.ReplayTick), SeekSeq: s.seekSeq, Flags: flags}
+	end, err := s.ring.Write(env, frame)
+	if err != nil {
+		return err
+	}
+	s.nextDemo++
+	s.hist = append(s.hist, histEntry{end: end, server: r.ServerTick, replay: r.ReplayTick,
+		demoTick: demoTick, snap: s.live.Snapshot()})
+	s.stats.records++
+	return nil
+}
+
+// roomFor reports whether the ring can take another record without blocking. Records are
+// small except seek diffs, which are bounded well under the ring size.
+func (s *Session) roomFor() bool {
+	return s.ring.Capacity()-s.ring.Unread() > s.ring.Capacity()/4 && len(s.hist) < s.opt.History
+}
+
+// collect moves records the client has claimed out of the history.
+func (s *Session) collect() {
+	rp := s.ring.ReadPos()
+	n := 0
+	for n < len(s.hist) && s.hist[n].end <= rp {
+		n++
+	}
+	if n > 0 {
+		s.handed = s.hist[n-1]
+		s.hist = append(s.hist[:0], s.hist[n:]...)
+	}
+	// A stall record the client synthesized moved the demo clock forward; keep record
+	// ticks ahead of it so the player's tick gate paces them.
+	if d := s.ring.HandedDemoTick(); d != ipc.NoTick && d+1 > s.nextDemo && len(s.hist) == 0 {
+		s.nextDemo = d + 1
+	}
+}
+
+// rewind discards every unread record and returns the stream to the last claimed one.
+func (s *Session) rewind(seq uint32) error {
+	rp := s.ring.Discard(seq)
+	keep := 0
+	for keep < len(s.hist) && s.hist[keep].end <= rp {
+		keep++
+	}
+	if keep > 0 {
+		s.handed = s.hist[keep-1]
+	}
+	dropped := len(s.hist) - keep
+	s.hist = s.hist[:0]
+	if dropped == 0 {
+		return nil
+	}
+	s.stats.discarded += uint64(dropped)
+	s.nextDemo = s.handed.demoTick + 1
+	if d := s.ring.HandedDemoTick(); d != ipc.NoTick && d+1 > s.nextDemo {
+		s.nextDemo = d + 1
+	}
+	return s.live.Rewind(s.handed.snap)
+}
+
+// tryAttach completes the swap handshake once the game publishes it.
+func (s *Session) tryAttach() error {
+	if s.attached || s.ring.Flags()&ipc.FlagStreamAttached == 0 {
+		return nil
+	}
+	off, demoTick := s.ring.Attach()
+	stub := s.live.Stub()
+	handed := stub.Base
+	if m, ok := stub.HandedAt(off); ok && off > 0 {
+		handed = m.ServerTick
+		demoTick = m.Tick
+	} else if demoTick != ipc.NoTick && demoTick <= stub.IdleTicks {
+		handed = stub.Base + demoTick
+	} else {
+		demoTick = 0
+	}
+	if err := s.live.Attach(handed); err != nil {
+		return err
+	}
+	s.attached = true
+	s.nextDemo = demoTick + 1
+	s.handed = histEntry{end: s.ring.ReadPos(), server: handed, replay: s.live.Replay(),
+		demoTick: demoTick, snap: s.live.Snapshot()}
+	if p := s.pendingSeek; p != nil {
+		s.pendingSeek = nil
+		if _, err := s.seekLocked(p.tick, p.snap, p.seq, ipc.RecordSeek); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Pump advances the session: attach, collect claimed records and keep the lead full. It
+// returns the number of records written.
+func (s *Session) Pump() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.tryAttach(); err != nil {
+		s.lastErr = err.Error()
+		return 0, err
+	}
+	if !s.attached {
+		return 0, nil
+	}
+	s.collect()
+	n := 0
+	for s.roomFor() {
+		step := s.stepQueue > 0
+		if !step && (!s.playing || s.export || len(s.hist) >= s.opt.Lead) {
+			break
+		}
+		wrote, err := s.advance(step)
+		if err != nil {
+			s.lastErr = err.Error()
+			return n, err
+		}
+		if !wrote {
+			break
+		}
+		if step {
+			s.stepQueue--
+		}
+		n++
+	}
+	return n, nil
+}
+
+// advance writes the next tick, looping or stopping at the end.
+func (s *Session) advance(step bool) (bool, error) {
+	flags := uint32(0)
+	if step {
+		flags |= ipc.RecordStep
+	}
+	cur := s.live.Replay()
+	if s.loop.enabled && cur >= s.loop.out {
+		s.stats.loops++
+		_, err := s.seekLocked(s.loop.in, true, s.seekSeq, flags|ipc.RecordLoop|ipc.RecordSeek)
+		return err == nil, err
+	}
+	r, ok, err := s.live.Next()
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		s.ring.SetFlags(ipc.FlagAtEnd)
+		s.stepQueue = 0
+		return false, nil
+	}
+	s.ring.ClearFlags(ipc.FlagAtEnd)
+	return true, s.write(r, flags)
+}
+
+// SeekResult reports an applied seek.
+type SeekResult struct {
+	Seq        uint32  `json:"seq"`
+	ReplayTick uint32  `json:"replay_tick"`
+	ServerTick uint32  `json:"server_tick"`
+	DeltaFrom  uint32  `json:"delta_from"`
+	PlanMs     float64 `json:"plan_ms"`
+	Bytes      int     `json:"bytes"`
+}
+
+// seekLocked emits a seek record. A seek from a command first discards unread records; a
+// loop jump is produced in order and keeps them.
+func (s *Session) seekLocked(tick uint32, snap bool, seq uint32, flags uint32) (*SeekResult, error) {
+	t0 := time.Now()
+	if flags&ipc.RecordLoop == 0 {
+		if err := s.rewind(seq); err != nil {
+			return nil, err
+		}
+	}
+	from := s.live.ServerTick()
+	r, err := s.live.Seek(tick, snap)
+	if err != nil {
+		return nil, err
+	}
+	s.seekSeq = seq
+	if err := s.write(r, flags); err != nil {
+		return nil, err
+	}
+	s.stats.seeks++
+	ms := float64(time.Since(t0).Microseconds()) / 1000
+	s.stats.lastSeekMs = ms
+	s.ring.ClearFlags(ipc.FlagAtEnd)
+	return &SeekResult{Seq: seq, ReplayTick: r.ReplayTick, ServerTick: r.ServerTick, DeltaFrom: from,
+		PlanMs: ms, Bytes: len(r.Payload)}, nil
+}
+
+// fresh applies Collab ordering: requests carrying a seq must be newer than the last one
+// applied in the same epoch, and an older epoch is ignored.
+func (s *Session) fresh(req *ipc.Request) bool {
+	if req.Seq == 0 && req.Epoch == 0 {
+		return true
+	}
+	if req.Epoch < s.epoch || req.Epoch == s.epoch && req.Seq != 0 && req.Seq <= s.seq {
+		return false
+	}
+	s.epoch = req.Epoch
+	if req.Seq != 0 {
+		s.seq = req.Seq
+	}
+	return true
+}
+
+// Handle applies one control request.
+func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rep := &ipc.Reply{OK: true, Op: req.Op, Seq: req.Seq}
+	fail := func(err error) *ipc.Reply {
+		rep.OK, rep.Error = false, err.Error()
+		s.lastErr = rep.Error
+		return rep
+	}
+	switch req.Op {
+	case ipc.OpStatus, ipc.OpOpen, ipc.OpClose:
+	default:
+		if !s.fresh(req) {
+			rep.Stale = true
+			rep.Status = s.statusLocked()
+			return rep
+		}
+	}
+	if err := s.tryAttach(); err != nil {
+		return fail(err)
+	}
+	if s.attached {
+		s.collect()
+	}
+	switch req.Op {
+	case ipc.OpOpen:
+		rep.Info = info
+	case ipc.OpStatus:
+	case ipc.OpClose:
+		s.ring.SetFlags(ipc.FlagClosing)
+	case ipc.OpSeek:
+		if req.ReplayTick == nil {
+			return fail(errors.New("seek: replay_tick is required"))
+		}
+		snap := req.Snap == nil || *req.Snap
+		tick := min(*req.ReplayTick, s.ix.LastTick)
+		if !s.attached {
+			s.pendingSeek = &seekReq{tick: tick, snap: snap, seq: req.Seq}
+			rep.Pending = true
+			break
+		}
+		res, err := s.seekLocked(tick, snap, req.Seq, ipc.RecordSeek)
+		if err != nil {
+			return fail(err)
+		}
+		rep.Seek = res
+	case ipc.OpPlay:
+		s.playing = true
+		if req.Rate > 0 {
+			s.rate = req.Rate
+		}
+		s.ring.ClearFlags(ipc.FlagPaused)
+	case ipc.OpPause:
+		s.playing = false
+		s.stepQueue = 0
+		s.ring.SetFlags(ipc.FlagPaused)
+		if s.attached {
+			// Paused means nothing speculative is queued.
+			if err := s.rewind(req.Seq); err != nil {
+				return fail(err)
+			}
+		}
+	case ipc.OpStep:
+		n := req.Count
+		if n == 0 {
+			n = 1
+		}
+		if n > 1024 {
+			return fail(errors.New("step: count must be at most 1024"))
+		}
+		if !s.attached {
+			return fail(errors.New("step: the stream is not attached"))
+		}
+		s.stepQueue += n
+	case ipc.OpSetLoop:
+		enabled := req.Enabled == nil || *req.Enabled
+		if enabled && (req.OutTick <= req.InTick || req.OutTick > s.ix.LastTick) {
+			return fail(fmt.Errorf("set_loop: want in < out <= %d", s.ix.LastTick))
+		}
+		s.loop.in, s.loop.out, s.loop.enabled = req.InTick, req.OutTick, enabled
+	case ipc.OpSetFilter:
+		if req.HideMask == nil || *req.HideMask > 0xff {
+			return fail(errors.New("set_filter: hide_mask must be 0..255"))
+		}
+		mask := index.Mask(*req.HideMask) &^ index.Preserve
+		if mask == s.live.Hide() {
+			break
+		}
+		s.live.SetHide(mask)
+		if s.attached {
+			// Re-send the current tick under the new filter, without snapping.
+			res, err := s.seekLocked(s.handedReplay(), false, req.Seq, ipc.RecordSeek|ipc.RecordFilter)
+			if err != nil {
+				return fail(err)
+			}
+			rep.Seek = res
+		}
+	case ipc.OpSetExport:
+		enabled := req.Enabled != nil && *req.Enabled
+		s.export = enabled
+		if enabled {
+			s.ring.SetFlags(ipc.FlagLockstepExport)
+			if s.attached {
+				if err := s.rewind(req.Seq); err != nil {
+					return fail(err)
+				}
+			}
+		} else {
+			s.ring.ClearFlags(ipc.FlagLockstepExport)
+		}
+	default:
+		return fail(fmt.Errorf("unknown op %q", req.Op))
+	}
+	rep.Status = s.statusLocked()
+	return rep
+}
+
+func (s *Session) handedReplay() uint32 {
+	if len(s.hist) > 0 {
+		return s.handed.replay
+	}
+	return s.live.Replay()
+}
+
+// Status is the session state reported to the client.
+type Status struct {
+	Attached         bool    `json:"attached"`
+	Playing          bool    `json:"playing"`
+	Export           bool    `json:"export"`
+	AtEnd            bool    `json:"at_end"`
+	Rate             float64 `json:"rate"`
+	HandedServerTick uint32  `json:"handed_server_tick"`
+	HandedReplayTick uint32  `json:"handed_replay_tick"`
+	ProducedServer   uint32  `json:"produced_server_tick"`
+	ProducedReplay   uint32  `json:"produced_replay_tick"`
+	Unread           int     `json:"unread_records"`
+	UnreadBytes      uint64  `json:"unread_bytes"`
+	ReadPos          uint64  `json:"read_pos"`
+	WritePos         uint64  `json:"write_pos"`
+	Generation       uint64  `json:"ring_generation"`
+	Seq              uint32  `json:"seq"`
+	Epoch            uint32  `json:"epoch"`
+	SeekSeq          uint32  `json:"seek_seq"`
+	HideMask         uint32  `json:"hide_mask"`
+	LoopEnabled      bool    `json:"loop_enabled"`
+	LoopIn           uint32  `json:"loop_in"`
+	LoopOut          uint32  `json:"loop_out"`
+	StepQueue        uint32  `json:"step_queue"`
+	PendingSeek      bool    `json:"pending_seek"`
+	Records          uint64  `json:"records"`
+	Seeks            uint64  `json:"seeks"`
+	Discarded        uint64  `json:"discarded"`
+	Loops            uint64  `json:"loops"`
+	LastSeekMs       float64 `json:"last_seek_ms"`
+	Stalls           uint32  `json:"stalls"`
+	LastError        string  `json:"last_error,omitempty"`
+}
+
+func (s *Session) statusLocked() *Status {
+	st := &Status{Attached: s.attached, Playing: s.playing, Export: s.export, Rate: s.rate,
+		AtEnd: s.ring.Flags()&ipc.FlagAtEnd != 0, Unread: len(s.hist), UnreadBytes: s.ring.Unread(),
+		ReadPos: s.ring.ReadPos(), WritePos: s.ring.WritePos(), Generation: s.ring.Generation(),
+		Seq: s.seq, Epoch: s.epoch, SeekSeq: s.seekSeq, HideMask: uint32(s.live.Hide()),
+		LoopEnabled: s.loop.enabled, LoopIn: s.loop.in, LoopOut: s.loop.out, StepQueue: s.stepQueue,
+		PendingSeek: s.pendingSeek != nil, Records: s.stats.records, Seeks: s.stats.seeks,
+		Discarded: s.stats.discarded, Loops: s.stats.loops, LastSeekMs: s.stats.lastSeekMs,
+		Stalls: s.ring.StallCount(), LastError: s.lastErr}
+	if s.attached {
+		st.HandedServerTick, st.HandedReplayTick = s.handed.server, s.handed.replay
+		st.ProducedServer, st.ProducedReplay = s.live.ServerTick(), s.live.Replay()
+	}
+	return st
+}
+
+// Status returns the session state.
+func (s *Session) Status() *Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.attached {
+		s.collect()
+	}
+	return s.statusLocked()
+}

@@ -40,7 +40,13 @@ always requires a rebuilt unlocker and therefore a Dolly release; see
 Everything else stays release-locked on purpose: follow-anchor, clip-audio,
 particles and prop-creation tables are reviewed per exact build and are not in
 the published document, and a published tier0/engine entry cannot widen the
-movie-audio capture gate. The bundled stock-video pin in
+movie-audio capture gate. The live replay stream swap is in the same group: its
+`engine.replay_stream` block (demo-buffer offsets, the two accepted
+`IDemoBuffer` vtables and the header-reader proof bytes) is compiled into
+`native/include/dolly_replay_stream_generated.hpp` by
+`tools/generate_compatibility.py`, and the bridge refuses the swap on any
+`engine2.dll` without one, even if a published entry accepts that engine for
+ordinary replay playback. The bundled stock-video pin in
 `assets/editing/stock-provenance.json` is also still required, because it is a
 content review rather than a binary identity.
 

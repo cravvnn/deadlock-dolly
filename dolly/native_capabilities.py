@@ -45,3 +45,18 @@ def available(report, feature):
     effects = report['camera_effects']['state'] in ('ready', 'not_required')
     follow = report['follow_anchor']['state'] in ('ready', 'not_required')
     return core and effects and (feature == 'camera' or follow)
+
+
+# Live replay stream swap results, written by the bridge into the replay ring's
+# client_status field (native/include/dolly_replay_stream.hpp, enum Gate).
+REPLAY_STREAM_GATES = {
+    0: 'none', 1: 'attached', 2: 'detached',
+    10: 'not_armed', 11: 'engine_unreviewed', 12: 'player_vtable', 13: 'demo_name',
+    14: 'not_paused', 15: 'buffer_vtable', 16: 'read_queue_busy', 17: 'header_proof',
+    18: 'race', 19: 'unreadable',
+}
+
+
+def replay_stream_gate(code):
+    """Name of a replay stream swap result; unknown codes are reported as such."""
+    return REPLAY_STREAM_GATES.get(int(code), 'unknown')

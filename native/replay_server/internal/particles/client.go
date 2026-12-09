@@ -179,3 +179,15 @@ func (c *Client) recreate(r *Rec, t uint32) ([][]byte, error) {
 	}
 	return out, nil
 }
+
+// Clone returns an independent copy.
+func (c *Client) Clone() *Client {
+	out := &Client{next: c.next, byReplay: make(map[uint32]uint32, len(c.byReplay)), live: make(map[uint32]uint32, len(c.live))}
+	for k, v := range c.byReplay {
+		out.byReplay[k] = v
+	}
+	for k, v := range c.live {
+		out.live[k] = v
+	}
+	return out
+}
