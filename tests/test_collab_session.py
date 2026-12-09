@@ -1172,6 +1172,32 @@ class PerPlayerTimelineTests(TwoSessionBase):
         guest.set_timeline_mirror(False)
         self.assertFalse(cw.unpack_collab_state(guest.collab_block())["mirror_pref"])
 
+    def test_mutual_follow_rejected_and_concurrent_cycle_broken(self):
+        self.connect()
+        host, guest = self.host, self.guest
+        # Once guest follows host and presence arrives, host cannot follow guest back.
+        guest.follow(host.peer_id)
+        self.pump(lambda: bool((self.peer_row(self.host_blocks, guest.peer_id) or {}).get("following_me")))
+        with self.assertRaisesRegex(ValueError, "already following you"):
+            host.follow(guest.peer_id)
+        self.assertEqual(host.follow_peer_id, 0)
+
+        # If a concurrent follow cycle arrives (e.g. both followed before presence
+        # crossed, or an older client followed back), _follow_tick breaks it so
+        # the HUD never shows both "Following X" and "X is following you".
+        guest.follow(0)
+        self.pump(lambda: (self.peer_row(self.host_blocks, guest.peer_id) or {}).get("following_me") is False)
+        host.follow(guest.peer_id)
+        self.assertEqual(host.follow_peer_id, guest.peer_id)
+        with host._lock:
+            host.presence[guest.peer_id] = {**(host.presence.get(guest.peer_id) or {}),
+                                            "follow_peer_id": host.peer_id}
+        host._follow_tick(time.monotonic())
+        self.assertEqual(host.follow_peer_id, 0)
+        self.assertIn("following you", host.notice)
+        unpacked = cw.unpack_collab_state(host.collab_block())
+        self.assertEqual(unpacked["follow_peer_id"], 0)
+
 
 class TimelineKeyTests(unittest.TestCase):
     def test_timeline_keys_map_both_ways(self):

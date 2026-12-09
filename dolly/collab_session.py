@@ -1712,6 +1712,22 @@ class CollabSession:
         self.notice = f"Jumped to {name}'s view."
         return pose
 
+    def _follow_creates_cycle(self, target_peer_id: int) -> bool:
+        """True when following ``target_peer_id`` loops back to this peer."""
+        if not target_peer_id or not self.peer_id:
+            return False
+        with self._lock:
+            follows = {pid: int((info or {}).get("follow_peer_id") or 0)
+                       for pid, info in self.presence.items()}
+        cursor = int(target_peer_id)
+        visited: set[int] = set()
+        while cursor and cursor not in visited:
+            if cursor == self.peer_id:
+                return True
+            visited.add(cursor)
+            cursor = follows.get(cursor, 0)
+        return False
+
     def follow(self, peer_id: int) -> None:
         """Follow ``peer_id``'s camera (0 stops following).
 
@@ -1725,6 +1741,9 @@ class CollabSession:
             raise ValueError("You cannot follow yourself")
         if peer_id and self.peer(peer_id) is None:
             raise ValueError("That collaborator is no longer in the room")
+        if peer_id and self._follow_creates_cycle(peer_id):
+            name = (self.peer(peer_id) or {}).get("name") or f"Peer {peer_id}"
+            raise ValueError(f"{name} is already following you")
         self.follow_peer_id = peer_id
         self._follow_applied = None
         self._follow_at = -1e9
@@ -1756,6 +1775,13 @@ class CollabSession:
         if self.peer(self.follow_peer_id) is None:
             self.follow_peer_id = 0
             self.notice = "The collaborator you followed left."
+            return
+        if self._follow_creates_cycle(self.follow_peer_id):
+            name = (self.peer(self.follow_peer_id) or {}).get("name") or f"Peer {self.follow_peer_id}"
+            self.follow_peer_id = 0
+            self._follow_applied = None
+            self._mirror_suspended = 0
+            self.notice = f"Stopped following {name} because they are following you."
             return
         if self.native_follow:
             return   # the game follows from DLYPER01 every frame; no 5 Hz teleports
