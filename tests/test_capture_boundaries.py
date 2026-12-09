@@ -190,3 +190,14 @@ class CaptureBoundaryTests(unittest.TestCase):
                     self.assertIsNone(handle['dc'])
                 self.assertEqual(gdi.DeleteDC.call_count, 0 if fault == 'dc' else 1)
                 self.assertEqual(gdi.DeleteObject.call_count, 0 if fault in ('dc', 'bitmap') else 1)
+
+    def test_fade_disabled_under_wine(self):
+        root = NS(winfo_toplevel=lambda: NS(
+            wm_state=lambda: 'normal', winfo_viewable=lambda: True, wm_frame=lambda: '0x1234'))
+        with patch.object(fade.sys, 'platform', 'win32'), \
+                patch.object(fade, '_cloaked', return_value=False), \
+                patch.object(fade, '_on_monitor', return_value=True):
+            with patch.object(fade.runtime, 'wine_version', return_value='10.0'):
+                self.assertFalse(fade.available(root))
+            with patch.object(fade.runtime, 'wine_version', return_value=''):
+                self.assertTrue(fade.available(root))

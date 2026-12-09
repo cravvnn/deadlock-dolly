@@ -10,7 +10,9 @@ backdrop between them is fixed to the window) in the backdrop colour, its alpha
 
 Guards (Dolly's hidden test windows must stay invisible): a popup is never created
 while the root is withdrawn, iconic, not viewable, DWM-cloaked or off every monitor,
-under ``DOLLY_UI_FADE=0`` or off Windows; it is created cloaked and uncloaked only when
+under ``DOLLY_UI_FADE=0``, under Wine/Proton (where Wine maps ``WS_POPUP`` layered tool
+windows to override-redirect X11 windows that float above other focused apps and steal
+clicks), or off Windows; it is created cloaked and uncloaked only when
 :func:`available` holds at that moment. Any error hides the bands for good (a hard
 edge). Moving the window hides them at once; they come back 250 ms after the last move.
 
@@ -30,7 +32,7 @@ import os
 import sys
 import tkinter as tk
 
-from .. import ui_theme
+from .. import runtime, ui_theme
 from . import boil
 from .scale import px
 from .tween import FADE_MS, Animator
@@ -58,7 +60,7 @@ def _on_monitor(hwnd) -> bool:
 
 def available(root) -> bool:
     """True when a fade popup may exist for ``root``'s window right now (see the module guards)."""
-    if os.environ.get("DOLLY_UI_FADE", "1") == "0" or sys.platform != "win32":
+    if os.environ.get("DOLLY_UI_FADE", "1") == "0" or sys.platform != "win32" or runtime.wine_version():
         return False
     try:
         top = root.winfo_toplevel()
