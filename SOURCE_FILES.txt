@@ -1,4 +1,3 @@
-
 # Bounded worker cleanup, still PNG and preset publication.
 # Explicit clean source export; no replays, personal settings or game DLLs.
 # Maintained source models and development-only checker.
@@ -675,6 +674,7 @@ dolly/curve_workspace.py
 dolly/debug_view.py
 dolly/definitions.py
 dolly/demo_packets.py
+dolly/demo_sidecar.py
 dolly/depth_exr.py
 dolly/depth_normals.py
 dolly/desktop.py
@@ -1541,6 +1541,7 @@ tests/test_visual_regressions.py
 tests/test_vpk_clip_events.py
 tests/test_vpk_models.py
 tests/test_vpk_thumbnails.py
+tests/test_wave1_closeout_and_sidecar.py
 tests/test_weather.py
 tests/test_window_chrome_dialogs.py
 tests/video_workflow.py

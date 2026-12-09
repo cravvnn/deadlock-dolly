@@ -128,6 +128,7 @@ struct Session {
     std::uint32_t quality = 0, preset = 0;
     bool fixed_step = false;
     Plate plate = Plate::Unspecified;
+    bool clean_world_plate = false;
     bool depth_enabled = false;
     bool depth_exr = false;
     bool shot_only = false;
@@ -246,10 +247,20 @@ struct CachedStatus {
     std::atomic<bool> shot_only{false};
     std::atomic<bool> fixed_step{false};
     std::atomic<std::uint8_t> plate{0};
+    std::atomic<bool> clean_world_plate{false};
 } cached;
 // The take whose error text the cached snapshot reports. Holding it keeps a
 // composed error_buffer alive for lock-free readers after start() replaces it.
 std::shared_ptr<const Session> cached_owner;
+// A finished take's plate must never linger in the lock-free fallback that
+// current_plate() / clean_world_plate() read while the control lock is busy.
+void clear_cached_plate(const Session* finished) noexcept {
+    const auto owner = std::atomic_load(&cached_owner);
+    if (owner && owner.get() != finished)
+        return;
+    cached.plate.store(static_cast<std::uint8_t>(Plate::Unspecified), std::memory_order_release);
+    cached.clean_world_plate.store(false, std::memory_order_release);
+}
 RenderResources gpu;
 // Published by the bridge for every successful Mode::Play path evaluation.
 // The recorder pairs frames with the native authored path directly instead of
@@ -1457,6 +1468,7 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
                                              : State::completed,
                    std::memory_order_release);
     s->done.store(true, std::memory_order_release);
+    clear_cached_plate(s.get());
 }
 
 // Numerical-only worker. The Present callback is the sole vector writer until
@@ -1494,6 +1506,7 @@ void finish_camera_only(std::shared_ptr<Session> s) noexcept {
                    : cancelled ? State::cancelled : State::completed,
                    std::memory_order_release);
     s->done.store(true, std::memory_order_release);
+    clear_cached_plate(s.get());
     s->wake.notify_all();
 }
 void encode(std::shared_ptr<Session> s) noexcept {
@@ -1672,6 +1685,7 @@ void encode(std::shared_ptr<Session> s) noexcept {
                                              : State::completed,
                    std::memory_order_release);
     s->done.store(true, std::memory_order_release);
+    clear_cached_plate(s.get());
 }
 
 bool initialize_resources(Session& s, IDXGISwapChain* swapchain, ID3D11Device* device,
@@ -1807,6 +1821,7 @@ bool start(const Options& options) noexcept {
         next->preset = options.preset;
         next->fixed_step = options.fixed_step;
         next->plate = options.plate;
+        next->clean_world_plate = options.clean_world_plate;
         next->depth_enabled = options.depth;
         next->depth_exr = options.depth_exr;
         next->shot_only = options.shot_only;
@@ -1846,6 +1861,8 @@ bool start(const Options& options) noexcept {
         cached.duration.store(0);
         cached.first_qpc.store(0);
         cached.frequency.store(next->frequency);
+        cached.plate.store(static_cast<std::uint8_t>(next->plate), std::memory_order_release);
+        cached.clean_world_plate.store(next->clean_world_plate, std::memory_order_release);
         std::atomic_store(&cached_owner, std::shared_ptr<const Session>(next));
         cached.state.store(State::starting, std::memory_order_release);
         current = std::move(next);
@@ -1974,11 +1991,26 @@ std::uint32_t fixed_step_fps() noexcept {
 Plate current_plate() noexcept {
     std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
     if (lock.owns_lock()) {
-        const auto plate = current ? current->plate : Plate::Unspecified;
+        // A finished (done) take no longer owns the plate: Clean World and
+        // Sky passes end with it.
+        const bool active = current && !current->done.load(std::memory_order_acquire);
+        const auto plate = active ? current->plate : Plate::Unspecified;
         cached.plate.store(static_cast<std::uint8_t>(plate), std::memory_order_release);
+        cached.clean_world_plate.store(active ? current->clean_world_plate : false,
+                                       std::memory_order_release);
         return plate;
     }
     return static_cast<Plate>(cached.plate.load(std::memory_order_acquire));
+}
+bool clean_world_plate() noexcept {
+    std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
+    if (lock.owns_lock()) {
+        const bool active = current && !current->done.load(std::memory_order_acquire);
+        const bool clean = active ? current->clean_world_plate : false;
+        cached.clean_world_plate.store(clean, std::memory_order_release);
+        return clean;
+    }
+    return cached.clean_world_plate.load(std::memory_order_acquire);
 }
 void publish_path_replay_time(bool playing, double phase, bool completed,
                               const CameraSample* camera) noexcept {

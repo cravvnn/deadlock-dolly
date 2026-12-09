@@ -1032,6 +1032,14 @@ void render_overlay(IDXGISwapChain* chain) {
     };
     // Weather draws first so ReShade grades it and capture records it.
     if (weather_runtime::wants_scene_depth()) {
+        const auto ed = editor_snapshot();
+        if (ed.citadel_dof_available && ed.citadel_dof_enabled && ed.citadel_dof_focus > 10.0) {
+            const float strength =
+                (std::clamp)(static_cast<float>(ed.citadel_dof_sensor) * 0.75f, 0.25f, 1.6f);
+            weather_runtime::set_dof_optics(static_cast<float>(ed.citadel_dof_focus), strength);
+        } else {
+            weather_runtime::set_dof_optics(0.0f, 0.0f);
+        }
         DeviceStateScope weather_scope;
         weather_runtime::render(device, immediate, chain, target, scene_sample);
     }
@@ -1047,7 +1055,8 @@ void render_overlay(IDXGISwapChain* chain) {
     // differently and corrupt that alpha, so both takes are recorded ungraded. (Keyed DOF
     // stays: it is the same linear blur in both takes, so the alpha is still exact.)
     const auto plate = video::current_plate();
-    if (plate == video::Plate::EffectsBlack || plate == video::Plate::EffectsWhite) {
+    if (plate == video::Plate::EffectsBlack || plate == video::Plate::EffectsWhite ||
+        (plate == video::Plate::World && video::clean_world_plate())) {
         // clean_frame below records the ungraded frame.
     } else if (reshade_enabled() || reshade_overlay_pending()) {
         // The manual ReShade API changes graphics state. Restore the exact

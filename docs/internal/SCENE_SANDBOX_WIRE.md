@@ -606,7 +606,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 218` (217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 222` (218 before exposure pin and clean plate / sky layer actions, 217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -650,7 +650,7 @@ preset action, 168 before the stage 3 rig actions).
 | 185 | `scene_sandbox_add_three_point_rig` | placed character index | mood in `pose[0]` (`0` studio neutral, `1` warm noir, `2` cool rim), then zeros |
 | 186 | `scene_sandbox_rig_mirror` | placed character index | zeros |
 | 187 | `scene_sandbox_rig_pose_lib` | placed character index | op in `pose[0]` (`0` apply, `1` save current, `2` delete saved), pose id 0..65535 in `pose[1]` (`0` for a save), then zeros |
-| 188 | `set_framing_guide` | 0 | aspect matte `0..5` in `pose[0]`, opacity `0..100` in `pose[1]`, guide bits `0..7` in `pose[2]`, then zeros |
+| 188 | `set_framing_guide` | 0 | aspect matte `0..5` in `pose[0]`, opacity `0..100` in `pose[1]`, guide bits `0..7` in `pose[2]`, social safe-zone preset `0..3` (`0` Off, `1` TikTok, `2` Reels, `3` Shorts) in `pose[3]`, then zeros |
 | 189 | `set_camera_look_at` | `PlacedObject.uid` (`0` off) | anchor `0..3` in `pose[0]`, blend `0..1` in `pose[1]`, world offset in `pose[2..4]` (each within 1,000 units; the camera drawer's Offset X / Y / Z fields), then zeros |
 | 190 | `set_camera_focus_target` | `PlacedObject.uid` (`0` manual) | anchor `0..3` in `pose[0]`, offset `-500..500` in in `pose[1]`, pull smoothing `0..2` s in `pose[2]`, then zeros |
 | 191 | `set_camera_shake` | preset `0..4` | intensity `0..3` in `pose[0]`, speed `0.25..4` in `pose[1]`, seed `1..9999` in `pose[2]`, then zeros |
@@ -681,6 +681,10 @@ preset action, 168 before the stage 3 rig actions).
 | 216 | `set_fog_height` | fog height falloff | no pose |
 | 217 | `set_sky_tint` | `0` | RGB tint in `pose[0..2]` |
 | 218 | `collab_command` | op-specific (`mode` 0=Relay/1=LAN for Host/Join, `peer_id` for Jump/Follow/Role/Kick/CopyTimeline, `default_role` for Workshop, `object_uid` for DragLock, `0`/`1` for MirrorToggle) | `pose[0]` op `0..17` (`0` open desktop dialog, `1` host room, `2` join room with up to 24-byte ASCII room code or `host:port` packed into 4 × 48-bit LE chunks in `pose[1..4]`, `3` leave, `4` copy code, `5` jump to peer, `6` follow peer (`0` stops), `7` set role (`pose[1]` role), `8` workshop mode, `9` kick peer, `10` summon all, `11` drag lock (`pose[1]` 1=acquire / 0=release), `12` copy peer's timeline to mine, `13` host push my timeline to room, `14` set display name (`pose[1..4]` UTF-8 chunks; empty resets to Steam name), `15` set room passcode (`pose[1..4]` ASCII chunks; empty clears), `16` set Follow timeline mirror preference (`value` 0/1), `17` report local Anim playback (`value` playing 0/1, `pose[1]` playhead s, `pose[2]` loop 0/1, `pose[3]` duration s, `pose[4]` clean view / guides hidden 0/1)) |
+| 219 | `toggle_auto_exposure_lock` | `0` | no pose; toggles journaled `mat_tonemap_force_rate 0` lock; published back as bit 5 (`32`) of `scene_appearance_flags` |
+| 220 | `set_exposure_pin` | `0` (Auto) or `0.1..4.0` | no pose; pins journaled `mat_tonemap_force_scale`; published back as bit 6 (`64`) of `scene_appearance_flags` and centi-value in `DLYDBGV1` `flags` bits `8..19` |
+| 221 | `set_video_clean_world_plate` | `0` or `1` | no pose; excludes Lens Rain and ReShade on `Plate::World`; published back as bit 3 (`8`) of `camera_export_flags` |
+| 222 | `set_video_layer_sky` | `0` or `1` | no pose; adds isolated Skybox layer pass (`clean_world_plate=True`); published back as bit 4 (`16`) of `camera_export_flags` |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 

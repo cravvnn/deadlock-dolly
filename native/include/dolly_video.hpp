@@ -66,6 +66,8 @@ struct Options {
     bool fixed_step = false;
     // The plate this pass records.
     Plate plate = Plate::Unspecified;
+    // Exclude Lens Rain and ReShade on Plate::World (B-03).
+    bool clean_world_plate = false;
     // Paired numerical depth master. Off by default. The caller must supply a
     // verified scene sample and exact replay time. The master is a ProRes 4444
     // depth.mov inside the recording's depth layer folder; depth_exr adds the
@@ -131,6 +133,8 @@ std::uint32_t fixed_step_fps() noexcept;
 double learned_capture_rate(bool depth, bool depth_exr) noexcept;
 // The plate of the active recording; Unspecified when idle or from an older editor.
 Plate current_plate() noexcept;
+// Whether the active World plate excludes Lens Rain and ReShade (B-03).
+bool clean_world_plate() noexcept;
 
 // Call once for the game swapchain before Dolly's UI/guide rendering, under
 // the same serialization as ResizeBuffers/reset_resources. Real-time capture

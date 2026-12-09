@@ -43,6 +43,8 @@ namespace {
 
 // ---- editor block (worker -> Present) ----
 std::shared_ptr<const weather::Wire> gBlock;
+std::atomic<float> gDofFocusDistance{0.0f};
+std::atomic<float> gDofStrength{0.0f};
 // The shot's atmosphere (fog layer and sky swap): drawn with the weather or on its own.
 std::shared_ptr<const atmosphere::Wire> gAtmoBlock;
 std::shared_ptr<const atmosphere::WireExt> gAtmoExtBlock;
@@ -2490,6 +2492,14 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         resolved.render.coating_growth = weather::coating_growth(*settings, time - start);
         resolved.precipitation.time = time;
         resolved.precipitation.look = env::kShippedPrecipitationLook;
+        {
+            const float focus = gDofFocusDistance.load(std::memory_order_relaxed);
+            const float strength = gDofStrength.load(std::memory_order_relaxed);
+            if (focus > 10.0f && strength > 0.0f) {
+                resolved.precipitation.focus_distance = focus;
+                resolved.precipitation.dof_strength = strength;
+            }
+        }
         // Fixed-step exports are not real time: march with twice the step budget.
         const auto recorder = video::status().state;
         const bool exporting =
@@ -2551,6 +2561,11 @@ void release() noexcept {
     gProbe.reset();
     publish_probe(false, nullptr, 0);
     clear_surface_snapshot();
+}
+
+void set_dof_optics(float focus_distance, float dof_strength) noexcept {
+    gDofFocusDistance.store(focus_distance, std::memory_order_relaxed);
+    gDofStrength.store(dof_strength, std::memory_order_relaxed);
 }
 
 const char* status() noexcept {

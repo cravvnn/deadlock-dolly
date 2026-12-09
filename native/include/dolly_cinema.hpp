@@ -189,12 +189,15 @@ constexpr std::uint32_t kGuideBits = kGuideThirds | kGuideCross | kGuideSafe;
 constexpr std::uint32_t kFramingExtended = 0x8000;
 constexpr std::uint32_t kAspectShift = 4, kAspectMask = 7;
 constexpr std::uint32_t kOpacityShift = 8, kOpacityMask = 0x7f;
+constexpr std::uint32_t kSocialShift = 16, kSocialMask = 3;
+constexpr std::uint32_t kSocialPresetCount = 4; // 0 off, 1 TikTok, 2 Reels, 3 Shorts
 constexpr std::uint32_t kAspectPresetCount = 6;
 constexpr std::uint32_t kOpacityDefault = 75;
 struct FramingGuide {
     std::uint32_t guides = 0; // kGuide* bits
     std::uint32_t aspect = 0; // 0 off, 1 2.39, 2 2.00, 3 1.85, 4 16:9, 5 9:16
     std::uint32_t opacity = kOpacityDefault;
+    std::uint32_t social_safe = 0; // 0 off, 1 TikTok, 2 Reels, 3 Shorts (9:16 matte)
     bool active() const noexcept { return (guides & kGuideBits) != 0 || aspect != 0; }
 };
 // Legacy flags 1 (no extended bit) show thirds + centre cross, no matte.

@@ -357,9 +357,11 @@ bool valid_framing_flags(std::uint32_t flags) noexcept {
         return flags <= 1;
     constexpr std::uint32_t allowed = kFramingExtended | kGuideBits |
                                       (kAspectMask << kAspectShift) |
-                                      (kOpacityMask << kOpacityShift);
+                                      (kOpacityMask << kOpacityShift) |
+                                      (kSocialMask << kSocialShift);
     return !(flags & ~allowed) && ((flags >> kAspectShift) & kAspectMask) < kAspectPresetCount &&
-           ((flags >> kOpacityShift) & kOpacityMask) <= 100;
+           ((flags >> kOpacityShift) & kOpacityMask) <= 100 &&
+           ((flags >> kSocialShift) & kSocialMask) < kSocialPresetCount;
 }
 
 FramingGuide decode_framing_flags(std::uint32_t flags) noexcept {
@@ -374,6 +376,7 @@ FramingGuide decode_framing_flags(std::uint32_t flags) noexcept {
     guide.guides = flags & kGuideBits;
     guide.aspect = (flags >> kAspectShift) & kAspectMask;
     guide.opacity = (flags >> kOpacityShift) & kOpacityMask;
+    guide.social_safe = (flags >> kSocialShift) & kSocialMask;
     return guide;
 }
 
@@ -381,11 +384,12 @@ std::uint32_t encode_framing_flags(const FramingGuide& guide) noexcept {
     if (!guide.active())
         return 0;
     if (guide.guides == (kGuideThirds | kGuideCross) && guide.aspect == 0 &&
-        guide.opacity == kOpacityDefault)
+        guide.opacity == kOpacityDefault && guide.social_safe == 0)
         return 1;
     return kFramingExtended | (guide.guides & kGuideBits) |
            ((std::min(guide.aspect, kAspectPresetCount - 1) & kAspectMask) << kAspectShift) |
-           ((std::min(guide.opacity, 100u) & kOpacityMask) << kOpacityShift);
+           ((std::min(guide.opacity, 100u) & kOpacityMask) << kOpacityShift) |
+           ((std::min(guide.social_safe, kSocialPresetCount - 1) & kSocialMask) << kSocialShift);
 }
 
 double aspect_ratio(std::uint32_t preset) noexcept {

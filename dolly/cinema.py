@@ -578,6 +578,8 @@ GUIDE_BITS = GUIDE_THIRDS | GUIDE_CROSS | GUIDE_SAFE
 FRAMING_EXTENDED = 0x8000
 ASPECT_SHIFT, ASPECT_MASK = 4, 0x7
 OPACITY_SHIFT, OPACITY_MASK = 8, 0x7F
+SOCIAL_SHIFT, SOCIAL_MASK = 16, 0x3
+SOCIAL_SAFE_PRESETS = ("Off", "TikTok", "Reels", "Shorts")
 ASPECT_PRESETS = (
     ("Off", 0.0),
     ("2.39:1 Scope", 2.39),
@@ -596,6 +598,7 @@ class FramingGuide:
     guides: int = GUIDE_THIRDS | GUIDE_CROSS
     aspect: int = 0
     opacity: int = OPACITY_DEFAULT
+    social_safe: int = 0
 
     @property
     def active(self) -> bool:
@@ -610,7 +613,8 @@ def framing_flags(enabled: bool, guide: FramingGuide = FramingGuide()) -> int:
         return 1
     return (FRAMING_EXTENDED | (guide.guides & GUIDE_BITS)
             | (guide.aspect & ASPECT_MASK) << ASPECT_SHIFT
-            | (guide.opacity & OPACITY_MASK) << OPACITY_SHIFT)
+            | (guide.opacity & OPACITY_MASK) << OPACITY_SHIFT
+            | (guide.social_safe & SOCIAL_MASK) << SOCIAL_SHIFT)
 
 
 def decode_framing_flags(flags: int) -> FramingGuide | None:
@@ -620,7 +624,8 @@ def decode_framing_flags(flags: int) -> FramingGuide | None:
     if not flags & FRAMING_EXTENDED:
         return FramingGuide() if flags & 1 else None
     guide = FramingGuide(flags & GUIDE_BITS, flags >> ASPECT_SHIFT & ASPECT_MASK,
-                         flags >> OPACITY_SHIFT & OPACITY_MASK)
+                         flags >> OPACITY_SHIFT & OPACITY_MASK,
+                         flags >> SOCIAL_SHIFT & SOCIAL_MASK)
     return guide if guide.active else None
 
 
@@ -628,9 +633,10 @@ def valid_framing_flags(flags: int) -> bool:
     if not flags & FRAMING_EXTENDED:
         return flags in (0, 1)
     allowed = FRAMING_EXTENDED | GUIDE_BITS | ASPECT_MASK << ASPECT_SHIFT \
-        | OPACITY_MASK << OPACITY_SHIFT
+        | OPACITY_MASK << OPACITY_SHIFT | SOCIAL_MASK << SOCIAL_SHIFT
     return (not flags & ~allowed and (flags >> ASPECT_SHIFT & ASPECT_MASK) < len(ASPECT_PRESETS)
-            and (flags >> OPACITY_SHIFT & OPACITY_MASK) <= 100)
+            and (flags >> OPACITY_SHIFT & OPACITY_MASK) <= 100
+            and (flags >> SOCIAL_SHIFT & SOCIAL_MASK) < len(SOCIAL_SAFE_PRESETS))
 
 
 def matte_rect(width: float, height: float, aspect: int):

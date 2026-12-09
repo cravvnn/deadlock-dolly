@@ -393,6 +393,8 @@ def build_export(app):
         video_layer_effects=app.video_layer_effects,
         video_layer_players=app.video_layer_players,
         video_layer_world=app.video_layer_world,
+        video_clean_world_plate=app.video_clean_world_plate,
+        video_layer_sky=app.video_layer_sky,
         video_path=app.video_path,
         video_pov_duration=app.video_pov_duration,
         video_reconstructed_audio=app.video_reconstructed_audio,
@@ -454,6 +456,7 @@ def build_export(app):
     app.video_game_audio_check = view.video_game_audio_check
     app.video_audio_info = getattr(view, "video_audio_info", None)
     app.video_layer_checkboxes = view.video_layer_checkboxes
+    app.video_clean_world_checkbox = getattr(view, "video_clean_world_checkbox", None)
     app.video_path_entry = view.video_path_entry
     # Added to the field's own bindings: leaving it also puts back the elided path cover.
     app.video_path_entry.bind("<FocusOut>", app._remember_export_folder, add="+")

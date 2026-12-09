@@ -81,6 +81,8 @@ class ExportState:
     bitrate_choices: tuple[str, ...]
     # Stage takes only: the app shows the check while a Stage is live.
     video_sfx_ref: "tk.Variable | None" = None
+    video_clean_world_plate: "tk.Variable | None" = None
+    video_layer_sky: "tk.Variable | None" = None
 
 
 @dataclass(frozen=True)
@@ -224,14 +226,26 @@ class ExportPage:
         # depth changes from either UI.
         self.video_depth_exr_checkbox.configure(state="normal" if state.video_depth.get() else "disabled")
         self.video_layer_checkboxes = []
-        for index, (title, variable) in enumerate((("World layer", state.video_layer_world),
-                                                   ("Players layer (alpha)", state.video_layer_players),
+        row = card.row(height=18, top=15)
+        self.video_layer_checkboxes.append(_check(row, "World layer", state.video_layer_world, commands.layer_toggled))
+        self.video_clean_world_checkbox = None
+        if state.video_clean_world_plate is not None:
+            row = card.row(height=18)
+            row.gap(17)
+            self.video_clean_world_checkbox = _check(
+                row, "Clean World plate (no Lens Rain / ReShade)", state.video_clean_world_plate, commands.layer_toggled)
+            self.video_clean_world_checkbox.configure(
+                state="normal" if state.video_layer_world.get() else "disabled")
+        for index, (title, variable) in enumerate((("Players layer (alpha)", state.video_layer_players),
                                                    ("Effects layer (alpha)", state.video_layer_effects))):
-            row = card.row(height=18, top=15 if index == 0 else None)
+            row = card.row(height=18)
             self.video_layer_checkboxes.append(_check(row, title, variable, commands.layer_toggled))
-            if index == 1:
+            if index == 0:
                 row.gap(5)
                 row.info(PLAYERS_ALPHA_INFO)
+        if state.video_layer_sky is not None:
+            row = card.row(height=18)
+            self.video_layer_checkboxes.append(_check(row, "Sky layer (skybox matte)", state.video_layer_sky, commands.layer_toggled))
 
         # Filled by screenshot_ui.build (it owns the still's widgets and variables).
         self.screenshot_card = page.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)

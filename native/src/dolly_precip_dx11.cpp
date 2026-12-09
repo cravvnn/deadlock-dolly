@@ -30,7 +30,12 @@ namespace {
 //      streaks that dim as they lengthen and taper to a point, particles that dissolve
 //      into the haze with distance, soft out-of-focus flakes near the lens.
 //   2  look 1 with most particles turned into fine near-round specks and fewer big ones.
-// Rain is drawn the same in every look.
+//   3  photorealistic optical particles: 3D curl turbulence, screen-space Gaussian shutter
+//      capsules and analytical DoF with 1/area energy conservation. Snow is soft organic
+//      feathered flakes that melt into round lens bokeh only right at the lens; sand is fine
+//      grit and silky wind streaks; ash is small charcoal flecks and pinpoint embers; rain is
+//      crisp glistening needles.
+// Rain uses the Gaussian optical shutter capsule in look 3; earlier looks stay identical.
 constexpr char kPrecipHlsl[] = R"HLSL(
 static const uint KIND_SNOW = 1, KIND_RAIN = 2, KIND_SAND = 3, KIND_ASH = 4;
 
@@ -53,7 +58,7 @@ cbuffer PrecipConstants : register(b0) {
     float4 lookA;        // x haze extinction (1/u), y exposure scale, z streak aspect cap, w fine share
     float4 lookFog;      // rgb haze albedo far particles dissolve into, w fine size (of kindA.z)
     float4 lookB;        // x fine opacity, y big opacity, z faintest streak, w opacity
-    float4 qualityInfo;  // x 1 = high quality, y 1 = sceneColor bound for lighting
+    float4 qualityInfo;  // x 1 = high quality, y 1 = sceneColor bound, z focusDist (u), w dofAperture
 };
 
 Texture2D<float> sceneDepth : register(t0);
@@ -133,13 +138,32 @@ float Wrap(float v, float center, float size) {
 
 struct VSOut {
     float4 pos : SV_Position;
-    float2 uv : TEXCOORD0;     // x along streak in flake radii, y across (-1..1)
+    float2 uv : TEXCOORD0;     // x along streak in flake radii, y across (-1..1) [Look 3: localPx]
     float3 shape : TEXCOORD1;  // x streak length in radii, y view distance, z alpha
     float3 color : COLOR0;
 #if LOOK >= 1
     float2 fx : TEXCOORD2;     // x near-lens softness, y 1 for the styled (non-rain) shape
 #endif
+#if LOOK >= 3
+    float4 opt : TEXCOORD3;    // x basePx, y cocPx, z halfStreakPx, w rotZ
+    float4 facet : TEXCOORD4;  // x tumblePhase, y facetCatch, z kind, w miscSeed
+#endif
 };
+
+#if LOOK >= 3
+// Analytical divergence-free 3D curl-eddy turbulence for organic swirling flakes & embers.
+float3 CurlEddy(float3 p, float t) {
+    float3 q = p * 0.0085 + float3(t * 0.22, -t * 0.17, t * 0.13);
+    float sx = sin(q.y * 1.7 + cos(q.z * 1.3 + t * 0.4));
+    float sy = sin(q.z * 1.6 + cos(q.x * 1.4 - t * 0.35));
+    float sz = sin(q.x * 1.5 + cos(q.y * 1.2 + t * 0.3));
+    float3 q2 = p * 0.019 - float3(t * 0.31, t * 0.27, -t * 0.19);
+    float hx = cos(q2.y * 2.1 - q2.z * 1.7);
+    float hy = cos(q2.z * 2.0 - q2.x * 1.8);
+    float hz = cos(q2.x * 1.9 - q2.y * 2.2);
+    return float3(sx + 0.45 * hx, sy + 0.45 * hy, sz + 0.45 * hz);
+}
+#endif
 
 )HLSL"
                               R"HLSL(
@@ -151,6 +175,10 @@ VSOut PrecipVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.color = float3(0.0, 0.0, 0.0);
 #if LOOK >= 1
     o.fx = float2(0.0, 0.0);
+#endif
+#if LOOK >= 3
+    o.opt = float4(0.0, 0.0, 0.0, 0.0);
+    o.facet = float4(0.0, 0.0, 0.0, 0.0);
 #endif
     if (!LoadView())
         return o;
@@ -236,6 +264,17 @@ VSOut PrecipVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     if (isSand) sway *= 0.45;
 #endif
     p.xy += float2(sway, sway * 0.6 * (r0 - 0.5));
+#if LOOK >= 3
+    float3 curlV = float3(0.0, 0.0, 0.0);
+    if (kind != KIND_RAIN) {
+        float3 eddy = CurlEddy(p + float3(r4 * 120.0, r5 * 120.0, r6 * 80.0), t);
+        float eddyAmp = kind == KIND_ASH ? 32.0 : (isSand ? 22.0 : 24.0);
+        float eddyZ = kind == KIND_ASH ? 20.0 : (isSand ? 10.0 : 12.0);
+        curlV = float3(eddy.xy * eddyAmp, eddy.z * eddyZ);
+        p.xy += curlV.xy * 0.45;
+        if (!isSand) p.z += curlV.z * 0.35;
+    }
+#endif
 #if LOOK >= 1
     if (styled) {
         // The streak follows the flutter too, so neighbours are not combed parallel.
@@ -281,12 +320,178 @@ VSOut PrecipVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         alpha *= 1.0 - smoothstep(0.36 * H, 0.5 * H, abs(p.z - gCamPos.z));
     }
     float3 rel = p - gCamPos;
+#if LOOK >= 3
+    // Smooth cylindrical radial falloff so the camera-centered spawn volume has no hard box edges.
+    alpha *= 1.0 - smoothstep(0.22 * B, 0.48 * B, length(rel.xy));
+#else
     alpha *= 1.0 - smoothstep(0.36 * B, 0.5 * B, max(abs(rel.x), abs(rel.y)));
+#endif
     float dist = length(rel);
     alpha *= smoothstep(albedo.w, albedo.w * 3.0, dist);
     if (alpha <= 0.002) return o;
 
     // Motion-stretched capsule along the flake's velocity.
+#if LOOK >= 3
+    float3 v3 = float3(vel, kind == KIND_SAND ? sandVz : -fall) + curlV;
+    float radius = kindA.z * sizeMul;
+    float fogT = 1.0, nearSoft = 0.0, exposure = kindA.w;
+    float4 centre = mul(gViewProj, float4(p, 1.0));
+    if (centre.w <= 1.0) return o; // behind the lens
+    float2 ndcCurr = centre.xy / centre.w;
+    if (abs(ndcCurr.x) > 1.35 || abs(ndcCurr.y) > 1.35) return o;
+    float screenW = screenInfo.x, screenH = screenInfo.y;
+    float pxPerUnit = abs(mul(gViewProj, float4(gUp, 0.0)).y) / centre.w * 0.5 * screenH;
+    if (styled) {
+        fogT = exp(-dist * lookA.x);
+        nearSoft = 1.0 - smoothstep(albedo.w * 1.5, albedo.w * 5.0, dist);
+        alpha *= fogT;
+        if (isSand) {
+            float windBoost = lerp(0.65, 1.25, saturate(length(vel) / 360.0));
+            exposure *= lookA.y * (fine ? 0.78 : 1.05) * windBoost;
+        } else {
+            exposure *= lookA.y * (fine ? 0.35 : 1.0);
+        }
+    } else {
+        // Rain dissolves softly into distant haze too.
+        fogT = exp(-dist * 0.00022);
+        alpha *= fogT;
+    }
+
+    // Project exact 3D camera-shutter endpoints [p - v*dt/2, p + v*dt/2] to screen pixels.
+    float3 p0 = p - v3 * (exposure * 0.5);
+    float3 p1 = p + v3 * (exposure * 0.5);
+    float4 c0 = mul(gViewProj, float4(p0, 1.0));
+    float4 c1 = mul(gViewProj, float4(p1, 1.0));
+    float2 s0 = (c0.xy / max(c0.w, 0.25)) * float2(screenW * 0.5, screenH * 0.5);
+    float2 s1 = (c1.xy / max(c1.w, 0.25)) * float2(screenW * 0.5, screenH * 0.5);
+    float2 sDelta = s1 - s0;
+    float rawStreakPx = length(sDelta);
+    float maxStreakPx = styled ? min(screenH * 0.16, radius * pxPerUnit * lookA.z) : (screenH * 0.22);
+    float streakPx = min(rawStreakPx, max(maxStreakPx, 1.0));
+    float2 streakDir = rawStreakPx > 0.25 ? (sDelta / rawStreakPx) : float2(0.0, 1.0);
+    float2 perpDir = float2(-streakDir.y, streakDir.x);
+
+    // Physical particle pixel size + analytical Circle-of-Confusion optical DoF bokeh.
+    float rawPx = radius * pxPerUnit;
+    float minPx = styled ? 0.72 : 0.45;
+    if (rawPx < minPx) {
+        // Sub-pixel attenuation keeps distant grains delicate and haze-integrated (no dense wall).
+        float q = rawPx / minPx;
+        alpha *= isSand ? max(pow(q, 1.25), 0.14) : (q * q);
+    }
+    float basePx = clamp(rawPx, minPx, styled ? 14.0 : 2.2);
+    bool ember = kind == KIND_ASH && r1 > 1.0 - kindB.w;
+    if (isSand) {
+        basePx = min(basePx, 2.4); // fine mineral grit, never foreground tiles
+    } else if (kind == KIND_ASH) {
+        basePx = clamp(basePx * 0.55, 0.6, ember ? 2.0 : 3.0); // small, sharp flecks / sparks
+    }
+    float focusDist = qualityInfo.z > 10.0 ? qualityInfo.z : 420.0;
+    float aperture = qualityInfo.w > 0.001 ? qualityInfo.w : 0.44;
+    // Snow only blurs right at the lens; mid / far flakes stay crisp and delicate.
+    float nearStart = kind == KIND_SNOW ? 0.45 : 0.62;
+    float farGain = kind == KIND_SNOW ? 0.15 : 2.2;
+    float nearBlur = max(0.0, (focusDist * nearStart - dist) / max(dist, 32.0)) * aperture * 13.5;
+    float farBlur = max(0.0, (dist - focusDist * 1.55) / max(dist * 1.15 + 360.0, 1.0)) * aperture * farGain;
+    float cocPx = clamp((nearBlur + farBlur) * (styled ? 1.0 : 0.12), 0.0, styled ? 18.0 : 2.2);
+    if (isSand) {
+        cocPx = min(cocPx * 0.08, 1.0); // no foreground bokeh orbs
+    } else if (kind == KIND_ASH) {
+        cocPx = min(cocPx, ember ? 1.6 : 2.5);
+    }
+
+    // Physical 1 / area energy conservation so optical bokeh stays silky & translucent.
+    float refArea = max(basePx * basePx, 1.0);
+    float effArea = (basePx + cocPx) * (basePx + cocPx + streakPx * 0.55);
+    float energyConserv = clamp(refArea / max(effArea, refArea), styled ? 0.09 : 0.25, 1.0);
+    float streakRead = lerp(1.0, styled ? 1.30 : 1.55, saturate(streakPx / 28.0));
+    alpha *= energyConserv * streakRead;
+    // Smaller, sharper ash flecks / sparks and thin rain needles carry more opacity so they
+    // read crisply instead of vanishing.
+    if (kind == KIND_ASH) alpha *= ember ? 2.2 : 1.9;
+    else if (kind == KIND_RAIN) alpha *= 1.55;
+    if (alpha <= 0.002) return o;
+
+    float blurRadius = basePx + cocPx;
+    // Snow's organic lobes (up to 1.21x) and feathered falloff reach past the blur radius:
+    // a generous pad keeps every flake and bokeh orb inside its quad.
+    float pad = kind == KIND_SNOW ? max(3.0, basePx * 0.75 + cocPx * 0.45)
+                                  : max(2.4, cocPx * 0.65);
+    float halfW = blurRadius + pad;
+    float halfL = streakPx * 0.5 + halfW;
+
+    static const float2 qCorners[6] = {
+        float2(-1, -1), float2(1, -1), float2(1, 1),
+        float2(-1, -1), float2(1, 1),  float2(-1, 1)
+    };
+    float2 corner = qCorners[vid];
+    float2 localPx = float2(corner.x * halfL, corner.y * halfW);
+    float2 offsetPx = streakDir * localPx.x + perpDir * localPx.y;
+    float2 centerPx = ndcCurr * float2(screenW * 0.5, screenH * 0.5);
+    float2 vertNdc = (centerPx + offsetPx) / float2(screenW * 0.5, screenH * 0.5);
+    o.pos = float4(vertNdc, centre.z / centre.w, 1.0);
+    o.uv = localPx;
+    o.shape = float3(streakPx * 0.5, dist, alpha);
+    o.fx = float2(nearSoft, styled ? 1.0 : 0.0);
+)HLSL"
+                              R"HLSL(
+    // Per-flake tumbling spin & specular facet glint (Yozora crystal/ember sparkle).
+    float spinSpeed = lerp(-2.4, 2.4, r7);
+    float rotZ = r4 * 6.283185 + t * spinSpeed;
+    float tumblePhase = r5 * 6.283185 + t * (1.8 + r6 * 2.2);
+    float facetCatch = pow(abs(cos(tumblePhase)), 4.2);
+    float miscSeed = Rand(iid, seed, 199u);
+    o.opt = float4(basePx, cocPx, streakPx * 0.5, rotZ);
+    // z carries the kind, plus 0.25 for a glowing ember (the pixel shader rounds it off).
+    o.facet = float4(tumblePhase, facetCatch, float(kind) + (ember ? 0.25 : 0.0), miscSeed);
+
+    float3 toCam = normalize(gCamPos - p);
+    float3 sun = normalize(sunDir.xyz);
+    float3 light = ambientColor.rgb + sunColor.rgb * (0.35 + 0.65 * saturate(sun.z));
+    float3 col = albedo.rgb * light;
+    float3 veil = lookFog.rgb * light;
+    if (styled) {
+        if (isSand) {
+            float3 paleQuartz = float3(1.16, 1.04, 0.84);
+            float3 goldenSand = float3(0.96, 0.76, 0.48);
+            float3 darkSilt   = float3(0.58, 0.44, 0.30);
+            float3 grainAlb = r6 < 0.5 ? lerp(darkSilt, goldenSand, r6 * 2.0)
+                                       : lerp(goldenSand, paleQuartz, (r6 - 0.5) * 2.0);
+            float glint = (r6 > 0.70 ? 1.0 : 0.0) * (0.4 + 0.6 * facetCatch) *
+                          pow(saturate(dot(-toCam, sun)), 6.0) * 0.95;
+            col = grainAlb * light * lerp(0.72, 1.30, r7) + sunColor.rgb * glint;
+            if (fine) col = lerp(col, veil, 0.10);
+        } else if (kind == KIND_SNOW) {
+            float crystalGlint = smoothstep(0.84, 0.995, miscSeed) * facetCatch * 1.45;
+            col *= lerp(0.86, 1.10, r4);
+            col += sunColor.rgb * crystalGlint;
+            if (fine) col = lerp(col, veil, 0.10);
+        } else {
+            col *= lerp(0.82, 1.08, r4);
+            if (fine) col = lerp(col, veil, 0.12);
+        }
+        col = lerp(col, veil, (1.0 - fogT) * (isSand ? 0.38 : 0.55));
+    } else {
+        // Glistening rain: a specular sun glint plus a cool sky sheen so each needle reads
+        // crisply against dark streets and bright skies alike.
+        float rainGlint = 0.25 + 0.75 * pow(saturate(dot(-toCam, sun)), 4.0);
+        col = col * 1.15 + sunColor.rgb * (0.62 * rainGlint * (0.55 + 0.45 * facetCatch)) +
+              ambientColor.rgb * 0.22;
+    }
+    if (ember) {
+        float emberPulse = 0.75 + 0.65 * facetCatch;
+        col = float3(2.8, 0.85, 0.22) * lerp(0.75, 1.25, r2) * emberPulse;
+    }
+    if (qualityInfo.y > 0.5 && qualityInfo.x > 0.5) {
+        float2 suv = float2(ndcCurr.x * 0.5 + 0.5, 0.5 - ndcCurr.y * 0.5);
+        if (all(suv >= 0.0) && all(suv <= 1.0)) {
+            float3 envSample = sceneColor.SampleLevel(linearClamp, suv, 0).rgb;
+            col = lerp(col, col * (0.65 + 0.75 * envSample) + envSample * 0.18, 0.28);
+        }
+    }
+    o.color = col;
+    return o;
+#else
 #if LOOK >= 1
     float3 v3 = float3(vel, kind == KIND_SAND ? sandVz : -fall);
     float radius = kindA.z * sizeMul;
@@ -376,12 +581,118 @@ VSOut PrecipVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     if (kind == KIND_ASH && r1 > 1.0 - kindB.w) col = float3(1.6, 0.55, 0.16) * lerp(0.6, 1.2, r2);
     o.color = col;
     return o;
+#endif
 }
 
 )HLSL"
                               R"HLSL(
 float4 PrecipPS(VSOut i) : SV_Target {
     LoadView();
+#if LOOK >= 3
+    float basePx = i.opt.x;
+    float cocPx = i.opt.y;
+    float halfStreak = i.opt.z;
+    float rotZ = i.opt.w;
+    float tumblePhase = i.facet.x;
+    float facetCatch = i.facet.y;
+    uint kind = uint(i.facet.z + 0.5);
+    bool ember = kind == KIND_ASH && frac(i.facet.z + 0.5) > 0.6; // kind + 0.25 marks an ember
+    float2 p = i.uv;
+
+    float mask = 0.0;
+    float facetShade = 1.0;
+    float motionBlend = kind == KIND_RAIN ? 1.0
+                        : kind == KIND_SAND ? smoothstep(0.30, 2.0, halfStreak)
+                                            : smoothstep(0.75, 4.2, halfStreak);
+
+    // 1. Stationary / slow-moving organic silhouette (no polygon facets) + optical DoF.
+    if (motionBlend < 0.99) {
+        float c = cos(rotZ), s = sin(rotZ);
+        float2 rp = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+        float ang = dot(rp, rp) > 1e-6 ? atan2(rp.y, rp.x) : 0.0;
+        if (kind == KIND_SNOW) {
+            // Soft organic feathered flake: a gently lobed round silhouette with a creamy
+            // Gaussian body and a feathered rim, never a hard-edged hexagon.
+            float organic = 1.0 + 0.13 * cos(3.0 * ang + rotZ) + 0.08 * sin(5.0 * ang - rotZ * 1.6);
+            float shapeR = basePx * 0.95 + cocPx * 0.35;
+            float d = length(rp) / max(shapeR * organic, 0.25);
+            float flake = saturate(1.12 * exp(-1.9 * d * d)) * (1.0 - smoothstep(0.95, 1.7, d));
+            // Out of focus right at the lens: a silky translucent circular lens bokeh orb.
+            float orbR = max(basePx * 0.9 + cocPx * 0.85, 0.5);
+            float bd = length(rp) / orbR;
+            float orb = (1.0 - smoothstep(0.80, 1.0, bd)) * (0.80 + 0.20 * smoothstep(0.30, 0.95, bd));
+            float bokehT = smoothstep(2.0, 9.0, cocPx);
+            mask = lerp(flake, orb, bokehT);
+            // Subtle natural shimmer: a soft light-catch on the flake body only.
+            float shimmer = 0.94 + 0.16 * facetCatch * exp(-2.5 * d * d);
+            facetShade = lerp(shimmer, 0.97, bokehT);
+        } else if (kind == KIND_SAND) {
+            // Delicate organic round speck of grit.
+            float organic = 1.0 + 0.16 * cos(2.0 * ang + rotZ) + 0.07 * sin(5.0 * ang - rotZ);
+            float d = length(rp) / max((basePx * 0.85 + cocPx * 0.5) * organic, 0.35);
+            mask = exp(-2.3 * d * d);
+            facetShade = 0.90 + 0.22 * facetCatch;
+        } else if (ember) {
+            // Tiny pinpoint hot spark: a bright core inside a soft tiny halo.
+            float d = length(rp) / max(basePx * 0.80 + cocPx * 0.5, 0.75);
+            float core = exp(-5.0 * d * d);
+            float halo = 0.42 * exp(-1.0 * d * d);
+            mask = saturate(core + halo);
+            facetShade = 1.0 + 0.9 * core;
+        } else {
+            // Delicate irregular charcoal fleck.
+            float organic = 1.0 + 0.22 * cos(2.0 * ang + rotZ) + 0.12 * sin(3.0 * ang - rotZ * 1.3);
+            float shapeR = max(basePx * 0.90 + cocPx * 0.45, 0.8);
+            float d = length(float2(rp.x, rp.y * 1.55)) / max(shapeR * organic, 0.3);
+            mask = 1.0 - smoothstep(0.55, 1.05 + cocPx * 0.15, d);
+            facetShade = 0.82 + 0.32 * facetCatch;
+        }
+    }
+
+    // 2. Motion-blurred optical Gaussian shutter capsule with smooth end fade & glint modulation.
+    if (motionBlend > 0.01) {
+        float clampedX = clamp(p.x, -halfStreak, halfStreak);
+        float2 q = float2(p.x - clampedX, p.y);
+        float dist = length(q);
+        float coreR, sigma;
+        if (kind == KIND_RAIN) {
+            // Thin crisp optical needles.
+            coreR = max(0.30, basePx * 0.34);
+            sigma = max(0.42, basePx * 0.28 + cocPx * 0.15);
+        } else if (kind == KIND_SAND) {
+            // Silky wind-whipped grit streaks.
+            coreR = max(0.40, basePx * 0.42);
+            sigma = max(0.55, basePx * 0.36 + cocPx * 0.30);
+        } else if (kind == KIND_ASH) {
+            coreR = max(0.35, basePx * 0.40 + cocPx * 0.30);
+            sigma = max(0.50, basePx * 0.34 + cocPx * 0.40);
+        } else {
+            coreR = max(0.50, basePx * 0.52 + cocPx * 0.34);
+            sigma = max(0.85, basePx * 0.46 + cocPx * 0.48);
+        }
+        float dOut = max(dist - coreR * 0.35, 0.0);
+        float streakMask = exp(-(dOut * dOut) / (2.0 * sigma * sigma));
+        float alongU = p.x / max(halfStreak + coreR, 1.0);
+        float shutterEnv = smoothstep(1.05, 0.28, abs(alongU));
+        streakMask *= (0.30 + 0.70 * shutterEnv);
+        float glintPeak;
+        if (kind == KIND_RAIN) {
+            // Higher-contrast glisten: a travelling specular glint plus a bright core line.
+            float coreHi = exp(-(dist * dist) / (2.0 * coreR * coreR * 0.36));
+            glintPeak = (0.78 + 0.62 * pow(max(0.0, cos(alongU * 2.4 + tumblePhase)), 3.0)) *
+                        (1.0 + 0.45 * coreHi);
+        } else if (ember) {
+            glintPeak = 1.15 + 0.35 * exp(-(dist * dist) / (2.0 * coreR * coreR));
+        } else {
+            glintPeak = 0.76 + 0.24 * cos(alongU * 2.8 + tumblePhase);
+        }
+        mask = lerp(mask, streakMask, motionBlend);
+        facetShade = lerp(facetShade, glintPeak, motionBlend);
+    }
+
+    float a = min(i.shape.z * mask, 1.0);
+    float3 outCol = i.color * facetShade;
+#else
     // Distance to the streak's core segment, in flake radii.
     float x = i.uv.x - 1.0;
     float along = clamp(x, 0.0, i.shape.x);
@@ -404,6 +715,8 @@ float4 PrecipPS(VSOut i) : SV_Target {
     // Thin the tail so long streaks read as motion, not as rods.
     a *= lerp(1.0, 0.35, saturate(along / max(i.shape.x, 1e-3)));
 #endif
+    float3 outCol = i.color;
+#endif
 
     int2 px = clamp(int2(i.pos.xy), int2(0, 0), int2(screenInfo.xy) - 1);
     uint dw, dh;
@@ -419,7 +732,7 @@ float4 PrecipPS(VSOut i) : SV_Target {
         a *= saturate((sceneDist - i.shape.y) / 24.0);
     }
     if (a <= 0.002) discard;
-    return float4(i.color, a);
+    return float4(outCol, a);
 }
 )HLSL";
 
@@ -786,6 +1099,8 @@ bool PrecipitationRendererDX11::render(ID3D11DeviceContext* ctx,
     cb.look_b[3] = ls.opacity;
     cb.quality_info[0] = params.high_quality ? 1.0f : 0.0f;
     cb.quality_info[1] = scene_color_srv ? 1.0f : 0.0f;
+    cb.quality_info[2] = params.focus_distance > 10.0f ? params.focus_distance : 420.0f;
+    cb.quality_info[3] = params.dof_strength > 0.0f ? std::clamp(params.dof_strength, 0.05f, 2.0f) : 0.48f;
 
     ctx->UpdateSubresource(impl_->constants.Get(), 0, nullptr, &cb, 0, 0);
 

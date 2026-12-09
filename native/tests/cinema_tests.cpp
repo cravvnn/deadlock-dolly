@@ -268,6 +268,15 @@ void test_keyframeable_shake_round_trip() {
     CHECK(shot_back.shake == Shake::Impact && shot_back.shake_key_count == 3 &&
           near(shot_back.shake_keys[1].time, 2.0, 1e-5) &&
           near(shot_back.shake_keys[1].intensity, 2.0, 1e-5));
+    // Social 9:16 safe-zone presets (B-07) round-trip in bits 16..17.
+    for (std::uint32_t preset = 0; preset < kSocialPresetCount; ++preset) {
+        const FramingGuide g{kGuideThirds, 5, 80, preset};
+        const std::uint32_t f = encode_framing_flags(g);
+        CHECK(valid_framing_flags(f));
+        const FramingGuide back = decode_framing_flags(f);
+        CHECK(back.guides == g.guides && back.aspect == g.aspect && back.opacity == g.opacity &&
+              back.social_safe == preset);
+    }
 }
 
 } // namespace

@@ -67,8 +67,9 @@ bool draws_on_this_plate() noexcept {
     switch (video::current_plate()) {
     case video::Plate::Unspecified: // no recording, or an older editor: the live view
     case video::Plate::Color:
-    case video::Plate::World:
         return true;
+    case video::Plate::World:
+        return !video::clean_world_plate();
     default:
         return false; // Players, both Effects takes and Depth stay dry
     }

@@ -44,7 +44,16 @@ struct SliderOpts {
     bool disabled = false;         // the slider's own disabled look (50 %)
     const char* typeFmt = nullptr; // format of the typed entry (default: the value format)
     bool unclamped_entry = false;  // Snap can author offsets beyond the fine slider range.
+    bool hasHardLimits = false;    // Wider click-to-type / readout overshoot bounds [hardMin, hardMax]
+    float hardMin = 0.0f;
+    float hardMax = 0.0f;
     float snapStep = 0.0f;         // Alt-drag step; 0 picks scrub::AutoSnapStep from range / format
+    SliderOpts& Hard(float lo, float hi) {
+        hasHardLimits = true;
+        hardMin = lo;
+        hardMax = hi;
+        return *this;
+    }
 };
 inline SliderOpts Opts(Map m = Map::Linear) {
     SliderOpts o;

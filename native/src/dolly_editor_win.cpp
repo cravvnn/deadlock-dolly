@@ -103,6 +103,16 @@ std::shared_ptr<const EditorRoster> gRoster;
 std::shared_ptr<const EditorBones> gBones;
 std::atomic<double> gSpeed{400};
 std::atomic<double> gLiteFramingFactor{1.0};
+// Live Dolly Zoom (Vertigo, B-04): pending wheel-free factor (legacy API) and
+// the slider's absolute target zoom (0 = none).
+std::atomic<bool> gDollyZoomEnabled{false};
+std::atomic<double> gDollyZoomDistance{300.0};
+std::atomic<double> gDollyZoomPendingFactor{1.0};
+std::atomic<double> gDollyZoomTargetZoom{0.0};
+void clear_dolly_zoom_requests() noexcept {
+    gDollyZoomPendingFactor.store(1.0, std::memory_order_release);
+    gDollyZoomTargetZoom.store(0.0, std::memory_order_release);
+}
 std::atomic<long> gMouseX{0}, gMouseY{0}, gFramingWheel{0};
 // Live wheel-burst tracking; camera -2 means no burst has been applied yet.
 struct FramingWheelState {
@@ -169,6 +179,7 @@ bool owns_input() noexcept {
 void reset_keys(bool lost_input = false) noexcept {
     gFramingWheel = 0;
     gLiteFramingFactor = 1.0;
+    clear_dolly_zoom_requests();
     for (unsigned i = 0; i < 256; ++i) {
         const bool held = (GetAsyncKeyState(int(i)) & 0x8000) != 0;
         if (lost_input) {
@@ -867,6 +878,8 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_usd_camera = (c->camera_export_flags & 1) != 0;
         result.renderlock_exporting = (c->camera_export_flags & 2) != 0;
         result.video_sfx_ref = (c->camera_export_flags & 4) != 0;
+        result.video_clean_world_plate = (c->camera_export_flags & 8) != 0;
+        result.video_layer_sky = (c->camera_export_flags & 16) != 0;
         const auto confetti = c->reserved;
         result.stage = (confetti & kEditorConfigStage) != 0 && gConnected.load();
         const auto confetti_height = confetti & 0xffffu;
@@ -946,6 +959,8 @@ EditorSnapshot editor_snapshot() noexcept {
     if (debug_view && gConnected.load()) {
         result.debug_view = debug_view->view;
         result.debug_view_available = (debug_view->flags & 1u) != 0;
+        const std::uint32_t pin_centi = (debug_view->flags >> 8) & 0xFFFu;
+        result.exposure_pin = (pin_centi >= 10u && pin_centi <= 400u) ? (double(pin_centi) / 100.0) : 0.0;
     }
     // Atomic field seqlock gives an internally coherent capture pose and tick.
     // Bounded retries never wait for the render callback.
@@ -1643,8 +1658,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         auto whole = [](double v, double high) { return v >= 0 && v <= high && v == std::floor(v); };
         unsigned used = 3;
         if (action == EditorAction::SetFramingGuide) {
+            used = 4;
             if (value != 0 || !whole(p[0], cinema::kAspectPresetCount - 1) || !whole(p[1], 100) ||
-                !whole(p[2], cinema::kGuideBits))
+                !whole(p[2], cinema::kGuideBits) || !whole(p[3], cinema::kSocialPresetCount - 1))
                 return false;
         } else if (action == EditorAction::SetCameraLookAt) {
             used = 5;
@@ -2052,6 +2068,15 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if (action == EditorAction::SetWeatherQuality && value != 0.0 && value != 1.0)
         return false;
+    // Wave 1 closeout actions (219..222):
+    if (action == EditorAction::ToggleAutoExposureLock && (pose_override || value != 0))
+        return false;
+    if (action == EditorAction::SetExposurePin &&
+        (pose_override || !std::isfinite(value) || (value != 0.0 && (value < 0.1 || value > 4.0))))
+        return false;
+    if ((action == EditorAction::SetVideoCleanWorldPlate || action == EditorAction::SetVideoLayerSky) &&
+        (pose_override || (value != 0.0 && value != 1.0)))
+        return false;
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||
          state.renderlock_exporting ||
@@ -2312,7 +2337,49 @@ double framing_wheel_step(double live, double stored, int camera, double factor)
     gFramingWheelState = {camera, next, stored};
     return next;
 }
+
+bool editor_dolly_zoom_enabled() noexcept {
+    return gDollyZoomEnabled.load(std::memory_order_acquire);
+}
+double editor_dolly_zoom_distance() noexcept {
+    return gDollyZoomDistance.load(std::memory_order_acquire);
+}
+void editor_set_dolly_zoom(bool enabled, double distance) noexcept {
+    gDollyZoomEnabled.store(enabled, std::memory_order_release);
+    if (std::isfinite(distance))
+        gDollyZoomDistance.store(std::clamp(distance, 20.0, 20000.0), std::memory_order_release);
+}
+void editor_request_dolly_zoom_factor(double factor) noexcept {
+    if (!std::isfinite(factor) || factor <= 0.0)
+        return;
+    double cur = gDollyZoomPendingFactor.load(std::memory_order_relaxed);
+    while (!gDollyZoomPendingFactor.compare_exchange_weak(
+        cur, std::clamp(cur * factor, 0.1, 10.0), std::memory_order_release,
+        std::memory_order_relaxed)) {}
+}
+void editor_request_dolly_zoom_target(double target_zoom) noexcept {
+    if (!std::isfinite(target_zoom) || target_zoom <= 0.0)
+        return;
+    gDollyZoomTargetZoom.store(std::clamp(target_zoom, 0.5, 4.0), std::memory_order_release);
+}
 void apply_framing_wheel(CameraPose& pose, const EditorConfig& config, long wheel) noexcept {
+    const double dz_factor = gDollyZoomPendingFactor.exchange(1.0, std::memory_order_acq_rel);
+    const double dz_target = gDollyZoomTargetZoom.exchange(0.0, std::memory_order_acq_rel);
+    const bool dz_on = gDollyZoomEnabled.load(std::memory_order_acquire);
+    if (dz_on && (wheel != 0 || dz_factor != 1.0 || dz_target > 0.0) &&
+        !(config.playback_flags & kEditorPlaybackStateMask) && (gViewFlags.load() & 6) == 6 &&
+        !editor_recording_locks_cameras(editor_recording_status().state)) {
+        // Live Dolly Zoom ("Vertigo"): counter-translate along forward axis with no keyframes.
+        double factor = dz_factor * std::pow(.9, double(wheel) / WHEEL_DELTA);
+        // The slider's absolute target resolves once against the live zoom, so
+        // repeated requests before a game tick never compound.
+        if (dz_target > 0.0 && std::isfinite(pose[6]) && pose[6] > 0.0)
+            factor *= dz_target / std::clamp(pose[6], 0.5, 4.0);
+        double dist = gDollyZoomDistance.load(std::memory_order_acquire);
+        editor_apply_dolly_zoom_step(pose, factor, dist);
+        gDollyZoomDistance.store(dist, std::memory_order_release);
+        return;
+    }
     const double pending = gLiteFramingFactor.exchange(1.0);
     if ((!wheel && pending == 1.0) || (config.playback_flags & kEditorPlaybackStateMask) ||
         (gViewFlags.load() & 6) != 6 ||
@@ -2362,6 +2429,7 @@ void editor_integrate_flight(CameraPose& pose, double dt) noexcept {
         gMouseY = 0;
         gFramingWheel = 0;
         gLiteFramingFactor = 1.0;
+        clear_dolly_zoom_requests();
         return;
     }
     auto c = std::atomic_load(&gConfig);
@@ -2546,9 +2614,11 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                          });
         accept_seqlocked(memory + kEditorDebugViewOffset, gDebugViewConfig,
                          [](const EditorDebugViewConfig& cfg) {
+                             const std::uint32_t pin = (cfg.flags >> 8) & 0xFFFu;
                              return std::memcmp(cfg.magic, "DLYDBGV1", 8) == 0 &&
                                     cfg.abi == kEditorDebugViewAbi &&
-                                    cfg.view < kEditorDebugViewCount && (cfg.flags & ~1u) == 0;
+                                    cfg.view < kEditorDebugViewCount &&
+                                    (cfg.flags & ~0x000FFF01u) == 0 && pin <= 400u;
                          });
         accept_seqlocked(memory + kEditorSceneKeysOffset, gSceneKeysConfig,
                          [](const EditorSceneKeysConfig& keys) {
@@ -3017,7 +3087,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                  c.video_fps == 300 || c.video_fps == 600) &&
                 (c.video_bitrate_mbps == 0 || c.video_bitrate_mbps == 10 ||
                  c.video_bitrate_mbps == 20 || c.video_bitrate_mbps == 40) &&
-                c.video_encoder <= 10 && (c.scene_appearance_flags & ~31u) == 0 && (c.camera_export_flags & ~7u) == 0 && c.video_speed >= 0 &&
+                c.video_encoder <= 10 && (c.scene_appearance_flags & ~127u) == 0 && (c.camera_export_flags & ~31u) == 0 && c.video_speed >= 0 &&
                 c.video_speed <= 4 && std::memchr(c.shot_name, 0, sizeof(c.shot_name)) &&
                 std::memchr(c.message, 0, sizeof(c.message));
             for (auto& b : c.bindings)
@@ -3073,6 +3143,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     }
     if (!connected) {
         gStageStepFps.store(0, std::memory_order_release);
+        gDollyZoomEnabled.store(false, std::memory_order_release);
+        clear_dolly_zoom_requests();
         std::atomic_store(&gDofConfig, std::shared_ptr<const EditorDofConfig>{});
         std::atomic_store(&gCitadelDofConfig, std::shared_ptr<const EditorCitadelDofConfig>{});
         std::atomic_store(&gFollowConfig, std::shared_ptr<const EditorFollowConfig>{});

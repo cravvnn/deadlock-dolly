@@ -450,6 +450,52 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
                 "Studio: 2-level Outliner hierarchy did not grow to show nested child");
     }
 
+    // Look > Scene & FX Exposure pin: a drag / scrub persists its draft across
+    // frames, so the release sends the dragged value and never the frame-local
+    // 1.0 Auto placeholder.
+    {
+        panel.set_studio_drawer_tab(3);
+        panel.set_studio_deck_page(3, 1);
+        snapshot.scene_appearance_flags = 0; // Auto: the slider rests at 1.0
+        snapshot.exposure_pin = 0.0;
+        settle(12);
+        const ImVec4 box = panel.exposure_pin_rect();
+        require(box.z > box.x && box.w > box.y, "Studio: Exposure pin slider was not drawn");
+        if (box.w <= io.DisplaySize.y && box.y >= 0) {
+            const auto exposure_sends = [&] {
+                std::size_t count = 0;
+                for (const auto& a : observed_actions)
+                    count += a.action == dolly::EditorAction::SetExposurePin;
+                return count;
+            };
+            const std::size_t before = exposure_sends();
+            const ImVec2 grab((box.x + box.z) * 0.5f, (box.y + box.w) * 0.5f);
+            io.AddMousePosEvent(grab.x, grab.y);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            for (int step = 1; step <= 8; ++step) {
+                io.AddMousePosEvent(grab.x + 10.0f * step, grab.y);
+                frame();
+            }
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            io.AddMousePosEvent(-100, -100);
+            settle(2);
+            require(exposure_sends() == before + 1,
+                    "Studio: releasing the Exposure pin slider did not send once");
+            double sent = -1.0;
+            for (const auto& a : observed_actions)
+                if (a.action == dolly::EditorAction::SetExposurePin)
+                    sent = a.value;
+            require(sent > 1.0 + 1e-3 && sent <= 4.0,
+                    "Studio: Exposure pin release sent the reset 1.0 instead of the dragged value");
+            std::printf("Unified Studio %s: Exposure pin drag released %.2fx.\n", tag, sent);
+        }
+        panel.set_studio_drawer_tab(-1);
+        settle(4);
+    }
+
     if (device) {
         ImGui_ImplDX11_Shutdown();
         view->Release();
@@ -467,4 +513,169 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
     std::printf("Unified Studio %s: cards hug their content, the Library keeps Kara's column, the "
                 "strip rides the dock, upward drawers, Whisper Bar and Quick Search passed.\n",
                 tag);
+}
+
+static void wave1_ui_previews(const char* output) {
+    // 1. Unit-verify B-04 Live Dolly Zoom invariant: d * pose[6] == const and round-trip inverse.
+    {
+        dolly::CameraPose p{100.0, 200.0, 50.0, 0.0, 0.0, 0.0, 1.0};
+        double dist = 400.0;
+        const double inv0 = dist * p[6];
+        dolly::editor_apply_dolly_zoom_step(p, 0.5, dist); // zoom in 2x (narrower FOV -> move back)
+        require(std::abs(dist - 800.0) < 1e-6 && std::abs(p[6] - 0.5) < 1e-6 &&
+                    std::abs(p[0] - (-300.0)) < 1e-6 && std::abs(dist * p[6] - inv0) < 1e-6,
+                "Wave1 B-04: Dolly Zoom zoom-in violated d * pose[6] == const");
+        dolly::editor_apply_dolly_zoom_step(p, 2.0, dist); // zoom back out -> exact original pose
+        require(std::abs(dist - 400.0) < 1e-6 && std::abs(p[6] - 1.0) < 1e-6 &&
+                    std::abs(p[0] - 100.0) < 1e-6,
+                "Wave1 B-04: Dolly Zoom did not invert cleanly");
+    }
+    // 2. Unit-verify B-07 Soft-vs-Hard slider overshoot on ReadoutScrubStep.
+    {
+        dolly::scrub::FieldScrub sc{};
+        auto opts = dolly::rail_fields::Opts().Hard(0.0f, 10000.0f);
+        const float out = dolly::rail_fields::ReadoutScrubStep(
+            sc, 2500.0f, 400.0f, 1.0f, 1.0f, 2500.0f, "%.0f", opts, dolly::scrub::Mods{});
+        require(out > 2500.0f && out <= 10000.0f,
+                "Wave1 B-07: Hard() overshoot did not allow readout beyond soft vmax");
+    }
+    if (!output)
+        return;
+
+    auto* previous = ImGui::GetCurrentContext();
+    const auto saved_snapshot = snapshot;
+    const auto saved_grid = dolly::editor_framing_grid_flags();
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    const ImVec2 size(1920, 1080);
+    io.DisplaySize = size;
+    io.DeltaTime = 1.f / 60;
+    io.IniFilename = nullptr;
+    dolly::OverlayPanel panel;
+    panel.set_studio_layout(true);
+    panel.set_studio_outliner_open(false);
+    panel.set_studio_library_open(false);
+    panel.style_panel();
+    panel.load_panel_fonts(1.0f);
+    io.Fonts->Build();
+
+    snapshot = {};
+    snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
+    snapshot.manual_active = true;
+    snapshot.stage = true;
+    snapshot.owner = dolly::EditorOwner::Panel;
+    snapshot.camera_count = 4;
+    snapshot.horizontal_fov = 90;
+    snapshot.duration = 8;
+    snapshot.speed = 400;
+    snapshot.pose = {-180, 0, 110, 10, 0, 0, 1.0};
+    snapshot.view_width = 1920;
+    snapshot.view_height = 1080;
+    snapshot.scene_appearance_flags = 16 | 32 | 64; // No pop-in + Lock AE + Exposure pin
+    snapshot.exposure_pin = 1.45;
+    snapshot.video_layer_world = true;
+    snapshot.video_clean_world_plate = true;
+    snapshot.video_layer_sky = true;
+    std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Stage ready.");
+
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    ID3D11Texture2D* target = nullptr;
+    ID3D11RenderTargetView* view = nullptr;
+    D3D_FEATURE_LEVEL level{};
+    require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                        D3D11_SDK_VERSION, &device, &level, &context)),
+            "Wave1 preview WARP device failed");
+    require(ImGui_ImplDX11_Init(device, context), "Wave1 preview ImGui DX11 init failed");
+    ImGui_ImplDX11_NewFrame();
+    ImTextureID background = reinterpret_cast<ImTextureID>(dolly::load_rail_background(device));
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = 1920;
+    desc.Height = 1080;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)) &&
+                SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &view)),
+            "Wave1 preview RT failed");
+    std::error_code ec;
+    std::filesystem::create_directories(output, ec);
+
+    auto render_and_save = [&](const char* name, bool draw_guides) {
+        for (int f = 0; f < 10; ++f) {
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            if (draw_guides)
+                panel.draw_framing_grid(snapshot);
+            panel.draw_rail(snapshot, background);
+            ImGui::Render();
+        }
+        const float clear[] = {.24f, .27f, .31f, 1.f};
+        context->ClearRenderTargetView(view, clear);
+        context->OMSetRenderTargets(1, &view, nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        D3D11_TEXTURE2D_DESC staging = desc;
+        staging.BindFlags = 0;
+        staging.Usage = D3D11_USAGE_STAGING;
+        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* readback = nullptr;
+        require(SUCCEEDED(device->CreateTexture2D(&staging, nullptr, &readback)), "Wave1 readback");
+        context->CopyResource(readback, target);
+        D3D11_MAPPED_SUBRESOURCE pixels{};
+        require(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &pixels)), "Wave1 map");
+        const auto path = std::filesystem::path(output) / (std::string(name) + ".ppm");
+        std::ofstream file(path, std::ios::binary);
+        file << "P6\n1920 1080\n255\n";
+        for (unsigned y = 0; y < 1080; ++y)
+            for (unsigned x = 0; x < 1920; ++x)
+                file.write(static_cast<const char*>(pixels.pData) + y * pixels.RowPitch + x * 4, 3);
+        context->Unmap(readback, 0);
+        readback->Release();
+        std::printf("Wave1 preview: %s\n", path.u8string().c_str());
+    };
+
+    // 1. Look -> Scene & FX (B-02 Exposure Lock & Exposure Pin)
+    panel.set_studio_drawer_tab(3);
+    panel.set_studio_deck_page(3, 1);
+    render_and_save("wave1_look_scene_fx", false);
+
+    // 2. Export -> Camera & Layers (B-03 Clean World Plate & Sky layer)
+    panel.set_studio_drawer_tab(4);
+    panel.set_studio_deck_page(4, 1);
+    render_and_save("wave1_export_layers", false);
+
+    // 3. Camera -> Fly (B-04 Live Dolly Zoom toggle + Subject distance + Vertigo zoom slider)
+    dolly::editor_set_dolly_zoom(true, 300.0);
+    panel.set_studio_drawer_tab(0);
+    panel.set_studio_deck_page(0, 2);
+    render_and_save("wave1_camera_fly_vertigo", false);
+    dolly::editor_set_dolly_zoom(false, 300.0);
+
+    // 4. Camera -> Guides with 9:16 TikTok / Reels / Shorts social safe overlays (B-07)
+    panel.set_studio_drawer_tab(0);
+    panel.set_studio_deck_page(0, 1);
+    const std::uint32_t tiktok =
+        dolly::cinema::encode_framing_flags(dolly::cinema::FramingGuide{dolly::cinema::kGuideThirds, 5, 75, 1});
+    const std::uint32_t reels =
+        dolly::cinema::encode_framing_flags(dolly::cinema::FramingGuide{dolly::cinema::kGuideThirds, 5, 75, 2});
+    const std::uint32_t shorts =
+        dolly::cinema::encode_framing_flags(dolly::cinema::FramingGuide{dolly::cinema::kGuideThirds, 5, 75, 3});
+    dolly::framing_grid_flags_stub = tiktok;
+    render_and_save("wave1_camera_guides_tiktok", true);
+    dolly::framing_grid_flags_stub = reels;
+    render_and_save("wave1_camera_guides_reels", true);
+    dolly::framing_grid_flags_stub = shorts;
+    render_and_save("wave1_camera_guides_shorts", true);
+    dolly::framing_grid_flags_stub = saved_grid;
+
+    ImGui_ImplDX11_Shutdown();
+    view->Release();
+    target->Release();
+    context->Release();
+    device->Release();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    snapshot = saved_snapshot;
 }

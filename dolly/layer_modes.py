@@ -38,6 +38,7 @@ class LayerModesMixin:
                   "optional_keep": ("DirectionalLight", "projectedDecal")},
         "players": {"keep": ("SkinnedObject",)},
         "effects": {"keep": ("ParticleSystem",)},
+        "sky": {"keep": ("Skybox",), "optional_keep": ("EnvMap",)},
     }
 
     def scene_classes(self):

@@ -4107,6 +4107,8 @@ void attachment_section(RailDesignState& d, SandboxUiState& sandbox,
 // ---- Cinematography pack (Camera drawer and Citadel DOF) ---------------------
 constexpr const char* kAspectLabels[cinema::kAspectPresetCount]{
     "Off", "2.39:1 Scope", "2.00:1", "1.85:1", "16:9", "9:16"};
+constexpr const char* kSocialSafeLabels[cinema::kSocialPresetCount]{
+    "Off", "TikTok", "Reels", "Shorts"};
 constexpr const char* kShakeLabels[cinema::kShakeCount]{"Off", "Handheld", "Breath", "Walk",
                                                         "Impact"};
 // Anchor pills in reading order (Head first); ids are cinema::Anchor.
@@ -4259,6 +4261,7 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
         p[0] = double(g.aspect);
         p[1] = double(std::min(g.opacity, 100u));
         p[2] = double(g.guides & cinema::kGuideBits);
+        p[3] = double(std::min(g.social_safe, cinema::kSocialPresetCount - 1));
         return d.send(EditorAction::SetFramingGuide, 0, &p);
     };
     if (!unfold_guides) {
@@ -4286,6 +4289,24 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
                               g.opacity = std::uint32_t(std::clamp(std::lround(v), 0L, 100L));
                               return send_guide(g);
                           });
+        }
+        k::VGap(10);
+        {
+            const bool social_off = locked || guide.aspect != 5;
+            f::Greyed off(social_off);
+            int social = int(std::min(guide.social_safe, cinema::kSocialPresetCount - 1));
+            k::BeginRow(30, 10);
+            k::Label("Social safe", 90);
+            if (k::Dropdown("##cam-social-safe", &social, kSocialSafeLabels,
+                            int(cinema::kSocialPresetCount), 0, social_off)) {
+                auto g = guide;
+                g.social_safe = std::uint32_t(social);
+                send_guide(g);
+            }
+            k::EndRow();
+            k::ItemTooltip(social_off
+                               ? "Select 9:16 aspect matte to preview TikTok, Reels or Shorts safe zones."
+                               : "Non-recorded platform UI exclusion overlay inside the 9:16 matte.");
         }
         k::VGap(10);
         const struct {
@@ -4737,16 +4758,76 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             f::Greyed dim(!live);
             k::SectionTitle("Free camera",
                             "Set movement speed. Mouse wheel adjusts framing while flying.");
-            k::VGap(15);
-            scalar("Movement speed", s.speed, 1, 10000, "%.0f", EditorAction::SetSpeed, true,
-                   f::Opts(f::Map::Log));
             k::VGap(10);
+            scalar("Movement speed", s.speed, 1, 2500, "%.0f", EditorAction::SetSpeed, true,
+                   f::Opts(f::Map::Log).Hard(1.0f, 10000.0f));
+            k::VGap(8);
             k::BeginRow(30, 8);
             button("Fly camera", EditorAction::Flight, 178.5);
             button(stage::game_ui_label(s.stage), EditorAction::GameUI, 178.5, 1);
             k::ShortcutChip(binding(EditorAction::GameUI, "F9").c_str(), 30);
             k::EndRow();
-            k::VGap(10);
+            k::VGap(8);
+            {
+                bool dz_on = editor_dolly_zoom_enabled();
+                double dz_dist = editor_dolly_zoom_distance();
+                k::BeginRow(18, 10);
+                if (k::Checkbox("Dolly Zoom (Vertigo)##fly-dolly-zoom", &dz_on, s.playing || locked)) {
+                    // When turning on with an active Look-At target in Stage, seed distance from it.
+                    if (dz_on) {
+                        cinema::Settings cin{};
+                        editor_cinema_config(cin);
+                        if (cin.look_at_uid) {
+                            SceneSandboxConfig sb{};
+                            if (editor_scene_sandbox(sb)) {
+                                for (std::uint32_t i = 0; i < sb.count && i < scene_sandbox::kMaxItems; ++i) {
+                                    if (sb.items[i].uid == cin.look_at_uid) {
+                                        const double dx = sb.items[i].position[0] - s.pose[0];
+                                        const double dy = sb.items[i].position[1] - s.pose[1];
+                                        const double dz = sb.items[i].position[2] - s.pose[2];
+                                        const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                                        if (std::isfinite(dist) && dist >= 20.0)
+                                            dz_dist = std::clamp(dist, 20.0, 20000.0);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    editor_set_dolly_zoom(dz_on, dz_dist);
+                }
+                k::EndRow();
+                k::ItemTooltip("Live fly mode: scrolling the mouse wheel or dragging the Vertigo "
+                               "slider shifts FOV while counter-moving the camera so the subject "
+                               "stays the same size. No keyframes are added.");
+                if (dz_on) {
+                    k::VGap(6);
+                    float dist_f = float(dz_dist);
+                    if (f::SliderLine("Distance###dz-dist", &dist_f, 20.0f, 3000.0f, "%.0f u",
+                                      64.0f, 0.0f,
+                                      f::Resets(300.0f, f::Map::Log).Hard(20.0f, 20000.0f))
+                            .changed) {
+                        editor_set_dolly_zoom(true, double(dist_f));
+                    }
+                    k::VGap(6);
+                    // The live draft keeps the thumb under the cursor while the
+                    // game catches up; the request is an absolute target zoom, so
+                    // several Presents before one game tick never compound.
+                    auto& n = d.number("Vertigo###dz-zoom",
+                                       std::clamp(s.pose[6] > 0.0 ? s.pose[6] : 1.0, 0.5, 4.0));
+                    float zoom_f = float(n.value);
+                    const auto zoom_edit =
+                        f::SliderLine("Vertigo###dz-zoom", &zoom_f, 0.5f, 4.0f, "%.2fx", 64.0f,
+                                      0.0f, f::Resets(1.0f, f::Map::Log));
+                    n.value = zoom_f;
+                    n.active = zoom_edit.active;
+                    if (zoom_edit.changed && std::isfinite(zoom_f) && zoom_f > 0.0f) {
+                        editor_request_dolly_zoom_target(double(zoom_f));
+                        n.pending_until = ImGui::GetTime() + 1.0;
+                    }
+                }
+            }
+            k::VGap(8);
             const char* rates[]{"30", "60", "120"};
             int rate = s.playback_rate == 30 ? 0 : s.playback_rate == 120 ? 2 : 1;
             if (row_dropdown("Updates / s", "##cam-updates", &rate, rates, 3, s.playing, 0, 76))
@@ -4758,7 +4839,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
         }
         if (!studio_hide_footer_ || sub == 2) {
-            split();
+            if (sub == 2) {
+                k::VGap(8);
+                k::Divider();
+                k::VGap(8);
+            } else {
+                split();
+            }
             draw_kara_footer(s, sub < 0);
         }
     } else if (tab == 1) {
@@ -5225,24 +5312,52 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             scene_toggle("Hide Citadel glow", (s.scene_appearance_flags & 1) != 0,
                   EditorAction::ToggleCitadelGlow, s.playing || locked);
             k::ItemTooltip("Hide hero, trooper, boss and health-bar glow together.");
-            k::VGap(10);
+            k::VGap(7);
             scene_toggle("Hide floating health bars", (s.scene_appearance_flags & 2) != 0,
                   EditorAction::ToggleHealthbars, s.playing || locked);
             k::ItemTooltip(s.stage ? "Hide floating unit bars with Dolly; uncheck to restore the saved values."
                                    : "Hide floating unit bars with Dolly; uncheck to restore the saved values. Replay HUD controls the hero health panel.");
-            k::VGap(10);
+            k::VGap(7);
             scene_toggle("Near player opacity fix", (s.scene_appearance_flags & 4) != 0,
                   EditorAction::NearPlayerOpacityFix, s.playing || locked);
             k::ItemTooltip("Force full opacity on near-player camera fades; uncheck to restore original fade values.");
-            k::VGap(10);
+            k::VGap(7);
             scene_toggle("No pop-in (draw distance)", (s.scene_appearance_flags & 16) != 0,
                   EditorAction::ToggleNoPopIn, s.playing || locked);
             k::ItemTooltip("Disable prop fade/size-cull pop-in during cinematics; uncheck to restore original CVARs.");
+            k::VGap(7);
+            scene_toggle("Lock auto-exposure", (s.scene_appearance_flags & 32) != 0,
+                  EditorAction::ToggleAutoExposureLock, s.playing || locked);
+            k::ItemTooltip("Freeze tonemap auto-exposure adaptation (mat_tonemap_force_rate 0); uncheck to restore.");
+            k::VGap(7);
+            {
+                const bool exp_off = s.playing || locked;
+                const bool pinned = (s.scene_appearance_flags & 64) != 0 && s.exposure_pin >= 0.1;
+                // Persist the drag draft across frames (like `scalar()`) so the
+                // release commits the dragged value, not a frame-local reset.
+                auto& n = d.number("Exposure###look-exp-pin", pinned ? s.exposure_pin : 1.0);
+                float pin_v = float(n.value);
+                f::SliderOpts exp_opts = f::Resets(0.0f, exp_off);
+                exp_opts.Hard(0.0f, 4.0f);
+                exp_opts.typeFmt = "%.2f"; // typed entry is numeric, never the literal "Auto"
+                const auto edit = f::SliderLine("Exposure###look-exp-pin", &pin_v, 0.1f, 4.0f,
+                                                (pinned || n.active) ? "%.2fx" : "Auto", 64.0f,
+                                                0.0f, exp_opts);
+                n.value = pin_v;
+                n.active = edit.active;
+                if (edit.released) {
+                    const double send_v = pin_v < 0.1f ? 0.0 : std::clamp(double(pin_v), 0.1, 4.0);
+                    if (d.send(EditorAction::SetExposurePin, send_v))
+                        n.pending_until = ImGui::GetTime() + 1.0;
+                }
+                exposure_pin_rect_ = last_item_rect();
+                k::ItemTooltip("Pin manual exposure scale (mat_tonemap_force_scale). Right-click to return to Auto.");
+            }
             stage_map_events_rect_ = ImVec4();
             if (s.stage) {
                 // Stage only: Midtown's passive soul payouts and soul crates
                 // stay off while staging (on by default, remembered).
-                k::VGap(10);
+                k::VGap(7);
                 const double now_s = ImGui::GetTime();
                 const bool published = (s.scene_appearance_flags & 8) != 0;
                 if (now_s >= stage_map_events_pending_until_ ||
@@ -5271,13 +5386,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                        s.playing || locked);
                 k::EndRow();
             }
-            split();
+            k::VGap(10);
+            k::Divider();
+            k::VGap(10);
             k::SectionTitle(
                 "Debug view",
                 s.stage ? "Live rendering overlay for inspecting the stage; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow. Not saved in shots or settings, and resets to Normal when the session ends."
                         : "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.",
                 "Session only");
-            k::VGap(15);
+            k::VGap(8);
             {
                 // Same labels and order as dolly/debug_view.py DEBUG_VIEW_OPTIONS.
                 static const char* const debug_views[kEditorDebugViewCount]{
@@ -8204,10 +8321,20 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                       !s.video_depth);
                 k::VGap(10);
                 check("World layer", s.video_layer_world, EditorAction::SetVideoLayerWorld);
+                k::VGap(6);
+                k::BeginRow(18, 0);
+                k::HGap(16);
+                check("Clean World plate", s.video_clean_world_plate,
+                      EditorAction::SetVideoCleanWorldPlate, !s.video_layer_world);
+                k::ItemTooltip("Exclude Lens Rain and ReShade from the World layer pass.");
+                k::EndRow();
                 k::VGap(10);
                 check("Players layer", s.video_layer_players, EditorAction::SetVideoLayerPlayers);
                 k::VGap(10);
                 check("Effects layer", s.video_layer_effects, EditorAction::SetVideoLayerEffects);
+                k::VGap(10);
+                check("Sky layer", s.video_layer_sky, EditorAction::SetVideoLayerSky);
+                k::ItemTooltip("Record an isolated Skybox pass (excludes Lens Rain and ReShade).");
             }
             k::EndColumns();
         }

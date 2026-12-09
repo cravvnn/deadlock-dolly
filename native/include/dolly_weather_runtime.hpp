@@ -159,6 +159,10 @@ void install_surface_snapshot(const double camera_pose[7], std::uint32_t width,
 bool surface_snapshot_resident() noexcept;
 } // namespace snapshot_detail
 
+// Present thread: optional depth-of-field focus parameters forwarded from the
+// active editor state so precipitation bokeh matches Citadel DOF.
+void set_dof_optics(float focus_distance, float dof_strength) noexcept;
+
 // Present thread, inside a dedicated device-state scope before ReShade and capture.
 // Composites the weather into `target` (the back buffer) using the frame's verified
 // scene depth and the game's per-view constants captured with it.

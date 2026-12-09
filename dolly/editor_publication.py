@@ -241,10 +241,11 @@ def configure(app):
         message=str(_value(app, "status_text", "")),
         video_pov=_value(app, "video_source", "Camera path") == "Player POV",
         pov_duration=_pov_duration(app),
-        layers={layer: _value(app, "video_layer_" + layer, False) for layer in ("world", "players", "effects")},
+        layers={layer: _value(app, "video_layer_" + layer, False) for layer in ("world", "players", "effects", "sky")},
         video_ae_camera=bool(_value(app, "video_ae_camera", False)),
         video_usd_camera=bool(_value(app, "video_usd_camera", False)),
         video_sfx_ref=stage_active and bool(_value(app, "video_sfx_ref", False)),
+        video_clean_world_plate=bool(_value(app, "video_clean_world_plate", False)),
         renderlock_exporting=bool(getattr(app, "_renderlock_cancel", None) is not None and app.busy),
     )
     # A Stage session (no replay) hides the native Replay-only controls and
@@ -389,10 +390,14 @@ def configure(app):
             and not getattr(app, "_active_layer_take", None)
             and getattr(app, "_renderlock_cancel", None) is None
         )
-        debug_state = (view_index, bool(debug_available))
+        exposure_pin = float(status.get("exposure_pin", 0.0) or 0.0)
+        debug_state = (view_index, bool(debug_available), round(exposure_pin, 2))
         if (getattr(app, "_native_debug_view_bridge", None) is not bridge
                 or getattr(app, "_native_debug_view_cache", None) != debug_state):
-            publish_debug_view(view_index, available=bool(debug_available))
+            try:
+                publish_debug_view(view_index, available=bool(debug_available), exposure_pin=exposure_pin)
+            except TypeError:
+                publish_debug_view(view_index, available=bool(debug_available))
             app._native_debug_view_bridge, app._native_debug_view_cache = bridge, debug_state
     publish_dof = getattr(bridge, "configure_editor_dof", None)
     if callable(publish_dof):

@@ -29,7 +29,8 @@ import math
 import time
 from .editor_wire import (
     ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CINEMA_ACTIONS, DOF_ACTIONS,
-    LENS_ACTIONS, SCENE_APPEARANCE_EXTRA_ACTIONS, STAGE_SETTING_ACTIONS, SURFACE_ACTIONS,
+    EXPOSURE_AND_PLATE_ACTIONS, LENS_ACTIONS, SCENE_APPEARANCE_EXTRA_ACTIONS,
+    STAGE_SETTING_ACTIONS, SURFACE_ACTIONS,
 )
 from .native_effects import model_token
 from .path import AttachKey, channel_value
@@ -1491,11 +1492,11 @@ def _cinema_commit(app, publish, updated, message, gesture):
 def _set_framing_guide(app, event, publish):
     """Viewport guides: session state, never a shot edit or an Undo step."""
     from . import cinema
-    aspect, opacity, guides, *rest = _scene_pose_values(event, 7)
+    aspect, opacity, guides, social_safe, *rest = _scene_pose_values(event, 7)
     raw_value = event.get("value")
-    if isinstance(raw_value, bool) or raw_value not in (0, 0.0) or any(rest)             or aspect != int(aspect) or not 0 <= aspect < len(cinema.ASPECT_PRESETS)             or opacity != int(opacity) or not 0 <= opacity <= 100             or guides != int(guides) or not 0 <= guides <= cinema.GUIDE_BITS:
+    if isinstance(raw_value, bool) or raw_value not in (0, 0.0) or any(rest)             or aspect != int(aspect) or not 0 <= aspect < len(cinema.ASPECT_PRESETS)             or opacity != int(opacity) or not 0 <= opacity <= 100             or guides != int(guides) or not 0 <= guides <= cinema.GUIDE_BITS             or social_safe != int(social_safe) or not 0 <= social_safe < len(cinema.SOCIAL_SAFE_PRESETS):
         raise ValueError("The viewport guide request is invalid")
-    guide = cinema.FramingGuide(int(guides), int(aspect), int(opacity))
+    guide = cinema.FramingGuide(int(guides), int(aspect), int(opacity), int(social_safe))
     enabled = guide.active
     label = cinema.ASPECT_PRESETS[guide.aspect][0]
     message = (("Viewport guides on" + (f" ({label} matte)." if guide.aspect else "."))
@@ -3183,7 +3184,8 @@ _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "toggle_citadel_glow", "toggle_healthbars", "near_player_opacity_fix",
     "destroy_ragdolls", "reshade",
 }) | frozenset(DOF_ACTIONS) | frozenset(CINEMA_ACTIONS) | frozenset(LENS_ACTIONS) \
-   | frozenset(STAGE_SETTING_ACTIONS) | frozenset(SCENE_APPEARANCE_EXTRA_ACTIONS)
+   | frozenset(STAGE_SETTING_ACTIONS) | frozenset(SCENE_APPEARANCE_EXTRA_ACTIONS) \
+   | frozenset(EXPOSURE_AND_PLATE_ACTIONS)
 # Actions that change one placed object (``value`` is its index): refused while
 # another peer holds that object's lock. ``scene_sandbox_attach`` packs its
 # indices and is handled on its own; ``scene_sandbox_clear_all`` is refused while
@@ -4051,6 +4053,16 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "toggle_no_pop_in":
         _native_operation(app, "Toggling no pop-in",
                           app.controller.toggle_no_pop_in, bridge)
+    elif action == "toggle_auto_exposure_lock":
+        _native_operation(app, "Toggling auto-exposure lock",
+                          app.controller.toggle_auto_exposure_lock, bridge)
+    elif action == "set_exposure_pin":
+        pin = event.get("value")
+        if (isinstance(pin, bool) or not isinstance(pin, (int, float))
+                or not math.isfinite(pin) or (pin != 0 and not 0.1 <= pin <= 4.0)):
+            raise ValueError("Exposure pin must be 0 (auto) or between 0.1 and 4.0.")
+        _native_operation(app, "Updating exposure pin",
+                          lambda v=float(pin): app.controller.set_exposure_pin(v), bridge)
     elif action == "set_debug_view":
         from .debug_view import DEBUG_VIEW_DEFAULT, DEBUG_VIEW_IDS, debug_view_label
         from .video_export import ACTIVE_STATES
@@ -4286,10 +4298,13 @@ def _dispatch(app, event, bridge, *, publish):
             raise ValueError("Depth EXR sequence must be on or off.")
         app.video_depth_exr.set(bool(event["value"]) and bool(app.video_depth.get()))
         publish()
-    elif action in ("set_video_layer_world", "set_video_layer_players", "set_video_layer_effects"):
+    elif action in ("set_video_layer_world", "set_video_layer_players", "set_video_layer_effects",
+                    "set_video_layer_sky", "set_video_clean_world_plate"):
         if event["value"] not in (0, 1):
             raise ValueError("Video layer must be on or off.")
-        getattr(app, action.removeprefix("set_")).set(bool(event["value"]))
+        var = getattr(app, action.removeprefix("set_"), None)
+        if var is not None:
+            var.set(bool(event["value"]))
         app._layer_toggled()
         publish()
     elif action == "set_video_speed":

@@ -24,10 +24,10 @@ namespace dolly::env {
 enum class PrecipitationKind : uint32_t { None = 0, Snow = 1, Rain = 2, Sand = 3, Ash = 4 };
 
 inline constexpr uint32_t kMaxPrecipitationFlakes = 131072;
-// Particle looks (see PrecipitationParams::look). Look 2 ships; 0 (the first look) and 1 are
-// kept for the offline tests. Looks 1 and 2 draw more, finer particles.
-inline constexpr uint32_t kPrecipitationLooks = 3;
-inline constexpr uint32_t kShippedPrecipitationLook = 2;
+// Particle looks (see PrecipitationParams::look). Look 3 (optical bokeh, Gaussian shutter
+// capsules, faceted glints, 3D curl turbulence) ships; 0, 1 and 2 are kept for offline tests.
+inline constexpr uint32_t kPrecipitationLooks = 4;
+inline constexpr uint32_t kShippedPrecipitationLook = 3;
 inline constexpr uint32_t kMaxPrecipitationFlakesStyled = 262144;
 
 struct PrecipitationParams {
@@ -52,6 +52,9 @@ struct PrecipitationParams {
     uint32_t look = kShippedPrecipitationLook;
     // High quality adds denser fine sand/rain layers and richer lighting; exports always set it.
     bool high_quality = false;
+    // Optical DoF parameters for Look 3 (world units and aperture scale; 0 uses subtle cinematic defaults).
+    float focus_distance = 0.0f;
+    float dof_strength = 0.0f;
 };
 
 // Flakes drawn for these parameters (0 when off), capped at kMaxPrecipitationFlakes.

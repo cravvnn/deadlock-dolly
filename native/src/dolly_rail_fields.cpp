@@ -63,12 +63,14 @@ double RoundToFormat(double v, const char* fmt) {
 }
 
 // The scrub keys held by the active widget `id`. An Alt held for snapping is claimed until its release, so letting
-// go of it never toggles ImGui's keyboard menu layer.
+// go of it never toggles ImGui's keyboard menu layer. Alt is read from raw key state because claiming it hides it
+// from io.KeyAlt on subsequent frames of the hold.
 scrub::Mods HeldMods(ImGuiID id) {
     const ImGuiIO& io = ImGui::GetIO();
-    if (io.KeyAlt)
+    const bool alt = ImGui::GetKeyData(ImGuiMod_Alt)->Down;
+    if (alt)
         ImGui::SetKeyOwner(ImGuiMod_Alt, id, ImGuiInputFlags_LockUntilRelease);
-    return scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+    return scrub::FromKeys(io.KeyCtrl, io.KeyShift, alt);
 }
 
 // Value text of a readout; never "-0.00".
@@ -292,9 +294,11 @@ float ReadoutScrubStep(scrub::FieldScrub& sc, float current, float dx, float sca
     }
     if (!std::isfinite(v))
         return current;
-    if (!o.unclamped_entry)
-        v = std::clamp(v, double(vmin), double(vmax));
-    else if (o.map == scrub::Map::Log)
+    if (!o.unclamped_entry) {
+        const double lo = o.hasHardLimits ? double(o.hardMin) : double(vmin);
+        const double hi = o.hasHardLimits ? double(o.hardMax) : double(vmax);
+        v = std::clamp(v, lo, hi);
+    } else if (o.map == scrub::Map::Log)
         v = std::max(v, double(vmin));
     else if (o.map == scrub::Map::Log1p)
         v = std::max(v, 0.0);
@@ -409,8 +413,10 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
         const float before = *v;
         if (open)
             SavePreType(id, before);
+        float entryMin = o.hasHardLimits ? o.hardMin : vmin;
+        float entryMax = o.hasHardLimits ? o.hardMax : vmax;
         TypeIn(typeBox, id, label, ImGuiDataType_Float, v, o.typeFmt ? o.typeFmt : fmt,
-               o.unclamped_entry ? nullptr : &vmin, o.unclamped_entry ? nullptr : &vmax, 8.0f,
+               o.unclamped_entry ? nullptr : &entryMin, o.unclamped_entry ? nullptr : &entryMax, 8.0f,
                open);
         FinishTypeIn(id, v, before, e);
         return e;

@@ -458,9 +458,21 @@ COLLAB_OPS = ("open_desktop_dialog", "host_room", "join_room", "leave_room", "co
               "set_passcode", "set_timeline_mirror", "set_local_playback")
 EXTRA_ACTIONS += COLLAB_ACTIONS
 COLLAB_COMMAND_ACTION_ID = 218
+# Wave 1 closeout actions, appended strictly after 218:
+#   219 toggle_auto_exposure_lock: value 0, no pose (scene_appearance_flags bit 5).
+#   220 set_exposure_pin: value 0 (auto/restore) or 0.1..4.0 (scene_appearance_flags bit 6).
+#   221 set_video_clean_world_plate: value 0|1 (camera_export_flags bit 3).
+#   222 set_video_layer_sky: value 0|1 (camera_export_flags bit 4).
+EXPOSURE_AND_PLATE_ACTIONS = (
+    "toggle_auto_exposure_lock",
+    "set_exposure_pin",
+    "set_video_clean_world_plate",
+    "set_video_layer_sky",
+)
+EXTRA_ACTIONS += EXPOSURE_AND_PLATE_ACTIONS
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = COLLAB_COMMAND_ACTION_ID
+LAST_ACTION = 222
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
@@ -702,16 +714,21 @@ def unpack_prop_probe_status(data):
             "entity_class": fields[15].split(b"\0", 1)[0].decode("ascii", "replace")}
 
 
-def pack_debug_view(sequence, view_index, *, available=False):
-    """Session-only debug view index (0..len-1) and in-game editable flag."""
+def pack_debug_view(sequence, view_index, *, available=False, exposure_pin=0.0):
+    """Session-only debug view index (0..len-1), in-game editable flag, and optional exposure pin."""
     from .debug_view import DEBUG_VIEW_OPTIONS
     if type(available) is not bool:
         raise ValueError("Debug view availability must be a boolean")
     index = _uint(view_index, "debug view")
     if index >= len(DEBUG_VIEW_OPTIONS):
         raise ValueError("Unknown native editor debug view")
+    pin = _finite(exposure_pin, 0.0, 4.0, "exposure pin")
+    if 0.0 < pin < 0.1:
+        raise ValueError("Exposure pin must be 0 (auto) or between 0.1 and 4.0")
+    pin_centi = int(round(pin * 100.0))
+    flags = int(available) | ((pin_centi & 0xFFF) << 8)
     return DEBUG_VIEW_CONFIG.pack(DEBUG_VIEW_MAGIC, _uint(sequence, "sequence"),
-                                  DEBUG_VIEW_ABI, index, int(available))
+                                  DEBUG_VIEW_ABI, index, flags)
 
 
 def pack_scene_keys(sequence, bindings):
@@ -1070,7 +1087,7 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     if type(pause_after_capture) is not bool:
         raise ValueError("Pause after capture must be a boolean")
     scene_appearance_flags = _uint(values.get("scene_appearance_flags", 0), "scene appearance flags")
-    if scene_appearance_flags > 31:
+    if scene_appearance_flags > 127:
         raise ValueError("Unknown scene appearance flags")
     owner = values.get("owner", "disabled")
     if owner not in OWNERS or owner == "unfocused":
@@ -1120,9 +1137,15 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     # The video flags byte is full; further camera formats use their own byte.
     if type(values.get("renderlock_exporting", False)) is not bool:
         raise ValueError("RenderLock export state must be a boolean")
+    if type(values.get("video_clean_world_plate", False)) is not bool:
+        raise ValueError("Clean World plate must be a boolean")
+    if type(values.get("video_layer_sky", False)) is not bool:
+        raise ValueError("Sky layer must be a boolean")
     camera_export_flags = ((1 if values.get("video_usd_camera") else 0)
                            | (2 if values.get("renderlock_exporting") else 0)
-                           | (4 if values.get("video_sfx_ref") else 0))
+                           | (4 if values.get("video_sfx_ref") else 0)
+                           | (8 if values.get("video_clean_world_plate") else 0)
+                           | (16 if values.get("video_layer_sky") else 0))
     video_flags = ((1 if values.get("video_fixed_step") else 0)
                    | (2 if values.get("video_depth") else 0)
                    | (4 if values.get("video_depth_exr") else 0)

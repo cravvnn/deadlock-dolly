@@ -924,6 +924,29 @@ bool editor_request_framing_factor(double factor) noexcept {
     observed_framing_factor=factor;
     return std::isfinite(factor) && factor > 0;
 }
+bool dolly_zoom_enabled_stub = false;
+double dolly_zoom_distance_stub = 300.0;
+double dolly_zoom_factor_stub = 1.0;
+bool editor_dolly_zoom_enabled() noexcept {
+    return dolly_zoom_enabled_stub;
+}
+double editor_dolly_zoom_distance() noexcept {
+    return dolly_zoom_distance_stub;
+}
+void editor_set_dolly_zoom(bool enabled, double distance) noexcept {
+    dolly_zoom_enabled_stub = enabled;
+    if (std::isfinite(distance))
+        dolly_zoom_distance_stub = std::clamp(distance, 20.0, 20000.0);
+}
+void editor_request_dolly_zoom_factor(double factor) noexcept {
+    if (std::isfinite(factor) && factor > 0.0)
+        dolly_zoom_factor_stub *= factor;
+}
+double dolly_zoom_target_stub = 0.0;
+void editor_request_dolly_zoom_target(double target_zoom) noexcept {
+    if (std::isfinite(target_zoom) && target_zoom > 0.0)
+        dolly_zoom_target_stub = std::clamp(target_zoom, 0.5, 4.0);
+}
 bool replay_third_player_stub = false;
 unsigned replay_events_status_stub = 2;
 bool editor_replay_events(EditorReplayEvents& out) noexcept {
@@ -1850,6 +1873,10 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::strcmp(argv[1], "--collab-preview") == 0) {
             collab_ui_regressions(argv[2]);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--wave1-preview") == 0) {
+            wave1_ui_previews(argv[2]);
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-motion") == 0) {

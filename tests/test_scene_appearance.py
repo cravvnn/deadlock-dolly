@@ -99,11 +99,11 @@ class SceneAppearance(unittest.TestCase):
     def test_wire_uses_only_previously_reserved_last_byte(self):
         baseline = pack_config(2, 0, 0, {})
         self.assertEqual(len(baseline), 448)
-        for flags in range(32):
+        for flags in range(128):
             data = pack_config(2, 0, 0, {"scene_appearance_flags": flags})
             self.assertEqual(data[:-1], baseline[:-1])
             self.assertEqual(data[-1], flags)
-        for flags in (-1, 32, True, 1.5):
+        for flags in (-1, 128, True, 1.5):
             with self.assertRaises(ValueError):
                 pack_config(2, 0, 0, {"scene_appearance_flags": flags})
 

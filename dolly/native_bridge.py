@@ -1104,13 +1104,14 @@ class NativeBridge(MediaTransport):
             self._publish_block(wire.SCENE_KEYS_OFFSET, "_editor_scene_keys_sequence",
                                 lambda odd: wire.pack_scene_keys(odd, bindings))
 
-    def configure_editor_debug_view(self, view_index, *, available=False):
+    def configure_editor_debug_view(self, view_index, *, available=False, exposure_pin=0.0):
         """Optional session-only debug view block; never persisted on disk."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
             self._publish_block(wire.DEBUG_VIEW_OFFSET, "_editor_debug_view_sequence",
-                                lambda odd: wire.pack_debug_view(odd, view_index, available=available))
+                                lambda odd: wire.pack_debug_view(
+                                    odd, view_index, available=available, exposure_pin=exposure_pin))
 
     def configure_object_picker(self, objects, *, active=False, preview=False, selected=-1,
                                 distance=None, binding=None):

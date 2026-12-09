@@ -485,6 +485,8 @@ public:
     bool stage_map_events_paused() const noexcept { return stage_map_events_paused_; }
     void set_stage_map_events_paused(bool paused) noexcept { stage_map_events_paused_ = paused; }
     ImVec4 stage_map_events_rect() const noexcept { return stage_map_events_rect_; }
+    // Look > Scene & FX Exposure pin slider, last drawn (screen px).
+    ImVec4 exposure_pin_rect() const noexcept { return exposure_pin_rect_; }
     std::size_t guide_lines() const noexcept { return guide_geometry.line_count; }
     std::size_t guide_labels() const noexcept { return guide_geometry.label_count; }
     // Last drawn Shot-timeline rect (screen coordinates) and committed tick
@@ -1136,6 +1138,7 @@ private:
     bool stage_map_events_pending_value_ = true;
     double stage_map_events_pending_until_ = 0, stage_map_events_retry_ = 0;
     ImVec4 stage_map_events_rect_{};
+    ImVec4 exposure_pin_rect_{};
     // Curves dock sources (Camera | Move | Face), Normalize and the anim
     // key drag (value + time, one op 4 action on release).
     int curve_source_ = 0;

@@ -222,7 +222,7 @@ def take_estimate_text(app):
         depth = bool(app.video_depth.get())
         rate = app._take_rates.rate(depth, bool(app.video_depth_exr.get())) if fixed else None
         layered = any(getattr(app, name, None) is not None and getattr(app, name).get()
-                      for name in ("video_layer_world", "video_layer_players", "video_layer_effects"))
+                      for name in ("video_layer_world", "video_layer_players", "video_layer_effects", "video_layer_sky"))
         return capture_estimate.estimate_line(
             frames, capture_estimate.video_seconds(duration, speed, scaled), rate, per_pass=layered)
     except (AttributeError, ValueError, TypeError, tk.TclError):
@@ -715,8 +715,10 @@ class DollyApp:
         # the gate also covers in-game depth changes (editor events).
         self.video_depth.trace_add("write", self._sync_depth_controls)
         self.video_layer_world = tk.BooleanVar(value=False)
+        self.video_clean_world_plate = tk.BooleanVar(value=False)
         self.video_layer_players = tk.BooleanVar(value=False)
         self.video_layer_effects = tk.BooleanVar(value=False)
+        self.video_layer_sky = tk.BooleanVar(value=False)
         self.video_export_speed = tk.StringVar(value="1")
         _saved_ffmpeg = resolve_ffmpeg(self.app_settings.ffmpeg_path)
         _active_ffmpeg = _saved_ffmpeg or default_ffmpeg_path()
@@ -1869,7 +1871,15 @@ class DollyApp:
                 "Setting the replay loop", lambda: controller.set_replay_loop(enabled, in_tick, out_tick)),
             step=step,
             play_pause=lambda: self._submit("Toggling replay playback", controller.toggle_replay),
-            current_tick=lambda: controller.fast_replay_status().get("tick"))
+            current_tick=lambda: controller.fast_replay_status().get("tick"),
+            seek_tick=lambda tick: self._submit("Jumping to bookmark",
+                                                lambda: controller.seek_replay_tick(int(tick))),
+            add_marker=lambda tick, label: self._submit("Adding replay bookmark",
+                                                        lambda: controller.add_demo_marker(int(tick), label)),
+            remove_marker=lambda tick: self._submit("Removing replay bookmark",
+                                                    lambda: controller.remove_demo_marker(int(tick))),
+            save_notes=lambda text: self._submit("Saving replay notes",
+                                                 lambda: controller.set_demo_notes(text)))
         self._fast_replay_panel = FastReplayPanel(self.root, actions, on_error=self._error)
         self._fast_replay_panel.refresh(controller.fast_replay_status())
 
@@ -1937,8 +1947,13 @@ class DollyApp:
         # Layer takes must align with the color take frame for frame, which
         # only the fixed-step engine pacing guarantees.
         if (self.video_layer_world.get() or self.video_layer_players.get()
-                or self.video_layer_effects.get()):
+                or self.video_layer_effects.get() or self.video_layer_sky.get()):
             self.video_fixed_step.set(True)
+        if not self.video_layer_world.get():
+            self.video_clean_world_plate.set(False)
+        clean_cb = getattr(self, "video_clean_world_checkbox", None)
+        if clean_cb is not None:
+            clean_cb.configure(state="normal" if self.video_layer_world.get() else "disabled")
 
     def _ffmpeg_available(self):
         return resolve_ffmpeg(self.ffmpeg_path.get().strip() or None) is not None
@@ -2035,7 +2050,8 @@ class DollyApp:
                     LOG.info("Output file extension set to %s for the selected format.", wanted)
             layers = tuple(name for name, var in (("world", self.video_layer_world),
                                                   ("players", self.video_layer_players),
-                                                  ("effects", self.video_layer_effects))
+                                                  ("effects", self.video_layer_effects),
+                                                  ("sky", self.video_layer_sky))
                            if var.get())
             options = VideoOptions(Path(self.video_path.get().strip()), int(self.video_fps.get()),
                                    BITRATE_PRESETS[self.video_bitrate.get()], codec=codec_key,
@@ -2052,7 +2068,9 @@ class DollyApp:
                                        (self.video_game_audio.get()
                                         and not stage_sfx_only(stage, self))
                                        or self.video_reconstructed_audio.get()),
-                                   container=container).validated()
+                                   container=container,
+                                   clean_world_plate=bool(self.video_clean_world_plate.get()
+                                                          and self.video_layer_world.get())).validated()
             if "players" in options.layers:
                 self._player_layer_frames(options, project=bone_project)
             from .player_encode import resource_policy
@@ -2470,20 +2488,23 @@ class DollyApp:
             # The layer selection gives the take its own subfolder; the native
             # recorder captures the filtered color into it.
             target = folder / (layer + suffix)
+            layer_plate = "effects_black" if layer == "effects" else ("world" if layer == "sky" else layer)
+            clean_world = bool((layer == "world" and base.clean_world_plate) or layer == "sky")
             options = self._pass_options(base, target, layers=(layer,),
-                                         plate="effects_black" if layer == "effects" else layer)
+                                         plate=layer_plate, clean_world_plate=clean_world)
         return self._start_pass(layer, pass_name, options, configure_layer)
 
     @staticmethod
     def _pass_options(base, target, *, layers=(), white_clear=False, shot_only=False,
-                      plate="color"):
+                      plate="color", clean_world_plate=False):
         """A layer run's extra pass, recorded like the color take ``base``."""
         return VideoOptions(target, fps=base.fps, bitrate=base.bitrate, codec=base.codec,
                             quality=base.quality, preset=base.preset, ffmpeg_path=base.ffmpeg_path,
                             fixed_step=True, speed=base.speed, layers=layers,
                             white_clear=white_clear, shot_only=shot_only,
                             full_resolution=base.full_resolution, container=base.container,
-                            auto_codec=base.auto_codec, plate=plate).validated()
+                            auto_codec=base.auto_codec, plate=plate,
+                            clean_world_plate=clean_world_plate).validated()
 
     def _start_pass(self, layer, pass_name, options, before_record, **start_options):
         self._active_layer_take = (layer, pass_name)
@@ -7534,6 +7555,7 @@ class DollyApp:
             self._title()
             self.status_text.set(f"Saved {path.name}." + (" Newer edits are still unsaved." if self.dirty else ""))
             LOG.info("Saved camera shot: %s; newer_edits=%s", path, self.dirty)
+            self._link_saved_shot_to_demo(path)
             return True
         except Exception as exc:
             LOG.exception("Save shot failed")
@@ -7541,6 +7563,16 @@ class DollyApp:
             return False
         finally:
             self._saving_shot = False
+
+    def _link_saved_shot_to_demo(self, path):
+        """Remember a saved shot in the open replay's workspace sidecar (best effort)."""
+        record = getattr(self.controller, "record_demo_linked_shot", None)
+        if record is None:
+            return
+        try:
+            record(str(path))
+        except Exception:  # noqa: BLE001 - the shot itself is already saved
+            LOG.warning("Could not link the saved shot to the replay workspace", exc_info=True)
 
     def rename(self):
         if self.busy or self.playing:

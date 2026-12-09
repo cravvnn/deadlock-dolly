@@ -387,7 +387,17 @@ enum class EditorAction : std::uint32_t {
     // drags), appended strictly after 217 (editor_wire.COLLAB_ACTIONS):
     // pose[0] the op (kCollabOpOpenDesktop .. kCollabOpDragLock), `value` and
     // pose[1..3] its arguments (editor_wire.COLLAB_OPS).
-    CollabCommand
+    CollabCommand,
+    // Wave 1 closeout actions, appended strictly after 218
+    // (editor_wire.EXPOSURE_AND_PLATE_ACTIONS):
+    //   219 ToggleAutoExposureLock: value 0, no pose (scene_appearance_flags bit 5).
+    //   220 SetExposurePin: value 0 (auto) or 0.1..4.0 (scene_appearance_flags bit 6).
+    //   221 SetVideoCleanWorldPlate: value 0|1 (camera_export_flags bit 3).
+    //   222 SetVideoLayerSky: value 0|1 (camera_export_flags bit 4).
+    ToggleAutoExposureLock,
+    SetExposurePin,
+    SetVideoCleanWorldPlate,
+    SetVideoLayerSky
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -523,8 +533,8 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimAudio) == 213 &&
               "Stable Anim audio, Face Capture, no-pop-in and atmosphere extra action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::CollabCommand) == 218,
               "Stable Stage Collab command action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::CollabCommand;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 218, "Last editor action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SetVideoLayerSky;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 222, "Last editor action ID");
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
 //   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
@@ -1484,6 +1494,7 @@ struct EditorSnapshot {
     std::int32_t tick = 0;
     bool playing = false, busy = false, pause_after_capture = false;
     std::uint8_t scene_appearance_flags = 0;
+    double exposure_pin = 0.0; // 0 = auto, else 0.1..4.0 (from EditorDebugViewConfig::flags bits 8..19)
     std::uint32_t debug_view = 0;
     bool debug_view_available = false;
     double playback_speed = 1;
@@ -1499,8 +1510,10 @@ struct EditorSnapshot {
     bool video_layer_effects = false;
     bool video_ae_camera = false;
     bool video_usd_camera = false;
-    bool renderlock_exporting = false; // camera_export_flags bit 1, published by Dolly
-    bool video_sfx_ref = false;        // camera_export_flags bit 2: reference SFX .wav
+    bool renderlock_exporting = false;    // camera_export_flags bit 1, published by Dolly
+    bool video_sfx_ref = false;           // camera_export_flags bit 2: reference SFX .wav
+    bool video_clean_world_plate = false; // camera_export_flags bit 3: World plate skips Lens Rain & ReShade
+    bool video_layer_sky = false;         // camera_export_flags bit 4: Skybox matte pass
     double video_speed = 1;
     double horizontal_fov = 0;
     std::uint32_t view_width = 0, view_height = 0;
@@ -1644,6 +1657,45 @@ void editor_update_view(bool replay_ready, bool paused, bool manual, const Camer
                         double phase = 0, std::int32_t tick = 0, double horizontal_fov = 0,
                         std::uint32_t width = 0, std::uint32_t height = 0) noexcept;
 bool flight_movement_active(unsigned view_flags, EditorOwner owner, bool input_owned) noexcept;
+// Live Dolly Zoom ("Vertigo") fly mode (B-04): adjusting FOV via scroll wheel
+// or live slider counter-translates the camera along its forward axis so
+// d * tan(FOV/2) stays constant (no keyframes created or modified).
+bool editor_dolly_zoom_enabled() noexcept;
+double editor_dolly_zoom_distance() noexcept;
+void editor_set_dolly_zoom(bool enabled, double distance) noexcept;
+void editor_request_dolly_zoom_factor(double factor) noexcept;
+// Absolute Vertigo target (pose[6] zoom, clamped 0.5..4). The flight step
+// resolves it once against the live pose, so repeated requests before a game
+// tick replace each other instead of compounding.
+void editor_request_dolly_zoom_target(double target_zoom) noexcept;
+inline void editor_apply_dolly_zoom_step(CameraPose& pose, double factor,
+                                         double& distance) noexcept {
+    if (!std::isfinite(factor) || factor <= 0.0 || factor == 1.0 ||
+        !std::isfinite(pose[6]) || pose[6] <= 0.0 || !std::isfinite(distance))
+        return;
+    constexpr double kRad = 3.14159265358979323846 / 180.0;
+    const double d0 = std::clamp(distance, 20.0, 20000.0);
+    const double base = std::clamp(pose[6], 0.5, 4.0);
+    const double want = std::clamp(base * factor, 0.5, 4.0);
+    if (std::abs(want - base) <= 1e-12)
+        return;
+    // Exact Vertigo invariant: d * tan(FOV/2) == const, and tan(FOV/2) scales linearly with pose[6].
+    const double d1 = std::clamp(d0 * (base / want), 20.0, 20000.0);
+    const double next = std::clamp(base * (d0 / d1), 0.5, 4.0);
+    const double pitch = pose[3] * kRad;
+    const double yaw = pose[4] * kRad;
+    const double cp = std::cos(pitch);
+    const double fx = cp * std::cos(yaw);
+    const double fy = cp * std::sin(yaw);
+    const double fz = -std::sin(pitch);
+    const double move = d0 - d1;
+    pose[0] += fx * move;
+    pose[1] += fy * move;
+    pose[2] += fz * move;
+    pose[6] = next;
+    distance = d1;
+}
+
 void editor_integrate_flight(CameraPose& pose, double delta_seconds) noexcept;
 void editor_reset_motion() noexcept;
 #ifdef _WIN32

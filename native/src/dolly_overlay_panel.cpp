@@ -718,6 +718,44 @@ void OverlayPanel::draw_framing_grid(const EditorSnapshot& state) {
                               line, area.mark);
         }
     }
+    // B-07: Non-recorded social 9:16 UI safe-zone danger masks (TikTok / Reels / Shorts).
+    if (guide.aspect == 5 && guide.social_safe >= 1 && guide.social_safe < cinema::kSocialPresetCount &&
+        w > 24.0f && h > 24.0f) {
+        struct SocialSpec {
+            const char* name;
+            float top_frac;
+            float bottom_frac;
+            float right_frac;
+            float right_top_frac;
+        };
+        static constexpr SocialSpec kSocial[cinema::kSocialPresetCount]{
+            {"Off", 0.0f, 0.0f, 0.0f, 0.0f},
+            {"TikTok safe", 0.13f, 0.22f, 0.15f, 0.45f},
+            {"Reels safe", 0.14f, 0.20f, 0.14f, 0.50f},
+            {"Shorts safe", 0.12f, 0.21f, 0.15f, 0.48f},
+        };
+        const auto& spec = kSocial[guide.social_safe];
+        const float top_y = a.y + h * spec.top_frac;
+        const float bot_y = b.y - h * spec.bottom_frac;
+        const float right_x = b.x - w * spec.right_frac;
+        const float right_y = a.y + h * spec.right_top_frac;
+        const ImU32 danger_fill = ImGui::GetColorU32(ImVec4(0.92f, 0.30f, 0.32f, 0.16f));
+        const ImU32 danger_edge = ImGui::GetColorU32(ImVec4(0.96f, 0.46f, 0.46f, 0.52f));
+        const ImU32 tag_col = ImGui::GetColorU32(ImVec4(1.0f, 0.86f, 0.86f, 0.82f));
+        // Top header bar, bottom caption/audio bar, and right-side action icon column.
+        draw->AddRectFilled(ImVec2(a.x, a.y), ImVec2(b.x, top_y), danger_fill);
+        draw->AddRectFilled(ImVec2(a.x, bot_y), ImVec2(b.x, b.y), danger_fill);
+        draw->AddRectFilled(ImVec2(right_x, right_y), ImVec2(b.x, bot_y), danger_fill);
+        draw->AddLine(ImVec2(a.x, top_y), ImVec2(b.x, top_y), danger_edge, width);
+        draw->AddLine(ImVec2(a.x, bot_y), ImVec2(b.x, bot_y), danger_edge, width);
+        draw->AddLine(ImVec2(right_x, right_y), ImVec2(right_x, bot_y), danger_edge, width);
+        draw->AddLine(ImVec2(right_x, right_y), ImVec2(b.x, right_y), danger_edge, width);
+        const auto tag_size = ImGui::CalcTextSize(spec.name);
+        if (w > tag_size.x + 12.0f * panel_scale) {
+            draw->AddText(ImVec2(a.x + 6.0f * panel_scale, top_y - tag_size.y - 4.0f * panel_scale),
+                          tag_col, spec.name);
+        }
+    }
     draw->PopClipRect();
 }
 void OverlayPanel::draw_path_guides(const EditorSnapshot& state,

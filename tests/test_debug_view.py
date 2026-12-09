@@ -954,7 +954,7 @@ class DebugViewInGameWireTests(unittest.TestCase):
         # The Scene sandbox, the Anim timeline, the filmmaker and cinematography
         # packs, Stage FX, prop attachment, camera cuts and the Stage settings appended
         # 149..198; the last action moved.
-        self.assertIn("kEditorActionLast) == 218", header)
+        self.assertIn("kEditorActionLast) == 222", header)
         self.assertIn("kEditorDebugViewOffset = 2 * 1024 * 1024 + 60032;", header)
         self.assertEqual(editor_wire.DEBUG_VIEW_OFFSET, 2 * 1024 * 1024 + 60032)
         self.assertIn(f"kEditorDebugViewCount = {len(DEBUG_VIEW_OPTIONS)};", header)

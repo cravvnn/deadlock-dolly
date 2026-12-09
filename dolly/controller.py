@@ -352,6 +352,12 @@ NO_POP_IN_CVARS = {
     "r_size_cull_threshold": 0.0,
     "r_size_cull_threshold_fade": 0.0,
 }
+# Journaled Auto-Exposure Lock and Exposure Pin CVARs (B-02).
+EXPOSURE_LOCK_CVARS = {
+    "mat_tonemap_force_rate": 0.0,
+}
+EXPOSURE_PIN_CVAR = "mat_tonemap_force_scale"
+EXPOSURE_PIN_MIN, EXPOSURE_PIN_MAX = 0.1, 4.0
 
 
 def _reported_forward_seek(output, target):
@@ -456,6 +462,9 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         self._layer_modes_clean_session = None
         self._near_opacity_restore = {}
         self._no_pop_in_restore = {}
+        self._ae_lock_restore = {}
+        self._exposure_pin_restore = {}
+        self._exposure_pin_value = 0.0
         self._healthbar_restore = {}
         self._healthbars_hidden = False
         self._look_restore = {}
@@ -534,7 +543,10 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                                            | int(self._healthbars_hidden) << 1
                                            | int(bool(self._near_opacity_restore)) << 2
                                            | int(self.stage_map_events_paused()) << 3
-                                           | int(bool(self._no_pop_in_restore)) << 4)
+                                           | int(bool(self._no_pop_in_restore)) << 4
+                                           | int(bool(self._ae_lock_restore)) << 5
+                                           | int(bool(self._exposure_pin_restore)) << 6)
+        state["exposure_pin"] = float(self._exposure_pin_value) if self._exposure_pin_restore else 0.0
         state["debug_view"] = self._debug_view.current if self._alive() else DEBUG_VIEW_DEFAULT
         state["game_ui_visible"] = self._game_ui_visible
         state["health_panel_restore_pending"] = self._game_ui_restore.get(OWN_HEALTH_HUD) == 0
@@ -1110,6 +1122,9 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             self._game_hero_restore = None
             self._near_opacity_restore.clear()
             self._no_pop_in_restore.clear()
+            self._ae_lock_restore.clear()
+            self._exposure_pin_restore.clear()
+            self._exposure_pin_value = 0.0
             self._healthbar_restore.clear()
             self._healthbars_hidden = False
             self._look_restore.clear()
@@ -2211,6 +2226,10 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 self._write_look_values(dict.fromkeys(self._near_opacity_restore, 1))
             if self._no_pop_in_restore:
                 self._write_look_values({name: NO_POP_IN_CVARS[name] for name in self._no_pop_in_restore})
+            if self._ae_lock_restore:
+                self._write_look_values({name: EXPOSURE_LOCK_CVARS[name] for name in self._ae_lock_restore})
+            if self._exposure_pin_restore and self._exposure_pin_value > 0.0:
+                self._write_look_values({EXPOSURE_PIN_CVAR: self._exposure_pin_value})
             if self._healthbars_hidden:
                 self._write_look_values({name: 0 for name in self._healthbar_restore})
             if self._glow_disabled:
@@ -4597,6 +4616,64 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         self._restore_cvar_journal(
             self._no_pop_in_restore, "Draw-distance restoration remains pending; retry the toggle.")
 
+    def toggle_auto_exposure_lock(self):
+        """Toggle auto-exposure lock (mat_tonemap_force_rate 0), restoring exact original CVAR."""
+        with self._op_lock:
+            self._require_quiet_session("toggling auto-exposure lock")
+            if self._ae_lock_restore:
+                self._restore_ae_lock()
+                self._message("Auto-exposure unlocked.")
+                return
+            originals = {}
+            for name in EXPOSURE_LOCK_CVARS:
+                val = self._console_cvar(name)
+                if val is not None:
+                    originals[name] = val
+            if not originals:
+                raise RuntimeError("This Deadlock build does not expose auto-exposure rate controls. "
+                                   "No settings were changed.")
+            self._write_look_values({name: EXPOSURE_LOCK_CVARS[name] for name in originals})
+            self._ae_lock_restore = originals
+            self._message("Auto-exposure locked.")
+
+    def _restore_ae_lock(self):
+        self._restore_cvar_journal(
+            self._ae_lock_restore, "Auto-exposure restoration remains pending; retry the toggle.")
+
+    def set_exposure_pin(self, value):
+        """Pin manual exposure scale (0.1..4.0) via mat_tonemap_force_scale, or 0 to restore auto."""
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError("Exposure pin must be a finite number.")
+        scale = float(value)
+        if scale != 0.0 and not EXPOSURE_PIN_MIN <= scale <= EXPOSURE_PIN_MAX:
+            raise ValueError(f"Exposure pin must be 0 (auto) or between {EXPOSURE_PIN_MIN:g} and {EXPOSURE_PIN_MAX:g}.")
+        with self._op_lock:
+            self._require_quiet_session("changing exposure pin")
+            if scale == 0.0:
+                if self._exposure_pin_restore:
+                    self._restore_exposure_pin()
+                self._exposure_pin_value = 0.0
+                self._message("Exposure pin cleared (auto).")
+                return
+            original = None
+            if not self._exposure_pin_restore:
+                original = self._console_cvar(EXPOSURE_PIN_CVAR)
+                if original is None:
+                    raise RuntimeError("This Deadlock build does not expose exposure pin controls. "
+                                       "No settings were changed.")
+            # Journal the original only once the write landed: a failed write
+            # must not leave a restore entry (and the published pin bit) stuck on.
+            self._write_look_values({EXPOSURE_PIN_CVAR: scale})
+            if not self._exposure_pin_restore:
+                self._exposure_pin_restore = {EXPOSURE_PIN_CVAR: original}
+            self._exposure_pin_value = scale
+            self._message(f"Exposure pinned to {scale:.2f}x.")
+
+    def _restore_exposure_pin(self):
+        self._restore_cvar_journal(
+            self._exposure_pin_restore, "Exposure pin restoration remains pending; retry clearing it.")
+        self._exposure_pin_value = 0.0
+
     def set_debug_view(self, option):
         """Apply a live rendering debug view for this session (never persisted)."""
         with self._op_lock:
@@ -6754,6 +6831,16 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 self._restore_no_pop_in()
             except Exception:
                 LOG.warning("Could not restore no pop-in settings during disconnect", exc_info=True)
+        if self._ae_lock_restore and console_connected(self._console) and self._alive():
+            try:
+                self._restore_ae_lock()
+            except Exception:
+                LOG.warning("Could not restore auto-exposure lock during disconnect", exc_info=True)
+        if self._exposure_pin_restore and console_connected(self._console) and self._alive():
+            try:
+                self._restore_exposure_pin()
+            except Exception:
+                LOG.warning("Could not restore exposure pin during disconnect", exc_info=True)
         if self._healthbar_restore and console_connected(self._console) and self._alive():
             try:
                 self._restore_healthbar_values()
@@ -6831,9 +6918,11 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             self._recording_warmup = None
             self._recording_pending = False
             for journal in ('_game_ui_restore','_playback_restore','_replay_hud_restore',
-                            '_healthbar_restore','_near_opacity_restore','_no_pop_in_restore','_look_restore',
+                            '_healthbar_restore','_near_opacity_restore','_no_pop_in_restore',
+                            '_ae_lock_restore','_exposure_pin_restore','_look_restore',
                             '_dof_shader_restore','_stage_restore','_restore'):
                 getattr(self,journal,{}).clear()
+            self._exposure_pin_value = 0.0
             self._stage_particles_hidden_at = None
             # The dead game's Stage map is gone with it: a later replay launch
             # must not be treated as a Stage session.
@@ -6941,7 +7030,10 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                                              | int(self._healthbars_hidden) << 1
                                              | int(bool(self._near_opacity_restore)) << 2
                                              | int(self.stage_map_events_paused()) << 3
-                                             | int(bool(self._no_pop_in_restore)) << 4),
+                                             | int(bool(self._no_pop_in_restore)) << 4
+                                             | int(bool(self._ae_lock_restore)) << 5
+                                             | int(bool(self._exposure_pin_restore)) << 6),
+                  "exposure_pin": float(self._exposure_pin_value) if self._exposure_pin_restore else 0.0,
                   "debug_view": self._debug_view.current,
                   "pending_playback_restoration": dict(self._playback_restore),
                   "pending_dof_shader_restoration": dict(self._dof_shader_restore),

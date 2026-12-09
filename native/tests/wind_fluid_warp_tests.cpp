@@ -1021,8 +1021,12 @@ int main(int argc, char** argv) {
                             }()),
                             100.0 * static_cast<double>(drawn) / static_cast<double>(frame_px),
                             100.0 * static_cast<double>(moved) / static_cast<double>(frame_px));
-                if (rain) {
-                    CHECK(px == look0); // rain is the same in every look
+                if (rain && look < 3) {
+                    CHECK(px == look0); // rain stays identical across looks 0..2
+                    if (!out_dir.empty() && look == 2) {
+                        CHECK(dolly::map_grid::write_png_rgba8(out_dir / "warp_look2_rain.png", vw,
+                                                               vh, px.data(), &err));
+                    }
                     continue;
                 }
                 CHECK(drawn > frame_px / 500);

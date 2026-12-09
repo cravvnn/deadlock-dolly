@@ -4658,12 +4658,19 @@ void run() {
                 "Busy editor changed capture pause preference");
         require(editor_snapshot().scene_appearance_flags == 7,
                 "Scene appearance state was lost in the desktop/native publication");
-        // Bit 3 (Stage map events paused) and bit 4 (No pop-in) are known; bit 5 and up are not.
+        // Bits 3-4 (Stage map events paused, No pop-in) and B-02 bits 5-6 (auto-exposure
+        // lock, exposure pin) are known; bit 7 and up are not.
         config.sequence += 2;
-        config.scene_appearance_flags = 32;
+        config.scene_appearance_flags = 7 | 32 | 64;
         std::memcpy(f.mapping.data() + kEditorConfigOffset, &config, sizeof(config));
         editor_worker_tick(f.mapping.data(), true);
-        require(editor_snapshot().scene_appearance_flags == 7,
+        require(editor_snapshot().scene_appearance_flags == (7 | 32 | 64),
+                "B-02 exposure scene appearance flags were rejected with the whole config");
+        config.sequence += 2;
+        config.scene_appearance_flags = 128;
+        std::memcpy(f.mapping.data() + kEditorConfigOffset, &config, sizeof(config));
+        editor_worker_tick(f.mapping.data(), true);
+        require(editor_snapshot().scene_appearance_flags == (7 | 32 | 64),
                 "Unknown scene appearance flags replaced a valid publication");
         config.scene_appearance_flags = 7;
         config.sequence += 2;
@@ -4836,10 +4843,16 @@ void run() {
                     editor_snapshot().video_sfx_ref,
                 "The reference SFX flag was rejected with the whole config");
         config->sequence += 2;
-        config->camera_export_flags = 8;
+        config->camera_export_flags = 7 | 8 | 16;  // B-03 bits 3-4: Clean World plate, Sky layer
         std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
         editor_worker_tick(f.mapping.data(), true);
-        require(std::atomic_load(&dolly::gConfig)->camera_export_flags == 7,
+        require(std::atomic_load(&dolly::gConfig)->camera_export_flags == (7 | 8 | 16),
+                "B-03 Clean World / Sky layer flags were rejected with the whole config");
+        config->sequence += 2;
+        config->camera_export_flags = 32;
+        std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
+        editor_worker_tick(f.mapping.data(), true);
+        require(std::atomic_load(&dolly::gConfig)->camera_export_flags == (7 | 8 | 16),
                 "An unknown camera export flag was accepted");
         config->sequence += 2;
         config->video_flags = 0;

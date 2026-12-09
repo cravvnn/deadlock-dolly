@@ -347,6 +347,8 @@ class VideoOptions:
     # The plate this pass records: "color", "world", "players", "effects_black",
     # "effects_white" or "depth". Native passes such as weather follow it.
     plate: str = "color"
+    # Exclude Lens Rain and ReShade on the World plate (B-03).
+    clean_world_plate: bool = False
 
     def validated(self) -> VideoOptions:
         if self.plate not in ("color", "world", "players", "effects_black", "effects_white", "depth"):
@@ -411,11 +413,13 @@ class VideoOptions:
             raise ValueError("Layer exports must be a tuple of layer names.")
         if len(set(self.layers)) != len(self.layers):
             raise ValueError("Choose each layer export once.")
-        unknown = sorted(set(self.layers) - {"world", "players", "effects"})
+        unknown = sorted(set(self.layers) - {"world", "players", "effects", "sky"})
         if unknown:
             raise ValueError("Unknown layer export: " + ", ".join(unknown))
         if self.layers and not self.fixed_step:
             raise ValueError("Layer exports need Fixed-step export so every take stays aligned.")
+        if type(self.clean_world_plate) is not bool:
+            raise ValueError("Clean World plate must be on or off.")
         if type(self.white_clear) is not bool:
             raise ValueError("The white matte background must be on or off.")
         if type(self.full_resolution) is not bool:
@@ -444,7 +448,8 @@ class VideoOptions:
                               ffmpeg, self.fixed_step, speed, self.depth, self.depth_exr,
                               self.layers, self.white_clear, self.shot_only,
                               self.full_resolution or self.depth, self.bundle_audio, self.max_frames, scratch, self.camera_track,
-                              container=container, plate=self.plate)
+                              container=container, plate=self.plate,
+                              clean_world_plate=self.clean_world_plate)
         if ffmpeg is not None:
             # Reject an encoder the configured FFmpeg does not provide before
             # the replay is reloaded and the native recorder is armed. The
@@ -967,6 +972,8 @@ class VideoExport:
                 limited["camera_only"] = True
             if options.plate != "color":  # the color take keeps the original request
                 limited["plate"] = options.plate
+            if options.clean_world_plate:
+                limited["clean_world_plate"] = True
             bridge.start_video(str(color_path), fps=options.fps, bitrate=options.bitrate,
                                encoder=encoder, codec=codec_id, quality=options.quality,
                                preset=options.preset,
