@@ -5,6 +5,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"testing"
 
 	"dolly/replay_server/internal/demofile"
@@ -254,7 +255,7 @@ func TestFullFrame(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ops, err := tg.State.FullFrame(nil, nil)
+		ops, err := tg.State.FullFrame(nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -286,7 +287,7 @@ func TestDiff(t *testing.T) {
 		}
 		// The client holds a's active entities, filtered alike.
 		client := entity.NewState(a.State.Schema, b.State.Baselines)
-		ops, err := a.State.FullFrame(opt.Keep, nil)
+		ops, err := a.State.FullFrame(opt.Keep, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +299,10 @@ func TestDiff(t *testing.T) {
 		apply(t, client, ops, false)
 		var skip func(*s2.Class, s2.Path) bool
 		if opt.Snap {
-			skip = func(c *s2.Class, p s2.Path) bool { q, ok := entity.InterpFramePath(c); return ok && p == q }
+			skip = func(c *s2.Class, p s2.Path) bool {
+				q, ok := entity.InterpFramePath(c)
+				return ok && p == q || slices.Contains(entity.NoInterpSerialPaths(c), p)
+			}
 		}
 		sameState(t, client, b.State, opt.Keep, skip)
 		sameState(t, client, next, nil, nil)

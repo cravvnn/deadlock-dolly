@@ -4,8 +4,10 @@ The controller keeps its classic replay path. These methods start a ``FastReplay
 when a replay is opened with the setting on, attach it once the stub demo is paused, and
 then send the replay clock to the stream: demo console commands are carried out by the
 server, replay status comes from the shared ring, and seeks, steps, scrubs, loops, entity
-filters and lock-step export use the server's controls. Any failure before the stream is
-attached closes the session and opens the replay the classic way.
+filters and lock-step export use the server's controls. Pause and resume also reach the
+game's own demo player through the real console ``demo_pause`` / ``demo_resume`` given to
+``FastReplay.attach``, so a paused stream freezes particles and cloth. Any failure before
+the stream is attached closes the session and opens the replay the classic way.
 """
 from __future__ import annotations
 

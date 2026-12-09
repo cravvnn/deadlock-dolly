@@ -3,7 +3,6 @@ package entity
 import (
 	"encoding/binary"
 	"runtime"
-	"sort"
 	"sync"
 
 	"dolly/replay_server/internal/bitio"
@@ -142,13 +141,14 @@ func createChanges(c *s2.Class, f, base *Fields) []Change {
 
 // CreateOp returns a create record that rebuilds e from its class baseline. Values equal to
 // the baseline are left out unless resend (if non-nil) selects them: the client holds the
-// baseline as sent, so a rebased time must be written even when it matches.
-func (s *State) CreateOp(e *Entity, resend Resend) (Op, error) {
+// baseline as sent, so a rebased time must be written even when it matches. pose (if
+// non-nil) rebases the pose recipe tick, whose four bytes are then always written.
+func (s *State) CreateOp(e *Entity, resend Resend, pose TickShift) (Op, error) {
 	var d Decoder
-	return s.createOp(e, &d, nil, resend)
+	return s.createOp(e, &d, nil, resend, pose)
 }
 
-func (s *State) createOp(e *Entity, d *Decoder, flat Flat, resend Resend) (Op, error) {
+func (s *State) createOp(e *Entity, d *Decoder, flat Flat, resend Resend, pose TickShift) (Op, error) {
 	base, err := s.Baselines.Baseline(e.Class.ID)
 	if err != nil {
 		return Op{}, err
@@ -158,18 +158,22 @@ func (s *State) createOp(e *Entity, d *Decoder, flat Flat, resend Resend) (Op, e
 			return Op{}, err
 		}
 	}
+	changes := createChangesFlat(e.Class, flat, base, resend)
+	if pose != nil {
+		changes = RebasePose(e.Class, flat.Get, changes, pose, true)
+	}
 	return Op{Index: e.Index, Cmd: CmdCreate, Class: e.Class, Serial: e.Serial, Extra: e.Extra,
-		Changes: createChangesFlat(e.Class, flat, base, resend)}, nil
+		Changes: changes}, nil
 }
 
 // FullFrame returns the records of a non-delta frame: a create for every entity; see CreateOp.
-func (s *State) FullFrame(keep func(*Entity) bool, resend Resend) ([]Op, error) {
+func (s *State) FullFrame(keep func(*Entity) bool, resend Resend, pose TickShift) ([]Op, error) {
 	var ops []Op
 	for _, e := range s.Ents {
 		if e == nil || !e.Active || keep != nil && !keep(e) {
 			continue
 		}
-		op, err := s.CreateOp(e, resend)
+		op, err := s.CreateOp(e, resend, pose)
 		if err != nil {
 			return nil, err
 		}
@@ -183,11 +187,17 @@ type DiffOptions struct {
 	// Keep filters entities on both sides; filtered entities are treated as absent.
 	Keep func(*Entity) bool
 	// Snap marks a discontinuous jump: entities whose transform changes get their
-	// interpolation frame bumped so the client snaps instead of sliding.
+	// interpolation frame and no-interpolation serials bumped so the client snaps instead
+	// of sliding.
 	Snap bool
 	// Resend selects values to write even when both sides hold them: after the time base
 	// moves, every value the client holds in the old base.
 	Resend Resend
+	// Pose (if non-nil) rebases pose recipe ticks: written whenever the recipe changes, and
+	// for every entity that has one when PoseForce is set (the client holds them in another
+	// time base).
+	Pose      TickShift
+	PoseForce bool
 }
 
 // Resend reports whether a value must be written although it is unchanged.
@@ -268,13 +278,14 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 			if fb, err = Flatten(b, fb, &d); err != nil {
 				return nil, err
 			}
-			op, err := to.createOp(b, &d, fb, opt.Resend)
+			op, err := to.createOp(b, &d, fb, opt.Resend, opt.Pose)
 			if err != nil {
 				return nil, err
 			}
 			ops = append(ops, op)
 		default:
-			if opt.Resend == nil && a.Fields == nil && b.Fields == nil && (a.Ref == b.Ref || string(a.Ref.Bytes()) == string(b.Ref.Bytes())) {
+			forcePose := opt.Pose != nil && opt.PoseForce && PoseRecipePaths(b.Class) != nil
+			if opt.Resend == nil && !forcePose && a.Fields == nil && b.Fields == nil && (a.Ref == b.Ref || string(a.Ref.Bytes()) == string(b.Ref.Bytes())) {
 				break
 			}
 			if fa, err = Flatten(a, fa, &d); err != nil {
@@ -284,16 +295,19 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 				return nil, err
 			}
 			changes := DiffFlat(b.Class, fa, fb, opt.Resend)
+			if opt.Pose != nil {
+				changes = RebasePose(b.Class, fb.Get, changes, opt.Pose, opt.PoseForce)
+			}
 			if opt.Snap {
-				var bumped s2.Value
-				var ok bool
-				if changes, bumped, ok = snapFlat(b.Class, fa, fb, changes); ok && next != nil {
+				var bumped []Change
+				if changes, bumped = snapFlat(b.Class, fa, fb, changes); len(bumped) > 0 && next != nil {
 					keep = b.Clone()
 					if err := keep.Load(); err != nil {
 						return nil, err
 					}
-					p, _ := InterpFramePath(b.Class)
-					keep.Fields.Set(p, bumped, s2.RoleValue)
+					for _, ch := range bumped {
+						keep.Fields.Set(ch.Path, ch.Value, s2.RoleValue)
+					}
 				}
 			}
 			if len(changes) > 0 {
@@ -351,10 +365,11 @@ func transformPaths(c *s2.Class) []s2.Path {
 }
 
 // FullFrameFrom is FullFrame for a client that holds from (filtered by keepFrom). With snap,
-// an entity that keeps its class and serial but moves gets an interpolation frame one past
-// the value the client holds, so the client snaps instead of sliding.
-func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, resend Resend, snap bool) ([]Op, error) {
-	ops, err := s.FullFrame(keep, resend)
+// an entity that keeps its class and serial but moves gets an interpolation frame and
+// no-interpolation serials one past the values the client holds, so the client snaps
+// instead of sliding.
+func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, resend Resend, pose TickShift, snap bool) ([]Op, error) {
+	ops, err := s.FullFrame(keep, resend, pose)
 	if err != nil || !snap || from == nil {
 		return ops, err
 	}
@@ -369,11 +384,8 @@ func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, re
 		if a == nil || !a.Active || keepFrom != nil && !keepFrom(a) || a.Class != b.Class || a.Serial != b.Serial {
 			continue
 		}
-		p, ok := InterpFramePath(b.Class)
-		if !ok {
-			continue
-		}
-		if l, ok := b.Class.Serializer.Resolve(p); !ok || l.Dec.Kind != s2.DFixed8 {
+		fields := snapFields(b.Class)
+		if len(fields) == 0 {
 			continue
 		}
 		if fa, err = Flatten(a, fa, &d); err != nil {
@@ -385,16 +397,13 @@ func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, re
 		if !movedFlat(b.Class, fa, fb) {
 			continue
 		}
-		cur, _ := fa.Get(p)
-		ch := change(b.Class, p, s2.Value{W: (cur.W + 1) & 3, N: 8})
-		j := sort.Search(len(op.Changes), func(j int) bool { return !op.Changes[j].Path.Less(p) })
-		if j < len(op.Changes) && op.Changes[j].Path == p {
-			op.Changes[j] = ch
-			continue
+		for _, sf := range fields {
+			if _, ok := fb.Get(sf.Path); !ok && sf.Mask != interpFrameMask {
+				continue
+			}
+			cur, _ := fa.Get(sf.Path)
+			op.Changes = upsert(b.Class, op.Changes, sf.Path, s2.Value{W: (cur.W + 1) & sf.Mask, N: 8})
 		}
-		op.Changes = append(op.Changes, Change{})
-		copy(op.Changes[j+1:], op.Changes[j:])
-		op.Changes[j] = ch
 	}
 	return ops, nil
 }

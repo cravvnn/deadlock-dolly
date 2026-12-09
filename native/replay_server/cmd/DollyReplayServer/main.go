@@ -177,8 +177,8 @@ func runMicrodemo(args []string) error {
 	if err != nil {
 		return fmt.Errorf("s2replay: %w", err)
 	}
-	fmt.Printf("verify: %d records, %d ticks compared, %d rebased values, %d snapped frames, %d pending table entries, %d mismatches; s2replay decoded %d messages\n",
-		c.Records, c.Checked, c.Rebased, c.Snapped, c.Pending, c.MismatchCount, n)
+	fmt.Printf("verify: %d records, %d ticks compared, %d rebased values, %d pose tick bytes, %d snapped values, %d pending table entries, %d mismatches; s2replay decoded %d messages\n",
+		c.Records, c.Checked, c.Rebased, c.PoseTicks, c.Snapped, c.Pending, c.MismatchCount, n)
 	for _, m := range c.Mismatches {
 		fmt.Println("  " + m)
 	}

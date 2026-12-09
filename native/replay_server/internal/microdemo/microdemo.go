@@ -144,6 +144,14 @@ func (w *writer) baselineTimes(sh rebase.Shift) entity.Resend {
 	return w.rt.Resend()
 }
 
+// poseShift rebases pose recipe ticks under a non-zero shift.
+func (w *writer) poseShift(sh rebase.Shift) entity.TickShift {
+	if sh.Ticks == 0 {
+		return nil
+	}
+	return sh.Tick
+}
+
 // modifiersOnMove selects the tables holding times, which must be re-sent in full when the
 // shift moves.
 func (w *writer) modifiersOnMove(sh rebase.Shift) func(*tables.Table) bool {
@@ -421,7 +429,7 @@ func (w *writer) synthesized(t uint32, ops []entity.Op, sh rebase.Shift, delta b
 // fullFrame encodes the current state as a non-delta PacketEntities. Like the server's, its
 // non_transmitted_entities lists the dormant entities.
 func (w *writer) fullFrame(t uint32, sh rebase.Shift) ([]byte, error) {
-	ops, err := w.view(w.state).FullFrame(w.keep, w.baselineTimes(sh))
+	ops, err := w.view(w.state).FullFrame(w.keep, w.baselineTimes(sh), w.poseShift(sh))
 	if err != nil {
 		return nil, err
 	}
@@ -708,14 +716,22 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 		return err
 	}
 	// Rebuild creates from the created entity against the client's baselines, writing
-	// baseline times shifted.
-	view, resend := w.view(w.state), w.baselineTimes(sh)
+	// baseline times shifted. An update that touches a pose recipe tick writes all four
+	// bytes shifted, read back from the updated entity.
+	view, resend, pose := w.view(w.state), w.baselineTimes(sh), w.poseShift(sh)
 	for i := range out {
-		if out[i].Cmd != entity.CmdCreate {
-			continue
-		}
-		if out[i], err = view.CreateOp(w.state.Ents[out[i].Index], resend); err != nil {
-			return err
+		switch out[i].Cmd {
+		case entity.CmdCreate:
+			if out[i], err = view.CreateOp(w.state.Ents[out[i].Index], resend, pose); err != nil {
+				return err
+			}
+		case entity.CmdUpdate:
+			if pose == nil {
+				continue
+			}
+			if e := w.state.Ents[out[i].Index]; e != nil {
+				out[i].Changes = entity.RebasePose(out[i].Class, entity.FieldsGetter(e.Fields), out[i].Changes, pose, false)
+			}
 		}
 	}
 	w.enc.Transform = w.rt.Transform(sh)
@@ -829,7 +845,7 @@ func (w *writer) jump(t, to uint32, snapJump, full bool) error {
 	if full {
 		// Every value is written in the new shift; creates rebuild from the client's
 		// baselines. Entities left out are deleted by the client.
-		ops, err = w.view(tg.State).FullFrameFrom(w.state, w.clientKeep(), w.keep, w.baselineTimes(sh), snapJump)
+		ops, err = w.view(tg.State).FullFrameFrom(w.state, w.clientKeep(), w.keep, w.baselineTimes(sh), w.poseShift(sh), snapJump)
 		if err != nil {
 			return err
 		}
@@ -842,9 +858,14 @@ func (w *writer) jump(t, to uint32, snapJump, full bool) error {
 		// Unchanged values still hold the old shift, and creates must shift baseline times.
 		// Each side is filtered by its own mask, so a filter change deletes newly hidden
 		// entities and creates newly shown ones.
-		dopt := entity.DiffOptions{Snap: snapJump}
+		// Pose recipe ticks are rewritten whenever they change and, when the shift moved,
+		// for every entity that has one, even back to an unshifted base.
+		dopt := entity.DiffOptions{Snap: snapJump, Pose: w.poseShift(sh), PoseForce: sh.Ticks != w.held}
 		if sh.Ticks != w.held || sh.Ticks != 0 {
 			dopt.Resend = w.rt.Resend()
+		}
+		if dopt.Pose == nil && dopt.PoseForce {
+			dopt.Pose = func(u uint64) uint64 { return u }
 		}
 		ops, err = entity.Diff(w.filtered(w.state, w.clientHide), w.filtered(w.view(tg.State), w.hide), dopt)
 		if err != nil {

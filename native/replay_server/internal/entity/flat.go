@@ -2,6 +2,7 @@ package entity
 
 import (
 	"sort"
+	"sync"
 
 	"dolly/replay_server/internal/bitio"
 	"dolly/replay_server/internal/s2"
@@ -157,26 +158,63 @@ func movedFlat(c *s2.Class, a, b Flat) bool {
 	return false
 }
 
-// snapFlat bumps the interpolation frame of a moved entity, mod 4, unless the changes
-// already change it. It returns the bumped value, if any.
-func snapFlat(c *s2.Class, a, b Flat, changes []Change) ([]Change, s2.Value, bool) {
-	p, ok := InterpFramePath(c)
-	if !ok || !movedFlat(c, a, b) {
-		return changes, s2.Value{}, false
+// interpFrameMask wraps the 2-bit interpolation frame; the serials wrap at 8 bits.
+const interpFrameMask = 3
+
+// snapField is one counter a snap bumps.
+type snapField struct {
+	Path s2.Path
+	Mask uint64
+}
+
+var snapCache sync.Map
+
+// snapFields returns the counters a snap bumps: the interpolation frame and the
+// no-interpolation serials, each when it is a fixed 8-bit value.
+func snapFields(c *s2.Class) []snapField {
+	if v, ok := snapCache.Load(c); ok {
+		return v.([]snapField)
 	}
-	if l, ok := c.Serializer.Resolve(p); !ok || l.Dec.Kind != s2.DFixed8 {
-		return changes, s2.Value{}, false
+	var out []snapField
+	if c != nil && c.Serializer != nil {
+		if p, ok := InterpFramePath(c); ok {
+			if l, ok := c.Serializer.Resolve(p); ok && l.Dec != nil && l.Dec.Kind == s2.DFixed8 {
+				out = append(out, snapField{p, interpFrameMask})
+			}
+		}
+		for _, p := range NoInterpSerialPaths(c) {
+			out = append(out, snapField{p, 0xff})
+		}
 	}
-	i := sort.Search(len(changes), func(i int) bool { return !changes[i].Path.Less(p) })
-	if i < len(changes) && changes[i].Path == p {
-		return changes, s2.Value{}, false
+	snapCache.Store(c, out)
+	return out
+}
+
+// snapFlat bumps the interpolation frame (mod 4) and the no-interpolation serials (mod 256)
+// of a moved entity, each unless the changes already change it. A serial b does not hold is
+// left alone. It returns the bumped values.
+func snapFlat(c *s2.Class, a, b Flat, changes []Change) ([]Change, []Change) {
+	fields := snapFields(c)
+	if len(fields) == 0 || !movedFlat(c, a, b) {
+		return changes, nil
 	}
-	cur, _ := a.Get(p)
-	next := s2.Value{W: (cur.W + 1) & 3, N: 8}
-	changes = append(changes, Change{})
-	copy(changes[i+1:], changes[i:])
-	changes[i] = change(c, p, next)
-	return changes, next, true
+	var bumped []Change
+	for _, sf := range fields {
+		if _, ok := b.Get(sf.Path); !ok && sf.Mask != interpFrameMask {
+			continue
+		}
+		i := sort.Search(len(changes), func(i int) bool { return !changes[i].Path.Less(sf.Path) })
+		if i < len(changes) && changes[i].Path == sf.Path {
+			continue
+		}
+		cur, _ := a.Get(sf.Path)
+		ch := change(c, sf.Path, s2.Value{W: (cur.W + 1) & sf.Mask, N: 8})
+		changes = append(changes, Change{})
+		copy(changes[i+1:], changes[i:])
+		changes[i] = ch
+		bumped = append(bumped, ch)
+	}
+	return changes, bumped
 }
 
 // createChangesFlat lists the writes that build b from its class baseline: values the

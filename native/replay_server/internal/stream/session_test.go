@@ -31,6 +31,8 @@ type client struct {
 	lastDemo uint32
 	// full counts the non-delta entity frames applied from the ring.
 	full int
+	// noPump makes claim fail on an empty ring instead of pumping the session.
+	noPump bool
 }
 
 func newClient(t *testing.T, idle uint32, swapAfter int) *client {
@@ -138,6 +140,9 @@ func (c *client) claim(n int) []ipc.Envelope {
 	var out []ipc.Envelope
 	for len(out) < n {
 		env, frame, ok := c.ring.Claim()
+		if !ok && c.noPump {
+			c.t.Fatalf("ring empty after %d of %d records", len(out), n)
+		}
 		if !ok {
 			c.pump()
 			if env, frame, ok = c.ring.Claim(); !ok {
@@ -431,5 +436,90 @@ func TestFullSeek(t *testing.T) {
 	c.same(2)
 	if c.full < 2 {
 		t.Fatalf("%d full frames", c.full)
+	}
+}
+
+// TestCommandsRefillLead checks that every command that discards or adds records leaves a
+// full lead in the ring before it replies, without waiting for the pump: the client reads
+// the command's record and the records behind it at once.
+func TestCommandsRefillLead(t *testing.T) {
+	c := newClient(t, 320, 100)
+	c.noPump = true
+	lead := stream.DefaultOptions.Lead
+	ready := func(what string) {
+		t.Helper()
+		if st := c.sess.Status(); st.Unread != lead {
+			t.Fatalf("%s: %d unread records, want %d", what, st.Unread, lead)
+		}
+	}
+
+	// Paused seek: the seek record, then Lead-1 idle keepalives at the target.
+	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(30000)})
+	ready("paused seek")
+	envs := c.claim(lead)
+	if envs[0].Flags&ipc.RecordSeek == 0 || envs[0].ReplayTick != 30000 {
+		t.Fatalf("paused seek: %+v", envs[0])
+	}
+	for _, e := range envs[1:] {
+		if e.Flags&ipc.RecordIdle == 0 || e.ReplayTick != 30000 {
+			t.Fatalf("paused seek keepalive: %+v", e)
+		}
+	}
+	c.same(0)
+
+	// Paused step: the stepped ticks, then keepalives.
+	c.do(ipc.Request{Op: ipc.OpStep, Seq: 2, Count: 2})
+	ready("paused step")
+	envs = c.claim(lead)
+	if envs[0].Flags&ipc.RecordStep == 0 || envs[1].ReplayTick != 30002 || envs[2].Flags&ipc.RecordIdle == 0 {
+		t.Fatalf("paused step: %+v", envs[:3])
+	}
+	c.same(0)
+
+	// Paused filter: the filter record, then keepalives.
+	c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 3, HideMask: u32(uint32(index.Trooper))})
+	ready("paused filter")
+	envs = c.claim(lead)
+	if envs[0].Flags&ipc.RecordFilter == 0 || envs[1].Flags&ipc.RecordIdle == 0 {
+		t.Fatalf("paused filter: %+v", envs[:2])
+	}
+	c.same(index.Trooper)
+	c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 4, HideMask: u32(0)})
+	ready("paused filter off")
+	c.claim(lead)
+	c.same(0)
+
+	// Play: replay ticks are queued before the reply.
+	c.do(ipc.Request{Op: ipc.OpPlay, Seq: 5, Rate: 1})
+	ready("play")
+	envs = c.claim(lead)
+	for _, e := range envs {
+		if e.Flags&ipc.RecordIdle != 0 {
+			t.Fatalf("play queued an idle record: %+v", e)
+		}
+	}
+	c.same(0)
+
+	// Seek while playing: the seek record and the ticks after it.
+	c.sess.Pump()
+	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 6, ReplayTick: u32(45000)})
+	ready("playing seek")
+	envs = c.claim(lead)
+	if envs[0].ReplayTick != 45000 || envs[lead-1].ReplayTick != 45000+uint32(lead-1) {
+		t.Fatalf("playing seek: first %d, last %d", envs[0].ReplayTick, envs[lead-1].ReplayTick)
+	}
+	c.same(0)
+
+	// Pause: keepalives replace the discarded playback lead.
+	c.do(ipc.Request{Op: ipc.OpPause, Seq: 7})
+	ready("pause")
+	for _, e := range c.claim(lead) {
+		if e.Flags&ipc.RecordIdle == 0 {
+			t.Fatalf("pause queued a tick: %+v", e)
+		}
+	}
+	c.same(0)
+	if st := c.sess.Status(); st.Stalls != 0 {
+		t.Fatalf("%d stalls", st.Stalls)
 	}
 }

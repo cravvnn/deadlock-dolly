@@ -43,6 +43,67 @@ class LayerModeTests(unittest.TestCase):
             game.apply_layer_mode("players")
         self.assertEqual(game.commands, [])
 
+    def test_reset_without_a_layer_clears_stray_flags_once_per_session(self):
+        game = _Game(["SkinnedObject", "ParticleSystem", "Default"])
+        game._session = object()
+        game.reset_layer_modes()
+        self.assertEqual(game.commands, ["sc_setclassflags SkinnedObject 0",
+                                         "sc_setclassflags ParticleSystem 0",
+                                         "sc_setclassflags Default 0"])
+        # Later resets in the same session (every shot play) send nothing.
+        game.commands.clear()
+        game.reset_layer_modes()
+        game.reset_layer_modes()
+        self.assertEqual(game.commands, [])
+        # A new game session cleans its registry again.
+        game._session = object()
+        game.reset_layer_modes()
+        self.assertEqual(len(game.commands), 3)
+
+    def test_an_applied_layer_is_always_restored(self):
+        game = _Game(["SkinnedObject", "ParticleSystem", "Default"])
+        game._session = object()
+        game.reset_layer_modes()
+        game.apply_layer_mode("players")
+        game.commands.clear()
+        game.reset_layer_modes()
+        self.assertEqual(game.commands, ["sc_setclassflags Default 0",
+                                         "sc_setclassflags ParticleSystem 0"])
+        self.assertIsNone(game._layer_hidden)
+        # Restored completely: the next reset is free again.
+        game.commands.clear()
+        game.reset_layer_modes()
+        self.assertEqual(game.commands, [])
+
+    def test_a_failed_or_unreadable_reset_is_retried(self):
+        class Flaky(_Game):
+            fail = True
+            unreadable = False
+
+            def _request(self, command):
+                if command == "sc_showclasses" and self.unreadable:
+                    raise RuntimeError("no registry")
+                if command == "sc_setclassflags Default 0" and self.fail:
+                    raise RuntimeError("timed out")
+                return super()._request(command)
+
+        game = Flaky(["SkinnedObject", "Default"])
+        game._session = object()
+        with self.assertRaisesRegex(RuntimeError, "Default"):
+            game.reset_layer_modes()
+        game.fail = False
+        game.commands.clear()
+        game.reset_layer_modes()
+        self.assertEqual(game.commands, ["sc_setclassflags SkinnedObject 0", "sc_setclassflags Default 0"])
+        # An unreadable registry sends nothing and is not remembered as clean.
+        other = Flaky(["SkinnedObject"])
+        other._session = object()
+        other.fail, other.unreadable = False, True
+        other.reset_layer_modes()
+        other.unreadable = False
+        other.reset_layer_modes()
+        self.assertEqual(other.commands, ["sc_setclassflags SkinnedObject 0"])
+
     def test_game_exit_clears_pending_layer_queue_and_restores_minimized_chrome(self):
         from types import SimpleNamespace
         from dolly.gui import DollyApp

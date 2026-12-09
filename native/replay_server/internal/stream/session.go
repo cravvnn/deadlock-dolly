@@ -204,6 +204,9 @@ func (s *Session) tryAttach() error {
 		if _, err := s.seekLocked(p.tick, p.snap, p.full, p.seq, ipc.RecordSeek); err != nil {
 			return err
 		}
+		if _, err := s.fillLeadLocked(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -217,6 +220,17 @@ func (s *Session) Pump() (int, error) {
 		s.lastErr = err.Error()
 		return 0, err
 	}
+	if !s.attached {
+		return 0, nil
+	}
+	return s.fillLeadLocked()
+}
+
+// fillLeadLocked collects claimed records and writes records until the lead is full:
+// queued steps, then replay ticks while playing, or idle keepalives while paused or at the
+// end. Commands that discard or add records call it before returning, so the client never
+// polls an empty ring while the 1 ms pump catches up.
+func (s *Session) fillLeadLocked() (int, error) {
 	if !s.attached {
 		return 0, nil
 	}
@@ -365,6 +379,10 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 	if s.attached {
 		s.collect()
 	}
+	// refill marks commands after which the lead is written before replying: the seek,
+	// step or filter record followed by ticks (playing) or idle keepalives (paused), so
+	// CDemoPlayer's lookahead reads them at once when the player resumes.
+	refill := false
 	switch req.Op {
 	case ipc.OpOpen:
 		rep.Info = info
@@ -387,6 +405,7 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 			return fail(err)
 		}
 		rep.Seek = res
+		refill = true
 	case ipc.OpPlay:
 		wasPlaying := s.playing
 		s.playing = true
@@ -399,6 +418,7 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 				return fail(err)
 			}
 		}
+		refill = true
 	case ipc.OpPause:
 		s.playing = false
 		s.stepQueue = 0
@@ -409,6 +429,7 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 				return fail(err)
 			}
 		}
+		refill = true
 	case ipc.OpStep:
 		n := req.Count
 		if n == 0 {
@@ -426,6 +447,7 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 			}
 		}
 		s.stepQueue += n
+		refill = true
 	case ipc.OpSetLoop:
 		enabled := req.Enabled == nil || *req.Enabled
 		if enabled && (req.OutTick <= req.InTick || req.OutTick > s.ix.LastTick) {
@@ -448,6 +470,7 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 				return fail(err)
 			}
 			rep.Seek = res
+			refill = true
 		}
 	case ipc.OpSetExport:
 		enabled := req.Enabled != nil && *req.Enabled
@@ -464,6 +487,11 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		}
 	default:
 		return fail(fmt.Errorf("unknown op %q", req.Op))
+	}
+	if refill {
+		if _, err := s.fillLeadLocked(); err != nil {
+			return fail(err)
+		}
 	}
 	rep.Status = s.statusLocked()
 	return rep

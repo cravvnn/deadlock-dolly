@@ -70,6 +70,8 @@ class LayerModesMixin:
                                + mode + " layer: " + ", ".join(missing))
         keep.update(spec.get("optional_keep", ()))
         targets = [name for name in classes if name not in keep]
+        # Flags are about to change: the next reset must touch the game again.
+        self._layer_modes_clean_session = None
         # A console batch can fail after earlier classes were hidden. Retain
         # every possible owned change before the first command, for retry.
         self._layer_hidden = set(targets) | set(self._layer_hidden or ())
@@ -100,16 +102,23 @@ class LayerModesMixin:
         """Restore every scene class the layer export can hide.
 
         Raises when any class could not be shown again: a silently failed
-        restore would leave the game hiding players or effects.
+        restore would leave the game hiding players or effects. Once every
+        class is restored, later resets in the same game session send nothing
+        until a layer is applied again.
         """
         pending = getattr(self, "_layer_hidden", None)
+        session = getattr(self, "_session", None)
+        complete = True
         if pending is None:
+            if session is not None and getattr(self, "_layer_modes_clean_session", None) is session:
+                return
             # No layer applied this session; try the live registry so a stray
             # flag cannot persist, but send nothing if it is unreadable.
             try:
                 classes = self.scene_classes()
             except (RuntimeError, ValueError, OSError):
                 classes = []
+                complete = False
         else:
             classes = sorted(pending)
         failures = []
@@ -121,6 +130,8 @@ class LayerModesMixin:
         if failures:
             raise RuntimeError("Could not restore scene classes: " + ", ".join(failures))
         self._layer_hidden = None
+        if complete and session is not None:
+            self._layer_modes_clean_session = session
 
     # Screen post-processing that contaminates black/white matte passes.
     # Bloom spills over the layer and the forced white clear; eye-adaptation

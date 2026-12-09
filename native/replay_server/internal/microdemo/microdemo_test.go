@@ -25,13 +25,16 @@ func run(t *testing.T, opt microdemo.Options) {
 	if err != nil {
 		t.Fatalf("s2replay: %v", err)
 	}
-	t.Logf("%d ticks, %d bytes, %d entity ops; %d ticks compared, %d rebased, %d snapped, %d pending; s2replay %d messages",
-		rep.Ticks, rep.Bytes, rep.EntityOps, c.Checked, c.Rebased, c.Snapped, c.Pending, n)
+	t.Logf("%d ticks, %d bytes, %d entity ops; %d ticks compared, %d rebased, %d pose tick bytes, %d snapped, %d pending; s2replay %d messages",
+		rep.Ticks, rep.Bytes, rep.EntityOps, c.Checked, c.Rebased, c.PoseTicks, c.Snapped, c.Pending, n)
 	for _, m := range c.Mismatches {
 		t.Error(m)
 	}
 	if c.MismatchCount > 0 {
 		t.Fatalf("%d mismatches", c.MismatchCount)
+	}
+	if opt.Rebase != 0 && c.PoseTicks == 0 {
+		t.Fatal("no pose recipe tick was checked")
 	}
 }
 
@@ -49,6 +52,10 @@ func TestCases(t *testing.T) {
 		{"e_jump", microdemo.Options{Jump: &microdemo.Jump{At: 640, To: 60000}}},
 		{"f_jump_full", microdemo.Options{Jump: &microdemo.Jump{At: 640, To: 60000, Full: true}}},
 		{"g_jump_full_strip", microdemo.Options{Strip: true, Jump: &microdemo.Jump{At: 640, To: 15000, Full: true}}},
+		// Pose recipe ticks under a LiveBase-sized shift, across deltas, DEM_FullPacket
+		// keyframes and both kinds of jump.
+		{"h_rebase_pose_keyframes_jump", microdemo.Options{Rebase: 147470, KeyframeEvery: 64, Jump: &microdemo.Jump{At: 640, To: 60000}}},
+		{"i_rebase_pose_jump_full", microdemo.Options{Rebase: 147470, Jump: &microdemo.Jump{At: 640, To: 15000, Full: true}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

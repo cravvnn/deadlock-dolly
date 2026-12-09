@@ -453,6 +453,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         self._dof_shader_checked = False
         self._native_dof_unavailable = None
         self._layer_hidden = None
+        self._layer_modes_clean_session = None
         self._near_opacity_restore = {}
         self._no_pop_in_restore = {}
         self._healthbar_restore = {}
@@ -4837,6 +4838,25 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 self._restore_replay_hud()
             raise
 
+    def _follow_replay_hud(self, hud, resumed):
+        """Apply or restore the replay HUD after the replay clock toggled.
+
+        The clock toggles first so Play/Pause responds without waiting on the HUD cvar
+        round trips. If the HUD cannot follow a resume, the replay is paused again, as it
+        stayed paused when the HUD was prepared first.
+        """
+        if hud is None:
+            return
+        try:
+            hud()
+        except BaseException:
+            if resumed:
+                try:
+                    self._request('demo_pause')
+                except Exception:  # noqa: BLE001 - the HUD failure is the one reported
+                    LOG.warning("Could not pause the replay again after the replay HUD failed", exc_info=True)
+            raise
+
     def _check_native_pause_owner(self, intent):
         with self._state_lock:
             valid = (self._native_pause_intent is intent
@@ -4968,18 +4988,20 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             # ends. Journaling now would save its hidden values as originals.
             shot_owns_hud = (self._thread is not None and self._thread.is_alive()
                              and any(name in self._playback_restore for name in REPLAY_HUD_NAMES))
+            # The HUD follows the clock: its cvar round trips run after the pause or
+            # resume itself, so the keybind responds at once.
+            hud = None
             if not shot_owns_hud:
-                if paused:
-                    self._apply_replay_hud()
-                else:
-                    self._restore_replay_hud()
+                hud = self._apply_replay_hud if paused else self._restore_replay_hud
             if self._native_manual:
                 if paused:
                     self._toggle_replay_time(True)
+                    self._follow_replay_hud(hud, True)
                     self._message("Replay playing. Free camera movement stays active.",
                                   playing=False, paused_flight=True, replay_paused=False)
                 else:
                     self._toggle_replay_time(False)
+                    self._follow_replay_hud(hud, False)
                     # A paused free camera must track the tick it paused on so
                     # desktop movement and captures stay valid after playback.
                     current = self._wait_paused_native_view(bridge, current["frame_count"])
@@ -4995,8 +5017,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 details = self._playback_details or {}
                 project = details.get("project") or {}
                 began = time.perf_counter()
-                # Take the lower bound immediately before the owned command,
-                # after HUD preparation, rather than from rendered telemetry.
+                # Take the lower bound immediately before the owned command
+                # rather than from rendered telemetry.
                 replay = self._require_demo()
                 intent = dict(session=self._session, demo=self._demo, playback=self._playback_details,
                               thread=self._thread, before_tick=int(replay["tick"]),
@@ -5007,18 +5029,20 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                               post_pause_ticks=[], post_pause_frames=[])
                 with self._state_lock:
                     self._native_pause_intent = intent
+            confirmed = True
             try:
                 if intent is not None:
                     if self._stop_event.is_set():
                         with self._state_lock:
                             self._native_pause_intent = None
+                        self._follow_replay_hud(hud, False)
                         return self.status()
                     self._check_native_pause_owner(intent)
                     if time.perf_counter() >= intent["deadline"]:
                         raise RuntimeError("The owned replay pause expired before its command could be sent.")
                 self._toggle_replay_time(paused)
                 if intent is not None and self._confirm_native_pause(bridge, intent) is None:
-                    return self.status()
+                    confirmed = False
             except BaseException as exc:
                 with self._state_lock:
                     if intent is not None and self._native_pause_intent is intent:
@@ -5032,6 +5056,9 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                             accepted=False, error=str(exc)))
                         del checks[:-8]
                 raise
+            self._follow_replay_hud(hud, paused)
+            if not confirmed:
+                return self.status()
             self._message("Replay playing." if paused else "Replay paused.", replay_paused=not paused)
             return self.status()
 
@@ -6772,6 +6799,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             self._game_hero_restore = None
             self._replay_hud_session = None
             self._layer_hidden = self._matte_cvar_restore = None
+            self._layer_modes_clean_session = None
             self._export_timing = self._export_resolution = None
             self._healthbars_hidden = self._glow_disabled = False
             self._debug_view.reset_local()

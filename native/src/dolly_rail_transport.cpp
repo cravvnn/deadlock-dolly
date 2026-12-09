@@ -638,6 +638,85 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             }
             dl->PopClipRect();
 
+            // ----- Kill / death markers inside the framed track lane -------------
+            int hovered = -1;
+            float nearest = 8 * s;
+            const float lane_top = o.y + kLaneY * s;
+            const float lane_bot = o.y + (kLaneY + kLaneH) * s;
+            const float marker_top = shot ? (o.y + (kLaneY + 3.f) * s) : (o.y + (kLaneY + 4.f) * s);
+            const float marker_bot =
+                shot ? (o.y + (kLaneY + kLaneH - 3.f) * s) : (o.y + (kLaneY + kLaneH - 4.f) * s);
+            if (!stage && kills_ready && span > 0 && (!shot || (have_info && (info.flags & 1)))) {
+                dl->PushClipRect(screen(kTrackX, kLaneY), screen(track_end, kLaneY + kLaneH), true);
+                for (unsigned i = 0; i < events.count; ++i) {
+                    const auto& event = events.kills[i];
+                    const auto kind = replay_event_kind(event, replay_player_filter_);
+                    if (kind == ReplayEventKind::Hidden)
+                        continue;
+                    const double time =
+                        shot ? double(event.tick - info.start_tick) / info.tick_rate : event.tick;
+                    if (time < timeline_view_start_ || time > timeline_view_end_)
+                        continue;
+                    const float x = o.x + x_of(time) * s;
+                    const bool is_kill = kind == ReplayEventKind::Kill;
+                    const ImVec4 base = is_kill ? ImVec4(101 / 255.f, 181 / 255.f, 1.f, 1.f)
+                                                : ImVec4(1.f, 114 / 255.f, 122 / 255.f, 1.f);
+                    const ImU32 color = ImGui::GetColorU32(base);
+                    dl->AddLine(ImVec2(x, marker_top), ImVec2(x, marker_bot), color, 2.f * s);
+                    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                        io.MousePos.y >= lane_top && io.MousePos.y <= lane_bot &&
+                        std::abs(io.MousePos.x - x) <= nearest) {
+                        nearest = std::abs(io.MousePos.x - x);
+                        hovered = int(i);
+                    }
+                }
+                if (hovered >= 0) {
+                    const auto& event = events.kills[hovered];
+                    const double time =
+                        shot ? double(event.tick - info.start_tick) / info.tick_rate : event.tick;
+                    const float x = o.x + x_of(time) * s;
+                    dl->AddLine(ImVec2(x, marker_top - 1.f * s), ImVec2(x, marker_bot + 1.f * s),
+                                t::U32(t::text_primary), 3.f * s);
+                }
+                dl->PopClipRect();
+            }
+            if (hovered >= 0) {
+                const bool can_seek = !state.playing && !state.attach_preview;
+                const auto& event = events.kills[hovered];
+                const char* hint = can_seek
+                                       ? "Click to jump here, scroll to zoom."
+                                       : (state.attach_preview
+                                              ? "Detach to jump here, scroll to zoom."
+                                              : "Scroll to zoom.");
+                char tip[512];
+                if (have_rate) {
+                    char mmss[20];
+                    format_replay_mmss(double(event.tick) / info.tick_rate, mmss, sizeof(mmss));
+                    std::snprintf(
+                        tip, sizeof(tip),
+                        "%s (tick %d) - %s killed %s\nBlue = kill, Red = death. %s",
+                        mmss, event.tick, replay_player_name(events, event.killer),
+                        replay_player_name(events, event.victim), hint);
+                } else {
+                    std::snprintf(
+                        tip, sizeof(tip),
+                        "Tick %d - %s killed %s\nBlue = kill, Red = death. %s",
+                        event.tick, replay_player_name(events, event.killer),
+                        replay_player_name(events, event.victim), hint);
+                }
+                if (!k::LastTooltip(nullptr))
+                    k::ShowTooltip(tip);
+                if (can_seek && ImGui::IsMouseClicked(0)) {
+                    GImGui->ActiveIdHasBeenEditedBefore = GImGui->ActiveIdHasBeenEditedThisFrame =
+                        false;
+                    ImGui::ClearActiveID();
+                    lite_replay_dragging_ = false;
+                    timeline_ruler_scrubbing_ = false;
+                    track.committed = false;
+                    d.send(EditorAction::SeekReplayTick, event.tick);
+                }
+            }
+
             if (!stage && !shot && track.committed &&
                 valid_lite_seek_tick(double(lite_replay_cursor_), info.total_ticks))
                 d.send(EditorAction::SeekReplayTick, double(lite_replay_cursor_));
@@ -718,8 +797,24 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 const ImVec2 trough_max = screen(track_end, kBarY + kBarH);
                 dl->AddRectFilled(trough_min, trough_max, t::U32(t::bg_window), radius);
                 dl->AddRect(trough_min, trough_max, t::U32(t::border_default), radius, 0, s);
-                // Mini-map event pips (camera keys in Campaths).
-                if (shot && guides) {
+                // Mini-map event pips (kills in Replay, camera keys in Campaths).
+                if (!shot && !stage && kills_ready) {
+                    for (unsigned i = 0; i < events.count; ++i) {
+                        const auto& event = events.kills[i];
+                        const auto kind = replay_event_kind(event, replay_player_filter_);
+                        if (kind == ReplayEventKind::Hidden)
+                            continue;
+                        const float frac = std::clamp(
+                            (float(event.tick) - range_min) / full_range, 0.f, 1.f);
+                        const float ex = kTrackX + frac * track_w;
+                        const ImU32 ec =
+                            kind == ReplayEventKind::Kill
+                                ? ImGui::GetColorU32(ImVec4(101 / 255.f, 181 / 255.f, 1.f, .55f))
+                                : ImGui::GetColorU32(ImVec4(1.f, 114 / 255.f, 122 / 255.f, .55f));
+                        dl->AddLine(screen(ex, kBarY + 3.f), screen(ex, kBarY + kBarH - 3.f), ec,
+                                    s);
+                    }
+                } else if (shot && guides) {
                     for (const auto& cam : guides->cameras()) {
                         const float frac =
                             std::clamp((float(cam.time) - range_min) / full_range, 0.f, 1.f);

@@ -49,11 +49,30 @@ class FakeServer:
         self.unread = 0
         self.running = True
         self.reads = 0
+        # With model_player, the game reads queued records only while its demo player runs.
+        self.model_player = False
+        self.player_paused = False
+        self.stuck = False
+        self.queued = []
         FakeServer.instances.append(self)
+
+    def player(self, paused):
+        self.calls.append(("console", "demo_pause" if paused else "demo_resume"))
+        self.player_paused = paused
+
+    def _deliver(self, apply):
+        if self.model_player and (self.player_paused or self.stuck):
+            self.queued.append(apply)
+        else:
+            apply()
 
     @property
     def ring(self):
         self.reads += 1
+        if self.queued and not self.player_paused and not self.stuck:
+            queued, self.queued = self.queued, []
+            for apply in queued:
+                apply()
         if self.attach_after is not None and self.reads >= self.attach_after and "stream_attached" not in self.flags:
             if self.gate == "none" and ("engine_paused",) in self.calls:
                 self.flags.add("stream_attached")
@@ -91,13 +110,20 @@ class FakeServer:
     def seek(self, tick, *, snap=True, full=False):
         seq = self._ordered()
         self.calls.append(("seek", tick, snap))
-        self.tick, self.seek_seq = tick, seq
+
+        def apply():
+            self.tick, self.seek_seq = tick, seq
+
+        self._deliver(apply)
         return {"ok": True, "seek": {"seq": seq, "replay_tick": tick}}
 
     def step(self, count=1):
         self.calls.append(("step", count))
         if not self.exporting:
-            self.tick += count
+            def apply():
+                self.tick += count
+
+            self._deliver(apply)
         return {"ok": True}
 
     exporting = False
@@ -106,9 +132,21 @@ class FakeServer:
         self.calls.append(("set_loop", in_tick, out_tick, enabled))
         return {"ok": True}
 
+    filter_mask = 0
+
     def set_filter(self, mask):
         self.calls.append(("set_filter", mask))
-        return {"ok": True}
+        if mask == self.filter_mask:
+            return {"ok": True}
+        self.filter_mask = mask
+        seq = self._ordered()
+        tick = self.tick
+
+        def apply():
+            self.seek_seq = seq
+
+        self._deliver(apply)
+        return {"ok": True, "seek": {"seq": seq, "replay_tick": tick}}
 
     def set_export(self, enabled):
         self.calls.append(("set_export", enabled))
@@ -256,7 +294,8 @@ class SessionControls(unittest.TestCase):
     def attach(self):
         def pause():
             self.console.append("demo_pause")
-            self.sim.calls.append(("engine_paused",))
+            if ("engine_paused",) not in self.sim.calls:
+                self.sim.calls.append(("engine_paused",))
 
         return self.fast.attach(pause=pause, resume=lambda: self.console.append("demo_resume"))
 
@@ -299,6 +338,8 @@ class SessionControls(unittest.TestCase):
         self.fast.run("demo_resume")
         self.assertFalse(self.fast.paused)
         self.assertEqual(self.fast.run("demo_pauseatservertick 99"), "")
+        # demo_pause and demo_resume also reach the game's real demo player.
+        self.assertEqual(self.console[-2:], ["demo_pause", "demo_resume"])
 
     def test_split_commands_keeps_quoted_semicolons(self):
         self.assertEqual(fr.split_commands('demo_timescale 1; demo_resume;  ;echo "a;b"'),
@@ -345,6 +386,138 @@ class SessionControls(unittest.TestCase):
         self.fast.begin_export(10)
         self.fast.close()
         self.assertEqual(self.sim.calls[-2:], [("set_export", False), ("close",)])
+
+
+class PausedPlayer(unittest.TestCase):
+    """A paused replay pauses the game's demo player; reads while paused resume it briefly."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.tree = game_tree(Path(self.temp.name))
+        self.fast, self.server = session_for(self.tree)
+        self.fast.start()
+        self.addCleanup(self.fast.close)
+        self.sim = self.server["it"]
+        self.sim.model_player = True
+
+        def pause():
+            self.sim.player(True)
+            if ("engine_paused",) not in self.sim.calls:
+                self.sim.calls.append(("engine_paused",))
+
+        self.fast.attach(pause=pause, resume=lambda: self.sim.player(False))
+        self.assertFalse(self.fast.player_paused)
+
+    def events(self, since):
+        return [call[1] if call[0] == "console" else call[0] for call in self.sim.calls[since:]]
+
+    def mark(self):
+        return len(self.sim.calls)
+
+    def test_pause_and_play_drive_the_real_demo_player(self):
+        start = self.mark()
+        self.fast.pause()
+        self.assertEqual(self.events(start), ["demo_pause", "pause"])
+        self.assertTrue(self.fast.paused and self.fast.player_paused)
+        # A second pause sends no console command.
+        start = self.mark()
+        self.fast.pause()
+        self.assertEqual(self.events(start), ["pause"])
+        # Play fills the lead first, then resumes the player.
+        start = self.mark()
+        self.fast.play()
+        self.assertEqual(self.events(start), ["play", "demo_resume"])
+        self.assertFalse(self.fast.paused or self.fast.player_paused)
+        start = self.mark()
+        self.fast.run("demo_togglepause")
+        self.fast.run("demo_togglepause")
+        self.assertEqual(self.events(start), ["demo_pause", "pause", "play", "demo_resume"])
+
+    def test_a_playing_seek_needs_no_console(self):
+        start = self.mark()
+        self.assertEqual(self.fast.seek(3000), 3000)
+        self.assertEqual(self.events(start), ["seek"])
+
+    def test_paused_seek_resumes_until_read_then_pauses(self):
+        self.fast.pause()
+        start = self.mark()
+        self.assertEqual(self.fast.seek(5000), 5000)
+        self.assertEqual(self.events(start), ["seek", "demo_resume", "demo_pause"])
+        self.assertEqual(self.sim.tick, 5000)
+        self.assertTrue(self.fast.player_paused)
+
+    def test_a_paused_seek_that_times_out_still_pauses_the_player(self):
+        self.fast.pause()
+        self.sim.stuck = True
+        start = self.mark()
+        with self.assertRaisesRegex(fr.FastReplayError, "in time"):
+            self.fast.seek(5000)
+        self.assertEqual(self.events(start), ["seek", "demo_resume", "demo_pause"])
+        self.assertTrue(self.fast.player_paused)
+
+    def test_paused_step_resumes_until_read_then_pauses(self):
+        self.fast.pause()
+        self.sim.tick = 200
+        start = self.mark()
+        self.assertEqual(self.fast.step(3), 203)
+        self.assertEqual(self.events(start), ["step", "demo_resume", "demo_pause"])
+        self.assertTrue(self.fast.player_paused)
+        # A backward step is a paused seek.
+        start = self.mark()
+        self.assertEqual(self.fast.step(-3), 200)
+        self.assertEqual(self.events(start), ["seek", "demo_resume", "demo_pause"])
+
+    def test_paused_filter_resumes_until_read_then_pauses(self):
+        self.fast.pause()
+        start = self.mark()
+        self.fast.set_filter(rs.HIDE_TROOPERS)
+        self.assertEqual(self.events(start), ["set_filter", "demo_resume", "demo_pause"])
+        self.assertTrue(self.fast.player_paused)
+        # The same mask produces no record and no console command.
+        start = self.mark()
+        self.fast.set_filter(rs.HIDE_TROOPERS)
+        self.assertEqual(self.events(start), ["set_filter"])
+
+    def wait_for(self, predicate, seconds=3.0):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.005)
+        return False
+
+    def test_paused_scrub_streams_then_pauses_once_the_drag_settles(self):
+        self.fast.pause()
+        start = self.mark()
+        for tick in range(300, 340):
+            self.fast.scrub(tick)
+            time.sleep(0.002)
+        self.assertTrue(self.wait_for(lambda: self.sim.tick == 339))
+        self.fast.settle_scrub(paused=True)
+        self.assertTrue(self.wait_for(lambda: self.fast.player_paused))
+        console = [e for e in self.events(start) if e.startswith("demo_")]
+        self.assertEqual(console, ["demo_resume", "demo_pause"])
+        self.assertTrue(self.fast.paused)
+
+    def test_play_during_a_paused_scrub_is_never_paused_again(self):
+        self.fast.pause()
+        self.fast.scrub(400)
+        self.assertTrue(self.wait_for(lambda: not self.fast.player_paused))
+        start = self.mark()
+        self.fast.play()
+        time.sleep(fr.SCRUB_SETTLE_SECONDS * 3)
+        self.fast.settle_scrub(paused=True)
+        self.assertFalse(self.fast.player_paused)
+        self.assertFalse(self.fast.paused)
+        self.assertNotIn("demo_pause", self.events(start))
+
+    def test_export_resume_queues_steps_before_the_player_resumes(self):
+        self.fast.pause()
+        self.fast.begin_export(100)
+        start = self.mark()
+        self.fast.run("demo_resume")
+        self.assertEqual(self.events(start), ["play", "step", "demo_resume"])
 
 
 class FakeConsole:
@@ -475,7 +648,8 @@ class ControllerIntegration(ControllerFixture, unittest.TestCase):
         self.assertEqual(server.calls[-1], ("play", 1.0))
         c._request("demo_pause")
         self.assertEqual(server.calls[-1], ("pause",))
-        self.assertEqual(c._console.requests[-1], "demo_timescale 2")
+        # The pause also stops the game's own clock with the real demo_pause.
+        self.assertEqual(c._console.requests[-2:], ["demo_timescale 2", "demo_pause"])
         info = c._require_demo()
         self.assertEqual((info["name"], info["total_ticks"], info["paused"]), ("143834373.dem", 104576, True))
         self.assertEqual(c.status()["total_ticks"], 104576)
@@ -571,8 +745,8 @@ class AutomaticStartup(ControllerFixture, unittest.TestCase):
         c = self.start()
         server = self.servers[-1]
         self.assertIn("dolly_stream_cache", c._console.sent[-1])
-        # Real console commands only for the stub handshake; the editor pause is the server's.
-        self.assertEqual(c._console.requests, ["demo_pause", "demo_resume"])
+        # The stub handshake, then the editor pause on both the server and the demo player.
+        self.assertEqual(c._console.requests, ["demo_pause", "demo_resume", "demo_pause"])
         self.assertEqual(server.calls[-1], ("pause",))
         self.assertTrue(c._fast_active())
         self.assertTrue(c._startup_evidence["fast_replay"]["attached"])

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/paralin/s2replay"
 	"github.com/paralin/s2replay/protocol"
@@ -15,6 +16,7 @@ import (
 	"dolly/replay_server/internal/entity"
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/rebase"
+	"dolly/replay_server/internal/s2"
 	"dolly/replay_server/internal/tables"
 )
 
@@ -23,8 +25,10 @@ type Check struct {
 	Records, Packets, Checked int
 	// Fields counts rebased values found shifted by exactly the expected amount.
 	Rebased int
-	// Snapped counts interpolation frames bumped by the jump.
+	// Snapped counts interpolation frames and no-interpolation serials bumped by the jump.
 	Snapped int
+	// PoseTicks counts pose recipe tick bytes found holding the expected shifted tick.
+	PoseTicks int
 	// Pending counts string-table entries one side holds beyond the other's last entry.
 	Pending int
 	// Mismatches describes the first differences found; MismatchCount counts all of them.
@@ -88,7 +92,15 @@ func Verify(ix *index.Index, opt Options, every uint32) (*Check, error) {
 		keep = func(e *entity.Entity) bool { return !ix.Masks.Hidden(e.Class.ID, index.Strip) }
 	}
 	rt := rebase.Bind(ix.Signon.Schema)
-	resend := rt.Resend()
+	timeResend := rt.Resend()
+	// Pose recipe tick bytes are surfaced too: a byte the shift leaves equal still shows.
+	resend := func(c *s2.Class, ch *entity.Change) bool {
+		if timeResend(c, ch) {
+			return true
+		}
+		pp := entity.PoseRecipePaths(c)
+		return pp != nil && pp.Byte(ch.Path) >= 0
+	}
 	var last uint32
 	first := true
 	pl.OnEntities = func(rec *demofile.Record, e *index.Entities) error {
@@ -114,7 +126,7 @@ func Verify(ix *index.Index, opt Options, every uint32) (*Check, error) {
 	}
 	refTick := uint32(0)
 	var dec entity.Decoder
-	var fa entity.Flat
+	var fa, fb entity.Flat
 	compare := func(t uint32) error {
 		for ; refTick < t; refTick++ {
 			tt := refTick + 1
@@ -148,13 +160,36 @@ func Verify(ix *index.Index, opt Options, every uint32) (*Check, error) {
 			if fa, err = entity.Flatten(got, fa, &dec); err != nil {
 				return err
 			}
+			pp := entity.PoseRecipePaths(op.Class)
+			var poseWant uint32
+			poseOK := false
+			if pp != nil {
+				if fb, err = entity.Flatten(tg.State.Ents[op.Index], fb, &dec); err != nil {
+					return err
+				}
+				var u uint32
+				if u, poseOK = entity.PoseTick(pp, fb.Get); poseOK {
+					poseWant = entity.ShiftPoseTick(u, sh.Tick)
+				}
+			}
 			ip, _ := entity.InterpFramePath(op.Class)
+			serials := entity.NoInterpSerialPaths(op.Class)
 			for i := range op.Changes {
 				ch := &op.Changes[i]
 				v, _ := fa.Get(ch.Path)
+				pb := -1
+				if pp != nil && poseOK {
+					pb = pp.Byte(ch.Path)
+				}
 				switch {
-				case jumped && ch.Path == ip:
+				case jumped && (ch.Path == ip || slices.Contains(serials, ch.Path)):
 					c.Snapped++
+				case pb >= 0:
+					if v.N == 8 && uint32(v.W) == poseWant>>(8*pb)&0xff {
+						c.PoseTicks++
+					} else {
+						c.fail("tick %d: %s #%d pose recipe tick byte %d = %v, want tick %d", t, op.Class.Name, op.Index, pb, v, poseWant)
+					}
 				case tf == nil && ch.Value.Equal(v):
 				case tf != nil && tf(op.Class, ch).Equal(v):
 					c.Rebased++

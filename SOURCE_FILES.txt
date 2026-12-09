@@ -1108,6 +1108,8 @@ native/replay_server/internal/entity/encode.go
 native/replay_server/internal/entity/entity_test.go
 native/replay_server/internal/entity/fields.go
 native/replay_server/internal/entity/flat.go
+native/replay_server/internal/entity/pose.go
+native/replay_server/internal/entity/pose_test.go
 native/replay_server/internal/entity/state.go
 native/replay_server/internal/index/filter.go
 native/replay_server/internal/index/index.go

@@ -5,10 +5,13 @@ plays the small stub demo it writes, and lets the bridge swap the stream in once
 paused. From then on the replay clock is the server's: seeks, steps, pause, loop, entity
 filters and lock-step export go to the server instead of ``demo_gototick``.
 
-The demo player keeps running the whole time. Pausing pauses the server, which sends
-lightweight idle keepalive ticks (``net_Tick`` + empty entity delta) so ``CDemoPlayer``'s
-lookahead stays fed and entities hold still while a scrub or step is read on the next tick.
-The bridge reports the stream's pause state and the real replay's tick and name.
+Pausing pauses both the server and the game's demo player (the real ``demo_pause``), so the
+client clock stops and looping particles, cloth and effects freeze. While paused the server
+queues lightweight idle keepalive ticks (``net_Tick`` + empty entity delta) behind every
+seek, step or filter record; the player is resumed just long enough to read that record and
+paused again, and a scrub drag keeps it running until the drag settles. The bridge reports
+the stream's pause state, so the replay reads as paused throughout, and the real replay's
+tick and name.
 
 Stub demos live in ``game/citadel/dolly_stream_cache``, never in ``replays``. Everything
 here falls back to the classic path: the setting is off, the helper is missing, or the
@@ -45,6 +48,8 @@ ATTACH_TIMEOUT = 20.0
 LEAD_RECORDS = 4
 LEAD_TIMEOUT = 5.0
 SEEK_TIMEOUT = 3.0
+# A paused scrub drag pauses the player again once no newer target arrives for this long.
+SCRUB_SETTLE_SECONDS = 0.15
 # The stub's idle stretch: long enough for the stub to load and pause on a slow machine.
 STUB_IDLE_SECONDS = 30.0
 STEP_CHUNK = 1024
@@ -226,6 +231,14 @@ class FastReplay:
         self._scrub_target = None
         self._scrub_thread = None
         self._scrub_error = None
+        # The game's demo player: the real console pause/resume and whether it is paused.
+        # The player lock orders them against the server's own pause state.
+        self._pause_player = None
+        self._resume_player = None
+        self._player_lock = threading.RLock()
+        self._player_paused = False
+        self._scrub_resumed = False
+        self._scrub_seq = None
 
     # Lifecycle -----------------------------------------------------------------------
 
@@ -329,10 +342,11 @@ class FastReplay:
 
         ``pause`` and ``resume`` send the real console ``demo_pause`` / ``demo_resume``: the
         bridge only swaps into a paused player, and the player reads the stream only after
-        it resumes.
+        it resumes. Both are kept: later pauses and resumes drive the same demo player.
         """
         self._require()
-        pause()
+        self._pause_player, self._resume_player = pause, resume
+        self.pause_player()
         deadline = self._clock() + timeout
         header = None
         while True:
@@ -359,7 +373,7 @@ class FastReplay:
             if self._clock() >= deadline:
                 raise FastReplayError("The replay stream did not fill its lead in time.")
             self._sleep(0.005)
-        resume()
+        self.resume_player()
         self.attached_once = True
         return header
 
@@ -383,15 +397,89 @@ class FastReplay:
         header = self.header()
         return bool(header and "paused" in header["flags"])
 
+    # Demo player ---------------------------------------------------------------------
+
+    @property
+    def player_paused(self) -> bool:
+        with self._player_lock:
+            return self._player_paused
+
+    def pause_player(self) -> None:
+        """The real ``demo_pause``: stop the game's clock, particles and cloth."""
+        with self._player_lock:
+            if self._player_paused:
+                return
+            if self._pause_player is not None:
+                try:
+                    self._pause_player()
+                except FastReplayError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - console failures surface as stream errors
+                    raise FastReplayError(f"The replay could not be paused: {exc}") from exc
+            self._player_paused = True
+
+    def resume_player(self) -> None:
+        """The real ``demo_resume``: let the game read the stream again."""
+        with self._player_lock:
+            if not self._player_paused:
+                return
+            if self._resume_player is not None:
+                try:
+                    self._resume_player()
+                except FastReplayError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - console failures surface as stream errors
+                    raise FastReplayError(f"The replay could not be resumed: {exc}") from exc
+            self._player_paused = False
+
+    def _resume_briefly(self) -> bool:
+        """Resume a paused player so it reads the record just queued; True if it did."""
+        with self._player_lock:
+            if not self._player_paused:
+                return False
+            self.resume_player()
+            return True
+
+    def _repause(self) -> None:
+        """Pause the player again unless the session was played meanwhile."""
+        with self._player_lock:
+            if self._player_paused or not self.paused:
+                return
+            try:
+                self.pause_player()
+            except FastReplayError as exc:
+                LOG.warning("Fast Replay Engine could not pause the replay again: %s", exc)
+
     # Controls ------------------------------------------------------------------------
 
     def pause(self) -> dict:
-        return self._call("pause")
+        """Pause the player, then the server, which keeps idle keepalives queued."""
+        with self._player_lock:
+            with self._scrub_lock:
+                self._scrub_resumed = False
+                self._scrub_lock.notify_all()
+            self.pause_player()
+            return self._call("pause")
 
-    def play(self, rate=None) -> dict:
+    def play(self, rate=None, *, steps=0) -> dict:
+        """Play the server, which queues its lead before replying, then resume the player.
+
+        ``steps`` queues that many lock-step export ticks before the player resumes.
+        """
         if rate is not None:
             self.rate = float(rate)
-        return self._call("play", self.rate)
+        with self._player_lock:
+            with self._scrub_lock:
+                self._scrub_resumed = False
+                self._scrub_lock.notify_all()
+            reply = self._call("play", self.rate)
+            remaining = int(steps)
+            while remaining > 0:
+                chunk = min(remaining, STEP_CHUNK)
+                self._call("step", chunk)
+                remaining -= chunk
+            self.resume_player()
+            return reply
 
     def step(self, count=1, *, wait=True, timeout=SEEK_TIMEOUT) -> int:
         """Play ``count`` ticks forward while paused; a backward step is a seek.
@@ -409,47 +497,83 @@ class FastReplay:
             self._call("step", chunk)
             remaining -= chunk
         target = start + count
-        if not wait or count == 0:
+        if count == 0:
             return target
-        deadline = self._clock() + timeout
-        while True:
-            header = self.header()
-            if header:
-                tick = header["active_replay_tick"]
-                if tick != NO_TICK and (tick >= target or "at_end" in header["flags"]):
-                    return int(tick)
-            if not self.running:
-                raise FastReplayError("DollyReplayServer.exe exited during a step.")
-            if self._clock() >= deadline:
-                raise FastReplayError("The game did not read the stepped ticks in time.")
-            self._sleep(0.002)
+        # A paused player reads the stepped ticks only while resumed, so it always waits.
+        resumed = self._resume_briefly()
+        if not wait and not resumed:
+            return target
+        try:
+            deadline = self._clock() + timeout
+            while True:
+                header = self.header()
+                if header:
+                    tick = header["active_replay_tick"]
+                    if tick != NO_TICK and (tick >= target or "at_end" in header["flags"]):
+                        return int(tick)
+                if not self.running:
+                    raise FastReplayError("DollyReplayServer.exe exited during a step.")
+                if self._clock() >= deadline:
+                    raise FastReplayError("The game did not read the stepped ticks in time.")
+                self._sleep(0.002)
+        finally:
+            if resumed:
+                self._repause()
 
-    def seek(self, tick, *, wait=True, timeout=SEEK_TIMEOUT, full=False) -> int:
-        """Seek the stream; with ``wait`` return once the game reads the seek record."""
+    def _send_seek(self, tick, full=False):
+        """Send a seek; returns (replay tick, seek seq or None, pending)."""
         total = self.total_ticks
         tick = max(0, int(tick))
         if total:
             tick = min(tick, max(0, total - 1))
         reply = self._call("seek", tick, snap=True, full=full)
         seek = reply.get("seek") or {}
-        actual = int(seek.get("replay_tick", tick))
-        if reply.get("pending") or not wait:
-            return actual
-        seq = seek.get("seq")
+        return int(seek.get("replay_tick", tick)), seek.get("seq"), bool(reply.get("pending"))
+
+    def _wait_seek(self, seq, timeout, what="seek") -> None:
+        """Wait until the game has read the seek record with ``seq``."""
         deadline = self._clock() + timeout
         while True:
             header = self.header()
             if header and (seq is None or header["active_seek_seq"] == seq) \
                     and header["active_replay_tick"] != NO_TICK:
-                return actual
+                return
             if not self.running:
-                raise FastReplayError("DollyReplayServer.exe exited during a seek.")
+                raise FastReplayError(f"DollyReplayServer.exe exited during a {what}.")
             if self._clock() >= deadline:
-                raise FastReplayError("The game did not read the seek in time.")
+                raise FastReplayError(f"The game did not read the {what} in time.")
             self._sleep(0.002)
 
+    def _read_paused(self, seq, timeout, what) -> None:
+        """While paused, resume the player until it reads record ``seq``, then pause it."""
+        if not self._resume_briefly():
+            return
+        try:
+            self._wait_seek(seq, timeout, what)
+        finally:
+            self._repause()
+
+    def seek(self, tick, *, wait=True, timeout=SEEK_TIMEOUT, full=False) -> int:
+        """Seek the stream; with ``wait`` return once the game reads the seek record.
+
+        While paused the server queues the seek record and idle keepalives behind it; the
+        player is resumed until it reads the seek, then paused again.
+        """
+        actual, seq, pending = self._send_seek(tick, full)
+        if pending or not wait:
+            return actual
+        if self.player_paused:
+            self._read_paused(seq, timeout, "seek")
+        else:
+            self._wait_seek(seq, timeout)
+        return actual
+
     def scrub(self, tick) -> None:
-        """Seek to the newest requested tick; requests made while one is sent are merged."""
+        """Seek to the newest requested tick; requests made while one is sent are merged.
+
+        A paused player is resumed for the drag so every target streams in, and paused
+        again once the drag settles, unless the replay was played meanwhile.
+        """
         with self._scrub_lock:
             if self._closed:
                 raise FastReplayError("The Fast Replay Engine is not running.")
@@ -462,27 +586,66 @@ class FastReplay:
 
     def _scrub_worker(self) -> None:
         while True:
+            settle = False
             with self._scrub_lock:
                 while self._scrub_target is None and not self._closed:
-                    if not self._scrub_lock.wait(timeout=2.0):
+                    if self._scrub_resumed:
+                        if not self._scrub_lock.wait(timeout=SCRUB_SETTLE_SECONDS):
+                            settle = True
+                            break
+                    elif not self._scrub_lock.wait(timeout=2.0):
                         self._scrub_thread = None
                         return
                 if self._closed:
                     return
                 target, self._scrub_target = self._scrub_target, None
+            if settle:
+                self._settle_scrub_player()
+                continue
             try:
-                self.seek(target, wait=False)
+                _actual, seq, pending = self._send_seek(target)
+                if not pending:
+                    resumed = self._resume_briefly()
+                    with self._scrub_lock:
+                        self._scrub_seq = seq
+                        if resumed:
+                            self._scrub_resumed = True
                 self._scrub_error = None
             except FastReplayError as exc:
                 self._scrub_error = str(exc)
                 LOG.warning("Fast Replay Engine scrub failed: %s", exc)
 
-    def settle_scrub(self, timeout=SEEK_TIMEOUT) -> None:
-        """Wait until queued scrubs are sent (for a caller that reads the result)."""
+    def _settle_scrub_player(self) -> None:
+        """The drag went quiet: once the last target is read, pause the player again."""
+        with self._scrub_lock:
+            seq = self._scrub_seq
+        deadline = self._clock() + SEEK_TIMEOUT
+        while True:
+            with self._scrub_lock:
+                if self._scrub_target is not None or self._closed or not self._scrub_resumed:
+                    return  # a newer target arrived or another control took over
+            header = self.header()
+            if (header is None or not self.running or seq is None
+                    or ((header["active_seek_seq"] - seq) & 0xffffffff) < 0x80000000
+                    or self._clock() >= deadline):
+                break
+            self._sleep(0.002)
+        with self._player_lock:
+            with self._scrub_lock:
+                if self._scrub_target is not None or self._closed or not self._scrub_resumed:
+                    return
+                self._scrub_resumed = False
+            self._repause()
+
+    def settle_scrub(self, timeout=SEEK_TIMEOUT, *, paused=False) -> None:
+        """Wait until queued scrubs are sent (for a caller that reads the result).
+
+        With ``paused`` it also waits for a paused drag to pause the player again.
+        """
         deadline = self._clock() + timeout
         while True:
             with self._scrub_lock:
-                idle = self._scrub_target is None
+                idle = self._scrub_target is None and not (paused and self._scrub_resumed)
             if idle or self._clock() >= deadline:
                 return
             self._sleep(0.005)
@@ -504,6 +667,10 @@ class FastReplay:
             raise FastReplayError("Unknown entity filter.")
         reply = self._call("set_filter", mask)
         self.hide_mask = mask
+        seek = reply.get("seek") if isinstance(reply, dict) else None
+        if seek and self.player_paused:
+            # The filter record is read on the player's next tick.
+            self._read_paused(seek.get("seq"), SEEK_TIMEOUT, "filter")
         return reply
 
     def begin_export(self, ticks) -> None:
@@ -567,10 +734,7 @@ class FastReplay:
         raise FastReplayError(f"{name} is not a replay stream command.")
 
     def _resume(self) -> None:
-        self.play()
+        steps = 0
         if self.exporting:
-            remaining, self._export_ticks = self._export_ticks, 0
-            while remaining > 0:
-                chunk = min(remaining, STEP_CHUNK)
-                self._call("step", chunk)
-                remaining -= chunk
+            steps, self._export_ticks = self._export_ticks, 0
+        self.play(steps=steps)
