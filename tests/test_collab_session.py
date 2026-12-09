@@ -1177,7 +1177,7 @@ class PerPlayerTimelineTests(TwoSessionBase):
         host, guest = self.host, self.guest
         # Once guest follows host and presence arrives, host cannot follow guest back.
         guest.follow(host.peer_id)
-        self.pump(lambda: self.peer_row(self.host_blocks, guest.peer_id)["following_me"])
+        self.pump(lambda: bool((self.peer_row(self.host_blocks, guest.peer_id) or {}).get("following_me")))
         with self.assertRaisesRegex(ValueError, "already following you"):
             host.follow(guest.peer_id)
         self.assertEqual(host.follow_peer_id, 0)
@@ -1186,7 +1186,7 @@ class PerPlayerTimelineTests(TwoSessionBase):
         # crossed, or an older client followed back), _follow_tick breaks it so
         # the HUD never shows both "Following X" and "X is following you".
         guest.follow(0)
-        self.pump(lambda: not self.peer_row(self.host_blocks, guest.peer_id)["following_me"])
+        self.pump(lambda: (self.peer_row(self.host_blocks, guest.peer_id) or {}).get("following_me") is False)
         host.follow(guest.peer_id)
         self.assertEqual(host.follow_peer_id, guest.peer_id)
         with host._lock:
