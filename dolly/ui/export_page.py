@@ -39,6 +39,9 @@ RENDERLOCK_INFO = ("Saves this shot's camera as a .crav file for RenderLock, wit
 PASSES_INFO = "Color video always records first. Ticked passes are extra takes recorded automatically after it."
 DEPTH_INFO = ("Depth and its extra passes use 100% render scale; your scale is restored afterward. "
               "This can make export slower.")
+PLAYERS_ALPHA_INFO = ("Exports players.mov in Apple ProRes 4444 (ap4h) with straight alpha transparency. "
+                      "Open in After Effects, Premiere Pro, DaVinci Resolve, Blender, or VLC "
+                      "(Windows Media Player does not decode ProRes 4444).")
 RECORDING_INFO = ("With passes ticked: Record video records the color take. When it finishes, Dolly records "
                   "each ticked pass in turn; you do not need to press Finish again.")
 
@@ -226,6 +229,9 @@ class ExportPage:
                                                    ("Effects layer (alpha)", state.video_layer_effects))):
             row = card.row(height=18, top=15 if index == 0 else None)
             self.video_layer_checkboxes.append(_check(row, title, variable, commands.layer_toggled))
+            if index == 1:
+                row.gap(5)
+                row.info(PLAYERS_ALPHA_INFO)
 
         # Filled by screenshot_ui.build (it owns the still's widgets and variables).
         self.screenshot_card = page.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)

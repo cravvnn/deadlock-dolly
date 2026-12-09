@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "16dc0dbe9eeea4b7bdda17bd529bf41b0aaffb96ff57ae0c71a965eb48faee6e",
+      "sha256": "4b06549cb9099eb579d65f4ad64682d3f3c7ebbf9cfe13a7540ac41804a607f4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3335,7 +3335,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "c4881e8242eede3773451953a0555ad71230cde0c75f73578885c5de4b02e7a5",
+      "sha256": "6b116b29d465ac3640cf7085f208248c1b8efb641a4eca0be45f8ed660af12af",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -6947,7 +6947,7 @@
     },
     {
       "path": "dolly/ui/export_page.py",
-      "sha256": "ae8feed613d9acedea4784f243de91db7ab130591fc3deb845fc126f76216425",
+      "sha256": "6cfe231c996f234698dc502929b903f45341e349fc5bffd817ef18bca0fceabb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -17351,7 +17351,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "c4881e8242eede3773451953a0555ad71230cde0c75f73578885c5de4b02e7a5"
+      "owner_utf8_lf_sha256": "6b116b29d465ac3640cf7085f208248c1b8efb641a4eca0be45f8ed660af12af"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -17424,7 +17424,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "c4881e8242eede3773451953a0555ad71230cde0c75f73578885c5de4b02e7a5"
+      "owner_utf8_lf_sha256": "6b116b29d465ac3640cf7085f208248c1b8efb641a4eca0be45f8ed660af12af"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -17764,7 +17764,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "c4881e8242eede3773451953a0555ad71230cde0c75f73578885c5de4b02e7a5"
+      "owner_utf8_lf_sha256": "6b116b29d465ac3640cf7085f208248c1b8efb641a4eca0be45f8ed660af12af"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -19639,6 +19639,12 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.8.13-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8d51c32f462809569215988850f55340c183ff7ad0f9d28d2b8f0911d83f2780"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.8.14-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "8d51c32f462809569215988850f55340c183ff7ad0f9d28d2b8f0911d83f2780"
@@ -27582,7 +27588,7 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 660,
+    "metadata/configuration/documentation input": 661,
     "implementation/tool": 494,
     "asset/compiled helper input": 30,
     "formal spec/interface": 169,

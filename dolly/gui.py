@@ -2266,7 +2266,8 @@ class DollyApp:
                 self._log("Reconstructed audio saved to " + status["reconstructed_folder"])
             master = status.get("master")
             if master:
-                self._log("Layer alpha saved to " + str(master))
+                self._log("Layer alpha (ProRes 4444) saved to " + str(master)
+                          + " — open in After Effects, Resolve, Premiere, or VLC.")
             elif getattr(self, "_active_layer_take", None) is None:
                 self._log("Video saved to " + str(self.video_export.output_path))
                 self._export_camera(self.video_export.output_path, status)
