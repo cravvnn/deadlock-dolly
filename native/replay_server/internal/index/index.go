@@ -721,13 +721,13 @@ func (ix *Index) StateAt(t uint32) (*Target, error) {
 // replayFile applies the entity and string-table messages of ticks [from, to] read from the
 // replay file.
 func (ix *Index) replayFile(tg *Target, dec *entity.Decoder, from, to uint32) error {
-	if int(from) >= len(ix.TickOffsets) {
+	if int64(from) >= int64(len(ix.TickOffsets)) {
 		return nil
 	}
-	start := ix.TickOffsets[from]
+	start := ix.TickOffsets[int64(from)]
 	end := ix.Segments[len(ix.Segments)-1].End
-	if int(to)+1 < len(ix.TickOffsets) {
-		end = ix.TickOffsets[to+1]
+	if next := int64(to) + 1; next < int64(len(ix.TickOffsets)) {
+		end = ix.TickOffsets[next]
 	}
 	r := demofile.NewSectionReader(io.NewSectionReader(ix.file, start, end-start), start)
 	var msgs []demofile.Message

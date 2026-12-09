@@ -220,7 +220,7 @@ func (f *Field) match(parts []string, p *Path, pos, index int) bool {
 		if len(rest) < 2 || f.Serializer == nil || pos+1 >= MaxDepth {
 			return false
 		}
-		n, err := strconv.Atoi(rest[0])
+		n, err := strconv.ParseUint(rest[0], 10, 16)
 		if err != nil {
 			return false
 		}
@@ -230,7 +230,7 @@ func (f *Field) match(parts []string, p *Path, pos, index int) bool {
 		if len(rest) != 1 || pos+1 >= MaxDepth {
 			return false
 		}
-		n, err := strconv.Atoi(rest[0])
+		n, err := strconv.ParseUint(rest[0], 10, 16)
 		if err != nil {
 			return false
 		}

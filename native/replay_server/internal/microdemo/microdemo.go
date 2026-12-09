@@ -591,10 +591,10 @@ func (s *source) close() {
 func (w *writer) source(r uint32) (*source, error) { return openSource(w.ix, r) }
 
 func openSource(ix *index.Index, r uint32) (*source, error) {
-	if int(r) >= len(ix.TickOffsets) {
+	if int64(r) >= int64(len(ix.TickOffsets)) {
 		return &source{}, nil
 	}
-	seg := index.Segment{Start: ix.TickOffsets[r], End: ix.Segments[len(ix.Segments)-1].End}
+	seg := index.Segment{Start: ix.TickOffsets[int64(r)], End: ix.Segments[len(ix.Segments)-1].End}
 	rd, f, err := index.OpenSegment(ix.Path, seg)
 	if err != nil {
 		return nil, err
