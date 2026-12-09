@@ -159,14 +159,16 @@ class LibraryPage:
         ttk.Label(row, textvariable=self.selected_replay_text, style="Chip.Card.TLabel").grid(
             row=0, column=1, sticky="w", padx=(gap, 0))
         self.repair_replay_button = KitButton(row, text="Repair...", command=commands.repair_replay, width=75)
-        self.repair_replay_button.grid(row=0, column=2, sticky="e", padx=(gap,0))
+        self.repair_replay_button.grid(row=0, column=2, sticky="e", padx=(gap, 0))
+        self.fast_replay_controls = KitButton(
+            row, text="Replay Controls", command=commands.open_fast_replay_panel or (lambda: None), width=112)
+        self.fast_replay_controls.grid(row=0, column=3, sticky="e", padx=(gap, 0))
+        InfoIcon(row, REPLAY_CONTROLS_INFO, page=page).grid(row=0, column=4, sticky="e", padx=(px(s, 5), 0))
         def update_name(*_):
             self.selected_replay_text.set(Path(state.demo_path.get()).name if state.demo_path.get() else "Choose a replay")
         state.demo_path.trace_add("write", update_name)
         update_name()
         self.library_capture_toggle = _capture_row(page, selected.body, state, commands)
-        self.fast_replay_controls = _replay_controls_row(
-            page, self.library_capture_toggle.master, commands)
 
         # The table's last row keeps 10 px under its text, so the card closes 10 px
         # below the table (20 px below the text, as in the design).
@@ -443,17 +445,6 @@ def _capture_row(page, parent, state, commands):
     toggle.grid(row=0, column=0)
     InfoIcon(capture, CAPTURE_INFO, page=page).grid(row=0, column=1, padx=(px(s, 5), 0))
     return toggle
-
-
-def _replay_controls_row(page, row, commands):
-    """Live Replay Controls button at the right of the capture row."""
-    s = page.scale
-    row.columnconfigure(2, weight=1)
-    InfoIcon(row, REPLAY_CONTROLS_INFO, page=page).grid(row=0, column=3, sticky="e", padx=(0, px(s, 8)))
-    controls = KitButton(row, text="Replay Controls", command=commands.open_fast_replay_panel or (lambda: None),
-                         width=112)
-    controls.grid(row=0, column=4, sticky="e")
-    return controls
 
 
 def _button_width(widget, s) -> int:

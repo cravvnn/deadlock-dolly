@@ -196,9 +196,6 @@ class GameSide:
         return out
 
 
-@unittest.skipUnless(os.name == 'nt', 'Windows named pipes and shared memory')
-@unittest.skipUnless(DEMO.is_file(), 'test replay not available')
-@unittest.skipUnless(HELPER.is_file(), 'DollyReplayServer.exe not built (tools/build_replay_server.py)')
 class HeaderLayout(unittest.TestCase):
     def test_execution_fields_follow_diagnostics(self):
         self.assertEqual(rs.HEADER['unexpected_calls'], (136, '<I'))
@@ -211,6 +208,9 @@ class HeaderLayout(unittest.TestCase):
             self.assertLessEqual(end, start)
 
 
+@unittest.skipUnless(os.name == 'nt', 'Windows named pipes and shared memory')
+@unittest.skipUnless(DEMO.is_file(), 'test replay not available')
+@unittest.skipUnless(HELPER.is_file(), 'DollyReplayServer.exe not built (tools/build_replay_server.py)')
 class ReplayStreamEndToEnd(unittest.TestCase):
     def test_live_stream(self):
         temp = Path(tempfile.mkdtemp(prefix='dolly-stream-test-'))
