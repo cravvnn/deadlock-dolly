@@ -59,6 +59,7 @@ class RichPresence:
         self._status = "Off"
         self._rpc = None
         self._last_activity = None
+        self._last_error = None
         self._next_update = self._next_connect = 0.0
 
     @property
@@ -103,6 +104,7 @@ class RichPresence:
             enabled, activity = self._enabled, self._activity
         if not enabled:
             self._disconnect()
+            self._last_error = None
             self._set_status("Off")
             return
         now = self._clock()
@@ -111,6 +113,7 @@ class RichPresence:
                 return
             self._next_connect = now + RECONNECT_INTERVAL
             self._rpc = self._factory(self._application_id, self._cancelled)
+            self._last_error = None
             self._next_update = 0.0
         self._rpc.poll()
         if activity != self._last_activity and now >= self._next_update:
@@ -130,11 +133,22 @@ class RichPresence:
             while not self._stop.is_set():
                 try:
                     self._step()
-                except Exception:
+                except OSError as exc:
                     self._disconnect()
                     self._next_connect = self._clock() + RECONNECT_INTERVAL
                     self._set_status("Waiting for Discord")
-                    LOG.debug("Discord presence unavailable; editing is unaffected", exc_info=True)
+                    reason = str(exc) or exc.__class__.__name__
+                    if reason != self._last_error:
+                        self._last_error = reason
+                        LOG.debug("Discord presence unavailable (%s); editing is unaffected", reason)
+                except Exception as exc:
+                    self._disconnect()
+                    self._next_connect = self._clock() + RECONNECT_INTERVAL
+                    self._set_status("Waiting for Discord")
+                    reason = f"{exc.__class__.__name__}: {exc}"
+                    if reason != self._last_error:
+                        self._last_error = reason
+                        LOG.debug("Discord presence unavailable; editing is unaffected", exc_info=True)
                 self._wake.wait(0.25)
                 self._wake.clear()
         finally:

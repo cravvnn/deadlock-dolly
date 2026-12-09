@@ -1926,7 +1926,7 @@
     },
     {
       "path": "dolly/discord_presence.py",
-      "sha256": "dd92df030e06a308628111cf5e4cee1da9ffd4559a5acedcbeb92b86f39f70b6",
+      "sha256": "312dbec47f74721ee412fa1d12df45005d78ed01dd57289f0c203fef60ca1809",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "stateful partial/open",
