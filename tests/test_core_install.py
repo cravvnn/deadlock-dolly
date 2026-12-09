@@ -556,6 +556,35 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(session_cleanup.recover_orphans(self.paths, lambda: False), [])
         self.assertTrue(marker.exists())
 
+    def test_p03c_session_marker_present_while_mounted_and_absent_after_restore(self):
+        base_text = GAMEINFO.decode('utf-8')
+        patched = launcher.make_gameinfo(base_text, 'citadel_dolly_marker', isolated_settings=True)
+        self.assertTrue(patched.splitlines()[0].startswith(launcher.SESSION_MARKER))
+        # Calling make_gameinfo on an already-marked file does not duplicate the header.
+        remounted = launcher.make_gameinfo(patched, 'citadel_dolly_marker2', isolated_settings=True)
+        self.assertEqual(remounted.count(launcher.SESSION_MARKER), 1)
+        self.assertNotIn(launcher.SESSION_MARKER, base_text)
+
+        # Restoring original.gameinfo.gi removes the marker with the rest of Dolly's file.
+        session = self.package / 'logs' / 'marker'
+        session.mkdir(parents=True)
+        backup = session / 'original.gameinfo.gi'
+        backup.write_bytes(GAMEINFO)
+        patched_bytes = patched.encode('utf-8')
+        self.paths.gameinfo.write_bytes(patched_bytes)
+        overlay = self.game / 'citadel_dolly_marker'
+        overlay.mkdir()
+        record = {
+            'owner': 'Deadlock Dolly', 'session_dir': str(session),
+            'original_gameinfo': str(self.paths.gameinfo), 'overlay_dir': str(overlay),
+            'backup_name': backup.name, 'original_sha256': digest(GAMEINFO),
+            'patched_sha256': digest(patched_bytes), 'config_state': 'mounted',
+        }
+        gameinfo_transaction.save_record(session, record)
+        self.assertTrue(gameinfo_transaction.restore_record(session))
+        self.assertEqual(self.paths.gameinfo.read_bytes(), GAMEINFO)
+        self.assertNotIn(launcher.SESSION_MARKER, self.paths.gameinfo.read_text(encoding='utf-8'))
+
 class SessionCloseSerialization(unittest.TestCase):
     def test_close_cleanup_holds_the_journal_lock_used_by_record_exit(self):
         # The exit watcher and dead-session recovery may both close; the

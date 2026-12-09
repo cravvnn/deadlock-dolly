@@ -89,6 +89,7 @@ ADDON_MOUNT_KEYS = {
 }
 ADDON_GAME_MOUNTS = re.compile(r"^citadel/[^/].*$", re.IGNORECASE)
 ADDON_WRITE_PATHS = {"citadel", "core"}
+SESSION_MARKER = "// EXCLUSIVE_MOD_GAMEINFO: DOLLY"
 
 
 def _quote(value: str) -> str:
@@ -212,6 +213,11 @@ def make_gameinfo(original: str, overlay_name: str, *, isolated_settings: bool =
     # Replacement precedes insertion at identical start positions.
     for start, end, value in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
         result = result[:start] + value + result[end:]
+    bom = "\ufeff" if result.startswith("\ufeff") else ""
+    body = result[len(bom):]
+    first_line = body.splitlines()[0].strip() if body else ""
+    if not first_line.startswith(SESSION_MARKER):
+        result = f"{bom}{SESSION_MARKER}{newline}{body}"
     _parse(result)
     return result
 

@@ -3669,7 +3669,7 @@
     },
     {
       "path": "dolly/launcher.py",
-      "sha256": "68bee7e7d74853e75869c1d87d3930734a8bac85bcab5b4ecc152de4adfd2912",
+      "sha256": "fba44f2a7ce570a90432a632963551cbdbbd8964e3f725a41002f47f71593689",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L03",
       "disposition": "stateful partial/open",
@@ -16180,7 +16180,7 @@
       "instances": [
         "dolly/GameinfoInstallApi.tla"
       ],
-      "owner_utf8_lf_sha256": "68bee7e7d74853e75869c1d87d3930734a8bac85bcab5b4ecc152de4adfd2912"
+      "owner_utf8_lf_sha256": "fba44f2a7ce570a90432a632963551cbdbbd8964e3f725a41002f47f71593689"
     },
     "dolly/HeartbeatUnmap.tla": {
       "path": "dolly/native_bridge.py",
@@ -16240,7 +16240,7 @@
         "dolly/LaunchRecovery.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "68bee7e7d74853e75869c1d87d3930734a8bac85bcab5b4ecc152de4adfd2912"
+      "owner_utf8_lf_sha256": "fba44f2a7ce570a90432a632963551cbdbbd8964e3f725a41002f47f71593689"
     },
     "dolly/LauncherHandoff.tla": {
       "path": "dolly/release_launcher.py",
