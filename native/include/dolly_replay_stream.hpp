@@ -107,7 +107,12 @@ struct SharedHeader {
     std::atomic<std::uint32_t> short_reads;
     std::atomic<std::uint32_t> refused_seeks;
     std::atomic<std::uint32_t> unexpected_calls;
-    unsigned char reserved0[kStubNameOffset - 140];
+    // The demo tick and server tick CNetworkGameClient last executed, published by the bridge
+    // from the engine globals. The demo player peeks records ahead of execution, so
+    // active_replay_tick runs ahead of what is on screen; these fields do not.
+    std::atomic<std::uint32_t> executed_demo_tick;
+    std::atomic<std::uint32_t> executed_server_tick;
+    unsigned char reserved0[kStubNameOffset - 148];
     char stub_name[kStubNameBytes];
     char replay_name[kReplayNameBytes];
     unsigned char reserved1[kHeaderBytes - kReplayNameOffset - kReplayNameBytes];
@@ -148,6 +153,9 @@ static_assert(offsetof(SharedHeader, short_reads) == 128 &&
                   offsetof(SharedHeader, refused_seeks) == 132 &&
                   offsetof(SharedHeader, unexpected_calls) == 136,
               "stream buffer diagnostics");
+static_assert(offsetof(SharedHeader, executed_demo_tick) == 140 &&
+                  offsetof(SharedHeader, executed_server_tick) == 144,
+              "execution publication");
 static_assert(offsetof(SharedHeader, stub_name) == kStubNameOffset, "stub name");
 static_assert(offsetof(SharedHeader, replay_name) == kReplayNameOffset, "replay name");
 
@@ -374,6 +382,9 @@ bool active_clock(ActiveClock& clock) noexcept;
 bool interested() noexcept;
 // Gives the original buffer back if the engine is paused on the stream (bridge teardown).
 void release(std::uintptr_t player, bool paused) noexcept;
+// Publishes the demo tick and server tick the client has executed while the stream is
+// attached. No effect without a mapped, attached ring.
+void publish_executed(std::uint32_t demo_tick, std::uint32_t server_tick) noexcept;
 } // namespace win
 #endif
 

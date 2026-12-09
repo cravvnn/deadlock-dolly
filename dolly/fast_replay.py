@@ -188,6 +188,24 @@ def unavailable_reason(game_path, *, helper=None, profiles_dir=None):
     return None
 
 
+def _reached(value, target) -> bool:
+    """Whether uint32 counter ``value`` is at or past ``target`` (wrap-safe)."""
+    return ((int(value) - int(target)) & 0xffffffff) < 0x80000000
+
+
+def executed(header, server_tick) -> bool:
+    """Whether the game client has executed the record with ``server_tick``.
+
+    The demo player claims records several ticks before the client executes them, so a
+    claimed seek is not yet on screen. A bridge that does not publish the executed server
+    tick (NO_TICK) only offers the claim, which then has to do.
+    """
+    if server_tick is None:
+        return True
+    done = header.get("executed_server_tick", NO_TICK)
+    return done == NO_TICK or _reached(done, server_tick)
+
+
 def split_commands(command: str) -> list[str]:
     """The ``;``-separated pieces of a console command line, outside quotes."""
     pieces, current, quoted = [], [], False
@@ -239,6 +257,7 @@ class FastReplay:
         self._player_paused = False
         self._scrub_resumed = False
         self._scrub_seq = None
+        self._scrub_server_tick = None
 
     # Lifecycle -----------------------------------------------------------------------
 
@@ -492,64 +511,105 @@ class FastReplay:
         if count < 0:
             return self.seek(max(0, start + count), wait=wait, timeout=timeout)
         remaining = count
+        reply = None
         while remaining > 0:
             chunk = min(remaining, STEP_CHUNK)
-            self._call("step", chunk)
+            reply = self._call("step", chunk)
             remaining -= chunk
         target = start + count
         if count == 0:
             return target
+        status = reply.get("status") if isinstance(reply, dict) else None
+        produced = status.get("produced_server_tick") if isinstance(status, dict) else None
         # A paused player reads the stepped ticks only while resumed, so it always waits.
         resumed = self._resume_briefly()
         if not wait and not resumed:
             return target
         try:
             deadline = self._clock() + timeout
+            read = None
+            server_tick = None
             while True:
                 header = self.header()
                 if header:
                     tick = header["active_replay_tick"]
-                    if tick != NO_TICK and (tick >= target or "at_end" in header["flags"]):
-                        return int(tick)
+                    if read is None and tick != NO_TICK \
+                            and (tick >= target or "at_end" in header["flags"]):
+                        read = int(tick)
+                        server_tick = self._step_server_tick(header, produced)
+                    if read is not None and executed(header, server_tick):
+                        return read
                 if not self.running:
                     raise FastReplayError("DollyReplayServer.exe exited during a step.")
                 if self._clock() >= deadline:
+                    if read is not None:
+                        LOG.warning("Fast Replay Engine: the game read the stepped ticks but "
+                                    "did not confirm executing them in time")
+                        return read
                     raise FastReplayError("The game did not read the stepped ticks in time.")
                 self._sleep(0.002)
         finally:
             if resumed:
                 self._repause()
 
+    @staticmethod
+    def _step_server_tick(header, produced):
+        """The server tick whose execution shows the last stepped tick.
+
+        Once the last stepped tick is claimed, the handed server tick is at or past its
+        record; the server's produced tick also counts the idle keepalives queued behind
+        the steps. The earlier of the two is still at or past the last step.
+        """
+        found = [int(t) for t in (header.get("handed_server_tick"), produced)
+                 if t is not None and t != NO_TICK]
+        if not found:
+            return None
+        best = found[0]
+        for t in found[1:]:
+            if not _reached(t, best):
+                best = t
+        return best
+
     def _send_seek(self, tick, full=False):
-        """Send a seek; returns (replay tick, seek seq or None, pending)."""
+        """Send a seek; returns (replay tick, seek seq or None, server tick or None, pending)."""
         total = self.total_ticks
         tick = max(0, int(tick))
         if total:
             tick = min(tick, max(0, total - 1))
         reply = self._call("seek", tick, snap=True, full=full)
         seek = reply.get("seek") or {}
-        return int(seek.get("replay_tick", tick)), seek.get("seq"), bool(reply.get("pending"))
+        return (int(seek.get("replay_tick", tick)), seek.get("seq"), seek.get("server_tick"),
+                bool(reply.get("pending")))
 
-    def _wait_seek(self, seq, timeout, what="seek") -> None:
-        """Wait until the game has read the seek record with ``seq``."""
+    def _wait_seek(self, seq, timeout, what="seek", server_tick=None) -> None:
+        """Wait until the game has read the seek record with ``seq`` and, when the bridge
+        publishes it, executed its ``server_tick``: the demo player claims records ahead of
+        the client, so a claimed seek is not on screen yet."""
         deadline = self._clock() + timeout
+        read = False
         while True:
             header = self.header()
-            if header and (seq is None or header["active_seek_seq"] == seq) \
+            if header and (seq is None or _reached(header["active_seek_seq"], seq)) \
                     and header["active_replay_tick"] != NO_TICK:
-                return
+                read = True
+                if executed(header, server_tick):
+                    return
             if not self.running:
                 raise FastReplayError(f"DollyReplayServer.exe exited during a {what}.")
             if self._clock() >= deadline:
+                if read:
+                    LOG.warning("Fast Replay Engine: the game read the %s but did not confirm "
+                                "executing it in time", what)
+                    return
                 raise FastReplayError(f"The game did not read the {what} in time.")
             self._sleep(0.002)
 
-    def _read_paused(self, seq, timeout, what) -> None:
-        """While paused, resume the player until it reads record ``seq``, then pause it."""
+    def _read_paused(self, seq, timeout, what, server_tick=None) -> None:
+        """While paused, resume the player until it executes record ``seq``, then pause it."""
         if not self._resume_briefly():
             return
         try:
-            self._wait_seek(seq, timeout, what)
+            self._wait_seek(seq, timeout, what, server_tick)
         finally:
             self._repause()
 
@@ -559,13 +619,13 @@ class FastReplay:
         While paused the server queues the seek record and idle keepalives behind it; the
         player is resumed until it reads the seek, then paused again.
         """
-        actual, seq, pending = self._send_seek(tick, full)
+        actual, seq, server_tick, pending = self._send_seek(tick, full)
         if pending or not wait:
             return actual
         if self.player_paused:
-            self._read_paused(seq, timeout, "seek")
+            self._read_paused(seq, timeout, "seek", server_tick)
         else:
-            self._wait_seek(seq, timeout)
+            self._wait_seek(seq, timeout, server_tick=server_tick)
         return actual
 
     def scrub(self, tick) -> None:
@@ -603,11 +663,12 @@ class FastReplay:
                 self._settle_scrub_player()
                 continue
             try:
-                _actual, seq, pending = self._send_seek(target)
+                _actual, seq, server_tick, pending = self._send_seek(target)
                 if not pending:
                     resumed = self._resume_briefly()
                     with self._scrub_lock:
                         self._scrub_seq = seq
+                        self._scrub_server_tick = server_tick
                         if resumed:
                             self._scrub_resumed = True
                 self._scrub_error = None
@@ -619,6 +680,7 @@ class FastReplay:
         """The drag went quiet: once the last target is read, pause the player again."""
         with self._scrub_lock:
             seq = self._scrub_seq
+            server_tick = self._scrub_server_tick
         deadline = self._clock() + SEEK_TIMEOUT
         while True:
             with self._scrub_lock:
@@ -626,7 +688,7 @@ class FastReplay:
                     return  # a newer target arrived or another control took over
             header = self.header()
             if (header is None or not self.running or seq is None
-                    or ((header["active_seek_seq"] - seq) & 0xffffffff) < 0x80000000
+                    or (_reached(header["active_seek_seq"], seq) and executed(header, server_tick))
                     or self._clock() >= deadline):
                 break
             self._sleep(0.002)
@@ -670,7 +732,7 @@ class FastReplay:
         seek = reply.get("seek") if isinstance(reply, dict) else None
         if seek and self.player_paused:
             # The filter record is read on the player's next tick.
-            self._read_paused(seek.get("seq"), SEEK_TIMEOUT, "filter")
+            self._read_paused(seek.get("seq"), SEEK_TIMEOUT, "filter", seek.get("server_tick"))
         return reply
 
     def begin_export(self, ticks) -> None:

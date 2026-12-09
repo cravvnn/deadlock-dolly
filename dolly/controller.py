@@ -5183,6 +5183,16 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 raise RuntimeError("Stop shot playback before seeking the replay.")
             self._stop_event.clear()
             info = self._require_demo()
+            if self._fast_active():
+                # The stream rebuilds any tick directly: no demo_gototick, no camera release.
+                rate = tick_rate if tick_rate is not None else info.get("tick_rate")
+                if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate <= 0:
+                    raise RuntimeError("Replay tick rate is unavailable. Set the shot's ticks/second before using relative seek.")
+                target = max(MIN_SAFE_SEEK_TICK, int(round(int(info["tick"]) + seconds * rate)))
+                if info.get("total_ticks") is not None:
+                    target = min(target, max(MIN_SAFE_SEEK_TICK, int(info["total_ticks"]) - 1))
+                self._fast_seek_replay(target, owner='flight')
+                return self.status()
             bridge = self._native_bridge()
             if bridge is None:
                 raise RuntimeError("In-game replay seeking requires the native editor.")
@@ -5579,7 +5589,12 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
 
     def seek(self, project, shot_time):
         with self._op_lock:
-            self.stop()
+            if self._fast_keeps_game_view():
+                # The stream seeks without reloading: keep the native view and the game
+                # UI journal instead of a stock hero handoff the seek would undo at once.
+                self.stop(_native_action="native_hold", _keep_game_ui=True)
+            else:
+                self.stop()
             self._stop_event.clear()
             self._require_probe()
             self._require_demo()
@@ -5646,13 +5661,13 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         shot_time = max(0.0, (int(target) - int(project.start_tick)) / float(project.tick_rate))
         return self.seek(project, shot_time)
 
-    def _stop_before_new_shot(self, *, preserve_layers=False):
+    def _stop_before_new_shot(self, *, preserve_layers=False, keep_game_ui=False):
         # Play's internal Stop may consume the verified prior-hero intent while
         # returning to stock view. Preserve that intent for the NEW camera owner:
         # Directed can subsequently change actual observer mode before detach,
         # so rediscovering it then is not reliable. No old handles are retained.
         intent = self._game_hero_restore
-        self.stop(preserve_layers=preserve_layers)
+        self.stop(preserve_layers=preserve_layers, _keep_game_ui=keep_game_ui)
         if (intent is not None and self._game_hero_restore is None
                 and intent[0] is self._session and intent[1] == self._demo):
             self._game_hero_restore = intent
@@ -5668,10 +5683,13 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             compile_effects(project)  # Reject unsupported tracks before stopping a working shot.
         with self._op_lock:
             resume_free_camera = self._native_manual
+            # A streamed replay keeps Dolly's camera between shots: no stock hero handoff
+            # that the shot would take straight back.
+            keep_game_ui = self._fast_keeps_game_view()
             if self._recorder_active():
-                self._stop_before_new_shot(preserve_layers=True)
+                self._stop_before_new_shot(preserve_layers=True, keep_game_ui=keep_game_ui)
             else:
-                self._stop_before_new_shot()
+                self._stop_before_new_shot(keep_game_ui=keep_game_ui)
             self._native_pause_intent = None
             # A suppressed health container may intentionally span repeated
             # shots when the original game view has no safe HUD player. Playback
@@ -5679,7 +5697,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             # hide that a guarded replay reload needs. Other failed restorations
             # still block playback as before.
             health_held = self._health_panel_held(require_full_hud=False)
-            if self._playback_restore or self._restore or (self._game_ui_restore and not health_held) or self._demo_speed_changed:
+            ui_pending = bool(self._game_ui_restore) and not health_held and not keep_game_ui
+            if self._playback_restore or self._restore or ui_pending or self._demo_speed_changed:
                 raise RuntimeError("Previous settings still need restoration. Reconnect and use Stop / restore before playing again.")
             self._stop_event.clear()
             self._require_probe()
@@ -5791,6 +5810,9 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                         "console_calibration_required": False}
                     self._playback_details["startup_seek"] = None
                 else:
+                    if keep_game_ui:
+                        # spec_goto only moves the replay freecam.
+                        self._fast_freecam_for_positioning()
                     try:
                         self._position_direct_frame(frame, positioned_demo.get("tick"))
                     finally:
@@ -6609,9 +6631,17 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             return 1.0
         return float(speed)
 
-    def stop(self, *, preserve_layers=False, preserve_speed=False, reset_speed=False):
+    def stop(self, *, preserve_layers=False, preserve_speed=False, reset_speed=False,
+             _native_action="release", _keep_game_ui=False):
+        """Stop playback and restore its settings.
+
+        ``_keep_game_ui`` leaves the camera-ownership journal (replay HUD/cursor, spectator
+        mode and saved hero) pending: a Fast Replay seek or shot keeps Dolly's camera, so
+        handing the view back to a stock hero only to take it again would wait on a HUD
+        context that cannot settle. ``_native_action`` "native_hold" keeps the native view.
+        """
         self._end_fast_export()
-        hud_error = self._halt(native_action="release")
+        hud_error = self._halt(native_action=_native_action)
         if not preserve_layers:
             self._recording_warmup = None
         bridge = self._native_bridge()
@@ -6632,7 +6662,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 LOG.exception("Could not open the editor panel after Stop")
         self._invalidate_paused_camera()
         restoration_error = self._restore_playback_settings()
-        ui_error = self._restore_game_ui_settings()
+        ui_error = None if _keep_game_ui else self._restore_game_ui_settings()
         look_error = self._restore_look_values() if self._look_restore else None
         restoration_error = " ".join(part for part in (hud_error, restoration_error, ui_error, look_error) if part) or None
         restore_speed = not self._stage_map and not preserve_speed and (

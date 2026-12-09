@@ -23,9 +23,13 @@ class FakeRing:
 
     def header(self):
         s = self.server
-        return {"flags": sorted(s.flags), "active_replay_tick": s.tick, "active_seek_seq": s.seek_seq,
-                "client_gate": s.gate, "total_ticks": s.total, "tick_interval": 1 / 64,
-                "stub_name": s.stub.name if s.stub else "", "replay_name": s.replay.name}
+        header = {"flags": sorted(s.flags), "active_replay_tick": s.tick, "active_seek_seq": s.seek_seq,
+                  "client_gate": s.gate, "total_ticks": s.total, "tick_interval": 1 / 64,
+                  "stub_name": s.stub.name if s.stub else "", "replay_name": s.replay.name,
+                  "handed_server_tick": s.handed}
+        if s.execution:
+            header["executed_server_tick"] = s.executed
+        return header
 
 
 class FakeServer:
@@ -54,14 +58,35 @@ class FakeServer:
         self.player_paused = False
         self.stuck = False
         self.queued = []
+        # The game client executes a claimed record exec_lag ring reads later (the demo
+        # player's lookahead). With execution the bridge publishes executed_server_tick.
+        self.execution = False
+        self.exec_lag = 0
+        self.handed = rs.NO_TICK
+        self.server_tick = 5000
+        # The bridge publishes from the attach on; the stub's last tick is executed.
+        self.executed = self.server_tick
+        self.executing = []
+        self.executed_at_pause = []
         FakeServer.instances.append(self)
 
     def player(self, paused):
         self.calls.append(("console", "demo_pause" if paused else "demo_resume"))
         self.player_paused = paused
+        if paused:
+            self.executed_at_pause.append(self.executed)
+
+    def _next_server(self, count=1):
+        self.server_tick += count
+        return self.server_tick
+
+    def _claimed(self, server_tick):
+        self.handed = server_tick
+        self.executing.append([self.exec_lag, server_tick])
 
     def _deliver(self, apply):
-        if self.model_player and (self.player_paused or self.stuck):
+        # Records are read in ring order: nothing overtakes a record still queued.
+        if self.model_player and (self.player_paused or self.stuck or self.queued):
             self.queued.append(apply)
         else:
             apply()
@@ -69,6 +94,12 @@ class FakeServer:
     @property
     def ring(self):
         self.reads += 1
+        running = not (self.model_player and (self.player_paused or self.stuck))
+        if running and self.executing:
+            for item in self.executing:
+                item[0] -= 1
+            while self.executing and self.executing[0][0] < 0:
+                self.executed = self.executing.pop(0)[1]
         if self.queued and not self.player_paused and not self.stuck:
             queued, self.queued = self.queued, []
             for apply in queued:
@@ -110,20 +141,29 @@ class FakeServer:
     def seek(self, tick, *, snap=True, full=False):
         seq = self._ordered()
         self.calls.append(("seek", tick, snap))
+        server = self._next_server()
 
         def apply():
             self.tick, self.seek_seq = tick, seq
+            self._claimed(server)
 
         self._deliver(apply)
-        return {"ok": True, "seek": {"seq": seq, "replay_tick": tick}}
+        return {"ok": True, "seek": {"seq": seq, "replay_tick": tick, "server_tick": server}}
+
+    # Idle keepalives queued behind the stepped ticks, counted in produced_server_tick.
+    idle_after_step = 7
 
     def step(self, count=1):
         self.calls.append(("step", count))
         if not self.exporting:
+            last = self._next_server(count)
+
             def apply():
                 self.tick += count
+                self._claimed(last)
 
             self._deliver(apply)
+            return {"ok": True, "status": {"produced_server_tick": last + self.idle_after_step}}
         return {"ok": True}
 
     exporting = False
@@ -141,12 +181,14 @@ class FakeServer:
         self.filter_mask = mask
         seq = self._ordered()
         tick = self.tick
+        server = self._next_server()
 
         def apply():
             self.seek_seq = seq
+            self._claimed(server)
 
         self._deliver(apply)
-        return {"ok": True, "seek": {"seq": seq, "replay_tick": tick}}
+        return {"ok": True, "seek": {"seq": seq, "replay_tick": tick, "server_tick": server}}
 
     def set_export(self, enabled):
         self.calls.append(("set_export", enabled))
@@ -519,6 +561,86 @@ class PausedPlayer(unittest.TestCase):
         self.fast.run("demo_resume")
         self.assertEqual(self.events(start), ["play", "step", "demo_resume"])
 
+    # Execution: the demo player claims records ahead of the client, so a claimed seek is
+    # not on screen yet. The player is paused again only once the client executed it.
+
+    def test_a_claimed_seek_is_not_yet_executed(self):
+        # Without the published executed tick the old claim-only wait pauses too early.
+        self.sim.exec_lag = 5
+        self.fast.pause()
+        self.fast.seek(5000)
+        self.assertLess(self.sim.executed_at_pause[-1], self.sim.handed)
+
+    def test_paused_seek_pauses_only_after_the_client_executes_it(self):
+        self.sim.execution, self.sim.exec_lag = True, 5
+        self.fast.pause()
+        start = self.mark()
+        with self.assertNoLogs("dolly", level="WARNING"):
+            self.assertEqual(self.fast.seek(5000), 5000)
+        self.assertEqual(self.events(start), ["seek", "demo_resume", "demo_pause"])
+        self.assertEqual(self.sim.executed_at_pause[-1], self.sim.handed)
+        self.assertTrue(self.fast.player_paused)
+
+    def test_paused_step_waits_for_the_last_step_not_the_idle_keepalives(self):
+        self.sim.execution, self.sim.exec_lag = True, 4
+        self.fast.pause()
+        self.sim.tick = 200
+        start = self.mark()
+        with self.assertNoLogs("dolly", level="WARNING"):
+            self.assertEqual(self.fast.step(3), 203)
+        self.assertEqual(self.events(start), ["step", "demo_resume", "demo_pause"])
+        # The last stepped record was executed; the keepalives behind it never had to be.
+        self.assertEqual(self.sim.executed_at_pause[-1], self.sim.handed)
+
+    def test_step_server_tick_is_the_earlier_bound(self):
+        pick = fr.FastReplay._step_server_tick
+        self.assertEqual(pick({"handed_server_tick": 103}, 110), 103)
+        self.assertEqual(pick({"handed_server_tick": rs.NO_TICK}, 110), 110)
+        self.assertEqual(pick({}, None), None)
+        self.assertEqual(pick({"handed_server_tick": 2}, 0xfffffffe), 0xfffffffe)
+
+    def test_paused_filter_pauses_only_after_the_client_executes_it(self):
+        self.sim.execution, self.sim.exec_lag = True, 6
+        self.fast.pause()
+        start = self.mark()
+        self.fast.set_filter(rs.HIDE_TROOPERS)
+        self.assertEqual(self.events(start), ["set_filter", "demo_resume", "demo_pause"])
+        self.assertEqual(self.sim.executed_at_pause[-1], self.sim.handed)
+
+    def test_a_seek_read_but_never_executed_still_returns_and_pauses(self):
+        self.sim.execution, self.sim.exec_lag = True, 10 ** 6
+        self.fast.pause()
+        with self.assertLogs("dolly", level="WARNING") as logs:
+            self.assertEqual(self.fast.seek(5000), 5000)
+        self.assertIn("executing", logs.output[0])
+        self.assertTrue(self.fast.player_paused)
+
+    def test_paused_scrub_settles_once_the_last_target_is_executed(self):
+        self.sim.execution, self.sim.exec_lag = True, 60
+        self.fast.pause()
+        for tick in range(300, 320):
+            self.fast.scrub(tick)
+            time.sleep(0.002)
+        self.assertTrue(self.wait_for(lambda: self.sim.tick == 319))
+        self.fast.settle_scrub(paused=True)
+        self.assertTrue(self.wait_for(lambda: self.fast.player_paused))
+        self.assertEqual(self.sim.executed_at_pause[-1], self.sim.handed)
+
+    def test_execution_checks_are_wrap_safe(self):
+        self.assertTrue(fr.executed({}, 10))
+        self.assertTrue(fr.executed({"executed_server_tick": rs.NO_TICK}, 10))
+        self.assertTrue(fr.executed({"executed_server_tick": 9}, None))
+        self.assertFalse(fr.executed({"executed_server_tick": 9}, 10))
+        self.assertTrue(fr.executed({"executed_server_tick": 10}, 10))
+        self.assertTrue(fr.executed({"executed_server_tick": 3}, 0xfffffffe))
+        self.assertFalse(fr.executed({"executed_server_tick": 0xfffffffe}, 3))
+
+    def test_seek_seq_is_reached_wrap_safe(self):
+        self.assertTrue(fr._reached(5, 5))
+        self.assertTrue(fr._reached(6, 5))
+        self.assertFalse(fr._reached(4, 5))
+        self.assertTrue(fr._reached(1, 0xffffffff))
+
 
 class FakeConsole:
     is_connected = True
@@ -718,6 +840,245 @@ class ControllerIntegration(ControllerFixture, unittest.TestCase):
         self.assertIn(("close",), second.calls)
         self.assertIsNone(c._fast)
         self.assertEqual(list(self.tree.cache.glob("dolly_stream_*.dem")), [])
+
+
+class FakeBridge:
+    """Native view telemetry for a streamed replay: every status is a fresh frame."""
+
+    def __init__(self, tick):
+        self.tick = tick
+        self.frame = 0
+        self.state = "armed"
+        self.calls = []
+        self.applied = [1.0, 2.0, 3.0, 4.0, 5.0, 0.0, 16 / 9]
+        self.original = [10.0, 20.0, 30.0, -5.0, 90.0, 0.0, 16 / 9]
+
+    def status(self):
+        self.frame += 1
+        return {"state": self.state, "frame_count": self.frame, "paused": True, "tick": self.tick(),
+                "demo_name": "143834373.dem", "applied_pose": list(self.applied),
+                "original_pose": list(self.original), "phase": 0.0}
+
+    def start_flight(self):
+        self.calls.append(("start_flight",))
+
+    def configure_editor(self, **options):
+        self.calls.append(("configure_editor", options))
+
+    def prepare(self, *args):
+        self.calls.append(("prepare",) + args[1:])
+
+
+def pose_of(values):
+    return dict(zip(("x", "y", "z", "pitch", "yaw", "roll", "aspect_ratio"), values))
+
+
+class StreamCamera(ControllerFixture, unittest.TestCase):
+    """Replay controls on the stream keep the camera, the followed player and the game UI."""
+
+    def setUp(self):
+        super().setUp()
+        c = self.controller
+        self.server = self.load_and_attach()
+        self.bridge = FakeBridge(lambda: c._fast.current()["tick"])
+        c._session.native = self.bridge
+        c._fast.pause()
+        for name in ("_refuse_replay_seek", "_require_probe"):
+            patcher = patch.object(Controller, name, lambda *a, **k: None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.flight = patch.object(Controller, "enter_native_flight").start()
+        self.addCleanup(patch.stopall)
+
+    def seeks(self):
+        return [call[1] for call in self.server.calls if call[0] == "seek"]
+
+    # Part C: timeline seek, kill-marker click and tick step
+
+    def test_free_native_camera_keeps_its_pose_and_moves_the_paused_tick(self):
+        c = self.controller
+        c._native_active = c._native_manual = True
+        c._set_paused_pose(pose_of(self.bridge.applied), 100)
+        with patch.object(Controller, "_halt") as halt:
+            result = c.seek_replay_tick(12000)
+        self.assertEqual(result["tick"], 12000)
+        halt.assert_not_called()
+        self.flight.assert_not_called()
+        self.assertEqual(c._paused_tick, 12000)
+        self.assertEqual({k: c._paused_pose[k] for k in pose_of(self.bridge.applied)},
+                         pose_of(self.bridge.applied))
+        self.assertIn(("configure_editor", {"owner": "panel"}), self.bridge.calls)
+        self.assertIn("Camera held fixed", c.status()["message"])
+        self.assertFalse(any("demo_gototick" in r for r in c._console.requests))
+
+    def test_free_stock_camera_enters_native_flight_at_the_displayed_pose(self):
+        c = self.controller
+        c.seek_replay_tick(12000)
+        self.flight.assert_called_once_with(pose=pose_of(self.bridge.original), owner="panel")
+
+    def test_followed_player_is_found_again_after_the_seek_executed(self):
+        c = self.controller
+        intent = dict(session=c._session, demo=c._demo, identifier=7, settings=None)
+        c._participant_follow = intent
+        seen = {}
+
+        def resume(_self, got, pose):
+            seen.update(intent=got, pose=pose, tick=c._fast.current()["tick"],
+                        player_paused=c._fast.player_paused)
+            return True
+
+        with patch.object(Controller, "_halt") as halt, \
+                patch.object(Controller, "_resume_participant_follow", resume), \
+                patch.object(Controller, "_wait_paused_native_view",
+                             wraps=c._wait_paused_native_view) as wait:
+            c.seek_replay_tick(12000)
+        halt.assert_called_once_with(native_action="release", _preserve_participant=True)
+        self.assertEqual(wait.call_args.kwargs["expected_tick"], 12000)
+        self.assertEqual(seen, dict(intent=intent, pose=pose_of(self.bridge.original), tick=12000,
+                                    player_paused=True))
+        self.flight.assert_not_called()
+        self.assertIn("Following the selected player", c.status()["message"])
+
+    def test_an_unavailable_followed_player_keeps_the_camera_and_the_intent(self):
+        c = self.controller
+        intent = dict(session=c._session, demo=c._demo, identifier=7, settings=None)
+        c._participant_follow = intent
+        with patch.object(Controller, "_halt"), \
+                patch.object(Controller, "_resume_participant_follow", return_value=False):
+            c.seek_replay_tick(12000)
+        self.assertIs(c._participant_follow, intent)
+        self.assertNotIn("Replay tick", c.status().get("message") or "")
+
+    def test_a_failed_followed_seek_drops_the_follow_intent(self):
+        c = self.controller
+        c._participant_follow = dict(session=c._session, demo=c._demo, identifier=7, settings=None)
+        with patch.object(Controller, "_halt"), \
+                patch.object(Controller, "_resume_participant_follow", side_effect=RuntimeError("gone")):
+            with self.assertRaises(RuntimeError):
+                c.seek_replay_tick(12000)
+        self.assertIsNone(c._participant_follow)
+
+    def test_stock_game_follow_rig_stays_on_its_hero(self):
+        c = self.controller
+        c._follow_active = True
+        with patch.object(Controller, "_halt") as halt:
+            c.seek_replay_tick(12000)
+        halt.assert_not_called()
+        self.flight.assert_not_called()
+        self.assertIn("Following the selected player", c.status()["message"])
+
+    def test_tick_step_refollows_the_player(self):
+        c = self.controller
+        c._fast.seek(12000)
+        intent = dict(session=c._session, demo=c._demo, identifier=7, settings=None)
+        c._participant_follow = intent
+        with patch.object(Controller, "_halt"), \
+                patch.object(Controller, "_resume_participant_follow", return_value=True) as resume:
+            moved = c.step_replay_ticks(2)
+        self.assertEqual(moved["tick"], 12002)
+        resume.assert_called_once_with(intent, pose_of(self.bridge.original))
+
+    def test_relative_seek_uses_the_stream_and_keeps_the_flight_camera(self):
+        c = self.controller
+        c._fast.seek(12000)
+        c._native_active = c._native_manual = True
+        c.seek_relative(2.0)
+        self.assertEqual(self.seeks()[-1], 12000 + 128)
+        self.flight.assert_not_called()
+        self.assertIn(("configure_editor", {"owner": "flight"}), self.bridge.calls)
+        self.assertFalse(any("demo_gototick" in r or r == "demo_info" for r in c._console.requests))
+
+    # Part B: shot seek and Play cinematic
+
+    def test_shot_seek_keeps_the_native_view_and_never_hands_back_the_hero(self):
+        c = self.controller
+        project = SimpleNamespace(duration=10.0, start_tick=1000, tick_rate=64.0,
+                                  evaluate=lambda _t: {"cvars": {}})
+        with patch.object(Controller, "stop") as stop, \
+                patch.object(Controller, "_require_native_dof_support"), \
+                patch.object(Controller, "_snapshot"), \
+                patch.object(Controller, "_detach_spectator_view") as detach, \
+                patch("dolly.controller.packet_index", lambda *a, **k: None):
+            c.seek(project, 2.0)
+        stop.assert_called_once_with(_native_action="native_hold", _keep_game_ui=True)
+        detach.assert_called_once_with()
+        self.assertEqual(self.seeks()[-1], 1128)
+        self.assertTrue(c._native_active and c._native_manual)
+        self.assertEqual(c._paused_tick, 1128)
+        self.assertEqual(self.bridge.calls[-1], ("configure_editor", {"owner": "panel"}))
+        self.assertIn(("prepare", 2.0, 1.0, True), [call[:4] for call in self.bridge.calls])
+
+    def test_classic_shot_seek_still_stops_fully(self):
+        c = self.controller
+        c._close_fast_replay()
+        with patch.object(Controller, "stop") as stop, \
+                patch.object(Controller, "_require_demo", side_effect=RuntimeError("stop here")):
+            with self.assertRaisesRegex(RuntimeError, "stop here"):
+                c.seek(SimpleNamespace(), 0.0)
+        stop.assert_called_once_with()
+
+    def play_until_probe(self, c):
+        class Reached(Exception):
+            pass
+
+        def probe(_self):
+            raise Reached()
+
+        with patch.object(Controller, "stop") as stop, \
+                patch.object(Controller, "_require_probe", probe), \
+                patch.object(Controller, "_recorder_active", return_value=False), \
+                patch.object(Controller, "_health_panel_held", return_value=False), \
+                patch("dolly.controller.compile_effects", lambda project: None):
+            try:
+                c.play(SimpleNamespace())
+            except Reached:
+                return stop, True
+        return stop, False
+
+    def test_play_on_the_stream_keeps_the_game_ui_journal_for_the_shot(self):
+        c = self.controller
+        c._game_ui_restore = {"citadel_spectator_mode": 0}
+        stop, reached = self.play_until_probe(c)
+        self.assertTrue(reached)
+        stop.assert_called_once_with(preserve_layers=False, _keep_game_ui=True)
+
+    def test_classic_play_still_requires_the_game_ui_restored(self):
+        c = self.controller
+        c._close_fast_replay()
+        c._game_ui_restore = {"citadel_spectator_mode": 0}
+        with self.assertRaisesRegex(RuntimeError, "Previous settings"):
+            self.play_until_probe(c)
+
+    def test_positioning_on_the_stream_puts_the_camera_in_freecam(self):
+        c = self.controller
+        c._game_ui_restore = {}
+        with patch("dolly.fast_replay_control.read_cvar_value", return_value=0), \
+                patch.object(Controller, "_suppress_own_health_hud") as suppress, \
+                patch.object(Controller, "_verify_game_ui_values") as verify:
+            c._fast_freecam_for_positioning()
+        suppress.assert_called_once_with()
+        verify.assert_called_once_with({"citadel_spectator_mode": 1})
+        self.assertIn("citadel_spectator_mode 1", c._console.requests)
+        self.assertEqual(c._game_ui_restore, {"citadel_spectator_mode": 0})
+        c._console.requests.clear()
+        with patch("dolly.fast_replay_control.read_cvar_value", return_value=1):
+            c._fast_freecam_for_positioning()
+        self.assertEqual(c._console.requests, ["citadel_spectator_mode"])
+
+
+class StopKeepingGameUi(unittest.TestCase):
+    def test_only_a_kept_game_ui_skips_the_hero_handoff(self):
+        c = Controller()
+        c._session = None
+        with patch.object(Controller, "_halt", return_value=None) as halt, \
+                patch.object(Controller, "_restore_playback_settings", return_value=None), \
+                patch.object(Controller, "_restore_game_ui_settings", return_value=None) as ui:
+            c.stop(preserve_layers=True, _native_action="native_hold", _keep_game_ui=True)
+            halt.assert_called_once_with(native_action="native_hold")
+            ui.assert_not_called()
+            c.stop(preserve_layers=True)
+            halt.assert_called_with(native_action="release")
+            ui.assert_called_once_with()
 
 
 class AutomaticStartup(ControllerFixture, unittest.TestCase):

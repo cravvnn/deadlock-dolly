@@ -36,6 +36,8 @@ struct TestRing {
         header->active_replay_tick = kNoTick;
         header->handed_demo_tick = kNoTick;
         header->attach_demo_tick = kNoTick;
+        header->executed_demo_tick = kNoTick;
+        header->executed_server_tick = kNoTick;
         header->stub_base_tick = 64000;
         std::memcpy(header->stub_name, "dolly_stream_1_2.dem", sizeof("dolly_stream_1_2.dem"));
         header->state_flags = kServerReady | kArmed | kPaused;
@@ -101,6 +103,12 @@ static ReadRecord engine_read(void* object) {
 }
 
 static void test_layout_and_validation() {
+    // The execution fields take the first reserved words after the diagnostics.
+    static_assert(offsetof(SharedHeader, unexpected_calls) == 136, "diagnostics end");
+    static_assert(offsetof(SharedHeader, executed_demo_tick) == 140, "executed demo tick");
+    static_assert(offsetof(SharedHeader, executed_server_tick) == 144, "executed server tick");
+    static_assert(offsetof(SharedHeader, reserved0) == 148, "reserved after execution fields");
+    static_assert(sizeof(SharedHeader) == kHeaderBytes, "header size unchanged");
     TestRing ring(4096);
     REQUIRE(validate_ring(ring.memory, ring.size) == ring.header);
     REQUIRE(validate_ring(ring.memory, kHeaderBytes + 1024) == nullptr);
@@ -454,6 +462,9 @@ static void test_gate_swap_and_teardown() {
         REQUIRE(ring.header->state_flags.load() & kStreamAttached);
         REQUIRE(ring.header->attach_stub_offset.load() == 0x1234);
         REQUIRE(ring.header->attach_demo_tick.load() == 37);
+        // A fresh attach has executed nothing from the stream yet.
+        REQUIRE(ring.header->executed_demo_tick.load() == kNoTick);
+        REQUIRE(ring.header->executed_server_tick.load() == kNoTick);
         REQUIRE(player.get<std::uintptr_t>(profile.file_offset + profile.buffer_offset) ==
                 reinterpret_cast<std::uintptr_t>(buffer.object()));
         REQUIRE(buffer.original() == &player.disk);
@@ -480,7 +491,11 @@ static void test_gate_swap_and_teardown() {
         // the stream object survives.
         FakePlayer player(engine);
         ring.header->state_flags.fetch_and(~std::uint32_t(kClientDetached | kStreamAttached));
+        ring.header->executed_demo_tick.store(41);
+        ring.header->executed_server_tick.store(64041);
         REQUIRE(swap_in(fresh(player), *ring.header, ring.size, buffer) == Gate::Attached);
+        REQUIRE(ring.header->executed_demo_tick.load() == kNoTick);
+        REQUIRE(ring.header->executed_server_tick.load() == kNoTick);
         void* through = reinterpret_cast<void*>(
             player.get<std::uintptr_t>(profile.file_offset + profile.buffer_offset));
         REQUIRE(call_slot<void*>(through, kSlotDestroy, 1u) == through);

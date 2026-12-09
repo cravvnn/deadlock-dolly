@@ -171,6 +171,16 @@ bool active_clock(ActiveClock& clock) noexcept {
     return ok;
 }
 
+void publish_executed(std::uint32_t demo_tick, std::uint32_t server_tick) noexcept {
+    AcquireSRWLockShared(&gLock);
+    if (gHeader && !gBuffer.closed() &&
+        (gHeader->state_flags.load(std::memory_order_acquire) & kStreamAttached)) {
+        gHeader->executed_demo_tick.store(demo_tick, std::memory_order_release);
+        gHeader->executed_server_tick.store(server_tick, std::memory_order_release);
+    }
+    ReleaseSRWLockShared(&gLock);
+}
+
 void release(std::uintptr_t player, bool paused) noexcept {
     if (!gHeader || gBuffer.closed())
         return;

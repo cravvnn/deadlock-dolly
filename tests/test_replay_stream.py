@@ -199,6 +199,18 @@ class GameSide:
 @unittest.skipUnless(os.name == 'nt', 'Windows named pipes and shared memory')
 @unittest.skipUnless(DEMO.is_file(), 'test replay not available')
 @unittest.skipUnless(HELPER.is_file(), 'DollyReplayServer.exe not built (tools/build_replay_server.py)')
+class HeaderLayout(unittest.TestCase):
+    def test_execution_fields_follow_diagnostics(self):
+        self.assertEqual(rs.HEADER['unexpected_calls'], (136, '<I'))
+        self.assertEqual(rs.HEADER['executed_demo_tick'], (140, '<I'))
+        self.assertEqual(rs.HEADER['executed_server_tick'], (144, '<I'))
+        self.assertEqual(rs._HEADER_FIELDS_END, 148)
+        self.assertLessEqual(rs._HEADER_FIELDS_END, rs.STUB_NAME_OFFSET)
+        spans = sorted((offset, offset + struct.calcsize(fmt)) for offset, fmt in rs.HEADER.values())
+        for (_, end), (start, _) in zip(spans, spans[1:]):
+            self.assertLessEqual(end, start)
+
+
 class ReplayStreamEndToEnd(unittest.TestCase):
     def test_live_stream(self):
         temp = Path(tempfile.mkdtemp(prefix='dolly-stream-test-'))
@@ -245,6 +257,8 @@ class ReplayStreamEndToEnd(unittest.TestCase):
         self.assertEqual(header['ring_capacity'], 8 << 20)
         self.assertTrue({'server_ready', 'armed', 'paused'} <= set(header['flags']))
         self.assertEqual(header['handed_server_tick'], rs.NO_TICK)
+        self.assertEqual(header['executed_demo_tick'], rs.NO_TICK)
+        self.assertEqual(header['executed_server_tick'], rs.NO_TICK)
         self.assertEqual(header['client_gate'], 'none')
         for counter in ('short_reads', 'refused_seeks', 'unexpected_calls'):
             self.assertEqual(header[counter], 0)

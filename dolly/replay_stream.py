@@ -64,7 +64,11 @@ HEADER = {
     'short_reads': (128, '<I'),
     'refused_seeks': (132, '<I'),
     'unexpected_calls': (136, '<I'),
+    # What the game client has executed; the demo player peeks records ahead of it.
+    'executed_demo_tick': (140, '<I'),
+    'executed_server_tick': (144, '<I'),
 }
+_HEADER_FIELDS_END = max(offset + struct.calcsize(fmt) for offset, fmt in HEADER.values())
 
 FLAGS = {
     'server_ready': 1 << 0,
@@ -149,7 +153,7 @@ class RingView:
         return value
 
     def header(self) -> dict:
-        data = self._c.string_at(self.address, 140)
+        data = self._c.string_at(self.address, _HEADER_FIELDS_END)
         out = {name: struct.unpack_from(fmt, data, offset)[0] for name, (offset, fmt) in HEADER.items()}
         out['flags'] = sorted(k for k, bit in FLAGS.items() if out['state_flags'] & bit)
         out['active_replay_time'] = struct.unpack('<f', struct.pack('<I', out['active_replay_time_bits']))[0]

@@ -32,6 +32,8 @@
 //	128  4     short_reads               client (reads past a record's end)
 //	132  4     refused_seeks             client (seeks the stream cannot honour)
 //	136  4     unexpected_calls          client (buffer slots the engine should not call)
+//	140  4     executed_demo_tick        client (demo tick the game client executed)
+//	144  4     executed_server_tick      client (server tick the game client executed)
 //	256  512   stub_name                 server, UTF-8 file name, NUL terminated
 //
 // write_pos and read_pos are monotonically increasing byte offsets; the byte at offset p
@@ -96,6 +98,8 @@ const (
 	offShortReads       = 128
 	offRefusedSeeks     = 132
 	offUnexpectedCalls  = 136
+	offExecutedDemo     = 140
+	offExecutedServer   = 144
 )
 
 // State flags.
@@ -182,6 +186,8 @@ func Init(mem []byte, capacity uint64, meta Meta) (*Ring, error) {
 	le.PutUint32(mem[offActiveReplayTick:], NoTick)
 	le.PutUint32(mem[offHandedDemoTick:], NoTick)
 	le.PutUint32(mem[offAttachDemoTick:], NoTick)
+	le.PutUint32(mem[offExecutedDemo:], NoTick)
+	le.PutUint32(mem[offExecutedServer:], NoTick)
 	copy(mem[StubNameOffset:], meta.StubName)
 	copy(mem[ReplayNameOffset:], meta.ReplayName)
 	r := &Ring{mem: mem, cap: capacity}
@@ -254,6 +260,13 @@ func (r *Ring) RefusedSeeks() uint32 { return atomic.LoadUint32(r.u32(offRefused
 
 // UnexpectedCalls returns how many calls reached buffer slots the engine should not use.
 func (r *Ring) UnexpectedCalls() uint32 { return atomic.LoadUint32(r.u32(offUnexpectedCalls)) }
+
+// ExecutedDemoTick returns the demo tick the game client last executed, or NoTick. The
+// demo player peeks records ahead, so this trails HandedDemoTick.
+func (r *Ring) ExecutedDemoTick() uint32 { return atomic.LoadUint32(r.u32(offExecutedDemo)) }
+
+// ExecutedServerTick returns the server tick the game client last executed, or NoTick.
+func (r *Ring) ExecutedServerTick() uint32 { return atomic.LoadUint32(r.u32(offExecutedServer)) }
 
 // RecordsHanded returns how many ring records the client consumed.
 func (r *Ring) RecordsHanded() uint32 { return atomic.LoadUint32(r.u32(offRecordsHanded)) }

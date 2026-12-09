@@ -34,7 +34,7 @@ func TestLayout(t *testing.T) {
 	if le.Uint32(m[84:]) != 0x3c800000 || le.Uint32(m[88:]) != 1000 || le.Uint32(m[108:]) != 7 || le.Uint32(m[124:]) != 64000 {
 		t.Fatal("meta fields")
 	}
-	for _, off := range []int{64, 68, 92, 104} {
+	for _, off := range []int{64, 68, 92, 104, 140, 144} {
 		if le.Uint32(m[off:]) != NoTick {
 			t.Fatalf("offset %d should start unset", off)
 		}
@@ -52,13 +52,15 @@ func TestLayout(t *testing.T) {
 		"total_ticks": offTotalTicks, "handed_demo_tick": offHandedDemoTick, "attach_stub_offset": offAttachStubOffset,
 		"attach_demo_tick": offAttachDemoTick, "server_pid": offServerPID, "stall_count": offStallCount,
 		"records_handed": offRecordsHanded, "client_status": offClientStatus, "stub_base_tick": offStubBaseTick,
-		"short_reads": offShortReads, "refused_seeks": offRefusedSeeks, "unexpected_calls": offUnexpectedCalls}
+		"short_reads": offShortReads, "refused_seeks": offRefusedSeeks, "unexpected_calls": offUnexpectedCalls,
+		"executed_demo_tick": offExecutedDemo, "executed_server_tick": offExecutedServer}
 	pinned := map[string]int{"write_pos": 32, "read_pos": 40, "ring_generation": 48, "cancel_generation": 56,
 		"handed_server_tick": 64, "active_replay_tick": 68, "active_replay_time_bits": 72, "active_seek_seq": 76,
 		"state_flags": 80, "tick_interval_bits": 84, "total_ticks": 88, "handed_demo_tick": 92,
 		"attach_stub_offset": 96, "attach_demo_tick": 104, "server_pid": 108, "stall_count": 112,
 		"records_handed": 116, "client_status": 120, "stub_base_tick": 124,
-		"short_reads": 128, "refused_seeks": 132, "unexpected_calls": 136}
+		"short_reads": 128, "refused_seeks": 132, "unexpected_calls": 136,
+		"executed_demo_tick": 140, "executed_server_tick": 144}
 	for k, v := range pinned {
 		if want[k] != v {
 			t.Errorf("%s at %d, want %d", k, want[k], v)
@@ -72,6 +74,14 @@ func TestLayout(t *testing.T) {
 	le.PutUint32(m[136:], 7)
 	if r.ShortReads() != 3 || r.RefusedSeeks() != 5 || r.UnexpectedCalls() != 7 {
 		t.Fatal("diagnostic counters")
+	}
+	if r.ExecutedDemoTick() != NoTick || r.ExecutedServerTick() != NoTick {
+		t.Fatal("executed ticks should start unset")
+	}
+	le.PutUint32(m[140:], 11)
+	le.PutUint32(m[144:], 64011)
+	if r.ExecutedDemoTick() != 11 || r.ExecutedServerTick() != 64011 {
+		t.Fatal("executed ticks")
 	}
 	if _, err := Open(m); err != nil {
 		t.Fatal(err)

@@ -481,6 +481,9 @@ Gate swap_in(const SwapInputs& in, SharedHeader& ring, std::size_t mapping_size,
     ring.attach_stub_offset.store(offset, std::memory_order_release);
     ring.attach_demo_tick.store(in.demo_tick >= 0 ? std::uint32_t(in.demo_tick) : kNoTick,
                                 std::memory_order_release);
+    // Nothing from this stream has executed yet.
+    ring.executed_demo_tick.store(kNoTick, std::memory_order_release);
+    ring.executed_server_tick.store(kNoTick, std::memory_order_release);
     auto* slot = reinterpret_cast<std::atomic<void*>*>(buffer_slot(in));
     void* expected = original;
     if (!slot->compare_exchange_strong(expected, buffer.object(), std::memory_order_acq_rel)) {

@@ -15,6 +15,7 @@ import logging
 import math
 import time
 
+from .convar_response import read_cvar_value
 from .demo_packets import packet_index
 from .fast_replay import (FILTER_MASK, FastReplay, FastReplayError, clean_stale_stubs,
                           split_commands, stream_cache_dir, unavailable_reason)
@@ -38,6 +39,28 @@ class FastReplayMixin:
     def _fast_active(self) -> bool:
         fast = self._fast
         return fast is not None and fast.attached
+
+    def _fast_keeps_game_view(self) -> bool:
+        """Shot seeks and plays on the stream keep Dolly's camera and game UI journal."""
+        return self._fast_active() and not self._stage_map and self._supports_native_flight()
+
+    def _fast_freecam_for_positioning(self):
+        """Put the replay camera in freecam (citadel_spectator_mode 1) for spec_goto.
+
+        A kept game UI journal can leave the stock spectator mode on a hero, where the
+        console position commands only move a fraction of the way. The original mode stays
+        journaled for Stop / restore.
+        """
+        name = "citadel_spectator_mode"
+        current = read_cvar_value(name, self._request(name))
+        if current not in (0, 1, 2, 3):
+            raise RuntimeError("The game's spectator mode is unrecognized; camera handoff stopped.")
+        if current == 1:
+            return
+        self._suppress_own_health_hud()
+        self._game_ui_restore.setdefault(name, current)
+        self._request(name + " 1")
+        self._verify_game_ui_values({name: 1})
 
     def _same_replay(self, name) -> bool:
         """The opened replay, or (while the stream session runs) its stub demo."""
@@ -212,31 +235,121 @@ class FastReplayMixin:
             raise RuntimeError(str(exc)) from exc
         return {"tick": int(tick), "queued": True}
 
-    def _fast_seek_replay(self, target):
+    def _fast_camera_before_move(self):
+        """The camera a replay control keeps across a stream seek or step.
+
+        Returns the followed participant, whether a stock Game Follow rig is on, the
+        native bridge (None without native flight) and the displayed pose.
+        """
+        intent = self._participant_follow_current()
+        game_follow = intent is None and bool(self._follow_active)
+        bridge = self._native_bridge() if self._supports_native_flight() else None
+        pose = None
+        if bridge is not None and not game_follow:
+            view = bridge.status()
+            self._require_native_demo(view, allow_idle=True)
+            pose = self._native_pose(view, "applied_pose" if self._native_active else "original_pose")
+        elif bridge is None:
+            intent = None
+        if intent is not None:
+            # As a classic seek does: the old rig stops before the replay moves, and the
+            # participant is found again at the new tick.
+            self._halt(native_action="release", _preserve_participant=True)
+            self._invalidate_paused_camera()
+            self._stop_event.clear()
+        return intent, game_follow, bridge, pose
+
+    def _fast_frame_count(self, bridge):
+        return int(bridge.status().get("frame_count", 0)) if bridge is not None else 0
+
+    def _fast_camera_after_move(self, camera, tick, before_frame, *, owner="panel"):
+        """Re-apply the camera kept by ``_fast_camera_before_move`` at ``tick``.
+
+        True: following a player; False: the participant is unavailable here (the
+        camera holds its pose and Follow waits); None: the free camera holds its pose.
+        """
+        intent, game_follow, bridge, pose = camera
+        if bridge is None:
+            return True if game_follow else None
+        if intent is not None:
+            # The seek is executed in client.dll by now; wait for a rendered paused view of
+            # it so the participant lookup reads post-seek entity positions.
+            self._wait_paused_native_view(bridge, before_frame, expected_tick=tick)
+            return self._resume_participant_follow(intent, pose)
+        if game_follow:
+            # The stock rig stays on the selected hero; no pose writer takes it back.
+            return True
+        if not self._native_active:
+            self.enter_native_flight(pose=pose, owner=owner)
+            return None
+        # The stream never reloads the replay, so the held native view keeps its pose;
+        # only the paused camera's tick moves.
+        if self._fast.paused:
+            view = self._wait_paused_native_view(bridge, before_frame, expected_tick=tick)
+            if self._paused_pose is not None or self._native_manual:
+                frame = self._native_pose(view)
+                frame.update(time=float(view.get("phase", 0)), cvars={})
+                self._set_paused_pose(frame, int(view["tick"]))
+        bridge.configure_editor(owner=owner)
+        return None
+
+    @staticmethod
+    def _fast_camera_note(following):
+        if following is False:
+            return ""  # the Follow hold reported why
+        return " Following the selected player." if following else " Camera held fixed."
+
+    def _fast_seek_replay(self, target, *, owner="panel"):
+        """Seek the stream from the replay controls, keeping the camera as a classic seek
+        does: a followed participant is found again, a stock Game Follow rig stays on its
+        hero and a free camera keeps its pose."""
         fast = self._fast
-        started = time.perf_counter()
+        camera = self._fast_camera_before_move()
+        intent = camera[0]
         try:
-            actual = fast.seek(int(target))
-        except FastReplayError as exc:
-            raise RuntimeError(str(exc)) from exc
-        elapsed = round((time.perf_counter() - started) * 1000.0, 1)
-        self._last_seek_details = {"target_tick": int(target), "actual_tick": actual, "verified": True,
-                                   "elapsed_ms": elapsed, "engine": "fast_replay", "corrections": []}
-        self._message(f"Replay tick {actual} ({elapsed:.0f} ms, Fast Replay Engine).")
+            before_frame = self._fast_frame_count(camera[2])
+            started = time.perf_counter()
+            try:
+                if intent is not None:
+                    fast.pause()  # a followed seek settles paused, like the classic one
+                actual = fast.seek(int(target))
+            except FastReplayError as exc:
+                raise RuntimeError(str(exc)) from exc
+            elapsed = round((time.perf_counter() - started) * 1000.0, 1)
+            self._last_seek_details = {"target_tick": int(target), "actual_tick": actual, "verified": True,
+                                       "elapsed_ms": elapsed, "engine": "fast_replay", "corrections": []}
+            following = self._fast_camera_after_move(camera, actual, before_frame, owner=owner)
+        except BaseException:
+            if intent is not None:
+                self._participant_follow = None
+            raise
+        if following is not False:
+            self._message(f"Replay tick {actual} ({elapsed:.0f} ms, Fast Replay Engine)."
+                          + self._fast_camera_note(following))
         return dict(self._fast_demo(), tick=actual)
 
     def _fast_step(self, ticks):
         fast = self._fast
+        camera = self._fast_camera_before_move()
+        intent = camera[0]
         try:
-            before = fast.current()["tick"]
-            if not fast.paused:
-                fast.pause()
+            before_frame = self._fast_frame_count(camera[2])
+            try:
                 before = fast.current()["tick"]
-            tick = fast.step(int(ticks))
-        except FastReplayError as exc:
-            raise RuntimeError(str(exc)) from exc
+                if not fast.paused:
+                    fast.pause()
+                    before = fast.current()["tick"]
+                tick = fast.step(int(ticks))
+            except FastReplayError as exc:
+                raise RuntimeError(str(exc)) from exc
+            following = self._fast_camera_after_move(camera, tick, before_frame)
+        except BaseException:
+            if intent is not None:
+                self._participant_follow = None
+            raise
         moved = tick - before
-        self._message(f"Replay tick {tick}: moved {moved:+d} ticks.")
+        if following is not False:
+            self._message(f"Replay tick {tick}: moved {moved:+d} ticks." + self._fast_camera_note(following))
         return {"tick": tick, "requested_tick": before + int(ticks), "moved_ticks": moved}
 
     def _fast_seek_tick(self, target):
