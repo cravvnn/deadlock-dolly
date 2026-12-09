@@ -1,0 +1,230 @@
+// DollyReplayServer is the local replay engine: it indexes a Deadlock replay into keyframes
+// and deltas and re-encodes it with its own PacketEntities encoder. Phase 1 exposes the
+// encoder through micro-demos, short demo files the game plays with playdemo. The replay
+// itself is only read.
+//
+//	DollyReplayServer microdemo <in.dem> <startTick> <seconds> <out.dem> [flags]
+//		--strip                   drop the default strip classes and messages
+//		--rebase=N                shift every emitted server tick by N
+//		--jump=t:T                after t output seconds, jump to replay tick T
+//		--keyframes=N             write a DEM_FullPacket every N output ticks
+//		--non-transmitted=copy    copy non_transmitted_entities (default), or omit
+//		--verify                  decode the output and compare it with the replay
+//	DollyReplayServer index <in.dem> [seeks]
+//		build the index and time random seeks
+package main
+
+import (
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"dolly/replay_server/internal/index"
+	"dolly/replay_server/internal/microdemo"
+)
+
+const usage = `usage:
+  DollyReplayServer microdemo <in.dem> <startTick> <seconds> <out.dem> [--strip] [--rebase=N] [--jump=t:T] [--keyframes=N] [--non-transmitted=copy|omit] [--verify]
+  DollyReplayServer index <in.dem> [seeks]`
+
+func main() {
+	if len(os.Args) < 2 {
+		fail(errors.New(usage))
+	}
+	var err error
+	switch os.Args[1] {
+	case "microdemo":
+		err = runMicrodemo(os.Args[2:])
+	case "index":
+		err = runIndex(os.Args[2:])
+	default:
+		err = errors.New(usage)
+	}
+	if err != nil {
+		fail(err)
+	}
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
+}
+
+func runMicrodemo(args []string) error {
+	var pos []string
+	flags := map[string]string{}
+	for _, a := range args {
+		if !strings.HasPrefix(a, "--") {
+			pos = append(pos, a)
+			continue
+		}
+		k, v, _ := strings.Cut(strings.TrimPrefix(a, "--"), "=")
+		flags[k] = v
+	}
+	if len(pos) != 4 {
+		return errors.New(usage)
+	}
+	start, err := strconv.ParseUint(pos[1], 10, 32)
+	if err != nil {
+		return fmt.Errorf("startTick: %w", err)
+	}
+	seconds, err := strconv.ParseFloat(pos[2], 64)
+	if err != nil || seconds <= 0 {
+		return fmt.Errorf("seconds: %q", pos[2])
+	}
+	opt := microdemo.Options{Out: pos[3], Start: uint32(start)}
+	var jumpAt float64
+	verify := false
+	for k, v := range flags {
+		switch k {
+		case "strip":
+			opt.Strip = true
+		case "verify":
+			verify = true
+		case "rebase":
+			n, err := strconv.ParseInt(v, 10, 32)
+			if err != nil {
+				return fmt.Errorf("--rebase: %w", err)
+			}
+			opt.Rebase = int32(n)
+		case "jump":
+			at, to, ok := strings.Cut(v, ":")
+			s, err1 := strconv.ParseFloat(at, 64)
+			t, err2 := strconv.ParseUint(to, 10, 32)
+			if !ok || err1 != nil || err2 != nil || s <= 0 {
+				return fmt.Errorf("--jump: want seconds:tick, got %q", v)
+			}
+			opt.Jump = &microdemo.Jump{To: uint32(t)}
+			jumpAt = s
+		case "keyframes":
+			n, err := strconv.ParseUint(v, 10, 32)
+			if err != nil {
+				return fmt.Errorf("--keyframes: %w", err)
+			}
+			opt.KeyframeEvery = uint32(n)
+		case "non-transmitted":
+			switch v {
+			case "copy":
+			case "omit":
+				opt.OmitNonTransmitted = true
+			default:
+				return fmt.Errorf("--non-transmitted: want copy or omit, got %q", v)
+			}
+		default:
+			return fmt.Errorf("unknown flag --%s", k)
+		}
+	}
+
+	t0 := time.Now()
+	ix, err := index.Build(pos[0], index.Options{})
+	if err != nil {
+		return err
+	}
+	defer ix.Close()
+	rate := 1 / ix.Signon.Schema.TickInterval
+	opt.Ticks = uint32(seconds*float64(rate) + 0.5)
+	if opt.Jump != nil {
+		opt.Jump.At = uint32(jumpAt*float64(rate) + 0.5)
+		if opt.Jump.At == 0 || opt.Jump.At >= opt.Ticks {
+			return errors.New("--jump: the jump must fall inside the output")
+		}
+	}
+	t1 := time.Now()
+	rep, err := microdemo.Write(ix, opt)
+	if err != nil {
+		os.Remove(opt.Out)
+		return err
+	}
+	fmt.Printf("index %v, write %v\n", t1.Sub(t0).Round(time.Millisecond), time.Since(t1).Round(time.Millisecond))
+	fmt.Printf("%s: %d ticks, %d packets, %d full packets, %d bytes, %d entity ops",
+		opt.Out, rep.Ticks, rep.Packets, rep.FullPackets, rep.Bytes, rep.EntityOps)
+	if opt.Strip {
+		fmt.Printf(", %d stripped", rep.Stripped)
+	}
+	if opt.Jump != nil {
+		fmt.Printf(", jump %d ops %d particles", rep.JumpOps, rep.JumpParticles)
+	}
+	if rep.ParticlesDropped > 0 {
+		fmt.Printf(", %d particle messages dropped", rep.ParticlesDropped)
+	}
+	fmt.Println()
+	if !verify {
+		return nil
+	}
+	c, err := microdemo.Verify(ix, opt, 16)
+	if err != nil {
+		return fmt.Errorf("verify: %w", err)
+	}
+	n, err := microdemo.StockParse(opt.Out)
+	if err != nil {
+		return fmt.Errorf("s2replay: %w", err)
+	}
+	fmt.Printf("verify: %d records, %d ticks compared, %d rebased values, %d snapped frames, %d pending table entries, %d mismatches; s2replay decoded %d messages\n",
+		c.Records, c.Checked, c.Rebased, c.Snapped, c.Pending, c.MismatchCount, n)
+	for _, m := range c.Mismatches {
+		fmt.Println("  " + m)
+	}
+	if c.MismatchCount > 0 {
+		return errors.New("verify failed")
+	}
+	return nil
+}
+
+func runIndex(args []string) error {
+	if len(args) < 1 || len(args) > 2 {
+		return errors.New(usage)
+	}
+	seeks := 200
+	if len(args) == 2 {
+		n, err := strconv.Atoi(args[1])
+		if err != nil {
+			return fmt.Errorf("seeks: %w", err)
+		}
+		seeks = n
+	}
+	ix, err := index.Build(args[0], index.Options{})
+	if err != nil {
+		return err
+	}
+	defer ix.Close()
+	s := ix.Stats
+	fmt.Printf("build %v: %d records, %d messages, %d keyframes, %d segments, %d unique blobs (%d MB raw, %d MB compressed), %d particles\n",
+		s.Elapsed.Round(time.Millisecond), s.Records, s.Messages, s.Keyframes, len(ix.Segments), s.UniqueBlobs,
+		s.BlobBytes>>20, s.ChunkBytes>>20, len(ix.Particles.Recs))
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	fmt.Printf("heap %d MB, sys %d MB\n", ms.HeapAlloc>>20, ms.Sys>>20)
+	if seeks == 0 {
+		return nil
+	}
+	tg, err := ix.StateAt(0)
+	if err != nil {
+		return err
+	}
+	m := index.NewMirror(tg, 0)
+	rng := rand.New(rand.NewPCG(1, 2))
+	times := make([]time.Duration, 0, seeks)
+	for i := 0; i < seeks; i++ {
+		p, err := ix.PlanSeek(m, rng.Uint32N(ix.LastTick+1), index.SeekOptions{Hide: index.Strip, Snap: true})
+		if err != nil {
+			return err
+		}
+		times = append(times, p.Timing.Total)
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+	var sum time.Duration
+	for _, d := range times {
+		sum += d
+	}
+	fmt.Printf("seek x%d: avg %v, p50 %v, p95 %v, max %v\n", seeks,
+		(sum / time.Duration(seeks)).Round(time.Microsecond), times[seeks/2].Round(time.Microsecond),
+		times[seeks*95/100].Round(time.Microsecond), times[seeks-1].Round(time.Microsecond))
+	return nil
+}
