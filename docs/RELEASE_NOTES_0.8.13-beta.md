@@ -1,0 +1,9 @@
+### Deadlock Dolly v0.8.13-beta
+
+**0.8.13-beta**
+
+- **Stage Collab Paused-Viewer Stage FX Fix, Mutual-Follow Cycle Guard & LAN Passcode Hardening.** *Before:* selecting or adding a Stage FX particle while paused in Stage Collab caused followers mirroring the paused timeline to immediately spawn and loop that particle (and unfocused viewers stopped syncing timeline play/pause transitions), two peers following each other simultaneously could lock into a mutual follow cycle, and LAN room passcodes hashed with fast SHA-256. *After:* `set_anim_scrub` keeps Stage FX inactive whenever a mirrored peer is paused while keeping poses and camera scrubbed (and ticks timeline mirroring even while the game window is unfocused), `CollabSession` rejects and breaks mutual follow cycles deterministically, and LAN room passcode authentication uses `hashlib.scrypt` with constant-time comparison.
+
+- **Background Mod-Manager Coexistence Marker for Temporary `gameinfo.gi`.** *Before:* external mod managers inspecting `citadel/gameinfo.gi` while Dolly was launching had no marker distinguishing Dolly's temporary mounted file from a permanent user edit. *After:* Dolly prepends `// EXCLUSIVE_MOD_GAMEINFO: DOLLY` on line 1 of its temporary mounted `gameinfo.gi` while preserving strict SHA-256 verification and exact byte-for-byte original restoration.
+
+- **Linux / Proton Compatibility, Quiet Discord IPC Logging & Proton Guide.** *Before:* scroll-edge fade popups could glitch or steal focus under Wine/Proton, running without a local Discord client spammed repeated tracebacks in logs, and Linux/Proton setup steps were not documented in the user guide. *After:* scroll-edge fade popups automatically disable under Wine/Proton, unavailable Discord IPC logs once cleanly without repeated tracebacks, and `docs/USER_GUIDE.md` adds a Linux/Proton setup section.
