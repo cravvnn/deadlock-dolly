@@ -879,7 +879,7 @@
     },
     {
       "path": "dolly/collab_protocol.py",
-      "sha256": "36e9ef23ac7fc0eaa8a38897ea78674627cc9934d03243a84bffc48f2dac1a82",
+      "sha256": "8c4c2292c97f648560d66a7d68f0165ad4fb8f60453a6376697ee7cdc6dc7071",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
