@@ -57,9 +57,9 @@ class AppSettings:
     # Launch with stock assets only. Persisted in library.json, not settings.json,
     # so older Dolly copies can still read the shared settings file.
     skip_game_mods: bool = False
-    # Fast Replay Engine (beta): open replays through the live replay stream. Kept in
-    # library.json beside skip_game_mods for the same reason.
-    fast_replay_engine: bool = False
+    # Live replay stream engine: enabled by default with automatic classic fallback.
+    # Persisted in library.json beside skip_game_mods for settings.json compatibility.
+    fast_replay_engine: bool = True
     nvidia_dlss: bool = False
     discord_presence: bool = True
     migration_warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
@@ -409,10 +409,10 @@ def save_skip_game_mods(enabled: bool, path: str | os.PathLike[str] | None = Non
 
 
 def load_fast_replay_engine(path: str | os.PathLike[str] | None = None) -> bool:
-    """Saved "Fast Replay Engine (Beta)" choice; off when missing or invalid."""
+    """Saved replay stream engine choice; on by default when missing or invalid."""
     target = Path(path) if path is not None else library_state_path()
     value = _read_library_state(target).get("fast_replay_engine")
-    return value if type(value) is bool else False
+    return value if type(value) is bool else True
 
 
 def save_fast_replay_engine(enabled: bool, path: str | os.PathLike[str] | None = None) -> None:

@@ -399,7 +399,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
     def __init__(self, log_callback=None):
         self._log_callback = log_callback
         # Fast Replay Engine (beta): the GUI sets the switch; the session runs per opened replay.
-        self.fast_replay_enabled = False
+        self.fast_replay_enabled = True
         self._fast = None
         self._session = None
         self._native_active = False

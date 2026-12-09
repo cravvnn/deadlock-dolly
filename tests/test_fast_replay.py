@@ -1212,17 +1212,18 @@ class DispatchAndPanel(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
-    def test_setting_defaults_off_and_round_trips_in_library_json(self):
+    def test_setting_defaults_on_and_round_trips_in_library_json(self):
         from dolly import settings as st
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "settings.json"
-            self.assertFalse(st.load_settings(path).fast_replay_engine)
-            st.save_settings(st.AppSettings(fast_replay_engine=True), path)
             self.assertTrue(st.load_settings(path).fast_replay_engine)
+            self.assertTrue(Controller().fast_replay_enabled)
+            st.save_settings(st.AppSettings(fast_replay_engine=False), path)
+            self.assertFalse(st.load_settings(path).fast_replay_engine)
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertNotIn("fast_replay_engine", saved)
             library = json.loads((Path(temp) / "library.json").read_text(encoding="utf-8"))
-            self.assertIs(library["fast_replay_engine"], True)
+            self.assertIs(library["fast_replay_engine"], False)
             with self.assertRaises(ValueError):
                 st.AppSettings(fast_replay_engine=1)
 

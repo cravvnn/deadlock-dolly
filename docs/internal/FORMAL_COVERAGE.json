@@ -1,26 +1,26 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 1700,
+  "accounted_units": 508,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 5,
     "no independent lifecycle": 67,
-    "stateful partial/open": 133,
-    "generated data/schema": 11,
-    "child-job contract open": 4,
-    "native owner/delegated contract open": 193,
-    "offline-tool scope": 30
+    "stateful partial/open": 135,
+    "generated data/schema": 12,
+    "child-job contract open": 61,
+    "native owner/delegated contract open": 197,
+    "offline-tool scope": 31
   },
   "families": {
-    "L05": 27,
+    "L05": 84,
     "L03": 30,
     "value": 67,
-    "generated": 11,
-    "L01": 137,
+    "generated": 12,
+    "L01": 142,
     "L02": 60,
-    "L04": 81,
-    "L06": 30
+    "L04": 82,
+    "L06": 31
   },
   "backlog": {
     "L01": {
@@ -1124,7 +1124,7 @@
     },
     {
       "path": "dolly/controller.py",
-      "sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e",
+      "sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2149,7 +2149,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "ba2c0a4a8788b9fe70e3274c6cb53aa32ac6fc508a0f134188a5fb9355c8551c",
+      "sha256": "041404cedb5c3ad4bdcd56342c4b53c28527cf4076088557445e514e2ef45235",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2723,6 +2723,80 @@
       "full_formal_signoff": false
     },
     {
+      "path": "dolly/fast_replay.py",
+      "sha256": "9b1193aee13552024e6c831229d1edacb6e054c917dcb712528abca57a046282",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One Fast Replay Engine session per opened replay: availability gate (helper, reviewed engine2.dll profile), stub placement in game/citadel/dolly_stream_cache with stale-stub cleanup, the paused-stub attach handshake, latest-wins scrubbing on one worker thread, and the demo console commands carried out on the stream. The server and game are simulated in tests only.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Fast Replay Engine (beta): Dolly's live replay stream session for one opened replay.",
+        "classes": [
+          "FastReplayError",
+          "FastReplay"
+        ],
+        "functions": [
+          "is_stream_stub",
+          "citadel_dir",
+          "stream_cache_dir",
+          "engine_dll",
+          "process_alive",
+          "clean_stale_stubs",
+          "reviewed_engines",
+          "file_sha256",
+          "unavailable_reason",
+          "split_commands"
+        ],
+        "imports": [
+          "__future__",
+          "pathlib",
+          "replay_stream",
+          "replays"
+        ],
+        "persistent_state_signals": [
+          "mutable instance",
+          "thread/lock",
+          "file/process"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/fast_replay_control.py",
+      "sha256": "d8081c9a4caf2b3d6e93f666996fab5ef608e56a3475219323b89d33c1482ed9",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "stateful partial/open",
+      "reason": "Persistent/context/transaction state belongs to this source family. Retain any bounded scopes and tests; full caller/lifecycle contract is tracked under L01.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Controller side of the Fast Replay Engine (beta).",
+        "classes": [
+          "FastReplayMixin"
+        ],
+        "functions": [],
+        "imports": [
+          "__future__",
+          "demo_packets",
+          "fast_replay",
+          "replays"
+        ],
+        "persistent_state_signals": [
+          "mutable instance"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "dolly/ffmpeg_color.py",
       "sha256": "744f1043be33cba07d0be7fb19abae8c18386a71f6e524a5541bd55c65498a63",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -3261,7 +3335,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "284104583502cd02cbb44f076681e0b33c5781870133577d0cacf5a8950e5a95",
+      "sha256": "c4881e8242eede3773451953a0555ad71230cde0c75f73578885c5de4b02e7a5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3434,7 +3508,7 @@
     },
     {
       "path": "dolly/gui_layout.py",
-      "sha256": "3ae6b5c29a2d77dc14bfe57b8d203f351e0737297a4743fd2215cfffa92c31d9",
+      "sha256": "5d930d42e4733542df018c53aa133d0d50f08055305a3bfd0cb00f5774c5493e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3793,7 +3867,7 @@
     },
     {
       "path": "dolly/layer_modes.py",
-      "sha256": "52f1cb3d6f35504b0df43633aebd065bb9cba5b1baa84fc5a9f4e77c6ce328e4",
+      "sha256": "3f5a5e348d542f7e8055590bf968f19a050152e4957944a751e2eb86c5217f17",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -4186,7 +4260,7 @@
     },
     {
       "path": "dolly/native_capabilities.py",
-      "sha256": "3b26de92d2bd62a92b31235793c9cd4778e9c6b27671c1c7c078571f31a0d0e4",
+      "sha256": "e245be3519da51e7004d86df147e8794b6062f33ba96c9e53869366bd294440b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -5341,6 +5415,44 @@
       "reconciliation_20261122": "2026-11-22: no-overwrite publish now calls file_ops.publish_new."
     },
     {
+      "path": "dolly/replay_stream.py",
+      "sha256": "19c51b5968ec39a1a8d7a518ca8e1c577f02dcd0314c598e90c8e2e27b157a90",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Starts DollyReplayServer.exe in a kill-on-close job, performs the ready handshake, sends ordered control requests over the named pipe, maps the ring header read-only for status, and always stops the helper and removes its stub. The helper and the game-side stream buffer are not modeled.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Client for DollyReplayServer.exe, the local live replay engine.",
+        "classes": [
+          "ReplayStreamError",
+          "RingView",
+          "ReplayStreamClient"
+        ],
+        "functions": [
+          "helper_path",
+          "_cleanup"
+        ],
+        "imports": [
+          "__future__",
+          "pathlib",
+          "native_capabilities",
+          "process_job"
+        ],
+        "persistent_state_signals": [
+          "mutable instance",
+          "thread/lock",
+          "file/process"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "dolly/replay_tracks.py",
       "sha256": "eb315cd17f3dc01a8363b666e87c8b546559f574b894bd5c5105d965f32b608d",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -5392,7 +5504,7 @@
     },
     {
       "path": "dolly/replays.py",
-      "sha256": "cc3f0a066f406a687636c8e3675c1780d017b3d609198d79704fbc4815d0bc87",
+      "sha256": "515c150267b771b2d0912a5317c738be35999c7f8e29670b404d6e0b963d2452",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L03",
       "disposition": "stateful partial/open",
@@ -5822,7 +5934,7 @@
     },
     {
       "path": "dolly/settings.py",
-      "sha256": "40ad9a9009acbc2e68d0fdb41c6e4451bd42d7918031f4ff0f75c8072bbbc088",
+      "sha256": "09dc3553448418d0079159d360f19807d6b8615bb5585f09b527f03c530bc6cb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L03",
       "disposition": "stateful partial/open",
@@ -6925,6 +7037,41 @@
       "reconciliation_20261209": "2026-12-09: available() returns False under Wine/Proton so scroll-edge fade popups are not created; Win32Backend._surface (FadeSurface) unchanged."
     },
     {
+      "path": "dolly/ui/fast_replay_panel.py",
+      "sha256": "95d255074d8b0ca4e78116a9f4628bc03fc935a6339c226c3ef199aa342ad0fe",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "stateful partial/open",
+      "reason": "Live Stage Mode Collab session controller bridging the background asyncio thread to Tk UI polling, ShotHistory rebase, uid/FX lanes, soft-locks, presence follow, and DLYPER01 publication.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Fast Replay Engine (beta) replay controls: live entity filters, loop region and stepping.",
+        "classes": [
+          "FastReplayActions",
+          "FastReplayPanel"
+        ],
+        "functions": [
+          "filter_mask",
+          "parse_tick"
+        ],
+        "imports": [
+          "__future__",
+          "collections",
+          "dataclasses",
+          "tkinter",
+          "fast_replay"
+        ],
+        "persistent_state_signals": [
+          "mutable instance"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "dolly/ui/fonts.py",
       "sha256": "78ad8d7ce43c39227dbe4f6621ea19e476679e0a62f98281e802de38b46ab003",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -7283,7 +7430,7 @@
     },
     {
       "path": "dolly/ui/library_page.py",
-      "sha256": "55684f5f4989a6e343f4740318bfa00ed892dffa16b2a1d8f25c22345aed7836",
+      "sha256": "9129480b6f1f1a3455ee5cba1619b68e482650bf016bf70c190349a53fb78354",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -10140,7 +10287,7 @@
     },
     {
       "path": "native/include/dolly_replay_clock.hpp",
-      "sha256": "80b4b85567b7443f592806b66bba81e4e7da4f7eec6f247b6e4745c1ce3d00b8",
+      "sha256": "5491329277225ca03225e03f837dd71e3bfde950ccdd867baf9a8829fdef2453",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10177,6 +10324,51 @@
           "cstdint",
           "cstring",
           "cstddef"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/include/dolly_replay_stream.hpp",
+      "sha256": "308d4c20056a7dca1a7fadf239eca79ab3ea0204f311704df42495d41f901ee4",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/replay_stream_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "atomic",
+          "cstddef",
+          "cstdint",
+          "vector",
+          "dolly_replay_stream_generated.hpp"
+        ],
+        "persistent_state_signals": [
+          "atomic"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/include/dolly_replay_stream_generated.hpp",
+      "sha256": "419d66c63badf9ab672015e9dd2012af5990234c33c2ee8a04d47bd804752f4c",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "generated",
+      "disposition": "generated data/schema",
+      "reason": "Reviewed generated constants/embedded resource definitions; verification belongs to generator/source/compatibility checks, not an independent runtime owner.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "cstddef",
+          "cstdint"
         ],
         "persistent_state_signals": []
       },
@@ -10993,6 +11185,1068 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/replay_server/cmd/DollyReplayServer/main.go",
+      "sha256": "f41806b20b5f5d1eff711584b3da9f1722791fd1ad3af92d0de07a23872ebfd3",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/cmd/DollyReplayServer/serve.go",
+      "sha256": "cba825a66357294ff925452a8491e38fcd38f66754f49801e88b056368696051",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/bitio/bitio_test.go",
+      "sha256": "8872be26e0dcb9910bdcc56f6040ff45a5e0690d05758a58a29b9c10173222ac",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/bitio/reader.go",
+      "sha256": "7c4b130c6ff8e28f496a068e12d7266744b527c1cc310e229a96a511802fdba5",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/bitio/writer.go",
+      "sha256": "00652faa9472bc38df9a6663b6d6ad7d4a8341e02eb56f20a66148887679ad67",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/demofile/demofile.go",
+      "sha256": "cb1cdae88fcd761c08444b36942dadbba7bf9beb1cf7c9995cd7083e2fdb50ce",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/demofile/demofile_test.go",
+      "sha256": "6a96270faadd655a19b6fc9f114cb35d51c698eaeb3df1450967b7021715c78b",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/entity/encode.go",
+      "sha256": "1e554608c5d70fa3829d402b5f36a6f2e5e783c405690d7532d65ab34e37e10c",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/entity/entity_test.go",
+      "sha256": "c3a0515270680ee60a83a314b2c34562fa782f58684ddc1caf9cd4bc436406df",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/entity/fields.go",
+      "sha256": "87ee177ace3dbca94bd68b890d573f682b8498185ce43091c4bb3557e2c4c614",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/entity/flat.go",
+      "sha256": "85c05542114bf90f68ad67612924e217b2999c435bc5cf4925b85763c6a2f2db",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/entity/pose.go",
+      "sha256": "f57545902a35099090ee10c7b2bca4fd9f682d786e7adf193265c3a38753c739",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/entity/pose_test.go",
+      "sha256": "97784e3e044efffdbaa28e274f8ba5f46e9cea1652610947de6a39870aeb402b",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/entity/state.go",
+      "sha256": "db407e6b88897ee496a78e26f4cb2c55c36216c0805ab456a633d4d5f60c13f6",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/index/filter.go",
+      "sha256": "d8dc6bce3a93da8be915eb781d81a800f5a4785581ca7c7330aeeefd494e376d",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/index/index.go",
+      "sha256": "143ed88dfa29c9930f80741491e5a04a67f60be831387f53902dcad5288f3eef",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/index/index_test.go",
+      "sha256": "71dbd170ea088a9bd0897e0f819b972cd59dbc721fbe9d38d84aef52547100c0",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/index/player.go",
+      "sha256": "897f79be1c573f72a2d4230273a649ea9ef0af47eee108004098f1a45ff7c06c",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/index/replay.go",
+      "sha256": "37d14621a30e09b2391c2f0b33bdb3c3a0927c03f8469cdd67528cb15885cf11",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/index/seek.go",
+      "sha256": "a43dea1e2b8b6c1070ddc10d4e53bac6f55094556d7901d0a57df31df287352c",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/ipc/eof.go",
+      "sha256": "115fe7393632464696fc3157e11c4f99867ee2d9c381717e479cd8328cdae3dc",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/ipc/mapping_windows.go",
+      "sha256": "458bcf3eb39c317b93768e9f68e80629317c5aabbef0372608933748b40f85e7",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/ipc/protocol.go",
+      "sha256": "52e3b9457835a50656bb9421d8200e6e183d388c5510b253867a05b2bc14daf7",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/ipc/ring.go",
+      "sha256": "459722239e8644e17e16c2f043e5dc9e4b37f50a6cd9df37fcc02bf922c7f0e2",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/ipc/ring_test.go",
+      "sha256": "487ce7924bd6ddb9c2368ff0a8c287c57b350e3a737c2a5e8624f217f04568aa",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/deferred.go",
+      "sha256": "328ba515e923818ff3ef254dfdd1e3061b3c3fa291f8cd118b3724e4e5914d05",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/deferred_test.go",
+      "sha256": "489f5f755a57b1de5e2fff63824b05b24db9ab3a74e974c928c9088abf0ad2ba",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/dormant.go",
+      "sha256": "3d9c7a4f1f2207b160a33d4bcdfd5f72725952e8d138572dc194be788569a75b",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/dormant_test.go",
+      "sha256": "50f39df5acca5654f0ff8c8a27f1dda3e1ed05f7f63271dc1242596122faad8e",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/live.go",
+      "sha256": "063e7312eccbd1689455a909d5d37ca77a9cf1adbb467886da4725faddce0c1a",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/microdemo.go",
+      "sha256": "e1d40f355f80d51054ae5408a80b8ac0fadc9f1de56e746a1be4951d3b8d8ece",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/microdemo_test.go",
+      "sha256": "5b3d502d74a51b3e2c468bc5c9e5ae729e0c2bd09612dc4047d85a622a1b0ef9",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/verify.go",
+      "sha256": "2da6b3ff2ec9845181d08d5aebb01c4fefc202dccfba0e3014fdd8ffe7fb57b7",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/particles/client.go",
+      "sha256": "5017f93b59b9f7dcd9d7b56dc2cafadad7c70f0d4990fff4afe581c9661eee47",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/particles/particles.go",
+      "sha256": "6966963697945ba64543f170168a7b5a2f516328a6226d008d11703810694a07",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/particles/particles_test.go",
+      "sha256": "5f4132b617b08c7c9d9c6e9fef50af4ea269cef5b10e587733a0b756150c59a4",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/rebase/messages.go",
+      "sha256": "27f8b7e4ee175f1a507335cc2335ec90293a94f08a3e7ff4d7aa42234c9b63fd",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/rebase/rebase.go",
+      "sha256": "5ad77f9c04b480eec6dfdcdff4764396016eb3a127962824fefd2db20747d42a",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/rebase/rebase_test.go",
+      "sha256": "dfa02c0bd377cf62c7871aa7c72b70323e3c2a3713d362430bcb4ce6d19fabaf",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/s2/decoder.go",
+      "sha256": "19e6fdc511dcb755b751a683b0c764d9e0bad8d714e5a40de89268d2189085ac",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/s2/fieldpath.go",
+      "sha256": "4fea99381ad0c81e0d6f849e255c46fad2d889bd0500a7945b4241ee5b607dd8",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/s2/fpencode.go",
+      "sha256": "87288f95bbd2af9ca43ded20a0c28ecea306e801ef7ffc5e3c3f109d633f1329",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/s2/path.go",
+      "sha256": "a7985b78a471b27dd91767f780fd4f0064191bdca2e45633eac6983b2d0f16a0",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/s2/quantized.go",
+      "sha256": "3f2f9ad824dca54556725fa54af9746769524c51d64c96766ea9568af02cdcc6",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/s2/s2_test.go",
+      "sha256": "45c21c13c9f32a8db01471f0f383275d162dcfb56ebb190d7318611496d2b616",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/s2/schema.go",
+      "sha256": "bc8e37d27eb3e4744a86e3c1c4bd7f05666ca48e520addeba8c2acaafc832da5",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/sounds/sounds.go",
+      "sha256": "e1c2e12870e03885f3928a389e33f855d09f42db0d2ff14e7a4507373a9a5271",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/sounds/sounds_test.go",
+      "sha256": "60273a4c6b59e7b92b5e91cbdc540f90982e56a8f9b0c58dd81ee08bc21bb5fd",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/stream/engine_model_test.go",
+      "sha256": "aca4fc36b9aecf404438cbee65a0ce180431c1ac7910ba06e1c72ff6a4c1926a",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/stream/scrub_test.go",
+      "sha256": "8b4cbaa32a1e80c3107e1921bb951d7b46bd0b8b3ff09dcc4472198845942c52",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/stream/session.go",
+      "sha256": "1839c126fdb5fde2aa22b0b4182812ce26f62fca8d46a19cfff2978da2f696a1",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/stream/session_test.go",
+      "sha256": "86bd5917d690e822ff04d649c8819100350234d89452083c906443b4432b29c6",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/tables/tables.go",
+      "sha256": "62ba85e245a691d1f42aebbb93bb337b8decaa238e2087ad13f3413962deecf0",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_replay_stream.py",
+        "tests/test_fast_replay.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/tables/tables_test.go",
+      "sha256": "9aec16e98428c0ba5d6f4c8265cea40593d85016a43cad80501fbbae98dd8881",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/replay_server/internal/testdemo/testdemo.go",
+      "sha256": "bb7935591695893a777c8faca665822f3c1db9a32616decc2673b43f2d07ad51",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/replay_tracks/main.go",
       "sha256": "1ad195f8b6637130e7befa4b89d52ccf2f37607b080265992ba2b20c222e7e45",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -11030,7 +12284,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "2c95cfee8d5af0efa978b435abde36ccd5564ac3c4db459b1d7226d6e59365e3",
+      "sha256": "58783154615fc2d6198672c9471a259a413bd8150e4b9a411eb3224c382d52f1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13093,7 +14347,7 @@
     },
     {
       "path": "native/src/dolly_rail_transport.cpp",
-      "sha256": "180e0946679e06b3220d4d1ad16cd73f470fba0134f89161e15a28cc49abb3b5",
+      "sha256": "c8b77a0f475425435fb3ee549e5006ccad2b89f6daa5f595dd20ce0c0946ed27",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13201,6 +14455,58 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log"
+    },
+    {
+      "path": "native/src/dolly_replay_stream.cpp",
+      "sha256": "dd31902fa123b9ffe4dc417af08d94d529252ad340bb9aba055d2cbc70d4663a",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/replay_stream_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_replay_stream.hpp",
+          "algorithm",
+          "chrono",
+          "climits",
+          "cstring",
+          "thread"
+        ],
+        "persistent_state_signals": [
+          "atomic"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "native/src/dolly_replay_stream_win.cpp",
+      "sha256": "ed562757479bb669661c92548147842a6d84c8848798eab0022e5172ca869632",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_replay_stream.hpp",
+          "windows.h",
+          "cstdio",
+          "cstring"
+        ],
+        "persistent_state_signals": [
+          "global/static",
+          "thread/lock",
+          "file/process"
+        ]
+      },
+      "full_formal_signoff": false
     },
     {
       "path": "native/src/dolly_reshade_win.cpp",
@@ -14441,6 +15747,25 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/src/native_clock_drift_win.hpp",
+      "sha256": "3b95e09b4f818e17600fd414be6ddbfd5ddbecd7f85a8802d77cfa10b99466ca",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "thread/lock",
+          "native retained state"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/src/native_effects_win.hpp",
       "sha256": "aa0a7ec29015014f833deb598658b3ef89a1db1d1ac97be879ccad8167f0731f",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -14788,7 +16113,7 @@
     },
     {
       "path": "tools/build_native.py",
-      "sha256": "c7ae85b4647fc77caa03279dfc30d2da38f41a5f12b372f002fbd7e2bc2360df",
+      "sha256": "4d0638e167877fc2305135d44e82ff89f83306e1a6945a4eb78e7f96b718ca5b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -14841,6 +16166,34 @@
         "module_purpose": "Build the self-contained, event-only replay reader (requires .NET 10 SDK).",
         "classes": [],
         "functions": [
+          "main"
+        ],
+        "imports": [
+          "pathlib"
+        ],
+        "persistent_state_signals": [
+          "file/process"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "tools/build_replay_server.py",
+      "sha256": "9daf63f4dc1f0cc3ec61d929ee6d0bae30d40eff0153a2e1174ac3910c7f415f",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L06",
+      "disposition": "offline-tool scope",
+      "reason": "Invoked as a local tool/job; generated files/processes are checked by build/release owners. No claim of formal tool crash/network correctness.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_build_tooling.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Build the live replay engine (requires Go 1.25+): DollyReplayServer.exe from",
+        "classes": [],
+        "functions": [
+          "record_hash",
           "main"
         ],
         "imports": [
@@ -14970,7 +16323,7 @@
     },
     {
       "path": "tools/build_windows.py",
-      "sha256": "eef0faf5e5cd86b584cfc9d76dbafb3ab2ef60976df4ff71dd6cdfb187bcc9b2",
+      "sha256": "f0408606741be964a79b073bb7f783b21e65c4623ada1d8a871f1f931aa6bab6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -15390,7 +16743,7 @@
     },
     {
       "path": "tools/generate_compatibility.py",
-      "sha256": "7f1e906c31d1fbbade319d0d5958c44d75c196e55fa867aad858febf555084e4",
+      "sha256": "d7bbf3a44dba07bf203c77b7f76e864cae20881409a905a40bc8e4ec2beeee32",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -15850,7 +17203,7 @@
       "instances": [
         "ArchiveCreateApi"
       ],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/AtomicCopy.tla": {
       "path": "dolly/update_worker.py",
@@ -15907,7 +17260,7 @@
       "instances": [
         "BackupPublishApi"
       ],
-      "owner_utf8_lf_sha256": "40ad9a9009acbc2e68d0fdb41c6e4451bd42d7918031f4ff0f75c8072bbbc088"
+      "owner_utf8_lf_sha256": "09dc3553448418d0079159d360f19807d6b8615bb5585f09b527f03c530bc6cb"
     },
     "dolly/BonePickerTransaction.tla": {
       "path": "dolly/bone_picker.py",
@@ -15936,7 +17289,7 @@
         "dolly/CameraSessionJoin.cfg",
         "dolly/CameraSessionJoin-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/CameraSessionModes.tla": {
       "path": "dolly/controller.py",
@@ -15948,7 +17301,7 @@
       "instances": [
         "CameraRetirementApi"
       ],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/CaptureRestoreJoin.tla": {
       "path": "dolly/video_export.py",
@@ -15998,7 +17351,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "284104583502cd02cbb44f076681e0b33c5781870133577d0cacf5a8950e5a95"
+      "owner_utf8_lf_sha256": "c4881e8242eede3773451953a0555ad71230cde0c75f73578885c5de4b02e7a5"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -16031,7 +17384,7 @@
       "instances": [
         "ConsoleReconnectApi"
       ],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/ConsoleStart.tla": {
       "path": "dolly/console.py",
@@ -16071,7 +17424,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "284104583502cd02cbb44f076681e0b33c5781870133577d0cacf5a8950e5a95"
+      "owner_utf8_lf_sha256": "c4881e8242eede3773451953a0555ad71230cde0c75f73578885c5de4b02e7a5"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -16088,7 +17441,7 @@
         "dolly/DollyRoot.cfg",
         "dolly/DollyRoot-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/EditorEventQueue.tla": {
       "path": "dolly/editor_session.py",
@@ -16140,7 +17493,7 @@
         "dolly/FollowSelection.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/GameExitClose.tla": {
       "path": "dolly/native_bridge.py",
@@ -16232,7 +17585,7 @@
         "dolly/HudOwnership.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -16328,7 +17681,7 @@
         "dolly/PlaybackIdentity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/PlaybackStart.tla": {
       "path": "dolly/controller.py",
@@ -16339,7 +17692,7 @@
       "instances": [
         "PlaybackStartApi"
       ],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/PlayerFailure.tla": {
       "path": "dolly/video_export.py",
@@ -16387,7 +17740,7 @@
       "configs": [
         "dolly/PreparedShot.cfg"
       ],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/PresetPublish.tla": {
       "path": "dolly/reshade_setup.py",
@@ -16411,7 +17764,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "284104583502cd02cbb44f076681e0b33c5781870133577d0cacf5a8950e5a95"
+      "owner_utf8_lf_sha256": "c4881e8242eede3773451953a0555ad71230cde0c75f73578885c5de4b02e7a5"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -16511,7 +17864,7 @@
       "instances": [
         "SaveResultApi"
       ],
-      "owner_utf8_lf_sha256": "40ad9a9009acbc2e68d0fdb41c6e4451bd42d7918031f4ff0f75c8072bbbc088"
+      "owner_utf8_lf_sha256": "09dc3553448418d0079159d360f19807d6b8615bb5585f09b527f03c530bc6cb"
     },
     "dolly/SavedSnapshot.tla": {
       "path": "dolly/shot_history.py",
@@ -16531,7 +17884,7 @@
         "dolly/SceneOpacity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "f7cbab43885b3ba17f5a023dc11e48f5327ed08910c42122c236af37029e513e"
+      "owner_utf8_lf_sha256": "66f4b4917a249e201b94e91c18a82242ef0702301ed5d3bf264b01a382e54b99"
     },
     "dolly/ScratchCompletion.tla": {
       "path": "dolly/player_layer.py",
@@ -16764,7 +18117,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "2c95cfee8d5af0efa978b435abde36ccd5564ac3c4db459b1d7226d6e59365e3"
+      "owner_utf8_lf_sha256": "58783154615fc2d6198672c9471a259a413bd8150e4b9a411eb3224c382d52f1"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -16812,7 +18165,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "2c95cfee8d5af0efa978b435abde36ccd5564ac3c4db459b1d7226d6e59365e3"
+      "owner_utf8_lf_sha256": "58783154615fc2d6198672c9471a259a413bd8150e4b9a411eb3224c382d52f1"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -18429,6 +19782,11 @@
     },
     {
       "path": "docs/internal/LAYER_EXPORT.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/LOCAL_REPLAY_SERVER_PHASE0.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -20382,6 +21740,18 @@
       "sha256": "691688f542affd787da640892efe6bdca32af4c3cb182a7edcfee7d7f7227ce5"
     },
     {
+      "path": "dolly/fast_replay.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7fdbf419c12ced840c09f40c94c06ecc8624e61dafaf51bc270d4a653d8ad34b"
+    },
+    {
+      "path": "dolly/fast_replay_control.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "aa0e27b23f1e4453ab267809f95a43478c81cbd386c3aa5cdae20c7d2845a0b3"
+    },
+    {
       "path": "dolly/ffmpeg_color.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -20740,6 +22110,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "1608a94ab89b7409c28ae1b0b80efc3032cb161a4256816ddec12ad190289bc1"
+    },
+    {
+      "path": "dolly/replay_stream.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "19c51b5968ec39a1a8d7a518ca8e1c577f02dcd0314c598e90c8e2e27b157a90"
     },
     {
       "path": "dolly/replay_tracks.py",
@@ -21104,6 +22480,12 @@
       "sha256": "c94f182933ca3d8df7134f5dc8b09fd549770873662f08a1d99b46721d272011"
     },
     {
+      "path": "dolly/ui/fast_replay_panel.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "35f4e22ec3cd3bbe99e13d7291104ba16d5edf572bb07d0d7802d7a7dbcf1b0e"
+    },
+    {
       "path": "dolly/ui/fonts.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -21369,6 +22751,11 @@
     },
     {
       "path": "native/bin/win64/DollyReplayIndex.exe",
+      "category": "asset/compiled helper input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/bin/win64/DollyReplayServer.exe",
       "category": "asset/compiled helper input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -21766,6 +23153,18 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "9b27ac3b229c3262f56ef4baff8030bf60927ae47d23ca905f0ccdc6dfb83fdf"
+    },
+    {
+      "path": "native/include/dolly_replay_stream.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "308d4c20056a7dca1a7fadf239eca79ab3ea0204f311704df42495d41f901ee4"
+    },
+    {
+      "path": "native/include/dolly_replay_stream_generated.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "419d66c63badf9ab672015e9dd2012af5990234c33c2ee8a04d47bd804752f4c"
     },
     {
       "path": "native/include/dolly_reshade.hpp",
@@ -22558,6 +23957,351 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/replay_server/THIRD_PARTY_NOTICES.txt",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/replay_server/cmd/DollyReplayServer/main.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "f41806b20b5f5d1eff711584b3da9f1722791fd1ad3af92d0de07a23872ebfd3"
+    },
+    {
+      "path": "native/replay_server/cmd/DollyReplayServer/serve.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "cba825a66357294ff925452a8491e38fcd38f66754f49801e88b056368696051"
+    },
+    {
+      "path": "native/replay_server/go.mod",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/replay_server/go.sum",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/replay_server/internal/bitio/bitio_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8872be26e0dcb9910bdcc56f6040ff45a5e0690d05758a58a29b9c10173222ac"
+    },
+    {
+      "path": "native/replay_server/internal/bitio/reader.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7c4b130c6ff8e28f496a068e12d7266744b527c1cc310e229a96a511802fdba5"
+    },
+    {
+      "path": "native/replay_server/internal/bitio/writer.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "00652faa9472bc38df9a6663b6d6ad7d4a8341e02eb56f20a66148887679ad67"
+    },
+    {
+      "path": "native/replay_server/internal/demofile/demofile.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "cb1cdae88fcd761c08444b36942dadbba7bf9beb1cf7c9995cd7083e2fdb50ce"
+    },
+    {
+      "path": "native/replay_server/internal/demofile/demofile_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "6a96270faadd655a19b6fc9f114cb35d51c698eaeb3df1450967b7021715c78b"
+    },
+    {
+      "path": "native/replay_server/internal/entity/encode.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "1e554608c5d70fa3829d402b5f36a6f2e5e783c405690d7532d65ab34e37e10c"
+    },
+    {
+      "path": "native/replay_server/internal/entity/entity_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "c3a0515270680ee60a83a314b2c34562fa782f58684ddc1caf9cd4bc436406df"
+    },
+    {
+      "path": "native/replay_server/internal/entity/fields.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "87ee177ace3dbca94bd68b890d573f682b8498185ce43091c4bb3557e2c4c614"
+    },
+    {
+      "path": "native/replay_server/internal/entity/flat.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "85c05542114bf90f68ad67612924e217b2999c435bc5cf4925b85763c6a2f2db"
+    },
+    {
+      "path": "native/replay_server/internal/entity/pose.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "f57545902a35099090ee10c7b2bca4fd9f682d786e7adf193265c3a38753c739"
+    },
+    {
+      "path": "native/replay_server/internal/entity/pose_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "97784e3e044efffdbaa28e274f8ba5f46e9cea1652610947de6a39870aeb402b"
+    },
+    {
+      "path": "native/replay_server/internal/entity/state.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "db407e6b88897ee496a78e26f4cb2c55c36216c0805ab456a633d4d5f60c13f6"
+    },
+    {
+      "path": "native/replay_server/internal/index/filter.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d8dc6bce3a93da8be915eb781d81a800f5a4785581ca7c7330aeeefd494e376d"
+    },
+    {
+      "path": "native/replay_server/internal/index/index.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "143ed88dfa29c9930f80741491e5a04a67f60be831387f53902dcad5288f3eef"
+    },
+    {
+      "path": "native/replay_server/internal/index/index_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "71dbd170ea088a9bd0897e0f819b972cd59dbc721fbe9d38d84aef52547100c0"
+    },
+    {
+      "path": "native/replay_server/internal/index/player.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "897f79be1c573f72a2d4230273a649ea9ef0af47eee108004098f1a45ff7c06c"
+    },
+    {
+      "path": "native/replay_server/internal/index/replay.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "37d14621a30e09b2391c2f0b33bdb3c3a0927c03f8469cdd67528cb15885cf11"
+    },
+    {
+      "path": "native/replay_server/internal/index/seek.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a43dea1e2b8b6c1070ddc10d4e53bac6f55094556d7901d0a57df31df287352c"
+    },
+    {
+      "path": "native/replay_server/internal/ipc/eof.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "115fe7393632464696fc3157e11c4f99867ee2d9c381717e479cd8328cdae3dc"
+    },
+    {
+      "path": "native/replay_server/internal/ipc/mapping_windows.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "458bcf3eb39c317b93768e9f68e80629317c5aabbef0372608933748b40f85e7"
+    },
+    {
+      "path": "native/replay_server/internal/ipc/protocol.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "52e3b9457835a50656bb9421d8200e6e183d388c5510b253867a05b2bc14daf7"
+    },
+    {
+      "path": "native/replay_server/internal/ipc/ring.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "459722239e8644e17e16c2f043e5dc9e4b37f50a6cd9df37fcc02bf922c7f0e2"
+    },
+    {
+      "path": "native/replay_server/internal/ipc/ring_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "487ce7924bd6ddb9c2368ff0a8c287c57b350e3a737c2a5e8624f217f04568aa"
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/deferred.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "328ba515e923818ff3ef254dfdd1e3061b3c3fa291f8cd118b3724e4e5914d05"
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/deferred_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "489f5f755a57b1de5e2fff63824b05b24db9ab3a74e974c928c9088abf0ad2ba"
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/dormant.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "3d9c7a4f1f2207b160a33d4bcdfd5f72725952e8d138572dc194be788569a75b"
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/dormant_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "50f39df5acca5654f0ff8c8a27f1dda3e1ed05f7f63271dc1242596122faad8e"
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/live.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "063e7312eccbd1689455a909d5d37ca77a9cf1adbb467886da4725faddce0c1a"
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/microdemo.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e1d40f355f80d51054ae5408a80b8ac0fadc9f1de56e746a1be4951d3b8d8ece"
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/microdemo_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5b3d502d74a51b3e2c468bc5c9e5ae729e0c2bd09612dc4047d85a622a1b0ef9"
+    },
+    {
+      "path": "native/replay_server/internal/microdemo/verify.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "2da6b3ff2ec9845181d08d5aebb01c4fefc202dccfba0e3014fdd8ffe7fb57b7"
+    },
+    {
+      "path": "native/replay_server/internal/particles/client.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5017f93b59b9f7dcd9d7b56dc2cafadad7c70f0d4990fff4afe581c9661eee47"
+    },
+    {
+      "path": "native/replay_server/internal/particles/particles.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "6966963697945ba64543f170168a7b5a2f516328a6226d008d11703810694a07"
+    },
+    {
+      "path": "native/replay_server/internal/particles/particles_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5f4132b617b08c7c9d9c6e9fef50af4ea269cef5b10e587733a0b756150c59a4"
+    },
+    {
+      "path": "native/replay_server/internal/rebase/messages.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "27f8b7e4ee175f1a507335cc2335ec90293a94f08a3e7ff4d7aa42234c9b63fd"
+    },
+    {
+      "path": "native/replay_server/internal/rebase/rebase.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5ad77f9c04b480eec6dfdcdff4764396016eb3a127962824fefd2db20747d42a"
+    },
+    {
+      "path": "native/replay_server/internal/rebase/rebase_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "dfa02c0bd377cf62c7871aa7c72b70323e3c2a3713d362430bcb4ce6d19fabaf"
+    },
+    {
+      "path": "native/replay_server/internal/s2/decoder.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "19e6fdc511dcb755b751a683b0c764d9e0bad8d714e5a40de89268d2189085ac"
+    },
+    {
+      "path": "native/replay_server/internal/s2/fieldpath.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "4fea99381ad0c81e0d6f849e255c46fad2d889bd0500a7945b4241ee5b607dd8"
+    },
+    {
+      "path": "native/replay_server/internal/s2/fpencode.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "87288f95bbd2af9ca43ded20a0c28ecea306e801ef7ffc5e3c3f109d633f1329"
+    },
+    {
+      "path": "native/replay_server/internal/s2/path.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a7985b78a471b27dd91767f780fd4f0064191bdca2e45633eac6983b2d0f16a0"
+    },
+    {
+      "path": "native/replay_server/internal/s2/quantized.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "3f2f9ad824dca54556725fa54af9746769524c51d64c96766ea9568af02cdcc6"
+    },
+    {
+      "path": "native/replay_server/internal/s2/s2_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "45c21c13c9f32a8db01471f0f383275d162dcfb56ebb190d7318611496d2b616"
+    },
+    {
+      "path": "native/replay_server/internal/s2/schema.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "bc8e37d27eb3e4744a86e3c1c4bd7f05666ca48e520addeba8c2acaafc832da5"
+    },
+    {
+      "path": "native/replay_server/internal/sounds/sounds.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e1c2e12870e03885f3928a389e33f855d09f42db0d2ff14e7a4507373a9a5271"
+    },
+    {
+      "path": "native/replay_server/internal/sounds/sounds_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "60273a4c6b59e7b92b5e91cbdc540f90982e56a8f9b0c58dd81ee08bc21bb5fd"
+    },
+    {
+      "path": "native/replay_server/internal/stream/engine_model_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "aca4fc36b9aecf404438cbee65a0ce180431c1ac7910ba06e1c72ff6a4c1926a"
+    },
+    {
+      "path": "native/replay_server/internal/stream/scrub_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8b4cbaa32a1e80c3107e1921bb951d7b46bd0b8b3ff09dcc4472198845942c52"
+    },
+    {
+      "path": "native/replay_server/internal/stream/session.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "1839c126fdb5fde2aa22b0b4182812ce26f62fca8d46a19cfff2978da2f696a1"
+    },
+    {
+      "path": "native/replay_server/internal/stream/session_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "86bd5917d690e822ff04d649c8819100350234d89452083c906443b4432b29c6"
+    },
+    {
+      "path": "native/replay_server/internal/tables/tables.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "62ba85e245a691d1f42aebbb93bb337b8decaa238e2087ad13f3413962deecf0"
+    },
+    {
+      "path": "native/replay_server/internal/tables/tables_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "9aec16e98428c0ba5d6f4c8265cea40593d85016a43cad80501fbbae98dd8881"
+    },
+    {
+      "path": "native/replay_server/internal/testdemo/testdemo.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "bb7935591695893a777c8faca665822f3c1db9a32616decc2673b43f2d07ad51"
+    },
+    {
       "path": "native/replay_tracks/THIRD_PARTY_NOTICES.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -23113,6 +24857,18 @@
       "sha256": "e22c13658eba14a964bd558be9938f830c9aea0119b66811d3f4a1b8b1948969"
     },
     {
+      "path": "native/src/dolly_replay_stream.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "dd31902fa123b9ffe4dc417af08d94d529252ad340bb9aba055d2cbc70d4663a"
+    },
+    {
+      "path": "native/src/dolly_replay_stream_win.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "ed562757479bb669661c92548147842a6d84c8848798eab0022e5172ca869632"
+    },
+    {
       "path": "native/src/dolly_reshade_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -23350,6 +25106,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "6cc7c5aac65edf9de850dd3dc27ad31041bf12cd9e58912607cd51fa15738fa7"
+    },
+    {
+      "path": "native/src/native_clock_drift_win.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5d3e66db9d4f83a869a07de2500cf2ab24fabd7b01681567196573af85838fef"
     },
     {
       "path": "native/src/native_effects_win.hpp",
@@ -23634,6 +25396,11 @@
     },
     {
       "path": "native/tests/replay_events_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/replay_stream_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -24328,6 +26095,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tests/test_fast_replay.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tests/test_focus_manual.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -24418,6 +26190,11 @@
     },
     {
       "path": "tests/test_replay_repair.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_replay_stream.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -25617,6 +27394,12 @@
       "sha256": "10e97ba0c17dd1aea99c76313d9a94954e38bf43c6cec7be53608baa4d3db005"
     },
     {
+      "path": "tools/build_replay_server.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "9daf63f4dc1f0cc3ec61d929ee6d0bae30d40eff0153a2e1174ac3910c7f415f"
+    },
+    {
       "path": "tools/build_replay_tracks.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -25799,12 +27582,16 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 644,
-    "implementation/tool": 428,
-    "asset/compiled helper input": 29,
+    "metadata/configuration/documentation input": 660,
+    "implementation/tool": 494,
+    "asset/compiled helper input": 30,
     "formal spec/interface": 169,
-    "test/support input": 171,
-    "external dependency/resource": 220
+    "test/support input": 177,
+    "external dependency/resource": 220,
+    "documentation": 1,
+    "formal model / mutant suite": 3,
+    "first-party implementation unit": 13,
+    "verification/test asset": 9
   },
   "unclassified": 0,
   "full_program_formal_verified": false,

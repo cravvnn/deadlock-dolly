@@ -1,4 +1,4 @@
-"""Fast Replay Engine (beta) replay controls: live entity filters, loop region and stepping.
+"""Live replay controls: entity filters, loop region and tick stepping.
 
 A small window opened from the Replay page while a replay runs on the stream. Every action
 goes through the explicit callables in :class:`FastReplayActions`; the window only shows the
@@ -13,8 +13,8 @@ from tkinter import ttk
 
 from ..fast_replay import FILTERS
 
-TITLE = "Fast Replay Engine (Beta)"
-INACTIVE = "Open a replay with the Fast Replay Engine on to use these controls."
+TITLE = "Replay Controls"
+INACTIVE = "Open a replay in Native mode to use live replay controls."
 
 
 @dataclass(frozen=True)

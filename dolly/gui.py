@@ -687,8 +687,7 @@ class DollyApp:
         self.app_settings = self._load_app_settings()
         self.allow_mod_overrides = tk.BooleanVar(value=self.app_settings.allow_mod_overrides)
         self.skip_game_mods = tk.BooleanVar(value=self.app_settings.skip_game_mods)
-        self.fast_replay_engine = tk.BooleanVar(value=self.app_settings.fast_replay_engine)
-        self.controller.fast_replay_enabled = self.app_settings.fast_replay_engine
+        self.controller.fast_replay_enabled = True
         self._fast_replay_panel = None
         # Stub demos a crashed session left in game/citadel/dolly_stream_cache.
         clean = getattr(self.controller, "clean_fast_replay_cache", None)
@@ -1846,20 +1845,8 @@ class DollyApp:
         self.status_text.set("The next launch will use stock assets only (installed mods skipped)." if enabled
                              else "The next launch will load installed mods as usual.")
 
-    def _save_fast_replay_engine(self):
-        enabled = bool(self.fast_replay_engine.get())
-        try:
-            self._commit_settings(fast_replay_engine=enabled)
-        except Exception as exc:
-            self.fast_replay_engine.set(self.app_settings.fast_replay_engine)
-            self._error("Save Fast Replay Engine preference", exc)
-            return
-        self.controller.fast_replay_enabled = enabled
-        self.status_text.set("The next replay you open uses the Fast Replay Engine (Beta)." if enabled
-                             else "Replays open with the game's own demo player.")
-
     def _open_fast_replay_panel(self):
-        """The Fast Replay Engine's live controls: entity filters, loop region, stepping."""
+        """Live replay controls: entity filters, loop region, stepping."""
         from .ui.fast_replay_panel import FastReplayActions, FastReplayPanel
         panel = getattr(self, "_fast_replay_panel", None)
         if panel is not None and panel.exists():
@@ -3795,7 +3782,7 @@ class DollyApp:
             protocol = "vconsole" if self.protocol.get() == "VConsole" else "netcon"
             native = self.camera_driver.get() == "Native (experimental)"
             mod_options = self._mod_launch_options()
-            self.controller.fast_replay_enabled = bool(self.fast_replay_engine.get())
+            self.controller.fast_replay_enabled = True
             self._disable_external_input()
             self.attach_fields = None
             def start():

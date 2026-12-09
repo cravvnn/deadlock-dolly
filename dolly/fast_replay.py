@@ -179,7 +179,7 @@ def file_sha256(path) -> str:
 def unavailable_reason(game_path, *, helper=None, profiles_dir=None):
     """Why the stream cannot run for this game, or None when it can."""
     if os.name != "nt":
-        return "The Fast Replay Engine needs Windows."
+        return "The replay stream requires Windows."
     executable = Path(helper) if helper is not None else helper_path()
     if not executable.is_file():
         return "DollyReplayServer.exe is not installed."
@@ -191,7 +191,7 @@ def unavailable_reason(game_path, *, helper=None, profiles_dir=None):
     except OSError:
         return "The game's engine2.dll could not be read."
     if digest not in reviewed_engines(profiles_dir):
-        return "This game build has no reviewed Fast Replay Engine profile."
+        return "This game build has no reviewed replay stream profile."
     return None
 
 

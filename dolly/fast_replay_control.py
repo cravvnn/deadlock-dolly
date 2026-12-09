@@ -1,13 +1,14 @@
-"""Controller side of the Fast Replay Engine (beta).
+"""Controller side of Dolly's live replay stream engine.
 
-The controller keeps its classic replay path. These methods start a ``FastReplay`` session
-when a replay is opened with the setting on, attach it once the stub demo is paused, and
-then send the replay clock to the stream: demo console commands are carried out by the
-server, replay status comes from the shared ring, and seeks, steps, scrubs, loops, entity
-filters and lock-step export use the server's controls. Pause and resume also reach the
-game's own demo player through the real console ``demo_pause`` / ``demo_resume`` given to
-``FastReplay.attach``, so a paused stream freezes particles and cloth. Any failure before
-the stream is attached closes the session and opens the replay the classic way.
+The controller keeps its classic replay path as an automatic fallback. These methods
+start a ``FastReplay`` session by default when a replay is opened in Native mode, attach
+it once the stub demo is paused, and then send the replay clock to the stream: demo
+console commands are carried out by the server, replay status comes from the shared ring,
+and seeks, steps, scrubs, loops, entity filters and lock-step export use the server's
+controls. Pause and resume also reach the game's own demo player through the real console
+``demo_pause`` / ``demo_resume`` given to ``FastReplay.attach``, so a paused stream
+freezes particles and cloth. Any failure or unreviewed game build before attach closes
+the session and opens the replay the classic way automatically.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ class FastReplayMixin:
     """Mixed into ``Controller``; every method runs with the controller's own state."""
 
     _fast = None
-    fast_replay_enabled = False
+    fast_replay_enabled = True
 
     # Session ---------------------------------------------------------------------------
 
@@ -88,9 +89,9 @@ class FastReplayMixin:
         game_path = self._game_path()
         reason = unavailable_reason(game_path)
         if reason:
-            LOG.info("Fast Replay Engine not used: %s", reason)
+            LOG.info("Replay stream not used: %s", reason)
             self._fast_note(enabled=True, used=False, reason=reason)
-            self._message(f"Fast Replay Engine unavailable ({reason}); opening replay classically.")
+            self._message(f"Replay stream unavailable ({reason}); opening replay classically.")
             return None
         index = packet_index(path)
         fast = FastReplay(path, game_pid=self._session.pid, stub_dir=stream_cache_dir(game_path),
@@ -100,9 +101,9 @@ class FastReplayMixin:
             stub = fast.start()
         except (FastReplayError, OSError) as exc:
             fast.close()
-            LOG.warning("Fast Replay Engine could not start; opening the replay classically: %s", exc)
+            LOG.warning("Replay stream could not start; opening the replay classically: %s", exc)
             self._fast_note(enabled=True, used=False, reason=str(exc))
-            self._message(f"Fast Replay Engine fallback (classic replay): {exc}")
+            self._message(f"Replay stream fallback (classic replay): {exc}")
             return None
         self._fast = fast
         self._fast_note(enabled=True, used=True, stub=str(stub),
@@ -134,7 +135,7 @@ class FastReplayMixin:
         fast = self._fast
         if fast is None:
             return False
-        self._message("Attaching the Fast Replay Engine…", startup_stage="loading_replay")
+        self._message("Starting replay stream…", startup_stage="loading_replay")
         started = time.perf_counter()
         try:
             fast.attach(pause=lambda: self._console_request("demo_pause"),
@@ -144,9 +145,9 @@ class FastReplayMixin:
             if cancel_event is not None and cancel_event.is_set():
                 self._close_fast_replay()
                 raise RuntimeError("Replay loading was cancelled.") from exc
-            LOG.warning("Fast Replay Engine did not attach; opening the replay classically: %s", exc)
+            LOG.warning("Replay stream did not attach; opening the replay classically: %s", exc)
             self._fast_note(used=False, reason=str(exc))
-            self._message(f"Fast Replay Engine fallback (classic replay): {exc}")
+            self._message(f"Replay stream fallback (classic replay): {exc}")
             self._close_fast_replay()
             return False
         self._fast_note(attached=True, attach_ms=round((time.perf_counter() - started) * 1000.0, 1))
@@ -219,7 +220,7 @@ class FastReplayMixin:
             raise RuntimeError("A live stage has no replay to control.")
         fast = self._fast
         if fast is None or not fast.attached:
-            raise RuntimeError("The Fast Replay Engine is not running for this replay.")
+            raise RuntimeError("Live replay controls are not active for this replay.")
         return fast
 
     # Replay controls -------------------------------------------------------------------
@@ -324,7 +325,7 @@ class FastReplayMixin:
                 self._participant_follow = None
             raise
         if following is not False:
-            self._message(f"Replay tick {actual} ({elapsed:.0f} ms, Fast Replay Engine)."
+            self._message(f"Replay tick {actual} ({elapsed:.0f} ms)."
                           + self._fast_camera_note(following))
         return dict(self._fast_demo(), tick=actual)
 
