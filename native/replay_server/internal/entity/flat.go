@@ -161,40 +161,160 @@ func movedFlat(c *s2.Class, a, b Flat) bool {
 // interpFrameMask wraps the 2-bit interpolation frame; the serials wrap at 8 bits.
 const interpFrameMask = 3
 
-// snapField is one counter a snap bumps.
-type snapField struct {
+// SnapCounter is one counter a snap bumps, wrapping at Mask.
+type SnapCounter struct {
 	Path s2.Path
 	Mask uint64
 }
 
 var snapCache sync.Map
 
-// snapFields returns the counters a snap bumps: the interpolation frame and the
+// SnapCounters returns the counters a snap bumps: the interpolation frame and the
 // no-interpolation serials, each when it is a fixed 8-bit value.
-func snapFields(c *s2.Class) []snapField {
+func SnapCounters(c *s2.Class) []SnapCounter {
 	if v, ok := snapCache.Load(c); ok {
-		return v.([]snapField)
+		return v.([]SnapCounter)
 	}
-	var out []snapField
+	var out []SnapCounter
 	if c != nil && c.Serializer != nil {
 		if p, ok := InterpFramePath(c); ok {
 			if l, ok := c.Serializer.Resolve(p); ok && l.Dec != nil && l.Dec.Kind == s2.DFixed8 {
-				out = append(out, snapField{p, interpFrameMask})
+				out = append(out, SnapCounter{p, interpFrameMask})
 			}
 		}
 		for _, p := range NoInterpSerialPaths(c) {
-			out = append(out, snapField{p, 0xff})
+			out = append(out, SnapCounter{p, 0xff})
 		}
 	}
 	snapCache.Store(c, out)
 	return out
 }
 
+// SnapHeld records snap counter values the client holds per entity index. A snapped jump
+// leaves the client one past the replay's value, so the next snap must count from what the
+// client holds, not from the replay. Indices without an entry hold the replay's values.
+// The zero value is ready to use; a nil *SnapHeld tracks nothing.
+type SnapHeld struct {
+	m map[int32]map[s2.Path]uint64
+}
+
+// Get returns the value the client holds for counter p of entity index i, if tracked.
+func (h *SnapHeld) Get(i int32, p s2.Path) (uint64, bool) {
+	if h == nil {
+		return 0, false
+	}
+	v, ok := h.m[i][p]
+	return v, ok
+}
+
+func (h *SnapHeld) set(i int32, p s2.Path, v uint64) {
+	if h.m == nil {
+		h.m = map[int32]map[s2.Path]uint64{}
+	}
+	e := h.m[i]
+	if e == nil {
+		e = map[s2.Path]uint64{}
+		h.m[i] = e
+	}
+	e[p] = v
+}
+
+// Len returns the number of tracked entity indices.
+func (h *SnapHeld) Len() int {
+	if h == nil {
+		return 0
+	}
+	return len(h.m)
+}
+
+// Reset forgets every index: the client holds the replay's values everywhere.
+func (h *SnapHeld) Reset() {
+	if h != nil {
+		h.m = nil
+	}
+}
+
+// Clone returns a deep copy.
+func (h *SnapHeld) Clone() *SnapHeld {
+	out := &SnapHeld{}
+	if h == nil || len(h.m) == 0 {
+		return out
+	}
+	out.m = make(map[int32]map[s2.Path]uint64, len(h.m))
+	for i, e := range h.m {
+		c := make(map[s2.Path]uint64, len(e))
+		for p, v := range e {
+			c[p] = v
+		}
+		out.m[i] = c
+	}
+	return out
+}
+
+// Observe follows ops the client receives. Creates, deletes and leaves forget the index:
+// a created entity holds the replay's values. An update that writes a tracked counter
+// leaves the client on the written value. With record, every snap counter an update writes
+// is tracked, as after a snapped jump whose bumps the replay does not hold.
+func (h *SnapHeld) Observe(ops []Op, record bool) {
+	if h == nil {
+		return
+	}
+	for i := range ops {
+		op := &ops[i]
+		switch op.Cmd {
+		case CmdCreate, CmdDelete, CmdLeave:
+			delete(h.m, op.Index)
+			continue
+		}
+		if record && op.Class != nil {
+			for _, sc := range SnapCounters(op.Class) {
+				if ch, ok := findChange(op.Changes, sc.Path); ok {
+					h.set(op.Index, sc.Path, ch.Value.W)
+				}
+			}
+			continue
+		}
+		e := h.m[op.Index]
+		if e == nil {
+			continue
+		}
+		for p := range e {
+			if _, ok := findChange(op.Changes, p); ok {
+				// The replay's own write: the client holds the replay's value again.
+				delete(e, p)
+			}
+		}
+		if len(e) == 0 {
+			delete(h.m, op.Index)
+		}
+	}
+}
+
+func findChange(changes []Change, p s2.Path) (Change, bool) {
+	i := sort.Search(len(changes), func(i int) bool { return !changes[i].Path.Less(p) })
+	if i < len(changes) && changes[i].Path == p {
+		return changes[i], true
+	}
+	return Change{}, false
+}
+
+// snapBase is the value a snap counts from: what the client holds, else the old value.
+func snapBase(held func(s2.Path) (uint64, bool), a Flat, p s2.Path) uint64 {
+	if held != nil {
+		if v, ok := held(p); ok {
+			return v
+		}
+	}
+	cur, _ := a.Get(p)
+	return cur.W
+}
+
 // snapFlat bumps the interpolation frame (mod 4) and the no-interpolation serials (mod 256)
-// of a moved entity, each unless the changes already change it. A serial b does not hold is
-// left alone. It returns the bumped values.
-func snapFlat(c *s2.Class, a, b Flat, changes []Change) ([]Change, []Change) {
-	fields := snapFields(c)
+// of a moved entity one past the value the client holds (held, else a's), unless the
+// changes already move it off that value. A serial b does not hold is left alone. It
+// returns the bumped values.
+func snapFlat(c *s2.Class, a, b Flat, changes []Change, held func(s2.Path) (uint64, bool)) ([]Change, []Change) {
+	fields := SnapCounters(c)
 	if len(fields) == 0 || !movedFlat(c, a, b) {
 		return changes, nil
 	}
@@ -203,15 +323,19 @@ func snapFlat(c *s2.Class, a, b Flat, changes []Change) ([]Change, []Change) {
 		if _, ok := b.Get(sf.Path); !ok && sf.Mask != interpFrameMask {
 			continue
 		}
+		cur := snapBase(held, a, sf.Path)
 		i := sort.Search(len(changes), func(i int) bool { return !changes[i].Path.Less(sf.Path) })
+		ch := change(c, sf.Path, s2.Value{W: (cur + 1) & sf.Mask, N: 8})
 		if i < len(changes) && changes[i].Path == sf.Path {
-			continue
+			if changes[i].Value.W&sf.Mask != cur&sf.Mask {
+				continue
+			}
+			changes[i] = ch
+		} else {
+			changes = append(changes, Change{})
+			copy(changes[i+1:], changes[i:])
+			changes[i] = ch
 		}
-		cur, _ := a.Get(sf.Path)
-		ch := change(c, sf.Path, s2.Value{W: (cur.W + 1) & sf.Mask, N: 8})
-		changes = append(changes, Change{})
-		copy(changes[i+1:], changes[i:])
-		changes[i] = ch
 		bumped = append(bumped, ch)
 	}
 	return changes, bumped

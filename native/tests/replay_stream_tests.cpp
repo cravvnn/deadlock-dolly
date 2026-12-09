@@ -274,6 +274,91 @@ static void test_lockstep_wait() {
     REQUIRE(ring.header->stall_count.load() == 3);
 }
 
+static void test_executed_clock() {
+    TestRing ring(8192);
+    StreamBuffer buffer;
+    buffer.arm(RingReader(ring.header, ring.size), nullptr, 40);
+    void* object = buffer.object();
+    // The demo player claims records about four ticks ahead of what the client executes.
+    for (std::uint32_t i = 0; i < 5; ++i)
+        REQUIRE(ring.write(64041 + i, 5 + i, 41 + i, 8));
+    for (int i = 0; i < 5; ++i)
+        engine_read(object);
+    REQUIRE(ring.header->active_replay_tick.load() == 9);
+    ClockRecord record;
+    REQUIRE(!buffer.executed_record(kNoTick, record));
+    REQUIRE(!buffer.executed_record(64040, record));
+    REQUIRE(buffer.executed_record(64041, record));
+    REQUIRE(record.server_tick == 64041 && record.replay_tick == 5 && record.replay_time_bits == 10);
+    REQUIRE(buffer.executed_record(64043, record) && record.replay_tick == 7);
+    // Past the last claimed record: the latest one before it.
+    REQUIRE(buffer.executed_record(64090, record) && record.replay_tick == 9);
+    // A seek jumps the replay tick while server ticks keep counting.
+    REQUIRE(ring.write(64046, 3000, 46, 8, 1, kRecordSeek));
+    REQUIRE(ring.write(64047, 3001, 47, 8, 1));
+    engine_read(object);
+    engine_read(object);
+    REQUIRE(buffer.executed_record(64045, record) && record.replay_tick == 9);
+    REQUIRE(buffer.executed_record(64046, record) && record.replay_tick == 3000);
+    // Stall records carry no server tick and change nothing.
+    REQUIRE(engine_read(object).size == 2);
+    REQUIRE(buffer.executed_record(64047, record) && record.replay_tick == 3001);
+    // Re-arming forgets the previous stream.
+    buffer.arm(RingReader(ring.header, ring.size), nullptr, 60);
+    REQUIRE(!buffer.executed_record(64047, record));
+
+    // The history keeps the last kClockHistory records and compares server ticks wrap-safe.
+    ClockHistory history;
+    history.clear();
+    for (std::uint32_t i = 0; i < kClockHistory + 6; ++i)
+        history.push(ClockRecord{0xfffffff0u + i, 100u + i, 0u});
+    REQUIRE(!history.find(0xfffffff0u + 5, record));
+    REQUIRE(history.find(0xfffffff0u + 6, record) && record.replay_tick == 106);
+    REQUIRE(history.find(3, record) && record.server_tick == 3 && record.replay_tick == 119);
+    const std::uint32_t last = 0xfffffff0u + std::uint32_t(kClockHistory) + 5;
+    REQUIRE(history.find(last + 45, record) && record.server_tick == last &&
+            record.replay_tick == 100 + std::uint32_t(kClockHistory) + 5);
+}
+
+static void test_seeking_wait() {
+    TestRing ring(4096);
+    ring.header->state_flags = kServerReady | kArmed | kStreamAttached | kSeeking;
+    StreamBuffer buffer;
+    buffer.set_lockstep_wait(0);
+    buffer.set_seeking_wait(500000);
+    buffer.arm(RingReader(ring.header, ring.size), nullptr, 40);
+    void* object = buffer.object();
+    // The seek record arrives while the engine waits: no stall.
+    std::thread late([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        ring.write(64041, 3000, 41, 8, 1, kRecordSeek);
+        ring.header->state_flags.fetch_and(~std::uint32_t(kSeeking));
+    });
+    ReadRecord seek = engine_read(object);
+    late.join();
+    REQUIRE(seek.tick == 41 && seek.size == 8);
+    REQUIRE(ring.header->stall_count.load() == 0);
+    // Not seeking: an empty ring stalls at once.
+    auto started = std::chrono::steady_clock::now();
+    REQUIRE(engine_read(object).size == 2);
+    REQUIRE(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(250));
+    REQUIRE(ring.header->stall_count.load() == 1);
+    // Seeking but nothing arrives: a stall once the wait runs out.
+    ring.header->state_flags.fetch_or(kSeeking);
+    buffer.set_seeking_wait(3000);
+    started = std::chrono::steady_clock::now();
+    REQUIRE(engine_read(object).size == 2);
+    REQUIRE(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(2));
+    REQUIRE(ring.header->stall_count.load() == 2);
+    // Closing overrides seeking.
+    buffer.set_seeking_wait(500000);
+    ring.header->state_flags.fetch_or(kClosing);
+    started = std::chrono::steady_clock::now();
+    REQUIRE(engine_read(object).size == 2);
+    REQUIRE(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(250));
+    REQUIRE(ring.header->stall_count.load() == 3);
+}
+
 static void test_scalar_slots() {
     TestRing ring(4096);
     StreamBuffer buffer;
@@ -529,6 +614,8 @@ int main() {
     test_seek_discards_only_unread();
     test_stall_records();
     test_lockstep_wait();
+    test_executed_clock();
+    test_seeking_wait();
     test_scalar_slots();
     test_gate_swap_and_teardown();
     if (gFailures) {

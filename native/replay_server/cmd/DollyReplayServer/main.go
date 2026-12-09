@@ -160,10 +160,13 @@ func runMicrodemo(args []string) error {
 		fmt.Printf(", %d stripped", rep.Stripped)
 	}
 	if opt.Jump != nil {
-		fmt.Printf(", jump %d ops %d particles", rep.JumpOps, rep.JumpParticles)
+		fmt.Printf(", jump %d ops %d particles %d sounds stopped", rep.JumpOps, rep.JumpParticles, rep.JumpSounds)
 	}
 	if rep.ParticlesDropped > 0 {
 		fmt.Printf(", %d particle messages dropped", rep.ParticlesDropped)
+	}
+	if rep.SoundsDropped > 0 {
+		fmt.Printf(", %d sound messages dropped", rep.SoundsDropped)
 	}
 	fmt.Println()
 	if !verify {

@@ -358,7 +358,7 @@ func TestSnapSerials(t *testing.T) {
 		t.Fatal("DiffMirror modified the target")
 	}
 
-	ops, err = to.FullFrameFrom(from, nil, nil, nil, nil, true)
+	ops, err = to.FullFrameFrom(from, nil, nil, nil, nil, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,4 +380,122 @@ func TestSnapSerials(t *testing.T) {
 	}
 	want[path(fRootSerial)] = 40
 	check("changed serial", ops[0].Changes)
+}
+
+// TestSnapHeldConsecutive: two snapped jumps back and forth between the same two states
+// count from what the client holds, so every counter moves on each jump (cur+1, then cur+2)
+// although the replay's values never change. Diff and FullFrameFrom agree.
+func TestSnapHeldConsecutive(t *testing.T) {
+	schema, c := pawnClass()
+	bl := mapBaselines{}
+	a := entity.NewState(schema, bl)
+	a.Ents[6] = &entity.Entity{Index: 6, Class: c, Serial: 1, Active: true, Fields: pawnFields(100, 5)}
+	a.Ents[6].Fields.Set(path(fInterp), u8(3), s2.RoleValue)
+	b := a.Clone()
+	b.Ents[6].Fields.Set(path(fCellX), s2.UvarintValue(9), s2.RoleValue)
+	paths := []s2.Path{path(fInterp), path(fAnimSerial), path(fRootSerial)}
+	masks := []uint64{3, 0xff, 0xff}
+	start := map[s2.Path]uint64{path(fInterp): 3, path(fAnimSerial): 255, path(fRootSerial): 7}
+	values := func(name string, ops []entity.Op) map[s2.Path]uint64 {
+		t.Helper()
+		if len(ops) != 1 {
+			t.Fatalf("%s: %d ops", name, len(ops))
+		}
+		got := map[s2.Path]uint64{}
+		for _, ch := range ops[0].Changes {
+			for _, p := range paths {
+				if ch.Path == p {
+					got[p] = ch.Value.W
+				}
+			}
+		}
+		if len(got) != len(paths) {
+			t.Fatalf("%s: counters %v", name, got)
+		}
+		return got
+	}
+	want := func(name string, got map[s2.Path]uint64, step uint64) {
+		t.Helper()
+		for i, p := range paths {
+			if w := (start[p] + step) & masks[i]; got[p] != w {
+				t.Fatalf("%s: %v = %d, want %d", name, p, got[p], w)
+			}
+		}
+	}
+
+	held := &entity.SnapHeld{}
+	ops, err := entity.Diff(a, b, entity.DiffOptions{Snap: true, Held: held})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := values("first", ops)
+	want("first", first, 1)
+	held.Observe(ops, true)
+	saved := held.Clone()
+	ops, err = entity.Diff(b, a, entity.DiffOptions{Snap: true, Held: held})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := values("second", ops)
+	want("second", second, 2)
+	for _, p := range paths {
+		if first[p] == second[p] {
+			t.Fatalf("%v repeated %d", p, first[p])
+		}
+	}
+	held.Observe(ops, true)
+	// Without the tracker the second jump would repeat the first values.
+	ops, _ = entity.Diff(b, a, entity.DiffOptions{Snap: true})
+	want("untracked", values("untracked", ops), 1)
+	// A clone keeps the values held when it was taken.
+	if v, ok := saved.Get(6, path(fAnimSerial)); !ok || v != 0 {
+		t.Fatalf("clone holds %d %v", v, ok)
+	}
+
+	// The same through full frames; the tracker is rebuilt to the bumped counters.
+	full := &entity.SnapHeld{}
+	ops, err = b.FullFrameFrom(a, nil, nil, nil, nil, true, full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want("full first", values("full first", ops), 1)
+	ops, err = a.FullFrameFrom(b, nil, nil, nil, nil, true, full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want("full second", values("full second", ops), 2)
+	if full.Len() != 1 {
+		t.Fatalf("full tracker holds %d entities", full.Len())
+	}
+	// A full frame without snapping puts the client back on the replay's values.
+	if _, err = b.FullFrameFrom(a, nil, nil, nil, nil, false, full); err != nil || full.Len() != 0 {
+		t.Fatalf("unsnapped full frame left %d tracked (%v)", full.Len(), err)
+	}
+
+	// The replay's own writes and recreations forget held values.
+	tick := []entity.Op{{Index: 6, Cmd: entity.CmdUpdate, Class: c, Changes: []entity.Change{{Path: path(fAnimSerial), Value: u8(17)}}}}
+	held.Observe(tick, false)
+	if _, ok := held.Get(6, path(fAnimSerial)); ok {
+		t.Fatal("replay write kept the held serial")
+	}
+	if v, ok := held.Get(6, path(fRootSerial)); !ok || v != 9 {
+		t.Fatalf("untouched counter %d %v", v, ok)
+	}
+	held.Observe([]entity.Op{{Index: 6, Cmd: entity.CmdCreate, Class: c}}, false)
+	if held.Len() != 0 {
+		t.Fatal("recreated entity kept held counters")
+	}
+
+	// A jump whose own change lands on the held value is bumped past it.
+	held = &entity.SnapHeld{}
+	held.Observe([]entity.Op{{Index: 6, Cmd: entity.CmdUpdate, Class: c, Changes: []entity.Change{{Path: path(fRootSerial), Value: u8(40)}}}}, true)
+	c2 := b.Clone()
+	c2.Ents[6].Fields.Set(path(fRootSerial), u8(40), s2.RoleValue)
+	ops, err = entity.Diff(a, c2, entity.DiffOptions{Snap: true, Held: held})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values("onto held", ops); got[path(fRootSerial)] != 41 {
+		t.Fatalf("root serial %d, want 41", got[path(fRootSerial)])
+	}
 }

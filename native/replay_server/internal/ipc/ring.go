@@ -112,6 +112,9 @@ const (
 	FlagClientDetached uint32 = 1 << 5
 	FlagAtEnd          uint32 = 1 << 6
 	FlagArmed          uint32 = 1 << 7
+	// FlagSeeking is set while the server discards queued records and writes a seek; the
+	// client waits briefly on an empty ring instead of handing out a stall record.
+	FlagSeeking uint32 = 1 << 8
 )
 
 // Record flags.

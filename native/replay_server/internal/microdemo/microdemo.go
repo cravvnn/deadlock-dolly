@@ -18,6 +18,7 @@ import (
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/particles"
 	"dolly/replay_server/internal/rebase"
+	"dolly/replay_server/internal/sounds"
 	"dolly/replay_server/internal/tables"
 )
 
@@ -56,6 +57,10 @@ type Report struct {
 	JumpOps                     int
 	JumpParticles               int
 	ParticlesDropped            int
+	// JumpSounds is the number of sound events the last jump stopped; SoundsDropped counts
+	// stops and parameter updates dropped for sound events the client never started.
+	JumpSounds    int
+	SoundsDropped int
 }
 
 type writer struct {
@@ -74,7 +79,12 @@ type writer struct {
 	client     *tables.Tables
 	clientBase *index.Baselines
 	parts      *particles.Client
-	keep       func(*entity.Entity) bool
+	// sounds mirrors the sound events the client plays.
+	sounds *sounds.Client
+	// snapHeld tracks snap counters the client holds past the replay's values after a snapped
+	// jump, so a following snap counts from them.
+	snapHeld *entity.SnapHeld
+	keep     func(*entity.Entity) bool
 	// hide is the mask of classes the client must not see; clientHide is the mask the
 	// client's current entities were sent under, which differs after a filter change.
 	hide, clientHide index.Mask
@@ -229,14 +239,7 @@ func (w *writer) run() (demofile.Header, error) {
 		return demofile.Header{}, err
 	}
 	w.state, w.tables = tg.State, tg.Tables
-	w.parts = particles.NewClient(0)
-	for _, r := range ix.Particles.Recs {
-		if r.Signon {
-			w.parts.Adopt(r.Index)
-		}
-	}
-	w.client = tables.Restore(ix.Signon.Tables)
-	w.clientBase = &index.Baselines{Schema: ix.Signon.Schema, Tables: w.client}
+	w.initClient()
 	if err := w.loadTemplate(opt.Start); err != nil {
 		return demofile.Header{}, err
 	}
@@ -282,6 +285,21 @@ func (w *writer) run() (demofile.Header, error) {
 	return w.finish(opt.Ticks)
 }
 
+// initClient resets the client mirrors for a client that holds only the signon.
+func (w *writer) initClient() {
+	ix := w.ix
+	w.parts = particles.NewClient(0)
+	for _, r := range ix.Particles.Recs {
+		if r.Signon {
+			w.parts.Adopt(r.Index)
+		}
+	}
+	w.sounds = sounds.NewClient(0)
+	w.snapHeld = &entity.SnapHeld{}
+	w.client = tables.Restore(ix.Signon.Tables)
+	w.clientBase = &index.Baselines{Schema: ix.Signon.Schema, Tables: w.client}
+}
+
 // opening writes output tick 0: string tables brought from signon to the start, and a full
 // entity frame, as a DEM_Packet followed by the same state as a DEM_FullPacket.
 func (w *writer) opening(r uint32) error {
@@ -313,8 +331,13 @@ func (w *writer) opening(r uint32) error {
 	return w.fullPacket(0, r)
 }
 
+// frametimeMicros is the host frame time a real net_Tick carries: one tick interval.
+func (w *writer) frametimeMicros() uint32 {
+	return uint32(math.Round(float64(w.ix.Signon.Schema.TickInterval) * 1e6))
+}
+
 func (w *writer) addTick(t uint32) {
-	tick := &protocol.CNETMsg_Tick{Tick: ptr(w.emitted(t))}
+	tick := &protocol.CNETMsg_Tick{Tick: ptr(w.emitted(t)), HostUnfilteredFrametime: ptr(w.frametimeMicros())}
 	b, _ := tick.MarshalVT()
 	w.add(index.MsgTick, b)
 }
@@ -356,44 +379,65 @@ func (w *writer) packet(t uint32) error {
 
 // loadTemplate takes the PacketEntities header fields from replay tick r.
 func (w *writer) loadTemplate(r uint32) error {
-	src, err := w.source(r)
+	tmpl, err := templateAt(w.ix, r)
 	if err != nil {
 		return err
 	}
-	defer src.close()
-	recs, err := src.records(r)
-	if err != nil {
-		return err
-	}
-	var msgs []demofile.Message
-	for _, rec := range recs {
-		pkt := &protocol.CDemoPacket{}
-		if err := pkt.UnmarshalVT(rec.Payload); err != nil {
-			return err
-		}
-		if msgs, err = demofile.Messages(pkt.GetData(), msgs); err != nil {
-			return err
-		}
-		for _, m := range msgs {
-			if m.Kind == index.MsgPacketEntities {
-				pe := &protocol.CSVCMsg_PacketEntities{}
-				if err := pe.UnmarshalVT(m.Data); err != nil {
-					return err
-				}
-				w.setTemplate(pe)
-				return nil
-			}
-		}
+	w.useTemplate(tmpl)
+	return nil
+}
+
+// useTemplate installs a template from templateAt; without one the header is synthesized.
+func (w *writer) useTemplate(tmpl *protocol.CSVCMsg_PacketEntities) {
+	if tmpl != nil {
+		w.tmpl = tmpl
+		return
 	}
 	w.tmpl = &protocol.CSVCMsg_PacketEntities{
 		MaxEntries:             ptr(int32(w.state.Count())),
 		ActiveSpawngroupHandle: ptr(uint32(0)),
 	}
-	return nil
 }
 
-func (w *writer) setTemplate(pe *protocol.CSVCMsg_PacketEntities) {
-	w.tmpl = &protocol.CSVCMsg_PacketEntities{
+// templateAt returns the PacketEntities header fields of replay tick r, or nil when the tick
+// carries no PacketEntities.
+func templateAt(ix *index.Index, r uint32) (*protocol.CSVCMsg_PacketEntities, error) {
+	src, err := openSource(ix, r)
+	if err != nil {
+		return nil, err
+	}
+	defer src.close()
+	recs, err := src.records(r)
+	if err != nil {
+		return nil, err
+	}
+	var msgs []demofile.Message
+	for _, rec := range recs {
+		pkt := &protocol.CDemoPacket{}
+		if err := pkt.UnmarshalVT(rec.Payload); err != nil {
+			return nil, err
+		}
+		if msgs, err = demofile.Messages(pkt.GetData(), msgs); err != nil {
+			return nil, err
+		}
+		for _, m := range msgs {
+			if m.Kind == index.MsgPacketEntities {
+				pe := &protocol.CSVCMsg_PacketEntities{}
+				if err := pe.UnmarshalVT(m.Data); err != nil {
+					return nil, err
+				}
+				return templateOf(pe), nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (w *writer) setTemplate(pe *protocol.CSVCMsg_PacketEntities) { w.tmpl = templateOf(pe) }
+
+// templateOf keeps the header fields of a source PacketEntities.
+func templateOf(pe *protocol.CSVCMsg_PacketEntities) *protocol.CSVCMsg_PacketEntities {
+	return &protocol.CSVCMsg_PacketEntities{
 		MaxEntries:                    pe.MaxEntries,
 		ActiveSpawngroupHandle:        pe.ActiveSpawngroupHandle,
 		MaxSpawngroupCreationsequence: pe.MaxSpawngroupCreationsequence,
@@ -433,6 +477,8 @@ func (w *writer) fullFrame(t uint32, sh rebase.Shift) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A full frame leaves every snap counter on the replay's value.
+	w.snapHeld.Reset()
 	var nt []NonTransmitted
 	for _, e := range w.state.Ents {
 		if e != nil && !e.Active && (w.keep == nil || w.keep(e)) {
@@ -664,6 +710,16 @@ func (w *writer) message(t uint32, sh rebase.Shift, m demofile.Message) error {
 		if err != nil {
 			return err
 		}
+		if sounds.Handles(m.Kind) {
+			keep := false
+			if b, keep, err = w.sounds.Translate(m.Kind, b); err != nil {
+				return err
+			}
+			if !keep {
+				w.rep.SoundsDropped++
+				return nil
+			}
+		}
 		w.add(m.Kind, b)
 	}
 	return nil
@@ -683,6 +739,8 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 	if err != nil {
 		return err
 	}
+	// The replay's own creates and counter writes put the client back on its values.
+	w.snapHeld.Observe(ops, false)
 	w.setTemplate(pe)
 	out := ops
 	if w.hide != 0 {
@@ -816,14 +874,38 @@ func (w *writer) filterNonTransmitted(nt *protocol.CSVCMsg_PacketEntitiesNonTran
 // full sends the entities as a non-delta frame instead, which the client applies without
 // holding any earlier frame.
 func (w *writer) jump(t, to uint32, snapJump, full bool) error {
-	ix := w.ix
-	tg, err := ix.StateAt(to)
+	p, err := w.prepare(to)
 	if err != nil {
 		return err
 	}
-	if err := w.loadTemplate(to); err != nil {
-		return err
+	return w.jumpTo(t, p, snapJump, full)
+}
+
+// prepare builds the replay side of a jump to replay tick to: the target state and the
+// PacketEntities template. It reads the index and the replay file only.
+func (w *writer) prepare(to uint32) (*PreparedSeek, error) {
+	ix := w.ix
+	if to < ix.FirstTick {
+		to = ix.FirstTick
 	}
+	if to > ix.LastTick {
+		to = ix.LastTick
+	}
+	tg, err := ix.StateAt(to)
+	if err != nil {
+		return nil, err
+	}
+	tmpl, err := templateAt(ix, to)
+	if err != nil {
+		return nil, err
+	}
+	return &PreparedSeek{to: to, tg: tg, tmpl: tmpl}, nil
+}
+
+// jumpTo is jump to a prepared target.
+func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
+	ix, to, tg := w.ix, p.to, p.tg
+	w.useTemplate(p.tmpl)
 	sh := w.shift(t, to)
 	w.pk.Reset()
 	w.addTick(t)
@@ -834,6 +916,12 @@ func (w *writer) jump(t, to uint32, snapJump, full bool) error {
 	for _, m := range plan.Teardown {
 		w.add(particles.Kind, m)
 	}
+	// Every sound the client plays belongs to the time it leaves; none carries over.
+	stops := w.sounds.Teardown()
+	for _, m := range stops {
+		w.add(sounds.KindStop, m)
+	}
+	w.rep.JumpSounds = len(stops)
 	w.pending = append(plan.Controlled, plan.FireAndForget...)
 	w.rep.JumpParticles = plan.Count
 	snap := tg.Tables.Snapshot()
@@ -845,7 +933,7 @@ func (w *writer) jump(t, to uint32, snapJump, full bool) error {
 	if full {
 		// Every value is written in the new shift; creates rebuild from the client's
 		// baselines. Entities left out are deleted by the client.
-		ops, err = w.view(tg.State).FullFrameFrom(w.state, w.clientKeep(), w.keep, w.baselineTimes(sh), w.poseShift(sh), snapJump)
+		ops, err = w.view(tg.State).FullFrameFrom(w.state, w.clientKeep(), w.keep, w.baselineTimes(sh), w.poseShift(sh), snapJump, w.snapHeld)
 		if err != nil {
 			return err
 		}
@@ -860,7 +948,7 @@ func (w *writer) jump(t, to uint32, snapJump, full bool) error {
 		// entities and creates newly shown ones.
 		// Pose recipe ticks are rewritten whenever they change and, when the shift moved,
 		// for every entity that has one, even back to an unshifted base.
-		dopt := entity.DiffOptions{Snap: snapJump, Pose: w.poseShift(sh), PoseForce: sh.Ticks != w.held}
+		dopt := entity.DiffOptions{Snap: snapJump, Pose: w.poseShift(sh), PoseForce: sh.Ticks != w.held, Held: w.snapHeld}
 		if sh.Ticks != w.held || sh.Ticks != 0 {
 			dopt.Resend = w.rt.Resend()
 		}
@@ -871,6 +959,7 @@ func (w *writer) jump(t, to uint32, snapJump, full bool) error {
 		if err != nil {
 			return err
 		}
+		w.snapHeld.Observe(ops, snapJump)
 		for _, op := range ops {
 			if op.Cmd == entity.CmdLeave {
 				nt = append(nt, NonTransmitted{op.Index, true})

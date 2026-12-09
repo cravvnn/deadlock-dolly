@@ -951,10 +951,12 @@ static bool read_demo(DemoState& result, bool stream_view = true) noexcept {
     // demo player's own tick and the server tick the client clock reached from the stream's
     // net_Tick. Published only while the stream is attached; the main view and the worker
     // poll both refresh it.
-    if (result.tick >= 0)
+    // An interpolated curtime sits between two ticks; only the tick at or below it has
+    // executed, so the division is floored (with a small tolerance for float error).
+    if (result.tick >= 0 && current >= 0)
         dolly::replay_stream::win::publish_executed(
             static_cast<std::uint32_t>(result.tick),
-            static_cast<std::uint32_t>(std::lround(double(current) / double(interval))));
+            static_cast<std::uint32_t>(std::floor(double(current) / double(interval) + 1e-3)));
     // While the live replay stream is swapped in, CDemoPlayer counts the stream's
     // monotonic server ticks. Match time is the replay tick of the record it is reading.
     // The server pauses the stream (the player keeps running on stall records), and the

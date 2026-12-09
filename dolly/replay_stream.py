@@ -79,6 +79,7 @@ FLAGS = {
     'client_detached': 1 << 5,
     'at_end': 1 << 6,
     'armed': 1 << 7,
+    'seeking': 1 << 8,
 }
 RECORD_FLAGS = {'seek': 1, 'loop': 2, 'step': 4, 'filter': 8, 'idle': 16}
 NO_TICK = 0xFFFFFFFF

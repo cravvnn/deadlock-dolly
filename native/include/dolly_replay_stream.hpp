@@ -36,6 +36,12 @@ inline constexpr std::size_t kReplayNameOffset = 768;
 inline constexpr std::size_t kReplayNameBytes = 512;
 // Lock-step export: how long an empty ring is waited on before a stall record is handed out.
 inline constexpr std::uint32_t kLockstepWaitMicroseconds = 100000;
+// While the server holds kSeeking (it discarded the queued records and is writing a seek), an
+// empty ring is waited on for up to this long before a stall record is handed out.
+inline constexpr std::uint32_t kSeekingWaitMicroseconds = 15000;
+// Claimed records remembered for the executed replay clock; covers the demo player's
+// lookahead (about four records) many times over.
+inline constexpr std::size_t kClockHistory = 64;
 inline constexpr std::uint32_t kNoTick = 0xffffffffu;
 // PBDEMS2 commands used by the stream.
 inline constexpr std::int32_t kDemPacket = 7;
@@ -50,6 +56,7 @@ enum StateFlag : std::uint32_t {
     kClientDetached = 1u << 5,
     kAtEnd = 1u << 6,
     kArmed = 1u << 7,
+    kSeeking = 1u << 8,
 };
 
 enum RecordFlag : std::uint32_t {
@@ -224,6 +231,36 @@ enum Slot : int {
     kSlotCount = 15,
 };
 
+// The replay position of one claimed record, keyed by its server tick.
+struct ClockRecord {
+    std::uint32_t server_tick = kNoTick;
+    std::uint32_t replay_tick = 0;
+    std::uint32_t replay_time_bits = 0;
+};
+
+// Claimed records by server tick, written by the engine thread as it claims them and read by
+// the view thread. Each slot is a sequence lock, so a reader never sees a torn record.
+class ClockHistory {
+public:
+    // Forgets every record.
+    void clear() noexcept;
+    void push(const ClockRecord& record) noexcept;
+    // Finds the record of server tick `executed`, or the latest one before it (wrap-safe).
+    // False when no remembered record is at or before it.
+    bool find(std::uint32_t executed, ClockRecord& out) const noexcept;
+
+private:
+    struct Slot {
+        std::atomic<std::uint32_t> seq{0};
+        std::atomic<std::uint32_t> server_tick{kNoTick};
+        std::atomic<std::uint32_t> replay_tick{0};
+        std::atomic<std::uint32_t> replay_time_bits{0};
+    };
+    void store(Slot& slot, const ClockRecord& record) noexcept;
+    Slot slots_[kClockHistory];
+    std::atomic<std::uint32_t> next_{0};
+};
+
 // Counters the bridge reads for diagnostics.
 struct StreamCounters {
     std::atomic<std::uint64_t> records{0};
@@ -260,6 +297,16 @@ public:
     // fixed-step export never renders a tick without its replay record.
     void set_lockstep_wait(std::uint32_t microseconds) noexcept {
         lockstep_wait_us_ = microseconds;
+    }
+    // While the ring carries kSeeking (and is not closing), an empty ring is waited on for up
+    // to this long before a stall record is handed out: the server is a moment from writing
+    // the seek record.
+    void set_seeking_wait(std::uint32_t microseconds) noexcept { seeking_wait_us_ = microseconds; }
+    // The replay position of the claimed record with server tick `executed_server_tick` (or
+    // the latest claimed before it). The demo player claims records ahead of execution, so
+    // this, not the record claimed last, is what the client shows. Callable from any thread.
+    bool executed_record(std::uint32_t executed_server_tick, ClockRecord& out) const noexcept {
+        return executed_server_tick != kNoTick && clock_.find(executed_server_tick, out);
     }
     void* original() const noexcept { return original_.load(std::memory_order_acquire); }
     const StreamCounters& counters() const noexcept { return counters_; }
@@ -302,6 +349,8 @@ private:
     std::atomic<void*> original_{nullptr};
     std::atomic<bool> closed_{true};
     std::uint32_t lockstep_wait_us_ = kLockstepWaitMicroseconds;
+    std::uint32_t seeking_wait_us_ = kSeekingWaitMicroseconds;
+    ClockHistory clock_;
     StreamCounters counters_;
 };
 
@@ -368,8 +417,9 @@ struct PollInputs {
 // Opens Local\DollyReplayRing_<pid> when the server creates it, swaps the stream in when the
 // gate passes, notices the engine releasing it, and unmaps the ring once nothing uses it.
 void poll(const PollInputs& in) noexcept;
-// The replay clock while the stream is in: the replay tick and time of the record the engine
-// is reading, whether the server holds the stream paused (the demo player keeps running and
+// The replay clock while the stream is in: the replay tick and time of the record the client
+// last executed (published through publish_executed; the record claimed last until one has
+// executed), whether the server holds the stream paused (the demo player keeps running and
 // reads stall records, so its own pause state does not say), and the served replay's name.
 struct ActiveClock {
     std::uint32_t replay_tick = 0;

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -14,6 +15,7 @@ import (
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/ipc"
 	"dolly/replay_server/internal/microdemo"
+	"dolly/replay_server/internal/s2"
 	"dolly/replay_server/internal/stream"
 	"dolly/replay_server/internal/testdemo"
 )
@@ -522,4 +524,141 @@ func TestCommandsRefillLead(t *testing.T) {
 	if st := c.sess.Status(); st.Stalls != 0 {
 		t.Fatalf("%d stalls", st.Stalls)
 	}
+}
+
+// snapCounters reads every snap counter of the client's live entities.
+func (c *client) snapCounters() map[snapKey]uint64 {
+	c.t.Helper()
+	out := map[snapKey]uint64{}
+	for i, e := range c.pl.State.Ents {
+		if e == nil || !e.Active {
+			continue
+		}
+		if err := e.Load(); err != nil {
+			c.t.Fatal(err)
+		}
+		for _, sc := range entity.SnapCounters(e.Class) {
+			if v, ok := e.Fields.Get(sc.Path); ok {
+				out[snapKey{int32(i), e.Serial, e.Class.ID, sc.Path}] = v.W
+			}
+		}
+	}
+	return out
+}
+
+type snapKey struct {
+	index  int32
+	serial uint32
+	class  int32
+	path   s2.Path
+}
+
+// TestConsecutiveSnapsMoveCounters: snapped seeks back and forth between two ticks move
+// every bumped counter on each seek, although the replay holds the same values at both
+// ends each time. Unread keepalives are discarded between seeks, so the client-held values
+// also come back through a rewind.
+func TestConsecutiveSnapsMoveCounters(t *testing.T) {
+	c := newClient(t, 64, 10)
+	const a, b = 30000, 30640
+	seek := func(seq, tick uint32) map[snapKey]uint64 {
+		t.Helper()
+		c.do(ipc.Request{Op: ipc.OpSeek, Seq: seq, ReplayTick: u32(tick)})
+		if envs := c.claim(1); envs[0].ReplayTick != tick || envs[0].Flags&ipc.RecordSeek == 0 {
+			t.Fatalf("seek to %d: %+v", tick, envs)
+		}
+		return c.snapCounters()
+	}
+	v0 := seek(1, a)
+	steps := []map[snapKey]uint64{v0, seek(2, b), seek(3, a), seek(4, b), seek(5, a)}
+	moved, repeated := 0, 0
+	for k, x := range v0 {
+		// Counters bumped by every seek: the entity moves between a and b.
+		bumped := true
+		for _, v := range steps[1:] {
+			if _, ok := v[k]; !ok {
+				bumped = false
+			}
+		}
+		if !bumped || steps[1][k] == x {
+			continue
+		}
+		moved++
+		for i := 2; i < len(steps); i++ {
+			if steps[i][k] == steps[i-1][k] {
+				if repeated < 5 {
+					t.Errorf("%+v: seek %d left %d unchanged", k, i, steps[i][k])
+				}
+				repeated++
+			}
+		}
+	}
+	if moved == 0 {
+		t.Fatal("no entity moved between the two ticks")
+	}
+	if repeated > 0 {
+		t.Fatalf("%d of %d moved counters did not change on a later seek", repeated, moved)
+	}
+	t.Logf("%d snap counters moved on every seek", moved)
+}
+
+// TestSeekingFlag: while a command has discarded the queued records, the ring carries
+// FlagSeeking, so the client waits instead of reading an empty ring as a stall; the flag
+// is gone once the command returns.
+func TestSeekingFlag(t *testing.T) {
+	c := newClient(t, 64, 10)
+	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(30000)})
+	c.do(ipc.Request{Op: ipc.OpPlay, Seq: 2})
+	c.claim(16)
+	var bare, seeing atomic.Int64
+	var inSeek atomic.Bool
+	done := make(chan struct{})
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if !inSeek.Load() {
+				continue
+			}
+			flags := c.ring.Flags()
+			if flags&ipc.FlagSeeking != 0 {
+				seeing.Add(1)
+			} else if c.ring.Unread() == 0 && c.ring.Flags()&ipc.FlagSeeking == 0 && inSeek.Load() {
+				// Empty with the flag clear on both sides of the read.
+				bare.Add(1)
+			}
+		}
+	}()
+	seq := uint32(3)
+	for i, tick := range []uint32{60000, 2000, 45000, 30100} {
+		c.pump()
+		if c.ring.Unread() == 0 {
+			t.Fatal("no lead queued before the seek")
+		}
+		inSeek.Store(true)
+		c.do(ipc.Request{Op: ipc.OpSeek, Seq: seq, ReplayTick: u32(tick)})
+		inSeek.Store(false)
+		seq++
+		if c.ring.Flags()&ipc.FlagSeeking != 0 {
+			t.Fatalf("seek %d left FlagSeeking set", i)
+		}
+		if envs := c.claim(4); envs[0].ReplayTick != tick {
+			t.Fatalf("seek %d landed on %d", i, envs[0].ReplayTick)
+		}
+		c.same(0)
+	}
+	c.do(ipc.Request{Op: ipc.OpPause, Seq: seq})
+	close(done)
+	<-watched
+	if c.ring.Flags()&ipc.FlagSeeking != 0 {
+		t.Fatal("pause left FlagSeeking set")
+	}
+	if n := bare.Load(); n > 0 {
+		t.Fatalf("the ring was empty without FlagSeeking %d times during a seek", n)
+	}
+	t.Logf("FlagSeeking observed %d times", seeing.Load())
 }

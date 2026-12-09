@@ -198,6 +198,9 @@ type DiffOptions struct {
 	// time base).
 	Pose      TickShift
 	PoseForce bool
+	// Held, when set, holds the snap counters the client has beyond the replay's values;
+	// snaps count from them. Diff only reads it.
+	Held *SnapHeld
 }
 
 // Resend reports whether a value must be written although it is unchanged.
@@ -299,8 +302,12 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 				changes = RebasePose(b.Class, fb.Get, changes, opt.Pose, opt.PoseForce)
 			}
 			if opt.Snap {
+				var held func(s2.Path) (uint64, bool)
+				if opt.Held != nil {
+					held = func(p s2.Path) (uint64, bool) { return opt.Held.Get(int32(i), p) }
+				}
 				var bumped []Change
-				if changes, bumped = snapFlat(b.Class, fa, fb, changes); len(bumped) > 0 && next != nil {
+				if changes, bumped = snapFlat(b.Class, fa, fb, changes, held); len(bumped) > 0 && next != nil {
 					keep = b.Clone()
 					if err := keep.Load(); err != nil {
 						return nil, err
@@ -366,13 +373,16 @@ func transformPaths(c *s2.Class) []s2.Path {
 
 // FullFrameFrom is FullFrame for a client that holds from (filtered by keepFrom). With snap,
 // an entity that keeps its class and serial but moves gets an interpolation frame and
-// no-interpolation serials one past the values the client holds, so the client snaps
-// instead of sliding.
-func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, resend Resend, pose TickShift, snap bool) ([]Op, error) {
+// no-interpolation serials one past the values the client holds (held where it tracks them,
+// else from's), so the client snaps instead of sliding. A non-nil held is then rebuilt to
+// track exactly the bumped counters: a full frame leaves every other value on the replay's.
+func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, resend Resend, pose TickShift, snap bool, held *SnapHeld) ([]Op, error) {
 	ops, err := s.FullFrame(keep, resend, pose)
 	if err != nil || !snap || from == nil {
+		held.Reset()
 		return ops, err
 	}
+	next := &SnapHeld{}
 	var d Decoder
 	var fa, fb Flat
 	for i := range ops {
@@ -384,7 +394,7 @@ func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, re
 		if a == nil || !a.Active || keepFrom != nil && !keepFrom(a) || a.Class != b.Class || a.Serial != b.Serial {
 			continue
 		}
-		fields := snapFields(b.Class)
+		fields := SnapCounters(b.Class)
 		if len(fields) == 0 {
 			continue
 		}
@@ -401,9 +411,18 @@ func (s *State) FullFrameFrom(from *State, keepFrom, keep func(*Entity) bool, re
 			if _, ok := fb.Get(sf.Path); !ok && sf.Mask != interpFrameMask {
 				continue
 			}
-			cur, _ := fa.Get(sf.Path)
-			op.Changes = upsert(b.Class, op.Changes, sf.Path, s2.Value{W: (cur.W + 1) & sf.Mask, N: 8})
+			cur, ok := held.Get(op.Index, sf.Path)
+			if !ok {
+				v, _ := fa.Get(sf.Path)
+				cur = v.W
+			}
+			bumped := (cur + 1) & sf.Mask
+			op.Changes = upsert(b.Class, op.Changes, sf.Path, s2.Value{W: bumped, N: 8})
+			next.set(op.Index, sf.Path, bumped)
 		}
+	}
+	if held != nil {
+		*held = *next
 	}
 	return ops, nil
 }

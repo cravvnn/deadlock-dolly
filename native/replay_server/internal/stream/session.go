@@ -68,11 +68,14 @@ type Session struct {
 		enabled bool
 	}
 	pendingSeek *seekReq
-	seq, epoch  uint32
-	seekSeq     uint32
-	nextDemo    uint32
-	lastErr     string
-	stats       struct {
+	// seeking marks FlagSeeking set by a discard; the command that set it clears it once the
+	// ring holds the records that follow.
+	seeking    bool
+	seq, epoch uint32
+	seekSeq    uint32
+	nextDemo   uint32
+	lastErr    string
+	stats      struct {
 		records, seeks, discarded, loops uint64
 		lastSeekMs                       float64
 	}
@@ -153,8 +156,46 @@ func (s *Session) collect() {
 	}
 }
 
+// prepareRewind builds, while the client still reads queued records, the replay state of
+// the last record it claimed, so the rewind after the discard only plays it forward over
+// the records claimed meanwhile. It returns nil when nothing is queued.
+func (s *Session) prepareRewind() *microdemo.RewindBase {
+	s.collect()
+	if len(s.hist) == 0 || s.handed.snap == nil {
+		return nil
+	}
+	base, err := s.live.PrepareRewind(s.handed.snap)
+	if err != nil {
+		return nil
+	}
+	return base
+}
+
+// beginSeeking sets FlagSeeking: the client waits on the empty ring rather than handing the
+// engine a stall record. endSeeking clears it.
+func (s *Session) beginSeeking() {
+	s.seeking = true
+	s.ring.SetFlags(ipc.FlagSeeking)
+}
+
+func (s *Session) endSeeking() {
+	if s.seeking {
+		s.seeking = false
+		s.ring.ClearFlags(ipc.FlagSeeking)
+	}
+}
+
 // rewind discards every unread record and returns the stream to the last claimed one.
 func (s *Session) rewind(seq uint32) error {
+	return s.rewindFrom(seq, s.prepareRewind())
+}
+
+// rewindFrom is rewind with a base from prepareRewind (nil rebuilds the state). The ring is
+// empty from the discard until the caller writes again, so FlagSeeking is set first.
+func (s *Session) rewindFrom(seq uint32, base *microdemo.RewindBase) error {
+	if s.attached {
+		s.beginSeeking()
+	}
 	rp := s.ring.Discard(seq)
 	keep := 0
 	for keep < len(s.hist) && s.hist[keep].end <= rp {
@@ -173,7 +214,7 @@ func (s *Session) rewind(seq uint32) error {
 	if d := s.ring.HandedDemoTick(); d != ipc.NoTick && d+1 > s.nextDemo {
 		s.nextDemo = d + 1
 	}
-	return s.live.Rewind(s.handed.snap)
+	return s.live.RewindFrom(s.handed.snap, base)
 }
 
 // tryAttach completes the swap handshake once the game publishes it.
@@ -216,6 +257,7 @@ func (s *Session) tryAttach() error {
 func (s *Session) Pump() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.endSeeking()
 	if err := s.tryAttach(); err != nil {
 		s.lastErr = err.Error()
 		return 0, err
@@ -314,15 +356,36 @@ type SeekResult struct {
 
 // seekLocked emits a seek record. A seek from a command first discards unread records; a
 // loop jump is produced in order and keeps them. full sends a non-delta entity frame.
+//
+// The replay states a seek needs (the target, and the state of the record the client last
+// claimed) are built before the discard, while the client still reads the queued records,
+// so the ring stays empty only for the encode of the seek record. FlagSeeking covers that
+// gap and stays set until the caller has refilled the lead.
 func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uint32) (*SeekResult, error) {
 	t0 := time.Now()
+	var prep *microdemo.PreparedSeek
+	var err error
 	if flags&ipc.RecordLoop == 0 {
-		if err := s.rewind(seq); err != nil {
+		var base *microdemo.RewindBase
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			base = s.prepareRewind()
+		}()
+		prep, err = s.live.PrepareSeek(tick)
+		wg.Wait()
+		if err != nil {
 			return nil, err
 		}
+		if err := s.rewindFrom(seq, base); err != nil {
+			return nil, err
+		}
+	} else if prep, err = s.live.PrepareSeek(tick); err != nil {
+		return nil, err
 	}
 	from := s.live.ServerTick()
-	r, err := s.live.Seek(tick, snap, full)
+	r, err := s.live.SeekPrepared(prep, snap, full)
 	if err != nil {
 		return nil, err
 	}
@@ -358,6 +421,7 @@ func (s *Session) fresh(req *ipc.Request) bool {
 func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.endSeeking()
 	rep := &ipc.Reply{OK: true, Op: req.Op, Seq: req.Seq}
 	fail := func(err error) *ipc.Reply {
 		rep.OK, rep.Error = false, err.Error()

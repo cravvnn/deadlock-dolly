@@ -135,6 +135,55 @@ bool RingReader::claim(Envelope& envelope, std::vector<unsigned char>& frame) no
     }
 }
 
+void ClockHistory::store(Slot& slot, const ClockRecord& record) noexcept {
+    const std::uint32_t seq = slot.seq.load(std::memory_order_relaxed);
+    slot.seq.store(seq + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    slot.server_tick.store(record.server_tick, std::memory_order_relaxed);
+    slot.replay_tick.store(record.replay_tick, std::memory_order_relaxed);
+    slot.replay_time_bits.store(record.replay_time_bits, std::memory_order_relaxed);
+    slot.seq.store(seq + 2, std::memory_order_release);
+}
+
+void ClockHistory::clear() noexcept {
+    for (Slot& slot : slots_)
+        store(slot, ClockRecord{});
+    next_.store(0, std::memory_order_release);
+}
+
+void ClockHistory::push(const ClockRecord& record) noexcept {
+    const std::uint32_t at = next_.load(std::memory_order_relaxed);
+    store(slots_[at % kClockHistory], record);
+    next_.store(at + 1, std::memory_order_release);
+}
+
+bool ClockHistory::find(std::uint32_t executed, ClockRecord& out) const noexcept {
+    bool found = false;
+    std::uint32_t best = 0;
+    for (const Slot& slot : slots_) {
+        const std::uint32_t before = slot.seq.load(std::memory_order_acquire);
+        if (before & 1)
+            continue; // being rewritten; it is a newer record than any being executed
+        ClockRecord record;
+        record.server_tick = slot.server_tick.load(std::memory_order_relaxed);
+        record.replay_tick = slot.replay_tick.load(std::memory_order_relaxed);
+        record.replay_time_bits = slot.replay_time_bits.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (slot.seq.load(std::memory_order_relaxed) != before || record.server_tick == kNoTick)
+            continue;
+        // Server ticks only move forward; distance behind `executed`, wrap-safe.
+        const std::uint32_t behind = executed - record.server_tick;
+        if (behind > 0x7fffffffu)
+            continue;
+        if (!found || behind < best) {
+            found = true;
+            best = behind;
+            out = record;
+        }
+    }
+    return found;
+}
+
 StreamBuffer::StreamBuffer() noexcept : vtable_(vtable()) {}
 
 const void* const* StreamBuffer::vtable() noexcept {
@@ -165,6 +214,7 @@ void StreamBuffer::arm(RingReader reader, void* original, std::uint32_t demo_tic
     cursor_ = 0;
     logical_ = static_cast<std::int64_t>(logical_offset);
     last_demo_tick_ = demo_tick;
+    clock_.clear();
     original_.store(original, std::memory_order_release);
     closed_.store(false, std::memory_order_release);
 }
@@ -182,6 +232,24 @@ void StreamBuffer::next_record() noexcept {
     cursor_ = 0;
     Envelope envelope{};
     bool claimed = !closed() && reader_.claim(envelope, current_);
+    if (!claimed && !closed() && seeking_wait_us_) {
+        // The server discarded the queued records for a seek and is writing the seek record;
+        // waiting for it keeps the client from executing an empty tick in between.
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::microseconds(seeking_wait_us_);
+        for (;;) {
+            SharedHeader* header = reader_.header();
+            const std::uint32_t flags =
+                header ? header->state_flags.load(std::memory_order_acquire) : 0;
+            if (!(flags & kSeeking) || (flags & kClosing) || closed() ||
+                std::chrono::steady_clock::now() >= deadline)
+                break;
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            claimed = reader_.claim(envelope, current_);
+            if (claimed)
+                break;
+        }
+    }
     if (!claimed && !closed() && lockstep_wait_us_) {
         // Lock-step export steps the server one record per rendered tick; a record that is
         // a moment late is waited for rather than replaced by a stall.
@@ -206,6 +274,8 @@ void StreamBuffer::next_record() noexcept {
         std::size_t payload = 0;
         if (parse_frame(current_.data(), current_.size(), cmd, tick, payload)) {
             last_demo_tick_ = std::max(last_demo_tick_, tick);
+            clock_.push(ClockRecord{envelope.server_tick, envelope.replay_tick,
+                                    envelope.replay_time_bits});
             counters_.records.fetch_add(1, std::memory_order_relaxed);
             return;
         }

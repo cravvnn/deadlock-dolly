@@ -9,9 +9,11 @@ import (
 	"github.com/paralin/s2replay/protocol"
 
 	"dolly/replay_server/internal/demofile"
+	"dolly/replay_server/internal/entity"
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/particles"
 	"dolly/replay_server/internal/rebase"
+	"dolly/replay_server/internal/sounds"
 	"dolly/replay_server/internal/tables"
 )
 
@@ -87,6 +89,9 @@ type Live struct {
 	attachSync bool
 	// deltaSync is LiveOptions.DeltaAttach.
 	deltaSync bool
+	// lineage names the run of records since the last jump: two snapshots of one lineage
+	// hold the replay state of contiguous playback, so one can be advanced to the other.
+	lineage, lineages uint64
 }
 
 // LiveSnapshot is the client-side state after one record, used to rewind the stream when
@@ -97,11 +102,14 @@ type LiveSnapshot struct {
 	held       int32
 	client     *tables.Snapshot
 	parts      *particles.Client
+	sounds     *sounds.Client
+	snapHeld   *entity.SnapHeld
 	tmpl       *protocol.CSVCMsg_PacketEntities
 	clientHide index.Mask
 	pending    [][]byte
 	needSync   bool
 	attachSync bool
+	lineage    uint64
 }
 
 type capture struct{ recs []Record }
@@ -198,14 +206,7 @@ func (l *Live) writeStub() (demofile.Header, error) {
 		return demofile.Header{}, err
 	}
 	w.state, w.tables = tg.State, tg.Tables
-	w.parts = particles.NewClient(0)
-	for _, r := range ix.Particles.Recs {
-		if r.Signon {
-			w.parts.Adopt(r.Index)
-		}
-	}
-	w.client = tables.Restore(ix.Signon.Tables)
-	w.clientBase = &index.Baselines{Schema: ix.Signon.Schema, Tables: w.client}
+	w.initClient()
 	if err := w.loadTemplate(start); err != nil {
 		return demofile.Header{}, err
 	}
@@ -331,19 +332,48 @@ func (l *Live) Idle() (Record, error) {
 // interpolation frame of moved entities so they do not slide. full sends a non-delta
 // frame, which the client applies whatever frame it holds.
 func (l *Live) Seek(to uint32, snap, full bool) (Record, error) {
-	if to < l.w.ix.FirstTick {
-		to = l.w.ix.FirstTick
+	p, err := l.PrepareSeek(to)
+	if err != nil {
+		return Record{}, err
 	}
-	if to > l.w.ix.LastTick {
-		to = l.w.ix.LastTick
+	return l.SeekPrepared(p, snap, full)
+}
+
+// PreparedSeek is the replay state a seek moves to, built ahead of the seek record. It
+// depends only on the replay, not on what the client holds, so a session builds it while
+// the client still reads queued records and only then discards them.
+type PreparedSeek struct {
+	to   uint32
+	tg   *index.Target
+	tmpl *protocol.CSVCMsg_PacketEntities
+}
+
+// To returns the replay tick the seek moves to.
+func (p *PreparedSeek) To() uint32 { return p.to }
+
+// PrepareSeek builds the target of a seek to replay tick to. It does not change the stream
+// and may run on another goroutine while nothing else uses the Live.
+func (l *Live) PrepareSeek(to uint32) (*PreparedSeek, error) {
+	return l.w.prepare(to)
+}
+
+// SeekPrepared is Seek to a prepared target. A prepared target is used at most once.
+func (l *Live) SeekPrepared(p *PreparedSeek, snap, full bool) (Record, error) {
+	if p == nil || p.tg == nil {
+		return Record{}, errors.New("live: seek target missing or already used")
 	}
+	to := p.to
 	l.needSync = false
 	l.attachSync = false
 	l.src.close()
 	l.t++
-	if err := l.w.jump(l.t, to, snap, full); err != nil {
+	err := l.w.jumpTo(l.t, p, snap, full)
+	p.tg = nil
+	if err != nil {
 		return Record{}, err
 	}
+	l.lineages++
+	l.lineage = l.lineages
 	l.replay = to
 	src, err := l.w.source(to + 1)
 	if err != nil {
@@ -363,31 +393,111 @@ func (l *Live) Hide() index.Mask { return l.w.hide }
 func (l *Live) Snapshot() *LiveSnapshot {
 	w := l.w
 	return &LiveSnapshot{T: l.t, Replay: l.replay, lastServer: w.lastServer, held: w.held,
-		client: w.client.Snapshot(), parts: w.parts.Clone(), tmpl: w.tmpl, clientHide: w.clientHide,
-		pending: slices.Clone(w.pending), needSync: l.needSync, attachSync: l.attachSync}
+		client: w.client.Snapshot(), parts: w.parts.Clone(), sounds: w.sounds.Clone(),
+		snapHeld: w.snapHeld.Clone(), tmpl: w.tmpl, clientHide: w.clientHide,
+		pending: slices.Clone(w.pending), needSync: l.needSync, attachSync: l.attachSync, lineage: l.lineage}
+}
+
+// RewindBase is the replay state of a snapshot built ahead of a rewind.
+type RewindBase struct {
+	lineage uint64
+	tg      *index.Target
+}
+
+// maxAdvance bounds the replay ticks a RewindBase is played forward to reach the snapshot a
+// rewind lands on; further than this, rebuilding from a keyframe is as cheap.
+const maxAdvance = 256
+
+// PrepareRewind builds the replay state of snapshot s. A session builds it for the record
+// the client last claimed, before discarding the rest; the client may claim a few more
+// meanwhile, and RewindFrom plays the base forward to whichever record it lands on. It does
+// not change the stream and may run on another goroutine while nothing else uses the Live.
+func (l *Live) PrepareRewind(s *LiveSnapshot) (*RewindBase, error) {
+	if s == nil {
+		return nil, errors.New("live: no snapshot")
+	}
+	tg, err := l.w.ix.StateAt(s.Replay)
+	if err != nil {
+		return nil, err
+	}
+	return &RewindBase{lineage: s.lineage, tg: tg}, nil
 }
 
 // Rewind returns the stream to a snapshot: the records produced after it were discarded
 // before the client read them.
-func (l *Live) Rewind(s *LiveSnapshot) error {
+func (l *Live) Rewind(s *LiveSnapshot) error { return l.RewindFrom(s, nil) }
+
+// RewindFrom is Rewind starting from a prepared base when the base belongs to the same run
+// of playback as s and is not past it; otherwise the state is rebuilt. A base is used at
+// most once.
+func (l *Live) RewindFrom(s *LiveSnapshot, base *RewindBase) error {
 	w, ix := l.w, l.w.ix
-	tg, err := ix.StateAt(s.Replay)
-	if err != nil {
-		return err
+	var tg *index.Target
+	if base != nil && base.tg != nil && base.lineage == s.lineage && base.tg.Tick <= s.Replay && s.Replay-base.tg.Tick <= maxAdvance {
+		tg = base.tg
+		base.tg = nil
+		if err := advanceTarget(ix, tg, s.Replay); err != nil {
+			tg = nil
+		}
+	}
+	if tg == nil {
+		var err error
+		if tg, err = ix.StateAt(s.Replay); err != nil {
+			return err
+		}
 	}
 	l.src.close()
 	w.state, w.tables = tg.State, tg.Tables
 	w.client = tables.Restore(s.client)
 	w.clientBase = &index.Baselines{Schema: ix.Signon.Schema, Tables: w.client}
 	w.parts = s.parts.Clone()
+	w.sounds = s.sounds.Clone()
+	w.snapHeld = s.snapHeld.Clone()
 	w.lastServer, w.held, w.tmpl, w.clientHide = s.lastServer, s.held, s.tmpl, s.clientHide
 	w.pending = slices.Clone(s.pending)
-	l.t, l.replay, l.needSync, l.attachSync = s.T, s.Replay, s.needSync, s.attachSync
+	l.t, l.replay, l.needSync, l.attachSync, l.lineage = s.T, s.Replay, s.needSync, s.attachSync, s.lineage
 	src, err := w.source(l.replay + 1)
 	if err != nil {
 		return err
 	}
 	l.src = src
+	return nil
+}
+
+// advanceTarget applies the replay's entity and string table messages of the ticks after
+// tg.Tick up to and including to.
+func advanceTarget(ix *index.Index, tg *index.Target, to uint32) error {
+	if to <= tg.Tick {
+		return nil
+	}
+	src, err := openSource(ix, tg.Tick+1)
+	if err != nil {
+		return err
+	}
+	defer src.close()
+	var dec entity.Decoder
+	var msgs []demofile.Message
+	for r := tg.Tick + 1; r <= to; r++ {
+		recs, err := src.records(r)
+		if err != nil {
+			return err
+		}
+		for _, rec := range recs {
+			pkt := &protocol.CDemoPacket{}
+			if err := pkt.UnmarshalVT(rec.Payload); err != nil {
+				return err
+			}
+			if msgs, err = demofile.Messages(pkt.GetData(), msgs); err != nil {
+				return err
+			}
+			for _, m := range msgs {
+				if err := index.ApplyMessage(tg.State, tg.Tables, &dec, m, &tg.ServerTick); err != nil {
+					return fmt.Errorf("tick %d: %w", r, err)
+				}
+			}
+		}
+	}
+	tg.Tick = to
 	return nil
 }
 

@@ -1139,6 +1139,8 @@ native/replay_server/internal/s2/path.go
 native/replay_server/internal/s2/quantized.go
 native/replay_server/internal/s2/s2_test.go
 native/replay_server/internal/s2/schema.go
+native/replay_server/internal/sounds/sounds.go
+native/replay_server/internal/sounds/sounds_test.go
 native/replay_server/internal/stream/session.go
 native/replay_server/internal/stream/session_test.go
 native/replay_server/internal/tables/tables.go

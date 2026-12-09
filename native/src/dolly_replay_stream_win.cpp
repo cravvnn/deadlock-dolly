@@ -153,7 +153,13 @@ bool active_clock(ActiveClock& clock) noexcept {
     AcquireSRWLockShared(&gLock);
     const std::uint32_t flags = gHeader ? gHeader->state_flags.load(std::memory_order_acquire) : 0;
     if (gHeader && !gBuffer.closed() && (flags & kStreamAttached)) {
-        const std::uint32_t tick = gHeader->active_replay_tick.load(std::memory_order_acquire);
+        // The record the client executed, not the one the demo player peeked last (about
+        // four records ahead): the engine's render fraction belongs to the executed tick.
+        std::uint32_t tick = gHeader->active_replay_tick.load(std::memory_order_acquire);
+        ClockRecord executed;
+        if (gBuffer.executed_record(
+                gHeader->executed_server_tick.load(std::memory_order_acquire), executed))
+            tick = executed.replay_tick;
         const std::uint32_t bits = gHeader->tick_interval_bits;
         float interval = 0;
         std::memcpy(&interval, &bits, sizeof(interval));
