@@ -16375,7 +16375,7 @@
     },
     {
       "path": "tools/check_game_update.py",
-      "sha256": "ca10e7152d0dff892644d1328e228dba998940258d7e9fcce81e898ffec38a51",
+      "sha256": "3f17f7711aeee44fac01ca948fddf24efb0ad82a0a1b27a5b4d1a8f3bcc283e7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",

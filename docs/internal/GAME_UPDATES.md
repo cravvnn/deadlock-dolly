@@ -5,6 +5,26 @@ build-specific sections preserve historical evidence and pending checks at
 the time of each review. For setup and checking your installed build, use the
 [user guide](../USER_GUIDE.md) and [current documentation](../README.md).
 
+## Update check coverage (`tools/check_game_update.py`)
+
+Run `py -3.12 tools/check_game_update.py --game-dir <Deadlock>` before and after
+updating profiles for a new Deadlock build. In addition to the reviewed module
+hashes in `native/profiles/manifest.json`, `definitions.json`, the `server.dll`
+cvar unlocker pin, and `dolly_confetti.cpp`, it audits every per-build native
+feature surface as a release blocker (exit code `1` if any surface is `STALE` or
+`ERROR`):
+
+- `engine2.dll`: `engine.replay_stream` profile + generated `dolly_replay_stream_generated.hpp` + PE `read_header_fn` proof bytes; `native_clock_drift_win.hpp` dynamic `ApplyClockDrift` locator (`.rdata`/`.text`/chained `.pdata`); `bridge_win.cpp` engine layout and movie-audio hashes.
+- `soundsystem.dll`: `dolly_sound_compat_generated.hpp` and `bridge_win.cpp` sound capture pins.
+- `tier0.dll`: `native_effects_win.hpp` / `bridge_win.cpp` CVar setter pins.
+- `client.dll`: `dolly_confetti.cpp` `kBuilds`, `native_gameplay_effects_win.hpp`, and `dolly_scene_sandbox_runtime_win.cpp` `kClientNormalizers` (light normalizer + street drop shadows).
+- `meshsystem.dll`: `dolly_scene_sandbox_runtime_win.cpp` `kMeshSystemSha256s` (MRPH face morphs).
+
+When `engine2.dll` changes, carry and re-verify `engine.replay_stream` in the
+new `native/profiles/deadlock-*-complete.json`, re-run
+`tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
+`0` before building a release.
+
 ## December 6 build 6899 review
 
 Build 6899 (VersionDate Dec 06 2026) changes `client.dll`, `server.dll`,

@@ -257,6 +257,28 @@ class GameUpdateCheck(unittest.TestCase):
         code, text = self.run_check(check_game_update.published_definitions())
         self.assertEqual(code, 0, text)
 
+    def test_stale_native_feature_pins_block_update_check(self):
+        report = type('Report', (), {'modules': []})()
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(check_game_update.compatibility, 'scan_game_modules', return_value=report), \
+                patch.object(check_game_update, 'published_definitions',
+                             return_value=check_game_update.published_definitions()), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            game = Path(temp) / 'game'
+            (game / 'citadel').mkdir(parents=True)
+            mesh = game / 'bin/win64/meshsystem.dll'
+            mesh.parent.mkdir(parents=True)
+            mesh.write_bytes(b'unreviewed-meshsystem')
+            engine = game / 'bin/win64/engine2.dll'
+            engine.write_bytes(b'unreviewed-engine2')
+            code = check_game_update.main(['--game-dir', str(game)])
+        text = out.getvalue()
+        self.assertEqual(code, 1, text)
+        self.assertIn('Scene Sandbox face morphs (kMeshSystemSha256s)', text)
+        self.assertIn('Engine layout / movie audio (bridge_win.cpp)', text)
+        self.assertIn('Replay stream (engine.replay_stream)', text)
+        self.assertIn('SUMMARY: Dolly release required', text)
+
 
 class UpdateGamePipeline(unittest.TestCase):
     def test_latest_run_is_newest_date_and_build_not_mtime(self):
