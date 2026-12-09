@@ -882,7 +882,9 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
     scene_sandbox_runtime::set_shot_clock(shot_phase);
 }
 
-static bool read_demo(DemoState& result) noexcept {
+// stream_view: while the live replay stream is attached, report the replay's clock, pause
+// state and name instead of the stub demo the engine's player is reading.
+static bool read_demo(DemoState& result, bool stream_view = true) noexcept {
     std::uintptr_t demo = 0, table = 0, engine_client = 0, engine_table = 0, globals = 0;
     if (!read_value(gEngine + gEngineLayout.demo_global, demo) || !read_value(demo, table) ||
         table != gEngine + gEngineLayout.demo_table)
@@ -947,11 +949,15 @@ static bool read_demo(DemoState& result) noexcept {
     }
     // While the live replay stream is swapped in, CDemoPlayer counts the stream's
     // monotonic server ticks. Match time is the replay tick of the record it is reading.
-    std::uint32_t stream_tick = 0;
-    double stream_time = 0;
-    if (dolly::replay_stream::win::active_clock(stream_tick, stream_time)) {
-        result.tick = static_cast<int>(stream_tick);
-        result.time = stream_time;
+    // The server pauses the stream (the player keeps running on stall records), and the
+    // player only knows the stub's name, so both come from the ring as well.
+    dolly::replay_stream::win::ActiveClock stream;
+    if (stream_view && dolly::replay_stream::win::active_clock(stream)) {
+        result.tick = static_cast<int>(stream.replay_tick);
+        result.time = stream.replay_time;
+        result.paused = result.paused || stream.paused;
+        if (stream.replay_name[0])
+            std::snprintf(result.name, sizeof(result.name), "%s", stream.replay_name);
         float fraction = 0;
         if (gCompat.render_fraction && read_value(globals + gCompat.render_fraction, fraction))
             replay_view_time(result.tick, fraction, interval, result.time);
@@ -2405,7 +2411,8 @@ static void replay_stream_inputs(dolly::replay_stream::win::PollInputs& in, Demo
         !read_value(demo, table) || table != gEngine + gEngineLayout.demo_table)
         return;
     in.player = demo;
-    if (!read_demo(state))
+    // The swap gate and teardown need the engine's own player state and the stub's name.
+    if (!read_demo(state, false))
         return;
     in.playing = state.playing;
     in.paused = state.paused;

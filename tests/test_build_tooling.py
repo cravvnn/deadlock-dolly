@@ -468,6 +468,7 @@ class TwoStageSigningTests(unittest.TestCase):
                 'game_audio_sha256': 'old-audio',
                 'replay_index_sha256': 'old-index',
                 'replay_tracks_sha256': 'old-tracks',
+                'replay_server_sha256': 'old-server',
             }), encoding='utf-8')
 
             stage_dir = root / 'stage'
@@ -489,6 +490,7 @@ class TwoStageSigningTests(unittest.TestCase):
             self.assertEqual(updated['game_audio_sha256'], signed_hashes['_internal/native/bin/win64/DollyGameAudio.exe'])
             self.assertEqual(updated['replay_index_sha256'], signed_hashes['_internal/native/bin/win64/DollyReplayIndex.exe'])
             self.assertEqual(updated['replay_tracks_sha256'], signed_hashes['_internal/native/bin/win64/DollyReplayTracks.exe'])
+            self.assertEqual(updated['replay_server_sha256'], signed_hashes['_internal/native/bin/win64/DollyReplayServer.exe'])
             self.assertEqual((bundle / 'Dolly.exe').read_bytes(), b'signed:Dolly.exe')
 
             # Missing signed binary must fail closed.

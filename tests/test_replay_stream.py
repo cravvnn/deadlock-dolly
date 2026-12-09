@@ -304,26 +304,31 @@ class ReplayStreamEndToEnd(unittest.TestCase):
         status = client.status()
         self.assertEqual((status['short_reads'], status['refused_seeks'], status['unexpected_calls']), (0, 0, 0))
 
-        # Pause queues nothing; step produces exactly what is asked.
+        # Pause queues idle keepalives so CDemoPlayer's lookahead stays fed; step discards
+        # unread keepalives and emits the requested replay ticks before resuming keepalives.
         client.pause()
         time.sleep(0.05)
         status = client.status()
         self.assertFalse(status['playing'])
-        self.assertEqual(status['unread_records'], 0)
+        self.assertGreaterEqual(status['unread_records'], 4)
         self.assertIn('paused', ring.header()['flags'])
         here = game.records[-1]['replay']
+        idle = game.take(1)[0]
+        self.assertEqual(idle['replay'], here)
+        self.assertTrue(idle['flags'] & rs.RECORD_FLAGS['idle'])
         client.step(2)
-        stepped = game.take(2)
-        self.assertEqual([r['replay'] for r in stepped], [here + 1, here + 2])
-        self.assertTrue(all(r['flags'] & rs.RECORD_FLAGS['step'] for r in stepped))
-        time.sleep(0.05)
-        self.assertIsNone(game.claim())
+        stepped = game.take(3)
+        self.assertEqual([r['replay'] for r in stepped[:2]], [here + 1, here + 2])
+        self.assertTrue(all(r['flags'] & rs.RECORD_FLAGS['step'] for r in stepped[:2]))
+        self.assertEqual(stepped[2]['replay'], here + 2)
+        self.assertTrue(stepped[2]['flags'] & rs.RECORD_FLAGS['idle'])
 
-        # Paused scrub: one seek record, then a single step to refresh the frame.
+        # Paused scrub: seek delivers the target tick (followed by idle keepalives), then a
+        # single step discards unread keepalives and advances one tick.
         client.seek(70000)
+        self.assertEqual(game.take(1)[0]['replay'], 70000)
         client.step(1)
-        scrub = game.take(2)
-        self.assertEqual([r['replay'] for r in scrub], [70000, 70001])
+        self.assertEqual(game.take(1)[0]['replay'], 70001)
 
         # Live filter re-sends the current tick under the new mask.
         reply = client.set_filter(rs.HIDE_TROOPERS | rs.HIDE_SOUL_ORBS)

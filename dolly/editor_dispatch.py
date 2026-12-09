@@ -3993,6 +3993,12 @@ def _dispatch(app, event, bridge, *, publish):
             raise ValueError("Choose a valid replay tick")
         if getattr(app, "preview_attach", False) or app.controller.status().get("playing"):
             raise ValueError("Pause the shot and detach the camera before seeking")
+        active = getattr(app.controller, "_fast_active", None)
+        if callable(active) and active():
+            # Fast Replay Engine: a timeline drag sends every tick; the stream keeps the
+            # newest one and the operation queue stays free.
+            app.controller.scrub_replay_tick(int(value))
+            return True
         _native_operation(app, "Seeking replay tick", lambda: app.controller.seek_replay_tick(int(value)), bridge)
     elif action == "focus_replay_player":
         from .replay_player_focus import ReplayPlayerUnavailable, ReplayPlayerDeferred

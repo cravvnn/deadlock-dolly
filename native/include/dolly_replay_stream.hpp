@@ -30,6 +30,12 @@ inline constexpr std::size_t kHeaderBytes = 4096;
 inline constexpr std::size_t kEnvelopeBytes = 24;
 inline constexpr std::size_t kStubNameOffset = 256;
 inline constexpr std::size_t kStubNameBytes = 512;
+// The served replay's file name: while the stream is attached the bridge reports it in place
+// of the stub the demo player opened.
+inline constexpr std::size_t kReplayNameOffset = 768;
+inline constexpr std::size_t kReplayNameBytes = 512;
+// Lock-step export: how long an empty ring is waited on before a stall record is handed out.
+inline constexpr std::uint32_t kLockstepWaitMicroseconds = 100000;
 inline constexpr std::uint32_t kNoTick = 0xffffffffu;
 // PBDEMS2 commands used by the stream.
 inline constexpr std::int32_t kDemPacket = 7;
@@ -51,6 +57,7 @@ enum RecordFlag : std::uint32_t {
     kRecordLoop = 1u << 1,
     kRecordStep = 1u << 2,
     kRecordFilter = 1u << 3,
+    kRecordIdle = 1u << 4,
 };
 
 // client_status values: the last swap gate result.
@@ -102,7 +109,8 @@ struct SharedHeader {
     std::atomic<std::uint32_t> unexpected_calls;
     unsigned char reserved0[kStubNameOffset - 140];
     char stub_name[kStubNameBytes];
-    unsigned char reserved1[kHeaderBytes - kStubNameOffset - kStubNameBytes];
+    char replay_name[kReplayNameBytes];
+    unsigned char reserved1[kHeaderBytes - kReplayNameOffset - kReplayNameBytes];
 };
 
 static_assert(sizeof(std::atomic<std::uint64_t>) == 8 && sizeof(std::atomic<std::uint32_t>) == 4,
@@ -141,6 +149,7 @@ static_assert(offsetof(SharedHeader, short_reads) == 128 &&
                   offsetof(SharedHeader, unexpected_calls) == 136,
               "stream buffer diagnostics");
 static_assert(offsetof(SharedHeader, stub_name) == kStubNameOffset, "stub name");
+static_assert(offsetof(SharedHeader, replay_name) == kReplayNameOffset, "replay name");
 
 struct Envelope {
     std::uint32_t total_bytes;
@@ -238,6 +247,12 @@ public:
     // Takes back the saved original buffer, or null if slot 0 already disposed of it.
     void* take_original() noexcept;
     bool closed() const noexcept { return closed_.load(std::memory_order_acquire); }
+    // While the ring carries kLockstepExport (and is not paused, closing or at the end), an
+    // empty ring is waited on for up to this long before a stall record is handed out, so a
+    // fixed-step export never renders a tick without its replay record.
+    void set_lockstep_wait(std::uint32_t microseconds) noexcept {
+        lockstep_wait_us_ = microseconds;
+    }
     void* original() const noexcept { return original_.load(std::memory_order_acquire); }
     const StreamCounters& counters() const noexcept { return counters_; }
     // The object the engine calls through.
@@ -278,6 +293,7 @@ private:
     std::uint32_t last_demo_tick_ = 0;
     std::atomic<void*> original_{nullptr};
     std::atomic<bool> closed_{true};
+    std::uint32_t lockstep_wait_us_ = kLockstepWaitMicroseconds;
     StreamCounters counters_;
 };
 
@@ -344,8 +360,16 @@ struct PollInputs {
 // Opens Local\DollyReplayRing_<pid> when the server creates it, swaps the stream in when the
 // gate passes, notices the engine releasing it, and unmaps the ring once nothing uses it.
 void poll(const PollInputs& in) noexcept;
-// The replay tick and time of the record the engine is reading, while the stream is in.
-bool active_clock(std::uint32_t& replay_tick, double& replay_time) noexcept;
+// The replay clock while the stream is in: the replay tick and time of the record the engine
+// is reading, whether the server holds the stream paused (the demo player keeps running and
+// reads stall records, so its own pause state does not say), and the served replay's name.
+struct ActiveClock {
+    std::uint32_t replay_tick = 0;
+    double replay_time = 0;
+    bool paused = false;
+    char replay_name[kReplayNameBytes] = {};
+};
+bool active_clock(ActiveClock& clock) noexcept;
 // Whether poll() has work: a mapped ring, or time to look for one.
 bool interested() noexcept;
 // Gives the original buffer back if the engine is paused on the stream (bridge teardown).

@@ -687,6 +687,13 @@ class DollyApp:
         self.app_settings = self._load_app_settings()
         self.allow_mod_overrides = tk.BooleanVar(value=self.app_settings.allow_mod_overrides)
         self.skip_game_mods = tk.BooleanVar(value=self.app_settings.skip_game_mods)
+        self.fast_replay_engine = tk.BooleanVar(value=self.app_settings.fast_replay_engine)
+        self.controller.fast_replay_enabled = self.app_settings.fast_replay_engine
+        self._fast_replay_panel = None
+        # Stub demos a crashed session left in game/citadel/dolly_stream_cache.
+        clean = getattr(self.controller, "clean_fast_replay_cache", None)
+        if self.app_settings.game_path and callable(clean):
+            clean(self.app_settings.game_path)
         # Retain the legacy variable for internal callers; every desktop page is available.
         self.full_editor = tk.BooleanVar(value=True)
         self.video_path = tk.StringVar(value=str(default_video_path(self.project.name,
@@ -1838,6 +1845,70 @@ class DollyApp:
             return
         self.status_text.set("The next launch will use stock assets only (installed mods skipped)." if enabled
                              else "The next launch will load installed mods as usual.")
+
+    def _save_fast_replay_engine(self):
+        enabled = bool(self.fast_replay_engine.get())
+        try:
+            self._commit_settings(fast_replay_engine=enabled)
+        except Exception as exc:
+            self.fast_replay_engine.set(self.app_settings.fast_replay_engine)
+            self._error("Save Fast Replay Engine preference", exc)
+            return
+        self.controller.fast_replay_enabled = enabled
+        self.status_text.set("The next replay you open uses the Fast Replay Engine (Beta)." if enabled
+                             else "Replays open with the game's own demo player.")
+
+    def _open_fast_replay_panel(self):
+        """The Fast Replay Engine's live controls: entity filters, loop region, stepping."""
+        from .ui.fast_replay_panel import FastReplayActions, FastReplayPanel
+        panel = getattr(self, "_fast_replay_panel", None)
+        if panel is not None and panel.exists():
+            panel.show()
+            return
+        controller = self.controller
+
+        def step(ticks):
+            project = self.project
+
+            def complete(result):
+                if self.project is project and project.keyframes:
+                    self._set_time(max(0, (result["tick"] - project.start_tick) / project.tick_rate))
+            self._submit("Stepping replay ticks", lambda: controller.step_replay_ticks(int(ticks)), complete)
+
+        actions = FastReplayActions(
+            set_filter=lambda mask: self._submit("Hiding replay entities",
+                                                 lambda: controller.set_replay_filter(mask)),
+            set_loop=lambda enabled, in_tick, out_tick: self._submit(
+                "Setting the replay loop", lambda: controller.set_replay_loop(enabled, in_tick, out_tick)),
+            step=step,
+            play_pause=lambda: self._submit("Toggling replay playback", controller.toggle_replay),
+            current_tick=lambda: controller.fast_replay_status().get("tick"))
+        self._fast_replay_panel = FastReplayPanel(self.root, actions, on_error=self._error)
+        self._fast_replay_panel.refresh(controller.fast_replay_status())
+
+    def _refresh_fast_replay_panel(self):
+        panel = getattr(self, "_fast_replay_panel", None)
+        if panel is None:
+            return
+        if not panel.exists():
+            self._fast_replay_panel = None
+            return
+        try:
+            panel.refresh(self.controller.fast_replay_status())
+        except Exception:  # noqa: BLE001 - a status read never breaks the poll
+            LOG.debug("Fast Replay Engine status unavailable", exc_info=True)
+
+    def _fast_scrub(self, shot_time):
+        """Dragging the shot timeline scrubs the streamed replay live."""
+        controller = self.controller
+        active = getattr(controller, "_fast_active", None)
+        if getattr(self, "playing", False) or not callable(active) or not active():
+            return
+        project = self.project
+        try:
+            controller.scrub_replay_tick(int(round(project.start_tick + float(shot_time) * project.tick_rate)))
+        except (RuntimeError, ValueError):
+            LOG.debug("Fast Replay Engine scrub skipped", exc_info=True)
 
     def _depth_toggled(self):
         # A depth master is a paired, render-paced export: capture exactly one
@@ -3724,6 +3795,7 @@ class DollyApp:
             protocol = "vconsole" if self.protocol.get() == "VConsole" else "netcon"
             native = self.camera_driver.get() == "Native (experimental)"
             mod_options = self._mod_launch_options()
+            self.controller.fast_replay_enabled = bool(self.fast_replay_engine.get())
             self._disable_external_input()
             self.attach_fields = None
             def start():
@@ -5264,6 +5336,7 @@ class DollyApp:
         if self.closed:
             return
         self._poll_collab()
+        self._refresh_fast_replay_panel()
         for kind, label, payload in self.operations.pending_events():
             if kind == "capture_hotkey":
                 self._handle_capture_hotkey(payload)
@@ -6995,6 +7068,8 @@ class DollyApp:
 
     def _slide(self, value):
         self.time_text.set(f"{float(value):.3f}".rstrip("0").rstrip("."))
+        if getattr(self, "dragging", False):
+            self._fast_scrub(float(value))
         if hasattr(self, "aspect_curve"):
             self.aspect_curve.set_current_time(float(value))
         if hasattr(self, "rotation_curve"):

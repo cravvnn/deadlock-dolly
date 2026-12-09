@@ -77,16 +77,22 @@ def same_replay_name(selected: str | os.PathLike[str], reported: str | None) -> 
     return actual in {expected, expected[:-4]}
 
 
+# The Fast Replay Engine's stub demos (dolly.fast_replay) are never replays to open.
+STREAM_STUB_PREFIX = "dolly_stream_"
+
+
 def discover_replays(folder: str | os.PathLike[str]) -> list[ReplayEntry]:
     """List local replay files without opening or parsing their binary content.
 
     Files removed during a Steam download/cleanup are skipped. Folder access
     errors propagate so the UI can explain them. No recursive disk scan occurs.
+    Fast Replay Engine stubs are left out even if one ends up in this folder.
     """
     directory = Path(folder).expanduser()
     entries = []
     for candidate in directory.iterdir():
-        if candidate.suffix.casefold() != ".dem":
+        if (candidate.suffix.casefold() != ".dem"
+                or candidate.name.casefold().startswith(STREAM_STUB_PREFIX)):
             continue
         try:
             if not candidate.is_file():

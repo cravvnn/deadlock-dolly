@@ -13,6 +13,7 @@ venv/
 *.exe
 !native/bin/win64/DollyGameAudio.exe
 !native/bin/win64/DollyReplayTracks.exe
+!native/bin/win64/DollyReplayServer.exe
 *.zip
 *.dem
 *.mp4

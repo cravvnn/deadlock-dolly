@@ -58,6 +58,7 @@ from .native_effects import compile_effects
 from .preload import PreloadMonitor
 from .replay_camera import ReplayCameraMonitor
 from .replay_warmup import ReplayWarmupMixin, seek_game_tick_offset
+from .fast_replay_control import FastReplayMixin
 from .stage_mode import StageModeMixin
 
 ROOT = application_root(Path(__file__).resolve().parents[1])
@@ -394,9 +395,12 @@ class StartupAcknowledgementRequired(PreloadUnavailableError):
     """The intro never began; ask the user to check the game's startup screen."""
 
 
-class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFlightMixin, GameUiHandoffMixin):
+class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFlightMixin, GameUiHandoffMixin):
     def __init__(self, log_callback=None):
         self._log_callback = log_callback
+        # Fast Replay Engine (beta): the GUI sets the switch; the session runs per opened replay.
+        self.fast_replay_enabled = False
+        self._fast = None
         self._session = None
         self._native_active = False
         self._native_manual = False
@@ -824,6 +828,18 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
 
     def _request(self, command, timeout=3.0, allow_error=False, completion_patterns=None,
                  allow_truncated=False):
+        if self._fast is not None and self._fast_routes(command):
+            # The stream owns the replay clock: its demo commands go to the server.
+            self._require_connection()
+            return self._fast_request(command, timeout=timeout, allow_error=allow_error,
+                                      completion_patterns=completion_patterns,
+                                      allow_truncated=allow_truncated)
+        return self._console_request(command, timeout=timeout, allow_error=allow_error,
+                                     completion_patterns=completion_patterns,
+                                     allow_truncated=allow_truncated)
+
+    def _console_request(self, command, timeout=3.0, allow_error=False, completion_patterns=None,
+                         allow_truncated=False):
         self._require_connection()
         self._silence_interface_cue(command)
         extra = {"allow_truncated": True} if allow_truncated else {}
@@ -913,6 +929,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
     def _require_demo(self, require_tick=True, *, timeout=3):
         if self._stage_map:
             return self._require_stage(require_tick, timeout=timeout)
+        if self._fast is not None and self._fast.attached:
+            return self._fast_demo(require_tick)
         # No arguments: demo_goto reports current playback position; it does
         # not seek. demo_info in the user's game prints file metadata instead.
         output = self._request("demo_goto", allow_error=True, timeout=timeout)
@@ -936,7 +954,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 result.update(tick=current["tick"], total_ticks=current.get("total_ticks"))
         if not result.get("playing"):
             raise RuntimeError("A local demo must be playing. Load the selected replay, then reconnect/probe.")
-        if not self._demo or not same_replay_name(self._demo, result.get("name")):
+        if not self._demo or not self._same_replay(result.get("name")):
             raise RuntimeError("The open replay is different from the local .dem chosen for this launch. Restart through Dolly with the intended file.")
         with self._state_lock:
             self._state["tick"] = int(result["tick"]) if result.get("tick") is not None else None
@@ -1748,7 +1766,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 raise
 
     def _finish_replay_startup(self, bridge, initial_frame, cancel_event):
-        self.load_replay()
+        # Only this automatic startup attaches the Fast Replay Engine's stream.
+        self.load_replay(fast=bridge is not None)
         self._message("Unlocker confirmed. Loading the selected replay…", startup_stage="loading_replay")
 
         def selected_replay():
@@ -1760,21 +1779,28 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 current = bridge.status()
                 if current.get("state") in ("fault", "unsupported"):
                     raise RuntimeError("Native camera failed while loading: " + str(current.get("message")))
-                if self._demo is None or not same_replay_name(self._demo, current.get("demo_name")):
+                if self._demo is None or not self._same_replay(current.get("demo_name")):
                     return None
                 if int(current.get("frame_count", 0)) <= initial_frame:
                     return None
             return info
 
-        self._startup_wait(selected_replay, "waiting for the selected replay", cancel_event)
-        # Both backends can render views at tick 0 while the first full
-        # entity update is still being reconstructed. A native view is
-        # camera readiness, not replay simulation readiness. Let that
-        # initial update advance before handing users a paused editor.
-        self._message("Replay detected. Waiting for it to begin playing before pausing…",
-                      startup_stage="loading_replay")
-        self._startup_wait(self._replay_begun, "waiting for the replay to begin playing",
-                           cancel_event, timeout=45)
+        def loaded():
+            self._startup_wait(selected_replay, "waiting for the selected replay", cancel_event)
+            # Both backends can render views at tick 0 while the first full
+            # entity update is still being reconstructed. A native view is
+            # camera readiness, not replay simulation readiness. Let that
+            # initial update advance before handing users a paused editor.
+            self._message("Replay detected. Waiting for it to begin playing before pausing…",
+                          startup_stage="loading_replay")
+            self._startup_wait(self._replay_begun, "waiting for the replay to begin playing",
+                               cancel_event, timeout=45)
+
+        loaded()
+        if self._fast is not None and not self._attach_fast_replay(cancel_event):
+            # The stream could not take over the stub: open the replay itself instead.
+            self.load_replay()
+            loaded()
         self._wait_replay_camera(bridge, cancel_event)
         self._request("demo_pause")
         self._message("Replay loaded and paused. Checking camera controls…", startup_stage="checking_camera")
@@ -1916,7 +1942,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._game_build = build
             self._startup_evidence["game_build"] = build
 
-    def load_replay(self):
+    def load_replay(self, *, fast=False):
         with self._op_lock:
             if self._stage_map:
                 raise RuntimeError("A live stage session cannot load a replay. Close this stage and open Replay mode instead.")
@@ -1924,6 +1950,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._recording_replay = None
             self._recording_warmup = None
             self.stop()
+            # A replay switch ends the previous stream before the next one names the same ring.
+            self._close_fast_replay()
             path = launcher._validate_demo(self._demo)
             if path is None:
                 raise RuntimeError("No replay was selected for this launch.")
@@ -1944,9 +1972,13 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     )
                 except Exception:  # noqa: BLE001 - best-effort undo before playdemo
                     LOG.warning("Could not undo debug view before loading replay", exc_info=True)
+            # Fast Replay Engine: play the stream's stub (in dolly_stream_cache, never in
+            # replays/); the real replay stays the session's identity.
+            stub = self._start_fast_replay(path) if fast else None
             # Source commands use forward slashes; _validate_demo rejects quotes,
-            # separators and line breaks before this trusted quoted argument.
-            command = 'playdemo "' + path.as_posix() + '"'
+            # separators and line breaks before this trusted quoted argument
+            # (FastReplay.start applies the same rule to the stub path).
+            command = 'playdemo "' + (stub or path).as_posix() + '"'
             self._invalidate_probe()
             self._replay_requested = True
             self._startup_evidence["replay_requested"] = str(path)
@@ -2089,6 +2121,10 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         path = launcher._validate_demo(self._demo)
         if path is None:
             raise RuntimeError("No replay was selected for this launch.")
+        if self._fast_active():
+            # The stream rebuilds any tick exactly; there is nothing to reload.
+            self._request("demo_pause")
+            return self._require_demo()
         self._remember_replay_header(path)
         self._remember_spectator_hero()
         if self._recorder_active():
@@ -2987,7 +3023,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 except (ConsoleError, ValueError, RuntimeError):
                     meta = None
                 if (isinstance(meta, dict) and meta.get("playing")
-                        and self._demo and same_replay_name(self._demo, meta.get("name"))):
+                        and self._demo and self._same_replay(meta.get("name"))):
                     meta_rate = meta.get("tick_rate")
                     if (isinstance(meta_rate, (int, float)) and not isinstance(meta_rate, bool)
                             and math.isfinite(meta_rate) and meta_rate > 0):
@@ -5007,6 +5043,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._refuse_replay_seek()
             if self.status().get("playing"):
                 raise RuntimeError("Pause shot playback before stepping the replay.")
+            if self._fast_active():
+                return self._fast_step(int(ticks))
             bridge = self._native_bridge()
             if not self._supports_native_flight():
                 raise RuntimeError("Tick stepping requires the native editor.")
@@ -5086,6 +5124,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             info = self._require_demo()
             if info.get("total_ticks") is not None and target >= int(info["total_ticks"]):
                 raise ValueError("The requested tick is beyond the replay.")
+            if self._fast_active():
+                return self._fast_seek_replay(int(target))
             bridge = self._native_bridge()
             if bridge is None or not self._supports_native_flight():
                 raise RuntimeError("Replay tick seeking requires the native editor.")
@@ -5242,6 +5282,9 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         but pin it explicitly so a user setting or a future default cannot break
         seeking, and restore the exact prior value afterward.
         """
+        if self._fast_active():
+            # The stream rebuilds the tick itself; demo_gototick never runs.
+            return self._fast_seek_tick(target)
         recorded = self._recorded_replay_build()
         if (recorded is not None and recorded < MIN_SAFE_SEEK_REPLAY_BUILD
                 and int(target) > 1):
@@ -5762,6 +5805,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     # Re-apply any heavy debug view deferred across recovery/prepare
                     # right before frames begin capturing or playback resumes.
                     self._resume_debug_view()
+                    if not frozen and self._fast_active() and self._recorder_active():
+                        self._begin_fast_export(project, start)
                     native.play()
                     if not frozen:
                         self._demo_speed_changed = True
@@ -5839,7 +5884,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
     def _require_native_demo(self, status, *, allow_idle=False):
         if self._stage_map:
             return self._require_native_stage(status, allow_idle=allow_idle)
-        if self._demo is None or not same_replay_name(self._demo, status.get("demo_name")):
+        if self._demo is None or not self._same_replay(status.get("demo_name")):
             raise RuntimeError("Native camera replay identity changed. Camera playback stopped; restart the intended replay through Dolly.")
         disallowed = ("fault", "unsupported", "starting") if allow_idle else ("fault", "unsupported", "starting", "probe", "stopped")
         if status.get("state") in disallowed:
@@ -5981,6 +6026,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
 
 
     def _finish_native_playback(self, *, return_to_flight=False):
+        self._end_fast_export()
         if getattr(self, "_player_capture_pending", False):
             bridge = self._native_bridge()
             if bridge is not None:
@@ -6537,6 +6583,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         return float(speed)
 
     def stop(self, *, preserve_layers=False, preserve_speed=False, reset_speed=False):
+        self._end_fast_export()
         hud_error = self._halt(native_action="release")
         if not preserve_layers:
             self._recording_warmup = None
@@ -6620,6 +6667,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         self._recording_warmup = None
         self._recording_pending = False
         self._release_replay_camera()
+        self._close_fast_replay()
         bridge = self._native_bridge()
         close_media = getattr(bridge, "_close_media", None)
         if callable(close_media):
@@ -6698,6 +6746,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     raise RuntimeError('The previous camera worker is still stopping. Wait a moment and retry.')
             self._thread = None
             self._release_replay_camera()
+            self._close_fast_replay()
             if self._follow_monitor is not None:
                 try:
                     self._follow_monitor.close()

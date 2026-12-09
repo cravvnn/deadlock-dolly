@@ -19,6 +19,7 @@ def build_library(app):
         session_mode=app.session_mode,
         stage_map=app.stage_map,
         skip_game_mods=getattr(app, "skip_game_mods", None),
+        fast_replay_engine=getattr(app, "fast_replay_engine", None),
     )
     commands = LibraryActions(
         browse_demo=app._browse_demo,
@@ -39,6 +40,8 @@ def build_library(app):
         stop_session=lambda: app._session_operation("Stopping", app.controller.stop),
         save_as=lambda: app.save(save_as=True),
         save_skip_game_mods=getattr(app, "_save_skip_game_mods", None),
+        save_fast_replay_engine=getattr(app, "_save_fast_replay_engine", None),
+        open_fast_replay_panel=getattr(app, "_open_fast_replay_panel", None),
     )
     view = LibraryPage(app.setup_tab, state, commands)
     app.library_view = view
@@ -54,6 +57,7 @@ def build_library(app):
     app.capture_hotkey_checkboxes.append(view.stage_capture_toggle)
     app.stage_map_combo = view.stage_map_combo
     app.skip_game_mods_toggle = view.skip_game_mods_toggle
+    app.fast_replay_toggle = view.fast_replay_toggle
     app._build_advanced_startup()
 
 

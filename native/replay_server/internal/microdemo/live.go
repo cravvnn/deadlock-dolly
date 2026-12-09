@@ -82,8 +82,9 @@ type Live struct {
 	src      *source
 	t        uint32
 	replay   uint32
-	stub     *StubInfo
-	needSync bool
+	stub       *StubInfo
+	needSync   bool
+	attachSync bool
 	// deltaSync is LiveOptions.DeltaAttach.
 	deltaSync bool
 }
@@ -100,6 +101,7 @@ type LiveSnapshot struct {
 	clientHide index.Mask
 	pending    [][]byte
 	needSync   bool
+	attachSync bool
 }
 
 type capture struct{ recs []Record }
@@ -269,6 +271,7 @@ func (l *Live) Attach(handed uint32) error {
 	// first Next unless a Seek supersedes it. The sync is a non-delta frame: it does not
 	// depend on which stub frame the client last applied before the buffer swap.
 	l.needSync = true
+	l.attachSync = true
 	l.src.close()
 	src, err := l.w.source(l.replay + 1)
 	if err != nil {
@@ -297,7 +300,7 @@ func (l *Live) Next() (Record, bool, error) {
 		return Record{}, false, nil
 	}
 	if l.needSync {
-		r, err := l.Seek(l.replay+1, false, !l.deltaSync)
+		r, err := l.Seek(l.replay+1, false, l.attachSync && !l.deltaSync)
 		return r, err == nil, err
 	}
 	l.t++
@@ -309,6 +312,18 @@ func (l *Live) Next() (Record, bool, error) {
 	return r, err == nil, err
 }
 
+// Idle produces one keepalive tick at the current replay tick: net_Tick and an empty
+// entity delta (plus any pending post-seek particles), matching the stub's idle window so
+// CDemoPlayer's lookahead stays fed while entities hold still.
+func (l *Live) Idle() (Record, error) {
+	l.t++
+	if err := l.w.idle(l.t, l.replay); err != nil {
+		return Record{}, err
+	}
+	l.needSync = true
+	return l.take()
+}
+
 // Seek produces a record that moves the client to replay tick to. snap bumps the
 // interpolation frame of moved entities so they do not slide. full sends a non-delta
 // frame, which the client applies whatever frame it holds.
@@ -317,6 +332,7 @@ func (l *Live) Seek(to uint32, snap, full bool) (Record, error) {
 		to = l.w.ix.LastTick
 	}
 	l.needSync = false
+	l.attachSync = false
 	l.src.close()
 	l.t++
 	if err := l.w.jump(l.t, to, snap, full); err != nil {
@@ -342,7 +358,7 @@ func (l *Live) Snapshot() *LiveSnapshot {
 	w := l.w
 	return &LiveSnapshot{T: l.t, Replay: l.replay, lastServer: w.lastServer, held: w.held,
 		client: w.client.Snapshot(), parts: w.parts.Clone(), tmpl: w.tmpl, clientHide: w.clientHide,
-		pending: slices.Clone(w.pending), needSync: l.needSync}
+		pending: slices.Clone(w.pending), needSync: l.needSync, attachSync: l.attachSync}
 }
 
 // Rewind returns the stream to a snapshot: the records produced after it were discarded
@@ -360,7 +376,7 @@ func (l *Live) Rewind(s *LiveSnapshot) error {
 	w.parts = s.parts.Clone()
 	w.lastServer, w.held, w.tmpl, w.clientHide = s.lastServer, s.held, s.tmpl, s.clientHide
 	w.pending = slices.Clone(s.pending)
-	l.t, l.replay, l.needSync = s.T, s.Replay, s.needSync
+	l.t, l.replay, l.needSync, l.attachSync = s.T, s.Replay, s.needSync, s.attachSync
 	src, err := w.source(l.replay + 1)
 	if err != nil {
 		return err

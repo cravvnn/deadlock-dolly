@@ -23,6 +23,7 @@ DLL_RELATIVE = Path("bin/win64/DollyNative.dll")
 AUDIO_RELATIVE = Path("bin/win64/DollyGameAudio.exe")
 REPLAY_INDEX_RELATIVE = Path("bin/win64/DollyReplayIndex.exe")
 REPLAY_TRACKS_RELATIVE = Path("bin/win64/DollyReplayTracks.exe")
+REPLAY_SERVER_RELATIVE = Path("bin/win64/DollyReplayServer.exe")
 REQUIRED_EXPORTS = {
     "CreateInterface", "DollyNativeProtocolVersion",
     "DollyAtomicExchange32", "DollyAtomicExchange64", "DollyAtomicCompareExchange32",
@@ -118,6 +119,16 @@ def runtime_files(root: Path) -> tuple[list[tuple[Path, Path]], dict]:
         if not notice.is_file():
             raise ValueError('Replay track reader license notice is missing')
         files.append((notice, Path('replay_tracks/THIRD_PARTY_NOTICES.txt')))
+    # The Fast Replay Engine's live replay server: optional and append-only like the readers.
+    if info.get('replay_server_sha256'):
+        server = native / REPLAY_SERVER_RELATIVE
+        if not server.is_file() or server.is_symlink() or sha256(server) != info['replay_server_sha256']:
+            raise ValueError('Replay server does not match its build metadata hash')
+        files.append((server, REPLAY_SERVER_RELATIVE))
+        notice = native / 'replay_server/THIRD_PARTY_NOTICES.txt'
+        if not notice.is_file():
+            raise ValueError('Replay server license notice is missing')
+        files.append((notice, Path('replay_server/THIRD_PARTY_NOTICES.txt')))
     for profile in sorted((native / "profiles").glob("*.json")):
         if not profile.is_file() or profile.is_symlink():
             raise ValueError("Unsafe native build profile")
@@ -289,6 +300,9 @@ def build_native(root: Path = ROOT) -> dict:
     tracks = native / REPLAY_TRACKS_RELATIVE
     if tracks.is_file():
         info['replay_tracks_sha256'] = sha256(tracks)
+    server = native / REPLAY_SERVER_RELATIVE
+    if server.is_file():
+        info['replay_server_sha256'] = sha256(server)
     metadata.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     return info
 

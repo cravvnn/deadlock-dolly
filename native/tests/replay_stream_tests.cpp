@@ -1,11 +1,13 @@
 #include "dolly_replay_stream.hpp"
 
+#include <chrono>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <new>
+#include <thread>
 #include <vector>
 
 using namespace dolly::replay_stream;
@@ -226,6 +228,42 @@ static void test_stall_records() {
     REQUIRE(ring.write(64042, 6, 45, 8));
     REQUIRE(engine_read(object).tick == 45);
     REQUIRE(ring.header->handed_server_tick.load() == 64042);
+}
+
+static void test_lockstep_wait() {
+    TestRing ring(4096);
+    std::memcpy(ring.header->replay_name, "match.dem", sizeof("match.dem"));
+    REQUIRE(std::strcmp(ring.header->replay_name, "match.dem") == 0);
+    ring.header->state_flags = kServerReady | kArmed | kStreamAttached | kLockstepExport;
+    StreamBuffer buffer;
+    buffer.set_lockstep_wait(2000000);
+    buffer.arm(RingReader(ring.header, ring.size), nullptr, 40);
+    void* object = buffer.object();
+    // A record that arrives while the engine waits is handed out instead of a stall.
+    std::thread late([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        ring.write(64041, 5, 41, 8);
+    });
+    ReadRecord first = engine_read(object);
+    late.join();
+    REQUIRE(first.tick == 41 && first.size == 8);
+    REQUIRE(ring.header->stall_count.load() == 0);
+    // Nothing arrives: a stall once the wait runs out.
+    buffer.set_lockstep_wait(5000);
+    const auto started = std::chrono::steady_clock::now();
+    ReadRecord stall = engine_read(object);
+    REQUIRE(stall.size == 2 && stall.tick == 42);
+    REQUIRE(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(4));
+    REQUIRE(ring.header->stall_count.load() == 1);
+    // Paused, or not exporting: no wait at all.
+    buffer.set_lockstep_wait(2000000);
+    ring.header->state_flags.fetch_or(kPaused);
+    const auto paused_at = std::chrono::steady_clock::now();
+    REQUIRE(engine_read(object).size == 2);
+    ring.header->state_flags.fetch_and(~std::uint32_t(kPaused | kLockstepExport));
+    REQUIRE(engine_read(object).size == 2);
+    REQUIRE(std::chrono::steady_clock::now() - paused_at < std::chrono::milliseconds(500));
+    REQUIRE(ring.header->stall_count.load() == 3);
 }
 
 static void test_scalar_slots() {
@@ -475,6 +513,7 @@ int main() {
     test_wrap_around_through_slots();
     test_seek_discards_only_unread();
     test_stall_records();
+    test_lockstep_wait();
     test_scalar_slots();
     test_gate_swap_and_teardown();
     if (gFailures) {

@@ -32,6 +32,8 @@ HEADER_BYTES = 4096
 ENVELOPE = struct.Struct('<6I')
 STUB_NAME_OFFSET = 256
 STUB_NAME_BYTES = 512
+REPLAY_NAME_OFFSET = 768
+REPLAY_NAME_BYTES = 512
 
 # name -> (offset, struct format)
 HEADER = {
@@ -74,7 +76,7 @@ FLAGS = {
     'at_end': 1 << 6,
     'armed': 1 << 7,
 }
-RECORD_FLAGS = {'seek': 1, 'loop': 2, 'step': 4, 'filter': 8}
+RECORD_FLAGS = {'seek': 1, 'loop': 2, 'step': 4, 'filter': 8, 'idle': 16}
 NO_TICK = 0xFFFFFFFF
 
 # Class masks accepted by set_filter (native/replay_server/internal/index/filter.go).
@@ -153,11 +155,15 @@ class RingView:
         out['active_replay_time'] = struct.unpack('<f', struct.pack('<I', out['active_replay_time_bits']))[0]
         out['tick_interval'] = struct.unpack('<f', struct.pack('<I', out['tick_interval_bits']))[0]
         out['stub_name'] = self.stub_name()
+        out['replay_name'] = self._text(REPLAY_NAME_OFFSET, REPLAY_NAME_BYTES)
         out['client_gate'] = replay_stream_gate(out['client_status'])
         return out
 
     def stub_name(self) -> str:
-        raw = self._c.string_at(self.address + STUB_NAME_OFFSET, STUB_NAME_BYTES)
+        return self._text(STUB_NAME_OFFSET, STUB_NAME_BYTES)
+
+    def _text(self, offset: int, size: int) -> str:
+        raw = self._c.string_at(self.address + offset, size)
         return raw.split(b'\0', 1)[0].decode('utf-8', 'replace')
 
     def read(self, position: int, size: int) -> bytes:

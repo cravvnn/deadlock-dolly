@@ -46,6 +46,11 @@ STAGE_INFO = ("Open a live map with no replay. Place characters and props, "
               "author a camera path and record inside Deadlock.")
 STAGE_DRIVER_NOTE = "Stage mode needs the Native camera driver."
 SKIP_MODS_LABEL = "Skip game mods (vanilla assets)"
+FAST_REPLAY_LABEL = "Fast Replay Engine (Beta)"
+FAST_REPLAY_INFO = ("Open replays through Dolly's live replay stream: instant seeks and scrubbing, "
+                    "frame steps, loop regions, hiding troopers, neutrals or soul orbs, and "
+                    "lock-step export. Applies the next time a replay opens; unsupported game "
+                    "builds open the replay the usual way.")
 SKIP_MODS_INFO = ("Launch Deadlock with stock assets only, ignoring installed mods and addons. "
                   "Helpful when a map or skin mod crashes replay loading.")
 # (id, switch label, START sticker title)
@@ -79,6 +84,8 @@ class LibraryState:
     stage_map: tk.Variable | None = None
     # "Skip game mods (vanilla assets)"; the page makes its own when absent.
     skip_game_mods: tk.Variable | None = None
+    # "Fast Replay Engine (Beta)"; the page makes its own when absent.
+    fast_replay_engine: tk.Variable | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +108,8 @@ class LibraryActions:
     stop_session: Callable[..., object]
     save_as: Callable[..., object]
     save_skip_game_mods: Callable[..., object] | None = None
+    save_fast_replay_engine: Callable[..., object] | None = None
+    open_fast_replay_panel: Callable[..., object] | None = None
 
 
 class LibraryPage:
@@ -161,6 +170,8 @@ class LibraryPage:
         state.demo_path.trace_add("write", update_name)
         update_name()
         self.library_capture_toggle = _capture_row(page, selected.body, state, commands)
+        self.fast_replay_engine, self.fast_replay_toggle, self.fast_replay_controls = _fast_replay_row(
+            page, self.library_capture_toggle.master, state, commands)
 
         # The table's last row keeps 10 px under its text, so the card closes 10 px
         # below the table (20 px below the text, as in the design).
@@ -437,6 +448,22 @@ def _capture_row(page, parent, state, commands):
     toggle.grid(row=0, column=0)
     InfoIcon(capture, CAPTURE_INFO, page=page).grid(row=0, column=1, padx=(px(s, 5), 0))
     return toggle
+
+
+def _fast_replay_row(page, row, state, commands):
+    """The Fast Replay Engine switch and its Controls button, at the right of the capture row."""
+    s = page.scale
+    variable = (state.fast_replay_engine if state.fast_replay_engine is not None
+                else tk.BooleanVar(page, value=False))
+    row.columnconfigure(2, weight=1)
+    toggle = ttk.Checkbutton(row, text=FAST_REPLAY_LABEL, variable=variable,
+                             command=commands.save_fast_replay_engine or (lambda: None))
+    toggle.grid(row=0, column=3, sticky="e")
+    InfoIcon(row, FAST_REPLAY_INFO, page=page).grid(row=0, column=4, padx=(px(s, 5), 0))
+    controls = KitButton(row, text="Controls", command=commands.open_fast_replay_panel or (lambda: None),
+                         width=75)
+    controls.grid(row=0, column=5, padx=(px(s, 10), 0))
+    return variable, toggle, controls
 
 
 def _button_width(widget, s) -> int:

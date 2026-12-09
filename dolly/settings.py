@@ -57,6 +57,9 @@ class AppSettings:
     # Launch with stock assets only. Persisted in library.json, not settings.json,
     # so older Dolly copies can still read the shared settings file.
     skip_game_mods: bool = False
+    # Fast Replay Engine (beta): open replays through the live replay stream. Kept in
+    # library.json beside skip_game_mods for the same reason.
+    fast_replay_engine: bool = False
     nvidia_dlss: bool = False
     discord_presence: bool = True
     migration_warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
@@ -77,6 +80,8 @@ class AppSettings:
             raise ValueError("allow_mod_overrides must be a boolean.")
         if type(self.skip_game_mods) is not bool:
             raise ValueError("skip_game_mods must be a boolean.")
+        if type(self.fast_replay_engine) is not bool:
+            raise ValueError("fast_replay_engine must be a boolean.")
         if type(self.nvidia_dlss) is not bool:
             raise ValueError("nvidia_dlss must be a boolean.")
         if type(self.discord_presence) is not bool:
@@ -205,6 +210,8 @@ def _library_values(raw: dict) -> dict:
         values["stage_map"] = raw["stage_map"]
     if type(raw.get("skip_game_mods")) is bool:
         values["skip_game_mods"] = raw["skip_game_mods"]
+    if type(raw.get("fast_replay_engine")) is bool:
+        values["fast_replay_engine"] = raw["fast_replay_engine"]
     for name in COLLAB_PREF_FIELDS:
         if name in raw and _valid_collab_pref(name, raw[name]):
             values[name] = raw[name]
@@ -399,6 +406,20 @@ def save_skip_game_mods(enabled: bool, path: str | os.PathLike[str] | None = Non
     if type(enabled) is not bool:
         raise ValueError("skip_game_mods must be a boolean.")
     _save_library_state({"skip_game_mods": enabled}, path)
+
+
+def load_fast_replay_engine(path: str | os.PathLike[str] | None = None) -> bool:
+    """Saved "Fast Replay Engine (Beta)" choice; off when missing or invalid."""
+    target = Path(path) if path is not None else library_state_path()
+    value = _read_library_state(target).get("fast_replay_engine")
+    return value if type(value) is bool else False
+
+
+def save_fast_replay_engine(enabled: bool, path: str | os.PathLike[str] | None = None) -> None:
+    """Atomically save the Fast Replay Engine choice beside the settings file."""
+    if type(enabled) is not bool:
+        raise ValueError("fast_replay_engine must be a boolean.")
+    _save_library_state({"fast_replay_engine": enabled}, path)
 
 
 def load_replay_sort(path: str | os.PathLike[str] | None = None) -> str:
@@ -597,8 +618,12 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> AppSettings:
 
 def _with_library_prefs(settings: AppSettings, target: Path) -> AppSettings:
     """Overlay the preferences kept in library.json beside ``target``."""
-    skip = load_skip_game_mods(target.parent / "library.json")
-    return replace(settings, skip_game_mods=skip) if skip != settings.skip_game_mods else settings
+    library = target.parent / "library.json"
+    skip = load_skip_game_mods(library)
+    fast = load_fast_replay_engine(library)
+    if skip == settings.skip_game_mods and fast == settings.fast_replay_engine:
+        return settings
+    return replace(settings, skip_game_mods=skip, fast_replay_engine=fast)
 
 
 # Settings files whose last load failed with an I/O error in this process.
@@ -696,6 +721,8 @@ def save_settings(
         library = target.parent / "library.json"
         if load_skip_game_mods(library) != settings.skip_game_mods:
             save_skip_game_mods(settings.skip_game_mods, library)
+        if load_fast_replay_engine(library) != settings.fast_replay_engine:
+            save_fast_replay_engine(settings.fast_replay_engine, library)
     finally:
         if temporary is not None:
             try:

@@ -15,7 +15,7 @@ func newRing(t *testing.T, capacity uint64) *Ring {
 	t.Helper()
 	words := make([]uint64, Size(capacity)/8)
 	mem := unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), len(words)*8)
-	r, err := Init(mem, capacity, Meta{TickIntervalBits: 0x3c800000, TotalTicks: 1000, ServerPID: 7, StubBaseTick: 64000, StubName: "stub.dem"})
+	r, err := Init(mem, capacity, Meta{TickIntervalBits: 0x3c800000, TotalTicks: 1000, ServerPID: 7, StubBaseTick: 64000, StubName: "stub.dem", ReplayName: "match.dem"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +41,9 @@ func TestLayout(t *testing.T) {
 	}
 	if string(m[256:264]) != "stub.dem" || m[264] != 0 {
 		t.Fatal("stub name")
+	}
+	if string(m[768:777]) != "match.dem" || m[777] != 0 {
+		t.Fatal("replay name")
 	}
 	want := map[string]int{"write_pos": offWritePos, "read_pos": offReadPos, "ring_generation": offRingGeneration,
 		"cancel_generation": offCancelGeneration, "handed_server_tick": offHandedServerTick,

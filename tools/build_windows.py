@@ -35,6 +35,7 @@ SIGNABLE_FILES = (
     "_internal/native/bin/win64/DollyGameAudio.exe",
     "_internal/native/bin/win64/DollyReplayIndex.exe",
     "_internal/native/bin/win64/DollyReplayTracks.exe",
+    "_internal/native/bin/win64/DollyReplayServer.exe",
 )
 
 NATIVE_HASH_FIELDS = {
@@ -42,6 +43,7 @@ NATIVE_HASH_FIELDS = {
     "_internal/native/bin/win64/DollyGameAudio.exe": "game_audio_sha256",
     "_internal/native/bin/win64/DollyReplayIndex.exe": "replay_index_sha256",
     "_internal/native/bin/win64/DollyReplayTracks.exe": "replay_tracks_sha256",
+    "_internal/native/bin/win64/DollyReplayServer.exe": "replay_server_sha256",
 }
 
 

@@ -61,6 +61,10 @@ const (
 	DefaultCapacity = 8 << 20
 	StubNameOffset  = 256
 	StubNameBytes   = 512
+	// The served replay's file name, so the game reports the real replay while the
+	// stream is attached (its demo player only knows the stub).
+	ReplayNameOffset = 768
+	ReplayNameBytes  = 512
 )
 
 // Header field offsets.
@@ -112,6 +116,7 @@ const (
 	RecordLoop   uint32 = 1 << 1
 	RecordStep   uint32 = 1 << 2
 	RecordFilter uint32 = 1 << 3
+	RecordIdle   uint32 = 1 << 4
 )
 
 // NoTick marks an unset tick field.
@@ -134,6 +139,7 @@ type Meta struct {
 	ServerPID        uint32
 	StubBaseTick     uint32
 	StubName         string
+	ReplayName       string
 }
 
 // ErrFull reports a ring without room for a record.
@@ -159,6 +165,9 @@ func Init(mem []byte, capacity uint64, meta Meta) (*Ring, error) {
 	if len(meta.StubName) >= StubNameBytes {
 		return nil, errors.New("ipc: stub name too long")
 	}
+	if len(meta.ReplayName) >= ReplayNameBytes {
+		return nil, errors.New("ipc: replay name too long")
+	}
 	clear(mem[:HeaderBytes])
 	le := binary.LittleEndian
 	le.PutUint32(mem[offVersion:], Version)
@@ -174,6 +183,7 @@ func Init(mem []byte, capacity uint64, meta Meta) (*Ring, error) {
 	le.PutUint32(mem[offHandedDemoTick:], NoTick)
 	le.PutUint32(mem[offAttachDemoTick:], NoTick)
 	copy(mem[StubNameOffset:], meta.StubName)
+	copy(mem[ReplayNameOffset:], meta.ReplayName)
 	r := &Ring{mem: mem, cap: capacity}
 	// The magic goes last so a reader never sees a half-formatted header.
 	copy(mem[offMagic:offMagic+8], Magic)

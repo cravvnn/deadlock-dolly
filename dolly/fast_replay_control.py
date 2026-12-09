@@ -1,0 +1,294 @@
+"""Controller side of the Fast Replay Engine (beta).
+
+The controller keeps its classic replay path. These methods start a ``FastReplay`` session
+when a replay is opened with the setting on, attach it once the stub demo is paused, and
+then send the replay clock to the stream: demo console commands are carried out by the
+server, replay status comes from the shared ring, and seeks, steps, scrubs, loops, entity
+filters and lock-step export use the server's controls. Any failure before the stream is
+attached closes the session and opens the replay the classic way.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import time
+
+from .demo_packets import packet_index
+from .fast_replay import (FILTER_MASK, FastReplay, FastReplayError, clean_stale_stubs,
+                          split_commands, stream_cache_dir, unavailable_reason)
+from .replays import same_replay_name
+
+LOG = logging.getLogger("dolly")
+
+# Ticks stepped past the shot's last tick during a lock-step export, so the last frames
+# never wait on a record the shot does not reach.
+EXPORT_MARGIN_TICKS = 128
+
+
+class FastReplayMixin:
+    """Mixed into ``Controller``; every method runs with the controller's own state."""
+
+    _fast = None
+    fast_replay_enabled = False
+
+    # Session ---------------------------------------------------------------------------
+
+    def _fast_active(self) -> bool:
+        fast = self._fast
+        return fast is not None and fast.attached
+
+    def _same_replay(self, name) -> bool:
+        """The opened replay, or (while the stream session runs) its stub demo."""
+        if self._demo is not None and same_replay_name(self._demo, name):
+            return True
+        fast = self._fast
+        return fast is not None and fast.matches(name)
+
+    def _game_path(self):
+        return (getattr(self, "_launch_attempt", None) or {}).get("game_path") or None
+
+    def _fast_note(self, **values):
+        evidence = self._startup_evidence.setdefault("fast_replay", {})
+        evidence.update(values)
+
+    def _start_fast_replay(self, path):
+        """Start the stream for ``path``; returns the stub to ``playdemo``, or None."""
+        self._close_fast_replay()
+        if (not self.fast_replay_enabled or self._stage_map or self._session is None
+                or self._native_bridge() is None):
+            # The bridge inside the game swaps the stream in; without it, the classic path.
+            if self.fast_replay_enabled:
+                self._fast_note(enabled=True, used=False, reason="The native camera bridge is not running.")
+            return None
+        game_path = self._game_path()
+        reason = unavailable_reason(game_path)
+        if reason:
+            LOG.info("Fast Replay Engine not used: %s", reason)
+            self._fast_note(enabled=True, used=False, reason=reason)
+            return None
+        index = packet_index(path)
+        fast = FastReplay(path, game_pid=self._session.pid, stub_dir=stream_cache_dir(game_path),
+                          total_ticks=index.total_ticks if index is not None else None)
+        started = time.perf_counter()
+        try:
+            stub = fast.start()
+        except (FastReplayError, OSError) as exc:
+            fast.close()
+            LOG.warning("Fast Replay Engine could not start; opening the replay classically: %s", exc)
+            self._fast_note(enabled=True, used=False, reason=str(exc))
+            return None
+        self._fast = fast
+        self._fast_note(enabled=True, used=True, stub=str(stub),
+                        index_ms=fast.info.get("index_ms"),
+                        start_ms=round((time.perf_counter() - started) * 1000.0, 1))
+        return stub
+
+    def _close_fast_replay(self):
+        fast, self._fast = self._fast, None
+        if fast is None:
+            return
+        try:
+            fast.close()
+        except Exception:  # noqa: BLE001 - teardown must finish
+            LOG.warning("Fast Replay Engine teardown failed", exc_info=True)
+
+    def clean_fast_replay_cache(self, game_path=None):
+        """Remove stub demos left by games that have exited."""
+        game_path = game_path or self._game_path()
+        if not game_path:
+            return []
+        try:
+            return clean_stale_stubs(stream_cache_dir(game_path))
+        except (OSError, ValueError):
+            return []
+
+    def _attach_fast_replay(self, cancel_event=None) -> bool:
+        """Swap the stream in under the paused stub; False means open classically instead."""
+        fast = self._fast
+        if fast is None:
+            return False
+        self._message("Attaching the Fast Replay Engine…", startup_stage="loading_replay")
+        started = time.perf_counter()
+        try:
+            fast.attach(pause=lambda: self._console_request("demo_pause"),
+                        resume=lambda: self._console_request("demo_resume"),
+                        cancelled=cancel_event.is_set if cancel_event is not None else None)
+        except FastReplayError as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                self._close_fast_replay()
+                raise RuntimeError("Replay loading was cancelled.") from exc
+            LOG.warning("Fast Replay Engine did not attach; opening the replay classically: %s", exc)
+            self._fast_note(used=False, reason=str(exc))
+            self._close_fast_replay()
+            return False
+        self._fast_note(attached=True, attach_ms=round((time.perf_counter() - started) * 1000.0, 1))
+        return True
+
+    # Console and status ----------------------------------------------------------------
+
+    def _fast_routes(self, command) -> bool:
+        fast = self._fast
+        return (fast is not None and any(FastReplay.handles(piece) for piece in split_commands(command))
+                and fast.attached)
+
+    def _fast_request(self, command, **options):
+        """Run a console line whose demo commands go to the stream, in order."""
+        fast = self._fast
+        outputs, pending = [], []
+
+        def flush():
+            if pending:
+                outputs.append(self._console_request("; ".join(pending), **options))
+                pending.clear()
+
+        for piece in split_commands(command):
+            if FastReplay.handles(piece):
+                flush()
+                try:
+                    outputs.append(fast.run(piece))
+                except FastReplayError as exc:
+                    if not options.get("allow_error"):
+                        raise RuntimeError(str(exc)) from exc
+                    outputs.append(str(exc))
+            else:
+                pending.append(piece)
+        flush()
+        output = "".join(outputs)
+        self._last_output[command.split(";", 1)[0][:160]] = output[-32000:]
+        return output
+
+    def _fast_demo(self, require_tick=True):
+        """``_require_demo`` from the stream: the real replay's name, tick and length."""
+        try:
+            result = self._fast.current()
+        except FastReplayError as exc:
+            raise RuntimeError(str(exc)) from exc
+        with self._state_lock:
+            self._state["tick"] = int(result["tick"])
+            self._state["total_ticks"] = result.get("total_ticks")
+        return result
+
+    def fast_replay_status(self) -> dict:
+        """What the replay controls show: whether the stream runs and its live settings."""
+        fast = self._fast
+        if fast is None:
+            evidence = (self._startup_evidence or {}).get("fast_replay") or {}
+            return {"active": False, "enabled": bool(self.fast_replay_enabled),
+                    "reason": evidence.get("reason")}
+        active = fast.attached
+        status = {"active": active, "enabled": True, "hide_mask": fast.hide_mask,
+                  "loop_enabled": fast.loop[0], "loop_in": fast.loop[1], "loop_out": fast.loop[2],
+                  "exporting": fast.exporting, "total_ticks": fast.total_ticks}
+        if active:
+            try:
+                status.update(tick=fast.current()["tick"], paused=fast.paused)
+            except FastReplayError:
+                pass
+        return status
+
+    def _require_fast(self):
+        if self._stage_map:
+            raise RuntimeError("A live stage has no replay to control.")
+        fast = self._fast
+        if fast is None or not fast.attached:
+            raise RuntimeError("The Fast Replay Engine is not running for this replay.")
+        return fast
+
+    # Replay controls -------------------------------------------------------------------
+
+    def scrub_replay_tick(self, tick):
+        """Live scrub: send the newest tick to the stream without waiting for it."""
+        if isinstance(tick, bool) or not isinstance(tick, (int, float)) or not math.isfinite(tick):
+            raise ValueError("Choose a valid replay tick.")
+        fast = self._require_fast()
+        try:
+            fast.scrub(int(tick))
+        except FastReplayError as exc:
+            raise RuntimeError(str(exc)) from exc
+        return {"tick": int(tick), "queued": True}
+
+    def _fast_seek_replay(self, target):
+        fast = self._fast
+        started = time.perf_counter()
+        try:
+            actual = fast.seek(int(target))
+        except FastReplayError as exc:
+            raise RuntimeError(str(exc)) from exc
+        elapsed = round((time.perf_counter() - started) * 1000.0, 1)
+        self._last_seek_details = {"target_tick": int(target), "actual_tick": actual, "verified": True,
+                                   "elapsed_ms": elapsed, "engine": "fast_replay", "corrections": []}
+        self._message(f"Replay tick {actual} ({elapsed:.0f} ms, Fast Replay Engine).")
+        return dict(self._fast_demo(), tick=actual)
+
+    def _fast_step(self, ticks):
+        fast = self._fast
+        try:
+            before = fast.current()["tick"]
+            if not fast.paused:
+                fast.pause()
+                before = fast.current()["tick"]
+            tick = fast.step(int(ticks))
+        except FastReplayError as exc:
+            raise RuntimeError(str(exc)) from exc
+        moved = tick - before
+        self._message(f"Replay tick {tick}: moved {moved:+d} ticks.")
+        return {"tick": tick, "requested_tick": before + int(ticks), "moved_ticks": moved}
+
+    def _fast_seek_tick(self, target):
+        """``_seek_tick`` on the stream: pause, seek and report it verified."""
+        fast = self._fast
+        self._recording_replay = None
+        self._recording_warmup = None
+        self._check_position_cancelled()
+        started = time.perf_counter()
+        try:
+            fast.pause()
+            actual = fast.seek(int(target))
+        except FastReplayError as exc:
+            raise RuntimeError(str(exc)) from exc
+        self._last_seek_details = {"target_tick": int(target), "actual_tick": actual, "verified": True,
+                                   "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                                   "engine": "fast_replay", "corrections": []}
+        return dict(self._fast_demo(), tick=actual)
+
+    def set_replay_loop(self, enabled, in_tick=0, out_tick=0):
+        """Loop the replay between two ticks (the server jumps back without a reload)."""
+        fast = self._require_fast()
+        try:
+            fast.set_loop(bool(enabled), int(in_tick), int(out_tick))
+        except FastReplayError as exc:
+            raise RuntimeError(str(exc)) from exc
+        self._message(f"Replay loops ticks {int(in_tick)}–{int(out_tick)}." if enabled
+                      else "Replay loop off.")
+        return self.fast_replay_status()
+
+    def set_replay_filter(self, mask):
+        """Hide trooper, neutral and soul orb entities live (a mask of fast_replay.FILTERS)."""
+        if isinstance(mask, bool) or not isinstance(mask, int) or mask & ~FILTER_MASK:
+            raise ValueError("Unknown entity filter.")
+        fast = self._require_fast()
+        try:
+            fast.set_filter(mask)
+        except FastReplayError as exc:
+            raise RuntimeError(str(exc)) from exc
+        return self.fast_replay_status()
+
+    def _begin_fast_export(self, project, start):
+        """Lock-step export of the shot from ``start``: one replay record per rendered tick."""
+        fast = self._fast
+        ticks = int(math.ceil(max(0.0, float(project.duration) - float(start)) * float(project.tick_rate)))
+        try:
+            fast.begin_export(ticks + EXPORT_MARGIN_TICKS)
+        except FastReplayError as exc:
+            raise RuntimeError(str(exc)) from exc
+        if isinstance(self._playback_details, dict):
+            self._playback_details["fast_replay_export"] = {"ticks": ticks, "margin": EXPORT_MARGIN_TICKS}
+
+    def _end_fast_export(self):
+        fast = self._fast
+        if fast is None or not fast.exporting:
+            return
+        try:
+            fast.end_export()
+        except FastReplayError:
+            LOG.warning("Fast Replay Engine export mode could not be turned off", exc_info=True)

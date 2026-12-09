@@ -219,15 +219,20 @@ func TestLiveSession(t *testing.T) {
 		t.Fatalf("attached at %d", st.HandedServerTick)
 	}
 
-	// Forward seek while paused: one record, delta_from the stub tick the client holds.
+	// Forward seek while paused: seek record followed by idle keepalives holding tick 60000.
 	rep := c.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(60000)})
 	res := rep.Seek.(*stream.SeekResult)
 	if res.DeltaFrom != c.server || res.ServerTick != c.server+1 {
 		t.Fatalf("seek delta_from %d server %d, client holds %d", res.DeltaFrom, res.ServerTick, c.server)
 	}
 	envs := c.claim(4)
-	if len(envs) != 1 || envs[0].Flags&ipc.RecordSeek == 0 || envs[0].SeekSeq != 1 || envs[0].ReplayTick != 60000 {
-		t.Fatalf("paused seek produced %d records", len(envs))
+	if len(envs) != 4 || envs[0].Flags&ipc.RecordSeek == 0 || envs[0].SeekSeq != 1 || envs[0].ReplayTick != 60000 {
+		t.Fatalf("paused seek produced %+v", envs)
+	}
+	for _, e := range envs[1:] {
+		if e.Flags&ipc.RecordIdle == 0 || e.ReplayTick != 60000 {
+			t.Fatalf("paused keepalive: %+v", e)
+		}
 	}
 	c.same(0)
 	t.Logf("forward seek %.1f ms, %d bytes", res.PlanMs, res.Bytes)
@@ -267,25 +272,28 @@ func TestLiveSession(t *testing.T) {
 	}
 	c.same(0)
 
-	// Pause drops the lead; step produces exactly the requested ticks.
+	// Pause drops the playback lead and fills idle keepalives; step discards unread keepalives
+	// and emits the requested ticks followed by idle keepalives.
 	c.do(ipc.Request{Op: ipc.OpPause, Seq: 4})
 	c.pump()
-	if st := c.sess.Status(); st.Unread != 0 || st.Playing {
-		t.Fatalf("paused with %d unread", st.Unread)
+	if st := c.sess.Status(); st.Unread != stream.DefaultOptions.Lead || st.Playing {
+		t.Fatalf("paused with %d unread, playing=%v", st.Unread, st.Playing)
 	}
 	before := c.replay
 	c.do(ipc.Request{Op: ipc.OpStep, Seq: 5, Count: 2})
-	envs = c.claim(8)
-	if len(envs) != 2 || envs[1].ReplayTick != before+2 || envs[1].Flags&ipc.RecordStep == 0 {
-		t.Fatalf("step produced %d records", len(envs))
+	envs = c.claim(4)
+	if len(envs) != 4 || envs[0].ReplayTick != before+1 || envs[1].ReplayTick != before+2 ||
+		envs[1].Flags&ipc.RecordStep == 0 || envs[2].Flags&ipc.RecordIdle == 0 || envs[2].ReplayTick != before+2 {
+		t.Fatalf("step produced %+v", envs)
 	}
 	c.same(0)
 
 	// Filter: troopers disappear without a snap, then come back.
 	c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 6, HideMask: u32(uint32(index.Trooper | index.Neutral))})
 	envs = c.claim(4)
-	if len(envs) != 1 || envs[0].Flags&ipc.RecordFilter == 0 || envs[0].ReplayTick != c.replay {
-		t.Fatal("filter record")
+	if len(envs) != 4 || envs[0].Flags&ipc.RecordFilter == 0 || envs[0].ReplayTick != c.replay ||
+		envs[1].Flags&ipc.RecordIdle == 0 {
+		t.Fatalf("filter record: %+v", envs)
 	}
 	c.same(index.Trooper | index.Neutral)
 	c.do(ipc.Request{Op: ipc.OpStep, Seq: 7, Count: 3})
@@ -402,7 +410,7 @@ func TestFullSeek(t *testing.T) {
 	if !res.Full || res.ServerTick != c.server+1 {
 		t.Fatalf("full seek: %+v, client holds %d", res, c.server)
 	}
-	if envs := c.claim(4); len(envs) != 1 || c.full != 1 {
+	if envs := c.claim(4); len(envs) != 4 || c.full != 1 || envs[0].Flags&ipc.RecordSeek == 0 || envs[1].Flags&ipc.RecordIdle == 0 {
 		t.Fatalf("full seek: %d records, %d full frames", len(envs), c.full)
 	}
 	c.same(0)

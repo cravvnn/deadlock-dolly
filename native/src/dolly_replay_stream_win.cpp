@@ -148,18 +148,22 @@ bool interested() noexcept {
     return gHeader || GetTickCount64() >= gNextOpen;
 }
 
-bool active_clock(std::uint32_t& replay_tick, double& replay_time) noexcept {
+bool active_clock(ActiveClock& clock) noexcept {
     bool ok = false;
     AcquireSRWLockShared(&gLock);
-    if (gHeader && !gBuffer.closed() &&
-        (gHeader->state_flags.load(std::memory_order_acquire) & kStreamAttached)) {
+    const std::uint32_t flags = gHeader ? gHeader->state_flags.load(std::memory_order_acquire) : 0;
+    if (gHeader && !gBuffer.closed() && (flags & kStreamAttached)) {
         const std::uint32_t tick = gHeader->active_replay_tick.load(std::memory_order_acquire);
         const std::uint32_t bits = gHeader->tick_interval_bits;
         float interval = 0;
         std::memcpy(&interval, &bits, sizeof(interval));
         if (tick != kNoTick && interval > 0.001f && interval < 0.2f) {
-            replay_tick = tick;
-            replay_time = double(tick) * double(interval);
+            clock.replay_tick = tick;
+            clock.replay_time = double(tick) * double(interval);
+            clock.paused = (flags & kPaused) != 0;
+            // The server writes the name once before it publishes the ring; copy it bounded.
+            std::memcpy(clock.replay_name, gHeader->replay_name, sizeof(clock.replay_name) - 1);
+            clock.replay_name[sizeof(clock.replay_name) - 1] = 0;
             ok = true;
         }
     }

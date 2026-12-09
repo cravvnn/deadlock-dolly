@@ -193,6 +193,7 @@ func serve(a *serveArgs) error {
 		ServerPID:        uint32(os.Getpid()),
 		StubBaseTick:     stub.Base,
 		StubName:         filepath.Base(a.stub),
+		ReplayName:       filepath.Base(a.in),
 	})
 	if err != nil {
 		return err
@@ -228,17 +229,27 @@ func serve(a *serveArgs) error {
 		}
 		done <- "parent exited"
 	}()
+	stopPump := make(chan struct{})
+	pumpDone := make(chan struct{})
 	go func() {
+		defer close(pumpDone)
 		tick := time.NewTicker(time.Millisecond)
 		defer tick.Stop()
-		for range tick.C {
-			sess.Pump()
+		for {
+			select {
+			case <-stopPump:
+				return
+			case <-tick.C:
+				sess.Pump()
+			}
 		}
 	}()
 	go func() {
 		done <- servePipe(pipe, sess, info, d.sum)
 	}()
 	reason := <-done
+	close(stopPump)
+	<-pumpDone
 	ring.SetFlags(ipc.FlagClosing)
 	ring.ClearFlags(ipc.FlagServerReady | ipc.FlagArmed)
 	fmt.Fprintln(os.Stderr, "DollyReplayServer: "+reason)

@@ -42,6 +42,7 @@ type histEntry struct {
 	server   uint32
 	replay   uint32
 	demoTick uint32
+	flags    uint32
 	snap     *microdemo.LiveSnapshot
 }
 
@@ -111,7 +112,7 @@ func (s *Session) write(r microdemo.Record, flags uint32) error {
 	}
 	s.nextDemo++
 	s.hist = append(s.hist, histEntry{end: end, server: r.ServerTick, replay: r.ReplayTick,
-		demoTick: demoTick, snap: s.live.Snapshot()})
+		demoTick: demoTick, flags: flags, snap: s.live.Snapshot()})
 	s.stats.records++
 	return nil
 }
@@ -120,6 +121,18 @@ func (s *Session) write(r microdemo.Record, flags uint32) error {
 // small except seek diffs, which are bounded well under the ring size.
 func (s *Session) roomFor() bool {
 	return s.ring.Capacity()-s.ring.Unread() > s.ring.Capacity()/4 && len(s.hist) < s.opt.History
+}
+
+func (s *Session) onlyIdleQueued() bool {
+	if len(s.hist) == 0 {
+		return false
+	}
+	for _, h := range s.hist {
+		if h.flags&ipc.RecordIdle == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // collect moves records the client has claimed out of the history.
@@ -211,8 +224,26 @@ func (s *Session) Pump() (int, error) {
 	n := 0
 	for s.roomFor() {
 		step := s.stepQueue > 0
-		if !step && (!s.playing || s.export || len(s.hist) >= s.opt.Lead) {
+		if !step && (s.export || len(s.hist) >= s.opt.Lead) {
 			break
+		}
+		if !step && (!s.playing || s.live.AtEnd()) {
+			// Wait for the first play/seek/step after attach (while CDemoPlayer is still
+			// paused on the stub) so the opening record is always the attach sync.
+			if s.stats.records == 0 {
+				break
+			}
+			r, err := s.live.Idle()
+			if err != nil {
+				s.lastErr = err.Error()
+				return n, err
+			}
+			if err := s.write(r, ipc.RecordIdle); err != nil {
+				s.lastErr = err.Error()
+				return n, err
+			}
+			n++
+			continue
 		}
 		wrote, err := s.advance(step)
 		if err != nil {
@@ -357,11 +388,17 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		}
 		rep.Seek = res
 	case ipc.OpPlay:
+		wasPlaying := s.playing
 		s.playing = true
 		if req.Rate > 0 {
 			s.rate = req.Rate
 		}
 		s.ring.ClearFlags(ipc.FlagPaused)
+		if !wasPlaying && s.attached && s.onlyIdleQueued() {
+			if err := s.rewind(req.Seq); err != nil {
+				return fail(err)
+			}
+		}
 	case ipc.OpPause:
 		s.playing = false
 		s.stepQueue = 0
@@ -382,6 +419,11 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		}
 		if !s.attached {
 			return fail(errors.New("step: the stream is not attached"))
+		}
+		if !s.playing && s.stepQueue == 0 && s.onlyIdleQueued() {
+			if err := s.rewind(req.Seq); err != nil {
+				return fail(err)
+			}
 		}
 		s.stepQueue += n
 	case ipc.OpSetLoop:

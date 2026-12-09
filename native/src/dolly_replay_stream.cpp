@@ -1,8 +1,10 @@
 #include "dolly_replay_stream.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstring>
+#include <thread>
 
 namespace dolly::replay_stream {
 
@@ -179,7 +181,26 @@ void StreamBuffer::next_record() noexcept {
     current_.clear();
     cursor_ = 0;
     Envelope envelope{};
-    if (!closed() && reader_.claim(envelope, current_)) {
+    bool claimed = !closed() && reader_.claim(envelope, current_);
+    if (!claimed && !closed() && lockstep_wait_us_) {
+        // Lock-step export steps the server one record per rendered tick; a record that is
+        // a moment late is waited for rather than replaced by a stall.
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::microseconds(lockstep_wait_us_);
+        for (;;) {
+            SharedHeader* header = reader_.header();
+            const std::uint32_t flags =
+                header ? header->state_flags.load(std::memory_order_acquire) : 0;
+            if (!(flags & kLockstepExport) || (flags & (kPaused | kClosing | kAtEnd)) || closed() ||
+                std::chrono::steady_clock::now() >= deadline)
+                break;
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            claimed = reader_.claim(envelope, current_);
+            if (claimed)
+                break;
+        }
+    }
+    if (claimed) {
         std::int32_t cmd = 0;
         std::uint32_t tick = 0;
         std::size_t payload = 0;
