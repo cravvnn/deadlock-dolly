@@ -231,30 +231,37 @@ enum Slot : int {
     kSlotCount = 15,
 };
 
-// The replay position of one claimed record, keyed by its server tick.
+// The replay position of one claimed record, keyed by the demo tick of its framing: the demo
+// player executes a record once its playback tick reaches that tick.
 struct ClockRecord {
+    std::uint32_t demo_tick = kNoTick;
     std::uint32_t server_tick = kNoTick;
     std::uint32_t replay_tick = 0;
     std::uint32_t replay_time_bits = 0;
+    // The envelope's RecordFlag bits.
+    std::uint32_t flags = 0;
 };
 
-// Claimed records by server tick, written by the engine thread as it claims them and read by
+// Claimed records by demo tick, written by the engine thread as it claims them and read by
 // the view thread. Each slot is a sequence lock, so a reader never sees a torn record.
 class ClockHistory {
 public:
     // Forgets every record.
     void clear() noexcept;
     void push(const ClockRecord& record) noexcept;
-    // Finds the record of server tick `executed`, or the latest one before it (wrap-safe).
-    // False when no remembered record is at or before it.
-    bool find(std::uint32_t executed, ClockRecord& out) const noexcept;
+    // Finds the record the demo player executed at playback tick `playback`: the one with
+    // the latest demo tick at or before it (wrap-safe), the last claimed on a tie. False
+    // when no remembered record is at or before it.
+    bool find(std::uint32_t playback, ClockRecord& out) const noexcept;
 
 private:
     struct Slot {
         std::atomic<std::uint32_t> seq{0};
+        std::atomic<std::uint32_t> demo_tick{kNoTick};
         std::atomic<std::uint32_t> server_tick{kNoTick};
         std::atomic<std::uint32_t> replay_tick{0};
         std::atomic<std::uint32_t> replay_time_bits{0};
+        std::atomic<std::uint32_t> flags{0};
     };
     void store(Slot& slot, const ClockRecord& record) noexcept;
     Slot slots_[kClockHistory];
@@ -302,11 +309,12 @@ public:
     // to this long before a stall record is handed out: the server is a moment from writing
     // the seek record.
     void set_seeking_wait(std::uint32_t microseconds) noexcept { seeking_wait_us_ = microseconds; }
-    // The replay position of the claimed record with server tick `executed_server_tick` (or
-    // the latest claimed before it). The demo player claims records ahead of execution, so
-    // this, not the record claimed last, is what the client shows. Callable from any thread.
-    bool executed_record(std::uint32_t executed_server_tick, ClockRecord& out) const noexcept {
-        return executed_server_tick != kNoTick && clock_.find(executed_server_tick, out);
+    // The record the client executed at demo-player playback tick `playback_tick` (the
+    // claimed record with the latest demo tick at or before it). The demo player claims
+    // records about four ticks ahead of execution, so this, not the record claimed last, is
+    // what the client shows. Callable from any thread.
+    bool executed_record(std::uint32_t playback_tick, ClockRecord& out) const noexcept {
+        return playback_tick != kNoTick && clock_.find(playback_tick, out);
     }
     void* original() const noexcept { return original_.load(std::memory_order_acquire); }
     const StreamCounters& counters() const noexcept { return counters_; }
@@ -394,6 +402,18 @@ Gate swap_in(const SwapInputs& in, SharedHeader& ring, std::size_t mapping_size,
 // player no longer holds the stream (the original is then intentionally left alone).
 bool swap_out(std::uintptr_t player_slot, SharedHeader* ring, StreamBuffer& buffer) noexcept;
 
+// The replay time the client shows at demo-player playback tick `playback_tick` with the
+// engine's render fraction `fraction`, given `executed`, the record executed_record() found
+// for that tick. The playback tick and the render fraction step together (Classic Replay
+// pairs them the same way); the client's curtime does not, so it is never used here.
+//  - On the record's own tick the replay moves from its tick toward the next.
+//  - An idle keepalive holds its tick.
+//  - Past the record (stall records while the ring was empty) the replay holds at the end of
+//    the record's tick, so the clock never steps back when the next record arrives.
+// False (time unchanged) for an invalid fraction or interval.
+bool stream_view_time(const ClockRecord& executed, std::uint32_t playback_tick, double fraction,
+                      double interval, double& time) noexcept;
+
 // Basename comparison used for the stub check.
 bool same_file_name(const char* a, const char* b) noexcept;
 
@@ -417,17 +437,21 @@ struct PollInputs {
 // Opens Local\DollyReplayRing_<pid> when the server creates it, swaps the stream in when the
 // gate passes, notices the engine releasing it, and unmaps the ring once nothing uses it.
 void poll(const PollInputs& in) noexcept;
-// The replay clock while the stream is in: the replay tick and time of the record the client
-// last executed (published through publish_executed; the record claimed last until one has
-// executed), whether the server holds the stream paused (the demo player keeps running and
-// reads stall records, so its own pause state does not say), and the served replay's name.
+// The replay clock while the stream is in, at demo-player playback tick `playback_tick`: the
+// record the client executed there (the record claimed last until one is remembered), its
+// replay tick and time, whether the server holds the stream paused (the demo player keeps
+// running and reads stall records, so its own pause state does not say), and the served
+// replay's name.
 struct ActiveClock {
     std::uint32_t replay_tick = 0;
     double replay_time = 0;
     bool paused = false;
+    // Whether `record` is the record executed at the playback tick.
+    bool executed = false;
+    ClockRecord record;
     char replay_name[kReplayNameBytes] = {};
 };
-bool active_clock(ActiveClock& clock) noexcept;
+bool active_clock(std::uint32_t playback_tick, ActiveClock& clock) noexcept;
 // Whether poll() has work: a mapped ring, or time to look for one.
 bool interested() noexcept;
 // Gives the original buffer back if the engine is paused on the stream (bridge teardown).

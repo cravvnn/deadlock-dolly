@@ -1,6 +1,7 @@
 #include "dolly_replay_stream.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -286,38 +287,109 @@ static void test_executed_clock() {
         engine_read(object);
     REQUIRE(ring.header->active_replay_tick.load() == 9);
     ClockRecord record;
+    // Keyed by the demo player's playback tick, not by the record claimed last.
     REQUIRE(!buffer.executed_record(kNoTick, record));
-    REQUIRE(!buffer.executed_record(64040, record));
-    REQUIRE(buffer.executed_record(64041, record));
-    REQUIRE(record.server_tick == 64041 && record.replay_tick == 5 && record.replay_time_bits == 10);
-    REQUIRE(buffer.executed_record(64043, record) && record.replay_tick == 7);
+    REQUIRE(!buffer.executed_record(40, record));
+    REQUIRE(buffer.executed_record(41, record));
+    REQUIRE(record.demo_tick == 41 && record.server_tick == 64041 && record.replay_tick == 5 &&
+            record.replay_time_bits == 10 && record.flags == 0);
+    REQUIRE(buffer.executed_record(43, record) && record.replay_tick == 7 &&
+            record.server_tick == 64043);
     // Past the last claimed record: the latest one before it.
-    REQUIRE(buffer.executed_record(64090, record) && record.replay_tick == 9);
-    // A seek jumps the replay tick while server ticks keep counting.
+    REQUIRE(buffer.executed_record(90, record) && record.replay_tick == 9);
+    // A seek jumps the replay tick while demo ticks keep counting.
     REQUIRE(ring.write(64046, 3000, 46, 8, 1, kRecordSeek));
     REQUIRE(ring.write(64047, 3001, 47, 8, 1));
     engine_read(object);
     engine_read(object);
-    REQUIRE(buffer.executed_record(64045, record) && record.replay_tick == 9);
-    REQUIRE(buffer.executed_record(64046, record) && record.replay_tick == 3000);
-    // Stall records carry no server tick and change nothing.
+    REQUIRE(buffer.executed_record(45, record) && record.replay_tick == 9);
+    REQUIRE(buffer.executed_record(46, record) && record.replay_tick == 3000 &&
+            (record.flags & kRecordSeek));
+    // Stall records are not remembered: their ticks show the record before them.
     REQUIRE(engine_read(object).size == 2);
-    REQUIRE(buffer.executed_record(64047, record) && record.replay_tick == 3001);
+    REQUIRE(buffer.executed_record(48, record) && record.replay_tick == 3001 &&
+            record.demo_tick == 47);
+    // A record framed at a demo tick a stall already used is executed at once; on a tie the
+    // record claimed last wins.
+    REQUIRE(ring.write(64048, 3002, 47, 8, 1));
+    engine_read(object);
+    REQUIRE(buffer.executed_record(48, record) && record.replay_tick == 3002);
     // Re-arming forgets the previous stream.
     buffer.arm(RingReader(ring.header, ring.size), nullptr, 60);
-    REQUIRE(!buffer.executed_record(64047, record));
+    REQUIRE(!buffer.executed_record(47, record));
 
-    // The history keeps the last kClockHistory records and compares server ticks wrap-safe.
+    // The history keeps the last kClockHistory records and compares demo ticks wrap-safe.
     ClockHistory history;
     history.clear();
     for (std::uint32_t i = 0; i < kClockHistory + 6; ++i)
-        history.push(ClockRecord{0xfffffff0u + i, 100u + i, 0u});
+        history.push(ClockRecord{0xfffffff0u + i, 70000u + i, 100u + i, 0u, 0u});
     REQUIRE(!history.find(0xfffffff0u + 5, record));
     REQUIRE(history.find(0xfffffff0u + 6, record) && record.replay_tick == 106);
-    REQUIRE(history.find(3, record) && record.server_tick == 3 && record.replay_tick == 119);
+    REQUIRE(history.find(3, record) && record.demo_tick == 3 && record.replay_tick == 119);
     const std::uint32_t last = 0xfffffff0u + std::uint32_t(kClockHistory) + 5;
-    REQUIRE(history.find(last + 45, record) && record.server_tick == last &&
+    REQUIRE(history.find(last + 45, record) && record.demo_tick == last &&
             record.replay_tick == 100 + std::uint32_t(kClockHistory) + 5);
+}
+
+// The view time pairs the render fraction with the record executed at the demo player's
+// playback tick, which steps on the same boundary as the fraction. Played through the
+// stream buffer at several rates and frame rates, with the demo player executing about four
+// records behind its claims, the clock never steps back and advances by the elapsed time.
+static void test_stream_view_clock() {
+    const double interval = 1.0 / 64;
+    double time = -1;
+    ClockRecord r{100, 64100, 5000, 0, 0};
+    REQUIRE(stream_view_time(r, 100, .25, interval, time) && time == 5000.25 * interval);
+    // Past the record (stall ticks), the clock holds at the end of its tick.
+    REQUIRE(stream_view_time(r, 101, .5, interval, time) && time == 5001 * interval);
+    // An idle keepalive holds its tick.
+    r.flags = kRecordIdle;
+    REQUIRE(stream_view_time(r, 100, .9, interval, time) && time == 5000 * interval);
+    r.flags = 0;
+    time = 7;
+    REQUIRE(!stream_view_time(r, 100, 1.5, interval, time) && time == 7);
+    REQUIRE(!stream_view_time(r, 100, -.1, interval, time) && time == 7);
+    REQUIRE(!stream_view_time(r, 100, .5, 0, time) && time == 7);
+
+    for (double speed : {.5, 1.0, 4.0}) {
+        for (double fps : {30.0, 77.0, 144.0}) {
+            TestRing ring(1 << 16);
+            StreamBuffer buffer;
+            buffer.arm(RingReader(ring.header, ring.size), nullptr, 0);
+            void* object = buffer.object();
+            const std::uint32_t replay0 = 33477;
+            std::uint32_t written = 0, claimed = 0;
+            double previous = -1, previous_ticks = 0;
+            bool ok = true;
+            for (int frame = 0; frame < 600 && ok; ++frame) {
+                // The engine's playback clock: whole demo ticks and the render fraction.
+                const double ticks = 1 + frame * speed * 64 / fps;
+                const auto playback = static_cast<std::uint32_t>(std::floor(ticks));
+                const double fraction = ticks - playback;
+                // The server keeps a lead; the demo player claims four ticks ahead.
+                while (written < playback + 8) {
+                    ++written;
+                    ok = ok && ring.write(64000 + written, replay0 + written, written, 16);
+                }
+                while (claimed < playback + 4) {
+                    ok = ok && engine_read(object).tick == int(claimed + 1);
+                    ++claimed;
+                }
+                ClockRecord executed;
+                double view = 0;
+                ok = ok && buffer.executed_record(playback, executed) &&
+                     executed.demo_tick == playback &&
+                     stream_view_time(executed, playback, fraction, interval, view);
+                if (previous >= 0) {
+                    ok = ok && view >= previous;
+                    ok = ok && std::abs((view - previous) - (ticks - previous_ticks) * interval) < 1e-9;
+                }
+                previous = view;
+                previous_ticks = ticks;
+            }
+            REQUIRE(ok);
+        }
+    }
 }
 
 static void test_seeking_wait() {
@@ -615,6 +687,7 @@ int main() {
     test_stall_records();
     test_lockstep_wait();
     test_executed_clock();
+    test_stream_view_clock();
     test_seeking_wait();
     test_scalar_slots();
     test_gate_swap_and_teardown();

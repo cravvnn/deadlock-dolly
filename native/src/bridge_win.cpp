@@ -947,30 +947,38 @@ static bool read_demo(DemoState& result, bool stream_view = true) noexcept {
             !replay_view_time(result.tick, fraction, interval, result.time))
             return false;
     }
-    // What the client has executed, as opposed to the record CDemoPlayer peeked last: the
-    // demo player's own tick and the server tick the client clock reached from the stream's
-    // net_Tick. Published only while the stream is attached; the main view and the worker
-    // poll both refresh it.
-    // An interpolated curtime sits between two ticks; only the tick at or below it has
-    // executed, so the division is floored (with a small tolerance for float error).
-    if (result.tick >= 0 && current >= 0)
-        dolly::replay_stream::win::publish_executed(
-            static_cast<std::uint32_t>(result.tick),
-            static_cast<std::uint32_t>(std::floor(double(current) / double(interval) + 1e-3)));
-    // While the live replay stream is swapped in, CDemoPlayer counts the stream's
-    // monotonic server ticks. Match time is the replay tick of the record it is reading.
-    // The server pauses the stream (the player keeps running on stall records), and the
-    // player only knows the stub's name, so both come from the ring as well.
+    // While the live replay stream is swapped in, CDemoPlayer counts the stream's demo
+    // ticks; the record it executed at its playback tick carries the replay position.
     dolly::replay_stream::win::ActiveClock stream;
-    if (stream_view && dolly::replay_stream::win::active_clock(stream)) {
+    const std::uint32_t playback = static_cast<std::uint32_t>(result.tick);
+    const bool streaming =
+        result.tick >= 0 && dolly::replay_stream::win::active_clock(playback, stream);
+    // What the client has executed, as opposed to the record CDemoPlayer peeked last: the
+    // demo player's own tick and the server tick the client's interpolated curtime has
+    // actually reached. Keeping executed_server from client curtime (not CDemoPlayer's
+    // playback tick) ensures paused seeks wait until client.dll has applied PacketEntities
+    // and updated entity transforms before re-pausing.
+    if (result.tick >= 0 && current >= 0) {
+        const std::uint32_t executed_server =
+            static_cast<std::uint32_t>(std::floor(double(current) / double(interval)));
+        dolly::replay_stream::win::publish_executed(playback, executed_server);
+    }
+    // Match time is the replay tick of the executed record. The server pauses the stream
+    // (the player keeps running on stall records), and the player only knows the stub's
+    // name, so both come from the ring as well.
+    if (stream_view && streaming) {
         result.tick = static_cast<int>(stream.replay_tick);
         result.time = stream.replay_time;
         result.paused = result.paused || stream.paused;
         if (stream.replay_name[0])
             std::snprintf(result.name, sizeof(result.name), "%s", stream.replay_name);
+        // The render fraction steps with the playback tick, so it pairs with the record
+        // executed at that tick (as Classic Replay pairs it with the demo tick).
         float fraction = 0;
-        if (gCompat.render_fraction && read_value(globals + gCompat.render_fraction, fraction))
-            replay_view_time(result.tick, fraction, interval, result.time);
+        if (gCompat.render_fraction && stream.executed &&
+            read_value(globals + gCompat.render_fraction, fraction))
+            dolly::replay_stream::stream_view_time(stream.record, playback, fraction, interval,
+                                                   result.time);
     }
     result.interval = interval;
     return true;

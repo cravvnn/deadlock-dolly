@@ -12,6 +12,7 @@ The ring layout is defined in ``native/include/dolly_replay_stream.hpp`` and
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -92,6 +93,9 @@ HIDE_SOUL_ORBS = 8
 
 _READY_LIMIT = 64 * 1024
 _REPLY_LIMIT = 1024 * 1024
+
+
+_STUB_SEQ = itertools.count(1)
 
 
 class ReplayStreamError(RuntimeError):
@@ -306,7 +310,7 @@ class ReplayStreamClient:
         else:
             directory = self._stub_dir
             directory.mkdir(parents=True, exist_ok=True)
-        stub = directory / f'dolly_stream_{self.owner_pid}_{os.getpid()}.dem'
+        stub = directory / f'dolly_stream_{self.owner_pid}_{os.getpid()}_{next(_STUB_SEQ)}.dem'
         self._state['stub'] = str(stub)
         command = [str(self.helper), 'serve', str(self.replay), '--pid', str(self.owner_pid),
                    '--stub', str(stub), f'--ring-mb={self.ring_mb}',

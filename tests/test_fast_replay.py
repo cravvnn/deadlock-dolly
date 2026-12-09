@@ -28,7 +28,9 @@ class FakeRing:
                   "stub_name": s.stub.name if s.stub else "", "replay_name": s.replay.name,
                   "handed_server_tick": s.handed}
         if s.execution:
-            header["executed_server_tick"] = s.executed
+            header["executed_server_tick"] = (s.executed + s.ahead) & 0xffffffff
+        if s.demo_execution:
+            header["executed_demo_tick"] = s.played
         return header
 
 
@@ -68,6 +70,15 @@ class FakeServer:
         self.executed = self.server_tick
         self.executing = []
         self.executed_at_pause = []
+        # ahead models the client's curtime predicting past the records it executed. With
+        # demo_execution the bridge publishes executed_demo_tick, the demo player's own tick:
+        # it reaches a record's demo tick when the record is dispatched, then steps through
+        # the idle keepalives queued behind it.
+        self.ahead = 0
+        self.demo_execution = False
+        self.demo = 1000
+        self.played = 1000
+        self.played_at_pause = []
         FakeServer.instances.append(self)
 
     def player(self, paused):
@@ -75,14 +86,20 @@ class FakeServer:
         self.player_paused = paused
         if paused:
             self.executed_at_pause.append(self.executed)
+            self.played_at_pause.append(self.played)
 
     def _next_server(self, count=1):
         self.server_tick += count
         return self.server_tick
 
-    def _claimed(self, server_tick):
+    def _next_demo(self):
+        # Unread records are discarded, so the next one follows the player's tick.
+        self.demo = max(self.demo, self.played) + 1
+        return self.demo
+
+    def _claimed(self, server_tick, demo_tick=None):
         self.handed = server_tick
-        self.executing.append([self.exec_lag, server_tick])
+        self.executing.append([self.exec_lag, server_tick, demo_tick])
 
     def _deliver(self, apply):
         # Records are read in ring order: nothing overtakes a record still queued.
@@ -99,7 +116,11 @@ class FakeServer:
             for item in self.executing:
                 item[0] -= 1
             while self.executing and self.executing[0][0] < 0:
-                self.executed = self.executing.pop(0)[1]
+                _lag, self.executed, demo_tick = self.executing.pop(0)
+                if demo_tick is not None:
+                    self.played = demo_tick
+        elif running and self.demo_execution and not self.queued:
+            self.played += 1
         if self.queued and not self.player_paused and not self.stuck:
             queued, self.queued = self.queued, []
             for apply in queued:
@@ -142,13 +163,15 @@ class FakeServer:
         seq = self._ordered()
         self.calls.append(("seek", tick, snap))
         server = self._next_server()
+        demo = self._next_demo()
 
         def apply():
             self.tick, self.seek_seq = tick, seq
-            self._claimed(server)
+            self._claimed(server, demo)
 
         self._deliver(apply)
-        return {"ok": True, "seek": {"seq": seq, "replay_tick": tick, "server_tick": server}}
+        return {"ok": True, "seek": {"seq": seq, "replay_tick": tick, "server_tick": server,
+                                     "demo_tick": demo}}
 
     # Idle keepalives queued behind the stepped ticks, counted in produced_server_tick.
     idle_after_step = 7
@@ -615,6 +638,39 @@ class PausedPlayer(unittest.TestCase):
         self.assertIn("executing", logs.output[0])
         self.assertTrue(self.fast.player_paused)
 
+    def test_paused_seek_waits_for_the_player_when_curtime_runs_ahead(self):
+        # curtime predicted a tick ahead during the pause: the executed server tick passes
+        # the seek as soon as it is claimed, before the player dispatched it.
+        self.sim.execution, self.sim.demo_execution, self.sim.exec_lag = True, True, 4
+        self.sim.ahead = 1
+        self.fast.pause()
+        with self.assertNoLogs("dolly", level="WARNING"):
+            self.assertEqual(self.fast.seek(5000), 5000)
+        seek_demo = self.sim.demo
+        self.assertEqual(self.sim.executed_at_pause[-1], self.sim.handed)
+        self.assertGreaterEqual(self.sim.played_at_pause[-1], seek_demo + fr.PAUSED_SETTLE_TICKS)
+        self.assertTrue(self.fast.player_paused)
+
+    def test_curtime_ahead_without_the_demo_tick_pauses_too_early(self):
+        # The server-tick check alone re-pauses before the seek is dispatched.
+        self.sim.execution, self.sim.exec_lag, self.sim.ahead = True, 4, 1
+        self.fast.pause()
+        self.fast.seek(5000)
+        self.assertLess(self.sim.executed_at_pause[-1], self.sim.handed)
+
+    def test_paused_scrub_settles_after_the_player_passes_the_last_target(self):
+        self.sim.execution, self.sim.demo_execution, self.sim.exec_lag = True, True, 6
+        self.sim.ahead = 2
+        self.fast.pause()
+        for tick in range(300, 320):
+            self.fast.scrub(tick)
+            time.sleep(0.002)
+        self.assertTrue(self.wait_for(lambda: self.sim.tick == 319))
+        self.fast.settle_scrub(paused=True)
+        self.assertTrue(self.wait_for(lambda: self.fast.player_paused))
+        self.assertEqual(self.sim.executed_at_pause[-1], self.sim.handed)
+        self.assertGreaterEqual(self.sim.played_at_pause[-1], self.sim.demo + fr.PAUSED_SETTLE_TICKS)
+
     def test_paused_scrub_settles_once_the_last_target_is_executed(self):
         self.sim.execution, self.sim.exec_lag = True, 60
         self.fast.pause()
@@ -625,6 +681,17 @@ class PausedPlayer(unittest.TestCase):
         self.fast.settle_scrub(paused=True)
         self.assertTrue(self.wait_for(lambda: self.fast.player_paused))
         self.assertEqual(self.sim.executed_at_pause[-1], self.sim.handed)
+
+    def test_execution_checks_the_demo_tick(self):
+        header = {"executed_server_tick": 12, "executed_demo_tick": 401}
+        self.assertTrue(fr.executed(header, 11, 400))
+        self.assertFalse(fr.executed(header, 11, 400, 2))
+        self.assertTrue(fr.executed(dict(header, executed_demo_tick=402), 11, 400, 2))
+        self.assertFalse(fr.executed(dict(header, executed_demo_tick=402), 13, 400, 2))
+        self.assertTrue(fr.executed({"executed_server_tick": 12, "executed_demo_tick": rs.NO_TICK}, 11, 400, 2))
+        self.assertTrue(fr.executed({"executed_server_tick": 12}, 11, 400, 2))
+        self.assertTrue(fr.executed({"executed_demo_tick": 1}, None, 0xffffffff, 2))
+        self.assertFalse(fr.executed({"executed_demo_tick": 0}, None, 0xffffffff, 2))
 
     def test_execution_checks_are_wrap_safe(self):
         self.assertTrue(fr.executed({}, 10))

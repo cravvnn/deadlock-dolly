@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <thread>
 
@@ -139,9 +140,11 @@ void ClockHistory::store(Slot& slot, const ClockRecord& record) noexcept {
     const std::uint32_t seq = slot.seq.load(std::memory_order_relaxed);
     slot.seq.store(seq + 1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
+    slot.demo_tick.store(record.demo_tick, std::memory_order_relaxed);
     slot.server_tick.store(record.server_tick, std::memory_order_relaxed);
     slot.replay_tick.store(record.replay_tick, std::memory_order_relaxed);
     slot.replay_time_bits.store(record.replay_time_bits, std::memory_order_relaxed);
+    slot.flags.store(record.flags, std::memory_order_relaxed);
     slot.seq.store(seq + 2, std::memory_order_release);
 }
 
@@ -157,31 +160,48 @@ void ClockHistory::push(const ClockRecord& record) noexcept {
     next_.store(at + 1, std::memory_order_release);
 }
 
-bool ClockHistory::find(std::uint32_t executed, ClockRecord& out) const noexcept {
+bool ClockHistory::find(std::uint32_t playback, ClockRecord& out) const noexcept {
     bool found = false;
     std::uint32_t best = 0;
-    for (const Slot& slot : slots_) {
+    // Oldest slot first, so on equal demo ticks the record claimed last wins.
+    const std::uint32_t next = next_.load(std::memory_order_acquire);
+    for (std::size_t i = 0; i < kClockHistory; ++i) {
+        const Slot& slot = slots_[(next + i) % kClockHistory];
         const std::uint32_t before = slot.seq.load(std::memory_order_acquire);
         if (before & 1)
             continue; // being rewritten; it is a newer record than any being executed
         ClockRecord record;
+        record.demo_tick = slot.demo_tick.load(std::memory_order_relaxed);
         record.server_tick = slot.server_tick.load(std::memory_order_relaxed);
         record.replay_tick = slot.replay_tick.load(std::memory_order_relaxed);
         record.replay_time_bits = slot.replay_time_bits.load(std::memory_order_relaxed);
+        record.flags = slot.flags.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
-        if (slot.seq.load(std::memory_order_relaxed) != before || record.server_tick == kNoTick)
+        if (slot.seq.load(std::memory_order_relaxed) != before || record.demo_tick == kNoTick)
             continue;
-        // Server ticks only move forward; distance behind `executed`, wrap-safe.
-        const std::uint32_t behind = executed - record.server_tick;
+        // Distance of the record's demo tick behind the playback tick, wrap-safe.
+        const std::uint32_t behind = playback - record.demo_tick;
         if (behind > 0x7fffffffu)
-            continue;
-        if (!found || behind < best) {
+            continue; // claimed ahead of the playback tick: not executed yet
+        if (!found || behind <= best) {
             found = true;
             best = behind;
             out = record;
         }
     }
     return found;
+}
+
+bool stream_view_time(const ClockRecord& executed, std::uint32_t playback_tick, double fraction,
+                      double interval, double& time) noexcept {
+    if (!std::isfinite(fraction) || fraction < 0 || fraction > 1 || !std::isfinite(interval) ||
+        interval < .001 || interval > .2)
+        return false;
+    double ticks = double(executed.replay_tick);
+    if (!(executed.flags & kRecordIdle))
+        ticks += playback_tick == executed.demo_tick ? fraction : 1.0;
+    time = ticks * interval;
+    return true;
 }
 
 StreamBuffer::StreamBuffer() noexcept : vtable_(vtable()) {}
@@ -274,8 +294,8 @@ void StreamBuffer::next_record() noexcept {
         std::size_t payload = 0;
         if (parse_frame(current_.data(), current_.size(), cmd, tick, payload)) {
             last_demo_tick_ = std::max(last_demo_tick_, tick);
-            clock_.push(ClockRecord{envelope.server_tick, envelope.replay_tick,
-                                    envelope.replay_time_bits});
+            clock_.push(ClockRecord{tick, envelope.server_tick, envelope.replay_tick,
+                                    envelope.replay_time_bits, envelope.flags});
             counters_.records.fetch_add(1, std::memory_order_relaxed);
             return;
         }

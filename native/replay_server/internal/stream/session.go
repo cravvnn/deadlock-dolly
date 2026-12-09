@@ -26,13 +26,17 @@ import (
 type Options struct {
 	// Lead is the number of unread records kept in the ring while playing.
 	Lead int
+	// IdleLead is the unread record cap kept while paused (or at end); 0 uses Lead.
+	IdleLead int
 	// History bounds the records kept for rewinding; Lead must not exceed it.
 	History int
 }
 
-// DefaultOptions keep an 8-record lead (covering CDemoPlayer's 4-tick lookahead peek with
-// headroom) and 32 records of history for seek rewinds.
-var DefaultOptions = Options{Lead: 8, History: 32}
+// DefaultOptions keep a 32-record playing lead (absorbing high demo_timescale bursts during
+// startup pre-show and 4x fast-forward without stalling), an 8-record paused idle lead
+// (covering a flush + seek + 3 settle ticks + CDemoPlayer's 4-tick lookahead peek without
+// piling up a long idle tail before Play), and 64 records of history for seek rewinds.
+var DefaultOptions = Options{Lead: 32, IdleLead: 8, History: 64}
 
 // StripMessages are the packet messages a live stream never carries: raw player input.
 var StripMessages = map[int32]bool{index.MsgUserCmds: true}
@@ -280,10 +284,15 @@ func (s *Session) fillLeadLocked() (int, error) {
 	n := 0
 	for s.roomFor() {
 		step := s.stepQueue > 0
-		if !step && (s.export || len(s.hist) >= s.opt.Lead) {
+		paused := !step && (!s.playing || s.live.AtEnd())
+		lead := s.opt.Lead
+		if paused && s.opt.IdleLead > 0 && s.opt.IdleLead < lead {
+			lead = s.opt.IdleLead
+		}
+		if !step && (s.export || len(s.hist) >= lead) {
 			break
 		}
-		if !step && (!s.playing || s.live.AtEnd()) {
+		if paused {
 			// Wait for the first play/seek/step after attach (while CDemoPlayer is still
 			// paused on the stub) so the opening record is always the attach sync.
 			if s.stats.records == 0 {
@@ -330,6 +339,14 @@ func (s *Session) advance(step bool) (bool, error) {
 		return err == nil, err
 	}
 	r, ok, err := s.live.Next()
+	if err == nil && ok && r.Flush {
+		// A flush record clears the client's deferred destroys before the tick that would
+		// re-create a deleted entity; the tick follows as the next record.
+		if err := s.write(r, ipc.RecordIdle); err != nil {
+			return false, err
+		}
+		r, ok, err = s.live.Next()
+	}
 	if err != nil {
 		return false, err
 	}
@@ -348,10 +365,14 @@ type SeekResult struct {
 	ReplayTick uint32 `json:"replay_tick"`
 	ServerTick uint32 `json:"server_tick"`
 	DeltaFrom  uint32 `json:"delta_from"`
+	// DemoTick is the demo tick the seek record is framed at.
+	DemoTick uint32 `json:"demo_tick"`
 	// Full marks a non-delta entity frame; DeltaFrom is then the tick the client held.
-	Full   bool    `json:"full,omitempty"`
-	PlanMs float64 `json:"plan_ms"`
-	Bytes  int     `json:"bytes"`
+	Full bool `json:"full,omitempty"`
+	// Flushed marks a seek preceded by a flush record (see microdemo.Live.SeekFlush).
+	Flushed bool    `json:"flushed,omitempty"`
+	PlanMs  float64 `json:"plan_ms"`
+	Bytes   int     `json:"bytes"`
 }
 
 // seekLocked emits a seek record. A seek from a command first discards unread records; a
@@ -384,6 +405,17 @@ func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uin
 	} else if prep, err = s.live.PrepareSeek(tick); err != nil {
 		return nil, err
 	}
+	// A seek that re-creates an entity the client deleted moments ago is preceded by a
+	// flush record, which lets the client's deferred destroys expire first.
+	fr, flushed, err := s.live.SeekFlush(prep)
+	if err != nil {
+		return nil, err
+	}
+	if flushed {
+		if err := s.write(fr, ipc.RecordIdle); err != nil {
+			return nil, err
+		}
+	}
 	from := s.live.ServerTick()
 	r, err := s.live.SeekPrepared(prep, snap, full)
 	if err != nil {
@@ -393,12 +425,13 @@ func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uin
 	if err := s.write(r, flags); err != nil {
 		return nil, err
 	}
+	demoTick := s.hist[len(s.hist)-1].demoTick
 	s.stats.seeks++
 	ms := float64(time.Since(t0).Microseconds()) / 1000
 	s.stats.lastSeekMs = ms
 	s.ring.ClearFlags(ipc.FlagAtEnd)
 	return &SeekResult{Seq: seq, ReplayTick: r.ReplayTick, ServerTick: r.ServerTick, DeltaFrom: from,
-		Full: full, PlanMs: ms, Bytes: len(r.Payload)}, nil
+		DemoTick: demoTick, Full: full, Flushed: flushed, PlanMs: ms, Bytes: len(r.Payload)}, nil
 }
 
 // fresh applies Collab ordering: requests carrying a seq must be newer than the last one
@@ -598,6 +631,7 @@ type Status struct {
 	Discarded        uint64  `json:"discarded"`
 	Loops            uint64  `json:"loops"`
 	LastSeekMs       float64 `json:"last_seek_ms"`
+	Flushes          uint64  `json:"flushes"`
 	Stalls           uint32  `json:"stalls"`
 	ShortReads       uint32  `json:"short_reads"`
 	RefusedSeeks     uint32  `json:"refused_seeks"`
@@ -612,7 +646,7 @@ func (s *Session) statusLocked() *Status {
 		Seq: s.seq, Epoch: s.epoch, SeekSeq: s.seekSeq, HideMask: uint32(s.live.Hide()),
 		LoopEnabled: s.loop.enabled, LoopIn: s.loop.in, LoopOut: s.loop.out, StepQueue: s.stepQueue,
 		PendingSeek: s.pendingSeek != nil, Records: s.stats.records, Seeks: s.stats.seeks,
-		Discarded: s.stats.discarded, Loops: s.stats.loops, LastSeekMs: s.stats.lastSeekMs,
+		Discarded: s.stats.discarded, Loops: s.stats.loops, LastSeekMs: s.stats.lastSeekMs, Flushes: s.live.Flushes(),
 		Stalls: s.ring.StallCount(), ShortReads: s.ring.ShortReads(), RefusedSeeks: s.ring.RefusedSeeks(),
 		UnexpectedCalls: s.ring.UnexpectedCalls(), LastError: s.lastErr}
 	if s.attached {

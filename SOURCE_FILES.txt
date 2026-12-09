@@ -1122,6 +1122,10 @@ native/replay_server/internal/ipc/mapping_windows.go
 native/replay_server/internal/ipc/protocol.go
 native/replay_server/internal/ipc/ring.go
 native/replay_server/internal/ipc/ring_test.go
+native/replay_server/internal/microdemo/deferred.go
+native/replay_server/internal/microdemo/deferred_test.go
+native/replay_server/internal/microdemo/dormant.go
+native/replay_server/internal/microdemo/dormant_test.go
 native/replay_server/internal/microdemo/live.go
 native/replay_server/internal/microdemo/microdemo.go
 native/replay_server/internal/microdemo/microdemo_test.go
@@ -1141,6 +1145,8 @@ native/replay_server/internal/s2/s2_test.go
 native/replay_server/internal/s2/schema.go
 native/replay_server/internal/sounds/sounds.go
 native/replay_server/internal/sounds/sounds_test.go
+native/replay_server/internal/stream/engine_model_test.go
+native/replay_server/internal/stream/scrub_test.go
 native/replay_server/internal/stream/session.go
 native/replay_server/internal/stream/session_test.go
 native/replay_server/internal/tables/tables.go

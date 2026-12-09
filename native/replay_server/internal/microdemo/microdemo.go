@@ -46,6 +46,10 @@ type Options struct {
 	KeyframeEvery uint32
 	// OmitNonTransmitted drops non_transmitted_entities instead of copying or regenerating it.
 	OmitNonTransmitted bool
+	// DeclaredTicks, when greater than Ticks, overrides CDemoFileInfo's playback_ticks /
+	// playback_frames / playback_time. Live stubs set a large ceiling so CDemoPlayer never
+	// mistakes a long streamed session for EOF and triggers an internal rewind skip.
+	DeclaredTicks uint32
 }
 
 // Report summarizes a written micro-demo.
@@ -84,7 +88,15 @@ type writer struct {
 	// snapHeld tracks snap counters the client holds past the replay's values after a snapped
 	// jump, so a following snap counts from them.
 	snapHeld *entity.SnapHeld
-	keep     func(*entity.Entity) bool
+	// dormant mirrors the client's non-transmitted set and the entities it keeps there.
+	dormant dormantSet
+	// gone holds the handles the client deleted recently, whose deferred destroys may still
+	// be pending; seekServer is the server tick of the last jump (sought once there is one).
+	gone       goneSet
+	seekServer uint32
+	sought     bool
+	peek       entity.Decoder
+	keep       func(*entity.Entity) bool
 	// hide is the mask of classes the client must not see; clientHide is the mask the
 	// client's current entities were sent under, which differs after a filter change.
 	hide, clientHide index.Mask
@@ -296,6 +308,7 @@ func (w *writer) initClient() {
 	}
 	w.sounds = sounds.NewClient(0)
 	w.snapHeld = &entity.SnapHeld{}
+	w.dormant = dormantSet{}
 	w.client = tables.Restore(ix.Signon.Tables)
 	w.clientBase = &index.Baselines{Schema: ix.Signon.Schema, Tables: w.client}
 }
@@ -485,6 +498,9 @@ func (w *writer) fullFrame(t uint32, sh rebase.Shift) ([]byte, error) {
 			nt = append(nt, NonTransmitted{e.Index, true})
 		}
 	}
+	if !w.opt.OmitNonTransmitted {
+		w.dormant = w.dormant.fullFrame(nt)
+	}
 	return w.synthesized(t, ops, sh, false, nt).MarshalVT()
 }
 
@@ -620,6 +636,11 @@ func (w *writer) tick(t, r uint32, src *source) error {
 	if err != nil {
 		return err
 	}
+	return w.tickRecords(t, r, recs)
+}
+
+// tickRecords re-encodes recs, the source records of replay tick r, as output tick t.
+func (w *writer) tickRecords(t, r uint32, recs []demofile.Record) error {
 	sh := w.shift(t, r)
 	w.pk.Reset()
 	for _, m := range w.pending {
@@ -627,6 +648,7 @@ func (w *writer) tick(t, r uint32, src *source) error {
 	}
 	w.pending = nil
 	var msgs []demofile.Message
+	var err error
 	for _, rec := range recs {
 		pkt := &protocol.CDemoPacket{}
 		if err := pkt.UnmarshalVT(rec.Payload); err != nil {
@@ -770,8 +792,21 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 			return err
 		}
 	}
+	at := w.emitted(t)
+	for _, op := range ops {
+		cur := w.state.Ents[op.Index]
+		if cur != nil && (op.Cmd == entity.CmdDelete || op.Cmd == entity.CmdCreate && cur.Serial != op.Serial) {
+			w.forget(op.Index, cur.Serial, at)
+		}
+	}
 	if err := w.state.Apply(ops, nil); err != nil {
 		return err
+	}
+	if !w.opt.OmitNonTransmitted {
+		drop := func(i int32, serial uint32) { w.forget(i, serial, at) }
+		if err := w.dormant.applyMessage(pe.NonTransmittedEntities, w.state, drop); err != nil {
+			return err
+		}
 	}
 	// Rebuild creates from the created entity against the client's baselines, writing
 	// baseline times shifted. An update that touches a pose recipe tick writes all four
@@ -905,6 +940,7 @@ func (w *writer) prepare(to uint32) (*PreparedSeek, error) {
 // jumpTo is jump to a prepared target.
 func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 	ix, to, tg := w.ix, p.to, p.tg
+	before := w.clientHandles(w.state, w.clientKeep())
 	w.useTemplate(p.tmpl)
 	sh := w.shift(t, to)
 	w.pk.Reset()
@@ -942,6 +978,9 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 				nt = append(nt, NonTransmitted{e.Index, true})
 			}
 		}
+		if !w.opt.OmitNonTransmitted {
+			w.dormant = w.dormant.fullFrame(nt)
+		}
 	} else {
 		// Unchanged values still hold the old shift, and creates must shift baseline times.
 		// Each side is filtered by its own mask, so a filter change deletes newly hidden
@@ -955,20 +994,30 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 		if dopt.Pose == nil && dopt.PoseForce {
 			dopt.Pose = func(u uint64) uint64 { return u }
 		}
-		ops, err = entity.Diff(w.filtered(w.state, w.clientHide), w.filtered(w.view(tg.State), w.hide), dopt)
+		from, to := w.filtered(w.state, w.clientHide), w.filtered(w.view(tg.State), w.hide)
+		ops, err = entity.Diff(from, to, dopt)
 		if err != nil {
 			return err
 		}
 		w.snapHeld.Observe(ops, snapJump)
-		for _, op := range ops {
-			if op.Cmd == entity.CmdLeave {
-				nt = append(nt, NonTransmitted{op.Index, true})
-			}
-		}
+		// Leaves set their bits; re-created and stale dormant entities clear theirs, so the
+		// client's transmitted and non-transmitted sets stay disjoint and it keeps no
+		// dormant entity the target does not hold.
+		nt = w.dormant.seek(ops, from, to)
 	}
 	w.held = sh.Ticks
 	w.clientHide = w.hide
 	w.rep.JumpOps = len(ops)
+	// Every entity the client held and the target does not (deleted, replaced, or a dormant
+	// one dropped) may have a deferred destroy queued from here.
+	after := w.clientHandles(tg.State, w.keep)
+	at := w.emitted(t)
+	for i, serial := range before {
+		if s, ok := after[i]; !ok || s != serial {
+			w.forget(i, serial, at)
+		}
+	}
+	w.seekServer, w.sought = at, true
 	pe := w.synthesized(t, ops, sh, !full, nt)
 	b, _ := pe.MarshalVT()
 	w.add(index.MsgPacketEntities, b)
@@ -985,14 +1034,18 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 // finish writes DEM_Stop, DEM_SpawnGroups and DEM_FileInfo.
 func (w *writer) finish(last uint32) (demofile.Header, error) {
 	var h demofile.Header
-	if _, err := w.out.Write(demofile.Stop, last, nil); err != nil {
+	declared := last
+	if w.opt.DeclaredTicks > declared {
+		declared = w.opt.DeclaredTicks
+	}
+	if _, err := w.out.Write(demofile.Stop, declared, nil); err != nil {
 		return h, err
 	}
 	var info *protocol.CDemoFileInfo
 	for _, rec := range w.ix.Tail {
 		switch rec.Kind {
 		case demofile.SpawnGroups:
-			off, err := w.out.Write(rec.Kind, last, rec.Payload)
+			off, err := w.out.Write(rec.Kind, declared, rec.Payload)
 			if err != nil {
 				return h, err
 			}
@@ -1007,11 +1060,11 @@ func (w *writer) finish(last uint32) (demofile.Header, error) {
 	if info == nil {
 		info = &protocol.CDemoFileInfo{}
 	}
-	info.PlaybackTicks = ptr(int32(last))
-	info.PlaybackFrames = ptr(int32(last + 1))
-	info.PlaybackTime = ptr(float32(math.Round(float64(last)*float64(w.ix.Signon.Schema.TickInterval)*1e6) / 1e6))
+	info.PlaybackTicks = ptr(int32(declared))
+	info.PlaybackFrames = ptr(int32(declared + 1))
+	info.PlaybackTime = ptr(float32(math.Round(float64(declared)*float64(w.ix.Signon.Schema.TickInterval)*1e6) / 1e6))
 	b, _ := info.MarshalVT()
-	off, err := w.out.Write(demofile.FileInfo, last, b)
+	off, err := w.out.Write(demofile.FileInfo, declared, b)
 	if err != nil {
 		return h, err
 	}

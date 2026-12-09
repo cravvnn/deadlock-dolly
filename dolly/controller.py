@@ -5809,6 +5809,18 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                         "method": "native_frozen_view", "prepared_tick": positioned_demo["tick"],
                         "console_calibration_required": False}
                     self._playback_details["startup_seek"] = None
+                elif native is not None and keep_game_ui:
+                    # On the live stream, DollyNative.dll overrides the rendered view directly
+                    # (just like seek() and frozen play). Console spec_goto calibration is
+                    # unnecessary and fails under paused freecam smoothing (~79% gain) after
+                    # fast stream seeks.
+                    self._reset_camera_position()
+                    self._playback_details["startup_calibration"] = {
+                        "method": "native_fast_stream",
+                        "prepared_tick": positioned_demo.get("tick"),
+                        "console_calibration_required": False}
+                    self._playback_details["startup_seek"] = (deepcopy(self._last_seek_details)
+                        if positioned_demo.get("tick") is not None else None)
                 else:
                     if keep_game_ui:
                         # spec_goto only moves the replay freecam.

@@ -35,11 +35,19 @@ type client struct {
 	full int
 	// noPump makes claim fail on an empty ring instead of pumping the session.
 	noPump bool
+	// eng replays every entity frame the way the game's client applies it.
+	eng *engineModel
+	// flushes counts the flush records applied.
+	flushes int
 }
 
-func newClient(t *testing.T, idle uint32, swapAfter int) *client {
+func newClient(t *testing.T, idle uint32, swapAfter int, opts ...func(*microdemo.LiveOptions)) *client {
 	ix := testdemo.Index(t)
-	live, err := microdemo.NewLive(ix, microdemo.LiveOptions{IdleTicks: idle, StripMessages: stream.StripMessages})
+	lo := microdemo.LiveOptions{IdleTicks: idle, StripMessages: stream.StripMessages}
+	for _, o := range opts {
+		o(&lo)
+	}
+	live, err := microdemo.NewLive(ix, lo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +71,7 @@ func newClient(t *testing.T, idle uint32, swapAfter int) *client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &client{t: t, ix: ix, ring: ring, sess: sess}
+	c := &client{t: t, ix: ix, ring: ring, sess: sess, eng: newEngineModel()}
 	// Play the stub up to the swap point.
 	f, err := os.Open(path)
 	if err != nil {
@@ -112,9 +120,16 @@ func (c *client) onEntities(rec *demofile.Record, e *index.Entities) error {
 		return fmt.Errorf("server tick %d: delta_from %d, client holds %d", st, e.Msg.GetDeltaFrom(), c.server)
 	}
 	if c.server != 0 && st != c.server+1 && !e.InFullPacket {
-		return fmt.Errorf("server tick %d after %d", st, c.server)
+		// Only a flush record (an empty delta) moves server time by more than one tick.
+		if e.Full || len(e.Ops) != 0 || st <= c.server {
+			return fmt.Errorf("server tick %d after %d", st, c.server)
+		}
+		c.flushes++
 	}
 	c.server = st
+	if c.eng != nil && !e.InFullPacket {
+		c.eng.apply(e)
+	}
 	if e.Full && !e.InFullPacket && c.sess != nil && c.sess.Status().Attached {
 		c.full++
 	}
@@ -174,6 +189,23 @@ func (c *client) claim(n int) []ipc.Envelope {
 	return out
 }
 
+// skipFlush claims the flush record that precedes a seek's record when the seek re-creates
+// an entity the client deleted moments ago, and checks it.
+func (c *client) skipFlush(rep *ipc.Reply) *stream.SeekResult {
+	c.t.Helper()
+	res := rep.Seek.(*stream.SeekResult)
+	if !res.Flushed {
+		return res
+	}
+	held, before := c.server, c.flushes
+	env := c.claim(1)[0]
+	if env.Flags != ipc.RecordIdle || env.ServerTick != res.DeltaFrom || env.ServerTick <= held+1 ||
+		res.ServerTick != env.ServerTick+1 || c.flushes != before+1 {
+		c.t.Fatalf("flush record %+v before seek %+v, client held %d", env, res, held)
+	}
+	return res
+}
+
 func (c *client) checkStripped(payload []byte) {
 	pkt := &protocol.CDemoPacket{}
 	if err := pkt.UnmarshalVT(payload); err != nil {
@@ -190,13 +222,15 @@ func (c *client) checkStripped(payload []byte) {
 	}
 }
 
-// same compares the client's live entities with the replay at its replay tick.
+// same compares the client's live entities with the replay at its replay tick, and checks
+// that the game's client would have applied every frame as the server meant.
 func (c *client) same(hide index.Mask) {
 	c.t.Helper()
 	tg, err := c.ix.StateAt(c.replay)
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	c.engineSame(tg.State, hide)
 	shown := func(e *entity.Entity) bool {
 		return e != nil && e.Active && (hide == 0 || !c.ix.Masks.Hidden(e.Class.ID, hide))
 	}
@@ -232,7 +266,11 @@ func TestLiveSession(t *testing.T) {
 	if res.DeltaFrom != c.server || res.ServerTick != c.server+1 {
 		t.Fatalf("seek delta_from %d server %d, client holds %d", res.DeltaFrom, res.ServerTick, c.server)
 	}
-	envs := c.claim(4)
+	envs := c.claim(1)
+	if c.lastDemo != res.DemoTick {
+		t.Fatalf("seek framed at demo tick %d, reported %d", c.lastDemo, res.DemoTick)
+	}
+	envs = append(envs, c.claim(3)...)
 	if len(envs) != 4 || envs[0].Flags&ipc.RecordSeek == 0 || envs[0].SeekSeq != 1 || envs[0].ReplayTick != 60000 {
 		t.Fatalf("paused seek produced %+v", envs)
 	}
@@ -264,8 +302,8 @@ func TestLiveSession(t *testing.T) {
 	}
 	held := c.server
 	rep = c.do(ipc.Request{Op: ipc.OpSeek, Seq: 3, ReplayTick: u32(2000)})
-	res = rep.Seek.(*stream.SeekResult)
-	if res.DeltaFrom != held || c.sess.Status().Discarded == 0 {
+	res = c.skipFlush(rep)
+	if !res.Flushed && res.DeltaFrom != held || c.sess.Status().Discarded == 0 {
 		t.Fatalf("backward seek delta_from %d, client holds %d", res.DeltaFrom, held)
 	}
 	envs = c.claim(1)
@@ -283,7 +321,7 @@ func TestLiveSession(t *testing.T) {
 	// and emits the requested ticks followed by idle keepalives.
 	c.do(ipc.Request{Op: ipc.OpPause, Seq: 4})
 	c.pump()
-	if st := c.sess.Status(); st.Unread != stream.DefaultOptions.Lead || st.Playing {
+	if st := c.sess.Status(); st.Unread != stream.DefaultOptions.IdleLead || st.Playing {
 		t.Fatalf("paused with %d unread, playing=%v", st.Unread, st.Playing)
 	}
 	before := c.replay
@@ -306,7 +344,10 @@ func TestLiveSession(t *testing.T) {
 	c.do(ipc.Request{Op: ipc.OpStep, Seq: 7, Count: 3})
 	c.claim(3)
 	c.same(index.Trooper | index.Neutral)
-	c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 8, HideMask: u32(0)})
+	// Troopers hidden moments ago come back under their handles: a flush record goes first.
+	if res := c.skipFlush(c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 8, HideMask: u32(0)})); !res.Flushed {
+		t.Fatal("re-showing entities hidden moments ago sent no flush record")
+	}
 	c.claim(1)
 	c.same(0)
 
@@ -448,17 +489,18 @@ func TestCommandsRefillLead(t *testing.T) {
 	c := newClient(t, 320, 100)
 	c.noPump = true
 	lead := stream.DefaultOptions.Lead
-	ready := func(what string) {
+	idleLead := stream.DefaultOptions.IdleLead
+	ready := func(what string, want int) {
 		t.Helper()
-		if st := c.sess.Status(); st.Unread != lead {
-			t.Fatalf("%s: %d unread records, want %d", what, st.Unread, lead)
+		if st := c.sess.Status(); st.Unread != want {
+			t.Fatalf("%s: %d unread records, want %d", what, st.Unread, want)
 		}
 	}
 
-	// Paused seek: the seek record, then Lead-1 idle keepalives at the target.
+	// Paused seek: the seek record, then IdleLead-1 idle keepalives at the target.
 	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(30000)})
-	ready("paused seek")
-	envs := c.claim(lead)
+	ready("paused seek", idleLead)
+	envs := c.claim(idleLead)
 	if envs[0].Flags&ipc.RecordSeek == 0 || envs[0].ReplayTick != 30000 {
 		t.Fatalf("paused seek: %+v", envs[0])
 	}
@@ -471,8 +513,8 @@ func TestCommandsRefillLead(t *testing.T) {
 
 	// Paused step: the stepped ticks, then keepalives.
 	c.do(ipc.Request{Op: ipc.OpStep, Seq: 2, Count: 2})
-	ready("paused step")
-	envs = c.claim(lead)
+	ready("paused step", idleLead)
+	envs = c.claim(idleLead)
 	if envs[0].Flags&ipc.RecordStep == 0 || envs[1].ReplayTick != 30002 || envs[2].Flags&ipc.RecordIdle == 0 {
 		t.Fatalf("paused step: %+v", envs[:3])
 	}
@@ -480,20 +522,20 @@ func TestCommandsRefillLead(t *testing.T) {
 
 	// Paused filter: the filter record, then keepalives.
 	c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 3, HideMask: u32(uint32(index.Trooper))})
-	ready("paused filter")
-	envs = c.claim(lead)
+	ready("paused filter", idleLead)
+	envs = c.claim(idleLead)
 	if envs[0].Flags&ipc.RecordFilter == 0 || envs[1].Flags&ipc.RecordIdle == 0 {
 		t.Fatalf("paused filter: %+v", envs[:2])
 	}
 	c.same(index.Trooper)
 	c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: 4, HideMask: u32(0)})
-	ready("paused filter off")
-	c.claim(lead)
+	ready("paused filter off", idleLead)
+	c.claim(idleLead)
 	c.same(0)
 
 	// Play: replay ticks are queued before the reply.
 	c.do(ipc.Request{Op: ipc.OpPlay, Seq: 5, Rate: 1})
-	ready("play")
+	ready("play", lead)
 	envs = c.claim(lead)
 	for _, e := range envs {
 		if e.Flags&ipc.RecordIdle != 0 {
@@ -505,7 +547,7 @@ func TestCommandsRefillLead(t *testing.T) {
 	// Seek while playing: the seek record and the ticks after it.
 	c.sess.Pump()
 	c.do(ipc.Request{Op: ipc.OpSeek, Seq: 6, ReplayTick: u32(45000)})
-	ready("playing seek")
+	ready("playing seek", lead)
 	envs = c.claim(lead)
 	if envs[0].ReplayTick != 45000 || envs[lead-1].ReplayTick != 45000+uint32(lead-1) {
 		t.Fatalf("playing seek: first %d, last %d", envs[0].ReplayTick, envs[lead-1].ReplayTick)
@@ -514,8 +556,8 @@ func TestCommandsRefillLead(t *testing.T) {
 
 	// Pause: keepalives replace the discarded playback lead.
 	c.do(ipc.Request{Op: ipc.OpPause, Seq: 7})
-	ready("pause")
-	for _, e := range c.claim(lead) {
+	ready("pause", idleLead)
+	for _, e := range c.claim(idleLead) {
 		if e.Flags&ipc.RecordIdle == 0 {
 			t.Fatalf("pause queued a tick: %+v", e)
 		}
@@ -562,9 +604,12 @@ func TestConsecutiveSnapsMoveCounters(t *testing.T) {
 	const a, b = 30000, 30640
 	seek := func(seq, tick uint32) map[snapKey]uint64 {
 		t.Helper()
-		c.do(ipc.Request{Op: ipc.OpSeek, Seq: seq, ReplayTick: u32(tick)})
+		res := c.skipFlush(c.do(ipc.Request{Op: ipc.OpSeek, Seq: seq, ReplayTick: u32(tick)}))
 		if envs := c.claim(1); envs[0].ReplayTick != tick || envs[0].Flags&ipc.RecordSeek == 0 {
 			t.Fatalf("seek to %d: %+v", tick, envs)
+		}
+		if c.lastDemo != res.DemoTick {
+			t.Fatalf("seek to %d framed at demo tick %d, reported %d", tick, c.lastDemo, res.DemoTick)
 		}
 		return c.snapCounters()
 	}
@@ -640,12 +685,13 @@ func TestSeekingFlag(t *testing.T) {
 			t.Fatal("no lead queued before the seek")
 		}
 		inSeek.Store(true)
-		c.do(ipc.Request{Op: ipc.OpSeek, Seq: seq, ReplayTick: u32(tick)})
+		rep := c.do(ipc.Request{Op: ipc.OpSeek, Seq: seq, ReplayTick: u32(tick)})
 		inSeek.Store(false)
 		seq++
 		if c.ring.Flags()&ipc.FlagSeeking != 0 {
 			t.Fatalf("seek %d left FlagSeeking set", i)
 		}
+		c.skipFlush(rep)
 		if envs := c.claim(4); envs[0].ReplayTick != tick {
 			t.Fatalf("seek %d landed on %d", i, envs[0].ReplayTick)
 		}

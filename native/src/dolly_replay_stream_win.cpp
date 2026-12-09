@@ -53,6 +53,7 @@ void close_mapping() noexcept {
     gHeader = nullptr;
     gViewSize = 0;
     gPlayerSlot = 0;
+    gNextOpen = 0;
     ReleaseSRWLockExclusive(&gLock);
 }
 
@@ -119,10 +120,11 @@ void poll(const PollInputs& in) noexcept {
     const bool server_gone = !server_alive() || (flags & kClosing);
     if (held) {
         // The server going away while the engine is paused on the stream: hand the
-        // original buffer back. While playing, the stream keeps serving stall records
-        // until the user stops the demo.
-        if (server_gone && in.paused && gPlayerSlot)
-            swap_out(gPlayerSlot, gHeader, gBuffer);
+        // original buffer back and drop the old mapping at once so a replay switch can
+        // recreate the named ring immediately. While playing, the stream keeps serving
+        // stall records until the user stops or replaces the demo.
+        if (server_gone && in.paused && gPlayerSlot && swap_out(gPlayerSlot, gHeader, gBuffer))
+            close_mapping();
         return;
     }
     if (server_gone) {
@@ -148,18 +150,21 @@ bool interested() noexcept {
     return gHeader || GetTickCount64() >= gNextOpen;
 }
 
-bool active_clock(ActiveClock& clock) noexcept {
+bool active_clock(std::uint32_t playback_tick, ActiveClock& clock) noexcept {
     bool ok = false;
     AcquireSRWLockShared(&gLock);
     const std::uint32_t flags = gHeader ? gHeader->state_flags.load(std::memory_order_acquire) : 0;
     if (gHeader && !gBuffer.closed() && (flags & kStreamAttached)) {
-        // The record the client executed, not the one the demo player peeked last (about
-        // four records ahead): the engine's render fraction belongs to the executed tick.
+        // The record the client executed at the playback tick, not the one the demo player
+        // peeked last (about four records ahead): the engine's render fraction steps with
+        // the playback tick.
         std::uint32_t tick = gHeader->active_replay_tick.load(std::memory_order_acquire);
         ClockRecord executed;
-        if (gBuffer.executed_record(
-                gHeader->executed_server_tick.load(std::memory_order_acquire), executed))
+        clock.executed = gBuffer.executed_record(playback_tick, executed);
+        if (clock.executed) {
+            clock.record = executed;
             tick = executed.replay_tick;
+        }
         const std::uint32_t bits = gHeader->tick_interval_bits;
         float interval = 0;
         std::memcpy(&interval, &bits, sizeof(interval));
