@@ -74,6 +74,7 @@ class ProtocolTests(unittest.TestCase):
     def test_passcode_hash_is_salted(self):
         salt_a, salt_b = cp.new_salt(), cp.new_salt()
         digest = cp.hash_passcode("open sesame", salt_a)
+        self.assertEqual(len(digest), 64)
         self.assertNotEqual(digest, cp.hash_passcode("open sesame", salt_b))
         self.assertTrue(cp.verify_passcode("open sesame", salt_a, digest))
         self.assertFalse(cp.verify_passcode("open sesam", salt_a, digest))

@@ -250,8 +250,15 @@ def new_salt() -> str:
 
 
 def hash_passcode(passcode: str, salt: str) -> str:
-    """Hex SHA-256 of salt bytes || UTF-8 passcode (the relay's scheme)."""
-    return hashlib.sha256(bytes.fromhex(salt) + passcode.encode("utf-8")).hexdigest()
+    """Hex scrypt digest of UTF-8 passcode with the hex salt."""
+    return hashlib.scrypt(
+        passcode.encode("utf-8"),
+        salt=bytes.fromhex(salt),
+        n=16384,
+        r=8,
+        p=1,
+        dklen=32,
+    ).hex()
 
 
 def verify_passcode(passcode: str, salt: str, digest: str) -> bool:
