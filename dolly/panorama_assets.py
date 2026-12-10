@@ -14,8 +14,8 @@ STOCK_UI_SHA256 = {
     'panorama/layout/citadel_prewarm_assets_status.vxml_c': '274ef6908d928a3821c2875b2f705d989074b1bc10b7efc817107db90163de8d',
     'panorama/styles/citadel_prewarm_assets_status.vcss_c': '597b44d3847ed9d8d8763317046aa04ff8ebfd6362bf0dcb1dcb9575e7ff0c9c',
     'panorama/styles/citadel_status_message_shared.vcss_c': '502a96f42007d7a239e5452e82dce08555248b236c25c3c85a111ed2fdd12363',
-    'panorama/layout/hud_hideout.vxml_c': '54b3b57c81ce0dad21fc1866be8a8a4a0a053ad7452d9fe5456b0971b62554f4',
-    'panorama/styles/hud_hideout.vcss_c': 'fa22a8beb701a5d5c6f9ad001da79d718ba97e869d3b10498ad26d69c57c2374',
+    'panorama/layout/hud_hideout.vxml_c': '8b1560f266b05d376fed1b3cdddf1abb5fbf6ee994d9812a0fdc66cf13004f4e',
+    'panorama/styles/hud_hideout.vcss_c': '92d44700e5c2c1674c2c2bf9618cbd759925acd29792946f9357f1697ac5493f',
 }
 
 OVERRIDE_RESOURCES = frozenset((

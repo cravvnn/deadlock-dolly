@@ -106,7 +106,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "ada4be7aaeb901ebb1d3c910e6e820e1e48eccf782f7283fd7865a5a00aa5a64",
+      "sha256": "66f873133871ca31b2d61e5eeb67da9bbf3785d9ef6d62eefb2e7f7972d9bdbc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4048,7 +4048,7 @@
     },
     {
       "path": "dolly/launcher.py",
-      "sha256": "fba44f2a7ce570a90432a632963551cbdbbd8964e3f725a41002f47f71593689",
+      "sha256": "42e29c1ab70fe8dd8cd21210f2f4b3041cb62b0aa859c5985f3fe1b626a4bc46",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L03",
       "disposition": "stateful partial/open",
@@ -4894,7 +4894,7 @@
     },
     {
       "path": "dolly/panorama_assets.py",
-      "sha256": "e5f58c1fb3ae57b3051313c7dd58000b9739ece7b0f751b0ecf0f45015362742",
+      "sha256": "c33269be66e219fed5e6078670d6652f0e5d10375b27e3b4b283f5ace9536966",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -17471,7 +17471,7 @@
     },
     {
       "path": "tools/check_game_update.py",
-      "sha256": "3f17f7711aeee44fac01ca948fddf24efb0ad82a0a1b27a5b4d1a8f3bcc283e7",
+      "sha256": "e1321aa1df8d1e2aa3b0499b7eff148ae019f68e589e19d0a17a6ebee565535f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18630,7 +18630,7 @@
       "instances": [
         "dolly/GameinfoInstallApi.tla"
       ],
-      "owner_utf8_lf_sha256": "fba44f2a7ce570a90432a632963551cbdbbd8964e3f725a41002f47f71593689"
+      "owner_utf8_lf_sha256": "42e29c1ab70fe8dd8cd21210f2f4b3041cb62b0aa859c5985f3fe1b626a4bc46"
     },
     "dolly/HeartbeatUnmap.tla": {
       "path": "dolly/native_bridge.py",
@@ -18690,7 +18690,7 @@
         "dolly/LaunchRecovery.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "fba44f2a7ce570a90432a632963551cbdbbd8964e3f725a41002f47f71593689"
+      "owner_utf8_lf_sha256": "42e29c1ab70fe8dd8cd21210f2f4b3041cb62b0aa859c5985f3fe1b626a4bc46"
     },
     "dolly/LauncherHandoff.tla": {
       "path": "dolly/release_launcher.py",
@@ -20764,6 +20764,12 @@
       "sha256": "6d5db35cf7d58eea38f5654c40d16f81a35cca2a18604d68da2b7918f2412bac"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.8.18-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "c9b385e97d7ed308544fbb8e0643052780df9e2f41fa022eb5b85aeaa20f79cb"
+    },
+    {
       "path": "docs/RELEASE_NOTES_0.8.2-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22497,7 +22503,7 @@
       "path": "dolly/__init__.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ada4be7aaeb901ebb1d3c910e6e820e1e48eccf782f7283fd7865a5a00aa5a64"
+      "sha256": "66f873133871ca31b2d61e5eeb67da9bbf3785d9ef6d62eefb2e7f7972d9bdbc"
     },
     {
       "path": "dolly/__main__.py",
@@ -23037,7 +23043,7 @@
       "path": "dolly/launcher.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "fba44f2a7ce570a90432a632963551cbdbbd8964e3f725a41002f47f71593689"
+      "sha256": "42e29c1ab70fe8dd8cd21210f2f4b3041cb62b0aa859c5985f3fe1b626a4bc46"
     },
     {
       "path": "dolly/layer_modes.py",
@@ -23151,7 +23157,7 @@
       "path": "dolly/panorama_assets.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e5f58c1fb3ae57b3051313c7dd58000b9739ece7b0f751b0ecf0f45015362742"
+      "sha256": "c33269be66e219fed5e6078670d6652f0e5d10375b27e3b4b283f5ace9536966"
     },
     {
       "path": "dolly/particles.py",
@@ -28811,7 +28817,7 @@
       "path": "tools/check_game_update.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3f17f7711aeee44fac01ca948fddf24efb0ad82a0a1b27a5b4d1a8f3bcc283e7"
+      "sha256": "e1321aa1df8d1e2aa3b0499b7eff148ae019f68e589e19d0a17a6ebee565535f"
     },
     {
       "path": "tools/check_release_notes.py",

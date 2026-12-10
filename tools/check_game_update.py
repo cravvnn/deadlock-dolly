@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from dolly import compatibility  # noqa: E402
 from dolly import definitions  # noqa: E402
 from dolly import launcher  # noqa: E402
+from dolly import panorama_assets  # noqa: E402
 
 STEAM_INF = "citadel/steam.inf"
 CLIENT = "citadel/bin/win64/client.dll"
@@ -456,6 +457,18 @@ def main(argv: list[str] | None = None) -> int:
 
     native_surfaces = check_native_pin_surfaces(game_dir)
 
+    panorama_state = "n/a"
+    panorama_detail = ""
+    citadel_dir = game_dir / "citadel"
+    if (citadel_dir / "pak01_dir.vpk").is_file():
+        try:
+            panorama_assets.verify_stock_ui_assets(citadel_dir)
+            launcher._verified_ui_override_pack()
+            panorama_state = "ok"
+        except (OSError, ValueError, launcher.LaunchError) as error:
+            panorama_state = "CHANGED"
+            panorama_detail = f"  <- {error}"
+
     print("Deadlock update check")
     print(f"  install:       {root}")
     print(f"  game dir:      {game_dir}")
@@ -497,6 +510,9 @@ def main(argv: list[str] | None = None) -> int:
     for label, mod_name, state, detail in native_surfaces:
         print(f"  {state:8s} {mod_name:22s} {label}{detail}")
     print()
+    print("Stock Panorama UI (dolly/panorama_assets.py STOCK_UI_SHA256 + pak02_dir.vpk):")
+    print(f"  {panorama_state:8s} pak01_dir.vpk          {panorama_detail}")
+    print()
 
     if missing:
         print(f"SUMMARY: {len(missing)} reviewed module(s) missing: "
@@ -513,6 +529,8 @@ def main(argv: list[str] | None = None) -> int:
         blockers.append("server.dll changed, so the bundled cvar unlocker must be rebuilt")
     if particle_state in ("STALE", "ERROR"):
         blockers.append("the confetti/particle table is stale")
+    if panorama_state == "CHANGED":
+        blockers.append("stock Panorama UI changed, so pak02_dir.vpk and STOCK_UI_SHA256 must be refreshed")
     for label, _mod_name, state, _detail in native_surfaces:
         if state in ("STALE", "ERROR"):
             blockers.append(f"{label} is {state.lower()}")

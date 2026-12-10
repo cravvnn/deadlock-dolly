@@ -55,7 +55,7 @@ EDITING_ROOT = resource_root(Path(__file__).resolve().parent.parent) / "assets" 
 CONFETTI_PACK = NATIVE_ROOT / "assets" / "confetti" / "pak01_dir.vpk"
 CONFETTI_PACK_SHA256 = "99c0325fe333bfa12c3f23a2808767c2fd27b49fe0e5abe4531fa472519f8ae6"
 UI_OVERRIDE_PACK = NATIVE_ROOT / "assets" / "ui" / "pak02_dir.vpk"
-UI_OVERRIDE_PACK_SHA256 = "1f6619324ebccebe0a88c47e1b7754703ed090e3ddff57a68873bc49eddccfc5"
+UI_OVERRIDE_PACK_SHA256 = "5c6d63922379baf8f1a442d17bd4b195a556933b603f9e261eb387b494df114e"
 UNLOCKER_SHA256 = _Unlocker.SHA256
 # Accepted game-module SHA-256 pins come from native/profiles/manifest.json, the
 # single source of truth shared with the native bridge and its build tests.
