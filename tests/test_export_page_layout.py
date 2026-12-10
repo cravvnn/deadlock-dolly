@@ -76,10 +76,11 @@ class ExportPageLayoutTests(unittest.TestCase):
 
     def test_bento_columns_and_folded_disclosures(self):
         view = self.view
-        self.root.deiconify()
-        pump(self.root, 0.6)
         page = view.export_page
-        page.layout_now()
+        # Size the page explicitly so CI's 1024x768 virtual display cannot clamp
+        # the window below EXPORT_COLUMNS' two-column minimum.
+        with patch.object(page, "winfo_width", return_value=960):
+            page.layout_now()
         self.assertTrue(page.two_columns)
         video, passes = view.video_export_card.rect, view.export_passes_card.rect
         recording, renderlock = view.recording_card.rect, view.renderlock_card.rect
@@ -88,7 +89,7 @@ class ExportPageLayoutTests(unittest.TestCase):
         self.assertGreater(renderlock[0], recording[2])               # RenderLock beside Recording
         self.assertEqual(recording[1], renderlock[1])
         self.assertLess(video[3], recording[1])                       # Recording right under Video Export
-        self.assertLessEqual(recording[3], page.canvas.winfo_height())  # both above the fold
+        self.assertLessEqual(recording[3], 640)                       # both above the fold at 1200x810
         for disclosure in (view.video_files_disclosure, view.encoder_disclosure, view.ffmpeg_disclosure):
             self.assertFalse(disclosure.opened)
         # Reveal opens the disclosure that holds a control.

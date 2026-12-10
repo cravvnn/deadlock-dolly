@@ -648,7 +648,7 @@ class NativeWorkflows(unittest.TestCase):
                 self.assertIsNone(case.controller._paused_pose)
                 self.assertFalse(case.controller._native_active)
                 self.assertFalse(case.controller._native_manual)
-                restore.assert_called_once_with(enabled=True)
+                restore.assert_called_once_with(enabled=True, _stream_handoff=False)
 
     def test_failed_return_to_free_camera_keeps_its_error_when_the_panel_cannot_reopen(self):
         self.controller._native_active = True
