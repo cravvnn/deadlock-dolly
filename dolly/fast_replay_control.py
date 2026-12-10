@@ -37,6 +37,10 @@ class FastReplayMixin:
     _fast = None
     _demo_workspace = None
     fast_replay_enabled = True
+    # Set while the real replay runs classically after an F9 handoff from the stream
+    # (``handoff_to_native_f9``); cleared by ``return_to_fast_stream`` or the next load.
+    _classic_f9_handoff = False
+    _fast_handoff = None
 
     # Session ---------------------------------------------------------------------------
 
@@ -236,8 +240,14 @@ class FastReplayMixin:
         fast = self._fast
         if fast is None:
             evidence = (self._startup_evidence or {}).get("fast_replay") or {}
-            return {"active": False, "enabled": bool(self.fast_replay_enabled),
-                    "reason": evidence.get("reason")}
+            classic_f9 = bool(self._classic_f9_handoff) and not self._stage_map
+            status = {"active": False, "enabled": bool(self.fast_replay_enabled),
+                      "reason": evidence.get("reason"), "classic_f9": classic_f9,
+                      "replay_mode": "classic_f9" if classic_f9 else "classic",
+                      "can_return": classic_f9 and bool(self.fast_replay_enabled)}
+            if classic_f9 and isinstance(self._fast_handoff, dict):
+                status["handoff_tick"] = self._fast_handoff.get("tick")
+            return status
         active = fast.attached
         ws = self._demo_workspace if isinstance(self._demo_workspace, demo_sidecar.DemoWorkspace) else demo_sidecar.DemoWorkspace()
         status = {"active": active, "enabled": True, "hide_mask": fast.hide_mask,
@@ -245,7 +255,8 @@ class FastReplayMixin:
                   "exporting": fast.exporting, "total_ticks": fast.total_ticks,
                   "markers": [m.to_dict() for m in ws.markers],
                   "notes": ws.notes,
-                  "linked_shots": list(ws.linked_shots)}
+                  "linked_shots": list(ws.linked_shots),
+                  "classic_f9": False, "replay_mode": "fast_stream", "can_return": False}
         if active:
             try:
                 status.update(tick=fast.current()["tick"], paused=fast.paused)
@@ -260,6 +271,205 @@ class FastReplayMixin:
         if fast is None or not fast.attached:
             raise RuntimeError("Live replay controls are not active for this replay.")
         return fast
+
+    # Native F9 handoff -----------------------------------------------------------------
+
+    def handoff_to_native_f9(self):
+        """F9 on the stream: reopen the real replay classically at the same tick.
+
+        Deadlock's own F9 timeline reads the loaded demo. On the stream that is the stub
+        with a synthetic 100,000,000-tick length, so its timeline is meaningless and a
+        click on it (around 5477:19) leaves the engine skipping forever. Instead the exact
+        current tick is read, the workspace sidecar is saved, the stream is closed, the
+        real ``.dem`` is loaded with ``playdemo`` and sought to that tick, and the replay is
+        paused (or resumed) as it was. The caller then hands input to the game UI, whose
+        timeline now shows the real match: its length, kill markers and scrubbing.
+        """
+        with self._op_lock:
+            fast = self._require_fast()
+            if self._recorder_active():
+                raise RuntimeError("Finish recording before opening Native F9.")
+            from . import launcher
+            demo = self._demo
+            valid_demo = launcher._validate_demo(demo)
+            if valid_demo is None or not valid_demo.is_file():
+                raise RuntimeError("The replay file is no longer available to open in Native F9.")
+            try:
+                current = fast.current()
+            except FastReplayError as exc:
+                raise RuntimeError(str(exc)) from exc
+            tick = int(current["tick"])
+            paused = bool(fast.paused)
+            self._message(f"Opening Native F9 at tick {tick:,}…")
+            ws = self._demo_workspace
+            if isinstance(ws, demo_sidecar.DemoWorkspace):
+                # Bookmarks, notes, loop and filters stay beside the .dem for the return.
+                self._save_demo_workspace(ws)
+            self._fast_note(handoff_tick=tick)
+            previous_probe = dict(self._probe_result or {})
+            bridge = self._native_bridge()
+            initial_frame = self._handoff_frame(bridge)
+            # The ordinary Load replay path: stop, end the stream, playdemo the real file.
+            try:
+                self.load_replay()
+                self._fast_handoff = {"tick": tick, "paused": paused,
+                                      "demo": str(demo) if demo else None, "stage": "loading"}
+                self._stop_event.clear()
+                self._wait_handoff_replay(bridge, initial_frame, "the real replay")
+                self._wait_replay_camera(bridge, self._stop_event)
+            except BaseException:
+                self._classic_f9_handoff = False
+                self._fast_handoff = None
+                raise
+            self._classic_f9_handoff = True
+            self._request("demo_pause")
+            landed = None
+            seek_warning = None
+            try:
+                landed = self._handoff_seek(tick)
+            except RuntimeError as exc:
+                # Native F9 still opens; its own timeline can reach the tick.
+                LOG.warning("Native F9 handoff could not seek to tick %s: %s", tick, exc)
+                seek_warning = f"Native F9 opened, but Dolly could not seek to tick {tick:,}: {exc}"
+                self._message(seek_warning)
+            if not paused:
+                self._request("demo_resume")
+            self._restore_handoff_probe(previous_probe)
+            self._fast_handoff.update(stage="ready", landed=(landed or {}).get("tick"))
+            self._stop_event.clear()
+            return {"tick": tick, "paused": paused, "landed": (landed or {}).get("tick"),
+                    "seek_warning": seek_warning}
+
+    def return_to_fast_stream(self):
+        """Leave the classic F9 session for the stream again, at the current tick."""
+        with self._op_lock:
+            if self._stage_map:
+                raise RuntimeError("A live stage has no replay to control.")
+            if not self._classic_f9_handoff:
+                raise RuntimeError("The replay is not in a Native F9 session.")
+            if not self.fast_replay_enabled:
+                raise RuntimeError("Fast Replay Stream is turned off in Settings.")
+            if self._recorder_active():
+                raise RuntimeError("Finish recording before returning to Fast Stream.")
+            bridge = self._native_bridge()
+            if self._session is None or bridge is None:
+                raise RuntimeError("Fast Stream is unavailable (The native camera bridge is not running.); "
+                                   "the replay stays in classic mode.")
+            reason = unavailable_reason(self._game_path())
+            if reason:
+                raise RuntimeError(f"Fast Stream is unavailable ({reason}); the replay stays in classic mode.")
+            info = self._require_demo()
+            tick = int(info["tick"])
+            raw_paused = None
+            try:
+                raw_paused = (bridge.status() or {}).get("paused")
+            except Exception:  # noqa: BLE001 - fall back to console status
+                raw_paused = None
+            if raw_paused is None:
+                raw_paused = info.get("paused")
+            paused = True if raw_paused is None else bool(raw_paused)
+            self._message(f"Returning to Fast Stream at tick {tick:,}…")
+            previous_probe = dict(self._probe_result or {})
+            initial_frame = self._handoff_frame(bridge)
+            self.load_replay(fast=True)
+            self._stop_event.clear()
+            if self._fast is None:
+                # FastReplay.start() failed after availability passed: recover classic replay.
+                reason = ((self._startup_evidence or {}).get("fast_replay") or {}).get("reason")
+                self._wait_handoff_replay(bridge, initial_frame, "the real replay")
+                self._wait_replay_camera(bridge, self._stop_event)
+                self._classic_f9_handoff = True
+                self._request("demo_pause")
+                try:
+                    self._handoff_seek(tick)
+                except RuntimeError as exc:
+                    LOG.warning("Classic fallback after Fast Stream failure could not seek: %s", exc)
+                finally:
+                    self._restore_handoff_probe(previous_probe)
+                raise RuntimeError("Fast Stream is unavailable" + (f" ({reason})" if reason else "")
+                                   + "; the replay stays in classic mode.")
+            self._wait_handoff_replay(bridge, initial_frame, "the replay stream", expect_stub=True)
+            if not self._attach_fast_replay(self._stop_event):
+                # The stream refused the stub: open the real replay as startup does.
+                self.load_replay()
+                self._stop_event.clear()
+                self._wait_handoff_replay(bridge, self._handoff_frame(bridge), "the real replay")
+                self._classic_f9_handoff = True
+            else:
+                self._classic_f9_handoff = False
+                self._fast_handoff = None
+            self._wait_replay_camera(bridge, self._stop_event)
+            self._request("demo_pause")
+            seek_warning = None
+            try:
+                self._handoff_seek(tick)
+            except RuntimeError as exc:
+                LOG.warning("Return to Fast Stream could not seek to tick %s: %s", tick, exc)
+                seek_warning = f"Could not seek to tick {tick:,}: {exc}"
+            finally:
+                self._restore_handoff_probe(previous_probe)
+            if not paused:
+                self._request("demo_resume")
+            self._game_ui_visible = False
+            self._stop_event.clear()
+            if bridge is not None:
+                self.enter_native_flight()
+            base_msg = (f"Fast Stream active at tick {tick:,}." if not self._classic_f9_handoff
+                        else "Fast Stream did not attach; the replay stays in classic mode.")
+            self._message(f"{base_msg} {seek_warning}" if seek_warning else base_msg)
+            return self.fast_replay_status()
+
+    @staticmethod
+    def _handoff_frame(bridge):
+        if bridge is None:
+            return 0
+        try:
+            return int((bridge.status() or {}).get("frame_count", 0) or 0)
+        except Exception:  # noqa: BLE001 - only a freshness floor for the reload wait
+            return 0
+
+    def _wait_handoff_replay(self, bridge, initial_frame, label, *, expect_stub=False):
+        """Startup's two waits: the selected replay renders, then it has begun playing."""
+
+        def matches_target(name):
+            if expect_stub:
+                fast = self._fast
+                return fast is not None and fast.stub is not None and same_replay_name(fast.stub, name)
+            return self._demo is not None and self._same_replay(name)
+
+        def selected():
+            try:
+                info = self._require_demo()
+            except (RuntimeError, ValueError):
+                return None
+            if expect_stub:
+                console_name = info.get("name") or info.get("demo_name")
+                if console_name and not matches_target(console_name):
+                    return None
+            if bridge is not None:
+                current = bridge.status()
+                if current.get("state") in ("fault", "unsupported"):
+                    raise RuntimeError("Native camera failed while loading: " + str(current.get("message")))
+                if not matches_target(current.get("demo_name")):
+                    return None
+                if int(current.get("frame_count", 0)) <= initial_frame:
+                    return None
+            return info
+
+        self._startup_wait(selected, "waiting for " + label, self._stop_event)
+        self._startup_wait(self._replay_begun, "waiting for the replay to begin playing",
+                           self._stop_event, timeout=45)
+
+    def _handoff_seek(self, tick):
+        """The verified paused seek to the handoff tick (the stream's or demo_gototick)."""
+        return self._seek_tick(int(tick))
+
+    def _restore_handoff_probe(self, previous_probe):
+        """The game, unlocker and capabilities are unchanged by a reload: keep the probe."""
+        if previous_probe.get("capabilities"):
+            self._probe_result = dict(previous_probe, demo=self._require_demo())
+        else:
+            self.probe()
 
     # Replay controls -------------------------------------------------------------------
 

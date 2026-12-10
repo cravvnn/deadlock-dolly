@@ -776,6 +776,8 @@ struct RailDesignState {
     };
     std::map<ImGuiID, Number> numbers;
     bool rotation = false, visibility = false, overrides = false, encoder = false;
+    // Stage Export: the take's camera and reference audio files (collapsed by default).
+    bool export_files = false;
     // Camera drawer disclosures (collapsed by default, so the drawer keeps its
     // height until one is opened) and the opacity Viewport guides remembers
     // while the guide is hidden.

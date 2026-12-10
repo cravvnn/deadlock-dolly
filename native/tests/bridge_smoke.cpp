@@ -2488,6 +2488,164 @@ void editor_input_checks() {
     dolly::gAcknowledged = dolly::gLastEvent;
 }
 
+// TrippyTippy: F7/F8/F9/F10 stopped responding while Backspace (Stop) still
+// worked and rescued the session. Each mechanism below left only the
+// function-key ownership shortcuts dead.
+void editor_function_key_lockup_checks() {
+    auto saved = std::atomic_load(&dolly::gConfig);
+    const auto saved_view = editor_snapshot();
+    auto configured = std::make_shared<EditorConfig>(*saved);
+    configured->playback_flags = 0;
+    configured->bindings[4] = {VK_BACK, 0};
+    configured->bindings[9] = {VK_F8, 0};
+    configured->bindings[10] = {VK_F9, 0};
+    configured->bindings[11] = {VK_F10, 0};
+    std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(configured));
+    dolly::gWindow = nullptr;
+    dolly::gTextInput = false;
+    dolly::gGameMenu = false;
+    auto clear_keys = [] {
+        for (unsigned i = 0; i < 256; ++i) {
+            dolly::gKeys[i] = false;
+            dolly::gBlocked[i] = false;
+            dolly::gFocusBlocked[i] = false;
+            dolly::gKeyReleasedSince[i] = 0;
+        }
+    };
+    clear_keys();
+    auto event_count = [] { return dolly::gLastEvent; };
+    auto last_action = [] {
+        return dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount].action;
+    };
+    const auto released = [](unsigned) { return false; };
+    editor_update_view(true, true, true, saved_view.pose);
+    dolly::gAcknowledged = dolly::gLastEvent;
+
+    // 1. A lost F9 key-up across the owner switch: gKeys and gBlocked stayed
+    // set, so the next press had no down edge. The OS reports F9 released.
+    editor_set_owner(EditorOwner::Flight);
+    dolly::gKeys[VK_F9] = true;
+    dolly::gBlocked[VK_F9] = true;
+    require(dolly::heal_stale_keys(1000, released) == 0, "A key healed on its first released sample");
+    require(dolly::heal_stale_keys(1000 + dolly::kStaleKeyMs - 1, released) == 0,
+            "A key healed before the stale-key grace elapsed");
+    require(dolly::gKeys[VK_F9] && dolly::gBlocked[VK_F9], "The grace period cleared a recorded press");
+    require(dolly::heal_stale_keys(1000 + dolly::kStaleKeyMs, released) == 1 &&
+                !dolly::gKeys[VK_F9] && !dolly::gBlocked[VK_F9],
+            "A lost F9 key-up was not healed");
+    auto before = event_count();
+    dolly::key_event(VK_F9, true);
+    dolly::key_event(VK_F9, false);
+    require(event_count() == before + 1 && last_action() == std::uint32_t(EditorAction::GameUI) &&
+                dolly::gOwner == EditorOwner::GameUI,
+            "F9 stayed dead after its lost key-up was healed");
+    dolly::gAcknowledged = dolly::gLastEvent;
+    editor_set_owner(EditorOwner::Flight);
+
+    // 2. A key the OS still reports held is never healed.
+    dolly::gKeys['W'] = true;
+    const auto w_held = [](unsigned vk) { return vk == 'W'; };
+    dolly::heal_stale_keys(5000, w_held);
+    require(dolly::heal_stale_keys(9000, w_held) == 0 && dolly::gKeys['W'],
+            "A physically held key was healed");
+    dolly::key_event('W', false);
+
+    // 3. A stuck Ctrl (lost up) made every plain F8/F9/F10 binding miss.
+    clear_keys();
+    dolly::gKeys[VK_CONTROL] = true;
+    require(dolly::modifiers() == 1u, "The stuck-modifier fixture did not register Ctrl");
+    before = event_count();
+    dolly::key_event(VK_F10, true);
+    dolly::key_event(VK_F10, false);
+    require(event_count() == before, "A stuck Ctrl should defeat the plain F10 binding (fixture)");
+    dolly::heal_stale_keys(20000, released);
+    require(dolly::heal_stale_keys(20000 + dolly::kStaleKeyMs, released) == 1 &&
+                dolly::modifiers() == 0u,
+            "A stuck Ctrl was not healed");
+    dolly::key_event(VK_F10, true);
+    dolly::key_event(VK_F10, false);
+    require(event_count() == before + 1 && last_action() == std::uint32_t(EditorAction::Flight),
+            "F10 stayed dead after a stuck Ctrl was healed");
+    dolly::gAcknowledged = dolly::gLastEvent;
+
+    // 4. The heal keeps edge semantics: a held F8 blocked by its own owner
+    // change and repeated within the grace never toggles twice.
+    clear_keys();
+    editor_set_owner(EditorOwner::Flight);
+    dolly::key_event(VK_F8, true);
+    require(dolly::gOwner == EditorOwner::Panel, "F8 did not open the panel");
+    dolly::heal_stale_keys(30000, released);
+    dolly::heal_stale_keys(30000 + dolly::kStaleKeyMs / 2, released);
+    dolly::key_event(VK_F8, true);
+    require(dolly::gOwner == EditorOwner::Panel, "A repeat inside the grace toggled the panel");
+    dolly::key_event(VK_F8, false);
+
+    // 5. A text edit (or open popup) in the panel dropped F10; leaving the
+    // panel now always clears the text-input flag.
+    clear_keys();
+    editor_set_owner(EditorOwner::Panel);
+    dolly::gTextInput = true;
+    before = event_count();
+    dolly::key_event(VK_BACK, true);
+    dolly::key_event(VK_BACK, false);
+    require(event_count() == before, "Backspace left a text field as Stop");
+    dolly::key_event(VK_F10, true);
+    dolly::key_event(VK_F10, false);
+    require(event_count() == before + 1 && last_action() == std::uint32_t(EditorAction::Flight),
+            "F10 was dropped while a Dolly text field had focus");
+    dolly::gAcknowledged = dolly::gLastEvent;
+    editor_set_owner(EditorOwner::Flight);
+    require(!dolly::gTextInput.load(), "Leaving the panel kept a stale text-input flag");
+    editor_set_owner(EditorOwner::GameUI);
+    dolly::gTextInput = true;
+    editor_set_owner(EditorOwner::Panel);
+    require(!dolly::gTextInput.load(), "A stale text-input flag survived a game-owned mode");
+
+    // 6. The console released only F8: F9 and F10 now leave it too, and are
+    // swallowed rather than typed. A text-key binding stays console typing.
+    clear_keys();
+    editor_set_owner(EditorOwner::Console);
+    require(dolly::reserved_input_configured(VK_F9) && dolly::reserved_input_configured(VK_F10),
+            "F9/F10 were not reserved in the console");
+    before = event_count();
+    dolly::key_event(VK_F9, true);
+    dolly::key_event(VK_F9, false);
+    require(event_count() == before + 1 && last_action() == std::uint32_t(EditorAction::GameUI),
+            "F9 was dead in the console");
+    dolly::gAcknowledged = dolly::gLastEvent;
+    editor_set_owner(EditorOwner::Console);
+    dolly::key_event(VK_F10, true);
+    dolly::key_event(VK_F10, false);
+    require(event_count() == before + 2 && last_action() == std::uint32_t(EditorAction::Flight),
+            "F10 was dead in the console");
+    dolly::key_event(VK_BACK, true);
+    dolly::key_event(VK_BACK, false);
+    require(event_count() == before + 2, "Backspace left console typing as Stop");
+    dolly::gAcknowledged = dolly::gLastEvent;
+
+    // 7. With Deadlock's menu up, F10 returns to the camera as F8/F9 do.
+    clear_keys();
+    editor_set_owner(EditorOwner::Flight);
+    dolly::gGameMenu = true;
+    before = event_count();
+    dolly::key_event(VK_F10, true);
+    dolly::key_event(VK_F10, false);
+    require(!dolly::gGameMenu.load() && event_count() == before + 1 &&
+                last_action() == std::uint32_t(EditorAction::Flight),
+            "F10 was dead while Deadlock's menu was open");
+    dolly::gAcknowledged = dolly::gLastEvent;
+
+    clear_keys();
+    dolly::gTextInput = false;
+    dolly::gGameMenu = false;
+    editor_set_owner(EditorOwner::Flight);
+    std::atomic_store(&dolly::gConfig, saved);
+    editor_update_view(saved_view.ready, saved_view.paused, saved_view.manual_active,
+                       saved_view.pose, saved_view.phase, saved_view.tick,
+                       saved_view.horizontal_fov, saved_view.view_width, saved_view.view_height);
+    dolly::gAcknowledged = dolly::gLastEvent;
+}
+
 void editor_framing_checks() {
     const auto saved = std::atomic_load(&dolly::gConfig);
     const auto view = editor_snapshot();
@@ -4796,6 +4954,7 @@ void run() {
     effect_checks(f);
     editor_cursor_startup_checks();
     editor_input_checks();
+    editor_function_key_lockup_checks();
     editor_framing_checks();
     editor_object_checks();
     // The depth master uses video_flags bit 1. The worker must accept the whole

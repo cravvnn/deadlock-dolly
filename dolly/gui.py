@@ -1417,8 +1417,30 @@ class DollyApp:
             self.video_pov_controls.pack(fill="x", before=self.video_camera_options)
         else:
             self.video_pov_controls.pack_forget()
+        hint = getattr(self, "video_pov_hint", None)
+        if hint is not None:
+            hint.set_visible(pov)
         self.video_start_button.configure(text="Record POV" if pov else "Record video")
         self._update_export_camera_note()
+        self._publish_native_editor_state()
+
+    def _pov_duration_changed(self, _event=None):
+        """Desktop Replay seconds: the in-game Export drawer follows at once."""
+        self._publish_native_editor_state()
+
+    def _publish_native_editor_state(self):
+        """Republish DLYEDIT1 now rather than on the next editor poll.
+
+        Export choices made on the desktop (camera source, Replay seconds) must
+        reach the in-game Export drawer immediately. Without a game there is
+        nothing to publish, and a failed publication only waits for the poll.
+        """
+        if getattr(self, "closed", False) or getattr(self, "_editor_closed", False):
+            return
+        try:
+            editor_session.configure(self)
+        except Exception:  # noqa: BLE001 - the regular poll republishes it
+            LOG.debug("Native editor publication deferred to the next poll", exc_info=True)
 
     def _browse_video(self):
         if self.busy or self.video_export.status().get("state") in ACTIVE_STATES:
@@ -1879,7 +1901,9 @@ class DollyApp:
             remove_marker=lambda tick: self._submit("Removing replay bookmark",
                                                     lambda: controller.remove_demo_marker(int(tick))),
             save_notes=lambda text: self._submit("Saving replay notes",
-                                                 lambda: controller.set_demo_notes(text)))
+                                                 lambda: controller.set_demo_notes(text)),
+            return_to_fast_stream=lambda: self._submit("Returning to Fast Stream",
+                                                       controller.return_to_fast_stream))
         self._fast_replay_panel = FastReplayPanel(self.root, actions, on_error=self._error)
         self._fast_replay_panel.refresh(controller.fast_replay_status())
 
@@ -1939,7 +1963,10 @@ class DollyApp:
         """
         checkbox = getattr(self, "video_depth_exr_checkbox", None)
         if checkbox is not None:
-            checkbox.configure(state="normal" if self.video_depth.get() else "disabled")
+            try:
+                checkbox.configure(state="normal" if self.video_depth.get() else "disabled")
+            except tk.TclError:
+                pass
         if not self.video_depth.get() and self.video_depth_exr.get():
             self.video_depth_exr.set(False)
 
@@ -1953,7 +1980,10 @@ class DollyApp:
             self.video_clean_world_plate.set(False)
         clean_cb = getattr(self, "video_clean_world_checkbox", None)
         if clean_cb is not None:
-            clean_cb.configure(state="normal" if self.video_layer_world.get() else "disabled")
+            try:
+                clean_cb.configure(state="normal" if self.video_layer_world.get() else "disabled")
+            except tk.TclError:
+                pass
 
     def _ffmpeg_available(self):
         return resolve_ffmpeg(self.ffmpeg_path.get().strip() or None) is not None
@@ -6636,7 +6666,8 @@ class DollyApp:
             else:
                 self.video_pov_controls.pack_forget()
         if hasattr(self, "video_source") and self.video_source.get() == "Player POV":
-            label.configure(text="Camera: Deadlock's selected spectator view. The saved camera path is unchanged.")
+            label.configure(text="Camera: Player POV (F9 / normal replay), Deadlock's selected hero view. "
+                                 "The saved camera path is unchanged.")
         else:
             label.configure(text="Camera: " + attach_camera.camera_summary(self.project))
 

@@ -1134,6 +1134,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             self._native_handoff_details = {}
             self._demo = path
             self._stage_map = stage
+            self._classic_f9_handoff = False
+            self._fast_handoff = None
             self._stage_restore = {}
             self._stage_particles_hidden_at = None
             self._protocol = protocol
@@ -1968,6 +1970,10 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             self.stop()
             # A replay switch ends the previous stream before the next one names the same ring.
             self._close_fast_replay()
+            # A new load leaves any Native F9 handoff session; the stream is used again
+            # whenever this load asks for it.
+            self._classic_f9_handoff = False
+            self._fast_handoff = None
             path = launcher._validate_demo(self._demo)
             if path is None:
                 raise RuntimeError("No replay was selected for this launch.")
@@ -2524,11 +2530,11 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 monitor.sample_selection_context()
                 if _participant is not None:
                     self._check_participant_follow(_participant)
-                    self.toggle_game_ui(True, _preserve_participant=True)
+                    self.toggle_game_ui(True, _preserve_participant=True, _stream_handoff=False)
                     self._stop_event.clear()  # The owned handoff stopped its old writer.
                     self._check_participant_follow(_participant)
                 else:
-                    self.toggle_game_ui(True)  # Restores any old rig before releasing the pose writer.
+                    self.toggle_game_ui(True, _stream_handoff=False)  # Restores any old rig before releasing the pose writer.
                     self._stop_event.clear()  # The owned handoff stopped its old writer.
                     self._check_paused_cancelled()
                 handed_to_game_ui = True
@@ -4331,7 +4337,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 # ownership so engine spectator movement is not disguised as
                 # a frozen Dolly view. Keep the original setup error visible.
                 try:
-                    self.toggle_game_ui(enabled=True)
+                    self.toggle_game_ui(enabled=True, _stream_handoff=False)
                 except (RuntimeError, ValueError, OSError):
                     LOG.exception("Could not restore replay UI after camera setup failed")
                 raise
@@ -6814,6 +6820,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         self._recording_pending = False
         self._release_replay_camera()
         self._close_fast_replay()
+        self._classic_f9_handoff = False
+        self._fast_handoff = None
         bridge = self._native_bridge()
         close_media = getattr(bridge, "_close_media", None)
         if callable(close_media):
@@ -6903,6 +6911,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             self._thread = None
             self._release_replay_camera()
             self._close_fast_replay()
+            self._classic_f9_handoff = False
+            self._fast_handoff = None
             if self._follow_monitor is not None:
                 try:
                     self._follow_monitor.close()

@@ -306,7 +306,8 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
     // 5. Kara's drawers open upward from the strip, stay compact (<= 400 px),
     //    and hold one fixed height across their handle-bar sub-tabs.
     select(0);
-    static constexpr int kSubCounts[7]{3, 0, 0, 2, 2, 0, 3};
+    // A live stage's Export is one card with no sub-tabs.
+    static constexpr int kSubCounts[7]{3, 0, 0, 2, 0, 0, 3};
     for (int tab : {0, 3, 6, 4}) {
         panel.set_studio_drawer_tab(tab);
         panel.set_studio_deck_page(tab, 0);
@@ -333,6 +334,80 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
     }
     panel.set_studio_drawer_tab(-1);
     settle(4);
+
+    // 5a. Stage Export: one unified two-column card. No Capture | Camera &
+    //     Layers sub-tabs, no scroll lane in its default state, and the open
+    //     disclosures plus every layer still stay under the 400 px cap.
+    {
+        const auto saved_stage = snapshot;
+        auto drawer_window = [&] { return find("##studio-up-drawer"); };
+        panel.set_export_files_open(false);
+        panel.set_studio_deck_page(4, 0);
+        panel.set_studio_drawer_tab(4);
+        settle(30);
+        const ImVec4 card = panel.studio_rect(4);
+        require(!empty(card), "Studio: the Stage Export card did not open");
+        require(card.w - card.y <= 401.0f * s, "Studio: the Stage Export card rose past 400 px");
+        require(card.z - card.x <= (836.0f + 62.0f) * s + 1.0f,
+                "Studio: the default Stage Export card needed a scroll lane");
+        auto* scroller = find("##studio-up-scroll4");
+        require(scroller == nullptr || (!scroller->ScrollbarY && scroller->ScrollMax.y <= 1.5f),
+                "Studio: the default Stage Export card scrolls");
+        if (auto* window = drawer_window()) {
+            ctx->NavNextActivateId = window->GetID("Camera & Layers##studio-sub");
+            settle(4);
+        }
+        require(panel.studio_deck_page(4) == 0,
+                "Studio: the Stage Export card still offers Capture | Camera & Layers sub-tabs");
+        capture("studio_stage_export_default");
+        snapshot.video_depth = snapshot.video_layer_world = true;
+        snapshot.video_clean_world_plate = snapshot.video_layer_sky = true;
+        panel.set_export_files_open(true);
+        settle(30);
+        const ImVec4 open = panel.studio_rect(4);
+        require(!empty(open) && open.w - open.y <= 401.0f * s,
+                "Studio: the expanded Stage Export card rose past 400 px");
+        require(open.w <= panel.studio_rect(3).y + .5f && open.y >= 0,
+                "Studio: the expanded Stage Export card left valid bounds");
+        capture("studio_stage_export_expanded");
+        snapshot = saved_stage;
+        panel.set_export_files_open(false);
+        panel.set_studio_drawer_tab(-1);
+        settle(4);
+    }
+
+    // 5b. Replay Export with an F9 / POV clip: Source pills and Replay duration
+    //     live once under Camera & Layers without duplicating onto Capture, and
+    //     both pages keep the deck height under the 400 px cap with no scroll lane.
+    {
+        const auto saved_stage = snapshot;
+        snapshot.stage = false;
+        snapshot.video_pov = false;
+        panel.set_studio_drawer_tab(4);
+        panel.set_studio_deck_page(4, 0);
+        settle(30);
+        const ImVec4 base = panel.studio_rect(4);
+        require(!empty(base), "Studio: the replay Export drawer did not open");
+        snapshot.video_pov = true;
+        snapshot.pov_duration = 30;
+        for (int sub : {0, 1}) {
+            panel.set_studio_deck_page(4, sub);
+            settle(30);
+            const ImVec4 page = panel.studio_rect(4);
+            require(!empty(page), "Studio: an F9 / POV Export page did not render");
+            require(page.w - page.y <= 401.0f * s,
+                    "Studio: the F9 / POV Export page rose past the 400 px deck cap");
+            require(std::abs((page.w - page.y) - (base.w - base.y)) <= 1.5f,
+                    "Studio: the F9 / POV Export page changed the deck height");
+            require(std::abs((page.z - page.x) - (base.z - base.x)) <= .5f,
+                    "Studio: the F9 / POV Export page needed a scroll lane");
+            capture(sub ? "studio_drawer_export_layers_f9_pov" : "studio_drawer_export_capture_f9_pov");
+        }
+        snapshot = saved_stage;
+        panel.set_studio_deck_page(4, 0);
+        panel.set_studio_drawer_tab(-1);
+        settle(4);
+    }
 
     // 6. A dragged dock takes its strip along.
     {
@@ -641,10 +716,30 @@ static void wave1_ui_previews(const char* output) {
     panel.set_studio_deck_page(3, 1);
     render_and_save("wave1_look_scene_fx", false);
 
-    // 2. Export -> Camera & Layers (B-03 Clean World Plate & Sky layer)
+    // 2. Stage Export: one unified card (B-03 Clean World Plate & Sky layer).
     panel.set_studio_drawer_tab(4);
-    panel.set_studio_deck_page(4, 1);
+    panel.set_studio_deck_page(4, 0);
     render_and_save("wave1_export_layers", false);
+
+    // 2b. Stage Export previews: the calm default (no layers, disclosures
+    //     closed) and the expanded card (Depth, World + Clean plate, Sky, and
+    //     Camera & audio files open).
+    {
+        const auto saved_layers = snapshot;
+        snapshot.video_depth = snapshot.video_depth_exr = false;
+        snapshot.video_layer_world = snapshot.video_clean_world_plate = false;
+        snapshot.video_layer_players = snapshot.video_layer_effects = false;
+        snapshot.video_layer_sky = false;
+        panel.set_export_files_open(false);
+        render_and_save("stage_export_default", false);
+        snapshot.video_depth = true;
+        snapshot.video_layer_world = snapshot.video_clean_world_plate = true;
+        snapshot.video_layer_sky = true;
+        panel.set_export_files_open(true);
+        render_and_save("stage_export_expanded", false);
+        panel.set_export_files_open(false);
+        snapshot = saved_layers;
+    }
 
     // 3. Camera -> Fly (B-04 Live Dolly Zoom toggle + Subject distance + Vertigo zoom slider)
     dolly::editor_set_dolly_zoom(true, 300.0);
@@ -669,6 +764,41 @@ static void wave1_ui_previews(const char* output) {
     dolly::framing_grid_flags_stub = shorts;
     render_and_save("wave1_camera_guides_shorts", true);
     dolly::framing_grid_flags_stub = saved_grid;
+
+    // 5. Real Replay UI (classic top-left dropdowns, studio layout OFF):
+    //    Export with F9 / POV clip vs Camera path, plus Camera dropdown.
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    panel.set_studio_layout(false);
+    snapshot.stage = false;
+    snapshot.video_pov = true;
+    snapshot.pov_duration = 30;
+    snapshot.video_layer_world = snapshot.video_clean_world_plate = snapshot.video_layer_sky = false;
+    std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Replay paused.");
+    auto step_replay = [&](int count) {
+        for (int f = 0; f < count; ++f) {
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            panel.draw_rail(snapshot, background);
+            ImGui::Render();
+        }
+    };
+    auto open_replay_tab = [&](unsigned tab) {
+        panel.close_rail_drawers();
+        step_replay(4);
+        char win_name[32];
+        std::snprintf(win_name, sizeof(win_name), "##rail-tab%u", tab);
+        if (auto* w = ImGui::FindWindowByName(win_name)) {
+            ctx->NavNextActivateId = w->GetID("##rail-button");
+            step_replay(40);
+        }
+    };
+    open_replay_tab(4);
+    render_and_save("replay_export_f9_pov", false);
+    snapshot.video_pov = false;
+    step_replay(20);
+    render_and_save("replay_export_camera_path", false);
+    open_replay_tab(0);
+    render_and_save("replay_camera_dropdown", false);
 
     ImGui_ImplDX11_Shutdown();
     view->Release();

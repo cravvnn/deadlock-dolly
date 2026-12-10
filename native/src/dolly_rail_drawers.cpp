@@ -4615,6 +4615,14 @@ void shadow_budget_line(const SceneSandboxConfig& scene, unsigned scene_count, I
     k::ItemTooltip(tip);
 }
 } // namespace
+bool OverlayPanel::export_files_open() const noexcept {
+    return rail_design_ && rail_design_->export_files;
+}
+void OverlayPanel::set_export_files_open(bool open) {
+    if (!rail_design_)
+        rail_design_ = std::make_shared<RailDesignState>();
+    rail_design_->export_files = open;
+}
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
     auto& d = *rail_design_;
     d.measuring = measuring;
@@ -4765,6 +4773,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::BeginRow(30, 8);
             button("Fly camera", EditorAction::Flight, 178.5);
             button(stage::game_ui_label(s.stage), EditorAction::GameUI, 178.5, 1);
+            if (!s.stage)
+                k::ItemTooltip("Open Native F9: Deadlock's own replay UI with the real match "
+                               "timeline, kill markers and hero switcher. On the Fast Replay "
+                               "Stream, F9 first reopens the real replay at this exact tick.");
             k::ShortcutChip(binding(EditorAction::GameUI, "F9").c_str(), 30);
             k::EndRow();
             k::VGap(8);
@@ -8125,19 +8137,36 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             // A live stage records its camera path only: Player POV and the
             // replay duration read a replay's players and ticks.
             const bool pov = s.video_pov && !s.stage;
-            k::BeginColumns(30);
-            const int sub = studio_deck_sub_;
-            if (sub <= 0) {
-            k::SectionTitle("Preview and stills",
-                            "Output folder and FFmpeg runtime: desktop Export tab.", "Video");
-            k::VGap(15);
-            button("Play shot", EditorAction::PlayPath, 0, 0,
-                   locked || s.camera_count < 2 || s.playing || pov);
-            k::VGap(10);
-            if (recording) {
+            // Source as two pills: the built camera path (or bone camera), or
+            // Deadlock's normal F9 / hero view recorded for Replay duration
+            // (Player POV) with no camera path at all. The creator quick path.
+            auto video_source_pills = [&](const char* camera_id, const char* pov_id) {
+                k::BeginRow(30, 6);
+                k::Label("Source", 84);
+                if (k::Tab(camera_id, !pov) && pov)
+                    d.send(EditorAction::SetVideoSource, 0);
+                k::ItemTooltip("Records the camera path you built (or the bone camera).");
+                if (k::Tab(pov_id, pov) && !pov)
+                    d.send(EditorAction::SetVideoSource, 1);
+                k::ItemTooltip("Player POV (F9 / normal replay): records Deadlock's live F9 / "
+                               "hero view for Replay duration, with no camera path. Pick a hero "
+                               "with F9, then press Record POV.");
+                k::EndRow();
+            };
+            auto pov_duration_row = [&](const char* id) {
+                const char* durations[]{"1 second",   "2 seconds",  "5 seconds",
+                                        "10 seconds", "15 seconds", "30 seconds",
+                                        "60 seconds", "120 seconds"};
+                const double values[]{1, 2, 5, 10, 15, 30, 60, 120};
+                int duration = nearest(s.pov_duration, values, 8);
+                if (row_dropdown("Replay duration", id, &duration, durations, 8, false, 0, 89))
+                    d.send(EditorAction::SetPovDuration, values[duration]);
+            };
+            // Live take progress: "1,810 / 15,720 frames - about 21 min left"
+            // from this take's own rate, plus any missed capture slots.
+            auto recording_progress = [&] {
                 char line[80];
                 if (const auto total = export_take_frames(s)) {
-                    // "1,810 / 15,720 frames Â· about 21 min left" from this take's own rate.
                     LARGE_INTEGER now{};
                     QueryPerformanceCounter(&now);
                     const double rate = estimate::capture_rate(
@@ -8159,26 +8188,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                   static_cast<unsigned long long>(rec.frames_dropped));
                     k::Text(line, t::status_error);
                 }
-            } else
-                button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
-                       finishing || s.playing || pov);
-            if (sub == 0)
-                k::NextColumn();
-            else
-                split();
-            char bitrate[32];
-            std::snprintf(bitrate, sizeof(bitrate), "%u Mbps", s.video_bitrate_mbps);
-            k::SectionTitle("Capture", nullptr, bitrate);
-            k::VGap(15);
-            button(recording     ? "Finish recording"
-                   : finishing   ? "Finalizing video..."
-                   : pov ? "Record POV"
-                                 : "Record video",
-                   recording ? EditorAction::StopVideo : EditorAction::StartVideo, 0, 0, finishing,
-                   k::Btn::Primary);
-            k::VGap(15);
-            {
-                f::Inert inert(locked || s.playing);
+            };
+            const char* record_label = recording   ? "Finish recording"
+                                       : finishing ? "Finalizing video..."
+                                       : pov       ? "Record POV"
+                                                   : "Record video";
+            auto record_button = [&] {
+                button(record_label,
+                       recording ? EditorAction::StopVideo : EditorAction::StartVideo, 0, 0,
+                       finishing, k::Btn::Primary);
+            };
+            auto fps_row = [&] {
                 const char* fps[]{"30", "60", "120", "300", "600"};
                 const int values[]{30, 60, 120, 300, 600};
                 int v = 1;
@@ -8187,10 +8207,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         v = i;
                 if (row_dropdown("Video FPS", "##fps", &v, fps, 5))
                     d.send(EditorAction::SetVideoFps, values[v]);
-                k::VGap(10);
+            };
+            auto speed_row = [&] {
+                int speed = nearest(s.video_speed, speeds, 7);
+                if (row_dropdown("Export speed", "##speed", &speed, speed_labels, 7))
+                    d.send(EditorAction::SetVideoSpeed, speeds[speed]);
+            };
+            // Encoder & quality: Bitrate and Encoder behind one disclosure.
+            auto encoder_rows = [&] {
                 k::Disclosure("Encoder & quality", &d.encoder);
-                k::VGap(10);
                 if (d.encoder) {
+                    k::VGap(10);
                     const char* rates[]{"10 Mbps", "20 Mbps", "40 Mbps"};
                     int rate = s.video_bitrate_mbps == 10 ? 0 : s.video_bitrate_mbps == 40 ? 2 : 1;
                     if (row_dropdown("Bitrate", "##bitrate", &rate, rates, 3, false, 14, 70))
@@ -8203,20 +8230,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     int codec = s.video_codec;
                     if (row_dropdown("Encoder", "##encoder", &codec, codecs, 11, false, 14, 70))
                         d.send(EditorAction::SetVideoEncoder, codec);
-                    k::VGap(10);
                 }
-                check("Fixed-step export", s.video_fixed_step, EditorAction::SetVideoFixedStep);
-                k::VGap(10);
-                int speed = nearest(s.video_speed, speeds, 7);
-                if (row_dropdown("Export speed", "##speed", &speed, speed_labels, 7))
-                    d.send(EditorAction::SetVideoSpeed, speeds[speed]);
+            };
+            // "15,720 frames - 26.2 s of video - about 24 min to record"; the
+            // time appears once a fixed-step color take of this kind has
+            // finished. Layered exports give the per-pass size only.
+            auto estimate_rows = [&] {
                 if (const auto frames = export_take_frames(s)) {
-                    // "15,720 frames Â· 26.2 s of video Â· about 24 min to record"; the
-                    // time appears once a fixed-step color take of this kind has
-                    // finished. Layered exports give the per-pass size only.
                     k::VGap(10);
-                    const bool layered =
-                        s.video_layer_world || s.video_layer_players || s.video_layer_effects;
+                    const bool layered = s.video_layer_world || s.video_layer_players ||
+                                         s.video_layer_effects || s.video_layer_sky;
                     two_line_text(estimate::estimate_line(
                                       frames, export_take_seconds(s),
                                       s.video_fixed_step ? video::learned_capture_rate(
@@ -8225,6 +8248,161 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                       layered),
                                   t::text_muted);
                 }
+            };
+            // Capture layers. EXR and the Clean World plate are options of the
+            // pass above them, so each appears (indented) only once its pass
+            // is on.
+            auto layer_rows = [&] {
+                k::SectionTitle("Capture layers", nullptr, "Color included");
+                k::VGap(15);
+                check("Depth master (.mov)", s.video_depth, EditorAction::SetVideoDepth);
+                k::VGap(10);
+                if (s.video_depth) {
+                    k::BeginRow(18, 0);
+                    k::HGap(16);
+                    check("EXR sequence (float)", s.video_depth_exr,
+                          EditorAction::SetVideoDepthExr);
+                    k::EndRow();
+                    k::VGap(10);
+                }
+                check("World layer", s.video_layer_world, EditorAction::SetVideoLayerWorld);
+                k::VGap(10);
+                if (s.video_layer_world) {
+                    k::BeginRow(18, 0);
+                    k::HGap(16);
+                    check("Clean World plate", s.video_clean_world_plate,
+                          EditorAction::SetVideoCleanWorldPlate);
+                    k::ItemTooltip("Exclude Lens Rain and ReShade from the World layer pass.");
+                    k::EndRow();
+                    k::VGap(10);
+                }
+                check("Players layer", s.video_layer_players, EditorAction::SetVideoLayerPlayers);
+                k::VGap(10);
+                check("Effects layer", s.video_layer_effects, EditorAction::SetVideoLayerEffects);
+                k::VGap(10);
+                check("Sky layer", s.video_layer_sky, EditorAction::SetVideoLayerSky);
+                k::ItemTooltip("Record an isolated Skybox pass (excludes Lens Rain and ReShade).");
+            };
+            k::BeginColumns(30);
+            const int sub = studio_deck_sub_;
+            if (s.stage && sub < 0) {
+                // A live stage: one calm two-column card. Capture on the left,
+                // its layers and camera / audio files on the right; no Replay-only
+                // rows (camera source, replay duration, RenderLock).
+                char bitrate[32];
+                std::snprintf(bitrate, sizeof(bitrate), "%u Mbps", s.video_bitrate_mbps);
+                k::SectionTitle("Capture", nullptr, bitrate);
+                k::VGap(15);
+                if (!s.camera_count) {
+                    k::Notice("Capture at least two camera views to record a shot.");
+                    k::VGap(10);
+                }
+                record_button();
+                k::VGap(10);
+                if (recording) {
+                    recording_progress();
+                } else {
+                    k::BeginRow(30, 8);
+                    button("Play shot", EditorAction::PlayPath, 120, 0,
+                           locked || s.camera_count < 2 || s.playing);
+                    button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
+                           finishing || s.playing);
+                    k::EndRow();
+                }
+                k::VGap(15);
+                {
+                    f::Inert inert(locked || s.playing);
+                    fps_row();
+                    k::VGap(10);
+                    speed_row();
+                    k::VGap(10);
+                    check("Fixed-step export", s.video_fixed_step,
+                          EditorAction::SetVideoFixedStep);
+                    k::VGap(10);
+                    encoder_rows();
+                    estimate_rows();
+                }
+                k::NextColumn();
+                {
+                    f::Inert inert(locked || s.playing);
+                    layer_rows();
+                    k::VGap(15);
+                    k::Divider();
+                    k::VGap(15);
+                    // The take's camera and reference audio files, folded shut
+                    // by default; the closed row names what is switched on.
+                    const bool any_files = s.video_ae_camera || s.video_usd_camera || s.video_sfx_ref;
+                    k::BeginRow(18, 8);
+                    k::Disclosure("Camera & audio files", &d.export_files);
+                    if (any_files && !d.export_files) {
+                        char on[48];
+                        std::snprintf(on, sizeof(on), "%s%s%s",
+                                      s.video_ae_camera ? ".jsx " : "",
+                                      s.video_usd_camera ? ".usda " : "",
+                                      s.video_sfx_ref ? ".wav" : "");
+                        k::Text(on, t::text_muted);
+                    }
+                    k::EndRow();
+                    if (d.export_files) {
+                        k::VGap(10);
+                        check("Export After Effects camera (.jsx)", s.video_ae_camera,
+                              EditorAction::SetVideoAeCamera);
+                        k::VGap(10);
+                        check("Export USD camera (.usda)", s.video_usd_camera,
+                              EditorAction::SetVideoUsdCamera);
+                        // A scratch mix of the Stage clips' and FX cues' stock
+                        // sounds for the edit (never the final audio).
+                        k::VGap(10);
+                        check("Export reference SFX (.wav)", s.video_sfx_ref,
+                              EditorAction::SetVideoSfxRef);
+                        k::ItemTooltip("Writes <take>_sfx_ref.wav (48 kHz stereo) and a cue sheet "
+                                       "of the Stage clips' and FX cues' stock sounds beside the "
+                                       "video, for After Effects or Premiere. Never blocks the take. "
+                                       "Stage mode uses Reference SFX (.wav) instead of live game "
+                                       "audio, so the take writes this one WAV.");
+                    }
+                }
+                if (s.renderlock_exporting) {
+                    // A .crav export started in Replay still finishing: keep its
+                    // Cancel live outside the busy dimming.
+                    dim.reset();
+                    k::VGap(15);
+                    button("Cancel camera export", EditorAction::CancelRenderLock);
+                }
+                k::EndColumns();
+            } else {
+            if (sub <= 0) {
+            k::SectionTitle("Preview and stills",
+                            "Output folder and FFmpeg runtime: desktop Export tab.", "Video");
+            k::VGap(15);
+            button("Play shot", EditorAction::PlayPath, 0, 0,
+                   locked || s.camera_count < 2 || s.playing || pov);
+            k::VGap(10);
+            if (recording)
+                recording_progress();
+            else
+                button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
+                       finishing || s.playing || pov);
+            if (sub == 0)
+                k::NextColumn();
+            else
+                split();
+            char bitrate[32];
+            std::snprintf(bitrate, sizeof(bitrate), "%u Mbps", s.video_bitrate_mbps);
+            k::SectionTitle("Capture", nullptr, bitrate);
+            k::VGap(15);
+            record_button();
+            k::VGap(15);
+            {
+                f::Inert inert(locked || s.playing);
+                fps_row();
+                k::VGap(10);
+                encoder_rows();
+                k::VGap(10);
+                check("Fixed-step export", s.video_fixed_step, EditorAction::SetVideoFixedStep);
+                k::VGap(10);
+                speed_row();
+                estimate_rows();
             }
             } // Capture
             if (!studio_hide_footer_) {
@@ -8242,27 +8420,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
             {
                 f::Inert inert(locked || s.playing);
-                if (s.stage) {
-                    k::BeginRow(30, 10);
-                    k::Label("Source", 84);
-                    k::Text("Camera path", t::text_dim);
-                    k::EndRow();
-                } else {
-                    const char* sources[]{"Camera path / Bone camera", "Player POV"};
-                    int source = pov ? 1 : 0;
-                    if (row_dropdown("Source", "##source", &source, sources, 2))
-                        d.send(EditorAction::SetVideoSource, source);
-                }
-                if (!s.stage && (pov || (s.camera_count == 1 && s.attach_selected))) {
+                video_source_pills("Camera path##source", "F9 / POV clip##source");
+                if (pov || (s.camera_count == 1 && s.attach_selected)) {
                     k::VGap(10);
-                    const char* durations[]{"1 second",   "2 seconds",  "5 seconds",
-                                            "10 seconds", "15 seconds", "30 seconds",
-                                            "60 seconds", "120 seconds"};
-                    const double values[]{1, 2, 5, 10, 15, 30, 60, 120};
-                    int duration = nearest(s.pov_duration, values, 8);
-                    if (row_dropdown("Replay duration", "##duration", &duration, durations, 8,
-                                     false, 0, 89))
-                        d.send(EditorAction::SetPovDuration, values[duration]);
+                    pov_duration_row("##duration");
                 }
                 k::VGap(10);
                 check("Export After Effects camera (.jsx)", s.video_ae_camera,
@@ -8270,18 +8431,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
                 check("Export USD camera (.usda)", s.video_usd_camera,
                       EditorAction::SetVideoUsdCamera);
-                if (s.stage) {
-                    // A scratch mix of the Stage clips' and FX cues' stock
-                    // sounds for the edit (never the final audio).
-                    k::VGap(10);
-                    check("Export reference SFX (.wav)", s.video_sfx_ref,
-                          EditorAction::SetVideoSfxRef);
-                    k::ItemTooltip("Writes <take>_sfx_ref.wav (48 kHz stereo) and a cue sheet "
-                                   "of the Stage clips' and FX cues' stock sounds beside the "
-                                   "video, for After Effects or Premiere. Never blocks the take. "
-                                   "Stage mode uses Reference SFX (.wav) instead of live game "
-                                   "audio, so the take writes this one WAV.");
-                }
             }
             {
                 // RenderLock camera: a subheader under Camera source's camera files. It
@@ -8298,12 +8447,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     button("Cancel camera export", EditorAction::CancelRenderLock);
                 else
                     button("Export .crav", EditorAction::ExportRenderLock, 0, 0,
-                           s.stage || !live || locked || recording || finishing || s.busy ||
-                               s.playing || pov || s.camera_count < 2);
-                if (s.stage && !s.renderlock_exporting) {
-                    k::VGap(10);
-                    k::Notice("RenderLock (.crav) is for Replay mode.");
-                }
+                           !live || locked || recording || finishing || s.busy || s.playing ||
+                               pov || s.camera_count < 2);
             }
             } // Camera source
             dim.emplace(!live);
@@ -8313,30 +8458,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::NextColumn();
                 else
                     split();
-                k::SectionTitle("Capture layers", nullptr, "Color included");
-                k::VGap(15);
-                check("Depth master (.mov)", s.video_depth, EditorAction::SetVideoDepth);
-                k::VGap(10);
-                check("EXR sequence (float)", s.video_depth_exr, EditorAction::SetVideoDepthExr,
-                      !s.video_depth);
-                k::VGap(10);
-                check("World layer", s.video_layer_world, EditorAction::SetVideoLayerWorld);
-                k::VGap(6);
-                k::BeginRow(18, 0);
-                k::HGap(16);
-                check("Clean World plate", s.video_clean_world_plate,
-                      EditorAction::SetVideoCleanWorldPlate, !s.video_layer_world);
-                k::ItemTooltip("Exclude Lens Rain and ReShade from the World layer pass.");
-                k::EndRow();
-                k::VGap(10);
-                check("Players layer", s.video_layer_players, EditorAction::SetVideoLayerPlayers);
-                k::VGap(10);
-                check("Effects layer", s.video_layer_effects, EditorAction::SetVideoLayerEffects);
-                k::VGap(10);
-                check("Sky layer", s.video_layer_sky, EditorAction::SetVideoLayerSky);
-                k::ItemTooltip("Record an isolated Skybox pass (excludes Lens Rain and ReShade).");
+                layer_rows();
             }
             k::EndColumns();
+            } // Replay
         }
         if (!studio_hide_footer_) {
             k::VGap(15);

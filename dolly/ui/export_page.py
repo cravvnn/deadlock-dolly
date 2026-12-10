@@ -1,13 +1,16 @@
 """Export page (Figma [design reference]): explicit variables/actions, with locally owned widgets.
 
-The page is a :class:`.kit_page.KitPage` of kit cards in one column like Replay's
-(USER-ADDITIONS UPDATE 13): Camera Source, Destination, Encoder & Quality, Capture,
-Output Passes, Screenshot, FFmpeg Runtime and Recording, 613 design px wide,
-15 apart. RenderLock camera export, when wired, is a subsection of Camera Source.
-The whole page scrolls as one (no pinned card). Every card button is canvas-drawn
-(N21); fields, dropdowns and checkboxes are kit ttk widgets placed on their card. The
-old help labels are info bubbles with the same text. ``screenshot_ui.build`` fills the
-Screenshot card, so this module never imports the export backend.
+The page is a two-column :class:`.kit_page.KitPage` bento like Camera and Look
+(613 + 297 design px, 20 apart). The main column holds Video Export (source,
+destination and the capture essentials, with audio and camera files behind one
+disclosure), Recording right under it, one Advanced card (Encoder & quality and
+FFmpeg runtime, both folded shut) and the Screenshot card. The side column holds
+Output Passes and, when wired, RenderLock (.crav). A narrow window stacks them in
+one column. EXR sequence and Clean World plate show only under their own pass,
+following the variables so a toggle from either UI shows or hides them. Every
+card button is canvas-drawn (N21); fields, dropdowns and checkboxes are kit ttk
+widgets placed on their card. ``screenshot_ui.build`` fills the Screenshot card,
+so this module never imports the export backend.
 """
 from __future__ import annotations
 
@@ -17,13 +20,16 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import kit_fields
-from .kit_page import KitPage
+from .kit_page import ColumnSpec, KitPage
 
 TITLE = "Export"
 SUBTITLE = "Set the camera source, output file and passes, then record the shot as video or take a high-res still."
 
 POV_INFO = ("Select a hero with Game Follow or F9, then pause at the start. F8: return to Export. "
             "HUD hides automatically.")
+# Shown under Camera Source while Player POV is the source: the creator quick
+# path that records Deadlock's normal F9 / hero view with no camera path.
+POV_HINT = "Player POV (F9 / normal replay): records Deadlock's live F9 / hero view without a camera path."
 AUDIO_INFO = "Reconstructed audio installs a verified helper automatically on first use."
 PROCESSING_INFO = ("Background leaves more CPU time for editing while building the Players MOV. "
                    "Faster modes use more CPU.")
@@ -50,6 +56,11 @@ POV_SECONDS = ("1", "2", "5", "10", "15", "30", "60", "120")
 PROCESSING_MODES = ("Background", "Balanced", "Fast")
 FPS_CHOICES = ("30", "60", "120", "300", "600")
 SPEED_CHOICES = ("0.05", "0.1", "0.25", "0.5", "1", "2", "4")
+CLEAN_PLATE_INFO = "Records the World layer without Lens Rain or ReShade."
+
+EXPORT_COLUMNS = ColumnSpec(main=613, side=297, gap=20, main_min=520, side_min=297)
+BENTO_GAP = 20             # the bento's gutters, between the columns and between cards
+LABEL_WIDTH = 85           # Video Export's field labels share one column
 
 
 @dataclass(frozen=True)
@@ -122,12 +133,33 @@ def _entry(row, variable):
 
 class ExportPage:
     def __init__(self, parent, state: ExportState, commands: ExportActions):
-        page = self.export_page = KitPage(parent)
+        page = self.export_page = KitPage(parent, columns=EXPORT_COLUMNS, fade=True)
         page.pack(fill="both", expand=True)
+        page.CARD_GAP = BENTO_GAP
+        self.page = page
+        self._traces = []
+        main, side = page.columns()
+        self._build_video_export(main, state, commands)
+        self._build_recording(main, state, commands)
+        self._build_advanced(main, state, commands)
+        # Filled by screenshot_ui.build (it owns the still's widgets and variables).
+        self.screenshot_card = main.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)
+        self._build_passes(side, state, commands)
+        self._build_renderlock(side, commands)
+        # Video Export beside its passes, Recording beside RenderLock; the set-once cards below.
+        page.bento([((self.video_export_card,), (self.export_passes_card,)),
+                    ((self.recording_card,), (self.renderlock_card,) if self.renderlock_card else ()),
+                    ((self.advanced_card, self.screenshot_card), ())])
+        page.bind("<Destroy>", self._destroyed, add="+")
+        page.watch_focus()
 
-        card = self.camera_source_card = page.add_card("Camera Source")
+    # -- cards --------------------------------------------------------------------------------------
+    def _build_video_export(self, main, state, commands):
+        card = self.video_export_card = main.add_card("Video Export")
+        # Older names for the cards this one replaces (reveal targets and app attributes).
+        self.camera_source_card = self.video_destination_card = self.export_capture_card = card
         row = card.row()
-        row.label("Source")
+        row.label("Source", width=LABEL_WIDTH)
         row.gap(10)
         self.video_source_combo = _dropdown(row, state.video_source, SOURCES)
         self.video_source_combo.bind("<<ComboboxSelected>>", commands.video_source_changed)
@@ -137,63 +169,83 @@ class ExportPage:
         row.gap(10)
         self.video_pov_duration_combo = _dropdown(row, state.video_pov_duration, POV_SECONDS, width=80)
         row.set_visible(False)
-        row = self.video_camera_options = card.row(height=18)
-        self.video_ae_camera_check = _check(row, "Export After Effects camera (.jsx)", state.video_ae_camera)
-        row.gap(20)
-        self.video_usd_camera_check = _check(row, "Export USD camera (.usda)", state.video_usd_camera)
-        self.video_sfx_ref_check = None
-        if state.video_sfx_ref is not None:
-            row.gap(20)
-            self.video_sfx_ref_check = _check(row, "Export reference SFX (.wav)", state.video_sfx_ref)
+        # Shown by the app with Player POV only (``video_source`` keeps its
+        # "Camera path" / "Player POV" values for saved settings and wiring).
+        self.video_pov_hint = card.text(POV_HINT, top=6)
+        self.video_pov_hint.set_visible(False)
 
-        # Keep camera-file exports together using the kit's group label, info
-        # bubble and row spacing. The section retains the app's reveal target.
-        self.renderlock_card = None
-        if commands.export_renderlock is not None:
-            section = self.renderlock_card = card.section(top=15)
-            section.row(height=18).label("RenderLock camera (.crav)", tone="text", info=RENDERLOCK_INFO)
-            row = section.row()
-            self.renderlock_export_button = row.button("Export .crav...", commands.export_renderlock,
-                                                       state="disabled")
-            row.gap(10)
-            self.renderlock_cancel_button = row.button("Cancel export", commands.cancel_renderlock,
-                                                       state="disabled")
-            self.renderlock_status_text = tk.StringVar(master=page, value=LAUNCH_HINT)
-            section.text(textvariable=self.renderlock_status_text, top=15)
-
-        card = self.video_destination_card = page.add_card("Destination")
-        row = card.row()
-        row.label("Format")
+        row = card.row(top=15)
+        row.label("Format", width=LABEL_WIDTH)
         row.gap(10)
         self.video_format_combo = _dropdown(row, state.video_format, state.format_choices)
         row = card.row()
-        row.label("Output file")
+        row.label("Output file", width=LABEL_WIDTH)
         row.gap(10)
         self.video_path_entry = _entry(row, state.video_path)
         row.gap(10)
         self.video_browse_button = row.button("Browse...", commands.browse_video)
         row.gap(10)
         row.button("Open output folder", commands.open_output_folder)
-        row = card.row(height=18)
+
+        row = card.row(top=15)
+        row.label("Video FPS", width=LABEL_WIDTH)
+        row.gap(10)
+        self.video_fps_combo = _dropdown(row, state.video_fps, FPS_CHOICES, width=90)
+        row.gap(20)
+        row.label("Export speed")
+        row.gap(10)
+        self.video_speed_combo = _dropdown(row, state.video_export_speed, SPEED_CHOICES)
+        self.video_fixed_checkbox = _check(card.row(height=18), "Fixed-step export (frame-accurate)",
+                                           state.video_fixed_step)
+
+        # Audio and the camera / reference files beside the video: folded shut by default.
+        files = self.video_files_disclosure = card.disclosure("Audio & camera files", top=15)
+        row = files.body.row(height=18)
         self.video_game_audio_check = _check(row, "Include game audio", state.video_game_audio)
         row.gap(20)
         self.video_reconstructed_audio_check = _check(row, "Include reconstructed audio",
                                                       state.video_reconstructed_audio)
         row.gap(5)
         self.video_audio_info = row.info(AUDIO_INFO)
+        section = self.video_camera_options = files.body.section()
+        row = section.row(height=18)
+        self.video_ae_camera_check = _check(row, "Export After Effects camera (.jsx)", state.video_ae_camera)
+        row.gap(20)
+        self.video_usd_camera_check = _check(row, "Export USD camera (.usda)", state.video_usd_camera)
+        self.video_sfx_ref_check = None
+        if state.video_sfx_ref is not None:
+            self.video_sfx_ref_check = _check(section.row(height=18), "Export reference SFX (.wav)",
+                                              state.video_sfx_ref)
 
-        card = self.encoder_card = page.add_card("Encoder & Quality")
+    def _build_recording(self, main, state, commands):
+        card = self.recording_card = main.add_card("Recording", info=RECORDING_INFO)
+        row = card.row()
+        row.button("Play shot", commands.play)
+        row.gap(10)
+        self.video_start_button = row.button("Record video", commands.start_video_recording, kind="primary")
+        row.gap(10)
+        self.video_stop_button = row.button("Finish recording", commands.stop_video_recording, state="disabled")
+        row.gap(10)
+        self.video_cancel_button = row.button("Discard recording", commands.discard_recording, state="disabled")
+        card.text(textvariable=state.video_status_text, top=15)
+        self.export_camera_note = card.text("Camera: Free path", top=4)
+
+    def _build_advanced(self, main, state, commands):
+        """Set once and forget: Encoder & quality and FFmpeg runtime, both folded shut."""
+        card = self.advanced_card = main.add_card("Advanced")
+        self.encoder_card = self.ffmpeg_card = card
+        encoder = self.encoder_disclosure = card.disclosure("Encoder & quality")
         combos = []
         for label, info, variable, values in (("Encoder", None, state.video_codec, state.codec_choices),
                                               ("Bitrate", None, state.video_bitrate, state.bitrate_choices),
                                               ("Players processing", PROCESSING_INFO, state.player_processing,
                                                PROCESSING_MODES)):
-            row = card.row()
+            row = encoder.body.row()
             row.label(label, width=145, info=info)
             row.gap(10)
             combos.append(_dropdown(row, variable, values))
         self.video_codec_combo, self.video_bitrate_combo, self.player_processing_combo = combos
-        row = card.row()
+        row = encoder.body.row()
         row.label("Players scratch folder", width=145, info=SCRATCH_INFO)
         row.gap(10)
         self.players_scratch_entry = _entry(row, state.players_scratch)
@@ -202,38 +254,40 @@ class ExportPage:
         row.gap(10)
         self.players_scratch_browse = row.button("Browse scratch folder...", commands.browse_players_scratch)
 
-        card = self.export_capture_card = page.add_card("Capture")
-        combos = []
-        for label, variable, values in (("Video FPS", state.video_fps, FPS_CHOICES),
-                                        ("Export speed", state.video_export_speed, SPEED_CHOICES)):
-            row = card.row()
-            row.label(label, width=80)
-            row.gap(10)
-            combos.append(_dropdown(row, variable, values))
-        self.video_fps_combo, self.video_speed_combo = combos
-        self.video_fixed_checkbox = _check(card.row(height=18), "Fixed-step export (frame-accurate)",
-                                           state.video_fixed_step)
+        ffmpeg = self.ffmpeg_disclosure = card.disclosure("FFmpeg runtime", top=15)
+        row = ffmpeg.body.row()
+        row.label("Executable")
+        row.gap(10)
+        self.ffmpeg_path_entry = _entry(row, state.ffmpeg_path)
+        flow = ffmpeg.body.flow()
+        self.ffmpeg_browse_button = flow.button("Browse FFmpeg...", commands.browse_ffmpeg)
+        flow.button("Save path", commands.save_ffmpeg_preference)
+        flow.button("Use bundled FFmpeg", commands.use_bundled_ffmpeg)
 
-        card = self.export_passes_card = page.add_card("Output Passes", info=PASSES_INFO)
+    def _build_passes(self, side, state, commands):
+        card = self.export_passes_card = side.add_card("Output Passes", info=PASSES_INFO)
         row = card.row(height=18)
         self.video_depth_checkbox = _check(row, "Depth master (.mov)", state.video_depth, commands.depth_toggled)
         row.gap(5)
         row.info(DEPTH_INFO)
-        row = card.row(height=18)
+        # The sequence needs the depth master: its row shows only under it, and the
+        # app keeps the control in step with depth changes from either UI.
+        row = self.video_depth_exr_row = card.row(height=18)
         row.gap(17)
         self.video_depth_exr_checkbox = _check(row, "EXR sequence (float)", state.video_depth_exr)
-        # The sequence needs the depth master; the app keeps this in step with
-        # depth changes from either UI.
         self.video_depth_exr_checkbox.configure(state="normal" if state.video_depth.get() else "disabled")
         self.video_layer_checkboxes = []
         row = card.row(height=18, top=15)
         self.video_layer_checkboxes.append(_check(row, "World layer", state.video_layer_world, commands.layer_toggled))
         self.video_clean_world_checkbox = None
+        self.video_clean_world_row = None
         if state.video_clean_world_plate is not None:
-            row = card.row(height=18)
+            row = self.video_clean_world_row = card.row(height=18)
             row.gap(17)
             self.video_clean_world_checkbox = _check(
-                row, "Clean World plate (no Lens Rain / ReShade)", state.video_clean_world_plate, commands.layer_toggled)
+                row, "Clean World plate", state.video_clean_world_plate, commands.layer_toggled)
+            row.gap(5)
+            row.info(CLEAN_PLATE_INFO)
             self.video_clean_world_checkbox.configure(
                 state="normal" if state.video_layer_world.get() else "disabled")
         for index, (title, variable) in enumerate((("Players layer (alpha)", state.video_layer_players),
@@ -246,31 +300,49 @@ class ExportPage:
         if state.video_layer_sky is not None:
             row = card.row(height=18)
             self.video_layer_checkboxes.append(_check(row, "Sky layer (skybox matte)", state.video_layer_sky, commands.layer_toggled))
+        self._video_depth = state.video_depth
+        self._video_layer_world = state.video_layer_world
+        self._trace(state.video_depth, lambda *_args: self.sync_pass_options())
+        self._trace(state.video_layer_world, lambda *_args: self.sync_pass_options())
+        self.sync_pass_options()
 
-        # Filled by screenshot_ui.build (it owns the still's widgets and variables).
-        self.screenshot_card = page.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)
-
-        card = self.ffmpeg_card = page.add_card("FFmpeg Runtime")
+    def _build_renderlock(self, side, commands):
+        self.renderlock_card = None
+        if commands.export_renderlock is None:
+            return
+        card = self.renderlock_card = side.add_card("RenderLock (.crav)", info=RENDERLOCK_INFO)
         row = card.row()
-        row.label("Executable")
+        self.renderlock_export_button = row.button("Export .crav...", commands.export_renderlock,
+                                                   state="disabled")
         row.gap(10)
-        self.ffmpeg_path_entry = _entry(row, state.ffmpeg_path)
-        flow = card.flow()
-        self.ffmpeg_browse_button = flow.button("Browse FFmpeg...", commands.browse_ffmpeg)
-        flow.button("Save path", commands.save_ffmpeg_preference)
-        flow.button("Use bundled FFmpeg", commands.use_bundled_ffmpeg)
+        self.renderlock_cancel_button = row.button("Cancel export", commands.cancel_renderlock,
+                                                   state="disabled")
+        self.renderlock_status_text = tk.StringVar(master=self.page, value=LAUNCH_HINT)
+        card.text(textvariable=self.renderlock_status_text, top=15)
 
-        # The last card of the page: it scrolls with the rest (N1).
-        card = self.recording_card = page.add_card("Recording", info=RECORDING_INFO)
-        row = card.row()
-        row.button("Play shot", commands.play)
-        row.gap(10)
-        self.video_start_button = row.button("Record video", commands.start_video_recording, kind="primary")
-        row.gap(10)
-        self.video_stop_button = row.button("Finish recording", commands.stop_video_recording, state="disabled")
-        row.gap(10)
-        self.video_cancel_button = row.button("Discard recording", commands.discard_recording, state="disabled")
-        card.text(textvariable=state.video_status_text, top=15)
-        self.export_camera_note = card.text("Camera: Free path", top=4)
+    # -- behaviour --------------------------------------------------------------------------------
+    def sync_pass_options(self) -> None:
+        """Show EXR sequence under a ticked Depth master and Clean World plate under a ticked World layer."""
+        try:
+            depth_on = bool(self._video_depth.get())
+            self.video_depth_exr_row.set_visible(depth_on)
+            self.video_depth_exr_checkbox.configure(state="normal" if depth_on else "disabled")
+            if self.video_clean_world_row is not None and self.video_clean_world_checkbox is not None:
+                world_on = bool(self._video_layer_world.get())
+                self.video_clean_world_row.set_visible(world_on)
+                self.video_clean_world_checkbox.configure(state="normal" if world_on else "disabled")
+        except tk.TclError:
+            pass   # the page is gone
 
-        page.watch_focus()
+    def _trace(self, variable, callback):
+        self._traces.append((variable, variable.trace_add("write", callback)))
+
+    def _destroyed(self, event):
+        if event.widget is not self.page:
+            return
+        for variable, token in self._traces:
+            try:
+                variable.trace_remove("write", token)
+            except tk.TclError:
+                pass
+        self._traces = []

@@ -5,9 +5,10 @@
 //    that still sends SetPlaybackSpeed, and no "Show game HUD during replay";
 //  - Follow: a Kara notice and inert controls (Preview Follow sends nothing);
 //  - Bone camera: a Kara notice and inert controls (no attach action);
-//  - Export: Camera path only (no Player POV even when the config still asks
-//    for it), the .jsx / .usda camera files still toggle, and Export .crav is
-//    off behind the RenderLock notice;
+//  - Export: one calm card, Camera path only (no Player POV even when the
+//    config still asks for it), no RenderLock rows, the .jsx / .usda / .wav
+//    files toggling behind "Camera & audio files", and EXR / Clean World plate
+//    shown only under their own pass;
 //  - Rig: the header Reset sends one whole-pose reset (action 171), then shows
 //    the reset at once (the button rests until the publication moves on)
 //    while the Anim timeline keeps its clip strips.
@@ -295,27 +296,60 @@ static void stage_ui_captures(const char* output) {
         require(activate(2, label).empty(), "Stage UI: the bone camera still acts on a stage");
     capture("stage_bone");
 
-    // 4. Export: Camera path only, the camera files stay, .crav is Replay-only.
+    // 4. Export: one calm card. Camera path only, no RenderLock rows, the
+    //    camera / audio files behind their disclosure, and EXR / Clean World
+    //    plate only under their own pass.
+    panel.set_export_files_open(false);
     open_tab(4);
-    require(activate(4, "Export .crav").empty(),
+    require(activate(4, "Export .crav").empty() && activate(4, "Cancel camera export").empty(),
             "Stage UI: Export .crav still sends RenderLock on a stage");
     require(!sent(activate(4, "##source"), dolly::EditorAction::SetVideoSource) &&
                 !sent(activate(4, "##duration"), dolly::EditorAction::SetPovDuration),
             "Stage UI: the Player POV source or its replay duration is still offered");
+    require(!sent(activate(4, "Camera path##source"), dolly::EditorAction::SetVideoSource) &&
+                !sent(activate(4, "F9 / POV clip##source"), dolly::EditorAction::SetVideoSource),
+            "Stage UI: the Replay source pills are offered on a stage");
+    require(activate(4, "Export After Effects camera (.jsx)").empty() &&
+                activate(4, "Export USD camera (.usda)").empty() &&
+                activate(4, "Export reference SFX (.wav)").empty(),
+            "Stage UI: the camera / audio files show with their disclosure closed");
+    require(activate(4, "EXR sequence (float)").empty() && activate(4, "Clean World plate").empty(),
+            "Stage UI: EXR or Clean World plate shows with its pass off");
+    snapshot.video_depth = snapshot.video_layer_world = true;
+    settle(4);
+    require(sent(activate(4, "EXR sequence (float)"), dolly::EditorAction::SetVideoDepthExr) &&
+                sent(activate(4, "Clean World plate"), dolly::EditorAction::SetVideoCleanWorldPlate),
+            "Stage UI: EXR or Clean World plate is missing with its pass on");
+    snapshot.video_depth = snapshot.video_layer_world = false;
+    activate(4, "Camera & audio files");
+    settle(4);
+    require(panel.export_files_open(), "Stage UI: Camera & audio files did not open");
+    require(sent(activate(4, "Export reference SFX (.wav)"), dolly::EditorAction::SetVideoSfxRef),
+            "Stage UI: Export reference SFX (.wav) stopped toggling on a stage");
     require(sent(activate(4, "Export After Effects camera (.jsx)"),
                  dolly::EditorAction::SetVideoAeCamera) &&
                 sent(activate(4, "Export USD camera (.usda)"),
                      dolly::EditorAction::SetVideoUsdCamera),
             "Stage UI: the .jsx / .usda camera files stopped toggling on a stage");
     for (const char* label : {"Depth master (.mov)", "World layer", "Players layer",
-                              "Effects layer", "Fixed-step export"})
+                              "Effects layer", "Sky layer", "Fixed-step export"})
         require(activate(4, label).size() == 1,
                 "Stage UI: a capture layer or fixed-step toggle stopped working on a stage");
     require(activate(4, "Record POV").empty(),
             "Stage UI: the Record button still reads Record POV on a stage");
     require(sent(activate(4, "Record video"), dolly::EditorAction::StartVideo),
             "Stage UI: Record video stopped working on a stage");
+    require(sent(activate(4, "Screenshot (hero + plate)"), dolly::EditorAction::TakeScreenshot),
+            "Stage UI: Screenshot (hero + plate) stopped working on a stage");
+    // A RenderLock .crav export still running on a stage keeps its Cancel live outside busy dimming.
+    snapshot.busy = snapshot.renderlock_exporting = true;
+    settle(4);
+    require(sent(activate(4, "Cancel camera export"), dolly::EditorAction::CancelRenderLock),
+            "Stage UI: an active RenderLock export cannot be cancelled on a stage");
+    snapshot.busy = snapshot.renderlock_exporting = false;
+    settle(4);
     capture("stage_export");
+    panel.set_export_files_open(false);
 
     // 5. Rig: Reset keeps the Anim clips, ends the pose edits at once.
     panel.close_rail_drawers();

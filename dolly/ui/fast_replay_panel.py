@@ -24,6 +24,9 @@ from .scale import hairline, px, ui_scale
 
 TITLE = "Replay Controls"
 INACTIVE = "Open a replay in Native mode to use live replay controls."
+# After F9 on the stream hands the replay to Deadlock's own timeline (classic mode).
+CLASSIC_F9 = "Native F9 session: the real replay runs classically for Deadlock's own timeline."
+RETURN_TO_STREAM = "Return to Fast Stream"
 
 CARD_RADIUS = 8       # design px: the kit's card corner
 FIELD_RADIUS = 6      # design px: recessed list / notes plates
@@ -44,6 +47,8 @@ class FastReplayActions:
     add_marker: "Callable[[int, str], object] | None" = None
     remove_marker: "Callable[[int], object] | None" = None
     save_notes: "Callable[[str], object] | None" = None
+    # Leaves a Native F9 session for the stream again at the current tick.
+    return_to_fast_stream: "Callable[[], object] | None" = None
 
 
 def filter_mask(values) -> int:
@@ -169,6 +174,13 @@ class FastReplayPanel:
         self.status = tk.StringVar(window, value=INACTIVE)
         self._status_label = label(status_row, textvariable=self.status, surface=bg, justify="left", anchor="w")
         self._status_label.pack(side="left", fill="x", expand=True)
+        # Shown only in a Native F9 session while the stream is enabled.
+        self._return_button = None
+        if actions.return_to_fast_stream is not None:
+            self._return_button = KitButton(
+                status_row, text=RETURN_TO_STREAM, kind="secondary", width=170, surface=bg,
+                command=lambda: self._run(RETURN_TO_STREAM, self.actions.return_to_fast_stream))
+        self._return_visible = False
 
         # Card 1: Playback & filters.
         self._playback_card = _Plate(content, fill=panel, outline=t["card_edge"], surface=bg,
@@ -431,10 +443,15 @@ class FastReplayPanel:
                 text += " · Lock-step export running"
             tone = "warn" if paused or exporting else "status_busy"
             tag = "Exporting" if exporting else "Paused" if paused else "Live stream"
+        elif status.get("classic_f9"):
+            tick = status.get("handoff_tick")
+            text = CLASSIC_F9 + (f" Opened at tick {_grouped(tick)}." if tick is not None else "")
+            tone, tag = "warn", "Native F9"
         else:
             reason = status.get("reason")
             text = INACTIVE + (f" Last attempt: {reason}" if reason else "")
             tone, tag = "dim", "Inactive"
+        self._sync_return_button(bool(status.get("can_return")) and not active)
         if self.status.get() != text:
             self.status.set(text)
         self._set_dot(tone)
@@ -492,6 +509,15 @@ class FastReplayPanel:
                 self.notes_text.delete("1.0", "end")
                 if notes:
                     self.notes_text.insert("1.0", notes)
+
+    def _sync_return_button(self, visible: bool) -> None:
+        if self._return_button is None or visible == self._return_visible:
+            return
+        self._return_visible = visible
+        if visible:
+            self._return_button.pack(side="right", padx=(px(self.scale, 8), 0))
+        else:
+            self._return_button.pack_forget()
 
     def exists(self) -> bool:
         try:

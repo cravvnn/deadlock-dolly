@@ -3534,7 +3534,11 @@ def _dispatch(app, event, bridge, *, publish):
         from .bone_picker import dispatch as picker_dispatch
         return picker_dispatch(app, event, bridge, publish=publish)
     if getattr(app, "_bone_picker_context", None):
-        if action in ("game_ui", "console", "stop"):
+        # Every ownership shortcut (F7 console, F8 panel, F9 game UI, F10 flight)
+        # and Stop ends the picker. Native refuses Flight while its picker is
+        # open, so a Flight/Panel event reaching here means the picker already
+        # closed in game; refusing them left F8/F10 dead until Stop.
+        if action in ("game_ui", "console", "stop", "flight", "panel"):
             from .bone_picker import close_picker
             close_picker(app, resume=False, publish=publish)
         else:
@@ -4198,11 +4202,17 @@ def _dispatch(app, event, bridge, *, publish):
             raise ValueError("Unknown video camera source")
         app.video_source.set("Player POV" if event["value"] else "Camera path")
         app._video_source_changed()
+        publish()
     elif action == "set_pov_duration":
         value = event["value"]
         if not math.isfinite(value) or not .1 <= value <= 120:
             raise ValueError("POV duration must be between 0.1 and 120 seconds")
-        app.video_pov_duration.set(str(value))
+        # "30", never "30.0": the desktop dropdown lists whole seconds
+        # (export_page.POV_SECONDS). Publish now so the in-game Replay
+        # duration dropdown shows the new length on the next frame instead of
+        # snapping back to the previous value until the next editor poll.
+        app.video_pov_duration.set(f"{value:g}")
+        publish()
     elif action == "set_speed":
         value = event["value"]
         if not math.isfinite(value) or not 1 <= value <= 10000:

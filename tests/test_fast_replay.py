@@ -1148,6 +1148,234 @@ class StopKeepingGameUi(unittest.TestCase):
             ui.assert_called_once_with()
 
 
+class NativeF9Handoff(ControllerFixture, unittest.TestCase):
+    """F9 on the stream reopens the real replay classically at the same tick.
+
+    The stub's synthetic 100,000,000-tick length made Deadlock's F9 timeline jump to
+    ~5477:19 and skip forever; the native timeline must only ever see the real .dem.
+    """
+
+    def setUp(self):
+        super().setUp()
+        c = self.controller
+        self.server = self.load_and_attach()
+        c._seek_tick(9000)
+        c._probe_result = {"capabilities": {"spec_goto": True, "cl_citadel_forceangles": True}}
+        self.waits = []
+        self.seeks = []
+        self.flights = []
+        test = self
+
+        def wait(_self, _check, label, *_args, **_kwargs):
+            test.waits.append(label)
+            return {"tick": 5}
+
+        def seek(_self, tick):
+            test.seeks.append((int(tick), _self._fast_active()))
+            return {"tick": int(tick)}
+
+        patcher = patch.multiple(
+            Controller, _startup_wait=wait, _wait_replay_camera=lambda *a, **k: None,
+            _handoff_seek=seek, _require_demo=lambda self, require_tick=True: {
+                "name": "143834373.dem", "tick": 9000, "paused": True},
+            enter_native_flight=lambda self, *a, **k: test.flights.append(True))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_handoff_captures_the_tick_then_plays_the_real_replay_there(self):
+        c = self.controller
+        sidecar_saves, messages = [], []
+        original_save = c._save_demo_workspace
+        original_message = c._message
+        with patch.object(Controller, "_save_demo_workspace",
+                          lambda self, ws: (sidecar_saves.append((ws, self._fast is not None)),
+                                            original_save(ws))), \
+                patch.object(Controller, "_message",
+                             lambda self, text, **kw: (messages.append(text), original_message(text, **kw))):
+            result = c.handoff_to_native_f9()
+        self.assertEqual(messages[0], "Opening Native F9 at tick 9,000…")
+        self.assertEqual(result["tick"], 9000)
+        self.assertTrue(result["paused"])
+        # The workspace sidecar was saved while the stream was still open.
+        self.assertTrue(sidecar_saves and sidecar_saves[0][1])
+        # The stream closed and the real .dem (never the stub) was loaded with playdemo.
+        self.assertIsNone(c._fast)
+        self.assertIn(("close",), self.server.calls)
+        self.assertEqual(c._console.sent[-1], 'playdemo "' + self.tree.replay.as_posix() + '"')
+        self.assertEqual(c._demo, self.tree.replay)
+        # Seek on the classic replay (not the stream) to the captured tick, kept paused.
+        self.assertEqual(self.seeks, [(9000, False)])
+        self.assertEqual(c._console.requests[-1], "demo_pause")
+        self.assertNotIn("demo_resume", c._console.requests[-1:])
+        self.assertTrue(c._classic_f9_handoff)
+        self.assertEqual(c._probe_result["demo"]["tick"], 9000)
+        status = c.fast_replay_status()
+        self.assertEqual((status["replay_mode"], status["handoff_tick"], status["can_return"]),
+                         ("classic_f9", 9000, True))
+
+    def test_a_playing_stream_resumes_after_the_handoff(self):
+        c = self.controller
+        c._request("demo_resume")
+        c.handoff_to_native_f9()
+        self.assertEqual(c._console.requests[-1], "demo_resume")
+
+    def test_f9_on_the_stream_hands_off_once_then_toggles_instantly(self):
+        c = self.controller
+
+        class Reached(Exception):
+            pass
+
+        def halt(self, **_kwargs):
+            raise Reached()
+
+        handoff = Mock(side_effect=lambda: c._close_fast_replay())
+        with patch.object(Controller, "handoff_to_native_f9", handoff), \
+                patch.object(Controller, "_remember_game_ui_settings", lambda self: None), \
+                patch.object(Controller, "_halt", halt):
+            with self.assertRaises(Reached):
+                c.toggle_game_ui(enabled=True)
+            handoff.assert_called_once_with()
+            # The classic session's next F9 opens the game UI without another reload.
+            with self.assertRaises(Reached):
+                c.toggle_game_ui(enabled=True)
+            handoff.assert_called_once_with()
+
+    def test_internal_game_ui_handoffs_keep_the_stream(self):
+        c = self.controller
+
+        class Reached(Exception):
+            pass
+
+        def halt(self, **_kwargs):
+            raise Reached()
+
+        handoff = Mock()
+        with patch.object(Controller, "handoff_to_native_f9", handoff), \
+                patch.object(Controller, "_remember_game_ui_settings", lambda self: None), \
+                patch.object(Controller, "_halt", halt):
+            with self.assertRaises(Reached):
+                c.toggle_game_ui(True, _stream_handoff=False)
+        handoff.assert_not_called()
+        self.assertTrue(c._fast_active())
+
+    def test_return_to_fast_stream_reattaches_at_the_current_tick(self):
+        c = self.controller
+        c.handoff_to_native_f9()
+        self.seeks.clear()
+
+        def on_request(command):
+            if command == "demo_pause":
+                for server in self.servers:
+                    server.calls.append(("engine_paused",))
+
+        c._console.on_request = on_request
+        status = c.return_to_fast_stream()
+        self.assertTrue(c._fast_active())
+        self.assertIn("dolly_stream_cache", c._console.sent[-1])
+        self.assertFalse(c._classic_f9_handoff)
+        self.assertEqual(status["replay_mode"], "fast_stream")
+        self.assertEqual(self.seeks, [(9000, True)])
+        self.assertEqual(self.flights, [True])
+        with self.assertRaises(RuntimeError):
+            c.return_to_fast_stream()
+
+    def test_the_next_replay_load_uses_the_stream_again(self):
+        c = self.controller
+        c.handoff_to_native_f9()
+        self.assertTrue(c._classic_f9_handoff)
+        c.load_replay(fast=True)
+        self.assertFalse(c._classic_f9_handoff)
+        self.assertIsNotNone(c._fast)
+        self.assertIn("dolly_stream_cache", c._console.sent[-1])
+
+    def test_status_outside_any_handoff(self):
+        c = self.controller
+        self.assertEqual(c.fast_replay_status()["replay_mode"], "fast_stream")
+        c._close_fast_replay()
+        status = c.fast_replay_status()
+        self.assertEqual((status["replay_mode"], status["can_return"]), ("classic", False))
+
+    def test_return_to_fast_stream_keeps_paused_when_console_paused_is_none(self):
+        c = self.controller
+        c.handoff_to_native_f9()
+        c._console.requests.clear()
+        with patch.object(c, "_require_demo", lambda: {"tick": 9000, "paused": None, "name": c._demo.name}):
+            c.return_to_fast_stream()
+        self.assertNotIn("demo_resume", c._console.requests)
+
+    def test_wait_handoff_replay_expect_stub_ignores_already_loaded_real_demo(self):
+        c = self.controller
+        # Real .dem must NOT satisfy expect_stub=True before the stub loads (via bridge OR console).
+        polls = []
+        bridge_demos = [c._demo.name, c._fast.stub.name]
+
+        class StubBridge:
+            def status(self):
+                name = bridge_demos.pop(0) if len(bridge_demos) > 1 else bridge_demos[0]
+                return {"state": "armed", "demo_name": name, "frame_count": 10}
+
+        def run_wait(check, label, stop_event, timeout=None):
+            if "waiting for the replay stream" in label:
+                # First poll sees the old real .dem -> must return None!
+                first = check()
+                polls.append(first)
+                # Second poll sees the stub -> must succeed!
+                second = check()
+                polls.append(second)
+                self.assertIsNone(first)
+                self.assertIsNotNone(second)
+
+        with patch.object(c, "_startup_wait", run_wait), \
+                patch.object(c, "_require_demo", lambda: {"tick": 100, "name": c._fast.stub.name}):
+            c._wait_handoff_replay(StubBridge(), 1, "the replay stream", expect_stub=True)
+        self.assertEqual(len(polls), 2)
+
+        # Also verify the console-only check rejects real .dem under the real "name" key.
+        console_demos = [c._demo.name, c._fast.stub.name]
+        console_polls = []
+
+        def run_console_wait(check, label, stop_event, timeout=None):
+            if "waiting for the replay stream" in label:
+                first = check()
+                console_polls.append(first)
+                second = check()
+                console_polls.append(second)
+                self.assertIsNone(first)
+                self.assertIsNotNone(second)
+
+        def next_console():
+            name = console_demos.pop(0) if len(console_demos) > 1 else console_demos[0]
+            return {"tick": 100, "name": name}
+
+        with patch.object(c, "_startup_wait", run_console_wait), \
+                patch.object(c, "_require_demo", next_console):
+            c._wait_handoff_replay(None, 1, "the replay stream", expect_stub=True)
+        self.assertEqual(len(console_polls), 2)
+
+    def test_handoff_state_clears_on_disconnect_and_stage_guard(self):
+        c = self.controller
+        c.handoff_to_native_f9()
+        self.assertTrue(c.fast_replay_status()["can_return"])
+        c._stage_map = "dl_midtown"
+        self.assertFalse(c.fast_replay_status()["can_return"])
+        with self.assertRaisesRegex(RuntimeError, "live stage"):
+            c.return_to_fast_stream()
+        c._stage_map = None
+        c._console.close = lambda: None
+        c.disconnect()
+        self.assertFalse(c._classic_f9_handoff)
+        self.assertIsNone(c._fast_handoff)
+        self.assertFalse(c.fast_replay_status()["can_return"])
+
+    def test_handoff_missing_demo_keeps_live_stream_intact(self):
+        c = self.controller
+        c._demo = c._demo.parent / "deleted_replay.dem"
+        with self.assertRaises(Exception):
+            c.handoff_to_native_f9()
+        self.assertTrue(c._fast_active())
+        self.assertFalse(c._classic_f9_handoff)
+
+
 class AutomaticStartup(ControllerFixture, unittest.TestCase):
     """The editor startup: zero console commands from the user, fallback when refused."""
 

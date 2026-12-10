@@ -237,6 +237,9 @@ public:
             studio_deck_page_[tab] = page;
     }
     void set_studio_right_tab(int tab) noexcept { studio_right_tab_ = tab; }
+    // Stage Export's "Camera & audio files" disclosure (tests and preview captures).
+    bool export_files_open() const noexcept;
+    void set_export_files_open(bool open);
     // A Studio window as drawn this frame (screen px; empty when hidden):
     // 0 + Library, 1 Scene Outliner, 2 inspector, 3 tool strip, 4 upward
     // drawer, 5 Quick Search card.

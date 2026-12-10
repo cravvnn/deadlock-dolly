@@ -1503,7 +1503,10 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             {3, {"Conditions##studio-sub", "Sky & Fog##studio-sub", "Ground & Lens##studio-sub"},
              260.0f},
         };
-        const DeckTabs& deck = kDeckTabs[tab];
+        // A live stage's Export is one calm two-column card with no sub-tabs;
+        // the Capture | Camera & Layers deck stays for Replay in Studio layout.
+        static constexpr DeckTabs kNoDeck{};
+        const DeckTabs& deck = tab == 4 && state.stage ? kNoDeck : kDeckTabs[tab];
         const int sub = deck.count ? std::clamp(studio_deck_page_[tab], 0, deck.count - 1) : -1;
         if (deck.count)
             studio_deck_page_[tab] = sub;

@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 from dolly import cinema, controller, demo_sidecar, editor_dispatch, editor_wire, layer_modes, media_wire, video_export
 
@@ -192,6 +193,188 @@ class FastReplayPanelTests(unittest.TestCase):
         self.panel._set_mark("in")
         self._active()  # loop still off, status In / Out unchanged
         self.assertEqual(self.panel.loop_in.get(), "1234")
+
+
+class _Var:
+    def __init__(self, value):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+class PovDurationTests(unittest.TestCase):
+    """Avis Dea: the in-game Replay duration dropdown snapped back to 10 seconds."""
+
+    def _app(self):
+        return SimpleNamespace(busy=False, video_pov_duration=_Var("10"),
+                               video_source=_Var("Player POV"))
+
+    def test_in_game_choice_is_whole_seconds_and_publishes_at_once(self):
+        from dolly import editor_publication
+        app = self._app()
+        published = []
+
+        def publish():
+            published.append(editor_publication._pov_duration(app))
+
+        self.assertTrue(editor_dispatch._dispatch(
+            app, {"action": "set_pov_duration", "value": 30.0}, Mock(), publish=publish) is not False)
+        self.assertEqual(app.video_pov_duration.get(), "30")
+        self.assertEqual(published, [30.0])
+        from dolly.ui.export_page import POV_SECONDS
+        for value in (1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0):
+            editor_dispatch._dispatch(app, {"action": "set_pov_duration", "value": value}, Mock(),
+                                      publish=lambda: None)
+            self.assertIn(app.video_pov_duration.get(), POV_SECONDS)
+        with self.assertRaises(ValueError):
+            editor_dispatch._dispatch(app, {"action": "set_pov_duration", "value": 500.0}, Mock(),
+                                      publish=lambda: None)
+
+    def test_in_game_source_change_publishes_at_once(self):
+        app = self._app()
+        app._video_source_changed = Mock()
+        publish = Mock()
+        editor_dispatch._dispatch(app, {"action": "set_video_source", "value": 0}, Mock(), publish=publish)
+        self.assertEqual(app.video_source.get(), "Camera path")
+        app._video_source_changed.assert_called_once_with()
+        publish.assert_called_once_with()
+
+    def test_desktop_replay_seconds_dropdown_republishes(self):
+        from dolly import gui, gui_layout
+        app = Mock()
+        view = Mock()
+        with patch("dolly.ui.export_page.ExportPage", return_value=view), \
+                patch("dolly.screenshot_ui.build"):
+            gui_layout.build_export(app)
+        view.video_pov_duration_combo.bind.assert_any_call("<<ComboboxSelected>>",
+                                                           app._pov_duration_changed)
+        stub = SimpleNamespace(closed=False, _editor_closed=False)
+        stub._publish_native_editor_state = lambda: gui.DollyApp._publish_native_editor_state(stub)
+        with patch.object(gui.editor_session, "configure") as configure:
+            gui.DollyApp._pov_duration_changed(stub)
+        configure.assert_called_once_with(stub)
+        # A failed publication waits for the next poll instead of raising into Tk.
+        with patch.object(gui.editor_session, "configure", side_effect=RuntimeError("no game")):
+            gui.DollyApp._pov_duration_changed(stub)
+
+    def test_player_pov_reads_as_the_creator_f9_path(self):
+        from dolly.ui import export_page
+        self.assertEqual(export_page.SOURCES, ("Camera path", "Player POV"))
+        self.assertIn("F9 / normal replay", export_page.POV_HINT)
+        self.assertIn("without a camera path", export_page.POV_HINT)
+
+
+class NativeF9HandoffSidecarTests(unittest.TestCase):
+    def test_handoff_keeps_bookmarks_and_notes_beside_the_dem(self):
+        from dolly.fast_replay_control import FastReplayMixin
+        import threading
+
+        class StubCtrl(FastReplayMixin):
+            def __init__(self, demo_path):
+                self._demo = demo_path
+                self._demo_workspace = None
+                self._startup_evidence = {}
+                self.fast_replay_enabled = True
+                self._stage_map = None
+                self._op_lock = threading.RLock()
+                self._probe_result = {"capabilities": {"spec_goto": True}}
+                self._stop_event = threading.Event()
+                self.messages, self.requests, self.loads = [], [], []
+                self._fast = SimpleNamespace(attached=True, paused=True, close=lambda: None,
+                                             hide_mask=0, loop=(False, 0, 0), exporting=False,
+                                             total_ticks=100000,
+                                             current=lambda: {"tick": 4321},
+                                             set_filter=lambda _m: None, set_loop=lambda *_a: None)
+
+            def _message(self, text, **_kw):
+                self.messages.append(text)
+
+            def _recorder_active(self):
+                return False
+
+            def _native_bridge(self):
+                return None
+
+            def load_replay(self, *, fast=False):
+                self.loads.append((fast, self._fast is None))
+                self._close_fast_replay()
+                self._classic_f9_handoff = False
+
+            def _startup_wait(self, *_args, **_kwargs):
+                return {"tick": 2}
+
+            def _replay_begun(self):
+                return {"tick": 2}
+
+            def _wait_replay_camera(self, *_args):
+                return None
+
+            def _request(self, command, **_kw):
+                self.requests.append(command)
+                return ""
+
+            def _seek_tick(self, tick):
+                self.requests.append(f"seek {tick}")
+                return {"tick": tick}
+
+            def _require_demo(self, require_tick=True):
+                return {"name": "match_789.dem", "tick": 4321}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = Path(tmp) / "match_789.dem"
+            demo.write_bytes(b"PBDEMS2")
+            ctrl = StubCtrl(demo)
+            ctrl._load_demo_workspace(ctrl._fast)
+            ctrl.add_demo_marker(4000, "Team fight")
+            ctrl._demo_workspace = demo_sidecar.with_notes(ctrl._demo_workspace, "watch the flank")
+            result = ctrl.handoff_to_native_f9()
+            self.assertEqual(result["tick"], 4321)
+            self.assertEqual(ctrl.messages[0], "Opening Native F9 at tick 4,321…")
+            self.assertEqual(ctrl.loads, [(False, False)])
+            self.assertEqual(ctrl._demo, demo)
+            self.assertEqual(ctrl.requests, ["demo_pause", "seek 4321"])
+            saved = demo_sidecar.load(demo)
+            self.assertEqual([(m.tick, m.label) for m in saved.markers], [(4000, "Team fight")])
+            self.assertEqual(saved.notes, "watch the flank")
+            self.assertTrue(ctrl.fast_replay_status()["classic_f9"])
+
+
+class ReturnToFastStreamPanelTests(FastReplayPanelTests):
+    def setUp(self):
+        import tkinter as tk
+        try:
+            self.root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk display unavailable")
+        self.root.withdraw()
+        from dolly.ui.fast_replay_panel import FastReplayActions, FastReplayPanel
+        self.saved = []
+        self.tick = 0
+        self.returns = []
+        actions = FastReplayActions(
+            set_filter=lambda _mask: None, set_loop=lambda *_args: None,
+            step=lambda _n: None, play_pause=lambda: None,
+            current_tick=lambda: self.tick, save_notes=self.saved.append,
+            return_to_fast_stream=lambda: self.returns.append(True))
+        self.panel = FastReplayPanel(self.root, actions)
+
+    def test_return_button_only_in_a_native_f9_session(self):
+        from dolly.ui.fast_replay_panel import CLASSIC_F9
+        panel = self.panel
+        self.assertFalse(panel._return_visible)
+        panel.refresh({"active": False, "classic_f9": True, "can_return": True, "handoff_tick": 9000})
+        self.assertTrue(panel._return_visible)
+        self.assertIn(CLASSIC_F9, panel.status.get())
+        self.assertIn("9,000", panel.status.get())
+        panel._return_button.invoke() if hasattr(panel._return_button, "invoke") else \
+            panel._run("Return", panel.actions.return_to_fast_stream)
+        self.assertEqual(self.returns, [True])
+        self._active()
+        self.assertFalse(panel._return_visible)
 
 
 class SocialSafeGuideTests(unittest.TestCase):

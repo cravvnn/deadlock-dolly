@@ -17,8 +17,14 @@ OWN_HEALTH_HUD = "citadel_hud_hide_own_health"
 
 
 class GameUiHandoffMixin:
-    def toggle_game_ui(self, enabled=None, *, _preserve_participant=False):
-        """Hand camera/mouse ownership to the game's replay UI, or return."""
+    def toggle_game_ui(self, enabled=None, *, _preserve_participant=False, _stream_handoff=True):
+        """Hand camera/mouse ownership to the game's replay UI, or return.
+
+        Opening it while the Fast Replay Stream plays first reopens the real replay
+        classically at the current tick (``handoff_to_native_f9``): Deadlock's F9 timeline
+        only works on a real demo. ``_stream_handoff=False`` keeps the stream for internal
+        handoffs (Game Follow, a failed camera arm) that never show the timeline to edit.
+        """
         with self._op_lock:
             enabled = not self._game_ui_visible if enabled is None else enabled
             if not isinstance(enabled, bool):
@@ -40,6 +46,19 @@ class GameUiHandoffMixin:
                 configure(owner="game_ui")
             if self._console_open:
                 self.toggle_console(enabled=False)
+                if callable(configure):
+                    configure(owner="game_ui")
+            handoff_warning = None
+            if (enabled and _stream_handoff and not self._stage_map
+                    and callable(getattr(self, "_fast_active", None)) and self._fast_active()):
+                # The stream's stub has a synthetic length; its F9 timeline bricks the
+                # replay. Hand off to the real .dem at this tick, then open F9 normally.
+                handoff = self.handoff_to_native_f9()
+                if isinstance(handoff, dict):
+                    handoff_warning = handoff.get("seek_warning")
+                # The reload's Stop restored the journal and reopened Dolly's panel:
+                # snapshot the originals again and keep game input for F9.
+                self._remember_game_ui_settings()
                 if callable(configure):
                     configure(owner="game_ui")
             if enabled and self._stage_map:
@@ -77,8 +96,11 @@ class GameUiHandoffMixin:
                 self._request("; ".join(name + " " + numeric(value) for name, value in values.items()))
                 self._verify_game_ui_values(values)
                 self._game_ui_visible = True
-                self._message("Deadlock owns the camera and replay UI. Select a hero, then return to Dolly editing."
-                              + (" Health panel restoration awaits a valid hero view." if health_pending else ""))
+                if handoff_warning:
+                    self._message(handoff_warning)
+                else:
+                    self._message("Deadlock owns the camera and replay UI. Select a hero, then return to Dolly editing."
+                                  + (" Health panel restoration awaits a valid hero view." if health_pending else ""))
                 return self.status()
             camera_live = (bridge is not None and bridge.status().get("state") == "armed")
             editor_status = getattr(bridge, "editor_status", None)

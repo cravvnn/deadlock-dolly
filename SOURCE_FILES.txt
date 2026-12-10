@@ -1488,6 +1488,7 @@ tests/test_debug_view.py
 tests/test_display.py
 tests/test_e04_undo_and_capture.py
 tests/test_export_hardening.py
+tests/test_export_page_layout.py
 tests/test_face_capture.py
 tests/test_fast_replay.py
 tests/test_focus_manual.py

@@ -122,6 +122,16 @@ struct FramingWheelState {
 };
 FramingWheelState gFramingWheelState;
 std::atomic<bool> gKeys[256]{}, gBlocked[256]{}, gFocusBlocked[256]{};
+// GetTickCount64 at which a recorded-down or blocked key was first seen
+// physically released; 0 while not tracked (see heal_stale_keys).
+std::atomic<std::uint64_t> gKeyReleasedSince[256]{};
+std::atomic<std::uint64_t> gStaleKeysHealed{0};
+// A key-up message lost across an owner/focus switch (ReShade, the game's
+// own UI, a hotkey utility) left gKeys/gBlocked set forever. A key the OS
+// reports released this long, while its up message never arrived, is stale.
+// Longer than any queued raw/legacy duplicate of the same press, so healing
+// can never turn one held F7/F8/F9/F10 press into a second toggle.
+constexpr std::uint64_t kStaleKeyMs = 400;
 std::atomic<bool> gNoLegacyMouse{false}, gTextInput{false};
 std::atomic<std::uint64_t> gRawMousePackets{0}, gRelativeMousePackets{0}, gAcceptedMotionPackets{0};
 std::atomic<std::uint64_t> gLegacyMouseMoves{0}, gConsumedMotionFrames{0};
@@ -196,6 +206,44 @@ void reset_keys(bool lost_input = false) noexcept {
     gMouseX = 0;
     gMouseY = 0;
 }
+bool mouse_button_vk(unsigned vk) noexcept {
+    return vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 ||
+           vk == VK_XBUTTON2;
+}
+// Clear keys whose up message was lost: recorded down (gKeys) or blocked
+// (gBlocked) while `held` has reported them released for kStaleKeyMs. Clearing
+// never dispatches anything; the next real press is a fresh down edge. A
+// stuck F7/F8/F9/F10 swallowed the next press (was_down), and a stuck Ctrl /
+// Alt / Shift made modifiers() non-zero so no plain F8/F9/F10 binding matched
+// until an owner change (for example Stop / restore) blocked it. Mouse buttons
+// are skipped: GetAsyncKeyState reads physical buttons, which differ from the
+// logical ones when the user swapped them.
+template <class Held>
+unsigned heal_stale_keys(std::uint64_t now, Held&& held) noexcept {
+    unsigned healed = 0;
+    for (unsigned i = 1; i < 256; ++i) {
+        if (mouse_button_vk(i) || (!gKeys[i].load() && !gBlocked[i].load()) || held(i)) {
+            gKeyReleasedSince[i] = 0;
+            continue;
+        }
+        const auto since = gKeyReleasedSince[i].load();
+        if (!since) {
+            gKeyReleasedSince[i] = now ? now : 1;
+            continue;
+        }
+        if (now - since < kStaleKeyMs)
+            continue;
+        gKeys[i] = false;
+        gBlocked[i] = false;
+        gFocusBlocked[i] = false;
+        gKeyReleasedSince[i] = 0;
+        ++healed;
+    }
+    // Generic Ctrl/Alt/Shift heal on their own OS state like the sided keys.
+    if (healed)
+        gStaleKeysHealed.fetch_add(healed, std::memory_order_relaxed);
+    return healed;
+}
 void unblock_released() noexcept {
     // The worker only clears old-focus blocks; it never creates input from keys
     // pressed while unfocused. Actual movement comes from the game's messages.
@@ -204,6 +252,11 @@ void unblock_released() noexcept {
             gBlocked[i] = false;
             gFocusBlocked[i] = false;
         }
+    // Self-heal lost key-ups only while the game window really has focus (the
+    // OS key state is then the game's), never from synthetic key_event tests.
+    if (focused() && configured())
+        heal_stale_keys(GetTickCount64(),
+                        [](unsigned vk) { return (GetAsyncKeyState(int(vk)) & 0x8000) != 0; });
 }
 bool cursor_mode(EditorOwner owner) noexcept {
     if (gCursorLock.test_and_set(std::memory_order_acquire))
@@ -304,9 +357,12 @@ bool reserved_input_configured(unsigned vk) noexcept {
             return true;
     }
     for (unsigned i : {9u, 10u, 11u}) {
-        if (i == 11u && owner != EditorOwner::GameUI && owner != EditorOwner::Disabled)
+        if (i == 11u && !gGameMenu.load() && owner != EditorOwner::GameUI &&
+            owner != EditorOwner::Disabled && owner != EditorOwner::Console)
             continue;
-        if ((owner != EditorOwner::Console || (i == 9 && function_key(vk))) &&
+        // In the console only function-key shortcuts leave it (F8, F9, F10);
+        // a text-key binding stays the console's typing.
+        if ((owner != EditorOwner::Console || function_key(vk)) &&
             c->bindings[i].vk == vk && c->bindings[i].modifiers == modifiers())
             return true;
     }
@@ -498,7 +554,9 @@ void dispatch_key_press(unsigned vk) noexcept {
         return;
     }
     // Deadlock's menu is open: this Escape closes it in the game and returns to
-    // the camera. Only F8/F9 remain Dolly shortcuts while the menu is up.
+    // the camera. Only F8/F9/F10 remain Dolly shortcuts while the menu is up
+    // (F10 was missing, so a menu the cursor watcher never saw close left
+    // Flight dead).
     if (gGameMenu.load()) {
         if (vk == VK_ESCAPE) {
             leave_game_menu();
@@ -507,7 +565,7 @@ void dispatch_key_press(unsigned vk) noexcept {
         auto c = std::atomic_load(&gConfig);
         if (!c)
             return;
-        for (unsigned i : {9u, 10u})
+        for (unsigned i : {9u, 10u, 11u})
             if (c->bindings[i].vk == vk && binding_down(c->bindings[i])) {
                 leave_game_menu();
                 dispatch(static_cast<EditorAction>(i));
@@ -610,10 +668,14 @@ void dispatch_key_press(unsigned vk) noexcept {
     for (unsigned i = 0; i < 12; ++i) {
         if ((owner == EditorOwner::ReShade || reshade_overlay_open()) && i != 9 && i != 10)
             continue;
-        if (owner == EditorOwner::Console && (i != 9 || !function_key(vk)))
+        // The console and a Dolly text edit / scene gesture keep every key
+        // except the function-key ownership shortcuts: F8 Panel, F9 Game UI
+        // and F10 Flight (F7 is handled above). F9/F10 used to be dropped in
+        // the console and F10 during any text edit or open popup.
+        if (owner == EditorOwner::Console && (!in_game_shortcut(i) || !function_key(vk)))
             continue;
         if (owner == EditorOwner::Panel && (gTextInput.load() || sandbox_busy) &&
-            ((i != 9 && i != 10) || !function_key(vk)))
+            (!in_game_shortcut(i) || !function_key(vk)))
             continue;
         // Game UI passes ordinary controls (Escape included) through; only the
         // configured Panel, Game UI and Flight bindings are editor shortcuts
@@ -2230,8 +2292,14 @@ void editor_set_owner(EditorOwner owner) noexcept {
         gAnimCameraLock.store(false, std::memory_order_release);
     if (owner == EditorOwner::Disabled)
         gAnimCameraSolo.store(false, std::memory_order_release);
+    // A Dolly text edit only exists in the panel. The overlay clears it on its
+    // next frame, but a frame that never comes (minimized, loading, device
+    // reset) left it set and blocked the panel's shortcuts on return.
+    if (owner != EditorOwner::Panel)
+        gTextInput = false;
     if (gOwner.exchange(owner) == owner)
         return;
+    gTextInput = false; // a new owner starts without a Dolly text edit
     gGameMenu = false;  // any owner change ends the game-menu handoff
     ++gCursorRefresh;
     editor_reset_motion();
