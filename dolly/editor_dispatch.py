@@ -28,7 +28,7 @@ import logging
 import math
 import time
 from .editor_wire import (
-    ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CINEMA_ACTIONS, DOF_ACTIONS,
+    ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CINEMA_ACTIONS, DEMO_WORKSPACE_ACTIONS, DOF_ACTIONS,
     EXPOSURE_AND_PLATE_ACTIONS, FX_FILTER_ACTIONS, LENS_ACTIONS, POST_FX_ACTIONS,
     SCENE_APPEARANCE_EXTRA_ACTIONS,
     STAGE_SETTING_ACTIONS, SURFACE_ACTIONS,
@@ -3153,7 +3153,7 @@ _COLLAB_LOCAL_ACTIONS = frozenset({
     "scene_sandbox_prewarm", "scene_sandbox_toggle_favorite", "scene_sandbox_focus_camera",
     "scene_anim_fx_favorite", "scene_anim_audio", "scene_open_face_capture",
     "object_picker_open", "object_picker_cancel", "object_select",
-})
+}) | frozenset(DEMO_WORKSPACE_ACTIONS)  # the replay loop and bookmarks are local
 # Ops of a mixed action that only change this user's view: the timeline's
 # playhead (1) and Auto-Key (3); selecting a camera (0). Its duration (0) and
 # loop (2), and adding / renaming / deleting a camera, change the shared shot.
@@ -3659,6 +3659,14 @@ def _fx_filter_commit(app, saved, solo, publish, message):
         app.project = replace(app.project, fx_filter=saved)
         app._mark_dirty()
     app._fx_solo = solo
+    # The replay workspace remembers the saved filter (never a solo) so the next
+    # untitled shot on this replay adopts it.
+    remember = getattr(getattr(app, "controller", None), "remember_demo_fx_filter", None)
+    if callable(remember):
+        try:
+            remember(saved)
+        except Exception:  # noqa: BLE001 - the workspace never blocks a filter edit
+            LOG.debug("Replay workspace could not remember the FX filter", exc_info=True)
     app.status_text.set(message)
     from .editor_publication import apply_fx_filter, publish_fx_filter
     apply_fx_filter(app, force=True)
@@ -3714,6 +3722,105 @@ def _fx_filter_action(app, event, publish):
                           "FX filters reset; every effect shows.")
 
 
+def _whole(value, low, high, what):
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            or value != int(value) or not low <= value <= high):
+        raise ValueError(f"Choose a valid {what}.")
+    return int(value)
+
+
+# The loop actions that talk to the replay engine (run on the operation worker).
+_DEMO_ENGINE_ACTIONS = frozenset({"set_loop_in", "set_loop_out", "toggle_loop_region",
+                                  "clear_loop_region", "set_loop_range"})
+
+
+def _demo_workspace_action(app, event, bridge, publish):
+    """The replay loop region and bookmarks (EditorAction 233..241)."""
+    from .demo_loop import STAGE_REFUSAL
+    from .demo_workspace_wire import unpack_label_pose
+    from .editor_publication import publish_demo_workspace
+    action = event["action"]
+    controller = app.controller
+    value = event.get("value", 0)
+    pose = list(event.get("pose") or ())
+
+    def refuse(message):
+        app.status_text.set(message)
+        publish_demo_workspace(app, force=True)
+        publish()
+
+    if getattr(controller, "_stage_map", None):
+        return refuse(STAGE_REFUSAL)
+    status = controller.demo_workspace_status()
+    if not status.get("available"):
+        return refuse("Open a replay to set a loop region or bookmarks.")
+    if status.get("read_only"):
+        return refuse("This replay's workspace is read-only here (it was saved by a newer Dolly).")
+    if action != "dismiss_demo_resume" and (getattr(app, "playing", False) or _post_fx_recording(app)):
+        return refuse("Stop playback or recording before changing the loop or bookmarks.")
+    max_tick = 0x7FFFFFFF
+    if action in ("set_loop_in", "set_loop_out"):
+        tick = _whole(value, -1, max_tick, "replay tick")
+        tick = None if tick < 0 else tick
+        call = (lambda: controller.set_loop_in(tick)) if action == "set_loop_in" \
+            else (lambda: controller.set_loop_out(tick))
+    elif action == "toggle_loop_region":
+        mode = _whole(value, 0, 2, "loop toggle")
+        if not status.get("loop_complete"):
+            return refuse("Set In ([) and Out (]) first.")
+        call = lambda: controller.toggle_loop_region(None if mode == 2 else bool(mode))  # noqa: E731
+    elif action == "clear_loop_region":
+        _whole(value, 0, 0, "loop command")
+        call = controller.clear_loop_region
+    elif action == "set_loop_range":
+        _whole(value, 0, 0, "loop command")
+        if len(pose) < 2:
+            raise ValueError("A loop range needs In and Out.")
+        in_tick = _whole(pose[0], 0, max_tick, "loop In tick")
+        out_tick = _whole(pose[1], 0, max_tick, "loop Out tick")
+        call = lambda: controller.set_loop_range(in_tick, out_tick)  # noqa: E731
+    elif action == "set_demo_marker":
+        tick = _whole(value, 0, max_tick, "replay tick")
+        color = _whole(pose[0] if pose else 0, 0, 7, "bookmark colour")
+        label = unpack_label_pose(pose[1:7]) if len(pose) >= 7 else ""
+        call = lambda: controller.set_demo_marker(tick, label, color)  # noqa: E731
+    elif action == "remove_demo_marker":
+        tick = _whole(value, 0, max_tick, "replay tick")
+        call = lambda: controller.remove_demo_marker(tick)  # noqa: E731
+    elif action == "set_export_loop_range":
+        enabled = bool(_whole(value, 0, 1, "range export toggle"))
+        call = lambda: controller.set_export_loop_range(enabled)  # noqa: E731
+    else:  # dismiss_demo_resume
+        _whole(value, 0, 0, "resume command")
+        call = controller.dismiss_demo_resume
+
+    def guarded():
+        # A refused edit (too short a loop, 33rd bookmark...) is a status line,
+        # never an error dialog.
+        try:
+            call()
+        except (ValueError, RuntimeError) as exc:
+            return str(exc)
+        return None
+
+    def done(error=None):
+        if error:
+            app.status_text.set(error)
+        elif action == "set_export_loop_range":
+            app.status_text.set("Exports record the In/Out range." if controller.loop_export_window()
+                                else "Exports record the whole shot.")
+        elif action == "remove_demo_marker":
+            app.status_text.set("Bookmark removed.")
+        publish_demo_workspace(app, force=True)
+        publish()
+
+    if action in _DEMO_ENGINE_ACTIONS and getattr(controller, "_fast", None) is not None:
+        _native_operation(app, "Setting the replay loop", guarded, bridge, complete=done)
+        return True
+    done(guarded())
+    return True
+
+
 def dispatch(app, event, bridge, *, publish):
     action = event["action"]
     _collab_guard(app, action, event)
@@ -3731,7 +3838,7 @@ def dispatch(app, event, bridge, *, publish):
     if action == "set_post_fx_scalar":
         # One Undo step per slider drag, never merged across controls.
         app._history_edit_group = (action, event.get("value"))
-    elif action in POST_FX_ACTIONS or action in FX_FILTER_ACTIONS:
+    elif action in POST_FX_ACTIONS or action in FX_FILTER_ACTIONS or action in DEMO_WORKSPACE_ACTIONS:
         app._history_edit_group = None
     try:
         result = _dispatch(app, event, bridge, publish=publish)
@@ -4027,6 +4134,8 @@ def _dispatch(app, event, bridge, *, publish):
         _post_fx_action(app, event, publish)
     elif action in FX_FILTER_ACTIONS:
         _fx_filter_action(app, event, publish)
+    elif action in DEMO_WORKSPACE_ACTIONS:
+        _demo_workspace_action(app, event, bridge, publish)
     elif action in WEATHER_FIELDS:
         value = event["value"]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):

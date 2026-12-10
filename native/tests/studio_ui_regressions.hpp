@@ -2,6 +2,7 @@
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_post_fx_wire.hpp"
 #include "dolly_fx_filter_wire.hpp"
+#include "dolly_demo_workspace_wire.hpp"
 // The Unified Studio overlay at one resolution (WARP proof captures when
 // `output` is set): every card is a Kara surface that hugs its content.
 //  - + Library: Kara's asset browser at its real 378 px column, no second
@@ -110,6 +111,44 @@ static ImVec2 fx_filter_row_control(const ImVec4& well, float s, unsigned row, b
     if (eye)
         return ImVec2(eye_x + 12.0f * s, cy);
     return ImVec2(eye_x - 6.0f * s - 12.0f * s, cy);
+}
+
+// A replay loop workspace as the publisher writes it (DLYDWS01): In / Out
+// around two kills (ticks 4000 and 5000), loop on and seamless, four
+// bookmarks in three colours (one inside the region, one on the kill at 6000)
+// and, optionally, the Resume offer.
+static std::shared_ptr<const ::demo_workspace_wire::Snapshot> test_demo_workspace(
+    bool resume, std::uint32_t flags = ~0u) {
+    namespace dw = ::demo_workspace_wire;
+    auto ws = std::make_shared<dw::Snapshot>();
+    ws->sequence = 2;
+    ws->revision = 3;
+    ws->flags = flags != ~0u ? flags
+                             : dw::kFlagAvailable | dw::kFlagHasIn | dw::kFlagHasOut |
+                                   dw::kFlagLoopOn | dw::kFlagSeamless | dw::kFlagRangeOk |
+                                   (resume ? dw::kFlagResume : 0u);
+    ws->in_tick = 3600;
+    ws->out_tick = 5200;
+    ws->resume_tick = resume ? 7424 : 0;
+    ws->range_ticks = 1600;
+    for (unsigned i = 0; i < dw::kKeyActions; ++i)
+        ws->keys[i] = dw::kDefaultKeys[i];
+    struct Row {
+        std::uint32_t tick;
+        std::uint8_t color;
+        const char* label;
+    };
+    static const Row rows[]{{3800, 3, "Push mid"},
+                            {6000, 2, "Ult combo"},
+                            {7100, 0, "Teamfight"},
+                            {8600, 3, "Reset"}};
+    for (const Row& row : rows) {
+        auto& m = ws->markers[ws->marker_count++];
+        m.tick = row.tick;
+        m.color = row.color;
+        dw::fit_label(row.label, m.label);
+    }
+    return ws;
 }
 
 static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920, 1080),
@@ -1081,6 +1120,204 @@ static void replay_fx_rail_regressions() {
                 "Post-processing clear of the transport and the Anim dock passed.\n");
 }
 
+// B-12 replay loop region on the real Kara transport at 1920x1080: no pill
+// overlaps Pause after capture, Speed, FOV or another pill (Replay and
+// Campaths, with and without the Resume chip), every label fits its pill with
+// 8 px a side, both bracket hit rects exist and are disjoint, and an
+// unavailable block (Stage, no replay) draws nothing.
+static void replay_loop_rail_regressions() {
+    namespace dw = ::demo_workspace_wire;
+    auto* previous = ImGui::GetCurrentContext();
+    const auto saved_snapshot = snapshot;
+    const auto saved_actions = observed_actions;
+    const auto empty = [](ImVec4 r) { return r.z <= r.x || r.w <= r.y; };
+    const auto overlap = [](ImVec4 a, ImVec4 b) {
+        return a.x < b.z - .5f && b.x < a.z - .5f && a.y < b.w - .5f && b.y < a.w - .5f;
+    };
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    io.DeltaTime = 1.f / 60;
+    io.IniFilename = nullptr;
+    {
+        dolly::OverlayPanel panel;
+        panel.set_studio_layout(false);
+        panel.style_panel();
+        panel.load_panel_fonts(1.0f);
+        io.Fonts->Build();
+        snapshot = {};
+        snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused =
+            snapshot.manual_active = true;
+        snapshot.owner = dolly::EditorOwner::Panel;
+        snapshot.camera_count = 2;
+        snapshot.horizontal_fov = 90;
+        snapshot.duration = 30;
+        snapshot.tick = 4400;
+        auto frame = [&] {
+            ImGui::NewFrame();
+            panel.draw_rail(snapshot);
+            ImGui::Render();
+        };
+        auto settle = [&](int n) {
+            for (int i = 0; i < n; ++i)
+                frame();
+        };
+        // Label widths in design px (the kit measures inside a frame).
+        auto text_width = [&](const char* label) {
+            float w = 0;
+            dolly::rail_kit::Context kit;
+            ImGui::NewFrame();
+            {
+                dolly::rail_kit::Scope scope(kit);
+                dolly::rail_kit::SetScale(1.0f);
+                w = dolly::rail_kit::TextWidth(label);
+            }
+            ImGui::Render();
+            return w;
+        };
+        using P = dolly::OverlayPanel;
+        for (const unsigned mode : {0u, 1u})
+            for (const bool resume : {false, true}) {
+                dolly::editor_set_demo_workspace_snapshot_for_test(test_demo_workspace(resume));
+                panel.set_dock_mode(mode);
+                panel.set_timeline_view_for_test(mode ? 0.f : 2400.f, mode ? 30.f : 9600.f);
+                observed_actions.clear();
+                settle(6);
+                const char* where = mode ? "Campaths" : "Replay";
+                char what[160];
+                require(observed_actions.empty(), "Loop bar: drawing sent an editor action");
+                require(panel.replay_loop_items() > 0, "Loop bar: nothing drew");
+                const ImVec4 fixed[]{panel.replay_loop_rect(P::kLoopPauseAfterCapture),
+                                     panel.replay_loop_rect(P::kLoopSpeed),
+                                     panel.replay_loop_rect(P::kLoopFov)};
+                for (const ImVec4& r : fixed)
+                    require(!empty(r), "Loop bar: Pause after capture, Speed or FOV is missing");
+                std::vector<std::pair<unsigned, const char*>> pills{
+                    {P::kLoopInPill, "In"},       {P::kLoopOutPill, "Out"},
+                    {P::kLoopTogglePill, "Loop"}, {P::kLoopClearPill, "Clear"},
+                    {P::kLoopMarkPill, "+ Mark"}, {P::kLoopPrevPill, nullptr},
+                    {P::kLoopNextPill, nullptr}};
+                if (resume) {
+                    pills.push_back({P::kLoopResumePill, mode ? nullptr : "Resume 01:56"});
+                    if (!mode)
+                        pills.push_back({P::kLoopResumeClose, nullptr});
+                } else {
+                    pills.push_back({P::kLoopReadout, nullptr});
+                }
+                for (std::size_t i = 0; i < pills.size(); ++i) {
+                    const ImVec4 r = panel.replay_loop_rect(pills[i].first);
+                    std::snprintf(what, sizeof(what), "Loop bar (%s): pill %u is missing", where,
+                                  pills[i].first);
+                    require(!empty(r), what);
+                    for (const ImVec4& f : fixed) {
+                        std::snprintf(what, sizeof(what),
+                                      "Loop bar (%s%s): pill %u overlaps Pause after capture, "
+                                      "Speed or FOV",
+                                      where, resume ? ", Resume" : "", pills[i].first);
+                        require(!overlap(r, f) && r.z <= panel.replay_loop_rect(
+                                                              P::kLoopPauseAfterCapture).x - 11,
+                                what);
+                    }
+                    for (std::size_t j = 0; j < i; ++j) {
+                        std::snprintf(what, sizeof(what), "Loop bar (%s): pills %u and %u overlap",
+                                      where, pills[i].first, pills[j].first);
+                        require(!overlap(r, panel.replay_loop_rect(pills[j].first)), what);
+                    }
+                    if (pills[i].second) {
+                        const float w = r.z - r.x;
+                        std::snprintf(what, sizeof(what),
+                                      "Loop bar (%s): \"%s\" (%.1f px) does not fit its %.0f px pill",
+                                      where, pills[i].second, text_width(pills[i].second), w);
+                        require(text_width(pills[i].second) + 16 <= w + .5f, what);
+                    }
+                }
+                // Campaths keeps Seek here and the camera chevrons before the pills.
+                if (mode)
+                    require(panel.replay_loop_rect(P::kLoopInPill).x >= 279 - .5f,
+                            "Loop bar (Campaths): the pills did not shift +93");
+                // The bracket handles: both hit rects on Replay, disjoint; none
+                // on the read-only Campaths span.
+                const ImVec4 in = panel.replay_loop_rect(P::kLoopInHandle);
+                const ImVec4 out = panel.replay_loop_rect(P::kLoopOutHandle);
+                if (mode) {
+                    require(empty(in) && empty(out), "Loop bar (Campaths): handles are editable");
+                } else {
+                    require(!empty(in) && !empty(out) && in.z <= out.x + .01f &&
+                                std::abs((in.w - in.y) - 20) < .5f,
+                            "Loop bar (Replay): the bracket hit rects are missing or overlap");
+                }
+            }
+        // Dragging Out commits one SetLoopRange on release; Esc cancels.
+        {
+            dolly::editor_set_demo_workspace_snapshot_for_test(test_demo_workspace(false));
+            panel.set_dock_mode(0);
+            panel.set_timeline_view_for_test(2400.f, 9600.f);
+            settle(4);
+            const ImVec4 out = panel.replay_loop_rect(P::kLoopOutHandle);
+            const ImVec2 at((out.x + out.z) * .5f, (out.y + out.w) * .5f);
+            observed_actions.clear();
+            io.AddMousePosEvent(at.x, at.y);
+            frame();
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMousePosEvent(at.x + 40, at.y);
+            frame();
+            frame();
+            require(observed_actions.empty(), "Loop drag: sent before the release");
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            frame();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SetLoopRange &&
+                        observed_actions[0].pose[0] == 3600 && observed_actions[0].pose[1] > 5200,
+                    "Loop drag: Out did not commit one SetLoopRange");
+            observed_actions.clear();
+            io.AddMousePosEvent(at.x, at.y);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMousePosEvent(at.x - 30, at.y);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            frame();
+            require(observed_actions.empty(), "Loop drag: Escape did not cancel the drag");
+            io.AddMousePosEvent(-100, -100);
+            settle(2);
+        }
+        // Unavailable (flags 0), no block, and a Stage: zero loop items.
+        for (int variant = 0; variant < 3; ++variant) {
+            dolly::editor_set_demo_workspace_snapshot_for_test(
+                variant == 0 ? test_demo_workspace(false, 0u)
+                : variant == 1 ? nullptr
+                               : test_demo_workspace(false));
+            snapshot.stage = variant == 2;
+            panel.set_dock_mode(variant == 2 ? 3u : 0u);
+            settle(4);
+            require(panel.replay_loop_items() == 0 &&
+                        empty(panel.replay_loop_rect(P::kLoopInPill)) &&
+                        empty(panel.replay_loop_rect(P::kLoopInHandle)),
+                    "Loop bar: an unavailable workspace drew loop items");
+        }
+        snapshot.stage = false;
+        panel.set_dock_mode(0);
+    }
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    dolly::editor_set_demo_workspace_snapshot_for_test(nullptr);
+    snapshot = saved_snapshot;
+    observed_actions = saved_actions;
+    std::printf("Replay loop: the In / Out / Loop / Clear / + Mark pills and readout clear of "
+                "Pause after capture, Speed and FOV on Replay and Campaths (with and without "
+                "Resume), labels fit, disjoint bracket handles, one SetLoopRange per drag and "
+                "nothing drawn without a workspace passed.\n");
+}
+
 static void wave1_ui_previews(const char* output) {
     // 1. Unit-verify B-04 Live Dolly Zoom invariant: d * pose[6] == const and round-trip inverse.
     {
@@ -1334,6 +1571,33 @@ static void wave1_ui_previews(const char* output) {
     render_and_save("b11_real_kara_replay_fx_drawer", false);
     dolly::editor_set_fx_filter_snapshot_for_test(nullptr);
     snapshot.confetti_enabled = false;
+
+    // B-12: the replay loop region on the real Kara transport. In / Out around
+    // two kills, loop on (seamless), four bookmarks in three colours (one in
+    // the region, one on the kill at 6000); then the Resume chip; then the
+    // Campaths timeline with the shifted pills and the read-only span.
+    {
+        const auto saved_loop = snapshot;
+        panel.close_rail_drawers();
+        snapshot.tick = 4400;
+        snapshot.duration = 30;
+        dolly::editor_set_demo_workspace_snapshot_for_test(test_demo_workspace(false));
+        panel.set_dock_mode(0);
+        panel.set_timeline_view_for_test(2400.f, 9600.f);
+        step_replay(6);
+        render_and_save("b12_real_kara_replay_loop_bar", false);
+        dolly::editor_set_demo_workspace_snapshot_for_test(test_demo_workspace(true));
+        step_replay(4);
+        render_and_save("b12_real_kara_replay_loop_resume", false);
+        dolly::editor_set_demo_workspace_snapshot_for_test(test_demo_workspace(false));
+        panel.set_dock_mode(1);
+        panel.set_timeline_view_for_test(0.f, 30.f);
+        step_replay(6);
+        render_and_save("b12_real_kara_campaths_loop_bar", false);
+        panel.set_dock_mode(0);
+        dolly::editor_set_demo_workspace_snapshot_for_test(nullptr);
+        snapshot = saved_loop;
+    }
 
     ImGui_ImplDX11_Shutdown();
     view->Release();

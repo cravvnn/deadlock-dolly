@@ -1112,6 +1112,23 @@ void editor_set_fx_filter_snapshot_for_test(
     std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept {
     fx_filter_stub = std::move(snapshot);
 }
+// DLYDWS01 replay loop region and bookmarks (none unless a test sets it).
+std::shared_ptr<const demo_workspace_wire::Snapshot> demo_workspace_stub;
+std::shared_ptr<const demo_workspace_wire::Snapshot> editor_demo_workspace_snapshot() noexcept {
+    return demo_workspace_stub;
+}
+void editor_set_demo_workspace_snapshot_for_test(
+    std::shared_ptr<const demo_workspace_wire::Snapshot> snapshot) noexcept {
+    demo_workspace_stub = std::move(snapshot);
+}
+EditorBinding editor_replay_key(ReplayKey key) noexcept {
+    const unsigned index = unsigned(key);
+    if (index >= kReplayKeyCount)
+        return EditorBinding{};
+    const std::uint32_t packed = demo_workspace_stub ? demo_workspace_stub->keys[index]
+                                                     : demo_workspace_wire::kDefaultKeys[index];
+    return EditorBinding{std::uint16_t(packed & 0xFFFFu), std::uint16_t(packed >> 16)};
+}
 bool anim_camera_solo_stub = false;
 void editor_set_anim_camera_solo(bool solo) noexcept {
     anim_camera_solo_stub = solo;
@@ -1865,6 +1882,7 @@ int main(int argc, char** argv) {
             studio_ui_regressions(nullptr, ImVec2(2560, 1440), 1.0f, "1440p");
             studio_ui_regressions(nullptr, ImVec2(3840, 2160), 1.5f, "2160p");
             replay_fx_rail_regressions();
+            replay_loop_rail_regressions();
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-stage") == 0) {

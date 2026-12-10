@@ -338,13 +338,29 @@ bool scene_chord_pressed(SceneKey key, bool loose) {
     return held == binding.modifiers || (loose && binding.modifiers == 0);
 }
 
+// A fresh press of the replay loop chord (B-12; exact modifiers).
+bool replay_chord_pressed(ReplayKey key) {
+    const EditorBinding binding = editor_replay_key(key);
+    const ImGuiKey imgui_key = imgui_key_for_vk(binding.vk);
+    if (imgui_key == ImGuiKey_None || !ImGui::IsKeyPressed(imgui_key, false))
+        return false;
+    const auto& io = ImGui::GetIO();
+    const unsigned held = (io.KeyCtrl ? 1u : 0u) | (io.KeyAlt ? 2u : 0u) | (io.KeyShift ? 4u : 0u);
+    return held == binding.modifiers;
+}
+
 // Human-readable label of a Scene Builder chord for the modal HUD / Studio
 // chrome ("X", "Shift+D", "Mouse4", "K"); "" when unbound.
 void scene_key_label(SceneKey key, char* out, std::size_t size) {
+    binding_key_label(editor_scene_key(key), out, size);
+}
+void replay_key_label(ReplayKey key, char* out, std::size_t size) {
+    binding_key_label(editor_replay_key(key), out, size);
+}
+void binding_key_label(EditorBinding binding, char* out, std::size_t size) {
     if (!size)
         return;
     out[0] = 0;
-    const EditorBinding binding = editor_scene_key(key);
     if (!binding.vk)
         return;
     char base[16]{};

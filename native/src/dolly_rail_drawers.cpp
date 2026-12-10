@@ -17,6 +17,7 @@
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_post_fx_wire.hpp"
 #include "dolly_capture_estimate.hpp"
+#include "dolly_lite.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
 #include <array>
@@ -169,17 +170,30 @@ void three_point_popup(RailDesignState& d, const char* name, unsigned selected_i
     }
     pop_kara_popup_style();
 }
+// Source length of the take the current Export settings would record; 0 when its
+// length is unknown (a free-camera take). Mirrors desktop take_estimate_text().
+double export_source_seconds(const EditorSnapshot& s) noexcept {
+    if (!s.stage) {
+        if (const auto ws = editor_demo_workspace_snapshot();
+            ws && ws->available() && ws->complete() && ws->range_on() && ws->range_ok() &&
+            ws->range_ticks > 0) {
+            EditorLiteReplayInfo info{};
+            if (editor_lite_replay_info(info) && info.tick_rate > 1.0 &&
+                std::isfinite(info.tick_rate)) {
+                return double(ws->range_ticks) / info.tick_rate;
+            }
+        }
+        if (s.video_pov || (s.camera_count == 1 && s.attach_selected))
+            return s.pov_duration;
+    }
+    return s.camera_count >= 2 ? s.duration : 0.0;
+}
 // Frames of the take the current Export settings would record; 0 when its
 // length is unknown (a free-camera take). Same rule as the desktop estimate.
 // A live stage records its camera path only, and plays a real-time take at
 // Export speed too (dolly/gui.py stage_take_speed).
 std::uint64_t export_take_frames(const EditorSnapshot& s) noexcept {
-    double seconds = 0;
-    if (!s.stage && (s.video_pov || (s.camera_count == 1 && s.attach_selected)))
-        seconds = s.pov_duration;
-    else if (s.camera_count >= 2)
-        seconds = s.duration;
-    return estimate::take_frames(seconds, s.video_fps, s.video_speed,
+    return estimate::take_frames(export_source_seconds(s), s.video_fps, s.video_speed,
                                  s.video_fixed_step || s.stage);
 }
 // Estimate and progress lines keep two lines of height, so the divider and the
@@ -192,10 +206,8 @@ void two_line_text(const std::string& text, const ImVec4& color) {
         k::VGap(32 - used);
 }
 double export_take_seconds(const EditorSnapshot& s) noexcept {
-    const double seconds =
-        !s.stage && (s.video_pov || (s.camera_count == 1 && s.attach_selected)) ? s.pov_duration
-                                                                                 : s.duration;
-    return estimate::video_seconds(seconds, s.video_speed, s.video_fixed_step || s.stage);
+    return estimate::video_seconds(export_source_seconds(s), s.video_speed,
+                                   s.video_fixed_step || s.stage);
 }
 constexpr double speeds[]{.05, .1, .25, .5, 1, 2, 4};
 const char* speed_labels[]{"0.05x", "0.1x", "0.25x", "0.5x", "1x", "2x", "4x"};
@@ -8434,7 +8446,76 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                "with F9, then press Record POV.");
                 k::EndRow();
             };
+            // B-12 "Use In/Out range": the replay's loop region as the export
+            // window. Only offered with a complete region on a replay.
+            const auto loop_ws = s.stage ? nullptr : editor_demo_workspace_snapshot();
+            const bool loop_region = loop_ws && loop_ws->available() && loop_ws->complete();
+            EditorLiteReplayInfo loop_info{};
+            const bool loop_rate = editor_lite_replay_info(loop_info) &&
+                                   loop_info.tick_rate > 1.0 && std::isfinite(loop_info.tick_rate);
+            const double loop_span_secs =
+                loop_region && loop_rate
+                    ? double(loop_ws->out_tick - loop_ws->in_tick) / loop_info.tick_rate
+                    : 0.0;
+            const double loop_secs =
+                loop_region && loop_rate && loop_ws->range_ok() && loop_ws->range_ticks > 0
+                    ? double(loop_ws->range_ticks) / loop_info.tick_rate
+                    : loop_span_secs;
+            const bool loop_range_on = loop_region && loop_ws->range_on() && loop_ws->range_ok();
+            auto loop_mmss = [&](double secs, char* out, std::size_t cap) {
+                const long long total = static_cast<long long>(std::floor(std::max(0.0, secs) + 0.5));
+                if (total >= 3600)
+                    std::snprintf(out, cap, "%lld:%02lld:%02lld", total / 3600,
+                                  (total % 3600) / 60, total % 60);
+                else
+                    std::snprintf(out, cap, "%lld:%02lld", total / 60, total % 60);
+            };
+            auto loop_range_row = [&] {
+                if (!loop_region)
+                    return;
+                k::VGap(10);
+                char line[112];
+                const bool ok = loop_ws->range_ok() && !loop_ws->read_only();
+                if (loop_ws->range_ok() || !loop_rate) {
+                    char a[24], b2[24];
+                    loop_mmss(loop_rate ? loop_ws->in_tick / loop_info.tick_rate : 0, a, sizeof(a));
+                    loop_mmss(loop_rate ? loop_ws->out_tick / loop_info.tick_rate : 0, b2,
+                              sizeof(b2));
+                    std::snprintf(line, sizeof(line), "%s - %s \xC2\xB7 %.1f s", a, b2, loop_secs);
+                } else if (pov) {
+                    char len[24];
+                    loop_mmss(loop_span_secs, len, sizeof(len));
+                    std::snprintf(line, sizeof(line), "In/Out is %s. Player POV exports 0.1 to 120 s.",
+                                  len);
+                } else if (s.camera_count == 1 && s.attach_selected) {
+                    char len[24];
+                    loop_mmss(loop_span_secs, len, sizeof(len));
+                    std::snprintf(line, sizeof(line),
+                                  "In/Out is %s. Attached bone cameras export 0.1 to 120 s.", len);
+                } else {
+                    std::snprintf(line, sizeof(line), "The In/Out range does not overlap this shot.");
+                }
+                bool on = loop_range_on;
+                k::BeginRow(18, 12);
+                if (k::Checkbox("Use In/Out range##loop-export-range", &on, !ok) && ok)
+                    d.send(EditorAction::SetExportLoopRange, on ? 1.0 : 0.0);
+                k::ItemTooltip("Record only the replay's In / Out loop region, once and "
+                               "linearly. Session only; the shot is not changed.");
+                k::Text(line, t::text_muted, k::Role::Small, 18, 0);
+                k::EndRow();
+            };
             auto pov_duration_row = [&](const char* id) {
+                if (loop_range_on) {
+                    // The range sets the length while "Use In/Out range" is on.
+                    char len[32];
+                    std::snprintf(len, sizeof(len), "%.1f s (In/Out)", loop_secs);
+                    f::Inert range_inert(true);
+                    k::BeginRow(30, 10);
+                    k::Label("Replay duration", 89);
+                    k::Field(len, 0, true);
+                    k::EndRow();
+                    return;
+                }
                 const char* durations[]{"1 second",   "2 seconds",  "5 seconds",
                                         "10 seconds", "15 seconds", "30 seconds",
                                         "60 seconds", "120 seconds"};
@@ -8702,6 +8783,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             {
                 f::Inert inert(locked || s.playing);
                 video_source_pills("Camera path##source", "F9 / POV clip##source");
+                loop_range_row();
                 if (pov || (s.camera_count == 1 && s.attach_selected)) {
                     k::VGap(10);
                     pov_duration_row("##duration");

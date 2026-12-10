@@ -58,6 +58,7 @@ from .native_effects import compile_effects
 from .preload import PreloadMonitor
 from .replay_camera import ReplayCameraMonitor
 from .replay_warmup import ReplayWarmupMixin, seek_game_tick_offset
+from .demo_loop import DemoWorkspaceMixin
 from .fast_replay_control import FastReplayMixin
 from .stage_mode import StageModeMixin
 
@@ -403,7 +404,7 @@ class StartupAcknowledgementRequired(PreloadUnavailableError):
     """The intro never began; ask the user to check the game's startup screen."""
 
 
-class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFlightMixin, GameUiHandoffMixin):
+class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFlightMixin, GameUiHandoffMixin):
     def __init__(self, log_callback=None):
         self._log_callback = log_callback
         # Fast Replay Engine (beta): the GUI sets the switch; the session runs per opened replay.
@@ -1982,6 +1983,9 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             path = launcher._validate_demo(self._demo)
             if path is None:
                 raise RuntimeError("No replay was selected for this launch.")
+            # The replay workspace (loop region, bookmarks, resume tick) opens for
+            # both engines; reopening the same replay keeps it.
+            self.open_demo_workspace(path)
             self._capture_game_build()
             self._remember_replay_header(path)
             # Explicitly undo any active debug view before playdemo: only vis_debug_show
@@ -2834,6 +2838,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             if not getattr(self, "_pov_active", False) or bridge is None:
                 raise RuntimeError("Prepare a POV recording before starting the segment.")
             self._native_pause_intent = None
+            self._hold_loop_for_play()
             try:
                 # Confirm capture first: with the recorder live the prepared
                 # take is used as is, and a POV segment never falls into the
@@ -2856,6 +2861,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                     self._thread = None
                     raise
             except Exception:
+                self._release_play_loop_hold()
                 self.finish_pov_recording()
                 raise
 
@@ -2892,7 +2898,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         if error:
             raise RuntimeError(error)
 
-    def prepare_native_recording(self, project=None, *, frozen=False):
+    def prepare_native_recording(self, project=None, *, frozen=False, start_time=0.0):
         """Recover before opening a video file; reserve one paused shot start."""
         with self._op_lock:
             if self._stage_map:
@@ -2911,16 +2917,18 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             pose = self._native_pose(bridge.status(), "applied_pose" if self._native_active else "original_pose")
             self.stop()
             self._stop_event.clear()
+            requested_start = 0.0
             if project is not None:
                 project = Project.from_dict(project.to_dict())
                 compile_effects(project)
-                pose = project.evaluate(0)
+                requested_start = self._shot_time(project, start_time)
+                pose = project.evaluate(requested_start)
             self._recover_replay_for_shot()
             warmed = None
             try:
                 if project is not None:
-                    positioned = self._seek(project, 0)
-                    start = self._seek_shot_time(project, 0, positioned)
+                    positioned = self._seek(project, requested_start)
+                    start = self._seek_shot_time(project, requested_start, positioned)
                     pose = project.evaluate(start)
                     try:
                         positioned = self._warm_replay_for_shot(project, start, positioned, calibrate=True)
@@ -2928,7 +2936,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                         self.stop()
                         raise
                     if positioned["replay_warmup"].get("performed"):
-                        warmed = {"project": project.to_dict(), "start": start, "positioned": positioned}
+                        warmed = {"project": project.to_dict(), "start": requested_start, "positioned": positioned}
                 self.enter_native_flight(pose=pose)
                 info = self._require_demo()
             except Exception:
@@ -2990,7 +2998,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             if (prepared is None or (prepared[0] is not self._session or prepared[1:] != (str(self._demo), info["tick"]))
                     or not native.get("paused") or native.get("tick") != info["tick"]):
                 raise RuntimeError("This recording has no unused prepared shot. Finish recording and start a new recording before playing again.")
-            if warmed is not None and (project is None or warmed["project"] != project.to_dict() or start != 0):
+            if warmed is not None and (project is None or warmed["project"] != project.to_dict()
+                                       or abs(float(warmed.get("start", 0.0)) - float(start)) > 1e-6):
                 raise RuntimeError("The camera path changed after effect settling. Finish recording and prepare it again.")
             self._wait_for_recorder_ready()
             return warmed
@@ -5198,6 +5207,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
 
     def step_replay_ticks(self, ticks):
         """Step replay time while retaining the visible camera and open panel."""
+        self._drop_resume_offer()
         if isinstance(ticks, bool) or not isinstance(ticks, (int, float)) or ticks not in (-25, -10, -5, -2, -1, 1, 2, 5, 10, 25):
             raise ValueError("Choose a tick step of 1, 2, 5, 10 or 25 in either direction.")
         with self._op_lock:
@@ -5276,6 +5286,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
     def seek_replay_tick(self, target):
         """Seek an absolute replay tick, retaining the live camera and panel."""
         self._refuse_replay_seek()
+        self._drop_resume_offer()
         if isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target) or target != int(target) or not 0 <= target <= 2147483647:
             raise ValueError("Choose a valid replay tick.")
         with self._op_lock:
@@ -5309,6 +5320,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
     def seek_relative(self, seconds, tick_rate=None):
         """Seek from the observed demo tick, then retain the displayed camera."""
         self._refuse_replay_seek()
+        self._drop_resume_offer()
         with self._op_lock:
             seconds = float(seconds)
             if not math.isfinite(seconds) or abs(seconds) > 3600:
@@ -5806,7 +5818,14 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 and intent[0] is self._session and intent[1] == self._demo):
             self._game_hero_restore = intent
 
-    def play(self, project, time=0, speed=1, rate=60, frozen=False, hide_hud=True, smoothing="off"):
+    def play(self, project, time=0, speed=1, rate=60, frozen=False, hide_hud=True, smoothing="off",
+             end=None):
+        """Play (or record) the shot from ``time``. ``end`` (shot seconds) stops the
+        take early exactly like reaching the shot's end ("Use In/Out range")."""
+        if end is not None:
+            end = float(end)
+            if not math.isfinite(end) or end <= 0:
+                raise ValueError("The range export end is invalid.")
         if self._stage_map:
             smoothing_window(smoothing)
             return self._stage_play(project, time, speed, rate, frozen, hide_hud)
@@ -5824,6 +5843,20 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 self._stop_before_new_shot(preserve_layers=True, keep_game_ui=keep_game_ui)
             else:
                 self._stop_before_new_shot(keep_game_ui=keep_game_ui)
+            # The replay loop is held for the whole take (preview, recording and
+            # lock-step export on both engines); _end_fast_export releases it.
+            self._hold_loop_for_play()
+            try:
+                return self._play_held(project, time, speed, rate, frozen, hide_hud, smoothing, end,
+                                       resume_free_camera, keep_game_ui, window)
+            except BaseException:
+                if not (self._thread is not None and self._thread.is_alive()):
+                    self._release_play_loop_hold()
+                raise
+
+    def _play_held(self, project, time, speed, rate, frozen, hide_hud, smoothing, end,
+                   resume_free_camera, keep_game_ui, window):
+        with self._op_lock:
             self._native_pause_intent = None
             # A suppressed health container may intentionally span repeated
             # shots when the original game view has no safe HUD player. Playback
@@ -5857,6 +5890,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                              any(track.name == "citadel_hud_visible" for track in project.tracks)):
                 raise ValueError("Remove the citadel_hud_visible track/fixed value or turn off Hide HUD during playback.")
             start = self._shot_time(project, time)
+            if end is not None and end <= start:
+                raise ValueError("The range export ends before it starts.")
             warmed = None
             if self._native_bridge() is not None and not frozen:
                 warmed = self._prepare_native_shot_replay(project, start)
@@ -5877,6 +5912,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                                       "clock_max_lead_ticks": 0 if frozen else 1}
             if tick_rate_warning:
                 self._playback_details["tick_rate_warning"] = tick_rate_warning
+            if end is not None:
+                self._playback_details["end_time"] = min(float(end), float(project.duration))
             native = self._native_bridge()
             self._playback_details["camera_backend"] = "native" if native is not None else "console"
             self._playback_details["replay_recovery"] = deepcopy(self._replay_recovery) if native is not None and not frozen else None
@@ -6001,7 +6038,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                     # right before frames begin capturing or playback resumes.
                     self._resume_debug_view()
                     if not frozen and self._fast_active() and self._recorder_active():
-                        self._begin_fast_export(project, start)
+                        self._begin_fast_export(project, start, end)
                     native.play()
                     if not frozen:
                         self._demo_speed_changed = True
@@ -6316,6 +6353,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         failure = None
         identity_misses = 0
         waiter = FrameWait()
+        end_time = (self._playback_details or {}).get("end_time")
         try:
             if bridge is None:
                 raise RuntimeError("This session has no native camera bridge. Relaunch with the Native camera driver.")
@@ -6334,6 +6372,14 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                     raise RuntimeError("Native camera time changed unexpectedly. Playback stopped before following that seek.")
                 tick = int(status["tick"])
                 frame_count = int(status["frame_count"])
+                if end_time is not None and phase >= end_time - 1e-5 and status.get("state") == "playing":
+                    # A range export ends here as if the shot ended.
+                    try:
+                        self._request("demo_pause")
+                    except Exception:  # noqa: BLE001 - the finish path restores the replay
+                        LOG.debug("Range end pause failed", exc_info=True)
+                    finished = True
+                    break
                 if previous_frame is not None and frame_count < previous_frame:
                     raise RuntimeError("The native view callback restarted unexpectedly. Relaunch the editing session.")
                 if frame_count != previous_frame:
@@ -6530,6 +6576,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         with self._state_lock:
             self._state["playing"] = False
             self._state["paused_flight"] = False
+        self._release_play_loop_hold()
         return restoration_error
 
     def _run(self, project, start, speed, rate, frozen, smoothing="off"):
@@ -6547,6 +6594,11 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         endpoint_started_at = None
         endpoint_settle_limit = 2.0
         waiter = FrameWait()
+        # A range export ("Use In/Out range") ends the take at its own end time.
+        limit = float(project.duration)
+        end_time = (self._playback_details or {}).get("end_time")
+        if end_time is not None:
+            limit = min(limit, float(end_time))
         try:
             window = smoothing_window(smoothing)
             phase = PhaseSmoother(window, began, start) if window else None
@@ -6584,7 +6636,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                     if frozen_tick is not None and tick is not None and tick != frozen_tick:
                         raise RuntimeError("The scene resumed during Frozen preview. Camera playback stopped.")
                     raw_time = start + (now - began) * speed
-                    source_at_end = raw_time >= project.duration
+                    source_at_end = raw_time >= limit
                 else:
                     acknowledged_time = (tick - project.start_tick) / project.tick_rate
                     if acknowledged_time < 0:
@@ -6592,37 +6644,37 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                     raw_time = (clock.position(now) - project.start_tick) / project.tick_rate
                     # The camera may lead by at most one demo tick, but the HUD
                     # is kept hidden until the actual replay reaches the end.
-                    source_at_end = acknowledged_time >= project.duration
+                    source_at_end = acknowledged_time >= limit
                     if now - idle_since > 1.0:
                         if self.status().get("message") != "Replay is paused or waiting; the path is holding its camera.":
                             self._message("Replay is paused or waiting; the path is holding its camera.", playing=True)
                 # Average one shared phase, then evaluate the original path.
                 # Do not independently lag the axes, cut corners, blend across
                 # discrete cvar values, or extrapolate past the existing clock.
-                bounded_time = min(project.duration, max(0.0, raw_time))
+                bounded_time = min(limit, max(0.0, raw_time))
                 shot_time = phase.update(now, bounded_time) if phase else raw_time
-                reached_end = source_at_end and shot_time >= project.duration
+                reached_end = source_at_end and shot_time >= limit
                 if source_at_end and endpoint_started_at is None and (not frozen or phase):
                     endpoint_started_at = now
                     if self._playback_details is not None:
                         self._playback_details["endpoint_settle"] = {
                             "started_at": now, "budget_seconds": endpoint_settle_limit,
-                            "initial_lag_ticks": max(0.0, (project.duration - shot_time) * project.tick_rate),
+                            "initial_lag_ticks": max(0.0, (limit - shot_time) * project.tick_rate),
                             "elapsed_seconds": 0.0, "verified": False}
                 if endpoint_started_at is not None:
                     settling = max(0.0, now - endpoint_started_at)
                     if self._playback_details is not None:
                         self._playback_details["endpoint_settle"].update(
-                            elapsed_seconds=settling, clock_ready=raw_time >= project.duration,
-                            filter_ready=shot_time >= project.duration)
+                            elapsed_seconds=settling, clock_ready=raw_time >= limit,
+                            filter_ready=shot_time >= limit)
                     if not reached_end and settling >= endpoint_settle_limit:
                         raise RuntimeError("The camera clock did not settle at the shot endpoint. Playback stopped without jumping to the final view. Use Play shot to restart; export diagnostics if it persists.")
                 # Keep the same fractional camera clock through the final pan.
                 # An integer end-tick acknowledgement must not snap a lagging
                 # camera ahead. Once both have arrived, send the exact last key.
                 if reached_end:
-                    shot_time = project.duration
-                frame = dict(project.evaluate(min(project.duration, shot_time)), time=shot_time)
+                    shot_time = limit
+                frame = dict(project.evaluate(min(limit, shot_time)), time=shot_time)
                 command = self._position_commands(frame)
                 if frozen and tick is None:
                     command += "; demo_pause"
@@ -6669,7 +6721,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 previous_update = received_at
                 elapsed = max(0.0, received_at - began)
                 with self._state_lock:
-                    self._state["time"] = max(0.0, min(project.duration, shot_time))
+                    self._state["time"] = max(0.0, min(limit, shot_time))
                     self._playback_metrics = {
                         "updates": updates, "requested_updates_per_second": rate,
                         "elapsed_seconds": elapsed,
@@ -6870,6 +6922,10 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         self._recording_warmup = None
         self._recording_pending = False
         self._release_replay_camera()
+        try:
+            self.close_demo_workspace()
+        except Exception:  # noqa: BLE001 - a workspace save never blocks a disconnect
+            LOG.warning("Replay workspace could not be closed", exc_info=True)
         self._close_fast_replay()
         self._classic_f9_handoff = False
         self._fast_handoff = None

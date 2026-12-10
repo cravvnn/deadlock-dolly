@@ -24,13 +24,16 @@ the replay-event page:
 | **Anim timeline** (`DLYANM01` ABI 4, `DLYCUT01` at +56,640, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
 | **Anim waveform** (`DLYWAV01` ABI 1) | **2,269,184** | **8,192** |
 | **Stage Collab presence** (`DLYPER01` ABI 2) | **2,277,376** | **4,096** |
-| **Live FX filter** (`DLYFXF01` ABI 1) | **2,281,472** | **16,384** |
+| **Live FX filter** (`DLYFXF01` ABI 1; `DLYDWS01` ABI 1 at +13,312) | **2,281,472** | **16,384** |
 | total | | **2,297,856** |
 
 `native_bridge.MAPPING_BYTES` and `object_wire.SCENE_FX_FILTER_MAPPING_BYTES`
 are both 2,297,856 (`kMappingBytes = kEditorFxFilterOffset +
 kEditorFxFilterPageBytes`, `kEditorFxFilterOffset = 2,281,472`,
-`kEditorFxFilterPageBytes = 16384`); the Collab page still ends at 2,281,472
+`kEditorFxFilterPageBytes = 16384`). The replay loop block (`DLYDWS01`,
+1,360 bytes) sits in the unused tail of the FX filter page at
+`kEditorDemoWorkspaceOffset = kEditorFxFilterOffset + 13,312 = 2,294,784`
+(`DLYFXF01` uses 13,104 bytes), so the mapping did not grow for it. The Collab page still ends at 2,281,472
 (`object_wire.SCENE_COLLAB_MAPPING_BYTES`, `kEditorCollabOffset = 2,277,376`,
 `kEditorCollabPageBytes = 4096`) where the FX filter page starts; the waveform page still ends at 2,277,376 (`object_wire.SCENE_ANIM_MAPPING_BYTES`),
 and the Anim page still ends at 2,269,184
@@ -609,7 +612,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 232` (228 before the live FX filter actions, 222 before the Post-FX actions, 218 before exposure pin and clean plate / sky layer actions, 217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 241` (232 before the replay loop actions, 228 before the live FX filter actions, 222 before the Post-FX actions, 218 before exposure pin and clean plate / sky layer actions, 217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -698,6 +701,15 @@ preset action, 168 before the stage 3 rig actions).
 | 230 | `set_fx_solo` | `1` set / `0` clear | set: `pose[0]` id low, `pose[1]` id high; clear: no pose. Session only (applies to exports while on), never saved |
 | 231 | `set_fx_hide_all` | `0` or `1` | no pose; one Undo step on `fx_filter.hide_all`; also journals `r_drawparticles 0` and always restores the original |
 | 232 | `reset_fx_filter` | `0` | no pose; every mute, the solo and Hide all off |
+| 233 | `set_loop_in` | tick, or `-1` to clear In | no pose; Replay only (a Stage refuses 233..241) |
+| 234 | `set_loop_out` | tick, or `-1` to clear Out | no pose |
+| 235 | `toggle_loop_region` | `0` off, `1` on, `2` toggle | no pose; needs a complete region |
+| 236 | `clear_loop_region` | `0` | no pose; In, Out and the toggle |
+| 237 | `set_loop_range` | `0` | `pose[0]` In tick, `pose[1]` Out tick, `out - in >= 16` (one bracket-drag commit) |
+| 238 | `set_demo_marker` | tick | `pose[0]` colour `0..7`; `pose[1..6]` the label, six exact integers `< 2^48`, each six little-endian UTF-8 bytes (36-byte capacity, 32 used); all zero = auto label `Mark N` |
+| 239 | `remove_demo_marker` | tick | no pose |
+| 240 | `set_export_loop_range` | `0` or `1` | no pose; "Use In/Out range", session only |
+| 241 | `dismiss_demo_resume` | `0` | no pose; drops the Resume offer (taking it is `seek_replay_tick` then this) |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -1369,3 +1381,35 @@ lock-step export; unmuting re-creates what is showing. `fx_list` returns the
 systems emitting or seen within 256 ticks of the handed tick. On the Stage the
 rows are the placed Stage FX cues and the native spawner withholds suppressed
 cues (kept cues never restart).
+
+## Demo workspace block (DLYDWS01)
+
+`DLYDWS01` (1,360 bytes, ABI 1) lives in the FX filter page's tail at
+`kEditorDemoWorkspaceOffset = 2,294,784` (`dolly/demo_workspace_wire.py`,
+`native/include/dolly_demo_workspace_wire.hpp`). The desktop publishes the
+open replay's loop region, bookmarks and Resume offer; the Kara transport,
+Quick Search, the Export drawer and the five loop chords read it. A Stage or
+a closed replay publishes `flags = 0` and nothing is drawn.
+
+- **Header (`80` bytes, `<8s8I8I2I`):** magic `DLYDWS01`, seqlock
+  `sequence`, `abi = 1`, `flags` (`1` available, `2` has In, `4` has Out,
+  `8` loop on, `16` loop held for playback / recording / export, `32`
+  seamless Fast Replay loop, `64` Resume offered, `128` Use In/Out range on,
+  `256` range export allowed, `512` read-only workspace; mask `0x3FF`),
+  `revision`, `in_tick`, `out_tick`, `resume_tick`, `marker_count`
+  (`<= 32`), `keys[8]` (`vk | modifiers << 16`, Ctrl 1 / Alt 2 / Shift 4,
+  `0` unbound: set loop In, set loop Out, toggle loop, clear loop, add
+  bookmark, then three reserved zeros; defaults `[`, `]`, Shift+L, Alt+L, M),
+  `range_ticks` (`out - in` when the range export is allowed, else `0`),
+  `reserved` (`0`).
+- **Rows (`32 x 40` bytes, `<IBBH32s`):** `tick`, `color` (`0..7`), `flags`
+  (`0`), `reserved` (`0`), `label[32]` (UTF-8, NUL padded, not necessarily
+  terminated: a 32-byte label fills the row).
+- **Validation:** a wrong magic or ABI, an odd sequence, unknown flag bits,
+  a non-zero header or row reserved field, non-zero row flags, more than 32
+  bookmarks, a colour above 7, bookmark ticks that are not strictly
+  ascending, or `out_tick <= in_tick` with both points set reject the block
+  whole; native then behaves as if no workspace were open.
+- **Chords:** they ride here (not in `DLYSCNK1`) and, while live, are yielded
+  through the scene-keys mask at bits `24 + ReplayKey` so a replay shortcut
+  on the same chord does not also fire.

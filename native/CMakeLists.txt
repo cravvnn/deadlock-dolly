@@ -110,6 +110,9 @@ if(BUILD_TESTING)
     add_executable(fx_filter_tests tests/fx_filter_tests.cpp)
     target_include_directories(fx_filter_tests PRIVATE include)
     add_test(NAME native_fx_filter_tests COMMAND fx_filter_tests)
+    add_executable(demo_workspace_wire_tests tests/demo_workspace_wire_tests.cpp)
+    target_include_directories(demo_workspace_wire_tests PRIVATE include)
+    add_test(NAME native_demo_workspace_wire_tests COMMAND demo_workspace_wire_tests)
     add_executable(capture_estimate_tests tests/capture_estimate_tests.cpp)
     target_include_directories(capture_estimate_tests PRIVATE include)
     add_test(NAME native_capture_estimate_tests COMMAND capture_estimate_tests)
@@ -234,6 +237,7 @@ if(WIN32)
         src/dolly_post_fx_runtime_win.cpp
         src/dolly_rail_panel.cpp src/dolly_studio_panel.cpp src/dolly_rail_icons.cpp src/dolly_overlay_assets.cpp
         src/dolly_rail_kit.cpp src/dolly_rail_fields.cpp src/dolly_rail_drawers.cpp src/dolly_rail_transport.cpp
+        src/dolly_rail_loop.cpp
         src/dolly_overlay_panel.cpp src/dolly_lite_panel.cpp src/dolly_curve_panel.cpp src/dolly_ui_layout.cpp src/dolly_ui_storage.cpp
         src/dolly_bone_picker_ui.cpp
         src/dolly_object_picker_ui.cpp

@@ -94,6 +94,8 @@ class ExportState:
     video_sfx_ref: "tk.Variable | None" = None
     video_clean_world_plate: "tk.Variable | None" = None
     video_layer_sky: "tk.Variable | None" = None
+    # B-12 "Use In/Out range": shown by the app only while a loop region is complete.
+    export_loop_range: "tk.Variable | None" = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +115,7 @@ class ExportActions:
     discard_recording: Callable[..., object]
     export_renderlock: Callable[..., object] | None = None
     cancel_renderlock: Callable[..., object] | None = None
+    export_loop_range_changed: Callable[..., object] | None = None
 
 
 def _dropdown(row, variable, values, width="fill"):
@@ -173,6 +176,18 @@ class ExportPage:
         # "Camera path" / "Player POV" values for saved settings and wiring).
         self.video_pov_hint = card.text(POV_HINT, top=6)
         self.video_pov_hint.set_visible(False)
+        # "Use In/Out range" (B-12): records the replay loop region once. The app
+        # shows the row while the region is complete; the text beside the check
+        # is the range ("12:34 – 13:04 · 30.0 s") or why it is unavailable.
+        self.video_range_row = self.video_range_check = self.video_range_text = None
+        if state.export_loop_range is not None:
+            row = self.video_range_row = card.row(height=18, top=8)
+            self.video_range_check = _check(row, "Use In/Out range", state.export_loop_range,
+                                            commands.export_loop_range_changed)
+            row.gap(10)
+            self.video_range_text = tk.StringVar(row.host)
+            row.label(textvariable=self.video_range_text)
+            row.set_visible(False)
 
         row = card.row(top=15)
         row.label("Format", width=LABEL_WIDTH)

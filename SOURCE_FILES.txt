@@ -674,8 +674,11 @@ dolly/curve_preview.py
 dolly/curve_workspace.py
 dolly/debug_view.py
 dolly/definitions.py
+dolly/demo_loop.py
 dolly/demo_packets.py
 dolly/demo_sidecar.py
+dolly/demo_workspace.py
+dolly/demo_workspace_wire.py
 dolly/depth_exr.py
 dolly/depth_normals.py
 dolly/desktop.py
@@ -897,6 +900,7 @@ native/include/dolly_clip_browse.hpp
 native/include/dolly_clip_service.hpp
 native/include/dolly_collab_wire.hpp
 native/include/dolly_confetti.hpp
+native/include/dolly_demo_workspace_wire.hpp
 native/include/dolly_depth.hpp
 native/include/dolly_depth_live.hpp
 native/include/dolly_depth_readback.hpp
@@ -1259,6 +1263,7 @@ native/src/dolly_rail_icons.cpp
 native/src/dolly_rail_icons.h
 native/src/dolly_rail_kit.cpp
 native/src/dolly_rail_kit.hpp
+native/src/dolly_rail_loop.cpp
 native/src/dolly_rail_panel.cpp
 native/src/dolly_rail_theme.hpp
 native/src/dolly_rail_tokens_generated.hpp
@@ -1333,6 +1338,7 @@ native/tests/collab_ui_regressions.hpp
 native/tests/collab_wire_tests.cpp
 native/tests/compat_locator_tests.cpp
 native/tests/definitions_tests.cpp
+native/tests/demo_workspace_wire_tests.cpp
 native/tests/depth_live_tests.cpp
 native/tests/depth_readback_smoke.cpp
 native/tests/depth_scene_smoke.cpp
@@ -1502,6 +1508,8 @@ tests/test_core_workflows.py
 tests/test_crav_capture.py
 tests/test_crav_export.py
 tests/test_debug_view.py
+tests/test_demo_loop.py
+tests/test_demo_workspace.py
 tests/test_display.py
 tests/test_e04_undo_and_capture.py
 tests/test_export_hardening.py

@@ -499,9 +499,34 @@ FX_FILTER_ACTIONS = (
     "reset_fx_filter",
 )
 EXTRA_ACTIONS += FX_FILTER_ACTIONS
+# B-12 replay loop region and bookmarks (dolly.demo_loop), appended strictly
+# after 232. None touches the shot or Undo:
+#   233 set_loop_in:           value the tick, or -1 to clear In.
+#   234 set_loop_out:          value the tick, or -1 to clear Out.
+#   235 toggle_loop_region:    value 0 off | 1 on | 2 toggle.
+#   236 clear_loop_region:     value 0.
+#   237 set_loop_range:        value 0, pose[0] In, pose[1] Out (one bracket drag).
+#   238 set_demo_marker:       value the tick, pose[0] colour 0..7, pose[1..6] the
+#                              label (demo_workspace_wire.pack_label_pose; all
+#                              zero = an automatic "Mark N").
+#   239 remove_demo_marker:    value the tick.
+#   240 set_export_loop_range: value 0 | 1 ("Use In/Out range", session only).
+#   241 dismiss_demo_resume:   value 0.
+DEMO_WORKSPACE_ACTIONS = (
+    "set_loop_in",
+    "set_loop_out",
+    "toggle_loop_region",
+    "clear_loop_region",
+    "set_loop_range",
+    "set_demo_marker",
+    "remove_demo_marker",
+    "set_export_loop_range",
+    "dismiss_demo_resume",
+)
+EXTRA_ACTIONS += DEMO_WORKSPACE_ACTIONS
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 232
+LAST_ACTION = 241
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

@@ -837,12 +837,12 @@ class VideoExport:
             clear()
 
     def start(self, options: VideoOptions, project=None, *, frozen=False,
-              before_record=None, capture_only=False, pov=False) -> dict:
+              before_record=None, capture_only=False, pov=False, start_time=0.0) -> dict:
         if self.status().get("state") in ACTIVE_STATES or self.finish_pending:
             raise RuntimeError("Finish the current recording before starting another.")
         try:
             return self._start(options, project, frozen=frozen, before_record=before_record,
-                               capture_only=capture_only, pov=pov)
+                               capture_only=capture_only, pov=pov, start_time=start_time)
         except Exception:
             try:
                 self._clear_export_resolution()
@@ -863,7 +863,7 @@ class VideoExport:
         return encoder, codec_id, f"Auto → {CODEC_BY_KEY[_auto_key(options)][0]}"
 
     def _start(self, options: VideoOptions, project=None, *, frozen=False,
-               before_record=None, capture_only=False, pov=False) -> dict:
+               before_record=None, capture_only=False, pov=False, start_time=0.0) -> dict:
         options = options.validated()
         if options.camera_only and (project is None or frozen or capture_only or pov):
             raise ValueError("Camera-only export requires a normal-speed native camera path.")
@@ -893,7 +893,10 @@ class VideoExport:
         if pov:
             self.controller.prepare_pov_recording(project)
         elif callable(prepare):
-            prepare(project, frozen=frozen)
+            if start_time:
+                prepare(project, frozen=frozen, start_time=start_time)
+            else:
+                prepare(project, frozen=frozen)
         session, demo = getattr(self.controller, "_session", None), _session_key(self.controller)
         self._runtime_context = (session, demo) if session is not None and demo is not None else None
         if options.full_resolution:

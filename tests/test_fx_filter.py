@@ -320,15 +320,15 @@ class ActionTests(unittest.TestCase):
 
     def test_action_ids_are_appended_after_post_fx(self):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 232)
-        self.assertEqual(len(names), 233)
+        # B-12's loop actions follow at 233..241.
+        self.assertEqual(editor_wire.LAST_ACTION, 241)
+        self.assertEqual(len(names), 242)
         self.assertEqual(tuple(names[229:233]), tuple(editor_wire.FX_FILTER_ACTIONS))
         self.assertEqual(tuple(editor_wire.FX_FILTER_ACTIONS),
                          ("set_fx_hidden", "set_fx_solo", "set_fx_hide_all", "reset_fx_filter"))
         header = EDITOR_HEADER.read_text(encoding="utf-8")
         self.assertIn("EditorAction::SetFxHidden) == 229", header)
         self.assertIn("EditorAction::ResetFxFilter) == 232", header)
-        self.assertIn("kEditorActionLast = EditorAction::ResetFxFilter", header)
         # Mute and Solo carry a pose: the native admission list must name them.
         admitted = header.split("constexpr bool editor_action_accepts_pose", 1)[1].split("}\n}", 1)[0]
         for name in ("SetFxHidden", "SetFxSolo"):
@@ -351,6 +351,18 @@ class ActionTests(unittest.TestCase):
         self.assertFalse(state.project.fx_filter.hide_all)
         self.dispatch(app, "reset_fx_filter", 0)
         self.assertEqual(app.project.fx_filter, FX_FILTER_DEFAULT)
+
+    def test_a_commit_mirrors_the_saved_filter_into_the_replay_workspace(self):
+        app = self.app()
+        remembered = []
+        app.controller.remember_demo_fx_filter = remembered.append
+        lo, hi = fx_filter.split_hash(fx_filter.resource_hash(HEADSHOT))
+        self.dispatch(app, "set_fx_hidden", 1, self.pose(1, lo, hi))
+        lo, hi = fx_filter.split_hash(fx_filter.resource_hash(KELVIN))
+        self.dispatch(app, "set_fx_solo", 1, self.pose(lo, hi))
+        self.assertEqual(remembered[0].hidden, (HEADSHOT,))
+        # A solo is a session preview: never stored in the workspace.
+        self.assertTrue(all(fx.solo == "" for fx in remembered))
 
     def test_a_moved_row_is_found_by_its_id(self):
         app = self.app()

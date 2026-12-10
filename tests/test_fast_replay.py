@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from dolly import demo_workspace
 from dolly import fast_replay as fr
 from dolly import replay_stream as rs
 from dolly.console import parse_demo_info, parse_demo_tick
@@ -16,6 +17,23 @@ from dolly.controller import Controller
 from dolly.replays import discover_replays
 from dolly.ui.fast_replay_panel import filter_mask, parse_tick
 
+
+
+# Replay workspaces (B-12) go to a temporary folder, never the user's APPDATA.
+_WORKSPACES = None
+_WORKSPACE_PATCH = None
+
+
+def setUpModule():
+    global _WORKSPACES, _WORKSPACE_PATCH
+    _WORKSPACES = tempfile.TemporaryDirectory()
+    _WORKSPACE_PATCH = patch.object(demo_workspace, "workspace_dir", lambda: Path(_WORKSPACES.name))
+    _WORKSPACE_PATCH.start()
+
+
+def tearDownModule():
+    _WORKSPACE_PATCH.stop()
+    _WORKSPACES.cleanup()
 
 class FakeRing:
     def __init__(self, server):
@@ -438,11 +456,14 @@ class SessionControls(unittest.TestCase):
         with self.assertRaises(fr.FastReplayError):
             self.fast.set_filter(rs.HIDE_STRIP)
         self.fast.begin_export(1500)
+        # The loop is suspended for the export (crossed linearly) and restored after.
+        self.assertEqual(self.sim.calls[-2:], [("set_loop", 1000, 2000, False), ("set_export", True)])
+        self.assertEqual(self.fast.loop, (True, 1000, 2000))
         self.fast.run("demo_resume")
         self.assertEqual([c for c in self.sim.calls if c[0] in ("set_export", "step")][-3:],
                          [("set_export", True), ("step", 1024), ("step", 476)])
         self.fast.end_export()
-        self.assertEqual(self.sim.calls[-1], ("set_export", False))
+        self.assertEqual(self.sim.calls[-2:], [("set_export", False), ("set_loop", 1000, 2000, True)])
         self.fast.close()
         self.assertEqual(self.sim.calls[-1], ("close",))
 
@@ -882,7 +903,7 @@ class ControllerIntegration(ControllerFixture, unittest.TestCase):
         steps = sum(call[1] for call in server.calls if call[0] == "step")
         self.assertEqual(steps, 512 + 128)
         c._end_fast_export()
-        self.assertEqual(server.calls[-1], ("set_export", False))
+        self.assertIn(("set_export", False), server.calls[-2:])
         c._end_fast_export()
         self.assertEqual(sum(call == ("set_export", False) for call in server.calls), 1)
 
@@ -1185,18 +1206,18 @@ class NativeF9Handoff(ControllerFixture, unittest.TestCase):
     def test_handoff_captures_the_tick_then_plays_the_real_replay_there(self):
         c = self.controller
         sidecar_saves, messages = [], []
-        original_save = c._save_demo_workspace
+        original_save = c.checkpoint_demo_workspace
         original_message = c._message
-        with patch.object(Controller, "_save_demo_workspace",
-                          lambda self, ws: (sidecar_saves.append((ws, self._fast is not None)),
-                                            original_save(ws))), \
+        with patch.object(Controller, "checkpoint_demo_workspace",
+                          lambda self: (sidecar_saves.append((self._ws, self._fast is not None)),
+                                        original_save())), \
                 patch.object(Controller, "_message",
                              lambda self, text, **kw: (messages.append(text), original_message(text, **kw))):
             result = c.handoff_to_native_f9()
         self.assertEqual(messages[0], "Opening Native F9 at tick 9,000…")
         self.assertEqual(result["tick"], 9000)
         self.assertTrue(result["paused"])
-        # The workspace sidecar was saved while the stream was still open.
+        # The replay workspace was checkpointed while the stream was still open.
         self.assertTrue(sidecar_saves and sidecar_saves[0][1])
         # The stream closed and the real .dem (never the stub) was loaded with playdemo.
         self.assertIsNone(c._fast)

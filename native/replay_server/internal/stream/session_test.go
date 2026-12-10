@@ -708,3 +708,376 @@ func TestSeekingFlag(t *testing.T) {
 	}
 	t.Logf("FlagSeeking observed %d times", seeing.Load())
 }
+
+// loopStatus returns the status a reply carries.
+func loopStatus(t *testing.T, rep *ipc.Reply) *stream.Status {
+	t.Helper()
+	st, ok := rep.Status.(*stream.Status)
+	if !ok || st == nil {
+		t.Fatal("reply carries no status")
+	}
+	return st
+}
+
+// loopRecords counts the loop jumps in envs and checks each lands on in.
+func loopRecords(t *testing.T, envs []ipc.Envelope, in uint32) int {
+	t.Helper()
+	n := 0
+	for _, e := range envs {
+		if e.Flags&ipc.RecordLoop != 0 {
+			n++
+			if e.ReplayTick != in || e.Flags&ipc.RecordSeek == 0 {
+				t.Fatalf("loop record %+v, want a seek to %d", e, in)
+			}
+		}
+	}
+	return n
+}
+
+// TestLoopRegion covers the In/Out loop region: validation, position arming, steps and
+// lock-step export crossing Out linearly, enabling with the lead past Out, disabling,
+// pausing, set before attach and stale requests.
+func TestLoopRegion(t *testing.T) {
+	const in, out = uint32(30000), uint32(30020)
+	setLoop := func(seq, a, b uint32, on bool) ipc.Request {
+		return ipc.Request{Op: ipc.OpSetLoop, Seq: seq, InTick: a, OutTick: b, Enabled: flag(on)}
+	}
+	cases := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"rejects bad regions", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			want := loopStatus(t, c.do(setLoop(1, in, out, true)))
+			if !want.LoopEnabled || want.LoopIn != in || want.LoopOut != out || !want.LoopArmed {
+				t.Fatalf("set_loop: %+v", want)
+			}
+			bad := []ipc.Request{
+				setLoop(2, out, out, true),
+				setLoop(3, out, in, true),
+				setLoop(4, in, c.ix.LastTick+1, true),
+				{Op: ipc.OpSetLoop, Seq: 5, InTick: out, OutTick: in}, // enabled omitted means true
+			}
+			for _, req := range bad {
+				rep := c.sess.Handle(&req, nil)
+				if rep.OK {
+					t.Fatalf("accepted %+v", req)
+				}
+				st := c.sess.Status()
+				if st.LoopEnabled != want.LoopEnabled || st.LoopIn != want.LoopIn || st.LoopOut != want.LoopOut ||
+					st.LoopArmed != want.LoopArmed || st.Records != want.Records {
+					t.Fatalf("rejected %+v changed the loop: %+v", req, st)
+				}
+			}
+			// Omitted enabled is true.
+			st := loopStatus(t, c.do(ipc.Request{Op: ipc.OpSetLoop, Seq: 6, InTick: in + 1, OutTick: out + 1}))
+			if !st.LoopEnabled || st.LoopIn != in+1 || st.LoopOut != out+1 {
+				t.Fatalf("enabled omitted: %+v", st)
+			}
+			// Disabling accepts any ticks and keeps the region.
+			st = loopStatus(t, c.do(setLoop(7, out, in, false)))
+			if st.LoopEnabled || st.LoopIn != in+1 || st.LoopOut != out+1 {
+				t.Fatalf("disable: %+v", st)
+			}
+		}},
+		{"plays from in and loops", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			c.do(setLoop(1, in, out, true))
+			c.do(ipc.Request{Op: ipc.OpSeek, Seq: 2, ReplayTick: u32(in)})
+			c.do(ipc.Request{Op: ipc.OpPlay, Seq: 3})
+			envs := c.claim(80)
+			for _, e := range envs {
+				if e.ReplayTick < in || e.ReplayTick > out {
+					t.Fatalf("replay tick %d outside the loop", e.ReplayTick)
+				}
+			}
+			if n := loopRecords(t, envs, in); n < 2 {
+				t.Fatalf("%d loops", n)
+			}
+			c.same(0)
+		}},
+		{"seek past out disarms, seek before out re-arms", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			c.do(setLoop(1, in, out, true))
+			st := loopStatus(t, c.do(ipc.Request{Op: ipc.OpSeek, Seq: 2, ReplayTick: u32(out + 30)}))
+			if st.LoopArmed || !st.LoopEnabled {
+				t.Fatalf("seek past out: %+v", st)
+			}
+			c.do(ipc.Request{Op: ipc.OpPlay, Seq: 3})
+			envs := c.claim(64)
+			prev := uint32(0)
+			for _, e := range envs {
+				if e.ReplayTick < prev || e.ReplayTick < out+30 {
+					t.Fatalf("replay tick %d after %d", e.ReplayTick, prev)
+				}
+				prev = e.ReplayTick
+			}
+			if n := loopRecords(t, envs, in); n != 0 || prev <= out+40 {
+				t.Fatalf("%d loops, last tick %d", n, prev)
+			}
+			rep := c.do(ipc.Request{Op: ipc.OpSeek, Seq: 4, ReplayTick: u32(in + 10)})
+			c.skipFlush(rep)
+			if st = loopStatus(t, rep); !st.LoopArmed {
+				t.Fatalf("seek before out: %+v", st)
+			}
+			envs = c.claim(64)
+			if loopRecords(t, envs, in) == 0 {
+				t.Fatal("no loop after re-arming")
+			}
+			for _, e := range envs {
+				if e.ReplayTick > out {
+					t.Fatalf("replay tick %d past out", e.ReplayTick)
+				}
+			}
+			c.same(0)
+		}},
+		{"seek before in plays into the region", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			c.do(setLoop(1, in, out, true))
+			c.do(ipc.Request{Op: ipc.OpSeek, Seq: 2, ReplayTick: u32(in - 50)})
+			c.do(ipc.Request{Op: ipc.OpPlay, Seq: 3})
+			envs := c.claim(120)
+			first := -1
+			for i, e := range envs {
+				if e.ReplayTick > out {
+					t.Fatalf("replay tick %d past out", e.ReplayTick)
+				}
+				if e.Flags&ipc.RecordLoop != 0 && first < 0 {
+					first = i
+				}
+			}
+			if first < 0 || envs[first].ReplayTick != in || envs[first-1].ReplayTick != out {
+				t.Fatalf("first loop at record %d", first)
+			}
+			prev := uint32(0)
+			for _, e := range envs[:first] {
+				if e.ReplayTick < prev {
+					t.Fatalf("replay tick %d after %d before the first loop", e.ReplayTick, prev)
+				}
+				prev = e.ReplayTick
+			}
+			loopRecords(t, envs, in)
+			c.same(0)
+		}},
+		{"step crosses out linearly", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			c.do(setLoop(1, in, out, true))
+			c.do(ipc.Request{Op: ipc.OpSeek, Seq: 2, ReplayTick: u32(in + 10)})
+			c.claim(stream.DefaultOptions.IdleLead)
+			cur := c.replay
+			n := out - cur + 5
+			c.do(ipc.Request{Op: ipc.OpStep, Seq: 3, Count: n})
+			envs := c.claim(int(n))
+			for i, e := range envs {
+				if e.Flags&ipc.RecordStep == 0 || e.ReplayTick != cur+uint32(i)+1 {
+					t.Fatalf("step %d: %+v", i, e)
+				}
+			}
+			if loopRecords(t, envs, in) != 0 || c.replay != out+5 {
+				t.Fatalf("stepped to %d", c.replay)
+			}
+			if st := c.sess.Status(); st.StepQueue != 0 || st.Loops != 0 {
+				t.Fatalf("after steps: %+v", st)
+			}
+			c.same(0)
+		}},
+		{"export crosses out linearly", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			c.do(setLoop(1, in, out, true))
+			c.do(ipc.Request{Op: ipc.OpSeek, Seq: 2, ReplayTick: u32(in + 10)})
+			c.claim(1)
+			c.do(ipc.Request{Op: ipc.OpSetExport, Seq: 3, Enabled: flag(true)})
+			cur := c.replay
+			c.do(ipc.Request{Op: ipc.OpStep, Seq: 4, Count: 15})
+			envs := c.claim(15)
+			if len(envs) != 15 {
+				t.Fatalf("export produced %d records", len(envs))
+			}
+			for i, e := range envs {
+				if e.Flags&ipc.RecordLoop != 0 || e.ReplayTick != cur+uint32(i)+1 {
+					t.Fatalf("export step %d: %+v", i, e)
+				}
+			}
+			if c.replay <= out {
+				t.Fatalf("export stopped at %d", c.replay)
+			}
+			c.do(ipc.Request{Op: ipc.OpSetExport, Seq: 5, Enabled: flag(false)})
+			c.do(ipc.Request{Op: ipc.OpPlay, Seq: 6})
+			envs = c.claim(64)
+			if loopRecords(t, envs, in) == 0 {
+				t.Fatal("no loop after export")
+			}
+			for _, e := range envs {
+				if e.ReplayTick > out && e.Flags&ipc.RecordIdle == 0 {
+					t.Fatalf("replay tick %d past out after export", e.ReplayTick)
+				}
+			}
+			c.same(0)
+		}},
+		{"enable with the lead past out", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			c.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(in)})
+			c.do(ipc.Request{Op: ipc.OpPlay, Seq: 2})
+			c.claim(16)
+			c.pump()
+			before := c.sess.Status()
+			o := before.HandedReplayTick + 4
+			if before.ProducedReplay < o {
+				t.Fatalf("lead ends at %d, before out %d", before.ProducedReplay, o)
+			}
+			st := loopStatus(t, c.do(setLoop(3, o-12, o, true)))
+			if st.Discarded <= before.Discarded || st.Unread != stream.DefaultOptions.Lead || !st.LoopArmed {
+				t.Fatalf("enable past the lead: before %+v, after %+v", before, st)
+			}
+			envs := c.claim(64)
+			for _, e := range envs {
+				if e.ReplayTick > o {
+					t.Fatalf("replay tick %d past out %d", e.ReplayTick, o)
+				}
+			}
+			if loopRecords(t, envs, o-12) == 0 {
+				t.Fatal("no loop")
+			}
+			c.same(0)
+		}},
+		{"disable mid-loop", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			c.do(setLoop(1, in, out, true))
+			c.do(ipc.Request{Op: ipc.OpSeek, Seq: 2, ReplayTick: u32(in)})
+			c.do(ipc.Request{Op: ipc.OpPlay, Seq: 3})
+			if loopRecords(t, c.claim(50), in) == 0 {
+				t.Fatal("no loop before disabling")
+			}
+			c.pump()
+			before := c.sess.Status()
+			st := loopStatus(t, c.do(setLoop(4, in, out, false)))
+			if st.Records != before.Records || st.Discarded != before.Discarded || st.LoopEnabled ||
+				st.LoopIn != in || st.LoopOut != out {
+				t.Fatalf("disable: before %+v, after %+v", before, st)
+			}
+			envs := c.claim(100)
+			if c.replay <= out+20 {
+				t.Fatalf("playback stopped at %d", c.replay)
+			}
+			if st := c.sess.Status(); st.Loops != before.Loops {
+				t.Fatalf("loops %d after disabling at %d (%d claimed)", st.Loops, before.Loops, len(envs))
+			}
+			c.same(0)
+		}},
+		{"paused never loops", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			c.do(setLoop(1, in, out, true))
+			for i, tick := range []uint32{in + 10, out, out + 30} {
+				c.do(ipc.Request{Op: ipc.OpSeek, Seq: uint32(2 + i), ReplayTick: u32(tick)})
+				envs := c.claim(24)
+				if envs[0].Flags&ipc.RecordSeek == 0 || envs[0].ReplayTick != tick {
+					t.Fatalf("paused seek to %d: %+v", tick, envs[0])
+				}
+				for _, e := range envs[1:] {
+					if e.Flags != ipc.RecordIdle || e.ReplayTick != tick {
+						t.Fatalf("paused at %d produced %+v", tick, e)
+					}
+				}
+			}
+			if st := c.sess.Status(); st.Loops != 0 {
+				t.Fatalf("%d loops while paused", st.Loops)
+			}
+			c.same(0)
+		}},
+		{"set before attach", func(t *testing.T) {
+			ix := testdemo.Index(t)
+			live, err := microdemo.NewLive(ix, microdemo.LiveOptions{IdleTicks: 320, StripMessages: stream.StripMessages})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer live.Close()
+			stub, err := live.WriteStub(filepath.Join(t.TempDir(), "s.dem"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			words := make([]uint64, ipc.Size(8<<20)/8)
+			mem := unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), len(words)*8)
+			ring, _ := ipc.Init(mem, 8<<20, ipc.Meta{})
+			sess, _ := stream.New(ix, live, ring, stream.DefaultOptions)
+			for _, req := range []ipc.Request{
+				setLoop(1, in, out, true),
+				{Op: ipc.OpSeek, Seq: 2, ReplayTick: u32(in + 5)},
+				{Op: ipc.OpPlay, Seq: 3},
+			} {
+				if rep := sess.Handle(&req, nil); !rep.OK {
+					t.Fatalf("%s before attach: %s", req.Op, rep.Error)
+				}
+			}
+			if st := sess.Status(); st.Attached || !st.LoopEnabled || st.LoopIn != in || st.LoopOut != out {
+				t.Fatalf("before attach: %+v", st)
+			}
+			ring.SimulateAttach(uint64(stub.Marks[5].End), 5)
+			var envs []ipc.Envelope
+			for len(envs) < 80 {
+				env, _, ok := ring.Claim()
+				if !ok {
+					if _, err := sess.Pump(); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				envs = append(envs, env)
+			}
+			if envs[0].ReplayTick != in+5 {
+				t.Fatalf("pending seek: %+v", envs[0])
+			}
+			for _, e := range envs {
+				if e.ReplayTick < in || e.ReplayTick > out {
+					t.Fatalf("replay tick %d outside the loop", e.ReplayTick)
+				}
+			}
+			if loopRecords(t, envs, in) < 2 {
+				t.Fatal("loop set before attach was not honoured")
+			}
+		}},
+		{"stale seq", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			want := loopStatus(t, c.do(setLoop(5, in, out, true)))
+			req := setLoop(3, in+100, out+100, true)
+			rep := c.sess.Handle(&req, nil)
+			if !rep.OK || !rep.Stale {
+				t.Fatalf("stale set_loop: %+v", rep)
+			}
+			st := loopStatus(t, rep)
+			if st.LoopIn != want.LoopIn || st.LoopOut != want.LoopOut || st.LoopEnabled != want.LoopEnabled ||
+				st.LoopArmed != want.LoopArmed || st.Records != want.Records {
+				t.Fatalf("stale set_loop changed the loop: %+v", st)
+			}
+			req = setLoop(4, in, out, false)
+			if rep := c.sess.Handle(&req, nil); !rep.Stale || !c.sess.Status().LoopEnabled {
+				t.Fatal("stale disable applied")
+			}
+		}},
+		{"resize drops queued loop jump", func(t *testing.T) {
+			c := newClient(t, 320, 100)
+			c.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(out - 10)})
+			c.claim(1)
+			c.do(setLoop(2, in, out, true))
+			c.do(ipc.Request{Op: ipc.OpPlay, Seq: 3, Rate: 1})
+			c.pump()
+			// Lead (32 ticks) has already crossed out and queued a RecordLoop back to in.
+			if st := c.sess.Status(); st.Loops == 0 {
+				t.Fatalf("expected queued wrap in lead, status=%+v", st)
+			}
+			// Extending out must discard the stale queued RecordLoop and play linearly past the old out.
+			c.do(setLoop(4, in, out+40, true))
+			envs := c.claim(20)
+			for _, e := range envs {
+				if e.Flags&ipc.RecordLoop != 0 {
+					t.Fatalf("stale RecordLoop survived out extension: %+v", e)
+				}
+			}
+			if envs[len(envs)-1].ReplayTick <= out {
+				t.Fatalf("expected linear advance past old out %d, got %d", out, envs[len(envs)-1].ReplayTick)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
+}

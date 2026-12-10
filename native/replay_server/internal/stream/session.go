@@ -71,6 +71,10 @@ type Session struct {
 	loop      struct {
 		in, out uint32
 		enabled bool
+		// armed is false while the playhead was put at or past out by a seek (or when the
+		// loop was enabled there): playback then runs on without looping until a seek to
+		// before out re-arms it.
+		armed bool
 	}
 	pendingSeek *seekReq
 	// names resolves particle systems for fx_list.
@@ -143,6 +147,15 @@ func (s *Session) onlyIdleQueued() bool {
 		}
 	}
 	return true
+}
+
+func (s *Session) hasLoopQueued() bool {
+	for _, h := range s.hist {
+		if h.flags&ipc.RecordLoop != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // collect moves records the client has claimed out of the history.
@@ -336,7 +349,8 @@ func (s *Session) advance(step bool) (bool, error) {
 		flags |= ipc.RecordStep
 	}
 	cur := s.live.Replay()
-	if s.loop.enabled && cur >= s.loop.out {
+	// Steps (frame-stepping and lock-step export) always cross out linearly.
+	if s.loop.enabled && s.loop.armed && !step && !s.export && cur >= s.loop.out {
 		s.stats.loops++
 		_, err := s.seekLocked(s.loop.in, true, false, s.seekSeq, flags|ipc.RecordLoop|ipc.RecordSeek)
 		return err == nil, err
@@ -427,6 +441,10 @@ func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uin
 	s.seekSeq = seq
 	if err := s.write(r, flags); err != nil {
 		return nil, err
+	}
+	if flags&ipc.RecordLoop == 0 {
+		// A command seek arms the loop by position; a loop jump stays armed.
+		s.loop.armed = r.ReplayTick < s.loop.out
 	}
 	demoTick := s.hist[len(s.hist)-1].demoTick
 	s.stats.seeks++
@@ -553,7 +571,22 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		if enabled && (req.OutTick <= req.InTick || req.OutTick > s.ix.LastTick) {
 			return fail(fmt.Errorf("set_loop: want in < out <= %d", s.ix.LastTick))
 		}
-		s.loop.in, s.loop.out, s.loop.enabled = req.InTick, req.OutTick, enabled
+		s.loop.enabled = enabled
+		if !enabled {
+			// Disabling keeps the region; nothing is written.
+			break
+		}
+		s.loop.in, s.loop.out = req.InTick, req.OutTick
+		handed := s.handedReplay()
+		s.loop.armed = handed < req.OutTick
+		if s.attached && (s.hasLoopQueued() || (s.playing && handed < req.OutTick && req.OutTick <= s.live.Replay())) {
+			// The produced lead already runs past out or holds a stale loop jump: discard it
+			// so playback honours the updated region cleanly.
+			if err := s.rewind(req.Seq); err != nil {
+				return fail(err)
+			}
+			refill = true
+		}
 	case ipc.OpSetFilter:
 		if req.HideMask == nil || *req.HideMask > 0xff {
 			return fail(errors.New("set_filter: hide_mask must be 0..255"))
@@ -674,6 +707,7 @@ type Status struct {
 	LoopEnabled      bool    `json:"loop_enabled"`
 	LoopIn           uint32  `json:"loop_in"`
 	LoopOut          uint32  `json:"loop_out"`
+	LoopArmed        bool    `json:"loop_armed"`
 	StepQueue        uint32  `json:"step_queue"`
 	PendingSeek      bool    `json:"pending_seek"`
 	Records          uint64  `json:"records"`
@@ -697,7 +731,7 @@ func (s *Session) statusLocked() *Status {
 		AtEnd: s.ring.Flags()&ipc.FlagAtEnd != 0, Unread: len(s.hist), UnreadBytes: s.ring.Unread(),
 		ReadPos: s.ring.ReadPos(), WritePos: s.ring.WritePos(), Generation: s.ring.Generation(),
 		Seq: s.seq, Epoch: s.epoch, SeekSeq: s.seekSeq, HideMask: uint32(s.live.Hide()),
-		LoopEnabled: s.loop.enabled, LoopIn: s.loop.in, LoopOut: s.loop.out, StepQueue: s.stepQueue,
+		LoopEnabled: s.loop.enabled, LoopIn: s.loop.in, LoopOut: s.loop.out, LoopArmed: s.loop.armed, StepQueue: s.stepQueue,
 		PendingSeek: s.pendingSeek != nil, Records: s.stats.records, Seeks: s.stats.seeks,
 		Discarded: s.stats.discarded, Loops: s.stats.loops, LastSeekMs: s.stats.lastSeekMs, Flushes: s.live.Flushes(),
 		Stalls: s.ring.StallCount(), ShortReads: s.ring.ShortReads(), RefusedSeeks: s.ring.RefusedSeeks(),

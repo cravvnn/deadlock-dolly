@@ -55,7 +55,20 @@ SCENE_BUILDER_DEFAULTS = {
 }
 # Confirm / cancel own these keys during a viewport transform.
 SCENE_BUILDER_RESERVED = frozenset(("Enter", "Escape", "MiddleMouse"))
-BINDABLE_EXTRA = ("framing_grid", "object_picker", "level_view") + SCENE_BUILDER_ACTIONS
+# B-12 replay loop region and bookmarks. Replay-scoped shortcuts checked
+# against every Replay / Flight chord; they are not in ACTION_ORDER (the
+# 26-entry ABI table): their chords ride in the DLYDWS01 block's keys[].
+REPLAY_LOOP_ACTIONS = ("set_loop_in", "set_loop_out", "toggle_loop_region",
+                       "clear_loop_region", "add_demo_marker")
+REPLAY_LOOP_DEFAULTS = {
+    "set_loop_in": ("LeftBracket", False, False, False),
+    "set_loop_out": ("RightBracket", False, False, False),
+    "toggle_loop_region": ("L", False, False, True),    # Shift+L
+    "clear_loop_region": ("L", False, True, False),     # Alt+L
+    "add_demo_marker": ("M", False, False, False),
+}
+BINDABLE_EXTRA = (("framing_grid", "object_picker", "level_view") + SCENE_BUILDER_ACTIONS
+                  + REPLAY_LOOP_ACTIONS)
 BINDABLE_ORDER = ACTION_ORDER + BINDABLE_EXTRA
 # The Object Picker is a work-in-progress integration and must not be reachable
 # in a published build. While this is False the action stays in BINDABLE_ORDER
@@ -80,6 +93,9 @@ ACTION_LABELS.update(zip(SCENE_BUILDER_ACTIONS, (
     "Toggle Scene Outliner", "Collapse / expand timeline", "Quick search palette",
     "Drop object to surface", "Toggle Studio / Classic layout", "In-game settings",
     "Toggle FX filter",
+)))
+ACTION_LABELS.update(zip(REPLAY_LOOP_ACTIONS, (
+    "Set loop In", "Set loop Out", "Toggle loop region", "Clear loop region", "Add bookmark",
 )))
 MOVEMENT_ACTIONS = frozenset(ACTION_ORDER[12:])
 MODIFIER_KEYS = {"Ctrl": 0x11, "Alt": 0x12, "Shift": 0x10}
@@ -161,6 +177,8 @@ def default_action_bindings(capture_binding: CaptureBinding = DEFAULT_BINDING) -
     # rejects the whole binding set.
     result["object_picker"] = EditorBinding("B") if OBJECT_PICKER_ENABLED else None
     for name, (key, ctrl, alt, shift) in SCENE_BUILDER_DEFAULTS.items():
+        result[name] = EditorBinding(key, ctrl=ctrl, alt=alt, shift=shift)
+    for name, (key, ctrl, alt, shift) in REPLAY_LOOP_DEFAULTS.items():
         result[name] = EditorBinding(key, ctrl=ctrl, alt=alt, shift=shift)
     return result
 

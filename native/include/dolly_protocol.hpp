@@ -14,7 +14,8 @@ constexpr std::size_t kControlBytes = 2 * 1024 * 1024;
 // animation timeline (DLYANM01) a 64 KiB Anim page after the rig page, then
 // the high-resolution Anim waveform (DLYWAV01) an 8 KiB page after that, then
 // the Stage Collab presence page (DLYPER01, dolly_collab_wire.hpp) 4 KiB, then
-// the live FX filter page (DLYFXF01, dolly_fx_filter_wire.hpp) 16 KiB. Keep
+// the live FX filter page (DLYFXF01, dolly_fx_filter_wire.hpp) 16 KiB, whose
+// tail carries the replay loop block (DLYDWS01). Keep
 // this in step with dolly/native_bridge.py MAPPING_BYTES and
 // dolly/object_wire.SCENE_ANIM_MAPPING_BYTES; the offsets and page sizes are
 // the byte-for-byte contract in docs/internal/SCENE_SANDBOX_WIRE.md.
@@ -38,6 +39,16 @@ static_assert(kEditorAnimWaveOffset == 2269184, "Anim waveform page offset");
 static_assert(kEditorCollabOffset == 2277376, "Collab peer page offset");
 static_assert(kEditorFxFilterOffset == 2281472, "FX filter page offset");
 static_assert(kMappingBytes == 2297856, "Total wire mapping size");
+// The replay loop region and bookmarks (DLYDWS01, dolly_demo_workspace_wire.hpp,
+// 1,360 bytes) sit in the unused tail of the FX filter page (DLYFXF01 uses
+// 13,104 of its 16,384 bytes), so the mapping does not grow.
+constexpr std::size_t kEditorDemoWorkspaceOffset = kEditorFxFilterOffset + 13312;
+constexpr std::size_t kEditorDemoWorkspaceBytes = 1360;
+static_assert(kEditorDemoWorkspaceOffset == 2294784, "Demo workspace block offset");
+static_assert(kEditorDemoWorkspaceOffset + kEditorDemoWorkspaceBytes <= kMappingBytes &&
+                  kEditorDemoWorkspaceOffset + kEditorDemoWorkspaceBytes <=
+                      kEditorFxFilterOffset + kEditorFxFilterPageBytes,
+              "DLYDWS01 fits the FX filter page tail");
 constexpr std::size_t kPayloadOffset = 1024;
 constexpr std::size_t kMaxPayloadBytes = kControlBytes - kPayloadOffset;
 constexpr char kControlMagic[8] = {'D', 'L', 'Y', 'C', 'A', 'M', '0', '1'};

@@ -263,6 +263,8 @@ class FastReplay:
         self.fx_request = None
         self.fx_names = fx_names
         self.loop = (False, 0, 0)
+        # The loop the server was last told (differs from ``loop`` while suspended).
+        self._loop_sent = (False, 0, 0)
         self.exporting = False
         self._closed = False
         self._scrub_lock = threading.Condition()
@@ -750,7 +752,25 @@ class FastReplay:
             raise FastReplayError(f"The loop Out tick must be at most {total}.")
         reply = self._call("set_loop", in_tick, out_tick, bool(enabled))
         self.loop = (bool(enabled), in_tick, out_tick)
+        self._loop_sent = self.loop
         return reply
+
+    def suspend_loop(self) -> None:
+        """Turn the server loop off for a take; ``self.loop`` (what the user set)
+        is kept so ``resume_loop`` restores it."""
+        enabled, in_tick, out_tick = self.loop
+        if not enabled or getattr(self, "_loop_sent", self.loop)[0] is False:
+            return
+        self._call("set_loop", in_tick, out_tick, False)
+        self._loop_sent = (False, in_tick, out_tick)
+
+    def resume_loop(self) -> None:
+        """Re-send ``self.loop`` after ``suspend_loop``."""
+        if getattr(self, "_loop_sent", self.loop) == self.loop:
+            return
+        enabled, in_tick, out_tick = self.loop
+        self._call("set_loop", in_tick, out_tick, bool(enabled))
+        self._loop_sent = self.loop
 
     def set_filter(self, mask) -> dict:
         mask = int(mask)
@@ -783,8 +803,17 @@ class FastReplay:
         return self._call("fx_list")
 
     def begin_export(self, ticks) -> None:
-        """Lock-step export: the server only produces the ticks the shot steps through."""
-        self._call("set_export", True)
+        """Lock-step export: the server only produces the ticks the shot steps through.
+        The loop is suspended first: an export crosses Out linearly."""
+        self.suspend_loop()
+        try:
+            self._call("set_export", True)
+        except BaseException:
+            try:
+                self.resume_loop()
+            except Exception:
+                pass
+            raise
         self.exporting = True
         self._export_ticks = max(1, int(ticks))
 
@@ -793,6 +822,7 @@ class FastReplay:
             return
         self.exporting = False
         self._call("set_export", False)
+        self.resume_loop()
 
     # Console shim --------------------------------------------------------------------
 

@@ -10,6 +10,7 @@
 //     (name, kind, Drop, deselect, Object | Rig) that hugs Kara's inspector;
 //   - a tool strip docked on the dock's top edge, Kara's drawers popping
 //     upward from it, the 40 px Whisper Bar and the Quick Search palette.
+#include "dolly_lite.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_anim_timeline.hpp"
 #include "dolly_rail_design.hpp"
@@ -288,6 +289,20 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
             studio_keys_mask_ = mask;
         }
     }
+    // B-12 replay loop chords ([, ], Shift+L, Alt+L, M by default; rebindable in
+    // Controls -> Replay). Replay only, never over the Anim dock (it keeps its
+    // own [ ] M) or the Curves dock, Quick Search or Settings, and never while a
+    // shot plays or a recording holds the cameras. While live they are yielded
+    // so a replay shortcut on the same chord does not also fire.
+    const auto loop_ws = state.stage ? nullptr : editor_demo_workspace_snapshot();
+    const bool loop_keys_live =
+        panel_ready && !typing && !state.stage && loop_ws && loop_ws->available() &&
+        !anim_view_ && !curve_view_ && !studio_palette_open_ && !studio_settings_open_ &&
+        !studio_collab_open_ && !state.playing &&
+        !editor_recording_locks_cameras(editor_recording_status().state);
+    if (loop_keys_live)
+        for (unsigned i = 0; i < kReplayKeyCount; ++i)
+            studio_keys_mask_ |= replay_key_mask_bit(ReplayKey(i));
 
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
         escape_handled_frame_ != ImGui::GetFrameCount()) {
@@ -357,6 +372,34 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
             rail_paths_open_ = false;
         }
         return;
+    }
+
+    // Replay loop region and bookmarks: [ / ] mark the tick the transport
+    // shows, Shift+L toggles, Alt+L clears, M adds a bookmark.
+    if (loop_keys_live && rail_design_) {
+        auto& d = *rail_design_;
+        const double tick = double(replay_loop_cursor_tick(state));
+        if (replay_chord_pressed(ReplayKey::LoopIn)) {
+            d.send(EditorAction::SetLoopIn, tick);
+            return;
+        }
+        if (replay_chord_pressed(ReplayKey::LoopOut)) {
+            d.send(EditorAction::SetLoopOut, tick);
+            return;
+        }
+        if (replay_chord_pressed(ReplayKey::LoopToggle)) {
+            d.send(EditorAction::ToggleLoopRegion, 2.0);
+            return;
+        }
+        if (replay_chord_pressed(ReplayKey::LoopClear)) {
+            d.send(EditorAction::ClearLoopRegion, 0.0);
+            return;
+        }
+        if (replay_chord_pressed(ReplayKey::AddMarker)) {
+            CameraPose pose{}; // colour 0, the desktop's "Mark N" label
+            d.send(EditorAction::SetDemoMarker, tick, &pose);
+            return;
+        }
     }
 
     if (!panel_ready || typing || studio_palette_open_ || studio_settings_open_ ||
@@ -1857,6 +1900,23 @@ void OverlayPanel::draw_studio_whisper(const EditorSnapshot& state) {
         if (thumb > track_x0)
             dl->AddRectFilled(ImVec2(track_x0, cy - 2.0f * s), ImVec2(thumb, cy + 2.0f * s),
                               t::U32(t::accent_default), 2.0f * s);
+        if (!state.stage) {
+            EditorLiteReplayInfo rinfo{};
+            if (const auto dws = editor_demo_workspace_snapshot();
+                dws && dws->available() && dws->complete() && editor_lite_replay_info(rinfo) &&
+                rinfo.total_ticks > 1) {
+                const float lo = std::clamp(float(dws->in_tick) / float(rinfo.total_ticks), 0.0f, 1.0f);
+                const float hi = std::clamp(float(dws->out_tick) / float(rinfo.total_ticks), lo, 1.0f);
+                const ImU32 col = dws->loop_on()
+                                      ? t::U32(t::accent_default)
+                                      : ImGui::ColorConvertFloat4ToU32(ImVec4(
+                                            t::text_muted.x, t::text_muted.y, t::text_muted.z, 0.45f));
+                dl->AddRectFilled(ImVec2(track_x0 + track_w * lo, cy + 4.0f * s),
+                                  ImVec2(std::max(track_x0 + track_w * hi, track_x0 + track_w * lo + 2.0f * s),
+                                         cy + 7.0f * s),
+                                  col, 1.5f * s);
+            }
+        }
         dl->AddCircleFilled(ImVec2(thumb, cy), (scrub.hovered || scrub.held ? 6.5f : 6.0f) * s,
                             t::U32(t::text_primary), 32);
         if (scrub.held && !mirroring && duration > 1e-4f) {
@@ -1887,14 +1947,15 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     struct Entry {
         std::string title, sub, key;
         Ico glyph;
-        int kind; // 0 drawer, 1 action, 2 object
+        int kind; // 0 drawer, 1 action, 2 object, 3 replay bookmark
         int arg;
+        std::uint32_t dot = 0; // 0xRRGGBB + 1 << 24: a colour dot beside the title
     };
     std::vector<Entry> items;
     auto push = [&](Ico glyph, const char* title, const char* sub, int kind, int arg,
                     const char* key = "") {
         if (icontains(title, studio_palette_query_) || icontains(sub, studio_palette_query_))
-            items.push_back({title, sub, key, glyph, kind, arg});
+            items.push_back({title, sub, key, glyph, kind, arg, 0});
     };
     char outliner_key[32]{}, whisper_key[32]{}, drop_key[32]{}, layout_key[32]{},
         settings_key[32]{};
@@ -1956,6 +2017,75 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
                  1, 14);
             push(Ico::Close, "Reset FX filters", "Clear every mute, the solo and Hide all", 1, 15);
         }
+    }
+    // B-12 replay loop region and bookmarks (Replay only).
+    const auto loop_pal = state.stage ? nullptr : editor_demo_workspace_snapshot();
+    const bool loop_pal_on = loop_pal && loop_pal->available();
+    EditorLiteReplayInfo loop_info{};
+    const bool loop_rate = editor_lite_replay_info(loop_info) && loop_info.tick_rate > 1.0 &&
+                           std::isfinite(loop_info.tick_rate);
+    auto loop_mmss = [&](std::uint32_t tick, char* out, std::size_t cap) {
+        const double secs = loop_rate ? double(tick) / loop_info.tick_rate : 0.0;
+        const long long total = static_cast<long long>(std::floor(secs + 0.5));
+        if (total >= 3600)
+            std::snprintf(out, cap, "%lld:%02lld:%02lld", total / 3600, (total % 3600) / 60,
+                          total % 60);
+        else
+            std::snprintf(out, cap, "%02lld:%02lld", total / 60, total % 60);
+    };
+    if (loop_pal_on) {
+        const bool editable = !loop_pal->read_only() && !state.playing &&
+                              !editor_recording_locks_cameras(editor_recording_status().state);
+        char toggle_key[32]{}, in_key[32]{}, out_key[32]{}, clear_key[32]{}, mark_key[32]{};
+        replay_key_label(ReplayKey::LoopToggle, toggle_key, sizeof(toggle_key));
+        replay_key_label(ReplayKey::LoopIn, in_key, sizeof(in_key));
+        replay_key_label(ReplayKey::LoopOut, out_key, sizeof(out_key));
+        replay_key_label(ReplayKey::LoopClear, clear_key, sizeof(clear_key));
+        replay_key_label(ReplayKey::AddMarker, mark_key, sizeof(mark_key));
+        char sub[96];
+        if (loop_pal->complete()) {
+            char a[24], b2[24];
+            loop_mmss(loop_pal->in_tick, a, sizeof(a));
+            loop_mmss(loop_pal->out_tick, b2, sizeof(b2));
+            std::snprintf(sub, sizeof(sub), "%s - %s \xC2\xB7 %s", a, b2,
+                          loop_pal->loop_held() ? "held" : loop_pal->loop_on() ? "on" : "off");
+        } else {
+            std::snprintf(sub, sizeof(sub), "Set In ([) and Out (]) first");
+        }
+        if (editable) {
+            push(Ico::Play, "Loop region", sub, 1, 16, toggle_key);
+            push(Ico::Jump, "Set loop In here", "Mark the loop's start at the playhead", 1, 17,
+                 in_key);
+            push(Ico::Jump, "Set loop Out here", "Mark the loop's end at the playhead", 1, 18,
+                 out_key);
+            if (loop_pal->has_in() || loop_pal->has_out())
+                push(Ico::Close, "Clear loop region", "Forget In, Out and the loop", 1, 19,
+                     clear_key);
+            if (loop_pal->marker_count < demo_workspace_wire::kMaxMarkers)
+                push(Ico::Plus, "Add bookmark here", "Bookmark the playhead in this replay", 1, 20,
+                     mark_key);
+        }
+        if (loop_pal->resume() && !state.playing && !state.attach_preview) {
+            char title[48], at[24];
+            loop_mmss(loop_pal->resume_tick, at, sizeof(at));
+            std::snprintf(title, sizeof(title), "Resume at %s", at);
+            push(Ico::Play, title, "Pick up this replay where you left off", 1, 21);
+        }
+        // One row per bookmark: typing any part of its name finds it, Enter jumps.
+        if (!state.playing && !state.attach_preview)
+            for (std::uint32_t i = 0;
+                 i < loop_pal->marker_count && i < demo_workspace_wire::kMaxMarkers; ++i) {
+                const auto& m = loop_pal->markers[i];
+                char at[24], msub[64];
+                loop_mmss(m.tick, at, sizeof(at));
+                std::snprintf(msub, sizeof(msub), "Bookmark \xC2\xB7 %s \xC2\xB7 tick %u", at,
+                              m.tick);
+                const std::size_t before = items.size();
+                push(Ico::Jump, m.label[0] ? m.label : "Bookmark", msub, 3, int(i));
+                if (items.size() > before)
+                    items.back().dot =
+                        demo_workspace_wire::kMarkerRgb[m.color < 8 ? m.color : 0] | (1u << 24);
+            }
     }
     if (state.stage)
         push(Ico::People, "Stage Collab",
@@ -2061,7 +2191,28 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
                 d.send(EditorAction::SetFxHideAll, fx_now && fx_now->hide_all() ? 0.0 : 1.0);
             } else if (e.arg == 15) {
                 d.send(EditorAction::ResetFxFilter, 0.0);
+            } else if (e.arg >= 16 && e.arg <= 21 && loop_pal_on) {
+                const double tick = double(replay_loop_cursor_tick(state));
+                if (e.arg == 16) {
+                    d.send(EditorAction::ToggleLoopRegion, 2.0);
+                } else if (e.arg == 17) {
+                    d.send(EditorAction::SetLoopIn, tick);
+                } else if (e.arg == 18) {
+                    d.send(EditorAction::SetLoopOut, tick);
+                } else if (e.arg == 19) {
+                    d.send(EditorAction::ClearLoopRegion, 0.0);
+                } else if (e.arg == 20) {
+                    CameraPose pose{};
+                    d.send(EditorAction::SetDemoMarker, tick, &pose);
+                } else if (loop_pal->resume()) {
+                    d.send(EditorAction::SeekReplayTick, double(loop_pal->resume_tick));
+                    d.send(EditorAction::DismissDemoResume, 0.0);
+                }
             }
+        } else if (e.kind == 3 && loop_pal_on &&
+                   unsigned(e.arg) < std::min(loop_pal->marker_count,
+                                              demo_workspace_wire::kMaxMarkers)) {
+            d.send(EditorAction::SeekReplayTick, double(loop_pal->markers[e.arg].tick));
         } else if (e.kind == 2 && unsigned(e.arg) < scene_count) {
             sandbox.selected = unsigned(e.arg);
             sandbox.multi_select_mask = unsigned(e.arg) < 64u ? (1ull << e.arg) : 0ull;
@@ -2188,7 +2339,14 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             }
             right -= 10.0f * s;
         }
-        const float text_x = box.x + 38.0f * s;
+        float text_x = box.x + 38.0f * s;
+        if (e.dot) {
+            // A bookmark's colour dot ahead of its title.
+            const std::uint32_t rgb = e.dot & 0xFFFFFFu;
+            rdl->AddCircleFilled(ImVec2(text_x + 4.0f * s, cy - 8.0f * s), 4.0f * s,
+                                 IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255));
+            text_x += 14.0f * s;
+        }
         const float text_room = std::max(40.0f, (right - text_x) / s);
         k::PaintText(rdl, k::Role::BodyMedium,
                      fit_text(e.title.c_str(), text_room, k::Role::BodyMedium).c_str(),

@@ -110,7 +110,7 @@ void test_layout() {
                       unsigned(EditorAction::SetFxSolo) == 230 &&
                       unsigned(EditorAction::SetFxHideAll) == 231 &&
                       unsigned(EditorAction::ResetFxFilter) == 232 &&
-                      kEditorActionLast == EditorAction::ResetFxFilter,
+                      unsigned(kEditorActionLast) > 232,
                   "FX filter actions are appended after 228");
     static_assert(unsigned(SceneKey::FxFilter) == kSceneKeyWireCount &&
                       kSceneKeyWireCount + 1 == kSceneKeyCount,

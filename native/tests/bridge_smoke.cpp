@@ -3112,6 +3112,54 @@ void editor_framing_checks() {
     require(!editor_enqueue(EditorAction(std::uint32_t(kEditorActionLast) + 1)),
             "Unknown editor action entered the event ring");
     {
+        // Replay loop region and bookmarks (233..241): shaped values, and a
+        // pose only on SetLoopRange and SetDemoMarker.
+        dolly::gAcknowledged = dolly::gLastEvent;
+        CameraPose range{};
+        range[0] = 51200;
+        range[1] = 53120;
+        CameraPose marker{};
+        marker[0] = 2;
+        double label[demo_workspace_wire::kLabelSlots]{};
+        demo_workspace_wire::pack_label_pose("Teamfight ult", label);
+        for (unsigned i = 0; i < demo_workspace_wire::kLabelSlots; ++i)
+            marker[1 + i] = label[i];
+        const auto serial = dolly::gLastEvent;
+        require(editor_enqueue(EditorAction::SetLoopIn, 51200) &&
+                    editor_enqueue(EditorAction::SetLoopOut, -1) &&
+                    editor_enqueue(EditorAction::ToggleLoopRegion, 2) &&
+                    editor_enqueue(EditorAction::ClearLoopRegion, 0) &&
+                    editor_enqueue(EditorAction::SetLoopRange, 0, &range) &&
+                    editor_enqueue(EditorAction::SetDemoMarker, 51840, &marker) &&
+                    editor_enqueue(EditorAction::RemoveDemoMarker, 51840) &&
+                    editor_enqueue(EditorAction::SetExportLoopRange, 1) &&
+                    editor_enqueue(EditorAction::DismissDemoResume, 0) &&
+                    dolly::gLastEvent == serial + 9 &&
+                    dolly::gEvents[(serial + 4) % kEditorEventCount].action == 237 &&
+                    dolly::gEvents[(serial + 4) % kEditorEventCount].pose[1] == 53120 &&
+                    dolly::gEvents[(serial + 5) % kEditorEventCount].pose[0] == 2,
+                "Replay loop actions cannot enter the real event ring");
+        dolly::gAcknowledged = dolly::gLastEvent;
+        CameraPose short_range = range;
+        short_range[1] = range[0] + 15;
+        CameraPose bad_marker = marker;
+        bad_marker[0] = 8;
+        require(!editor_enqueue(EditorAction::SetLoopIn, -2) &&
+                    !editor_enqueue(EditorAction::SetLoopOut, 1.5) &&
+                    !editor_enqueue(EditorAction::SetLoopIn, 1, &range) &&
+                    !editor_enqueue(EditorAction::ToggleLoopRegion, 3) &&
+                    !editor_enqueue(EditorAction::ClearLoopRegion, 1) &&
+                    !editor_enqueue(EditorAction::SetLoopRange, 0) &&
+                    !editor_enqueue(EditorAction::SetLoopRange, 0, &short_range) &&
+                    !editor_enqueue(EditorAction::SetDemoMarker, 51840) &&
+                    !editor_enqueue(EditorAction::SetDemoMarker, 51840, &bad_marker) &&
+                    !editor_enqueue(EditorAction::RemoveDemoMarker, -1) &&
+                    !editor_enqueue(EditorAction::SetExportLoopRange, 2) &&
+                    !editor_enqueue(EditorAction::DismissDemoResume, 1) &&
+                    dolly::gLastEvent == serial + 9,
+                "A malformed replay loop action entered the event ring");
+    }
+    {
         // Appearance: a full 64-bit mask travels as two exact 32-bit words;
         // a reset carries none; a hero prop id must name a table entry.
         dolly::gAcknowledged = dolly::gLastEvent;
@@ -3772,7 +3820,8 @@ void anim_wave_wire_checks() {
     // DLYWAV01: the appended 8 KiB high-resolution Anim waveform page sits
     // right after the Anim page; the Collab and FX filter pages follow it.
     static_assert(kEditorAnimWaveOffset == 2269184 && kEditorCollabOffset == 2277376 &&
-                      kEditorFxFilterOffset == 2281472 && kMappingBytes == 2297856,
+                      kEditorFxFilterOffset == 2281472 && kMappingBytes == 2297856 &&
+                      kEditorDemoWorkspaceOffset == 2294784,
                   "DLYWAV01 page offset and mapping size");
     static_assert(kEditorAnimAudioOffset == kEditorSceneSandboxOffset + 29184 &&
                       sizeof(EditorAnimAudioConfig) == 3312,

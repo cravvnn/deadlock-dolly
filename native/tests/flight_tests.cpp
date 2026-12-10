@@ -298,7 +298,8 @@ int main() {
             EditorAction::ClearCameraCurvePreview, EditorAction::PrepareCinematic,
             EditorAction::ObjectTransform, EditorAction::SceneSandboxRigPoseLib,
             EditorAction::SetPostFxToggle, EditorAction::SetPostFxScalar,
-            EditorAction::SetFxHidden, EditorAction::SetFxSolo};
+            EditorAction::SetFxHidden, EditorAction::SetFxSolo,
+            EditorAction::SetLoopRange, EditorAction::SetDemoMarker};
         for (EditorAction action : posed)
             require(editor_action_accepts_pose(action));
         // Plain value actions never take a pose.
@@ -309,7 +310,11 @@ int main() {
                 !editor_action_accepts_pose(EditorAction::SceneAnimFxFavorite) &&
                 !editor_action_accepts_pose(EditorAction::ReShade) &&
                 !editor_action_accepts_pose(EditorAction::SetFxHideAll) &&
-                !editor_action_accepts_pose(EditorAction::ResetFxFilter));
+                !editor_action_accepts_pose(EditorAction::ResetFxFilter) &&
+                !editor_action_accepts_pose(EditorAction::SetLoopIn) &&
+                !editor_action_accepts_pose(EditorAction::ToggleLoopRegion) &&
+                !editor_action_accepts_pose(EditorAction::RemoveDemoMarker) &&
+                !editor_action_accepts_pose(EditorAction::DismissDemoResume));
     }
     std::cout << "Native flight integration tests passed.\n";
 }

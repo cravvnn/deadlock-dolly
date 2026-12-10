@@ -57,7 +57,8 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # page after the sandbox, the animation timeline (DLYANM01) a 64 KiB Anim
 # page after the rig page, the high-res waveform (DLYWAV01) an 8 KiB page
 # after that, Stage Collab presence (DLYPER01) a 4 KiB page, and the live FX
-# filter (DLYFXF01) a 16 KiB page last; no existing offsets move.
+# filter (DLYFXF01) a 16 KiB page last, whose unused tail holds the replay
+# loop / bookmark block (DLYDWS01); no existing offsets move.
 MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
@@ -300,6 +301,7 @@ class NativeBridge(MediaTransport):
         self._editor_anim_wave_sequence = 0
         self._post_fx_sequence = 0
         self._fx_filter_sequence = 0
+        self._demo_workspace_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -1265,6 +1267,20 @@ class NativeBridge(MediaTransport):
                 fx_filter.WIRE_OFFSET, "_fx_filter_sequence",
                 lambda odd: fx_filter.pack(odd, items, fx, available=available, stage=stage,
                                            revision=revision, tick=tick, key=key))
+
+    def configure_demo_workspace(self, **fields):
+        """Replay loop region and bookmarks block (DLYDWS01) in the tail of the
+        FX filter page (``demo_workspace_wire.pack`` fields). Returns the even
+        sequence (0 on an older mapping)."""
+        from . import demo_workspace_wire
+        demo_workspace_wire.pack(0, **fields)  # validate before touching the mapping
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < demo_workspace_wire.WIRE_OFFSET + demo_workspace_wire.BLOCK_BYTES:
+                return 0
+            return self._publish_block(
+                demo_workspace_wire.WIRE_OFFSET, "_demo_workspace_sequence",
+                lambda odd: demo_workspace_wire.pack(odd, **fields))
 
     def publish_collab_state(self, payload: bytes):
         """Stage Collab room and peer presence block (DLYPER01) in its own

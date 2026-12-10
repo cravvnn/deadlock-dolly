@@ -12,12 +12,10 @@ the session and opens the replay the classic way automatically.
 """
 from __future__ import annotations
 
-from dataclasses import replace as _dc_replace
 import logging
 import math
 import time
 
-from . import demo_sidecar
 from .convar_response import read_cvar_value
 from .demo_packets import packet_index
 from .fast_replay import (FILTER_MASK, FastReplay, FastReplayError, citadel_dir,
@@ -36,7 +34,6 @@ class FastReplayMixin:
     """Mixed into ``Controller``; every method runs with the controller's own state."""
 
     _fast = None
-    _demo_workspace = None
     fast_replay_enabled = True
     # Set while the real replay runs classically after an F9 handoff from the stream
     # (``handoff_to_native_f9``); cleared by ``return_to_fast_stream`` or the next load.
@@ -129,8 +126,9 @@ class FastReplayMixin:
         return stub
 
     def _close_fast_replay(self):
+        # The replay workspace (demo_loop) stays open: a Native F9 handoff closes
+        # only the stream and keeps looping the real replay classically.
         fast, self._fast = self._fast, None
-        self._demo_workspace = None
         if fast is None:
             return
         try:
@@ -171,41 +169,6 @@ class FastReplayMixin:
         self._fast_note(attached=True, attach_ms=round((time.perf_counter() - started) * 1000.0, 1))
         self._load_demo_workspace(fast)
         return True
-
-    def _load_demo_workspace(self, fast) -> None:
-        """Load per-demo sidecar (B-12) and apply saved entity filters and loop region."""
-        demo = getattr(self, "_demo", None)
-        ws = demo_sidecar.load(demo)
-        self._demo_workspace = ws
-        if demo:
-            self._last_workspace_demo = demo
-        if ws.hide_mask:
-            try:
-                fast.set_filter(ws.hide_mask)
-            except FastReplayError:
-                LOG.debug("Could not restore saved replay entity filter", exc_info=True)
-        if ws.loop_in or ws.loop_out:
-            try:
-                fast.set_loop(bool(ws.loop_enabled and ws.loop_out > ws.loop_in),
-                              ws.loop_in, ws.loop_out)
-            except FastReplayError:
-                LOG.debug("Could not restore saved replay loop region", exc_info=True)
-        fx = getattr(self, "_fx_filter", None)
-        if fx is not None and fx.active:
-            try:
-                fast.set_fx_filter(**fx.server_request())
-            except FastReplayError:
-                LOG.debug("Could not restore the shot's FX filter", exc_info=True)
-
-    def _save_demo_workspace(self, ws: demo_sidecar.DemoWorkspace) -> None:
-        self._demo_workspace = ws
-        demo = getattr(self, "_demo", None)
-        if not demo:
-            return
-        try:
-            demo_sidecar.save(demo, ws)
-        except OSError as exc:
-            LOG.warning("Could not save replay workspace sidecar for %s: %s", demo, exc)
 
     # Console and status ----------------------------------------------------------------
 
@@ -263,22 +226,31 @@ class FastReplayMixin:
                       "can_return": classic_f9 and bool(self.fast_replay_enabled)}
             if classic_f9 and isinstance(self._fast_handoff, dict):
                 status["handoff_tick"] = self._fast_handoff.get("tick")
+            status.update(self._workspace_panel_status())
             return status
         active = fast.attached
-        ws = self._demo_workspace if isinstance(self._demo_workspace, demo_sidecar.DemoWorkspace) else demo_sidecar.DemoWorkspace()
         status = {"active": active, "enabled": True, "hide_mask": fast.hide_mask,
-                  "loop_enabled": fast.loop[0], "loop_in": fast.loop[1], "loop_out": fast.loop[2],
                   "exporting": fast.exporting, "total_ticks": fast.total_ticks,
-                  "markers": [m.to_dict() for m in ws.markers],
-                  "notes": ws.notes,
-                  "linked_shots": list(ws.linked_shots),
                   "classic_f9": False, "replay_mode": "fast_stream", "can_return": False}
+        status.update(self._workspace_panel_status())
         if active:
             try:
                 status.update(tick=fast.current()["tick"], paused=fast.paused)
             except FastReplayError:
                 pass
         return status
+
+    def _workspace_panel_status(self) -> dict:
+        """The loop, bookmarks, notes and shots of the open replay workspace
+        (both engines); an unset loop point is None."""
+        ws = getattr(self, "_ws", None)
+        if ws is None or self._stage_map:
+            return {"workspace": False, "loop_enabled": False, "loop_in": None, "loop_out": None,
+                    "markers": [], "notes": "", "linked_shots": []}
+        return {"workspace": True, "loop_enabled": bool(ws.loop_enabled), "loop_in": ws.loop_in,
+                "loop_out": ws.loop_out, "loop_held": bool(getattr(self, "_loop_hold", 0)),
+                "markers": [m.to_dict() for m in ws.markers], "notes": ws.notes,
+                "linked_shots": list(ws.recent_shots)}
 
     def _require_fast(self):
         if self._stage_map:
@@ -317,17 +289,17 @@ class FastReplayMixin:
             tick = int(current["tick"])
             paused = bool(fast.paused)
             self._message(f"Opening Native F9 at tick {tick:,}…")
-            ws = self._demo_workspace
-            if isinstance(ws, demo_sidecar.DemoWorkspace):
-                # Bookmarks, notes, loop and filters stay beside the .dem for the return.
-                self._save_demo_workspace(ws)
+            # The workspace stays open across the handoff (the classic fallback loops
+            # the real replay); the displayed tick is recorded for Resume.
+            self.checkpoint_demo_workspace()
             self._fast_note(handoff_tick=tick)
             previous_probe = dict(self._probe_result or {})
             bridge = self._native_bridge()
             initial_frame = self._handoff_frame(bridge)
             # The ordinary Load replay path: stop, end the stream, playdemo the real file.
             try:
-                self.load_replay()
+                with self._loop_suspended():
+                    self.load_replay()
                 self._fast_handoff = {"tick": tick, "paused": paused,
                                       "demo": str(demo) if demo else None, "stage": "loading"}
                 self._stop_event.clear()
@@ -491,6 +463,7 @@ class FastReplayMixin:
 
     def scrub_replay_tick(self, tick):
         """Live scrub: send the newest tick to the stream without waiting for it."""
+        self._drop_resume_offer()
         if isinstance(tick, bool) or not isinstance(tick, (int, float)) or not math.isfinite(tick):
             raise ValueError("Choose a valid replay tick.")
         fast = self._require_fast()
@@ -634,20 +607,6 @@ class FastReplayMixin:
                                    "engine": "fast_replay", "corrections": []}
         return dict(self._fast_demo(), tick=actual)
 
-    def set_replay_loop(self, enabled, in_tick=0, out_tick=0):
-        """Loop the replay between two ticks (the server jumps back without a reload)."""
-        fast = self._require_fast()
-        try:
-            fast.set_loop(bool(enabled), int(in_tick), int(out_tick))
-        except FastReplayError as exc:
-            raise RuntimeError(str(exc)) from exc
-        ws = self._demo_workspace or demo_sidecar.DemoWorkspace()
-        self._save_demo_workspace(_dc_replace(ws, loop_enabled=bool(enabled),
-                                              loop_in=int(in_tick), loop_out=int(out_tick)))
-        self._message(f"Replay loops ticks {int(in_tick)}–{int(out_tick)}." if enabled
-                      else "Replay loop off.")
-        return self.fast_replay_status()
-
     def set_replay_filter(self, mask):
         """Hide trooper, neutral and soul orb entities live (a mask of fast_replay.FILTERS)."""
         if isinstance(mask, bool) or not isinstance(mask, int) or mask & ~FILTER_MASK:
@@ -657,8 +616,7 @@ class FastReplayMixin:
             fast.set_filter(mask)
         except FastReplayError as exc:
             raise RuntimeError(str(exc)) from exc
-        ws = self._demo_workspace or demo_sidecar.DemoWorkspace()
-        self._save_demo_workspace(_dc_replace(ws, hide_mask=int(mask)))
+        self.remember_demo_hide_mask(int(mask))
         return self.fast_replay_status()
 
     def set_replay_fx_filter(self, fx):
@@ -684,53 +642,12 @@ class FastReplayMixin:
         except FastReplayError:
             return None
 
-    def add_demo_marker(self, tick, label=""):
-        """Add or update a named tick bookmark in the current replay's sidecar."""
-        self._require_fast()
-        ws = self._demo_workspace or demo_sidecar.DemoWorkspace()
-        self._save_demo_workspace(demo_sidecar.with_marker(ws, int(tick), str(label or "")))
-        return self.fast_replay_status()
-
-    def remove_demo_marker(self, tick):
-        """Remove a tick bookmark from the current replay's sidecar."""
-        self._require_fast()
-        ws = self._demo_workspace or demo_sidecar.DemoWorkspace()
-        self._save_demo_workspace(demo_sidecar.without_marker(ws, int(tick)))
-        return self.fast_replay_status()
-
-    def set_demo_notes(self, text):
-        """Save freeform notes in the current or just-closed replay's sidecar."""
-        notes = str(text or "")
+    def _begin_fast_export(self, project, start, end=None):
+        """Lock-step export of the shot from ``start`` (to ``end`` when a range
+        export stops early): one replay record per rendered tick."""
         fast = self._fast
-        if fast is not None and fast.attached:
-            ws = self._demo_workspace or demo_sidecar.DemoWorkspace()
-            self._save_demo_workspace(demo_sidecar.with_notes(ws, notes))
-            return self.fast_replay_status()
-        # Allow a deactivation/close flush after the stream detaches to persist
-        # notes to the demo's sidecar without raising a spurious UI error.
-        demo = getattr(self, "_demo", None) or getattr(self, "_last_workspace_demo", None)
-        if demo:
-            ws = (self._demo_workspace if isinstance(self._demo_workspace, demo_sidecar.DemoWorkspace)
-                  else demo_sidecar.load(demo))
-            updated = demo_sidecar.with_notes(ws, notes)
-            try:
-                demo_sidecar.save(demo, updated)
-            except OSError as exc:
-                LOG.warning("Could not save replay workspace sidecar for %s: %s", demo, exc)
-        return self.fast_replay_status()
-
-    def record_demo_linked_shot(self, shot_path):
-        """Remember a saved shot file path in the open replay's sidecar."""
-        demo = getattr(self, "_demo", None)
-        if not demo or not shot_path:
-            return
-        ws = self._demo_workspace if isinstance(self._demo_workspace, demo_sidecar.DemoWorkspace) else demo_sidecar.load(demo)
-        self._save_demo_workspace(demo_sidecar.with_linked_shot(ws, shot_path))
-
-    def _begin_fast_export(self, project, start):
-        """Lock-step export of the shot from ``start``: one replay record per rendered tick."""
-        fast = self._fast
-        ticks = int(math.ceil(max(0.0, float(project.duration) - float(start)) * float(project.tick_rate)))
+        stop = float(project.duration) if end is None else min(float(project.duration), float(end))
+        ticks = int(math.ceil(max(0.0, stop - float(start)) * float(project.tick_rate)))
         try:
             fast.begin_export(ticks + EXPORT_MARGIN_TICKS)
         except FastReplayError as exc:
@@ -740,9 +657,15 @@ class FastReplayMixin:
 
     def _end_fast_export(self):
         fast = self._fast
-        if fast is None or not fast.exporting:
-            return
         try:
-            fast.end_export()
-        except FastReplayError:
-            LOG.warning("Fast Replay Engine export mode could not be turned off", exc_info=True)
+            if fast is None or not fast.exporting:
+                return
+            try:
+                fast.end_export()
+            except FastReplayError:
+                LOG.warning("Fast Replay Engine export mode could not be turned off", exc_info=True)
+        finally:
+            # The take is over: the loop held by play() comes back.
+            release = getattr(self, "_release_play_loop_hold", None)
+            if callable(release):
+                release()

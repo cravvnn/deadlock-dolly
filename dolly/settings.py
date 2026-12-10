@@ -19,7 +19,7 @@ import tempfile
 from .bindings import CaptureBinding, DEFAULT_BINDING
 from .editor_actions import (
     ACTION_LABELS, EditorBinding, bindings_from_dict, bindings_to_dict,
-    SCENE_BUILDER_ACTIONS, SCENE_STUDIO_ACTIONS, SCENE_TRANSFORM_ACTIONS,
+    REPLAY_LOOP_ACTIONS, SCENE_BUILDER_ACTIONS, SCENE_STUDIO_ACTIONS, SCENE_TRANSFORM_ACTIONS,
     default_action_bindings, validate_action_bindings,
 )
 from .file_ops import publish_new, replace_retrying, retry_locked
@@ -560,18 +560,32 @@ def _decode_settings(data: bytes) -> AppSettings:
         values["legacy_replay_sort"] = values.pop("replay_sort")
     values["capture_binding"] = CaptureBinding.from_dict(raw["capture_binding"])
     raw_bindings = raw["action_bindings"]
+    loop_warnings = []
     if isinstance(raw_bindings, dict):
         # Older settings files omit newly added Scene Studio shortcuts: if the
         # user previously bound any Replay or Scene key to one of their new
         # defaults, keep the user's binding and leave the new shortcut unbound.
         saved_chords = set()
-        for entry in raw_bindings.values():
+        owners = {}
+        for owner, entry in raw_bindings.items():
             if isinstance(entry, dict) and set(entry) == {"key", "ctrl", "alt", "shift"}:
                 try:
                     b = EditorBinding.from_dict(entry)
-                    saved_chords.add((b.vk, b.modifiers))
                 except ValueError:
-                    pass
+                    continue
+                chord = (b.vk, b.modifiers)
+                saved_chords.add(chord)
+                owners.setdefault(chord, owner)
+        raw_reshade = raw.get("reshade_binding")
+        if isinstance(raw_reshade, dict) and set(raw_reshade) == {"key", "ctrl", "alt", "shift"}:
+            try:
+                b = EditorBinding.from_dict(raw_reshade)
+            except ValueError:
+                pass
+            else:
+                chord = (b.vk, b.modifiers)
+                saved_chords.add(chord)
+                owners.setdefault(chord, "reshade_binding")
         if saved_chords:
             defaults = default_action_bindings()
             patched = dict(raw_bindings)
@@ -580,6 +594,21 @@ def _decode_settings(data: bytes) -> AppSettings:
                     default_b = defaults[name]
                     if default_b is not None and (default_b.vk, default_b.modifiers) in saved_chords:
                         patched[name] = None
+            # The B-12 replay loop shortcuts: a saved chord that already uses one
+            # of their defaults keeps its action; the new shortcut loads unbound.
+            for name in REPLAY_LOOP_ACTIONS:
+                if name not in patched:
+                    default_b = defaults[name]
+                    chord = (default_b.vk, default_b.modifiers)
+                    if chord in saved_chords:
+                        patched[name] = None
+                        owner_key = owners.get(chord)
+                        if owner_key == "reshade_binding":
+                            owner = "ReShade overlay"
+                        else:
+                            owner = ACTION_LABELS.get(owner_key, "another shortcut")
+                        loop_warnings.append(f"{ACTION_LABELS[name]} has no shortcut: {default_b.label} "
+                                             f"is already used by {owner}.")
             raw_bindings = patched
     values["action_bindings"] = bindings_from_dict(raw_bindings)
     if raw["version"] == 2:
@@ -589,6 +618,8 @@ def _decode_settings(data: bytes) -> AppSettings:
     else:
         value = raw["reshade_binding"]
         values["reshade_binding"] = EditorBinding.from_dict(value) if value is not None else None
+    if loop_warnings:
+        values["migration_warnings"] = tuple(values.get("migration_warnings", ())) + tuple(loop_warnings)
     return AppSettings(**values)
 
 

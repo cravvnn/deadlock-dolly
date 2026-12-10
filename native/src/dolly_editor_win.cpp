@@ -8,6 +8,7 @@
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_post_fx_wire.hpp"
 #include "dolly_fx_filter_wire.hpp"
+#include "dolly_demo_workspace_wire.hpp"
 #include <windows.h>
 #include <atomic>
 #include <algorithm>
@@ -95,6 +96,9 @@ std::shared_ptr<const CollabSnapshot> gCollabSnapshot;
 std::uint32_t gCollabSequence = 0;
 std::shared_ptr<const fx_filter::Snapshot> gFxFilterSnapshot;
 std::uint32_t gFxFilterSequence = 0;
+// DLYDWS01: the replay loop region and bookmarks (the FX filter page's tail).
+std::shared_ptr<const demo_workspace_wire::Snapshot> gDemoWorkspaceSnapshot;
+std::uint32_t gDemoWorkspaceSequence = 0;
 std::uint32_t gCameraCutsSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
@@ -1094,6 +1098,14 @@ EditorBinding editor_scene_key(SceneKey key) noexcept {
     return EditorBinding{kDefaults[index][0], kDefaults[index][1]};
 }
 bool editor_scene_key_matches(unsigned vk, unsigned modifiers, std::uint32_t mask) noexcept {
+    // The replay loop chords match exactly (no loose modifiers).
+    for (unsigned index = 0; index < kReplayKeyCount; ++index) {
+        if (!(mask & replay_key_mask_bit(ReplayKey(index))))
+            continue;
+        const EditorBinding binding = editor_replay_key(ReplayKey(index));
+        if (binding.vk && binding.vk == vk && binding.modifiers == modifiers)
+            return true;
+    }
     for (unsigned index = 0; index < kSceneKeyCount; ++index) {
         if (!(mask & (1u << index)))
             continue;
@@ -1271,6 +1283,28 @@ void editor_set_fx_filter_snapshot_for_test(
     std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept {
     std::atomic_store(&gFxFilterSnapshot, std::move(snapshot));
 }
+std::shared_ptr<const demo_workspace_wire::Snapshot> editor_demo_workspace_snapshot() noexcept {
+    auto snapshot = std::atomic_load(&gDemoWorkspaceSnapshot);
+    if (!snapshot || !gConnected.load())
+        return {};
+    return snapshot;
+}
+void editor_set_demo_workspace_snapshot_for_test(
+    std::shared_ptr<const demo_workspace_wire::Snapshot> snapshot) noexcept {
+    std::atomic_store(&gDemoWorkspaceSnapshot, std::move(snapshot));
+}
+EditorBinding editor_replay_key(ReplayKey key) noexcept {
+    const unsigned index = unsigned(key);
+    if (index >= kReplayKeyCount)
+        return EditorBinding{};
+    // keys[] carries vk | modifiers << 16; without a block, the defaults.
+    std::uint32_t packed = demo_workspace_wire::kDefaultKeys[index];
+    if (auto ws = std::atomic_load(&gDemoWorkspaceSnapshot))
+        packed = ws->keys[index];
+    if ((packed >> 16) > 7u)
+        return EditorBinding{};
+    return EditorBinding{std::uint16_t(packed & 0xFFFFu), std::uint16_t(packed >> 16)};
+}
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
     return scene_sandbox_runtime::status();
 }
@@ -1370,7 +1404,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (state.stage &&
         (action == EditorAction::PlayPause || action == EditorAction::SeekBack ||
          action == EditorAction::SeekForward || action == EditorAction::StepReplayTicks ||
-         action == EditorAction::SeekReplayTick || action == EditorAction::FocusReplayPlayer))
+         action == EditorAction::SeekReplayTick || action == EditorAction::FocusReplayPlayer ||
+         (action >= EditorAction::SetLoopIn && action <= EditorAction::DismissDemoResume)))
         return false;
     // Follow, the bone camera, Player POV, Replay HUD and RenderLock read a
     // replay's players and ticks; a live stage has neither.
@@ -2202,6 +2237,30 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::SetFxHideAll && (pose_override || !fx_filter::valid_hide_all(value)))
         return false;
     if (action == EditorAction::ResetFxFilter && (pose_override || value != 0))
+        return false;
+    // Replay loop region and bookmarks (233..241); the desktop re-validates
+    // against the open workspace and refuses in Stage / read-only sessions.
+    if ((action == EditorAction::SetLoopIn || action == EditorAction::SetLoopOut) &&
+        (pose_override || !demo_workspace_wire::valid_loop_point(value)))
+        return false;
+    if (action == EditorAction::ToggleLoopRegion &&
+        (pose_override || !demo_workspace_wire::valid_toggle(value)))
+        return false;
+    if ((action == EditorAction::ClearLoopRegion || action == EditorAction::DismissDemoResume) &&
+        (pose_override || value != 0))
+        return false;
+    if (action == EditorAction::SetLoopRange &&
+        (value != 0 || !pose_override ||
+         !demo_workspace_wire::valid_range((*pose_override)[0], (*pose_override)[1])))
+        return false;
+    if (action == EditorAction::SetDemoMarker &&
+        (!pose_override || !demo_workspace_wire::valid_marker(value, pose_override->data())))
+        return false;
+    if (action == EditorAction::RemoveDemoMarker &&
+        (pose_override || !demo_workspace_wire::valid_tick(value)))
+        return false;
+    if (action == EditorAction::SetExportLoopRange &&
+        (pose_override || (value != 0 && value != 1)))
         return false;
     // Browse FX star (211): a catalog row id, no pose; the desktop resolves it
     // against vpk_particles.idx.
@@ -3119,6 +3178,35 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYDWS01: the replay loop region and bookmarks (Kara transport,
+            // Quick Search, Export drawer and the loop chords).
+            {
+                auto* ws_source = memory + kEditorDemoWorkspaceOffset;
+                auto* ws_sequence = reinterpret_cast<volatile LONG*>(ws_source + 8);
+                const LONG ws_first = InterlockedCompareExchange(ws_sequence, 0, 0);
+                if (!(ws_first & 1) && ws_first &&
+                    std::uint32_t(ws_first) != gDemoWorkspaceSequence) {
+                    try {
+                        auto raw = std::make_unique<demo_workspace_wire::Wire>();
+                        std::memcpy(raw.get(), ws_source, sizeof(demo_workspace_wire::Wire));
+                        MemoryBarrier();
+                        if (ws_first == InterlockedCompareExchange(ws_sequence, 0, 0)) {
+                            gDemoWorkspaceSequence = std::uint32_t(ws_first);
+                            if (auto decoded = demo_workspace_wire::decode(*raw))
+                                std::atomic_store(
+                                    &gDemoWorkspaceSnapshot,
+                                    std::shared_ptr<const demo_workspace_wire::Snapshot>(
+                                        std::make_shared<demo_workspace_wire::Snapshot>(
+                                            *decoded)));
+                            else
+                                std::atomic_store(
+                                    &gDemoWorkspaceSnapshot,
+                                    std::shared_ptr<const demo_workspace_wire::Snapshot>{});
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             if (anim_changed) {
                 try {
                     anim::Timeline timeline =
@@ -3329,6 +3417,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gCollabSequence = 0;
             std::atomic_store(&gFxFilterSnapshot, std::shared_ptr<const fx_filter::Snapshot>{});
             gFxFilterSequence = 0;
+            std::atomic_store(&gDemoWorkspaceSnapshot,
+                              std::shared_ptr<const demo_workspace_wire::Snapshot>{});
+            gDemoWorkspaceSequence = 0;
             gCameraCutsSequence = 0;
             stage_fx_runtime::disable();
             gSceneSandboxCleared = true;

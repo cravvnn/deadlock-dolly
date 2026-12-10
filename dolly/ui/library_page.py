@@ -105,6 +105,8 @@ class LibraryActions:
     save_as: Callable[..., object]
     save_skip_game_mods: Callable[..., object] | None = None
     open_fast_replay_panel: Callable[..., object] | None = None
+    # B-12: open one of the selected replay's recent shots (path) from its strip.
+    open_recent_shot: Callable[..., object] | None = None
 
 
 class LibraryPage:
@@ -201,18 +203,31 @@ class LibraryPage:
         # Tk's cell indent); the last column takes that extra width.
         holder = ttk.Frame(library.body, style="Card.TFrame", height=1)
         holder.pack(fill="x", pady=(px(s, 20), 0))
-        table, self.replay_tree = commands.tree(holder, ("name", "size", "modified"),
-                                                ("Replay", "Size", "Modified"),
-                                                (px(s, 349), px(s, 85), px(s, 137) + TREE_CELL_INSET),
+        # The fourth column badges replays that have a workspace (B-12):
+        # "Loop · 3 markers · 2 shots", read from the workspace index.
+        table, self.replay_tree = commands.tree(holder, ("name", "size", "modified", "workspace"),
+                                                ("Replay", "Size", "Modified", "Workspace"),
+                                                (px(s, 199), px(s, 85), px(s, 137),
+                                                 px(s, 150) + TREE_CELL_INSET),
                                                 height=TABLE_ROWS)
         bleed_left(holder, table, TREE_CELL_INSET)
         self.replay_tree.configure(style="Library.Treeview")
-        for column, minwidth in (("name", 100), ("size", 50), ("modified", 70)):
+        for column, minwidth in (("name", 100), ("size", 50), ("modified", 70), ("workspace", 150)):
             self.replay_tree.column(column, anchor="w", minwidth=px(s, minwidth), stretch=column == "name")
             self.replay_tree.heading(column, anchor="w")
         self.replay_tree.bind("<<TreeviewSelect>>", commands.select_replay)
         self.replay_tree.bind("<Double-1>", lambda _e: commands.use_selected_replay())
         _hide_idle_scrollbar(table, self.replay_tree)
+        # The selected replay's workspace: its summary, then up to three recent
+        # shots (missing files skipped) and a "+N" menu of the rest. Hidden when
+        # the selection has no workspace.
+        self._open_recent_shot = commands.open_recent_shot
+        self.workspace_strip = ttk.Frame(library.body, style="Card.TFrame", height=px(s, 28))
+        self.workspace_summary = tk.StringVar(page)
+        self._workspace_summary_label = ttk.Label(self.workspace_strip, textvariable=self.workspace_summary,
+                                                  style="Chip.Card.TLabel")
+        self._workspace_chips = []
+        self._workspace_strip_shown = False
 
         stage = self.stage_card = page.add_card("Stage Map", info=STAGE_INFO)
         row, _ = form_row(stage.body, "Map")
@@ -237,6 +252,48 @@ class LibraryPage:
         # The page never scrolls: the table gives up rows when the window is short.
         self._table_resized = False
         page.fit(self._fit_table)
+
+    # -- Selected replay workspace (B-12) ---------------------------------------------------
+
+    def show_workspace(self, summary: str, shots=()):
+        """Show the selected replay's workspace strip (hidden when ``summary`` is
+        empty and there are no shots)."""
+        for chip in self._workspace_chips:
+            chip.destroy()
+        self._workspace_chips = []
+        shots = [str(p) for p in shots if Path(p).is_file()]
+        if not summary and not shots:
+            if self._workspace_strip_shown:
+                self.workspace_strip.pack_forget()
+                self._workspace_strip_shown = False
+            return
+        s = self.library_page.scale
+        self.workspace_summary.set(summary)
+        self._workspace_summary_label.grid(row=0, column=0, sticky="w")
+        column = 1
+        for path in shots[:3]:
+            chip = KitButton(self.workspace_strip, text=Path(path).name,
+                             command=lambda p=path: self._open_shot(p))
+            chip.grid(row=0, column=column, sticky="w", padx=(px(s, 8), 0))
+            _path_tooltip(chip, path)
+            self._workspace_chips.append(chip)
+            column += 1
+        rest = shots[3:]
+        if rest:
+            more = ttk.Menubutton(self.workspace_strip, text=f"+{len(rest)}")
+            menu = tk.Menu(more, tearoff=False)
+            for path in rest:
+                menu.add_command(label=Path(path).name, command=lambda p=path: self._open_shot(p))
+            more["menu"] = menu
+            more.grid(row=0, column=column, sticky="w", padx=(px(s, 8), 0))
+            self._workspace_chips.append(more)
+        if not self._workspace_strip_shown:
+            self.workspace_strip.pack(fill="x", pady=(px(s, 8), 0))
+            self._workspace_strip_shown = True
+
+    def _open_shot(self, path):
+        if callable(self._open_recent_shot):
+            self._open_recent_shot(path)
 
     # -- Replay | Stage -------------------------------------------------------------------
 
@@ -432,6 +489,29 @@ class ModeSwitch:
         for faces in self._faces.values():
             for face in faces:
                 face.configure(state="normal" if enabled else "disabled")
+
+
+def _path_tooltip(widget, text):
+    """A plain hover tip naming a recent shot's full path."""
+    tip = {"window": None}
+
+    def show(_event):
+        if tip["window"] is not None:
+            return
+        window = tk.Toplevel(widget)
+        window.wm_overrideredirect(True)
+        window.wm_geometry(f"+{widget.winfo_rootx()}+{widget.winfo_rooty() + widget.winfo_height() + 4}")
+        ttk.Label(window, text=text, style="CardMuted.TLabel").pack(padx=6, pady=3)
+        tip["window"] = window
+
+    def hide(_event):
+        window, tip["window"] = tip["window"], None
+        if window is not None:
+            window.destroy()
+
+    widget.bind("<Enter>", show, add="+")
+    widget.bind("<Leave>", hide, add="+")
+    widget.bind("<Destroy>", hide, add="+")
 
 
 def _capture_row(page, parent, state, commands):

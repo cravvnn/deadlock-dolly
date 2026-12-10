@@ -14,6 +14,24 @@ struct ImGuiSettingsHandler;
 
 namespace dolly {
 struct RailDesignState;
+struct EditorReplayEvents;
+// The Kara transport's timeline frame for the B-12 replay loop drawing:
+// design px track, the view (ticks on Replay, shot seconds on Campaths), the
+// shot's replay anchor and the kill markers Shift snaps to.
+struct ReplayLoopFrame {
+    ImVec2 origin{};
+    float s = 1;
+    float track_x0 = 0, track_x1 = 0;
+    double view_start = 0, view_end = 1;
+    float range_min = 0, full_range = 1;
+    bool shot = false;
+    double start_tick = 0, tick_rate = 64;
+    bool have_rate = false;
+    std::int64_t min_tick = 0, max_tick = 1, cursor_tick = 0;
+    const EditorReplayEvents* events = nullptr;
+    int player_filter = -1;
+    bool editable = false;
+};
 // Key-cap chip text for a binding (modifier bits 1 Ctrl, 2 Alt, 4 Shift).
 // False for an unnamed key; the chip is then skipped.
 bool key_cap_label(std::uint16_t vk, std::uint32_t modifiers, char* out,
@@ -87,7 +105,8 @@ public:
     bool curve_gesture_active() const noexcept {
         return curve_anim_drag_.active || curve_bezier_drag_.active ||
                curve_camera_ease_drag_.active || curve_scrubbing_ || curve_anim_scrubbing_ ||
-               timeline_ruler_scrubbing_ || timeline_bar_drag_ != 0 || curve_editing() ||
+               timeline_ruler_scrubbing_ || timeline_bar_drag_ != 0 || loop_drag_ != 0 ||
+               curve_editing() ||
                (curve_view_ && curve_fullscreen_);
     }
     void clear_curve_and_anim_holds() noexcept {
@@ -354,6 +373,38 @@ public:
     std::uint32_t sandbox_transform_keys_mask() const noexcept { return sandbox_keys_mask_; }
     bool sandbox_transform_keys_live() const noexcept { return sandbox_keys_mask_ != 0; }
     std::uint32_t studio_keys_mask() const noexcept { return studio_keys_mask_; }
+    // Replay loop region and bookmarks on the Kara transport (B-12,
+    // dolly_rail_loop.cpp). The rects (screen px, empty when not drawn) the
+    // layout regressions check, and how many loop items the last frame drew
+    // (0 whenever DLYDWS01 is not available, e.g. in a Stage).
+    enum ReplayLoopRect : unsigned {
+        kLoopInHandle = 0,
+        kLoopOutHandle,
+        kLoopInPill,
+        kLoopOutPill,
+        kLoopTogglePill,
+        kLoopClearPill,
+        kLoopMarkPill,
+        kLoopPrevPill,
+        kLoopNextPill,
+        kLoopReadout,
+        kLoopResumePill,
+        kLoopResumeClose,
+        kLoopPauseAfterCapture,
+        kLoopSpeed,
+        kLoopFov,
+        kLoopRectCount
+    };
+    ImVec4 replay_loop_rect(unsigned slot) const noexcept {
+        return slot < kLoopRectCount ? loop_rects_[slot] : ImVec4();
+    }
+    unsigned replay_loop_items() const noexcept { return loop_items_; }
+    // Test hook: the Replay / Campaths timeline view (ticks or shot seconds)
+    // the next transport frame applies once.
+    void set_timeline_view_for_test(float start, float end) noexcept {
+        timeline_view_request_[0] = start;
+        timeline_view_request_[1] = end;
+    }
     // Rig drawer: the viewport rotate ring under the pointer (0 Pitch, 1 Yaw,
     // 2 Roll, -1 none), whether a ring drag is live and its live angles, and
     // the Quick pose group disclosures (0 Head & spine, 1 Arms, 2 Legs).
@@ -780,6 +831,34 @@ private:
                                 bool published, double now);
     void draw_kara_footer(const EditorSnapshot& state, bool record_action = true);
     void draw_kara_transport(const EditorSnapshot& state);
+    // B-12 replay loop region and bookmarks (dolly_rail_loop.cpp).
+    // Before ##rail-ruler: the bracket handles' InvisibleButtons, drag and
+    // right-click clear, and the off-view chevrons.
+    void draw_replay_loop_handles(const EditorSnapshot& state, const ReplayLoopFrame& frame);
+    // After the ruler paint, before the kill markers: the shaded span, the
+    // brackets and the bookmark flags. True while a flag is under the pointer
+    // (the kill-marker hover yields); `seeked` when a flag click jumped.
+    bool draw_replay_loop_lane(const EditorSnapshot& state, const ReplayLoopFrame& frame,
+                               bool& seeked);
+    void draw_replay_loop_minimap(const ReplayLoopFrame& frame);
+    // The bottom-row pills, readout / Resume chip (Replay 170..717, Campaths
+    // shifted +93) and the bookmark popup.
+    void draw_replay_loop_pills(const EditorSnapshot& state, const ReplayLoopFrame& frame);
+    void draw_replay_loop_marker_popup(const EditorSnapshot& state);
+    // The tick the transport shows: the dragged cursor, else the replay tick.
+    std::int64_t replay_loop_cursor_tick(const EditorSnapshot& state) const noexcept {
+        return lite_replay_dragging_ ? lite_replay_cursor_ : std::int64_t(state.tick);
+    }
+    std::shared_ptr<const demo_workspace_wire::Snapshot> loop_ws_;
+    int loop_drag_ = 0; // 1 In, 2 Out
+    std::int64_t loop_drag_tick_ = 0;
+    bool loop_popup_request_ = false, loop_popup_focus_ = false;
+    std::uint32_t loop_popup_tick_ = 0;
+    int loop_popup_color_ = 0;
+    char loop_popup_label_[demo_workspace_wire::kLabelBytes + 1]{};
+    ImVec4 loop_rects_[kLoopRectCount]{};
+    unsigned loop_items_ = 0;
+    float timeline_view_request_[2]{};
     void draw_bone_picker_controls(const EditorSnapshot& state, const PickerPortrait& portrait);
     void draw_object_picker_controls(const EditorSnapshot& state);
     template <class Controls>
@@ -1426,4 +1505,8 @@ private:
 // Shared Scene Builder key helpers (implemented in dolly_sandbox_scene_ui.cpp).
 bool scene_chord_pressed(SceneKey key, bool loose);
 void scene_key_label(SceneKey key, char* out, std::size_t size);
+// The same for any binding ("[", "Shift+L") and the B-12 replay loop chords.
+void binding_key_label(EditorBinding binding, char* out, std::size_t size);
+bool replay_chord_pressed(ReplayKey key);
+void replay_key_label(ReplayKey key, char* out, std::size_t size);
 } // namespace dolly

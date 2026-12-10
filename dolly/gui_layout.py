@@ -40,6 +40,7 @@ def build_library(app):
         save_as=lambda: app.save(save_as=True),
         save_skip_game_mods=getattr(app, "_save_skip_game_mods", None),
         open_fast_replay_panel=getattr(app, "_open_fast_replay_panel", None),
+        open_recent_shot=getattr(app, "_open_recent_demo_shot", None),
     )
     view = LibraryPage(app.setup_tab, state, commands)
     app.library_view = view
@@ -403,6 +404,7 @@ def build_export(app):
         video_ae_camera=app.video_ae_camera,
         video_usd_camera=app.video_usd_camera,
         video_sfx_ref=app.video_sfx_ref,
+        export_loop_range=getattr(app, "export_loop_range", None),
         codec_choices=tuple(c[1] for c in CODEC_CHOICES),
         format_choices=tuple(label for _key, label in CONTAINER_CHOICES),
         bitrate_choices=tuple(BITRATE_PRESETS),
@@ -423,6 +425,7 @@ def build_export(app):
         discard_recording=lambda: app._stop_video_recording(cancel=True),
         export_renderlock=app._export_renderlock,
         cancel_renderlock=app._cancel_renderlock_export,
+        export_loop_range_changed=getattr(app, "_export_loop_range_changed", None),
     )
     view = ExportPage(app.export_tab, state, commands)
     app.export_view = view

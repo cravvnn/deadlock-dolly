@@ -52,10 +52,116 @@ def _video_values(app):
 
 
 def _pov_duration(app):
+    plan = demo_range_plan(app)
+    if plan.get("on") and plan.get("ok") and plan.get("source") in ("pov", "bone"):
+        # "Use In/Out range": the POV / bone take lasts exactly the range.
+        return float(plan["seconds"])
     controls = editor_view.EditorControls(
         video_pov_duration=_control(app, "video_pov_duration"),
     )
     return editor_view.pov_duration(controls, getattr(app, "_native_editor_config_cache", None))
+
+
+def export_source(app) -> str:
+    """The camera source a recording would use: ``pov``, ``bone`` or ``path``."""
+    if _value(app, "video_source", "Camera path") == "Player POV":
+        return "pov"
+    keys = getattr(getattr(app, "project", None), "keyframes", None) or ()
+    if len(keys) == 1 and getattr(keys[0], "source", None) == "attach":
+        return "bone"
+    return "path"
+
+
+def demo_range_plan(app) -> dict:
+    """What "Use In/Out range" would record for the current export source
+    (``ok`` / ``reason``, plus ``on`` when the toggle is set)."""
+    from .demo_loop import range_export_window
+    controller = getattr(app, "controller", None)
+    status_fn = getattr(controller, "demo_workspace_status", None)
+    try:
+        status = status_fn() if callable(status_fn) else {}
+    except Exception:  # noqa: BLE001 - an estimate never fails a publish
+        status = {}
+    if not status.get("available") or not status.get("loop_complete"):
+        return {"ok": False, "on": False, "available": False}
+    source = export_source(app)
+    project = getattr(app, "project", None)
+    rate = status.get("tick_rate") or getattr(project, "tick_rate", None)
+    start_tick = getattr(project, "start_tick", None)
+    duration = None
+    if project is not None and source == "path":
+        try:
+            duration = float(project.duration) if project.is_playable_shot() else None
+        except Exception:  # noqa: BLE001 - an unplayable shot has no window
+            duration = None
+    plan = range_export_window(source, in_tick=status["in_tick"], out_tick=status["out_tick"],
+                               tick_rate=rate, start_tick=start_tick, duration=duration)
+    raw_ticks = int(status["out_tick"]) - int(status["in_tick"])
+    range_ticks = (max(1, int(round(float(plan["seconds"]) * float(rate))))
+                   if plan.get("ok") and plan.get("seconds") else raw_ticks)
+    plan.update(source=source, available=True, on=bool(status.get("export_range")),
+                range_ticks=range_ticks)
+    return plan
+
+
+def _demo_workspace_keys(app):
+    from .demo_workspace_wire import keys_from_bindings
+    settings = getattr(app, "app_settings", None)
+    return keys_from_bindings(getattr(settings, "action_bindings", None) or {})
+
+
+def demo_workspace_fields(app) -> dict:
+    """The DLYDWS01 fields for the open replay (``flags = 0`` in a Stage or
+    without a replay)."""
+    from . import demo_workspace_wire as wire
+    controller = getattr(app, "controller", None)
+    status_fn = getattr(controller, "demo_workspace_status", None)
+    try:
+        status = status_fn() if callable(status_fn) else {}
+    except Exception:  # noqa: BLE001 - no workspace, no block
+        LOG.debug("Replay workspace status unavailable", exc_info=True)
+        status = {}
+    if not status.get("available"):
+        return {"flags": 0, "keys": _demo_workspace_keys(app)}
+    plan = demo_range_plan(app)
+    flags = wire.FLAG_AVAILABLE
+    flags |= wire.FLAG_LOOP_ON if status.get("loop_enabled") else 0
+    flags |= wire.FLAG_LOOP_HELD if status.get("loop_held") else 0
+    flags |= wire.FLAG_SEAMLESS if status.get("seamless") else 0
+    flags |= wire.FLAG_RANGE_ON if status.get("export_range") else 0
+    flags |= wire.FLAG_RANGE_OK if plan.get("ok") else 0
+    flags |= wire.FLAG_READ_ONLY if status.get("read_only") else 0
+    markers = [(m["tick"], m["color"], m["label"]) for m in status.get("markers", [])][:wire.MAX_MARKERS]
+    return {"flags": flags, "in_tick": status.get("in_tick"), "out_tick": status.get("out_tick"),
+            "resume_tick": status.get("resume_tick"), "markers": markers,
+            "keys": _demo_workspace_keys(app),
+            "range_ticks": plan.get("range_ticks", 0) if plan.get("ok") else 0}
+
+
+def publish_demo_workspace(app, bridge=None, *, force=False):
+    """Publish the replay loop / bookmark block (DLYDWS01) when it changed."""
+    if bridge is None:
+        try:
+            bridge = _bridge(app)
+        except Exception:  # noqa: BLE001 - no game, no block
+            return False
+    publish = getattr(bridge, "configure_demo_workspace", None)
+    if not callable(publish):
+        return False
+    fields = demo_workspace_fields(app)
+    content = repr(sorted(fields.items()))
+    if (not force and getattr(app, "_native_demo_workspace_bridge", None) is bridge
+            and getattr(app, "_native_demo_workspace_cache", None) == content):
+        return False
+    revision = (int(getattr(app, "_demo_workspace_revision", 0)) + 1) & 0xFFFFFFFF
+    try:
+        publish(revision=revision, **fields)
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("Replay workspace publish deferred", exc_info=True)
+        return False
+    app._demo_workspace_revision = revision
+    app._native_demo_workspace_bridge, app._native_demo_workspace_cache = bridge, content
+    return True
 
 
 def _attach_state(app, selected, count):
@@ -391,6 +497,8 @@ def configure(app):
     # FX spawner reads the published block.
     apply_fx_filter(app)
     publish_fx_filter(app, bridge)
+    # The replay loop region and bookmarks (flags 0 in a Stage / without a replay).
+    publish_demo_workspace(app, bridge)
     status = app.controller.status()
     was_active = bool(getattr(app, "native_editor_active", False))
     active = bool(was_active or status.get("native_editor_active"))

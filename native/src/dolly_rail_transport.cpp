@@ -120,6 +120,16 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                kills_ready = have_events && events.status == 2;
     const auto recording = editor_recording_status();
     const bool locked = editor_recording_locks_cameras(recording.state);
+    // B-12 replay loop region and bookmarks: only while a replay workspace is
+    // published (never in a Stage).
+    loop_items_ = 0;
+    for (auto& rect : loop_rects_)
+        rect = ImVec4();
+    loop_ws_ = stage ? nullptr : editor_demo_workspace_snapshot();
+    if (loop_ws_ && !loop_ws_->available())
+        loop_ws_.reset();
+    if (!loop_ws_)
+        loop_drag_ = 0;
     // A new replay session drops the Anim dock's playback and scrub.
     if (const auto graph = visualization_snapshot()) {
         if (graph->session_id() != anim_session_) {
@@ -366,6 +376,10 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     set_view(range_min, range_max);
                 }
             }
+            if (timeline_view_request_[1] > timeline_view_request_[0]) {
+                set_view(timeline_view_request_[0], timeline_view_request_[1]);
+                timeline_view_request_[0] = timeline_view_request_[1] = 0;
+            }
             // Keep playhead synced before ruler/zoom-bar inputs run so both
             // ruler scrub and slider_row render from the exact same frame state.
             if (shot) {
@@ -382,6 +396,32 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 if (!lite_replay_dragging_ && !timeline_ruler_scrubbing_)
                     lite_replay_cursor_ = std::max<std::int64_t>(min_tick, state.tick);
             }
+
+            // B-12: the loop frame. Bracket handles claim the ruler band
+            // before ##rail-ruler so they win the hover.
+            const bool loop_anchored = !shot || (have_info && (info.flags & 1) && have_rate);
+            ReplayLoopFrame loop{};
+            loop.origin = o;
+            loop.s = s;
+            loop.track_x0 = kTrackX;
+            loop.track_x1 = track_end;
+            loop.view_start = timeline_view_start_;
+            loop.view_end = timeline_view_end_;
+            loop.range_min = range_min;
+            loop.full_range = full_range;
+            loop.shot = shot;
+            loop.start_tick = have_info ? double(info.start_tick) : 0.0;
+            loop.tick_rate = have_rate ? info.tick_rate : 64.0;
+            loop.have_rate = have_rate;
+            loop.min_tick = min_tick;
+            loop.max_tick = max_tick;
+            loop.cursor_tick = replay_loop_cursor_tick(state);
+            loop.events = kills_ready ? &events : nullptr;
+            loop.player_filter = replay_player_filter_;
+            loop.editable = loop_ws_ && state.ready && !state.busy && !state.playing && !locked &&
+                            !loop_ws_->read_only();
+            if (loop_ws_ && !shot)
+                draw_replay_loop_handles(state, loop);
 
             // Interactive NLE ruler (y = 54..74): scrub, wheel zoom, right/middle pan,
             // double-click to fit the full replay or shot.
@@ -649,6 +689,15 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             }
             dl->PopClipRect();
 
+            // ----- B-12 loop span, brackets and bookmark flags (under the kills) --
+            loop.view_start = timeline_view_start_;
+            loop.view_end = timeline_view_end_;
+            bool flag_hovered = false, flag_seeked = false;
+            if (loop_ws_ && loop_anchored)
+                flag_hovered = draw_replay_loop_lane(state, loop, flag_seeked);
+            if (flag_seeked)
+                track.committed = false;
+
             // ----- Kill / death markers inside the framed track lane -------------
             int hovered = -1;
             float nearest = 8 * s;
@@ -674,7 +723,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                                 : ImVec4(1.f, 114 / 255.f, 122 / 255.f, 1.f);
                     const ImU32 color = ImGui::GetColorU32(base);
                     dl->AddLine(ImVec2(x, marker_top), ImVec2(x, marker_bot), color, 2.f * s);
-                    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                    // A bookmark flag under the pointer wins over the kill line.
+                    if (!flag_hovered &&
+                        ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
                         io.MousePos.y >= lane_top && io.MousePos.y <= lane_bot &&
                         std::abs(io.MousePos.x - x) <= nearest) {
                         nearest = std::abs(io.MousePos.x - x);
@@ -837,6 +888,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                     s);
                     }
                 }
+                if (loop_ws_ && loop_anchored)
+                    draw_replay_loop_minimap(loop);
                 const float play_x =
                     kTrackX + std::clamp((cursor_val - range_min) / full_range, 0.f, 1.f) * track_w;
                 dl->AddLine(screen(play_x, kBarY + 2.f), screen(play_x, kBarY + kBarH - 2.f),
@@ -936,6 +989,13 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                  !state.paused || state.playing || state.attach_preview ||
                                      !state.camera_count))
                 d.send(EditorAction::NextView);
+            // B-12: In / Out / Loop / Clear, bookmarks and the readout in the
+            // free band before Pause after capture.
+            if (loop_ws_) {
+                draw_replay_loop_pills(state, loop);
+                if (!shot)
+                    draw_replay_loop_marker_popup(state);
+            }
             if (!stage) {
                 auto& pause = d.number("##pause-after-capture", state.pause_after_capture ? 1 : 0);
                 bool paused = pause.value != 0;
@@ -945,6 +1005,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     pause.value = paused ? 1 : 0;
                     pause.pending_until = ImGui::GetTime() + 1;
                 }
+                loop_rects_[kLoopPauseAfterCapture] =
+                    ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                           ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
             }
             k::At(864, 148);
             k::Text("Speed", t::text_muted);
@@ -957,6 +1020,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             k::At(909, 141);
             if (k::Dropdown("##rail-speed", &speed, labels, 7, 80))
                 d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
+            loop_rects_[kLoopSpeed] = ImVec4(screen(864, 141).x, screen(864, 141).y,
+                                             ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
             k::At(1007, 148);
             k::Text("FOV", t::text_muted);
             auto& fov = d.number("##lite-fov", state.horizontal_fov);
@@ -965,6 +1030,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             k::At(1039, 141);
             auto e = f::DragField("##lite-fov", &fov.value, .1, 90, 64);
             fov.active = e.active;
+            loop_rects_[kLoopFov] = ImVec4(screen(1007, 141).x, screen(1007, 141).y,
+                                           ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
             if (e.released && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled)) {
                 const auto factor = lite_fov_factor(state.horizontal_fov, fov.value);
                 if (std::isfinite(factor))

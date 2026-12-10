@@ -16,6 +16,7 @@
 #include "dolly_camera_cuts.hpp"
 #include "dolly_collab_wire.hpp"
 #include "dolly_fx_filter_wire.hpp"
+#include "dolly_demo_workspace_wire.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -428,7 +429,31 @@ enum class EditorAction : std::uint32_t {
     SetFxHidden,
     SetFxSolo,
     SetFxHideAll,
-    ResetFxFilter
+    ResetFxFilter,
+    // Replay loop region and bookmarks (B-12, the Kara transport, Quick Search
+    // and the Export drawer), appended strictly after 232
+    // (editor_wire.EXTRA_ACTIONS). Replay only; a Stage refuses all nine.
+    //   233 SetLoopIn / 234 SetLoopOut: value the tick, or -1 to clear the point.
+    //   235 ToggleLoopRegion: value 0 off | 1 on | 2 toggle.
+    //   236 ClearLoopRegion: value 0 (In, Out and the toggle).
+    //   237 SetLoopRange: value 0, pose[0] in, pose[1] out (one bracket-drag
+    //       commit, at least 16 ticks apart).
+    //   238 SetDemoMarker: value the tick, pose[0] colour 0..7, pose[1..6] the
+    //       label (demo_workspace_wire::pack_label_pose; all zero = auto label).
+    //   239 RemoveDemoMarker: value the tick.
+    //   240 SetExportLoopRange: value 0 | 1 ("Use In/Out range", session only).
+    //   241 DismissDemoResume: value 0 (drops the Resume offer).
+    // Jumping to a bookmark or taking the Resume offer is SeekReplayTick
+    // (followed by DismissDemoResume for the chip).
+    SetLoopIn,
+    SetLoopOut,
+    ToggleLoopRegion,
+    ClearLoopRegion,
+    SetLoopRange,
+    SetDemoMarker,
+    RemoveDemoMarker,
+    SetExportLoopRange,
+    DismissDemoResume
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -570,8 +595,18 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetPostFxToggle) == 223 &
 static_assert(static_cast<std::uint32_t>(EditorAction::SetFxHidden) == 229 &&
                   static_cast<std::uint32_t>(EditorAction::ResetFxFilter) == 232,
               "Stable FX filter action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::ResetFxFilter;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 232, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SetLoopIn) == 233 &&
+                  static_cast<std::uint32_t>(EditorAction::SetLoopOut) == 234 &&
+                  static_cast<std::uint32_t>(EditorAction::ToggleLoopRegion) == 235 &&
+                  static_cast<std::uint32_t>(EditorAction::ClearLoopRegion) == 236 &&
+                  static_cast<std::uint32_t>(EditorAction::SetLoopRange) == 237 &&
+                  static_cast<std::uint32_t>(EditorAction::SetDemoMarker) == 238 &&
+                  static_cast<std::uint32_t>(EditorAction::RemoveDemoMarker) == 239 &&
+                  static_cast<std::uint32_t>(EditorAction::SetExportLoopRange) == 240 &&
+                  static_cast<std::uint32_t>(EditorAction::DismissDemoResume) == 241,
+              "Stable demo loop action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::DismissDemoResume;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 241, "Last editor action ID");
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
 //   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
@@ -843,6 +878,8 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SetPostFxScalar:
     case A::SetFxHidden:
     case A::SetFxSolo:
+    case A::SetLoopRange:
+    case A::SetDemoMarker:
         return true;
     default:
         return false;
@@ -1111,6 +1148,18 @@ enum class SceneKey : unsigned {
     Count
 };
 constexpr unsigned kSceneKeyCount = unsigned(SceneKey::Count);
+// The replay loop chords (B-12; editor_actions.REPLAY_LOOP_ACTIONS). They ride
+// in DLYDWS01 keys[0..4] and are yielded through the same scene-keys mask as
+// SceneKey, at bit kReplayKeyMaskShift + ReplayKey.
+enum class ReplayKey : unsigned { LoopIn = 0, LoopOut, LoopToggle, LoopClear, AddMarker, Count };
+constexpr unsigned kReplayKeyCount = unsigned(ReplayKey::Count);
+constexpr unsigned kReplayKeyMaskShift = 24;
+static_assert(kReplayKeyCount == demo_workspace_wire::kKeyActions, "DLYDWS01 carries five chords");
+static_assert(kSceneKeyCount <= kReplayKeyMaskShift && kReplayKeyMaskShift + kReplayKeyCount <= 32,
+              "Scene and replay chord bits share one 32-bit yield mask");
+constexpr std::uint32_t replay_key_mask_bit(ReplayKey key) noexcept {
+    return 1u << (kReplayKeyMaskShift + unsigned(key));
+}
 // The chords the DLYSCNK1 block carries (editor_actions.SCENE_KEYS_WIRE_ACTIONS).
 constexpr unsigned kSceneKeyWireCount = unsigned(SceneKey::FxFilter);
 static_assert(kSceneKeyWireCount == 12, "DLYSCNK1 carries twelve chords");
@@ -1660,6 +1709,16 @@ std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept
 std::shared_ptr<const fx_filter::Snapshot> editor_fx_filter_snapshot() noexcept;
 // Test hook: replaces the published FX filter snapshot (null clears it).
 void editor_set_fx_filter_snapshot_for_test(std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept;
+// The last accepted DLYDWS01 replay loop / bookmark block (null before the
+// first one, after an invalid block and once the session closes). Callers
+// still check available(): a Stage or a closed replay publishes flags 0.
+std::shared_ptr<const demo_workspace_wire::Snapshot> editor_demo_workspace_snapshot() noexcept;
+// Test hook: replaces the published demo workspace snapshot (null clears it).
+void editor_set_demo_workspace_snapshot_for_test(
+    std::shared_ptr<const demo_workspace_wire::Snapshot> snapshot) noexcept;
+// The replay loop chord for `key` (DLYDWS01 keys[], else the [ / ] / Shift+L /
+// Alt+L / M defaults). vk 0: the action is unbound.
+EditorBinding editor_replay_key(ReplayKey key) noexcept;
 // The last accepted DLYPER01 Stage Collab page (null before the first one,
 // after an invalid block and once the session closes).
 std::shared_ptr<const CollabSnapshot> editor_collab_snapshot() noexcept;
@@ -1669,7 +1728,8 @@ void editor_set_collab_snapshot_for_test(std::shared_ptr<const CollabSnapshot> s
 // G / R / S / X / Y / Z default). vk 0: the action is cleared.
 EditorBinding editor_scene_key(SceneKey key) noexcept;
 // True when `vk` with the held modifiers matches one of the active Scene
-// Builder chords selected by `mask` (bit i = SceneKey(i)).
+// Builder chords selected by `mask` (bit i = SceneKey(i)) or one of the replay
+// loop chords (bit kReplayKeyMaskShift + ReplayKey).
 bool editor_scene_key_matches(unsigned vk, unsigned modifiers,
                               std::uint32_t mask = (1u << kSceneKeyCount) - 1u) noexcept;
 // Published Object Picker config; false while no valid block has arrived.

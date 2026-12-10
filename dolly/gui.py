@@ -38,7 +38,7 @@ from .ui.scale import chars, enable_dpi_awareness, even_px, px, ui_scale
 from .ui.stage_page import end_gap
 from .ui.sidebar import Sidebar
 from dolly.editor_actions import (ACTION_LABELS, ACTION_ORDER, OBJECT_PICKER_ENABLED, SCENE_BUILDER_ACTIONS,
-                                   SCENE_STUDIO_ACTIONS, SCENE_TRANSFORM_ACTIONS,
+                                   REPLAY_LOOP_ACTIONS, SCENE_STUDIO_ACTIONS, SCENE_TRANSFORM_ACTIONS,
                                    default_action_bindings)
 from dolly.replays import discover_replays, find_replay_folder, parse_launch_options
 from dolly.bindings import CaptureBinding, DEFAULT_BINDING
@@ -48,6 +48,7 @@ from dolly.controller import (Controller, PreloadUnavailableError, StartupAcknow
 from dolly.clip_audio import ClipAudioCapture
 from dolly.curve import POSITION_CHANNELS, POSITION_LIMIT
 from dolly.display import focus_window
+from dolly import demo_workspace
 from dolly import skybox
 from dolly import weather as weather_model
 from dolly import encoder_select
@@ -206,7 +207,13 @@ def take_estimate_text(app):
         stage = bool(getattr(app, "_stage_export", False))
         pov = (not stage and getattr(app, "video_source", None) is not None
                and app.video_source.get() == "Player POV")
-        if pov or (not stage and len(keys) == 1 and keys[0].source == "attach"):
+        range_plan = {}
+        if not stage:
+            from .editor_publication import demo_range_plan
+            range_plan = demo_range_plan(app)
+        if range_plan.get("on") and range_plan.get("ok"):
+            duration = float(range_plan["seconds"])
+        elif pov or (not stage and len(keys) == 1 and keys[0].source == "attach"):
             duration = float(app.video_pov_duration.get())
         elif app.project.is_playable_shot():
             duration = app.project.shot_duration()
@@ -700,6 +707,10 @@ class DollyApp:
         self.video_source = tk.StringVar(value="Camera path")
         self.video_pov_duration = tk.StringVar(value="10")
         self._pov_project = None
+        # "Use In/Out range" (B-12), mirrored with the controller's session flag.
+        self.export_loop_range = tk.BooleanVar(value=False)
+        self._take_range = None
+        self._fx_adopted_key = None
         self.video_fps = tk.StringVar(value="60")
         self.video_bitrate = tk.StringVar(value="20 Mbps")
         self.video_codec = tk.StringVar(value=CODEC_BY_KEY[DEFAULT_CODEC_KEY][0])
@@ -1424,6 +1435,57 @@ class DollyApp:
         self._update_export_camera_note()
         self._publish_native_editor_state()
 
+    def _export_loop_range_changed(self, _event=None):
+        """The desktop "Use In/Out range" check mirrors the controller's session flag."""
+        variable = getattr(self, "export_loop_range", None)
+        setter = getattr(self.controller, "set_export_loop_range", None)
+        if variable is None or not callable(setter):
+            return
+        try:
+            setter(bool(variable.get()))
+        except (ValueError, RuntimeError) as exc:
+            variable.set(False)
+            self.status_text.set(str(exc))
+        self._sync_export_loop_range()
+        self._publish_native_editor_state()
+
+    def _sync_export_loop_range(self):
+        """Show, enable and label the "Use In/Out range" row from the open replay."""
+        view = getattr(self, "export_view", None)
+        row = getattr(view, "video_range_row", None)
+        variable = getattr(self, "export_loop_range", None)
+        if row is None or variable is None:
+            return
+        from .editor_publication import demo_range_plan
+        from .demo_workspace import format_time
+        from .demo_loop import format_duration
+        plan = demo_range_plan(self)
+        visible = bool(plan.get("available"))
+        if getattr(self, "_range_row_visible", None) != visible:
+            self._range_row_visible = visible
+            row.set_visible(visible)
+        if not plan.get("available"):
+            if variable.get():
+                variable.set(False)
+            return
+        if variable.get() != bool(plan.get("on")):
+            variable.set(bool(plan.get("on")))
+        check = getattr(view, "video_range_check", None)
+        if check is not None:
+            check.state(["!disabled"] if plan.get("ok") else ["disabled"])
+        status = self.controller.demo_workspace_status()
+        rate = status.get("tick_rate") or getattr(self.project, "tick_rate", 64) or 64
+        if plan.get("ok"):
+            text = (f"{format_time(status['in_tick'] / rate)} – {format_time(status['out_tick'] / rate)}"
+                    f" · {format_duration(plan['seconds'])}")
+        else:
+            text = plan.get("reason", "")
+        if view.video_range_text.get() != text:
+            view.video_range_text.set(text)
+        combo = getattr(self, "video_pov_duration_combo", None)
+        if combo is not None:
+            combo.state(["disabled"] if plan.get("on") and plan.get("ok") else ["!disabled"])
+
     def _pov_duration_changed(self, _event=None):
         """Desktop Replay seconds: the in-game Export drawer follows at once."""
         self._publish_native_editor_state()
@@ -1893,7 +1955,9 @@ class DollyApp:
                 "Setting the replay loop", lambda: controller.set_replay_loop(enabled, in_tick, out_tick)),
             step=step,
             play_pause=lambda: self._submit("Toggling replay playback", controller.toggle_replay),
-            current_tick=lambda: controller.fast_replay_status().get("tick"),
+            current_tick=lambda: (controller.fast_replay_status().get("tick")
+                                  if controller.fast_replay_status().get("active")
+                                  else controller.status().get("tick")),
             seek_tick=lambda tick: self._submit("Jumping to bookmark",
                                                 lambda: controller.seek_replay_tick(int(tick))),
             add_marker=lambda tick, label: self._submit("Adding replay bookmark",
@@ -2038,11 +2102,23 @@ class DollyApp:
                    and self.video_source.get() == "Player POV")
             self._pov_project = None
             bone_project = None
+            # "Use In/Out range" (B-12): the take records the replay loop region once.
+            from .editor_publication import demo_range_plan
+            range_plan = {} if stage else demo_range_plan(self)
+            use_range = bool(range_plan.get("on"))
+            if use_range and not range_plan.get("ok"):
+                raise ValueError(range_plan.get("reason") or "The In/Out range cannot be exported.")
+            self._take_range = range_plan if use_range else None
             if not stage and not pov and len(self.project.keyframes) == 1 and self.project.keyframes[0].source == "attach":
                 from .bone_picker import timed_attachment
-                bone_project = timed_attachment(self.project, self.video_pov_duration.get())
+                bone_project = timed_attachment(
+                    self.project, range_plan["seconds"] if use_range else self.video_pov_duration.get())
+                if use_range:
+                    # The bone take starts with the replay sought to In.
+                    bone_project.start_tick = int(range_plan["start_tick"])
             if pov:
-                duration = float(self.video_pov_duration.get())
+                duration = (float(range_plan["seconds"]) if use_range
+                            else float(self.video_pov_duration.get()))
                 if not math.isfinite(duration) or not .1 <= duration <= 120:
                     raise ValueError("Choose a POV duration between 0.1 and 120 replay seconds.")
                 state = self.controller.status()
@@ -2051,6 +2127,8 @@ class DollyApp:
                                         or state.get("game_follow_active")):
                     raise ValueError("Choose Player POV, then select a hero with Follow, "
                                      "or press F9 to select a hero.")
+                if use_range:
+                    tick = int(range_plan["start_tick"])
                 self._pov_project = Project(name="Player POV", start_tick=int(tick),
                     confetti_enabled=self.project.confetti_enabled,
                     confetti_spawn_height=self.project.confetti_spawn_height,
@@ -2137,9 +2215,12 @@ class DollyApp:
         self._take_play_speed = speed
         self._take_stage_speed = speed if stage and not options.fixed_step else None
         tracker = getattr(self, "_take_progress", None)
+        take_range = getattr(self, "_take_range", None)
+        take_seconds = (take_range["seconds"] if take_range and take_range.get("source") == "path"
+                        and project is not None else project.duration if project is not None else None)
         if tracker is not None:
             tracker.begin(
-                capture_estimate.take_frames(project.duration, options.fps, options.speed,
+                capture_estimate.take_frames(take_seconds, options.fps, options.speed,
                                              options.fixed_step or stage)
                 if project is not None else None,
                 depth=getattr(options, "depth", False), depth_exr=getattr(options, "depth_exr", False),
@@ -2188,7 +2269,9 @@ class DollyApp:
             # refuses this request or desktop controls take focus during setup.
             focus_window(game_pid())
         game_executable = self.game_path.get() if game_audio or reconstructed else None
-        start_engine_seconds = (float(project.start_tick) / float(project.tick_rate)
+        take_start_time = (float(take_range["t0"])
+                           if take_range and take_range.get("source") == "path" else 0.0)
+        start_engine_seconds = (float(project.start_tick) / float(project.tick_rate) + take_start_time
                                 if project is not None else None)
         def start():
             if options.fixed_step and reconstructed and start_engine_seconds is None:
@@ -2210,6 +2293,7 @@ class DollyApp:
             try:
                 status = self.video_export.start(
                     options, project=project, frozen=frozen, pov=pov,
+                    start_time=take_start_time,
                     before_record=audio.start_movie if audio is not None else None)
             except BaseException:
                 if audio:
@@ -2364,7 +2448,10 @@ class DollyApp:
                 else:
                     stage_speed = getattr(self, "_take_stage_speed", None)
                     self._take_stage_speed = None
-                    self._play(started=started, speed=stage_speed)
+                    take_range = getattr(self, "_take_range", None)
+                    window = ((take_range["t0"], take_range["t1"])
+                              if take_range and take_range.get("source") == "path" else None)
+                    self._play(started=started, speed=stage_speed, window=window)
             elif state in ("failed", "cancelled", "completed", "idle"):
                 self._pending_auto_play = False
                 self._take_stage_speed = None
@@ -2374,6 +2461,7 @@ class DollyApp:
                 self._pending_capture or self._pending_combine)):
             self._bone_take_project = None
             self._take_stage_speed = None
+            self._take_range = None
 
     def _restore_scene_state(self, *, strict=False):
         errors = []
@@ -2554,9 +2642,13 @@ class DollyApp:
         self._take_playing_seen = False
         pov_project = getattr(self, "_pov_project", None)
         bone_project = copy.deepcopy(getattr(self, "_bone_take_project", None))
+        take_range = getattr(self, "_take_range", None)
+        take_start_time = (float(take_range["t0"])
+                           if (take_range and take_range.get("source") == "path"
+                               and pov_project is None and bone_project is None) else 0.0)
         return self.video_export.start(options, project=pov_project or bone_project or self._snapshot(),
                                        before_record=before_record, pov=pov_project is not None,
-                                       **start_options)
+                                       start_time=take_start_time, **start_options)
 
     def _player_layer_frames(self, base, *, project=None):
         """Preflight estimate; actual capture uses the completed color take's count."""
@@ -2564,7 +2656,13 @@ class DollyApp:
         project = project or getattr(self, "_pov_project", None) or self.project
         if project is None or not project.is_playable_shot():
             raise RuntimeError("The players layer needs a camera path so its frames match the color take.")
-        frames = int(math.ceil(project.shot_duration() * base.fps / base.speed - 1e-6))
+        take_range = getattr(self, "_take_range", None)
+        if (take_range and take_range.get("source") == "path"
+                and getattr(self, "_pov_project", None) is None):
+            duration = float(take_range["seconds"])
+        else:
+            duration = project.shot_duration()
+        frames = int(math.ceil(duration * base.fps / base.speed - 1e-6))
         if not player_layer.MIN_FRAMES <= frames <= player_layer.MAX_FRAMES:
             raise RuntimeError("The players layer supports %d..%d frames at %d FPS."
                                % (player_layer.MIN_FRAMES, player_layer.MAX_FRAMES, base.fps))
@@ -3334,16 +3432,64 @@ class DollyApp:
                 continue
             size = f"{entry.size_bytes / (1024 * 1024):.1f} MB"
             modified = _replay_modified(entry.modified_ns)
-            self.replay_tree.insert("", "end", iid=str(index), values=(entry.name, size, modified))
+            # One index lookup per row: no replay file is opened here.
+            badge = demo_workspace.lookup_badge(entry.name, entry.size_bytes) or ""
+            self.replay_tree.insert("", "end", iid=str(index), values=(entry.name, size, modified, badge))
             if str(entry.path) == selected_path:
                 self.replay_tree.selection_set(str(index))
             total += 1
+        if not self.replay_tree.selection():
+            view = getattr(self, "library_view", None)
+            if view is not None and hasattr(view, "show_workspace"):
+                view.show_workspace("", ())
         self.replay_summary.set(f"{total} replay{'s' if total != 1 else ''}" + (" matching your search" if search else ""))
 
     def _select_replay(self, _event=None):
         selection = self.replay_tree.selection()
         if selection:
             self.demo_path.set(str(self.replay_entries[int(selection[0])].path))
+            self._show_replay_workspace(selection[0])
+
+    def _show_replay_workspace(self, iid):
+        """Selecting a replay reads its real workspace on the worker (the key needs
+        the .dem fingerprint), repairs a stale index entry and fills the strip."""
+        view = getattr(self, "library_view", None)
+        try:
+            entry = self.replay_entries[int(iid)]
+        except (IndexError, ValueError, TypeError):
+            return
+        if view is None or not hasattr(view, "show_workspace"):
+            return
+
+        def read():
+            loaded = demo_workspace.repair_index(entry.path)
+            if loaded is None or loaded.state not in ("ok", "newer"):
+                return None
+            return demo_workspace.summary(loaded.workspace), list(loaded.workspace.recent_shots)
+
+        def shown(result):
+            if self.closed:
+                return
+            summary, shots = result or ("", [])
+            try:
+                if self.replay_tree.exists(iid):
+                    self.replay_tree.set(iid, "workspace", summary)
+                if self.replay_tree.selection() == (iid,):
+                    view.show_workspace(summary, shots)
+            except tk.TclError:
+                pass
+
+        if self.busy or self._submit("Reading replay workspace", read, shown) is False:
+            # The queue is busy: show the index's badge without the shots.
+            view.show_workspace(demo_workspace.lookup_badge(entry.name, entry.size_bytes) or "", ())
+
+    def _open_recent_demo_shot(self, path):
+        """A recent-shot chip: choose its replay, then open the shot (with the
+        usual unsaved-changes prompt)."""
+        if not self._allow_discard():
+            return
+        self._use_selected_replay()
+        DollyApp.open_path(self, path)
 
     def _use_selected_replay(self):
         self._select_replay()
@@ -3362,7 +3508,8 @@ class DollyApp:
         groups = {
             "Camera": ("capture", "replace", "play_path", "stop", "previous_view", "next_view",
                        "flight", "level_view"),
-            "Replay": ("play_pause", "seek_back", "seek_forward"),
+            # B-12 adds the loop region and bookmark shortcuts to the Replay group.
+            "Replay": ("play_pause", "seek_back", "seek_forward") + REPLAY_LOOP_ACTIONS,
             "Interface": ("panel", "game_ui", "framing_grid", "object_picker", "reshade"),
             "Movement": ACTION_ORDER[12:],
             # The Scene Builder tab's rebindable viewport transforms and Studio controls.
@@ -5381,6 +5528,53 @@ class DollyApp:
             return 100
         return 250
 
+    def _classic_loop_poll(self):
+        """The classic replay loop (no Fast Replay Engine): seek back to In
+        once the observed tick passes Out (``DemoWorkspaceMixin``)."""
+        controller = self.controller
+        step = getattr(controller, "classic_loop_step", None)
+        if not callable(step):
+            return
+        try:
+            jump = step(time.monotonic(), busy=bool(self.busy),
+                        attach_preview=bool(getattr(self, "preview_attach", False)))
+        except Exception:  # noqa: BLE001 - a missed loop poll waits for the next one
+            LOG.debug("Classic loop poll failed", exc_info=True)
+            return
+        if jump:
+            self._submit("Looping replay", controller.classic_loop_jump)
+
+    def _adopt_demo_fx_filter(self):
+        """An untitled, clean, keyless shot with the default FX filter adopts the
+        open replay's remembered filter (no dirty mark, no Undo step)."""
+        controller = self.controller
+        status_fn = getattr(controller, "demo_workspace_status", None)
+        get_fx = getattr(controller, "demo_workspace_fx_filter", None)
+        if not callable(status_fn) or not callable(get_fx):
+            return False
+        try:
+            status = status_fn()
+        except Exception:  # noqa: BLE001 - adoption is a convenience only
+            return False
+        key = status.get("key") if status.get("available") else None
+        if key is None:
+            self._fx_adopted_key = None
+            return False
+        if key == getattr(self, "_fx_adopted_key", None):
+            return False
+        self._fx_adopted_key = key
+        from .fx_filter import FX_FILTER_DEFAULT
+        project = self.project
+        fx = get_fx()
+        if (fx is None or fx == FX_FILTER_DEFAULT or self.file_path is not None or self.dirty
+                or project.keyframes or getattr(project, "fx_filter", FX_FILTER_DEFAULT) != FX_FILTER_DEFAULT):
+            return False
+        self.project = replace(project, fx_filter=fx)
+        history = getattr(self, "shot_history", None)
+        if history is not None:
+            history.reset(self.project)
+        return True
+
     def _poll_once(self):
         if self.closed:
             return
@@ -5434,6 +5628,10 @@ class DollyApp:
             status = self.controller.status()
             self._handle_game_exit(status)
             self.playing = bool(status.get("playing"))
+            if status.get("connected") and not self.busy:
+                self._classic_loop_poll()
+            self._adopt_demo_fx_filter()
+            self._sync_export_loop_range()
             was_connected = bool(getattr(self, "_poll_connected", False))
             connected = bool(status.get("connected"))
             self._poll_connected = connected
@@ -7087,8 +7285,11 @@ class DollyApp:
         self._submit("Applying playback speed",
                      lambda: self.controller.set_playback_speed(speed))
 
-    def _play(self, *, project=None, started=None, speed=None):
+    def _play(self, *, project=None, started=None, speed=None, window=None):
+        """Play the shot; ``window`` ``(t0, t1)`` records only that part
+        ("Use In/Out range" on a camera path)."""
         chosen_speed = speed
+        start_time, end_time = (float(window[0]), float(window[1])) if window else (0.0, None)
 
         def operation():
             # One last chance to repair a shot authored at another replay rate
@@ -7110,11 +7311,12 @@ class DollyApp:
                 raise ValueError("Choose a playback update rate of 30, 60, or 120.")
             smoothing = self.smoothing.get().lower()
             smoothing_window(smoothing)
+            options = {"end": end_time} if end_time is not None else {}
             submitted = self._submit("Starting shot playback", lambda: self.controller.play(
-                playback_project, time=0.0, speed=speed, rate=rate, frozen=frozen, hide_hud=hide_hud,
-                smoothing=smoothing), started)
+                playback_project, time=start_time, speed=speed, rate=rate, frozen=frozen, hide_hud=hide_hud,
+                smoothing=smoothing, **options), started)
             if submitted:
-                self._set_time(0.0)
+                self._set_time(start_time)
         self._guard("Play shot", operation)
 
     def _slide(self, value):
@@ -7512,6 +7714,8 @@ class DollyApp:
         self.file_path = None
         self.dirty = False
         self._session_origin = None
+        # A New shot with a replay open adopts the replay's remembered FX filter.
+        self._fx_adopted_key = None
         self._refresh_project()
         self._set_time(0)
 
@@ -7563,6 +7767,7 @@ class DollyApp:
             else:
                 self.status_text.set(f"Opened {Path(path).name}.")
             LOG.info("Opened camera shot: %s", path)
+            DollyApp._link_opened_shot_to_demo(self, path, project)
             self._offer_replay_tick_rate()
         self._guard("Open shot", operation)
 
@@ -7607,6 +7812,20 @@ class DollyApp:
             return False
         finally:
             self._saving_shot = False
+
+    def _link_opened_shot_to_demo(self, path, project):
+        """An opened shot anchored inside the open replay joins its recent shots."""
+        status_fn = getattr(getattr(self, "controller", None), "demo_workspace_status", None)
+        try:
+            status = status_fn() if callable(status_fn) else {}
+        except Exception:  # noqa: BLE001 - best effort
+            return
+        if not isinstance(status, dict) or not status.get("available"):
+            return
+        start = getattr(project, "start_tick", 0) or 0
+        total = status.get("total_ticks")
+        if start > 0 and (total is None or start < total):
+            DollyApp._link_saved_shot_to_demo(self, path)
 
     def _link_saved_shot_to_demo(self, path):
         """Remember a saved shot in the open replay's workspace sidecar (best effort)."""

@@ -88,7 +88,9 @@ block, DLYANM01, in its own 64 KiB Anim page right after the rig page
 (``SCENE_ANIM_OFFSET`` = 2 MiB + 106,496). The 8 KiB waveform
 page (DLYWAV01) and the 4 KiB Stage Collab page (DLYPER01,
 ``SCENE_COLLAB_OFFSET``) follow it, then the 16 KiB live FX filter page
-(DLYFXF01, ``SCENE_FX_FILTER_OFFSET``). ``native_bridge.MAPPING_BYTES`` equals
+(DLYFXF01, ``SCENE_FX_FILTER_OFFSET``), whose unused tail holds the replay
+loop / bookmark block (DLYDWS01, ``SCENE_DEMO_WORKSPACE_OFFSET``).
+``native_bridge.MAPPING_BYTES`` equals
 ``SCENE_FX_FILTER_MAPPING_BYTES`` (2,297,856) and the C++ ``dolly_protocol.hpp``
 ``kMappingBytes``.
 """
@@ -232,6 +234,13 @@ SCENE_FX_FILTER_OFFSET = SCENE_COLLAB_MAPPING_BYTES           # 2281472
 SCENE_FX_FILTER_PAGE_BYTES = 16384
 SCENE_FX_FILTER_MAPPING_BYTES = SCENE_FX_FILTER_OFFSET + SCENE_FX_FILTER_PAGE_BYTES
 assert SCENE_FX_FILTER_OFFSET == 2281472 and SCENE_FX_FILTER_MAPPING_BYTES == 2297856
+# The B-12 replay loop / bookmark block (DLYDWS01, 1,360 bytes,
+# ``demo_workspace_wire.pack``) lives in the unused tail of the FX filter page
+# (DLYFXF01 uses 13,104 of its 16,384 bytes), so the mapping does not grow.
+SCENE_DEMO_WORKSPACE_OFFSET = SCENE_FX_FILTER_OFFSET + 13312  # 2294784
+SCENE_DEMO_WORKSPACE_BYTES = 1360
+assert SCENE_DEMO_WORKSPACE_OFFSET == 2294784
+assert SCENE_DEMO_WORKSPACE_OFFSET + SCENE_DEMO_WORKSPACE_BYTES <= SCENE_FX_FILTER_MAPPING_BYTES
 
 
 def object_payload_bytes() -> int:

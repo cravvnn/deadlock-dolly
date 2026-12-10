@@ -1,13 +1,15 @@
 """Unit tests for Wave 1 closeout (B-02, B-03, B-07) and B-12 per-demo sidecar."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from dolly import cinema, controller, demo_sidecar, editor_dispatch, editor_wire, layer_modes, media_wire, video_export
+from dolly import (cinema, controller, demo_sidecar, demo_workspace, editor_dispatch, editor_wire, layer_modes,
+                   media_wire, video_export)
 
 
 class ExposureControlTests(unittest.TestCase):
@@ -268,12 +270,25 @@ class PovDurationTests(unittest.TestCase):
         self.assertIn("without a camera path", export_page.POV_HINT)
 
 
-class NativeF9HandoffSidecarTests(unittest.TestCase):
-    def test_handoff_keeps_bookmarks_and_notes_beside_the_dem(self):
+class _WorkspaceDir:
+    """Keep replay workspaces in a temporary folder (never the user's APPDATA)."""
+
+    def setUp(self):
+        self._ws_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._ws_tmp.cleanup)
+        patcher = patch.object(demo_workspace, "workspace_dir", lambda: Path(self._ws_tmp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        demo_workspace._INDEX_CACHE.clear()
+
+
+class NativeF9HandoffSidecarTests(_WorkspaceDir, unittest.TestCase):
+    def test_handoff_keeps_bookmarks_and_notes_in_the_workspace(self):
+        from dolly.demo_loop import DemoWorkspaceMixin
         from dolly.fast_replay_control import FastReplayMixin
         import threading
 
-        class StubCtrl(FastReplayMixin):
+        class StubCtrl(DemoWorkspaceMixin, FastReplayMixin):
             def __init__(self, demo_path):
                 self._demo = demo_path
                 self._demo_workspace = None
@@ -330,16 +345,21 @@ class NativeF9HandoffSidecarTests(unittest.TestCase):
             ctrl = StubCtrl(demo)
             ctrl._load_demo_workspace(ctrl._fast)
             ctrl.add_demo_marker(4000, "Team fight")
-            ctrl._demo_workspace = demo_sidecar.with_notes(ctrl._demo_workspace, "watch the flank")
+            ctrl.set_demo_notes("watch the flank")
+            ctrl.messages.clear()
             result = ctrl.handoff_to_native_f9()
             self.assertEqual(result["tick"], 4321)
             self.assertEqual(ctrl.messages[0], "Opening Native F9 at tick 4,321…")
             self.assertEqual(ctrl.loads, [(False, False)])
             self.assertEqual(ctrl._demo, demo)
             self.assertEqual(ctrl.requests, ["demo_pause", "seek 4321"])
-            saved = demo_sidecar.load(demo)
+            # The workspace stays open across the handoff and is saved outside the
+            # replays folder, which holds only the .dem.
+            self.assertIsNotNone(ctrl._ws)
+            saved = demo_workspace.load(demo).workspace
             self.assertEqual([(m.tick, m.label) for m in saved.markers], [(4000, "Team fight")])
             self.assertEqual(saved.notes, "watch the flank")
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["match_789.dem"])
             self.assertTrue(ctrl.fast_replay_status()["classic_f9"])
 
 
@@ -400,36 +420,26 @@ class SocialSafeGuideTests(unittest.TestCase):
         self.assertEqual(published, [True])
 
 
-class DemoSidecarTests(unittest.TestCase):
-    def test_atomic_save_load_without_touching_demo(self):
+class DemoSidecarTests(_WorkspaceDir, unittest.TestCase):
+    """The pre-B-12 ``<demo>.dolly-demo.json`` is only read, then imported."""
+
+    LEGACY = {"format": "deadlock-dolly-demo-workspace", "version": 1, "loop_enabled": True,
+              "loop_in": 1200, "loop_out": 2400, "hide_mask": 2,
+              "markers": [{"tick": 1800, "label": "Teamfight ult"}, {"tick": 900, "label": "Intro pan"}],
+              "notes": "Midtown mid-boss push", "hero_renames": {},
+              "linked_shots": [r"C:\shots\midboss.json"]}
+
+    def test_legacy_reader_is_lenient_and_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             demo = Path(tmp) / "match_123.dem"
-            original_bytes = b"PBDEMS2\x00original-replay-data"
-            demo.write_bytes(original_bytes)
-
-            from dolly.fast_replay import FILTER_MASK
-            mask = FILTER_MASK
-            ws = demo_sidecar.DemoWorkspace(loop_enabled=True, loop_in=1200, loop_out=2400, hide_mask=mask)
-            ws = demo_sidecar.with_marker(ws, 1800, "Teamfight ult")
-            ws = demo_sidecar.with_marker(ws, 900, "Intro pan")
-            ws = demo_sidecar.with_notes(ws, "Midtown mid-boss push\nCheck Abram angle")
-            ws = demo_sidecar.with_linked_shot(ws, r"C:\shots\midboss.json")
-
-            saved_path = demo_sidecar.save(demo, ws)
-            self.assertEqual(saved_path, demo_sidecar.sidecar_path(demo))
-            self.assertEqual(demo.read_bytes(), original_bytes)
-
+            demo.write_bytes(b"PBDEMS2\x00original-replay-data")
+            demo_sidecar.sidecar_path(demo).write_text(json.dumps(self.LEGACY), encoding="utf-8")
             loaded = demo_sidecar.load(demo)
-            self.assertEqual(loaded.loop_enabled, True)
-            self.assertEqual((loaded.loop_in, loaded.loop_out), (1200, 2400))
-            self.assertEqual(loaded.hide_mask, mask)
+            self.assertIsInstance(loaded, demo_sidecar.LegacyWorkspace)
+            self.assertEqual((loaded.loop_in, loaded.loop_out, loaded.loop_enabled), (1200, 2400, True))
             self.assertEqual([m.tick for m in loaded.markers], [900, 1800])
-            self.assertEqual([m.label for m in loaded.markers], ["Intro pan", "Teamfight ult"])
-            self.assertIn("Midtown mid-boss push", loaded.notes)
-            self.assertEqual(loaded.linked_shots, (r"C:\shots\midboss.json",))
-
-            ws2 = demo_sidecar.without_marker(loaded, 900)
-            self.assertEqual([m.tick for m in ws2.markers], [1800])
+            self.assertFalse(hasattr(demo_sidecar, "save"))
+            self.assertFalse(hasattr(demo_sidecar, "with_marker"))
 
     def test_corrupt_or_missing_sidecar_returns_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -439,14 +449,31 @@ class DemoSidecarTests(unittest.TestCase):
             demo_sidecar.sidecar_path(demo).write_text("{not json", encoding="utf-8")
             self.assertTrue(demo_sidecar.load(demo).is_empty())
 
+    def test_legacy_sidecar_is_imported_then_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = Path(tmp) / "match_123.dem"
+            original = b"PBDEMS2\x00original-replay-data"
+            demo.write_bytes(original)
+            demo_sidecar.sidecar_path(demo).write_text(json.dumps(self.LEGACY), encoding="utf-8")
+            loaded = demo_workspace.load(demo)
+            ws = loaded.workspace
+            self.assertEqual(loaded.state, "ok")
+            self.assertEqual((ws.loop_in, ws.loop_out, ws.loop_enabled), (1200, 2400, True))
+            self.assertEqual([(m.tick, m.label, m.color) for m in ws.markers],
+                             [(900, "Intro pan", 0), (1800, "Teamfight ult", 0)])
+            self.assertEqual(ws.recent_shots, (r"C:\shots\midboss.json",))
+            self.assertEqual(demo.read_bytes(), original)
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["match_123.dem"])
+            self.assertTrue(demo_workspace.workspace_path(loaded.key).is_file())
+
     def test_set_demo_notes_persists_cleanly_after_fast_replay_closes(self):
+        from dolly.demo_loop import DemoWorkspaceMixin
         from dolly.fast_replay_control import FastReplayMixin
 
-        class StubCtrl(FastReplayMixin):
+        class StubCtrl(DemoWorkspaceMixin, FastReplayMixin):
             def __init__(self, demo_path):
                 self._demo = demo_path
                 self._fast = None
-                self._demo_workspace = None
                 self._startup_evidence = {}
                 self.fast_replay_enabled = True
                 self._stage_map = None
@@ -455,14 +482,15 @@ class DemoSidecarTests(unittest.TestCase):
             demo = Path(tmp) / "match_456.dem"
             demo.write_bytes(b"PBDEMS2")
             ctrl = StubCtrl(demo)
-            ctrl._load_demo_workspace(SimpleNamespace(set_filter=lambda _m: None, set_loop=lambda *_a: None))
-            # Simulate stream teardown before the panel's deactivation notes flush runs.
+            ctrl._load_demo_workspace(SimpleNamespace(set_filter=lambda _m: None, set_loop=lambda *_a: None,
+                                                      attached=True, loop=(False, 0, 0), info={}))
+            # Stream teardown keeps the workspace: the panel's notes flush still lands.
             ctrl._close_fast_replay()
             ctrl._demo = None
             status = ctrl.set_demo_notes("Saved right on game exit")
             self.assertFalse(status["active"])
-            reloaded = demo_sidecar.load(demo)
-            self.assertEqual(reloaded.notes, "Saved right on game exit")
+            self.assertEqual(demo_workspace.load(demo).workspace.notes, "Saved right on game exit")
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["match_456.dem"])
 
 
 if __name__ == "__main__":

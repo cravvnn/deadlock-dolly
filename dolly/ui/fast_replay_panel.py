@@ -217,10 +217,14 @@ class FastReplayPanel:
             check.pack(side="left", padx=(dp(4), dp(18)))
             self.filters[key] = variable
             self._controls.append(check)
+        # The transport and entity filters need the live stream; the loop,
+        # bookmarks and notes (the replay workspace) also work on a classic replay.
+        self._stream_control_count = len(self._controls)
 
         self.loop_enabled = tk.BooleanVar(window, value=False)
-        self.loop_in = tk.StringVar(window, value="0")
-        self.loop_out = tk.StringVar(window, value="0")
+        # Empty while a loop point is unset.
+        self.loop_in = tk.StringVar(window, value="")
+        self.loop_out = tk.StringVar(window, value="")
         loop = tk.Frame(card, background=panel)
         loop.grid(row=4, column=0, sticky="w", pady=(dp(12), 0))
         label(loop, "Loop", width=5, anchor="w").pack(side="left")
@@ -305,6 +309,7 @@ class FastReplayPanel:
         self.notes_text.bind("<FocusOut>", lambda _event: self._save_notes())
         self._last_notes = ""
         self._active = None
+        self._editable = None
         self._fit()
         self.refresh({"active": False})
 
@@ -345,11 +350,13 @@ class FastReplayPanel:
         self._run("Entity filters", self.actions.set_filter, filter_mask(values))
 
     def _loop_values(self):
-        return (bool(self.loop_enabled.get()), parse_tick(self.loop_in.get(), "Loop In"),
-                parse_tick(self.loop_out.get(), "Loop Out"))
+        def tick(text, label):
+            return 0 if not str(text).strip() else parse_tick(text, label)
+        return (bool(self.loop_enabled.get()), tick(self.loop_in.get(), "Loop In"),
+                tick(self.loop_out.get(), "Loop Out"))
 
     def _loop_changed(self):
-        if not self._active:
+        if not self._editable:
             return
         try:
             enabled, in_tick, out_tick = self._loop_values()
@@ -370,7 +377,7 @@ class FastReplayPanel:
             self._loop_changed()
 
     def _add_marker(self):
-        if not self._active or self.actions.add_marker is None:
+        if not self._editable or self.actions.add_marker is None:
             return
         tick = self._run("Bookmark", self.actions.current_tick)
         if tick is None:
@@ -401,7 +408,7 @@ class FastReplayPanel:
         self._run("Remove bookmark", self.actions.remove_marker, tick)
 
     def _save_notes(self):
-        if self.actions.save_notes is None or not self._active:
+        if self.actions.save_notes is None or not self._editable:
             return
         text = self.notes_text.get("1.0", "end-1c")
         if text != self._last_notes:
@@ -457,20 +464,22 @@ class FastReplayPanel:
         self._set_dot(tone)
         if self._playback_tag.cget("text") != tag:
             self._playback_tag.configure(text=tag)
-        if active != self._active:
-            if not active:
-                if self._active:
+        editable = active or bool(status.get("workspace"))
+        if active != self._active or editable != self._editable:
+            if not editable:
+                if self._editable:
                     # Flush unsaved notes while the replay still accepts them.
                     self._save_notes()
                 self._clear_workspace()
-            self._active = active
-            for control in self._controls:
-                control.state(["!disabled"] if active else ["disabled"])
-            self.marker_list.configure(state="normal" if active else "disabled")
-            self.notes_text.configure(state="normal" if active else "disabled",
-                                      fg=ui_theme.TOKENS["text" if active else "dim"])
+            self._active, self._editable = active, editable
+            for index, control in enumerate(self._controls):
+                on = active if index < self._stream_control_count else editable
+                control.state(["!disabled"] if on else ["disabled"])
+            self.marker_list.configure(state="normal" if editable else "disabled")
+            self.notes_text.configure(state="normal" if editable else "disabled",
+                                      fg=ui_theme.TOKENS["text" if editable else "dim"])
             if self._marker_placeholder is not None:
-                if not active:
+                if not editable:
                     self._marker_placeholder.place_forget()
                 elif not self.marker_label.get() and self._focused() is not self._mark_entry:
                     self._marker_placeholder.place(x=px(self.scale, 13), rely=.5, anchor="w")
@@ -479,6 +488,7 @@ class FastReplayPanel:
             for key, bit, _label in FILTERS:
                 if self.filters[key].get() != bool(mask & bit):
                     self.filters[key].set(bool(mask & bit))
+        if editable:
             if self.loop_enabled.get() != bool(status.get("loop_enabled")):
                 self.loop_enabled.set(bool(status.get("loop_enabled")))
             loop_on = bool(status.get("loop_enabled"))
@@ -486,14 +496,14 @@ class FastReplayPanel:
             loop_out = status.get("loop_out")
             synced_in, synced_out = self._synced_loop
             focused = self._focused()
-            if (loop_in is not None and str(int(loop_in)) != self.loop_in.get()
-                    and focused not in self._loop_entries
+            shown_in = "" if loop_in is None else str(int(loop_in))
+            shown_out = "" if loop_out is None else str(int(loop_out))
+            if (shown_in != self.loop_in.get() and focused not in self._loop_entries
                     and (loop_on or loop_in != synced_in)):
-                self.loop_in.set(str(int(loop_in)))
-            if (loop_out is not None and str(int(loop_out)) != self.loop_out.get()
-                    and focused not in self._loop_entries
+                self.loop_in.set(shown_in)
+            if (shown_out != self.loop_out.get() and focused not in self._loop_entries
                     and (loop_on or loop_out != synced_out)):
-                self.loop_out.set(str(int(loop_out)))
+                self.loop_out.set(shown_out)
             self._synced_loop = (loop_in, loop_out)
             markers = list(status.get("markers") or [])
             if markers != self._markers:
