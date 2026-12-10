@@ -189,11 +189,53 @@ double export_source_seconds(const EditorSnapshot& s) noexcept {
     }
     return s.camera_count >= 2 ? s.duration : 0.0;
 }
+// Output video seconds of the take the current Export settings would record; 0
+// when unknown (free camera). Mirrors desktop take_estimate_text(), including
+// B-10 speed curves and B-12 camera-path ranges.
+double export_curved_output_seconds(const EditorSnapshot& s) noexcept {
+    if (!s.stage && (s.video_pov || (s.camera_count == 1 && s.attach_selected)))
+        return -1.0;
+    if (s.camera_count < 2)
+        return -1.0;
+    try {
+        const auto timing = editor_shot_timing_snapshot();
+        if (!timing || timing->keys.empty())
+            return -1.0;
+        const double shot = std::max(timing->shot_duration, double(s.duration));
+        if (!(shot > 0.0))
+            return -1.0;
+        const double gain = (s.video_fixed_step || s.stage) && s.video_speed > 0 &&
+                                    std::isfinite(s.video_speed)
+                                ? s.video_speed
+                                : 1.0;
+        speed_curve::Map map;
+        if (!map.compile(timing->keys.data(), timing->keys.size(), shot, gain))
+            return -1.0;
+        if (!s.stage) {
+            if (const auto ws = editor_demo_workspace_snapshot();
+                ws && ws->available() && ws->complete() && ws->range_on() && ws->range_ok()) {
+                EditorLiteReplayInfo info{};
+                if (editor_lite_replay_info(info) && info.tick_rate > 1.0 &&
+                    std::isfinite(info.tick_rate)) {
+                    const double base = double(info.start_tick) / info.tick_rate;
+                    const double t0 = std::clamp(double(ws->in_tick) / info.tick_rate - base, 0.0, shot);
+                    const double t1 = std::clamp(double(ws->out_tick) / info.tick_rate - base, t0, shot);
+                    return std::max(0.0, map.out_time(t1) - map.out_time(t0));
+                }
+            }
+        }
+        return map.out_duration();
+    } catch (...) {
+        return -1.0;
+    }
+}
 // Frames of the take the current Export settings would record; 0 when its
 // length is unknown (a free-camera take). Same rule as the desktop estimate.
 // A live stage records its camera path only, and plays a real-time take at
 // Export speed too (dolly/gui.py stage_take_speed).
 std::uint64_t export_take_frames(const EditorSnapshot& s) noexcept {
+    if (const double curved = export_curved_output_seconds(s); curved >= 0.0)
+        return estimate::take_frames(curved, s.video_fps, 1.0, false);
     return estimate::take_frames(export_source_seconds(s), s.video_fps, s.video_speed,
                                  s.video_fixed_step || s.stage);
 }
@@ -207,6 +249,8 @@ void two_line_text(const std::string& text, const ImVec4& color) {
         k::VGap(32 - used);
 }
 double export_take_seconds(const EditorSnapshot& s) noexcept {
+    if (const double curved = export_curved_output_seconds(s); curved >= 0.0)
+        return curved;
     return estimate::video_seconds(export_source_seconds(s), s.video_speed,
                                    s.video_fixed_step || s.stage);
 }

@@ -6022,7 +6022,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._check_position_cancelled()
                 # The paused view is verified; pace the engine for the export
                 # before the authored path takes over.
-                self.resume_export_timing()
+                if speed_map is not None:
+                    self.resume_export_timing(rate_speed=round(speed_map.speed_at(start), 4))
+                else:
+                    self.resume_export_timing()
                 command = self._position_commands(frame)
                 if native is not None:
                     # The whole shot is published once. HOLD must be acknowledged

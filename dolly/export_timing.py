@@ -173,8 +173,8 @@ class ExportTimingMixin:
         names = ("host_framerate", "r_wait_on_present") + (("snd_mute_losefocus",) if stage else ())
         snapshot = {name: float(read_cvar_value(name, self._request(name))) for name in names}
         with timing_lock(self):
-            self._export_timing = {"fps": fps, "speed": speed, "sub_steps": sub_steps,
-                                   "restore": snapshot, "pending": True}
+            self._export_timing = {"fps": fps, "speed": speed, "rate_speed": effective_speed,
+                                   "sub_steps": sub_steps, "restore": snapshot, "pending": True}
         try:
             # A live stage advances the whole world by speed / fps per frame;
             # there is no replay timescale, and its audio must keep playing
@@ -278,7 +278,7 @@ class ExportTimingMixin:
                 self._publish_stage_fixed_step(state["fps"], required=False)
             raise
 
-    def resume_export_timing(self):
+    def resume_export_timing(self, *, rate_speed=None):
         state = getattr(self, "_export_timing", None)
         if state is None or not state.get("suspended"):
             return
@@ -286,9 +286,11 @@ class ExportTimingMixin:
             raise RuntimeError("Restore the previous export timing before continuing playback.")
         if not console_connected(self._console) or not self._alive():
             return
-        engine_fps = shutter.engine_fps(state["fps"], state["speed"], state.get("sub_steps", 1))
+        effective_speed = (float(rate_speed) if rate_speed is not None
+                           else float(state.get("rate_speed", state["speed"])))
+        engine_fps = shutter.engine_fps(state["fps"], effective_speed, state.get("sub_steps", 1))
         self._request(f"host_framerate {numeric(engine_fps)}; r_wait_on_present 1"
-                      + ("" if _stage_session(self) else f"; demo_timescale {numeric(state['speed'])}"))
+                      + ("" if _stage_session(self) else f"; demo_timescale {numeric(effective_speed)}"))
         actual = read_cvar_value("host_framerate", self._request("host_framerate"))
         synchronized = read_cvar_value("r_wait_on_present", self._request("r_wait_on_present"))
         if not math.isclose(actual, engine_fps, rel_tol=1e-6) or synchronized != 1:

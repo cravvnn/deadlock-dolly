@@ -473,7 +473,13 @@ class StageTakeTests(unittest.TestCase):
                 export.start(options, project=project)
                 self.assertEqual(console.values["host_framerate"], 3840)
                 self.assertEqual(controller._export_timing["speed"], 1.0)
+                self.assertEqual(controller._export_timing["rate_speed"], 2.0)
                 self.assertEqual(controller._export_timing["sub_steps"], 128)
+                # Suspend & resume must preserve rate_speed (3840, not 7680).
+                controller.suspend_export_timing()
+                self.assertEqual(console.values["host_framerate"], 0)
+                controller.resume_export_timing()
+                self.assertEqual(console.values["host_framerate"], 3840)
                 export.stop()
 
 

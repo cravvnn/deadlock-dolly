@@ -282,6 +282,8 @@ void clear_cached_plate(const Session* finished) noexcept {
         return;
     cached.plate.store(static_cast<std::uint8_t>(Plate::Unspecified), std::memory_order_release);
     cached.clean_world_plate.store(false, std::memory_order_release);
+    cached.fixed_step.store(false, std::memory_order_release);
+    cached.fps.store(0, std::memory_order_release);
     cached.shutter_samples.store(1, std::memory_order_release);
     cached.shutter_sub_steps.store(1, std::memory_order_release);
     cached.shutter_sharp.store(0, std::memory_order_release);
@@ -2057,7 +2059,8 @@ double learned_capture_rate(bool depth, bool depth_exr) noexcept {
 bool wants_fixed_step() noexcept {
     std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
     if (lock.owns_lock()) {
-        const bool wanted = current && current->fixed_step;
+        const bool wanted =
+            current && !current->done.load(std::memory_order_acquire) && current->fixed_step;
         cached.fixed_step.store(wanted, std::memory_order_release);
         return wanted;
     }
