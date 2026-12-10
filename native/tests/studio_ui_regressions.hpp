@@ -1,6 +1,7 @@
 #pragma once
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_post_fx_wire.hpp"
+#include "dolly_fx_filter_wire.hpp"
 // The Unified Studio overlay at one resolution (WARP proof captures when
 // `output` is set): every card is a Kara surface that hugs its content.
 //  - + Library: Kara's asset browser at its real 378 px column, no second
@@ -30,6 +31,85 @@ static ::post_fx::Settings test_post_fx_active() {
     p.warp = ::post_fx::kWarpPanini;
     p.values[::post_fx::kWarpStrength] = 0.55f;
     return p;
+}
+
+// A Live FX filter list as the publisher writes it (DLYFXF01): replay systems
+// around a teamfight, or the Stage's placed cues. Headshot is muted.
+static std::shared_ptr<const ::fx_filter::Snapshot> test_fx_filter(bool stage,
+                                                                    bool hide_all = false) {
+    struct Row {
+        std::uint64_t hash;
+        std::uint8_t category, flags;
+        std::uint16_t instances;
+        const char *path, *name, *owner;
+    };
+    namespace fx = ::fx_filter;
+    static const Row replay[]{
+        {0x8db03fa97c3b43ddull, fx::kAbilities, fx::kItemEmitting, 3,
+         "particles/abilities/kelvin/ice_beam_dmg.vpcf", "Ice Beam Dmg", "Kelvin"},
+        {0x2b6ecfac619c1c2eull, fx::kCombat, fx::kItemEmitting, 6,
+         "particles/weapon_fx/trooper/trooper_muzzle_flash.vpcf", "Muzzle Flash", "Trooper"},
+        {0x7645af4f3cbadb29ull, fx::kAbilities, fx::kItemEmitting, 1,
+         "particles/abilities/seven/seven_storm_cloud.vpcf", "Storm Cloud", "Seven"},
+        {0x82c84e544b1ab301ull, fx::kWorld, fx::kItemEmitting, 2,
+         "particles/generic/sprint.vpcf", "Sprint", "World"},
+        {0x5636d1a1b37609e7ull, fx::kCombat, fx::kItemEmitting, 4,
+         "particles/impact_glass.vpcf", "Impact Glass", "Combat"},
+        {0x6fb00b4ffb416d04ull, fx::kCombat, fx::kItemHidden, 1,
+         "particles/generic/headshot.vpcf", "Headshot", "Combat"},
+        {0xf6558e8d15c9278aull, fx::kAbilities, 0, 1,
+         "particles/upgrades/mystical_piano_hit.vpcf", "Mystical Piano Hit", "Abilities"},
+        {0x6fc231bc160f6595ull, fx::kWorld, 0, 1,
+         "particles/trooper/trooper_death_sn.vpcf", "Death Sn", "Trooper"},
+        {0x7dc56c7b53b8d9d9ull, fx::kWorld, 0, 1,
+         "particles/npc/neutrals/generic_neutral/neutral_ambient.vpcf", "Neutral Ambient", "NPC"},
+    };
+    static const Row cues[]{
+        {0x5755985a185c1aceull, fx::kWorld, fx::kItemEmitting, 2,
+         "particles/environment/creep_campfire.vpcf", "Creep Campfire", "Stage"},
+        {0x8db03fa97c3b43ddull, fx::kAbilities, fx::kItemEmitting, 1,
+         "particles/abilities/kelvin/ice_beam_dmg.vpcf", "Ice Beam Dmg", "Kelvin"},
+        {0x6fb00b4ffb416d04ull, fx::kCombat, fx::kItemHidden, 1,
+         "particles/generic/headshot.vpcf", "Headshot", "Stage"},
+        {0x7645af4f3cbadb29ull, fx::kAbilities, 0, 1,
+         "particles/abilities/seven/seven_storm_cloud.vpcf", "Storm Cloud", "Stage"},
+    };
+    auto snap = std::make_shared<fx::Snapshot>();
+    const Row* rows = stage ? cues : replay;
+    const std::uint32_t count = stage ? std::uint32_t(std::size(cues))
+                                      : std::uint32_t(std::size(replay));
+    for (std::uint32_t i = 0; i < count; ++i) {
+        auto& it = snap->items[i];
+        it.hash = rows[i].hash;
+        it.category = rows[i].category;
+        it.flags = rows[i].flags;
+        it.instances = rows[i].instances;
+        fx::copy_text(it.path, rows[i].path);
+        fx::copy_text(it.name, rows[i].name);
+        fx::copy_text(it.owner, rows[i].owner);
+        snap->live += it.emitting() ? 1u : 0u;
+        snap->hidden += it.hidden() ? 1u : 0u;
+    }
+    snap->count = count;
+    snap->sequence = 2;
+    snap->revision = 1;
+    snap->tick = stage ? 4200 : 41260;
+    snap->key = 'V';
+    snap->flags = fx::kFlagAvailable | (stage ? fx::kFlagStage : 0u) |
+                  (hide_all ? fx::kFlagHideAll : 0u);
+    return snap;
+}
+
+// Clicks a list row's Solo pill or mute eye (screen px from the published well rect).
+static ImVec2 fx_filter_row_control(const ImVec4& well, float s, unsigned row, bool eye,
+                                    bool scrolls) {
+    const float pad = 4.0f * s;
+    const float right = well.z - pad - (scrolls ? 10.0f * s : 0.0f);
+    const float cy = well.y + pad + row * 40.0f * s + 19.0f * s;
+    const float eye_x = right - 28.0f * s;
+    if (eye)
+        return ImVec2(eye_x + 12.0f * s, cy);
+    return ImVec2(eye_x - 6.0f * s - 12.0f * s, cy);
 }
 
 static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920, 1080),
@@ -556,6 +636,123 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
     settle(2);
     require(!panel.studio_palette_open(), "Studio: escape_rail_drawers did not close Quick Search");
 
+    // 10b. Stage FX filter card: plain V toggles it, Quick Search opens it, Escape
+    //      closes it; a Viewer, playback and a recording keep it read-only.
+    {
+        dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(true));
+        const auto press_key = [&](ImGuiKey key) {
+            io.AddKeyEvent(key, true);
+            frame();
+            io.AddKeyEvent(key, false);
+            frame();
+        };
+        observed_actions.clear();
+        press_key(ImGuiKey_V);
+        settle(2);
+        require(panel.studio_fx_filter_open() && find("##studio-fx-filter") != nullptr,
+                "Studio FX filter: V did not open the card");
+        require(observed_actions.empty(), "Studio FX filter: opening the card sent an action");
+        const ImVec4 card = panel.studio_rect(5);
+        const ImVec4 well = panel.fx_filter_well_rect(true);
+        require(!empty(card) && card.x >= 0 && card.y >= 0 && card.z <= io.DisplaySize.x &&
+                    card.w <= io.DisplaySize.y,
+                "Studio FX filter: the card leaves the screen");
+        require(!empty(well) && well.x >= card.x && well.z <= card.z && well.w <= card.w,
+                "Studio FX filter: the list well is outside the card");
+        require(panel.rail_drawers_open() && panel.rail_other_drawer_open(),
+                "Studio FX filter: the card does not count as an open drawer");
+        // The same widget: mute a cue by its resource id.
+        const auto click = [&](ImVec2 at) {
+            io.AddMousePosEvent(at.x, at.y);
+            frame();
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            io.AddMousePosEvent(-100, -100);
+            frame();
+        };
+        const auto sent = [&](dolly::EditorAction action) -> const ObservedAction* {
+            for (const auto& event : observed_actions)
+                if (event.action == action)
+                    return &event;
+            return nullptr;
+        };
+        observed_actions.clear();
+        click(fx_filter_row_control(well, s, 0, true, false));
+        const auto* mute = sent(dolly::EditorAction::SetFxHidden);
+        require(mute && mute->value == 0 && mute->pose[0] == 1 &&
+                    mute->pose[1] == double(0x185c1aceu) && mute->pose[2] == double(0x5755985au),
+                "Studio FX filter: the eye did not mute the first cue");
+        // A Viewer browses but never changes the filter.
+        {
+            auto viewer = std::make_shared<dolly::CollabSnapshot>();
+            viewer->sequence = 2;
+            viewer->state = dolly::kCollabConnected;
+            viewer->local_peer_id = 100;
+            viewer->local_role = dolly::kCollabRoleViewer;
+            require(viewer->view_only(), "Studio FX filter: the Viewer fixture is not view-only");
+            dolly::editor_set_collab_snapshot_for_test(viewer);
+        }
+        frame();
+        observed_actions.clear();
+        click(fx_filter_row_control(well, s, 0, true, false));
+        click(fx_filter_row_control(well, s, 1, false, false));
+        require(!sent(dolly::EditorAction::SetFxHidden) && !sent(dolly::EditorAction::SetFxSolo),
+                "Studio FX filter: a Viewer changed the filter");
+        dolly::editor_set_collab_snapshot_for_test(nullptr);
+        // Playback keeps it inert too.
+        snapshot.playing = true;
+        frame();
+        observed_actions.clear();
+        click(fx_filter_row_control(well, s, 1, false, false));
+        require(!sent(dolly::EditorAction::SetFxSolo),
+                "Studio FX filter: Solo fired during playback");
+        snapshot.playing = false;
+        frame();
+        // V again closes it; Escape closes it too.
+        press_key(ImGuiKey_V);
+        settle(2);
+        require(!panel.studio_fx_filter_open() && find("##studio-fx-filter") == nullptr,
+                "Studio FX filter: V did not close the card");
+        panel.set_studio_fx_filter_open(true);
+        settle(2);
+        panel.escape_rail_drawers();
+        settle(2);
+        require(!panel.studio_fx_filter_open(), "Studio FX filter: Escape did not close the card");
+        // Quick Search: K, "fx filter", Enter.
+        press_key(ImGuiKey_K);
+        settle(2);
+        require(panel.studio_palette_open(), "Studio FX filter: K did not open Quick Search");
+        io.AddInputCharactersUTF8("fx filter");
+        settle(2);
+        press_key(ImGuiKey_Enter);
+        settle(2);
+        require(panel.studio_fx_filter_open() && !panel.studio_palette_open(),
+                "Studio FX filter: Quick Search did not open the card");
+        // Quick Search's Hide all particles entry sends SetFxHideAll 1.
+        panel.escape_rail_drawers();
+        settle(2);
+        press_key(ImGuiKey_K);
+        settle(2);
+        io.AddInputCharactersUTF8("hide all particles");
+        settle(2);
+        observed_actions.clear();
+        press_key(ImGuiKey_Enter);
+        settle(2);
+        const auto* hide = sent(dolly::EditorAction::SetFxHideAll);
+        require(hide && hide->value == 1,
+                "Studio FX filter: Quick Search Hide all particles did not send 1");
+        // Settings or Collab replace the card.
+        panel.set_studio_fx_filter_open(true);
+        panel.set_studio_collab_open(true);
+        require(!panel.studio_fx_filter_open(), "Studio FX filter: Collab did not close the card");
+        panel.set_studio_collab_open(false);
+        settle(2);
+        dolly::editor_set_fx_filter_snapshot_for_test(nullptr);
+    }
+
     // Switching Classic (with open Camera or Rig drawer) -> Studio clears stale classic drawers.
     panel.set_studio_layout(false);
     settle(2);
@@ -731,20 +928,29 @@ static void replay_fx_rail_regressions() {
                     "Replay FX: the closed FX pill is not 65 px wide");
             require(empty(panel.ambient_particles_rect()),
                     "Replay FX: Ambient particles drew with every drawer closed");
-            // 2. FX opens a compact 444 px card holding Ambient particles.
+            // 2. FX opens the 897 px two-column card: the Live FX filter in a
+            //    506 px left column, Ambient particles on the right.
+            dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(false));
             observed_actions.clear();
             activate_tab(8);
             require(panel.rail_drawers_open() && panel.rail_other_drawer_open(),
                     "Replay FX: the FX drawer did not open as a top drawer");
             require(observed_actions.empty(), "Replay FX: opening FX emitted an editor action");
             auto* fx_card = find("##rail-tab8");
-            require(fx_card && std::abs(fx_card->Size.x - 444 * s) < 1,
-                    "Replay FX: the FX drawer is not the 444 px card");
+            require(fx_card && std::abs(fx_card->Size.x - 897 * s) < 1,
+                    "Replay FX: the FX drawer is not the 897 px card");
             const ImVec4 particles = panel.ambient_particles_rect();
             require(!empty(particles) && particles.x >= fx_card->Pos.x &&
                         particles.z <= fx_card->Pos.x + fx_card->Size.x &&
                         particles.w <= fx_card->Pos.y + fx_card->Size.y,
                     "Replay FX: Ambient particles did not draw inside the FX drawer");
+            const ImVec4 well = panel.fx_filter_well_rect(false);
+            require(!empty(well) && std::abs(well.x - (fx_card->Pos.x + 31 * s)) <= 1.5f &&
+                        std::abs((well.z - well.x) - 506 * s) <= 1.5f &&
+                        std::abs((well.w - well.y) - (6 * 40 + 8) * s) <= 1.5f,
+                    "Replay FX: the filter list is not the 506 px, six-row well");
+            require(well.z + 30 * s <= particles.x + 1.5f,
+                    "Replay FX: Ambient particles is not the right column");
             ctx->NavNextActivateId = fx_card->GetID("Enable particles");
             frame();
             bool enabled = false;
@@ -752,6 +958,68 @@ static void replay_fx_rail_regressions() {
                 enabled |= event.action == dolly::EditorAction::SetConfettiEnabled &&
                            event.value == 1;
             require(enabled, "Replay FX: Enable particles did not send SetConfettiEnabled 1");
+            // Hide all, Reset filters, a row's mute and Solo.
+            const auto sent = [&](dolly::EditorAction action) -> const ObservedAction* {
+                for (const auto& event : observed_actions)
+                    if (event.action == action)
+                        return &event;
+                return nullptr;
+            };
+            observed_actions.clear();
+            ctx->NavNextActivateId = fx_card->GetID("Hide all particles##fx-hide-all");
+            frame();
+            const auto* hide = sent(dolly::EditorAction::SetFxHideAll);
+            require(hide && hide->value == 1, "Replay FX: Hide all particles did not send 1");
+            observed_actions.clear();
+            ctx->NavNextActivateId = fx_card->GetID("Reset filters##fx-reset");
+            frame();
+            const auto* reset = sent(dolly::EditorAction::ResetFxFilter);
+            require(reset && reset->value == 0, "Replay FX: Reset filters did not send 0");
+            const auto click = [&](ImVec2 at) {
+                io.AddMousePosEvent(at.x, at.y);
+                frame();
+                frame();
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMouseButtonEvent(0, false);
+                frame();
+                io.AddMousePosEvent(-100, -100);
+                frame();
+            };
+            observed_actions.clear();
+            click(fx_filter_row_control(well, s, 0, true, true));
+            const auto* mute = sent(dolly::EditorAction::SetFxHidden);
+            require(mute && mute->value == 0 && mute->pose[0] == 1 &&
+                        mute->pose[1] == double(0x7c3b43ddu) &&
+                        mute->pose[2] == double(0x8db03fa9u),
+                    "Replay FX: the eye did not mute row 0 by its resource id");
+            observed_actions.clear();
+            click(fx_filter_row_control(well, s, 1, false, true));
+            const auto* solo = sent(dolly::EditorAction::SetFxSolo);
+            require(solo && solo->value == 1 && solo->pose[0] == double(0x619c1c2eu) &&
+                        solo->pose[1] == double(0x2b6ecfacu),
+                    "Replay FX: Solo did not send row 1's resource id");
+            // Hide all on: the button reads Show all particles (Primary) and sends 0.
+            dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(false, true));
+            frame();
+            observed_actions.clear();
+            ctx->NavNextActivateId = fx_card->GetID("Show all particles##fx-hide-all");
+            frame();
+            hide = sent(dolly::EditorAction::SetFxHideAll);
+            require(hide && hide->value == 0, "Replay FX: Show all particles did not send 0");
+            // Playback keeps the filter inert.
+            snapshot.playing = true;
+            frame();
+            observed_actions.clear();
+            ctx->NavNextActivateId = fx_card->GetID("Show all particles##fx-hide-all");
+            frame();
+            click(fx_filter_row_control(well, s, 0, true, true));
+            require(!sent(dolly::EditorAction::SetFxHideAll) &&
+                        !sent(dolly::EditorAction::SetFxHidden),
+                    "Replay FX: the filter changed during playback");
+            snapshot.playing = false;
+            dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(false));
+            frame();
             // 3. Look no longer repeats Ambient particles or Stage FX, and holds
             //    Clear stuck effects under Scene appearance (with Debug view on
             //    the left under Citadel DOF).
@@ -804,12 +1072,13 @@ static void replay_fx_rail_regressions() {
         ImGui::DestroyContext(ctx);
     }
     ImGui::SetCurrentContext(previous);
+    dolly::editor_set_fx_filter_snapshot_for_test(nullptr);
     snapshot = saved_snapshot;
     observed_actions = saved_actions;
-    std::printf("Replay FX: the FX pill between Look and Export, its 444 px Ambient particles "
-                "drawer (Enable particles, Clear stuck effects, playback guard), Look without "
-                "particles and Look + Post-processing clear of the transport and the Anim dock "
-                "passed.\n");
+    std::printf("Replay FX: the FX pill between Look and Export, its 897 px drawer (Live FX "
+                "filter well, Hide all, Reset filters, mute and Solo by resource id, playback "
+                "guard; Ambient particles on the right), Look without particles and Look + "
+                "Post-processing clear of the transport and the Anim dock passed.\n");
 }
 
 static void wave1_ui_previews(const char* output) {
@@ -1003,6 +1272,15 @@ static void wave1_ui_previews(const char* output) {
         panel.set_studio_deck_page(3, 0);
     }
 
+    // 4c. B-11 Stage FX filter card (V) over the live stage: placed cues, one muted.
+    {
+        dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(true));
+        panel.set_studio_drawer_tab(-1);
+        panel.set_studio_fx_filter_open(true);
+        render_and_save("b11_real_kara_stage_fx_popout", false);
+        panel.set_studio_fx_filter_open(false);
+    }
+
     // 5. Real Replay UI (classic top-left dropdowns, studio layout OFF):
     //    Export with F9 / POV clip vs Camera path, plus Camera dropdown.
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -1047,8 +1325,14 @@ static void wave1_ui_previews(const char* output) {
     // The FX pill (between Look and Export) open: Ambient particles, Stage FX
     // and Clear stuck effects.
     snapshot.confetti_enabled = true;
+    dolly::editor_set_fx_filter_snapshot_for_test(nullptr);
     open_replay_tab(8);
     render_and_save("b14_real_kara_replay_fx_pill", false);
+    // B-11: the 897 px FX drawer with the Live FX filter around a teamfight.
+    dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(false));
+    open_replay_tab(8);
+    render_and_save("b11_real_kara_replay_fx_drawer", false);
+    dolly::editor_set_fx_filter_snapshot_for_test(nullptr);
     snapshot.confetti_enabled = false;
 
     ImGui_ImplDX11_Shutdown();

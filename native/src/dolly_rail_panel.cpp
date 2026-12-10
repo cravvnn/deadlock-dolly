@@ -115,9 +115,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         ImVec4(t::bg_window.x, t::bg_window.y, t::bg_window.z, .6f);
     // Kara's top rail: six left pills (FX, tab 8, sits between Look and
     // Export) and the Campaths drawer on the right. Scene (6) and Rig (7) are
-    // the dedicated left-edge slide-outs below. FX is a compact one-column
-    // card while it holds Ambient particles and Stage FX.
-    constexpr float widths[]{444, 444, 897, 897, 897, 444, 897, 444, 444};
+    // the dedicated left-edge slide-outs below. FX is a two-column card: the
+    // Live FX filter on the left, Ambient particles and Stage FX on the right.
+    constexpr float widths[]{444, 444, 897, 897, 897, 444, 897, 444, 897};
     constexpr const char* names[]{"Camera", "Follow", "Bone Picker", "Look", "Export",
                                   "Campaths", "Scene", "Rig", "FX"};
     constexpr unsigned order[]{0, 1, 2, 3, 8, 4, 5};
@@ -183,7 +183,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         const float x = tab == 5 ? origin + 1861 * s - width : next_x;
         next_x = x + width + 5 * s;
         const float closed_height = (65 + 25 * hover) * s;
-        const float pad = tab == 0 || tab == 1 || tab == 5 || tab == 8 ? 21.f : 31.f;
+        const float pad = tab == 0 || tab == 1 || tab == 5 ? 21.f : 31.f;
         // Measure once before opening, so the card does not reveal a stale height
         // and start a second resize as soon as its contents become visible.
         const float content_width = widths[tab] - 2 * pad + 1;

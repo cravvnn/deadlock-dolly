@@ -486,9 +486,22 @@ POST_FX_ACTIONS = (
     "reset_post_fx",
 )
 EXTRA_ACTIONS += POST_FX_ACTIONS
+# B-11 live FX filter (dolly.fx_filter), appended strictly after 228. A system
+# travels as its 64-bit resource id in two exact 32-bit halves (fx_filter.split_hash):
+#   229 set_fx_hidden:    value the row index, pose[0] 0|1, pose[1] hash_lo, pose[2] hash_hi.
+#   230 set_fx_solo:      value 0 clear | 1 set, pose[0] hash_lo, pose[1] hash_hi.
+#   231 set_fx_hide_all:  value 0|1 (also journals r_drawparticles).
+#   232 reset_fx_filter:  value 0: every hide, the solo and Hide all off.
+FX_FILTER_ACTIONS = (
+    "set_fx_hidden",
+    "set_fx_solo",
+    "set_fx_hide_all",
+    "reset_fx_filter",
+)
+EXTRA_ACTIONS += FX_FILTER_ACTIONS
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 228
+LAST_ACTION = 232
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
@@ -749,11 +762,11 @@ def pack_debug_view(sequence, view_index, *, available=False, exposure_pin=0.0):
 
 def pack_scene_keys(sequence, bindings):
     """The Scene Builder viewport chords; a cleared action publishes vk 0."""
-    from .editor_actions import SCENE_BUILDER_ACTIONS, EditorBinding
+    from .editor_actions import SCENE_KEYS_WIRE_ACTIONS, EditorBinding
     if not isinstance(bindings, dict):
         raise ValueError("Scene Builder bindings must be a mapping")
     values = []
-    for name in SCENE_BUILDER_ACTIONS:
+    for name in SCENE_KEYS_WIRE_ACTIONS:
         binding = bindings.get(name)
         if binding is None:
             values += [0, 0]

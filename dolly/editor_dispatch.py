@@ -29,7 +29,8 @@ import math
 import time
 from .editor_wire import (
     ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CINEMA_ACTIONS, DOF_ACTIONS,
-    EXPOSURE_AND_PLATE_ACTIONS, LENS_ACTIONS, POST_FX_ACTIONS, SCENE_APPEARANCE_EXTRA_ACTIONS,
+    EXPOSURE_AND_PLATE_ACTIONS, FX_FILTER_ACTIONS, LENS_ACTIONS, POST_FX_ACTIONS,
+    SCENE_APPEARANCE_EXTRA_ACTIONS,
     STAGE_SETTING_ACTIONS, SURFACE_ACTIONS,
 )
 from .native_effects import model_token
@@ -3185,7 +3186,8 @@ _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "destroy_ragdolls", "reshade",
 }) | frozenset(DOF_ACTIONS) | frozenset(CINEMA_ACTIONS) | frozenset(LENS_ACTIONS) \
    | frozenset(STAGE_SETTING_ACTIONS) | frozenset(SCENE_APPEARANCE_EXTRA_ACTIONS) \
-   | frozenset(EXPOSURE_AND_PLATE_ACTIONS) | frozenset(POST_FX_ACTIONS)
+   | frozenset(EXPOSURE_AND_PLATE_ACTIONS) | frozenset(POST_FX_ACTIONS) \
+   | frozenset(FX_FILTER_ACTIONS)
 # Actions that change one placed object (``value`` is its index): refused while
 # another peer holds that object's lock. ``scene_sandbox_attach`` packs its
 # indices and is handled on its own; ``scene_sandbox_clear_all`` is refused while
@@ -3224,7 +3226,8 @@ def collab_stage_edit(action, event=None) -> bool:
     return (action.startswith(("scene_sandbox_", "scene_anim_", "object_"))
             or action in WEATHER_FIELDS or action in SURFACE_ACTIONS
             or action in ATMOSPHERE_ACTIONS or action in ATMOSPHERE_EXTRA_ACTIONS
-            or (action in POST_FX_ACTIONS and action != "browse_post_fx_lut"))
+            or (action in POST_FX_ACTIONS and action != "browse_post_fx_lut")
+            or (action in FX_FILTER_ACTIONS and action != "set_fx_solo"))
 
 
 def _collab_session(app):
@@ -3313,6 +3316,8 @@ def _collab_after(app, action, event):
         session.set_activity("Tweaking sky & fog")
     elif action in POST_FX_ACTIONS:
         session.set_activity("Grading the look")
+    elif action in FX_FILTER_ACTIONS:
+        session.set_activity("Filtering effects")
     elif action.startswith("scene_anim_"):
         session.set_activity("Animating")
     elif action.startswith(("scene_sandbox_set_", "scene_sandbox_place_light")):
@@ -3618,6 +3623,97 @@ def post_fx_import(app, path, publish):
     return name
 
 
+def _fx_filter_row(app, event, hash_value):
+    """The published row the panel acted on: verified by its resource id, so a
+    list that reordered between frames never mutes the wrong effect."""
+    rows = getattr(app, "_fx_filter_rows", None) or ()
+    value = event.get("value")
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value == int(value) \
+            and 0 <= int(value) < len(rows) and rows[int(value)].hash == hash_value:
+        return rows[int(value)]
+    for row in rows:
+        if row.hash == hash_value:
+            return row
+    raise ValueError("That effect is no longer listed; pick it again.")
+
+
+def fx_filter_effective(app):
+    """The shot's saved FX filter with this session's solo."""
+    from . import fx_filter
+    saved = getattr(getattr(app, "project", None), "fx_filter", fx_filter.FX_FILTER_DEFAULT)
+    if not isinstance(saved, fx_filter.FxFilter):
+        saved = fx_filter.FX_FILTER_DEFAULT
+    session = _collab_session(app)
+    if session is not None and getattr(session, "connected", False) and session.is_read_only_viewer():
+        return saved
+    solo = getattr(app, "_fx_solo", "") or ""
+    return replace(saved, solo=solo) if solo else saved
+
+
+def _fx_filter_commit(app, saved, solo, publish, message):
+    """One Undo step on the shot's FX filter (a solo alone changes no shot data),
+    then apply it to the game and republish the list."""
+    from . import fx_filter
+    saved = replace(saved, solo="").validate()
+    if saved != getattr(app.project, "fx_filter", fx_filter.FX_FILTER_DEFAULT):
+        app.project = replace(app.project, fx_filter=saved)
+        app._mark_dirty()
+    app._fx_solo = solo
+    app.status_text.set(message)
+    from .editor_publication import apply_fx_filter, publish_fx_filter
+    apply_fx_filter(app, force=True)
+    publish_fx_filter(app, force=True)
+    publish()
+
+
+def _fx_filter_action(app, event, publish):
+    """The FX filter controls (EditorAction 229..232)."""
+    from . import fx_filter
+    action = event["action"]
+    if getattr(app, "playing", False) or _post_fx_recording(app):
+        app.status_text.set("Stop playback or recording before changing the FX filter.")
+        publish()
+        return
+    current = fx_filter_effective(app)
+    saved = current.saved
+    solo = current.solo
+    pose = event.get("pose") or ()
+    if action == "set_fx_hidden":
+        if len(pose) < 3 or pose[0] not in (0, 1):
+            raise ValueError("Hiding an effect needs the effect and on or off.")
+        row = _fx_filter_row(app, event, fx_filter.join_hash(pose[1], pose[2]))
+        saved = saved.with_hidden(row.path, bool(pose[0]))
+        if pose[0] and solo == row.path:
+            solo = ""
+        _fx_filter_commit(app, saved, solo, publish,
+                          f"{row.name} {'hidden' if pose[0] else 'shown'}.")
+    elif action == "set_fx_solo":
+        value = event.get("value")
+        if value == 0:
+            _fx_filter_commit(app, saved, "", publish, "Solo off; every effect shows again.")
+            return
+        if value != 1 or len(pose) < 2:
+            raise ValueError("Solo needs an effect.")
+        row = _fx_filter_row(app, event, fx_filter.join_hash(pose[0], pose[1]))
+        _fx_filter_commit(app, saved, row.path, publish,
+                          f"Solo: {row.name}. Applies to exports while on; not saved.")
+    elif action == "set_fx_hide_all":
+        value = event.get("value")
+        if value not in (0, 1):
+            raise ValueError("Hide all particles must be on or off.")
+        _fx_filter_commit(app, saved.with_hide_all(bool(value)), solo, publish,
+                          "All particles hidden." if value else "Particles show again.")
+    elif action == "reset_fx_filter":
+        if event.get("value") != 0:
+            raise ValueError("Reset filters takes no value.")
+        if not current.active:
+            app.status_text.set("No FX filter is set.")
+            publish()
+            return
+        _fx_filter_commit(app, fx_filter.FX_FILTER_DEFAULT, "", publish,
+                          "FX filters reset; every effect shows.")
+
+
 def dispatch(app, event, bridge, *, publish):
     action = event["action"]
     _collab_guard(app, action, event)
@@ -3635,7 +3731,7 @@ def dispatch(app, event, bridge, *, publish):
     if action == "set_post_fx_scalar":
         # One Undo step per slider drag, never merged across controls.
         app._history_edit_group = (action, event.get("value"))
-    elif action in POST_FX_ACTIONS:
+    elif action in POST_FX_ACTIONS or action in FX_FILTER_ACTIONS:
         app._history_edit_group = None
     try:
         result = _dispatch(app, event, bridge, publish=publish)
@@ -3929,6 +4025,8 @@ def _dispatch(app, event, bridge, *, publish):
         publish()
     elif action in POST_FX_ACTIONS:
         _post_fx_action(app, event, publish)
+    elif action in FX_FILTER_ACTIONS:
+        _fx_filter_action(app, event, publish)
     elif action in WEATHER_FIELDS:
         value = event["value"]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):

@@ -227,7 +227,16 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept {
     const auto scene = editor_scene_sandbox_snapshot();
     const auto timeline = editor_scene_anim_snapshot();
     Context context{scene.get(), timeline.get()};
-    gReconciler.frame(gBackend, fx.get(), std::isfinite(clock_time) ? clock_time : 0.0,
+    // The live FX filter (B-11): hidden, unsoloed or Hide all cues never play,
+    // live and in exports; the dock still lists every cue.
+    const stage_fx::Config* play = fx.get();
+    if (const auto filter = editor_fx_filter_snapshot();
+        filter && filter->stage() && fx_filter::filters_cues(*filter)) {
+        static stage_fx::Config filtered;  // guarded by gMutex
+        fx_filter::filter_cues(*fx, *filter, filtered);
+        play = &filtered;
+    }
+    gReconciler.frame(gBackend, play, std::isfinite(clock_time) ? clock_time : 0.0,
                       active && std::isfinite(clock_time), seeking, resolve, &context,
                       lookup_spec, nullptr);
 }

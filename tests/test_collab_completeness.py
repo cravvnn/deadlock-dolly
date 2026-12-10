@@ -55,6 +55,7 @@ COLLAB_SHARED_PROJECT_FIELDS = frozenset({
     "objects",
     "weather",
     "post_fx",
+    "fx_filter",
 })
 
 # Editor actions explicitly allowed for local navigation / viewing (including Viewers).

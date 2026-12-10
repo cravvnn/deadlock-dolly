@@ -15,6 +15,7 @@
 #include "dolly_stage_fx.hpp"
 #include "dolly_camera_cuts.hpp"
 #include "dolly_collab_wire.hpp"
+#include "dolly_fx_filter_wire.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -413,7 +414,21 @@ enum class EditorAction : std::uint32_t {
     SetPostFxWarpMode,
     SetPostFxLutPreset,
     BrowsePostFxLut,
-    ResetPostFx
+    ResetPostFx,
+    // Live FX filter (B-11, the Replay FX drawer and the Stage FX filter card),
+    // appended strictly after 228 (editor_wire.FX_FILTER_ACTIONS). A system is
+    // named by its 64-bit resource id in two exact 32-bit halves, so a row that
+    // moved between frames never mutes the wrong one:
+    //   229 SetFxHidden: value the row index, pose[0] 0 | 1, pose[1] hash_lo,
+    //       pose[2] hash_hi.
+    //   230 SetFxSolo: value 0 clear | 1 set, pose[0] hash_lo, pose[1] hash_hi
+    //       (no pose to clear).
+    //   231 SetFxHideAll: value 0 | 1, no pose; also journals r_drawparticles.
+    //   232 ResetFxFilter: value 0, no pose; every hide, the solo and Hide all off.
+    SetFxHidden,
+    SetFxSolo,
+    SetFxHideAll,
+    ResetFxFilter
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -552,8 +567,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::CollabCommand) == 218,
 static_assert(static_cast<std::uint32_t>(EditorAction::SetPostFxToggle) == 223 &&
                   static_cast<std::uint32_t>(EditorAction::ResetPostFx) == 228,
               "Stable Post-FX action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::ResetPostFx;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 228, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SetFxHidden) == 229 &&
+                  static_cast<std::uint32_t>(EditorAction::ResetFxFilter) == 232,
+              "Stable FX filter action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::ResetFxFilter;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 232, "Last editor action ID");
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
 //   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
@@ -821,6 +839,10 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::PreviewCameraCurveValue:
     case A::PreviewCameraPositionTangents:
     case A::ClearCameraCurvePreview:
+    case A::SetPostFxToggle:
+    case A::SetPostFxScalar:
+    case A::SetFxHidden:
+    case A::SetFxSolo:
         return true;
     default:
         return false;
@@ -1083,13 +1105,19 @@ enum class SceneKey : unsigned {
     Drop,
     StudioLayout,
     Settings,
+    // The live FX filter (B-11; default plain V). DLYSCNK1 is full, so its
+    // chord rides in the DLYFXF01 header (fx_filter::Wire::key).
+    FxFilter,
     Count
 };
 constexpr unsigned kSceneKeyCount = unsigned(SceneKey::Count);
+// The chords the DLYSCNK1 block carries (editor_actions.SCENE_KEYS_WIRE_ACTIONS).
+constexpr unsigned kSceneKeyWireCount = unsigned(SceneKey::FxFilter);
+static_assert(kSceneKeyWireCount == 12, "DLYSCNK1 carries twelve chords");
 struct EditorSceneKeysConfig {
     char magic[8];
     std::uint32_t sequence, abi;
-    std::uint16_t keys[kSceneKeyCount][2];
+    std::uint16_t keys[kSceneKeyWireCount][2];
 };
 static_assert(sizeof(EditorSceneKeysConfig) == 64, "Python scene keys layout");
 static_assert(offsetof(EditorSceneKeysConfig, sequence) == 8, "Seqlocked block layout");
@@ -1627,6 +1655,11 @@ std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexce
 // The last accepted DLYWAV01 high-resolution waveform (null before the first
 // one, after an invalid block and once the session closes).
 std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept;
+// The last accepted DLYFXF01 live FX filter block (null before the first one,
+// after an invalid block and once the session closes).
+std::shared_ptr<const fx_filter::Snapshot> editor_fx_filter_snapshot() noexcept;
+// Test hook: replaces the published FX filter snapshot (null clears it).
+void editor_set_fx_filter_snapshot_for_test(std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept;
 // The last accepted DLYPER01 Stage Collab page (null before the first one,
 // after an invalid block and once the session closes).
 std::shared_ptr<const CollabSnapshot> editor_collab_snapshot() noexcept;

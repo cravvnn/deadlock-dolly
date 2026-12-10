@@ -20,8 +20,9 @@ import time
 from . import demo_sidecar
 from .convar_response import read_cvar_value
 from .demo_packets import packet_index
-from .fast_replay import (FILTER_MASK, FastReplay, FastReplayError, clean_stale_stubs,
-                          split_commands, stream_cache_dir, unavailable_reason)
+from .fast_replay import (FILTER_MASK, FastReplay, FastReplayError, citadel_dir,
+                          clean_stale_stubs, split_commands, stream_cache_dir,
+                          unavailable_reason)
 from .replays import same_replay_name
 
 LOG = logging.getLogger("dolly")
@@ -101,8 +102,17 @@ class FastReplayMixin:
             self._message(f"Replay stream unavailable ({reason}); opening replay classically.")
             return None
         index = packet_index(path)
+        names = None
+        try:
+            # The stock VPK's effect list names particle systems in the FX filter.
+            from . import fx_filter
+            names = fx_filter.ensure_names_file(citadel_dir(game_path) / "pak01_dir.vpk",
+                                                stream_cache_dir(game_path))
+        except Exception:  # noqa: BLE001 - unnamed systems still list as fx_<id>.vpcf
+            LOG.debug("FX filter names unavailable", exc_info=True)
         fast = FastReplay(path, game_pid=self._session.pid, stub_dir=stream_cache_dir(game_path),
-                          total_ticks=index.total_ticks if index is not None else None)
+                          total_ticks=index.total_ticks if index is not None else None,
+                          fx_names=names)
         started = time.perf_counter()
         try:
             stub = fast.start()
@@ -180,6 +190,12 @@ class FastReplayMixin:
                               ws.loop_in, ws.loop_out)
             except FastReplayError:
                 LOG.debug("Could not restore saved replay loop region", exc_info=True)
+        fx = getattr(self, "_fx_filter", None)
+        if fx is not None and fx.active:
+            try:
+                fast.set_fx_filter(**fx.server_request())
+            except FastReplayError:
+                LOG.debug("Could not restore the shot's FX filter", exc_info=True)
 
     def _save_demo_workspace(self, ws: demo_sidecar.DemoWorkspace) -> None:
         self._demo_workspace = ws
@@ -644,6 +660,29 @@ class FastReplayMixin:
         ws = self._demo_workspace or demo_sidecar.DemoWorkspace()
         self._save_demo_workspace(_dc_replace(ws, hide_mask=int(mask)))
         return self.fast_replay_status()
+
+    def set_replay_fx_filter(self, fx):
+        """Send the live FX filter to the stream (a no-op without one)."""
+        fast = self._fast
+        if fast is None or not fast.attached:
+            return None
+        request = fx.server_request()
+        if fast.fx_request == request:
+            return None
+        try:
+            return fast.set_fx_filter(**request)
+        except FastReplayError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+    def replay_fx_list(self):
+        """The stream's particle systems around the handed tick (None without a stream)."""
+        fast = self._fast
+        if fast is None or not fast.attached:
+            return None
+        try:
+            return fast.fx_list()
+        except FastReplayError:
+            return None
 
     def add_demo_marker(self, tick, label=""):
         """Add or update a named tick bookmark in the current replay's sidecar."""

@@ -230,7 +230,7 @@ func (l *Live) writeStub() (demofile.Header, error) {
 	if err := w.opening(start); err != nil {
 		return demofile.Header{}, err
 	}
-	plan, err := w.parts.PlanSeek(ix.Particles, start, 1/ix.Signon.Schema.TickInterval)
+	plan, err := w.parts.PlanSeekFiltered(ix.Particles, start, 1/ix.Signon.Schema.TickInterval, w.fx)
 	if err != nil {
 		return demofile.Header{}, err
 	}
@@ -469,6 +469,17 @@ func (l *Live) SetHide(m index.Mask) { l.w.setHide(m) }
 
 // Hide returns the hidden class masks.
 func (l *Live) Hide() index.Mask { return l.w.hide }
+
+// SetFxFilter changes the particle systems withheld from the client. Later creates follow
+// it at once; the next Seek destroys what it now hides (released particles included) and
+// re-creates what it now shows.
+func (l *Live) SetFxFilter(f particles.Filter) {
+	l.w.fx = f
+	l.w.fxPurge = true
+}
+
+// FxFilter returns the particle filter.
+func (l *Live) FxFilter() particles.Filter { return l.w.fx }
 
 // Snapshot captures the client-side state after the last record.
 func (l *Live) Snapshot() *LiveSnapshot {

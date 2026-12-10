@@ -706,6 +706,7 @@ dolly/file_ops.py
 dolly/follow_camera.py
 dolly/follow_capabilities.py
 dolly/follow_target.py
+dolly/fx_filter.py
 dolly/game_installation.py
 dolly/game_logging.py
 dolly/game_processes.py
@@ -907,6 +908,7 @@ native/include/dolly_encoder_error.hpp
 native/include/dolly_env_render_dx11.hpp
 native/include/dolly_flight.hpp
 native/include/dolly_follow_anchor.hpp
+native/include/dolly_fx_filter_wire.hpp
 native/include/dolly_hero_portrait.hpp
 native/include/dolly_hide.hpp
 native/include/dolly_lens_rain.hpp
@@ -1136,6 +1138,9 @@ native/replay_server/internal/microdemo/microdemo.go
 native/replay_server/internal/microdemo/microdemo_test.go
 native/replay_server/internal/microdemo/verify.go
 native/replay_server/internal/particles/client.go
+native/replay_server/internal/particles/filter.go
+native/replay_server/internal/particles/filter_test.go
+native/replay_server/internal/particles/names.go
 native/replay_server/internal/particles/particles.go
 native/replay_server/internal/particles/particles_test.go
 native/replay_server/internal/rebase/messages.go
@@ -1151,6 +1156,7 @@ native/replay_server/internal/s2/schema.go
 native/replay_server/internal/sounds/sounds.go
 native/replay_server/internal/sounds/sounds_test.go
 native/replay_server/internal/stream/engine_model_test.go
+native/replay_server/internal/stream/fx_filter_test.go
 native/replay_server/internal/stream/scrub_test.go
 native/replay_server/internal/stream/session.go
 native/replay_server/internal/stream/session_test.go
@@ -1336,6 +1342,7 @@ native/tests/effect_tests.cpp
 native/tests/fixtures/attach-shot.bin
 native/tests/flight_tests.cpp
 native/tests/follow_anchor_tests.cpp
+native/tests/fx_filter_tests.cpp
 native/tests/hero_portrait_tests.cpp
 native/tests/lens_rain_tests.cpp
 native/tests/lens_rain_warp_tests.cpp
@@ -1503,6 +1510,7 @@ tests/test_face_capture.py
 tests/test_fast_replay.py
 tests/test_focus_manual.py
 tests/test_follow_stance.py
+tests/test_fx_filter.py
 tests/test_graphics_session_profiles.py
 tests/test_hud_ownership.py
 tests/test_layer_modes.py

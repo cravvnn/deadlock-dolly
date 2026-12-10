@@ -1007,7 +1007,8 @@ EditorBinding editor_binding_snapshot(EditorAction action) noexcept {
 // Scene Builder viewport & studio chords (DLYSCNK1): defaults unless rebound.
 EditorBinding scene_keys_stub[kSceneKeyCount]{
     {'G', 0}, {'R', 0}, {'S', 0}, {'X', 0}, {'Y', 0}, {'Z', 0},
-    {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0},
+    {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0}, {0, 0},
+    {'V', 0},
 };
 EditorBinding editor_scene_key(SceneKey key) noexcept {
     return unsigned(key) < kSceneKeyCount ? scene_keys_stub[unsigned(key)] : EditorBinding{};
@@ -1101,6 +1102,15 @@ std::shared_ptr<const CollabSnapshot> editor_collab_snapshot() noexcept {
 }
 void editor_set_collab_snapshot_for_test(std::shared_ptr<const CollabSnapshot> value) noexcept {
     collab_stub = std::move(value);
+}
+// DLYFXF01 Live FX filter list (empty unless a test sets it).
+std::shared_ptr<const fx_filter::Snapshot> fx_filter_stub;
+std::shared_ptr<const fx_filter::Snapshot> editor_fx_filter_snapshot() noexcept {
+    return fx_filter_stub;
+}
+void editor_set_fx_filter_snapshot_for_test(
+    std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept {
+    fx_filter_stub = std::move(snapshot);
 }
 bool anim_camera_solo_stub = false;
 void editor_set_anim_camera_solo(bool solo) noexcept {

@@ -5710,12 +5710,18 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             draw_kara_footer(s);
         }
     } else if (tab == 8) {
-        // Replay's FX drawer (between Look and Export): Ambient particles and
-        // Stage FX, under the same live / recording / playback guards Look uses.
+        // Replay's FX drawer (between Look and Export): the Live FX filter on
+        // the left, Ambient particles and Stage FX on the right, under the same
+        // live / recording / playback guards Look uses. Clear stuck effects
+        // stays in Look under Scene appearance.
+        k::BeginColumns(30, 506);
+        draw_live_fx_filter(s, locked, false);
+        k::NextColumn();
         {
             f::Greyed dim(!live);
             draw_ambient_particles("Ambient particles", false);
         }
+        k::EndColumns();
         if (!studio_hide_footer_) {
             split();
             draw_kara_footer(s);

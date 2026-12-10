@@ -30,8 +30,12 @@ ACTION_ORDER = (
 SCENE_TRANSFORM_ACTIONS = ("scene_move", "scene_rotate", "scene_scale",
                            "scene_axis_x", "scene_axis_y", "scene_axis_z")
 SCENE_STUDIO_ACTIONS = ("scene_outliner", "scene_whisper", "scene_search",
-                        "scene_drop", "scene_studio_layout", "scene_settings")
+                        "scene_drop", "scene_studio_layout", "scene_settings",
+                        "scene_fx_filter")
 SCENE_BUILDER_ACTIONS = SCENE_TRANSFORM_ACTIONS + SCENE_STUDIO_ACTIONS
+# The chords the DLYSCNK1 block carries (it is full at twelve). The FX filter
+# chord (B-11) rides in the DLYFXF01 block's header instead.
+SCENE_KEYS_WIRE_ACTIONS = SCENE_BUILDER_ACTIONS[:12]
 SCENE_BUILDER_DEFAULTS = {
     "scene_move": ("G", False, False, False),
     "scene_rotate": ("R", False, False, False),
@@ -45,6 +49,9 @@ SCENE_BUILDER_DEFAULTS = {
     "scene_drop": ("D", False, False, True),
     "scene_studio_layout": ("U", False, False, False),
     "scene_settings": ("Comma", True, False, False),
+    # Plain V (VFX): free in the Stage scope and in the Replay / Flight table
+    # (the Anim dock uses only Ctrl+V and Ctrl+Shift+V).
+    "scene_fx_filter": ("V", False, False, False),
 }
 # Confirm / cancel own these keys during a viewport transform.
 SCENE_BUILDER_RESERVED = frozenset(("Enter", "Escape", "MiddleMouse"))
@@ -72,6 +79,7 @@ ACTION_LABELS.update(zip(SCENE_BUILDER_ACTIONS, (
     "Move object", "Rotate object", "Scale object", "Lock X axis", "Lock Y axis", "Lock Z axis",
     "Toggle Scene Outliner", "Collapse / expand timeline", "Quick search palette",
     "Drop object to surface", "Toggle Studio / Classic layout", "In-game settings",
+    "Toggle FX filter",
 )))
 MOVEMENT_ACTIONS = frozenset(ACTION_ORDER[12:])
 MODIFIER_KEYS = {"Ctrl": 0x11, "Alt": 0x12, "Shift": 0x10}

@@ -1,6 +1,11 @@
 package particles
 
-import "slices"
+import (
+	"maps"
+	"slices"
+
+	"github.com/paralin/s2replay/protocol"
+)
 
 // Client mirrors the particles a client holds and maps replay particle indices to the indices
 // the client knows them by. Client indices are handed out from a monotonic counter and never
@@ -11,11 +16,19 @@ type Client struct {
 	byReplay map[uint32]uint32
 	// live is the set of client indices the server still controls.
 	live map[uint32]uint32
+	// hash is the system of each client index the server controls; fading holds the
+	// system of released ones that may still show, so a filter change can destroy them.
+	hash   map[uint32]uint64
+	fading map[uint32]uint64
 }
+
+// maxFading bounds the released particles a client mirror remembers.
+const maxFading = 2048
 
 // NewClient returns a mirror whose fresh indices start at first.
 func NewClient(first uint32) *Client {
-	return &Client{next: first, byReplay: map[uint32]uint32{}, live: map[uint32]uint32{}}
+	return &Client{next: first, byReplay: map[uint32]uint32{}, live: map[uint32]uint32{},
+		hash: map[uint32]uint64{}, fading: map[uint32]uint64{}}
 }
 
 // Adopt maps a replay index to the same client index, for particles the client got verbatim
@@ -28,15 +41,26 @@ func (c *Client) Adopt(replay uint32) {
 	}
 }
 
+// AdoptHash is Adopt for a particle of system hash.
+func (c *Client) AdoptHash(replay uint32, hash uint64) {
+	c.Adopt(replay)
+	c.hash[replay] = hash
+}
+
 // Alloc gives a replay particle a fresh client index.
-func (c *Client) Alloc(replay uint32) uint32 {
+func (c *Client) Alloc(replay uint32) uint32 { return c.AllocHash(replay, 0) }
+
+// AllocHash is Alloc for a particle of system hash.
+func (c *Client) AllocHash(replay uint32, hash uint64) uint32 {
 	ci := c.next
 	c.next++
 	if old, ok := c.byReplay[replay]; ok {
 		delete(c.live, old)
+		delete(c.hash, old)
 	}
 	c.byReplay[replay] = ci
 	c.live[ci] = replay
+	c.hash[ci] = hash
 	return ci
 }
 
@@ -51,7 +75,42 @@ func (c *Client) Released(replay uint32) {
 	if ci, ok := c.byReplay[replay]; ok {
 		delete(c.live, ci)
 		delete(c.byReplay, replay)
+		if h, ok := c.hash[ci]; ok {
+			delete(c.hash, ci)
+			c.fade(ci, h)
+		}
 	}
+}
+
+// fade remembers a released particle, forgetting the oldest past maxFading.
+func (c *Client) fade(ci uint32, hash uint64) {
+	c.fading[ci] = hash
+	if len(c.fading) <= maxFading {
+		return
+	}
+	oldest := ci
+	for k := range c.fading {
+		oldest = min(oldest, k)
+	}
+	delete(c.fading, oldest)
+}
+
+// Purge destroys at once every released particle of a suppressed system that may still
+// show; the server no longer controls them, so a seek's teardown leaves them alone.
+func (c *Client) Purge(f Filter) [][]byte {
+	var ids []uint32
+	for ci, h := range c.fading {
+		if f.Suppressed(h) {
+			ids = append(ids, ci)
+		}
+	}
+	slices.Sort(ids)
+	out := make([][]byte, 0, len(ids))
+	for _, ci := range ids {
+		delete(c.fading, ci)
+		out = append(out, DestroyMsg(ci, true))
+	}
+	return out
 }
 
 // Live returns the number of client particles the server still controls.
@@ -63,10 +122,38 @@ func (c *Client) Next() uint32 { return c.next }
 // Translate rewrites a streamed replay particle message for the client. Creates get a fresh
 // client index; messages for particles the client does not hold are dropped (nil).
 func (c *Client) Translate(msg []byte) ([]byte, error) {
+	return c.TranslateFiltered(msg, Filter{})
+}
+
+// CreateHash reads the system of a CREATE message.
+func CreateHash(msg []byte) (uint64, error) {
+	m := &protocol.CUserMsg_ParticleManager{}
+	if err := m.UnmarshalVT(msg); err != nil {
+		return 0, err
+	}
+	return m.GetCreateParticle().GetParticleNameIndex(), nil
+}
+
+// TranslateFiltered is Translate under a filter: a create of a suppressed system is
+// dropped and gets no client index, so every later message for it is dropped too.
+func (c *Client) TranslateFiltered(msg []byte, f Filter) ([]byte, error) {
 	typ, idx := TypeIndex(msg)
 	switch typ {
 	case Create:
-		return WithIndex(msg, c.Alloc(idx))
+		h, err := CreateHash(msg)
+		if err != nil {
+			return nil, err
+		}
+		if f.Suppressed(h) {
+			if old, ok := c.byReplay[idx]; ok {
+				// The replay reused an index the client still holds: that one ended.
+				delete(c.live, old)
+				delete(c.hash, old)
+				delete(c.byReplay, idx)
+			}
+			return nil, nil
+		}
+		return WithIndex(msg, c.AllocHash(idx, h))
 	case DestroyInvolve, DestroyNamed, FreezeInvolving:
 		return msg, nil
 	}
@@ -104,6 +191,11 @@ func (p *Plan) Messages() [][]byte {
 // PlanSeek tears down the client's particles and re-creates those showing at tick t. tickRate
 // converts ages to seconds.
 func (c *Client) PlanSeek(ix *Index, t uint32, tickRate float32) (*Plan, error) {
+	return c.PlanSeekFiltered(ix, t, tickRate, Filter{})
+}
+
+// PlanSeekFiltered is PlanSeek under a filter: suppressed systems are not re-created.
+func (c *Client) PlanSeekFiltered(ix *Index, t uint32, tickRate float32, f Filter) (*Plan, error) {
 	p := &Plan{}
 	live := make([]uint32, 0, len(c.live))
 	for ci := range c.live {
@@ -115,7 +207,13 @@ func (c *Client) PlanSeek(ix *Index, t uint32, tickRate float32) (*Plan, error) 
 	}
 	clear(c.live)
 	clear(c.byReplay)
-	active := ix.Active(t)
+	clear(c.hash)
+	var active []*Rec
+	for _, r := range ix.Active(t) {
+		if !f.Suppressed(r.NameHash) {
+			active = append(active, r)
+		}
+	}
 	// Newest fire-and-forget first, so a frame-budgeted stream drops the oldest.
 	for i := len(active) - 1; i >= 0; i-- {
 		r := active[i]
@@ -149,7 +247,7 @@ func (c *Client) PlanSeek(ix *Index, t uint32, tickRate float32) (*Plan, error) 
 // recreate emits a particle's create and the latest state of each control point and flag at
 // or before t, under a fresh client index.
 func (c *Client) recreate(r *Rec, t uint32) ([][]byte, error) {
-	ci := c.Alloc(r.Index)
+	ci := c.AllocHash(r.Index, r.NameHash)
 	create, err := WithIndex(r.CreateMsg, ci)
 	if err != nil {
 		return nil, err
@@ -182,12 +280,6 @@ func (c *Client) recreate(r *Rec, t uint32) ([][]byte, error) {
 
 // Clone returns an independent copy.
 func (c *Client) Clone() *Client {
-	out := &Client{next: c.next, byReplay: make(map[uint32]uint32, len(c.byReplay)), live: make(map[uint32]uint32, len(c.live))}
-	for k, v := range c.byReplay {
-		out.byReplay[k] = v
-	}
-	for k, v := range c.live {
-		out.live[k] = v
-	}
-	return out
+	return &Client{next: c.next, byReplay: maps.Clone(c.byReplay), live: maps.Clone(c.live),
+		hash: maps.Clone(c.hash), fading: maps.Clone(c.fading)}
 }

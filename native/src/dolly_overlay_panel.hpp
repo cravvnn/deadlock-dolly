@@ -81,7 +81,7 @@ public:
     bool rail_drawers_open() const noexcept {
         return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open() ||
                studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_settings_open_ ||
-               studio_collab_open_ || studio_swap_open();
+               studio_collab_open_ || studio_fx_filter_open_ || studio_swap_open();
     }
     bool studio_swap_open() const noexcept;
     bool curve_gesture_active() const noexcept {
@@ -103,6 +103,7 @@ public:
         studio_drawer_tab_ = -1;
         studio_palette_open_ = false;
         studio_collab_open_ = false;
+        studio_fx_filter_open_ = false;
     }
     // The editor's Escape: the Browse clips popup closes first (and an Escape
     // its own key handling just used is not spent twice), then the drawers.
@@ -150,7 +151,8 @@ public:
     bool rail_other_drawer_open() const noexcept {
         return (rail_selected_ >= 0 && rail_selected_ < 6) || rail_selected_ == 8 ||
                rail_paths_open_ ||
-               studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_collab_open_;
+               studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_collab_open_ ||
+               studio_fx_filter_open_;
     }
     // Unified Studio overlay layout (UX1-UX4): default ON in live Stage mode,
     // toggleable anytime with U (or Quick Search K), and scriptable in tests.
@@ -166,6 +168,7 @@ public:
             studio_drawer_tab_ = -1;
             studio_palette_open_ = false;
             studio_collab_open_ = false;
+            studio_fx_filter_open_ = false;
         }
     }
     bool studio_outliner_open() const noexcept { return studio_outliner_open_; }
@@ -182,12 +185,26 @@ public:
     void set_studio_settings_open(bool open) noexcept { studio_settings_open_ = open; }
     // Stage Collab modal (dolly_collab_ui.cpp): Quick Search's glass card with
     // the room strip, the live peer list and the searchable room actions.
+    // Live FX filter card (Stage, Unified Studio): the Replay FX drawer's
+    // filter widget in a calm pop-out, toggled by SceneKey::FxFilter or Quick
+    // Search. Opening it closes Quick Search, Settings and Collab.
+    bool studio_fx_filter_open() const noexcept { return studio_fx_filter_open_; }
+    // The filter's list well as last drawn (screen px; empty before): 0 the
+    // Replay FX drawer, 1 the Stage card. Rendered-UI regressions click rows.
+    ImVec4 fx_filter_well_rect(bool card) const noexcept {
+        return fx_filter_well_rect_[card ? 1 : 0];
+    }
+    void set_studio_fx_filter_open(bool open) noexcept {
+        studio_fx_filter_open_ = open;
+        if (open)
+            studio_palette_open_ = studio_settings_open_ = studio_collab_open_ = false;
+    }
     bool studio_collab_open() const noexcept { return studio_collab_open_; }
     void set_studio_collab_open(bool open) noexcept {
         studio_collab_open_ = open;
         studio_collab_view_ = 0;
         if (open) {
-            studio_palette_open_ = studio_settings_open_ = false;
+            studio_palette_open_ = studio_settings_open_ = studio_fx_filter_open_ = false;
             studio_collab_focus_ = true;
             studio_collab_cursor_ = 0;
             studio_collab_query_[0] = '\0';
@@ -1324,6 +1341,17 @@ private:
     void draw_studio_whisper(const EditorSnapshot& state);
     void draw_studio_palette(const EditorSnapshot& state);
     void draw_studio_settings(const EditorSnapshot& state);
+    // Live FX filter (B-11): the searchable effect list with Hide all, the
+    // category tabs, per-row Solo and mute. One widget for the Replay FX
+    // drawer's left column and the Stage pop-out card (`card` drops the
+    // section title the card header already carries).
+    void draw_live_fx_filter(const EditorSnapshot& state, bool locked, bool card);
+    void draw_studio_fx_filter(const EditorSnapshot& state);
+    bool studio_fx_filter_open_ = false;
+    char fx_filter_query_[64]{};
+    int fx_filter_category_ = 0;    // 0 All, 1 Abilities, 2 Combat, 3 World, 4 Hidden
+    float studio_fx_filter_body_ = 360;  // measured card body (design px)
+    ImVec4 fx_filter_well_rect_[2]{};
     void handle_studio_hotkeys(const EditorSnapshot& state);
     // Stage Collab (dolly_collab_ui.cpp): the searchable modal, the peers'
     // camera frustums, name tags and soft-lock badges in the viewport, and

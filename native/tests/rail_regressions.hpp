@@ -6443,7 +6443,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(observed_actions.empty(),
                     "Drawing or opening a rail drawer emitted an editor action");
             const float expected =
-                (tab == 0 || tab == 1 || tab == 5 || tab == 8 ? 444.f : 897.f) * size.y / 1080;
+                (tab == 0 || tab == 1 || tab == 5 ? 444.f : 897.f) * size.y / 1080;
             if (tab == 6) {
                 // Scene is the left-edge slide-out: 444 px flush at x = 0.
                 require(std::abs(find(cards[tab])->Size.x - 444.f * size.y / 1080) < 1,

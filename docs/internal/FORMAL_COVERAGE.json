@@ -1,23 +1,23 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 516,
+  "accounted_units": 522,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 5,
-    "no independent lifecycle": 68,
+    "no independent lifecycle": 69,
     "stateful partial/open": 135,
     "generated data/schema": 12,
-    "child-job contract open": 61,
-    "native owner/delegated contract open": 204,
+    "child-job contract open": 65,
+    "native owner/delegated contract open": 205,
     "offline-tool scope": 31
   },
   "families": {
-    "L05": 84,
+    "L05": 88,
     "L03": 30,
-    "value": 67,
+    "value": 68,
     "generated": 12,
-    "L01": 142,
+    "L01": 143,
     "L02": 60,
     "L04": 82,
     "L06": 31
@@ -851,7 +851,7 @@
     },
     {
       "path": "dolly/collab_crdt.py",
-      "sha256": "a7a7c183bd39e912ea7947c54da768912b8ae7b43d56f8f26f7097774b6cce49",
+      "sha256": "e7192cf262bc1bca5519a709f5a98c240fb9ee5fe742f3a91f41aa3e2c09584b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -876,11 +876,12 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/collab_protocol.py",
-      "sha256": "6352fca739c16618d7c72628c737ba9602102dd3a47f8ccbdba6a184f129e12a",
+      "sha256": "d947539bb5e5abc70c0b15ff28b929ebd7b9a6af9e4d5d3a9dda8bf95db30193",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -898,11 +899,12 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/collab_session.py",
-      "sha256": "e40a73c85e50ee6c4bd44f59d380ea3587697d258ef6ef476af01647ded7a707",
+      "sha256": "bced8dea0dd22dd5d8bd089c09cdffbfd85eeffd484e53a0ae4f10c0cf22653e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -926,7 +928,8 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/collab_ui.py",
@@ -1127,7 +1130,7 @@
     },
     {
       "path": "dolly/controller.py",
-      "sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1",
+      "sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1317,7 +1320,8 @@
       "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model.",
       "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/convar_response.py",
@@ -2157,7 +2161,7 @@
     },
     {
       "path": "dolly/editor_actions.py",
-      "sha256": "3fb517e77826c5cd9e4ad80f0274b667913d9d28520afb0407ed84bf6f101471",
+      "sha256": "062f9d0bf7b9610f0c723c3afbdef3fe29788149dc72744bf9630572cc8e85a4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2187,11 +2191,12 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model."
+      "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "53874c72fc1b61c9c0d82e3be7753684650af1fc0e26665cae23c60bea88ed83",
+      "sha256": "40043ce8b480ab3167389cb42b98a7cbcf6c49a6c1bc6552d2f7fec627235de1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2363,7 +2368,8 @@
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/editor_dof.py",
@@ -2400,7 +2406,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "5561a0b44bf4f2ba03957e3f68d34374e6b70d4d583570518ee7f8f3c6101b39",
+      "sha256": "84a351182a1a3b6c51a197df086c28e032f0d657a567f03e335fecd40aca3d01",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2452,7 +2458,8 @@
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/editor_session.py",
@@ -2549,7 +2556,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "480dd736be4fac37a53878c8969447d4f39f8fc074b37c079f964565837d8541",
+      "sha256": "a4bdc2d4a25331c261758b958239ffb18ef58e19ad8ace7f842e718e2e4aabdd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2619,7 +2626,8 @@
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/encoder_select.py",
@@ -2769,7 +2777,7 @@
     },
     {
       "path": "dolly/fast_replay.py",
-      "sha256": "9b1193aee13552024e6c831229d1edacb6e054c917dcb712528abca57a046282",
+      "sha256": "dcb8c8149c94b7149eb6ccdf748412454ad8ec7733043f1708f12961765c9557",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -2809,11 +2817,12 @@
           "file/process"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/fast_replay_control.py",
-      "sha256": "f450f31af666c57c905182f204045f3f4dc7d544b46bbb532544452fefe440af",
+      "sha256": "164627a325ab64a47a7583f52d751e0848bd8f220a3f259a60ba53363559d491",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2839,7 +2848,8 @@
           "mutable instance"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/ffmpeg_color.py",
@@ -3063,6 +3073,63 @@
       "reconciliation_20261127_6880": "2026-11-27: reviewed Deadlock build 6880 compatibility data; see commit log",
       "reconciliation_20261127_6882": "2026-11-27: reviewed Deadlock build 6882 compatibility data; see commit log",
       "reconciliation_20261129_6889": "2026-11-29: reviewed Deadlock build 6889 compatibility data; see commit log"
+    },
+    {
+      "path": "dolly/fx_filter.py",
+      "sha256": "d4e12028da8acaa3129b8316a50099e3d248601faddeea1d78e416fadc20a49a",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Schema/value/compiler/parser/read-only or synchronous caller-owned transform; no independent pending worker/session/retry state. Validation and numerical/file-input behavior stay with owner tests.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/fx_filter_tests.cpp",
+        "tests/test_fx_filter.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Live particle and ability effects filter (B-11).",
+        "classes": [
+          "FxFilter",
+          "FxItem"
+        ],
+        "functions": [
+          "normalize_path",
+          "_murmur64b",
+          "resource_hash",
+          "fallback_path",
+          "valid_path",
+          "_words",
+          "classify",
+          "item_for",
+          "items_from_server",
+          "stage_items",
+          "order",
+          "rows",
+          "_text",
+          "pack",
+          "unpack",
+          "split_hash",
+          "join_hash",
+          "write_names_file",
+          "names_map",
+          "vpk_effect_paths",
+          "ensure_names_file"
+        ],
+        "imports": [
+          "__future__",
+          "dataclasses",
+          "os",
+          "pathlib",
+          "re",
+          "struct",
+          "tempfile",
+          "typing"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/game_installation.py",
@@ -3380,7 +3447,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "b5e9c6c7ddd80c216ed5108960a523576a2e9d37ed55ba6e97f55ec3956e4d93",
+      "sha256": "483c412ecef8420d6b602a0116ec9518cd44f3e0cd871e7d9ae9f2f1ffd71486",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -4192,7 +4259,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "16c6f033bfa44e7878a99465988880a0a4472b3556a67d2eaa1455670b3eeceb",
+      "sha256": "637f0e0fdd0a080e2e7b77adef7d4277753ea6f37cfaaea6a98f61c9b0c2932f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -4303,7 +4370,8 @@
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/native_capabilities.py",
@@ -4552,7 +4620,7 @@
     },
     {
       "path": "dolly/object_wire.py",
-      "sha256": "fad895da72fe919e952ac18088a3ecb5b22761d8939246b46a3b0ab4b177def5",
+      "sha256": "29acaa78ecfb8a66ea5a42844b0fd489e03c2a65b1f1e223d870faf3242cd3df",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4589,7 +4657,8 @@
       "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
-      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model."
+      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/pacing.py",
@@ -4684,7 +4753,7 @@
     },
     {
       "path": "dolly/path.py",
-      "sha256": "51d122fe540b27889e0c2246103e40f5181f0e17b6652c0e6eb8658ea19e348d",
+      "sha256": "4720435f73cfe13c1142b19d6c3eb751fdff17f5ac46eacf8be38367a730e1cd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -4806,7 +4875,8 @@
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/paused_flight.py",
@@ -5508,7 +5578,7 @@
     },
     {
       "path": "dolly/replay_stream.py",
-      "sha256": "19c51b5968ec39a1a8d7a518ca8e1c577f02dcd0314c598e90c8e2e27b157a90",
+      "sha256": "7cc7a541885e6d60289b2c5a55c983c7888f2db6489a8987cf7cf5c9b49f8807",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -5542,7 +5612,8 @@
           "file/process"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/replay_tracks.py",
@@ -9416,7 +9487,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "14f1b1a22c476a039a3a27180c59d4fd25a98114898e733998639baece7b42ff",
+      "sha256": "cee997e5fb997789274110486a667b3e83550828abd3ebf554f54ed7131e72eb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -9474,7 +9545,8 @@
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -9596,6 +9668,33 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false
+    },
+    {
+      "path": "native/include/dolly_fx_filter_wire.hpp",
+      "sha256": "65a2c85ae91b25eb9329b98109b7025f2b70cc3c9b99b2ef98a6e1bc29226e30",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/fx_filter_tests.cpp",
+        "tests/test_fx_filter.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "cmath",
+          "cstddef",
+          "cstdint",
+          "cstring",
+          "optional",
+          "dolly_protocol.hpp"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_hero_portrait.hpp",
@@ -10369,7 +10468,7 @@
     },
     {
       "path": "native/include/dolly_protocol.hpp",
-      "sha256": "434fabf1fc26cdfb10f144b820d2c0b1f18507ec5179df9f495cd32d9df08d12",
+      "sha256": "ffe721334db88263cf718bf8b09b5c23a0c12095cb068d3ba55cca229377ede1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10386,7 +10485,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression.",
-      "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model."
+      "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_render_class.hpp",
@@ -11331,7 +11431,7 @@
     },
     {
       "path": "native/replay_server/cmd/DollyReplayServer/main.go",
-      "sha256": "f41806b20b5f5d1eff711584b3da9f1722791fd1ad3af92d0de07a23872ebfd3",
+      "sha256": "3e3f4bc70f96b625c972ac307d8a0277d901a7ea2ec221071e3bc9dcbb0fc979",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -11348,11 +11448,12 @@
           "explicit first-party entrypoint/helper/tool scope"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/replay_server/cmd/DollyReplayServer/serve.go",
-      "sha256": "cba825a66357294ff925452a8491e38fcd38f66754f49801e88b056368696051",
+      "sha256": "66ff452a92c99dc021aa991be9aa1f78c1c2e302f1119659e89470e5909f80ba",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -11369,7 +11470,8 @@
           "explicit first-party entrypoint/helper/tool scope"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/replay_server/internal/bitio/bitio_test.go",
@@ -11765,7 +11867,7 @@
     },
     {
       "path": "native/replay_server/internal/ipc/protocol.go",
-      "sha256": "52e3b9457835a50656bb9421d8200e6e183d388c5510b253867a05b2bc14daf7",
+      "sha256": "70648457092a46112d01d779156195a177ff814eedd7387f6e4cfbe2e686760c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -11782,7 +11884,8 @@
           "explicit first-party entrypoint/helper/tool scope"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/replay_server/internal/ipc/ring.go",
@@ -11897,7 +12000,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/live.go",
-      "sha256": "063e7312eccbd1689455a909d5d37ca77a9cf1adbb467886da4725faddce0c1a",
+      "sha256": "34cb60e6a6e9e4097aba31c62d04055f81be7f29c718cc4fc3a0832be58b4354",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -11914,11 +12017,12 @@
           "explicit first-party entrypoint/helper/tool scope"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/replay_server/internal/microdemo/microdemo.go",
-      "sha256": "5581b332d2073a783d8bf7592dba64cacd703837482152227e717e2dfa1fd790",
+      "sha256": "3ed40bd497ea9068d535854d926ffed4792a9aa3a21ee9777dd7c4202af15f47",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -11935,7 +12039,8 @@
           "explicit first-party entrypoint/helper/tool scope"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/replay_server/internal/microdemo/microdemo_test.go",
@@ -11976,7 +12081,7 @@
     },
     {
       "path": "native/replay_server/internal/particles/client.go",
-      "sha256": "5017f93b59b9f7dcd9d7b56dc2cafadad7c70f0d4990fff4afe581c9661eee47",
+      "sha256": "33eafb0b6c948104702de1692e66e71d067afcb948a888e9246cec7c4992c11c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -11993,7 +12098,70 @@
           "explicit first-party entrypoint/helper/tool scope"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/replay_server/internal/particles/filter.go",
+      "sha256": "429d6abc567ed9ae01a014dc010b626ec48dcf6a876ebc4d3041bea39dc598ee",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/replay_server/internal/particles/filter_test.go",
+        "native/replay_server/internal/stream/fx_filter_test.go",
+        "tests/test_fx_filter.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/replay_server/internal/particles/filter_test.go",
+      "sha256": "d46f76c0fdf49ab23082b324a6ba7117943e678c7023b712ab06bd4ad73b170a",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/replay_server/internal/particles/names.go",
+      "sha256": "410d779ffff309156772a7c0219b481d9505c18127d6334bdbe31f11be8b8f8e",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "One scoped Go live replay server (DollyReplayServer.exe serve): indexes one replay, writes its stub demo, and streams framed records through the named shared-memory ring under a named-pipe control protocol, exiting with its game or client. Python FastReplay/ReplayStreamClient own process admission, the kill-on-close job and stub removal; the indexer, entity encoder and ring producer are covered by Go unit tests, not formal models.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/replay_server/internal/particles/filter_test.go",
+        "tests/test_fx_filter.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/replay_server/internal/particles/particles.go",
@@ -12286,6 +12454,23 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/replay_server/internal/stream/fx_filter_test.go",
+      "sha256": "14423090b4b8f50bf22ecd757af97ceeede1f2fc14f48daa8f7a4984891c4829",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
+    },
+    {
       "path": "native/replay_server/internal/stream/scrub_test.go",
       "sha256": "8b4cbaa32a1e80c3107e1921bb951d7b46bd0b8b3ff09dcc4472198845942c52",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -12303,7 +12488,7 @@
     },
     {
       "path": "native/replay_server/internal/stream/session.go",
-      "sha256": "1839c126fdb5fde2aa22b0b4182812ce26f62fca8d46a19cfff2978da2f696a1",
+      "sha256": "99ca76329390762397b2b0ab798c70fe32cf5e2b34fce118fa9b20fa8f05b20d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12320,7 +12505,8 @@
           "explicit first-party entrypoint/helper/tool scope"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/replay_server/internal/stream/session_test.go",
@@ -12836,7 +13022,7 @@
     },
     {
       "path": "native/src/dolly_clip_popup.cpp",
-      "sha256": "ad660f64379e541657939b07969174ba12f40a161b2e04715d30e8e057e009db",
+      "sha256": "75e82028fdddd6ec43cef647d0304739ae29d27512292812b3904ef9401fa3bf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -12865,7 +13051,8 @@
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: added. floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201clothfe": "2026-12-01 Cloth v2: the model's Source 2 FE cloth description (PhysFeModelDesc_t in the PHYS block or the referenced vphys DATA) parsed once per model on the clip worker with the constraints (control names bound to bones, tapered capsules and spheres with node collision masks, node radii, rods, hard and soft control offsets), anatomical fallback capsules (pelvis, thighs, shins) for models without authored shapes; each solve places the shapes in the pose, shows driven sheet nodes at their FE goals, pushes them out with bind and idle clearance (a panel that crossed a shape leaves by its goal side or the buried panel's common side) and relaxes the rods within their range. Covered by native/tests/rig_cloth_tests.cpp (56-character FE audit, Abrams item_run_n stride, Pin feet crouch and melee_quick_1 gale clearance and link bounds) and native/tests/vnmclip_tests.cpp (untracked root carry against the clip skeleton's bind).",
-      "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model."
+      "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_clip_service.cpp",
@@ -13320,7 +13507,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "1165bb867812afd765dfbcbfecc52b8df12f6af026a5df252cb621fda33db877",
+      "sha256": "edf8fa2addd50d2a0b07ea15dbc832da6142326653d65bb6c7b782b49036b666",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13393,7 +13580,8 @@
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -13932,7 +14120,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "0cb3d1fe694468e8ef943259411cb41f2ec7c07e8f76a1965f23002ba3c97ea9",
+      "sha256": "287336f7c3c55c5b7623d51d5454deb047b77e14677258d5faabfc62d27010cb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13979,7 +14167,8 @@
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
-      "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model."
+      "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -14342,7 +14531,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "8105705bf1574f8142891fe70ee14d688f4fa06a2d79aed23a4074a7275aa842",
+      "sha256": "7b49a6d8f0044455827906826eac7a3fa3b527bc0f67d46e532e283d9dcc705a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14409,7 +14598,8 @@
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
-      "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model."
+      "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -14584,7 +14774,7 @@
     },
     {
       "path": "native/src/dolly_rail_panel.cpp",
-      "sha256": "bfe8c69454516486e48118c338460b99b50c511bc60992e38400771672d7b3ab",
+      "sha256": "510e95bb2b111b67a483d8be1dd4c7f56283dec3b9316967939cc2fffc738d44",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14615,7 +14805,8 @@
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model."
+      "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_rail_theme.hpp",
@@ -15463,7 +15654,7 @@
     },
     {
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
-      "sha256": "fe84918ff023269ff09c3a0438c8abbf06b5808de507eac9be56f75ae0514b37",
+      "sha256": "64a77210c4ac0868d9937339bcb6e0293d989721e0bb59467b63641c37e6c7b2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15489,7 +15680,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
       "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
-      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_studio_kit.hpp",
@@ -15514,7 +15706,7 @@
     },
     {
       "path": "native/src/dolly_studio_panel.cpp",
-      "sha256": "d6f0929a82dc5ff76291579877218b031e2923d13847fb4c548d573e6616d3a1",
+      "sha256": "862f075f5ef684899a976f8226f40d4a4ce42e651337625c23d4b3c5d0d2016a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15554,7 +15746,8 @@
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
-      "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model."
+      "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model.",
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
@@ -17516,7 +17709,7 @@
       "instances": [
         "ArchiveCreateApi"
       ],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/AtomicCopy.tla": {
       "path": "dolly/update_worker.py",
@@ -17593,7 +17786,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "16c6f033bfa44e7878a99465988880a0a4472b3556a67d2eaa1455670b3eeceb"
+      "owner_utf8_lf_sha256": "637f0e0fdd0a080e2e7b77adef7d4277753ea6f37cfaaea6a98f61c9b0c2932f"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -17602,7 +17795,7 @@
         "dolly/CameraSessionJoin.cfg",
         "dolly/CameraSessionJoin-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/CameraSessionModes.tla": {
       "path": "dolly/controller.py",
@@ -17614,7 +17807,7 @@
       "instances": [
         "CameraRetirementApi"
       ],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/CaptureRestoreJoin.tla": {
       "path": "dolly/video_export.py",
@@ -17664,7 +17857,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "b5e9c6c7ddd80c216ed5108960a523576a2e9d37ed55ba6e97f55ec3956e4d93"
+      "owner_utf8_lf_sha256": "483c412ecef8420d6b602a0116ec9518cd44f3e0cd871e7d9ae9f2f1ffd71486"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -17697,7 +17890,7 @@
       "instances": [
         "ConsoleReconnectApi"
       ],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/ConsoleStart.tla": {
       "path": "dolly/console.py",
@@ -17737,7 +17930,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "b5e9c6c7ddd80c216ed5108960a523576a2e9d37ed55ba6e97f55ec3956e4d93"
+      "owner_utf8_lf_sha256": "483c412ecef8420d6b602a0116ec9518cd44f3e0cd871e7d9ae9f2f1ffd71486"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -17754,7 +17947,7 @@
         "dolly/DollyRoot.cfg",
         "dolly/DollyRoot-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/EditorEventQueue.tla": {
       "path": "dolly/editor_session.py",
@@ -17806,7 +17999,7 @@
         "dolly/FollowSelection.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/GameExitClose.tla": {
       "path": "dolly/native_bridge.py",
@@ -17815,7 +18008,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "16c6f033bfa44e7878a99465988880a0a4472b3556a67d2eaa1455670b3eeceb"
+      "owner_utf8_lf_sha256": "637f0e0fdd0a080e2e7b77adef7d4277753ea6f37cfaaea6a98f61c9b0c2932f"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -17855,7 +18048,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "16c6f033bfa44e7878a99465988880a0a4472b3556a67d2eaa1455670b3eeceb"
+      "owner_utf8_lf_sha256": "637f0e0fdd0a080e2e7b77adef7d4277753ea6f37cfaaea6a98f61c9b0c2932f"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -17898,7 +18091,7 @@
         "dolly/HudOwnership.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -17994,7 +18187,7 @@
         "dolly/PlaybackIdentity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/PlaybackStart.tla": {
       "path": "dolly/controller.py",
@@ -18005,7 +18198,7 @@
       "instances": [
         "PlaybackStartApi"
       ],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/PlayerFailure.tla": {
       "path": "dolly/video_export.py",
@@ -18053,7 +18246,7 @@
       "configs": [
         "dolly/PreparedShot.cfg"
       ],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/PresetPublish.tla": {
       "path": "dolly/reshade_setup.py",
@@ -18077,7 +18270,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "b5e9c6c7ddd80c216ed5108960a523576a2e9d37ed55ba6e97f55ec3956e4d93"
+      "owner_utf8_lf_sha256": "483c412ecef8420d6b602a0116ec9518cd44f3e0cd871e7d9ae9f2f1ffd71486"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -18130,7 +18323,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "16c6f033bfa44e7878a99465988880a0a4472b3556a67d2eaa1455670b3eeceb",
+      "owner_utf8_lf_sha256": "637f0e0fdd0a080e2e7b77adef7d4277753ea6f37cfaaea6a98f61c9b0c2932f",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -18166,7 +18359,7 @@
       "instances": [
         "SaveCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "51d122fe540b27889e0c2246103e40f5181f0e17b6652c0e6eb8658ea19e348d"
+      "owner_utf8_lf_sha256": "4720435f73cfe13c1142b19d6c3eb751fdff17f5ac46eacf8be38367a730e1cd"
     },
     "dolly/SaveResult.tla": {
       "path": "dolly/settings.py",
@@ -18197,7 +18390,7 @@
         "dolly/SceneOpacity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "owner_utf8_lf_sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     "dolly/ScratchCompletion.tla": {
       "path": "dolly/player_layer.py",
@@ -18253,7 +18446,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "16c6f033bfa44e7878a99465988880a0a4472b3556a67d2eaa1455670b3eeceb"
+      "owner_utf8_lf_sha256": "637f0e0fdd0a080e2e7b77adef7d4277753ea6f37cfaaea6a98f61c9b0c2932f"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -21858,7 +22051,7 @@
       "path": "dolly/controller.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
+      "sha256": "3aa0e00343c90d14bb2129e865ec6a4a2d0e924475cc83f35f0fe0c1492d79c6"
     },
     {
       "path": "dolly/convar_response.py",
@@ -22002,13 +22195,13 @@
       "path": "dolly/editor_actions.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3fb517e77826c5cd9e4ad80f0274b667913d9d28520afb0407ed84bf6f101471"
+      "sha256": "062f9d0bf7b9610f0c723c3afbdef3fe29788149dc72744bf9630572cc8e85a4"
     },
     {
       "path": "dolly/editor_dispatch.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "53874c72fc1b61c9c0d82e3be7753684650af1fc0e26665cae23c60bea88ed83"
+      "sha256": "40043ce8b480ab3167389cb42b98a7cbcf6c49a6c1bc6552d2f7fec627235de1"
     },
     {
       "path": "dolly/editor_dof.py",
@@ -22020,7 +22213,7 @@
       "path": "dolly/editor_publication.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5561a0b44bf4f2ba03957e3f68d34374e6b70d4d583570518ee7f8f3c6101b39"
+      "sha256": "84a351182a1a3b6c51a197df086c28e032f0d657a567f03e335fecd40aca3d01"
     },
     {
       "path": "dolly/editor_session.py",
@@ -22038,7 +22231,7 @@
       "path": "dolly/editor_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "480dd736be4fac37a53878c8969447d4f39f8fc074b37c079f964565837d8541"
+      "sha256": "a4bdc2d4a25331c261758b958239ffb18ef58e19ad8ace7f842e718e2e4aabdd"
     },
     {
       "path": "dolly/encoder_select.py",
@@ -22074,13 +22267,13 @@
       "path": "dolly/fast_replay.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "9b1193aee13552024e6c831229d1edacb6e054c917dcb712528abca57a046282"
+      "sha256": "dcb8c8149c94b7149eb6ccdf748412454ad8ec7733043f1708f12961765c9557"
     },
     {
       "path": "dolly/fast_replay_control.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f450f31af666c57c905182f204045f3f4dc7d544b46bbb532544452fefe440af"
+      "sha256": "164627a325ab64a47a7583f52d751e0848bd8f220a3f259a60ba53363559d491"
     },
     {
       "path": "dolly/ffmpeg_color.py",
@@ -22117,6 +22310,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "7bed4e72378357788272bbba05b4b7748aadd36ca6fa729937b8a8f1b1e43ac6"
+    },
+    {
+      "path": "dolly/fx_filter.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d4e12028da8acaa3129b8316a50099e3d248601faddeea1d78e416fadc20a49a"
     },
     {
       "path": "dolly/game_installation.py",
@@ -22170,7 +22369,7 @@
       "path": "dolly/gui.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b5e9c6c7ddd80c216ed5108960a523576a2e9d37ed55ba6e97f55ec3956e4d93"
+      "sha256": "483c412ecef8420d6b602a0116ec9518cd44f3e0cd871e7d9ae9f2f1ffd71486"
     },
     {
       "path": "dolly/gui_layout.py",
@@ -22266,7 +22465,7 @@
       "path": "dolly/native_bridge.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "16c6f033bfa44e7878a99465988880a0a4472b3556a67d2eaa1455670b3eeceb"
+      "sha256": "637f0e0fdd0a080e2e7b77adef7d4277753ea6f37cfaaea6a98f61c9b0c2932f"
     },
     {
       "path": "dolly/native_capabilities.py",
@@ -22320,7 +22519,7 @@
       "path": "dolly/object_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "fad895da72fe919e952ac18088a3ecb5b22761d8939246b46a3b0ab4b177def5"
+      "sha256": "29acaa78ecfb8a66ea5a42844b0fd489e03c2a65b1f1e223d870faf3242cd3df"
     },
     {
       "path": "dolly/pacing.py",
@@ -22344,7 +22543,7 @@
       "path": "dolly/path.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "51d122fe540b27889e0c2246103e40f5181f0e17b6652c0e6eb8658ea19e348d"
+      "sha256": "4720435f73cfe13c1142b19d6c3eb751fdff17f5ac46eacf8be38367a730e1cd"
     },
     {
       "path": "dolly/paused_flight.py",
@@ -22452,7 +22651,7 @@
       "path": "dolly/replay_stream.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "19c51b5968ec39a1a8d7a518ca8e1c577f02dcd0314c598e90c8e2e27b157a90"
+      "sha256": "7cc7a541885e6d60289b2c5a55c983c7888f2db6489a8987cf7cf5c9b49f8807"
     },
     {
       "path": "dolly/replay_tracks.py",
@@ -23249,7 +23448,7 @@
       "path": "native/include/dolly_editor.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "14f1b1a22c476a039a3a27180c59d4fd25a98114898e733998639baece7b42ff"
+      "sha256": "cee997e5fb997789274110486a667b3e83550828abd3ebf554f54ed7131e72eb"
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -23280,6 +23479,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "92081560bf6552daba77bb52d46a574f97c2e9a3f16ead52a701998f58e4beb2"
+    },
+    {
+      "path": "native/include/dolly_fx_filter_wire.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "65a2c85ae91b25eb9329b98109b7025f2b70cc3c9b99b2ef98a6e1bc29226e30"
     },
     {
       "path": "native/include/dolly_hero_portrait.hpp",
@@ -23477,7 +23682,7 @@
       "path": "native/include/dolly_protocol.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "434fabf1fc26cdfb10f144b820d2c0b1f18507ec5179df9f495cd32d9df08d12"
+      "sha256": "ffe721334db88263cf718bf8b09b5c23a0c12095cb068d3ba55cca229377ede1"
     },
     {
       "path": "native/include/dolly_render_class.hpp",
@@ -24314,13 +24519,13 @@
       "path": "native/replay_server/cmd/DollyReplayServer/main.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f41806b20b5f5d1eff711584b3da9f1722791fd1ad3af92d0de07a23872ebfd3"
+      "sha256": "3e3f4bc70f96b625c972ac307d8a0277d901a7ea2ec221071e3bc9dcbb0fc979"
     },
     {
       "path": "native/replay_server/cmd/DollyReplayServer/serve.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "cba825a66357294ff925452a8491e38fcd38f66754f49801e88b056368696051"
+      "sha256": "66ff452a92c99dc021aa991be9aa1f78c1c2e302f1119659e89470e5909f80ba"
     },
     {
       "path": "native/replay_server/go.mod",
@@ -24456,7 +24661,7 @@
       "path": "native/replay_server/internal/ipc/protocol.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "52e3b9457835a50656bb9421d8200e6e183d388c5510b253867a05b2bc14daf7"
+      "sha256": "70648457092a46112d01d779156195a177ff814eedd7387f6e4cfbe2e686760c"
     },
     {
       "path": "native/replay_server/internal/ipc/ring.go",
@@ -24498,13 +24703,13 @@
       "path": "native/replay_server/internal/microdemo/live.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "063e7312eccbd1689455a909d5d37ca77a9cf1adbb467886da4725faddce0c1a"
+      "sha256": "34cb60e6a6e9e4097aba31c62d04055f81be7f29c718cc4fc3a0832be58b4354"
     },
     {
       "path": "native/replay_server/internal/microdemo/microdemo.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5581b332d2073a783d8bf7592dba64cacd703837482152227e717e2dfa1fd790"
+      "sha256": "3ed40bd497ea9068d535854d926ffed4792a9aa3a21ee9777dd7c4202af15f47"
     },
     {
       "path": "native/replay_server/internal/microdemo/microdemo_test.go",
@@ -24522,7 +24727,25 @@
       "path": "native/replay_server/internal/particles/client.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5017f93b59b9f7dcd9d7b56dc2cafadad7c70f0d4990fff4afe581c9661eee47"
+      "sha256": "33eafb0b6c948104702de1692e66e71d067afcb948a888e9246cec7c4992c11c"
+    },
+    {
+      "path": "native/replay_server/internal/particles/filter.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "429d6abc567ed9ae01a014dc010b626ec48dcf6a876ebc4d3041bea39dc598ee"
+    },
+    {
+      "path": "native/replay_server/internal/particles/filter_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d46f76c0fdf49ab23082b324a6ba7117943e678c7023b712ab06bd4ad73b170a"
+    },
+    {
+      "path": "native/replay_server/internal/particles/names.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "410d779ffff309156772a7c0219b481d9505c18127d6334bdbe31f11be8b8f8e"
     },
     {
       "path": "native/replay_server/internal/particles/particles.go",
@@ -24615,6 +24838,12 @@
       "sha256": "aca4fc36b9aecf404438cbee65a0ce180431c1ac7910ba06e1c72ff6a4c1926a"
     },
     {
+      "path": "native/replay_server/internal/stream/fx_filter_test.go",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "14423090b4b8f50bf22ecd757af97ceeede1f2fc14f48daa8f7a4984891c4829"
+    },
+    {
       "path": "native/replay_server/internal/stream/scrub_test.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -24624,7 +24853,7 @@
       "path": "native/replay_server/internal/stream/session.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1839c126fdb5fde2aa22b0b4182812ce26f62fca8d46a19cfff2978da2f696a1"
+      "sha256": "99ca76329390762397b2b0ab798c70fe32cf5e2b34fce118fa9b20fa8f05b20d"
     },
     {
       "path": "native/replay_server/internal/stream/session_test.go",
@@ -24875,7 +25104,7 @@
       "path": "native/src/dolly_clip_popup.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ad660f64379e541657939b07969174ba12f40a161b2e04715d30e8e057e009db"
+      "sha256": "75e82028fdddd6ec43cef647d0304739ae29d27512292812b3904ef9401fa3bf"
     },
     {
       "path": "native/src/dolly_clip_service.cpp",
@@ -24976,7 +25205,7 @@
       "path": "native/src/dolly_editor_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1165bb867812afd765dfbcbfecc52b8df12f6af026a5df252cb621fda33db877"
+      "sha256": "edf8fa2addd50d2a0b07ea15dbc832da6142326653d65bb6c7b782b49036b666"
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -25089,7 +25318,7 @@
       "path": "native/src/dolly_overlay_panel.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "0cb3d1fe694468e8ef943259411cb41f2ec7c07e8f76a1965f23002ba3c97ea9"
+      "sha256": "287336f7c3c55c5b7623d51d5454deb047b77e14677258d5faabfc62d27010cb"
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -25149,7 +25378,7 @@
       "path": "native/src/dolly_rail_drawers.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8105705bf1574f8142891fe70ee14d688f4fa06a2d79aed23a4074a7275aa842"
+      "sha256": "7b49a6d8f0044455827906826eac7a3fa3b527bc0f67d46e532e283d9dcc705a"
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -25197,7 +25426,7 @@
       "path": "native/src/dolly_rail_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "bfe8c69454516486e48118c338460b99b50c511bc60992e38400771672d7b3ab"
+      "sha256": "510e95bb2b111b67a483d8be1dd4c7f56283dec3b9316967939cc2fffc738d44"
     },
     {
       "path": "native/src/dolly_rail_theme.hpp",
@@ -25377,7 +25606,7 @@
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "fe84918ff023269ff09c3a0438c8abbf06b5808de507eac9be56f75ae0514b37"
+      "sha256": "64a77210c4ac0868d9937339bcb6e0293d989721e0bb59467b63641c37e6c7b2"
     },
     {
       "path": "native/src/dolly_studio_kit.hpp",
@@ -25388,7 +25617,7 @@
       "path": "native/src/dolly_studio_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d6f0929a82dc5ff76291579877218b031e2923d13847fb4c548d573e6616d3a1"
+      "sha256": "862f075f5ef684899a976f8226f40d4a4ce42e651337625c23d4b3c5d0d2016a"
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
@@ -25660,6 +25889,11 @@
     },
     {
       "path": "native/tests/follow_anchor_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/fx_filter_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -26496,6 +26730,11 @@
     {
       "path": "tests/test_follow_stance.py",
       "category": "test/support input"
+    },
+    {
+      "path": "tests/test_fx_filter.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "tests/test_graphics_session_profiles.py",
@@ -27982,10 +28221,10 @@
   ],
   "export_categories": {
     "metadata/configuration/documentation input": 661,
-    "implementation/tool": 502,
+    "implementation/tool": 508,
     "asset/compiled helper input": 30,
     "formal spec/interface": 169,
-    "test/support input": 179,
+    "test/support input": 181,
     "external dependency/resource": 220,
     "documentation": 1,
     "formal model / mutant suite": 3,

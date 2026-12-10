@@ -20,6 +20,7 @@ import (
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/ipc"
 	"dolly/replay_server/internal/microdemo"
+	"dolly/replay_server/internal/particles"
 )
 
 // Options configure a session.
@@ -72,6 +73,8 @@ type Session struct {
 		enabled bool
 	}
 	pendingSeek *seekReq
+	// names resolves particle systems for fx_list.
+	names particles.Names
 	// seeking marks FlagSeeking set by a discard; the command that set it clears it once the
 	// ring holds the records that follow.
 	seeking    bool
@@ -462,7 +465,7 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		return rep
 	}
 	switch req.Op {
-	case ipc.OpStatus, ipc.OpOpen, ipc.OpClose:
+	case ipc.OpStatus, ipc.OpOpen, ipc.OpClose, ipc.OpFxList:
 	default:
 		if !s.fresh(req) {
 			rep.Stale = true
@@ -569,6 +572,31 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 			rep.Seek = res
 			refill = true
 		}
+	case ipc.OpSetFxFilter:
+		if len(req.Hidden) > particles.MaxHidden {
+			return fail(fmt.Errorf("set_fx_filter: at most %d hidden systems", particles.MaxHidden))
+		}
+		f := particles.NewFilter(req.HideAll != nil && *req.HideAll, req.Hidden, req.Solo)
+		if f.Equal(s.live.FxFilter()) {
+			break
+		}
+		s.live.SetFxFilter(f)
+		if s.attached {
+			// Re-send the current tick: the seek tears down what the filter now hides and
+			// re-creates what it now shows, without snapping entities.
+			res, err := s.seekLocked(s.handedReplay(), false, false, req.Seq, ipc.RecordSeek|ipc.RecordFilter)
+			if err != nil {
+				return fail(err)
+			}
+			rep.Seek = res
+			refill = true
+		}
+	case ipc.OpFxList:
+		tick := s.handedReplay()
+		if req.ReplayTick != nil {
+			tick = min(*req.ReplayTick, s.ix.LastTick)
+		}
+		rep.Fx = s.fxListLocked(tick)
 	case ipc.OpSetExport:
 		enabled := req.Enabled != nil && *req.Enabled
 		s.export = enabled
@@ -592,6 +620,28 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 	}
 	rep.Status = s.statusLocked()
 	return rep
+}
+
+// FxList is the reply of fx_list.
+type FxList struct {
+	Tick    uint32                  `json:"tick"`
+	HideAll bool                    `json:"hide_all"`
+	Solo    uint64                  `json:"solo"`
+	Hidden  []uint64                `json:"hidden"`
+	Items   []particles.CatalogItem `json:"items"`
+}
+
+func (s *Session) fxListLocked(tick uint32) *FxList {
+	f := s.live.FxFilter()
+	return &FxList{Tick: tick, HideAll: f.HideAll, Solo: f.Solo, Hidden: f.HiddenList(),
+		Items: s.ix.Particles.Catalog(tick, particles.Linger, s.names, f)}
+}
+
+// SetNames sets the effect paths fx_list resolves resource ids with.
+func (s *Session) SetNames(n particles.Names) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.names = n
 }
 
 func (s *Session) handedReplay() uint32 {
@@ -637,6 +687,9 @@ type Status struct {
 	RefusedSeeks     uint32  `json:"refused_seeks"`
 	UnexpectedCalls  uint32  `json:"unexpected_calls"`
 	LastError        string  `json:"last_error,omitempty"`
+	FxHideAll        bool    `json:"fx_hide_all"`
+	FxHidden         int     `json:"fx_hidden"`
+	FxSolo           uint64  `json:"fx_solo"`
 }
 
 func (s *Session) statusLocked() *Status {
@@ -649,6 +702,8 @@ func (s *Session) statusLocked() *Status {
 		Discarded: s.stats.discarded, Loops: s.stats.loops, LastSeekMs: s.stats.lastSeekMs, Flushes: s.live.Flushes(),
 		Stalls: s.ring.StallCount(), ShortReads: s.ring.ShortReads(), RefusedSeeks: s.ring.RefusedSeeks(),
 		UnexpectedCalls: s.ring.UnexpectedCalls(), LastError: s.lastErr}
+	fx := s.live.FxFilter()
+	st.FxHideAll, st.FxHidden, st.FxSolo = fx.HideAll, len(fx.Hidden), fx.Solo
 	if s.attached {
 		st.HandedServerTick, st.HandedReplayTick = s.handed.server, s.handed.replay
 		st.ProducedServer, st.ProducedReplay = s.live.ServerTick(), s.live.Replay()

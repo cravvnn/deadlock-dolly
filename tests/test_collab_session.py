@@ -212,12 +212,14 @@ class CollabWireTests(unittest.TestCase):
         self.assertEqual((collab_ui.role_toggle_label("viewer"), collab_ui.role_toggle_target("viewer")),
                          ("Make Editor", "editor"))
 
-    def test_mapping_ends_with_the_collab_page(self):
+    def test_mapping_places_the_collab_page_before_the_fx_filter_page(self):
         self.assertEqual(object_wire.SCENE_COLLAB_OFFSET, 2277376)
         self.assertEqual(object_wire.SCENE_COLLAB_OFFSET, object_wire.SCENE_ANIM_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_COLLAB_PAGE_BYTES, 4096)
         self.assertEqual(object_wire.SCENE_COLLAB_MAPPING_BYTES, 2281472)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_COLLAB_MAPPING_BYTES)
+        # The 16 KiB live FX filter page (DLYFXF01) follows and ends the mapping.
+        self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
 
     def test_bridge_publishes_a_seqlocked_block(self):
         memory = mmap.mmap(-1, native_bridge.MAPPING_BYTES)
@@ -242,13 +244,14 @@ class CollabWireTests(unittest.TestCase):
     def test_action_218_is_collab_command(self):
         from dolly.editor_actions import ACTION_ORDER
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 228)
-        self.assertEqual(len(names), 229)
+        self.assertEqual(editor_wire.LAST_ACTION, 232)
+        self.assertEqual(len(names), 233)
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[217], "set_sky_tint")
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-11:-10], editor_wire.COLLAB_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-10:-6], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-6:], editor_wire.POST_FX_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-15:-14], editor_wire.COLLAB_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-14:-10], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-10:-4], editor_wire.POST_FX_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-4:], editor_wire.FX_FILTER_ACTIONS)
         self.assertEqual(len(editor_wire.COLLAB_OPS), 18)
         self.assertEqual(editor_wire.COLLAB_OPS[11:], (
             "drag_lock", "copy_peer_timeline", "push_timeline_all", "set_display_name", "set_passcode",

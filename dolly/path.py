@@ -25,6 +25,7 @@ from .track_path import build_track
 from .weather import WEATHER_OFF, WeatherSettings
 from .cinema import CINEMA_DEFAULT, CinemaSettings
 from .post_fx import POST_FX_DEFAULT, PostFx
+from .fx_filter import FX_FILTER_DEFAULT, FxFilter
 from .file_ops import replace_retrying
 
 
@@ -80,7 +81,11 @@ WARMUP_FORMAT_VERSION = 23
 # Written only while it differs from all-off, so every other shot keeps its
 # older version and its exact bytes.
 POST_FX_FORMAT_VERSION = 24
-LATEST_FORMAT_VERSION = POST_FX_FORMAT_VERSION
+# Live FX filter (dolly.fx_filter: Hide all particles and the hidden effect
+# paths; a solo is a session preview and is never saved). Written only while
+# something is hidden, so every other shot keeps its older version and bytes.
+FX_FILTER_FORMAT_VERSION = 25
+LATEST_FORMAT_VERSION = FX_FILTER_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -990,6 +995,9 @@ class Project:
     cinema: CinemaSettings = CINEMA_DEFAULT
     # dolly.post_fx settings; POST_FX_DEFAULT (all off) keeps the saved file unchanged.
     post_fx: PostFx = POST_FX_DEFAULT
+    # dolly.fx_filter saved filter (never a solo); FX_FILTER_DEFAULT keeps the
+    # saved file unchanged.
+    fx_filter: FxFilter = FX_FILTER_DEFAULT
     # Multi-camera cut switcher (see ShotCamera). Empty for a single-camera
     # shot; otherwise one entry per camera, Cam A (id 0) first.
     cameras: list[ShotCamera] = field(default_factory=list)
@@ -1078,6 +1086,9 @@ class Project:
         if not isinstance(self.post_fx, PostFx):
             raise ValueError("Post-FX settings are invalid")
         self.post_fx.validate()
+        if not isinstance(self.fx_filter, FxFilter) or self.fx_filter.solo:
+            raise ValueError("The shot's FX filter is invalid")
+        self.fx_filter.validate()
         self._validate_cameras()
 
     def _validate_keyframes(self) -> None:
@@ -1707,6 +1718,10 @@ class Project:
         if post_fx_used:
             version = POST_FX_FORMAT_VERSION
             particles_used = True
+        fx_filter_used = self.fx_filter.saved != FX_FILTER_DEFAULT
+        if fx_filter_used:
+            version = FX_FILTER_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1727,6 +1742,7 @@ class Project:
             **({"anim_audio": audio} if audio else {}),
             **({"cinema": self.cinema.to_dict()} if cinema_used else {}),
             **({"post_fx": self.post_fx.to_dict()} if post_fx_used else {}),
+            **({"fx_filter": self.fx_filter.saved.to_dict()} if fx_filter_used else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -1794,6 +1810,8 @@ class Project:
             allowed += ("warmup_seconds",)
         if version >= POST_FX_FORMAT_VERSION:
             allowed += ("post_fx",)
+        if version >= FX_FILTER_FORMAT_VERSION:
+            allowed += ("fx_filter",)
         _members(obj, allowed, "project")
         keyframes = _parse_keyframes(obj.get("keyframes", []), version)
         tracks: list[CvarTrack] = []
@@ -1843,7 +1861,9 @@ class Project:
                       cinema=(CinemaSettings.from_dict(obj["cinema"])
                               if "cinema" in obj else CINEMA_DEFAULT),
                       post_fx=(PostFx.from_dict(obj["post_fx"])
-                               if "post_fx" in obj else POST_FX_DEFAULT))
+                               if "post_fx" in obj else POST_FX_DEFAULT),
+                      fx_filter=(FxFilter.from_dict(obj["fx_filter"])
+                                 if "fx_filter" in obj else FX_FILTER_DEFAULT))
         cameras = _parse_cameras(obj.get("cameras", []), version)
         cuts = _parse_cuts(obj.get("camera_cuts", []))
         active = obj.get("active_camera", 0)

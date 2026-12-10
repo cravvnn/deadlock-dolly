@@ -177,6 +177,31 @@ def _patch_post_fx(project, changes: Mapping):
     return post_fx.PostFx.from_dict(data)
 
 
+def _fx_filter_items(project) -> dict:
+    """The shot's saved FX filter as ``fx_filter:<field>`` keys (never a solo)."""
+    from . import fx_filter
+    settings = getattr(project, "fx_filter", None)
+    if not isinstance(settings, fx_filter.FxFilter):
+        settings = fx_filter.FX_FILTER_DEFAULT
+    return {f"fx_filter:{name}": _plain(value) for name, value in settings.saved.to_dict().items()}
+
+
+def _patch_fx_filter(project, changes: Mapping):
+    """The room's FX filter fields over this shot's; a deleted field returns to its default."""
+    from . import fx_filter
+    current = getattr(project, "fx_filter", None)
+    if not isinstance(current, fx_filter.FxFilter):
+        current = fx_filter.FX_FILTER_DEFAULT
+    data = current.saved.to_dict()
+    defaults = fx_filter.FX_FILTER_DEFAULT.to_dict()
+    for key, value in changes.items():
+        namespace, _, name = key.partition(":")
+        if namespace != "fx_filter" or name not in data:
+            continue
+        data[name] = defaults[name] if value is DELETE or value is None else value
+    return fx_filter.FxFilter.from_dict(data)
+
+
 def sky_share_name(path: Any) -> str:
     """What the room sees of a custom sky image: its file name, never this machine's folders."""
     text = str(path or "").replace("\\", "/").rstrip("/")
@@ -390,6 +415,7 @@ def project_to_flat(project, *, map_name: str = "", map_events_paused: bool = Fa
     flat.update(_camera_items(project))
     flat.update(_cinema_items(project))
     flat.update(_post_fx_items(project))
+    flat.update(_fx_filter_items(project))
     flat["stage:meta"] = {"map_name": str(map_name or ""), "map_events_paused": bool(map_events_paused),
                           "warmup_seconds": float(getattr(project, "warmup_seconds", 0.0) or 0.0)}
     return {key: value for key, value in flat.items() if cp.is_valid_key(key)}
@@ -430,6 +456,8 @@ def _domain_of(key: str) -> str:
         return "weather"
     if namespace == "post_fx":
         return "post_fx"
+    if namespace == "fx_filter":
+        return "fx_filter"
     if namespace in _ANIM_NAMESPACES:
         return "anim"
     if namespace in _CAMERA_NAMESPACES:
@@ -602,6 +630,13 @@ def apply_flat_changes(project, changes: Mapping, context: Mapping | None = None
                 updates["post_fx"] = settings
         except (ValueError, TypeError) as exc:
             LOG.warning("collab: ignored remote Post-FX: %s", exc)
+    if "fx_filter" in domains:
+        try:
+            settings = _patch_fx_filter(project, changes)
+            if settings != getattr(project, "fx_filter", None):
+                updates["fx_filter"] = settings
+        except (ValueError, TypeError) as exc:
+            LOG.warning("collab: ignored remote FX filter: %s", exc)
     if "anim" in domains:
         items = _anim_items(getattr(project, "anim_timeline", None))
         _merge(items, changes, lambda key: _domain_of(key) == "anim")
@@ -639,8 +674,10 @@ def apply_flat_changes(project, changes: Mapping, context: Mapping | None = None
 # Per-player timelines ---------------------------------------------------------------
 
 def is_shared_key(key: str) -> bool:
-    """A key of the room's one shared set (scene, rigs, weather, sky & fog, Post-FX, stage:meta)."""
-    return cp.is_valid_key(key) and _domain_of(key) in ("scene", "weather", "post_fx", "stage")
+    """A key of the room's one shared set (scene, rigs, weather, sky & fog, Post-FX,
+    FX filter, stage:meta)."""
+    return cp.is_valid_key(key) and _domain_of(key) in ("scene", "weather", "post_fx", "fx_filter",
+                                                        "stage")
 
 
 def shared_flat(flat: Mapping) -> dict:
@@ -1100,6 +1137,8 @@ class CollabSession:
         self.passcode = self.passcode if passcode is None else passcode
         map_name = map_name or (self.map_getter() if callable(self.map_getter) else "") or ""
         self.room_map = map_name
+        if not create and self.app is not None:
+            self.app._fx_solo = ""
         if project is None and self.app is not None:
             project = self.app.project
         # Only the shared set: this user's timeline goes out under ``tl:<peer id>``

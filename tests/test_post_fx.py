@@ -168,7 +168,7 @@ class SavedShotTests(unittest.TestCase):
                 post_fx.PostFx.from_dict(bad)
 
     def test_project_version_24_only_when_used(self):
-        self.assertEqual(LATEST_FORMAT_VERSION, POST_FX_FORMAT_VERSION)
+        self.assertLessEqual(POST_FX_FORMAT_VERSION, LATEST_FORMAT_VERSION)
         self.assertEqual(POST_FX_FORMAT_VERSION, 24)
         plain = Project(name="Plain").to_dict()
         self.assertNotIn("post_fx", plain)
@@ -286,7 +286,7 @@ class CubeFileTests(unittest.TestCase):
 
 
 class BridgeTests(unittest.TestCase):
-    def make_bridge(self, size=2281472):
+    def make_bridge(self, size=2297856):
         from dolly.native_bridge import NativeBridge
         bridge = NativeBridge.__new__(NativeBridge)
         bridge._mapping = bytearray(size)
@@ -338,7 +338,6 @@ class ActionTests(unittest.TestCase):
 
     def test_action_ids_are_appended_after_the_sky_layer(self):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 228)
         self.assertEqual(names[223:229], editor_wire.POST_FX_ACTIONS)
         self.assertEqual(names[222], "set_video_layer_sky")
         header = EDITOR_HEADER.read_text(encoding="utf-8")
@@ -349,7 +348,8 @@ class ActionTests(unittest.TestCase):
                                           "SetPostFxLutPreset", "BrowsePostFxLut", "ResetPostFx"])
         self.assertIn("EditorAction::SetPostFxToggle) == 223", header)
         self.assertIn("EditorAction::ResetPostFx) == 228", header)
-        self.assertIn("kEditorActionLast) == 228", header)
+        # Live FX filter actions (229..232) follow Post-FX.
+        self.assertEqual(names[229], "set_fx_hidden")
 
     def test_each_edit_is_one_undo_step(self):
         app = self.make_app(history=True)

@@ -24,12 +24,15 @@ the replay-event page:
 | **Anim timeline** (`DLYANM01` ABI 4, `DLYCUT01` at +56,640, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
 | **Anim waveform** (`DLYWAV01` ABI 1) | **2,269,184** | **8,192** |
 | **Stage Collab presence** (`DLYPER01` ABI 2) | **2,277,376** | **4,096** |
-| total | | **2,281,472** |
+| **Live FX filter** (`DLYFXF01` ABI 1) | **2,281,472** | **16,384** |
+| total | | **2,297,856** |
 
-`native_bridge.MAPPING_BYTES` and `object_wire.SCENE_COLLAB_MAPPING_BYTES` are
-both 2,281,472 (`kMappingBytes = kEditorCollabOffset +
-kEditorCollabPageBytes`, `kEditorCollabOffset = 2,277,376`, `kEditorCollabPageBytes = 4096`);
-the waveform page still ends at 2,277,376 (`object_wire.SCENE_ANIM_MAPPING_BYTES`),
+`native_bridge.MAPPING_BYTES` and `object_wire.SCENE_FX_FILTER_MAPPING_BYTES`
+are both 2,297,856 (`kMappingBytes = kEditorFxFilterOffset +
+kEditorFxFilterPageBytes`, `kEditorFxFilterOffset = 2,281,472`,
+`kEditorFxFilterPageBytes = 16384`); the Collab page still ends at 2,281,472
+(`object_wire.SCENE_COLLAB_MAPPING_BYTES`, `kEditorCollabOffset = 2,277,376`,
+`kEditorCollabPageBytes = 4096`) where the FX filter page starts; the waveform page still ends at 2,277,376 (`object_wire.SCENE_ANIM_MAPPING_BYTES`),
 and the Anim page still ends at 2,269,184
 (`object_wire.SCENE_ANIM_WAVE_OFFSET`) where the waveform page starts (`kEditorAnimWaveOffset = kEditorSceneAnimOffset +
 kEditorSceneAnimPageBytes`, `kEditorAnimWavePageBytes = 8192`). The rig page still ends at 2,203,648
@@ -606,7 +609,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 228` (222 before the Post-FX actions, 218 before exposure pin and clean plate / sky layer actions, 217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 232` (228 before the live FX filter actions, 222 before the Post-FX actions, 218 before exposure pin and clean plate / sky layer actions, 217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -691,6 +694,10 @@ preset action, 168 before the stage 3 rig actions).
 | 226 | `set_post_fx_lut_preset` | preset `0..5` (`5` custom `.cube`) | no pose; custom without an imported file opens the desktop `.cube` dialog |
 | 227 | `browse_post_fx_lut` | `0` | no pose; the desktop picks a `.cube`, validates it and copies it into `%LOCALAPPDATA%\DeadlockDolly\luts` |
 | 228 | `reset_post_fx` | `0` | no pose; every effect back to the defaults (off) |
+| 229 | `set_fx_hidden` | the published row index `0..63` | `pose[0]` `0` show / `1` mute, `pose[1]` resource id low 32 bits, `pose[2]` high 32 bits (the desktop finds the row by id if the list moved); one Undo step on the shot's `fx_filter.hidden` |
+| 230 | `set_fx_solo` | `1` set / `0` clear | set: `pose[0]` id low, `pose[1]` id high; clear: no pose. Session only (applies to exports while on), never saved |
+| 231 | `set_fx_hide_all` | `0` or `1` | no pose; one Undo step on `fx_filter.hide_all`; also journals `r_drawparticles 0` and always restores the original |
+| 232 | `reset_fx_filter` | `0` | no pose; every mute, the solo and Hide all off |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -1326,3 +1333,39 @@ A block carrying ABI 1 or any other ABI is refused whole.
   `timeline_flags` (`1` playing, `2` loop, `4` has timeline, `8` clean view /
   guides hidden). Unknown `timeline_flags` bits or non-finite / out-of-range
   times reject the block.
+
+## Live FX filter block (DLYFXF01)
+
+`DLYFXF01` (13,104 bytes, ABI 1) owns the appended 16 KiB page at
+`kEditorFxFilterOffset = 2,281,472` (`dolly/fx_filter.py`,
+`native/include/dolly_fx_filter_wire.hpp`). The desktop publishes it; the
+Replay FX drawer's left column and the Stage FX filter card read it.
+
+- **Header (`48` bytes, `<8s10I`):** magic `DLYFXF01`, seqlock `sequence`,
+  `abi = 1`, `flags` (`1` available, `2` Hide all, `4` Stage rows, `8` a solo
+  is on), `revision`, `count` (`<= 64`), `live` (rows emitting), `hidden`
+  (rows the shot mutes, `<= 48`), `tick` (replay tick, or Stage time in ms),
+  `key` (the FX filter chord `vk | modifiers << 16`, `0` cleared; DLYSCNK1 is
+  full, so `SceneKey::FxFilter` rides here), `reserved` (`0`).
+- **Rows (`64 x 204` bytes, `<IIBBH128s40s24s`):** resource id low / high,
+  `category` (`0` Abilities, `1` Combat, `2` World), `flags` (`1` emitting,
+  `2` hidden, `4` solo), `instances`, `path[128]`, `name[40]`, `owner[24]`,
+  each NUL-terminated with zero padding. Every hidden row and the soloed row
+  are always present so a mute can be undone.
+- **Validation:** a wrong magic or ABI, an odd sequence, unknown flags, a
+  non-zero `reserved`, key modifiers above `7`, an unknown category, an
+  unterminated text, an empty path, two rows of one id, counts that disagree
+  with the rows, more than one solo, a solo flag without its row (or the
+  reverse), more than 48 hidden rows or rows on an unavailable block reject
+  the block whole.
+
+A resource id is the engine's `CreateParticle.particle_name_index`: MurmurHash64B
+(seed `0xEDABCDEF`) over the lower-case `particles/.../x.vpcf` path.
+DollyReplayServer names systems from `fx_names.txt` (built from the stock VPK
+directory) and lists an unknown id as `fx_<16 hex>.vpcf`. Its `set_fx_filter`
+request (`hide_all`, `hidden` ids, `solo` id) re-sends the handed tick: muted
+systems are destroyed at once and never created during play, scrubs, seeks or
+lock-step export; unmuting re-creates what is showing. `fx_list` returns the
+systems emitting or seen within 256 ticks of the handed tick. On the Stage the
+rows are the placed Stage FX cues and the native spawner withholds suppressed
+cues (kept cues never restart).

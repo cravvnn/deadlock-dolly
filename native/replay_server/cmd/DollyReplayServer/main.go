@@ -19,6 +19,7 @@
 //		--idle-seconds=S          stub idle window (default 15)
 //		--start=T                 replay tick the stub opens on (default 0)
 //		--hide=M                  initial hidden class mask (default 0)
+//		--fx-names <file>         effect paths, one per line, that name particle systems in fx_list
 //	writes the stub, prints one ready JSON line and serves the live stream until the
 //	client sends close, closes the pipe, or process <pid> exits.
 package main
@@ -41,7 +42,7 @@ import (
 const usage = `usage:
   DollyReplayServer microdemo <in.dem> <startTick> <seconds> <out.dem> [--strip] [--rebase=N] [--jump=t:T] [--keyframes=N] [--non-transmitted=copy|omit] [--verify]
   DollyReplayServer index <in.dem> [seeks]
-  DollyReplayServer serve <in.dem> --pid <pid> --stub <out_stub.dem> [--pipe <name>] [--shm <name>] [--ring-mb=N] [--idle-seconds=S] [--start=T] [--hide=M] [--attach-sync=full|delta]`
+  DollyReplayServer serve <in.dem> --pid <pid> --stub <out_stub.dem> [--pipe <name>] [--shm <name>] [--ring-mb=N] [--idle-seconds=S] [--start=T] [--hide=M] [--attach-sync=full|delta] [--fx-names=F]`
 
 func main() {
 	if len(os.Args) < 2 {

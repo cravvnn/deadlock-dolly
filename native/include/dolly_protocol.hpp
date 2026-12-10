@@ -13,7 +13,8 @@ constexpr std::size_t kControlBytes = 2 * 1024 * 1024;
 // (DLYRIG01, 512 rows) a 12 KiB rig page after the sandbox page, and the
 // animation timeline (DLYANM01) a 64 KiB Anim page after the rig page, then
 // the high-resolution Anim waveform (DLYWAV01) an 8 KiB page after that, then
-// the Stage Collab presence page (DLYPER01, dolly_collab_wire.hpp) 4 KiB. Keep
+// the Stage Collab presence page (DLYPER01, dolly_collab_wire.hpp) 4 KiB, then
+// the live FX filter page (DLYFXF01, dolly_fx_filter_wire.hpp) 16 KiB. Keep
 // this in step with dolly/native_bridge.py MAPPING_BYTES and
 // dolly/object_wire.SCENE_ANIM_MAPPING_BYTES; the offsets and page sizes are
 // the byte-for-byte contract in docs/internal/SCENE_SANDBOX_WIRE.md.
@@ -27,13 +28,16 @@ constexpr std::size_t kEditorAnimWaveOffset = kEditorSceneAnimOffset + kEditorSc
 constexpr std::size_t kEditorAnimWavePageBytes = 8192;
 constexpr std::size_t kEditorCollabOffset = kEditorAnimWaveOffset + kEditorAnimWavePageBytes;
 constexpr std::size_t kEditorCollabPageBytes = 4096;
-constexpr std::size_t kMappingBytes = kEditorCollabOffset + kEditorCollabPageBytes;
+constexpr std::size_t kEditorFxFilterOffset = kEditorCollabOffset + kEditorCollabPageBytes;
+constexpr std::size_t kEditorFxFilterPageBytes = 16384;
+constexpr std::size_t kMappingBytes = kEditorFxFilterOffset + kEditorFxFilterPageBytes;
 static_assert(kEditorSceneSandboxOffset == 2158592, "Scene sandbox wire offset");
 static_assert(kEditorSceneRigOffset == 2191360, "Scene rig page offset");
 static_assert(kEditorSceneAnimOffset == 2203648, "Anim timeline page offset");
 static_assert(kEditorAnimWaveOffset == 2269184, "Anim waveform page offset");
 static_assert(kEditorCollabOffset == 2277376, "Collab peer page offset");
-static_assert(kMappingBytes == 2281472, "Total wire mapping size");
+static_assert(kEditorFxFilterOffset == 2281472, "FX filter page offset");
+static_assert(kMappingBytes == 2297856, "Total wire mapping size");
 constexpr std::size_t kPayloadOffset = 1024;
 constexpr std::size_t kMaxPayloadBytes = kControlBytes - kPayloadOffset;
 constexpr char kControlMagic[8] = {'D', 'L', 'Y', 'C', 'A', 'M', '0', '1'};

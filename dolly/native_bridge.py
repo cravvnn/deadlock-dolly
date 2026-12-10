@@ -56,9 +56,9 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # own 32 KiB page after that, the character poses (DLYRIG01) a 12 KiB rig
 # page after the sandbox, the animation timeline (DLYANM01) a 64 KiB Anim
 # page after the rig page, the high-res waveform (DLYWAV01) an 8 KiB page
-# after that, and Stage Collab presence (DLYPER01) a 4 KiB page last; no
-# existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096
+# after that, Stage Collab presence (DLYPER01) a 4 KiB page, and the live FX
+# filter (DLYFXF01) a 16 KiB page last; no existing offsets move.
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -299,6 +299,7 @@ class NativeBridge(MediaTransport):
         self._editor_anim_audio_sequence = 0
         self._editor_anim_wave_sequence = 0
         self._post_fx_sequence = 0
+        self._fx_filter_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -1245,6 +1246,25 @@ class NativeBridge(MediaTransport):
             return self._publish_block(
                 post_fx.WIRE_OFFSET, "_post_fx_sequence",
                 lambda odd: settings.pack_wire(odd, warp_hold=hold))
+
+    def configure_fx_filter(self, items, fx, *, available=True, stage=False, revision=0, tick=0,
+                            key=0):
+        """Live FX filter block (DLYFXF01) in its own appended 16 KiB page: the
+        effects showing around the tick and the shot's filter over them, plus
+        the FX filter chord. Returns the even sequence (0 on an older mapping)."""
+        from . import fx_filter
+        if not isinstance(fx, fx_filter.FxFilter):
+            raise ValueError("FX filter is invalid")
+        fx.validate()
+        items = list(items or ())
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < fx_filter.WIRE_OFFSET + fx_filter.BLOCK_BYTES:
+                return 0
+            return self._publish_block(
+                fx_filter.WIRE_OFFSET, "_fx_filter_sequence",
+                lambda odd: fx_filter.pack(odd, items, fx, available=available, stage=stage,
+                                           revision=revision, tick=tick, key=key))
 
     def publish_collab_state(self, payload: bytes):
         """Stage Collab room and peer presence block (DLYPER01) in its own

@@ -17,6 +17,7 @@ import (
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/ipc"
 	"dolly/replay_server/internal/microdemo"
+	"dolly/replay_server/internal/particles"
 	"dolly/replay_server/internal/stream"
 )
 
@@ -33,6 +34,8 @@ type serveArgs struct {
 	// deltaAttach makes the first record after the swap a delta from the stub frame the
 	// game holds instead of a non-delta frame.
 	deltaAttach bool
+	// fxNames is a file of effect paths that names particle systems; empty for none.
+	fxNames string
 }
 
 func parseServe(args []string) (*serveArgs, error) {
@@ -60,6 +63,8 @@ func parseServe(args []string) (*serveArgs, error) {
 			a.pid = uint32(n)
 		case "stub":
 			a.stub = v
+		case "fx-names":
+			a.fxNames = v
 		case "pipe":
 			a.pipe = v
 		case "shm":
@@ -207,6 +212,16 @@ func serve(a *serveArgs) error {
 	if err != nil {
 		return err
 	}
+	fxNames := 0
+	if a.fxNames != "" {
+		// Unnamed systems still list (as fx_<id>.vpcf), so a bad names file is not fatal.
+		if names, err := loadNames(a.fxNames); err == nil {
+			sess.SetNames(names)
+			fxNames = len(names)
+		} else {
+			fmt.Fprintln(os.Stderr, "DollyReplayServer: fx names: "+err.Error())
+		}
+	}
 	attachSync := "full"
 	if a.deltaAttach {
 		attachSync = "delta"
@@ -216,7 +231,7 @@ func serve(a *serveArgs) error {
 		"tick_rate": 1 / float64(interval), "tick_interval": interval, "index_ms": indexMs,
 		"sha256": d.sum, "base_tick": stub.Base, "idle_ticks": stub.IdleTicks,
 		"stub_bytes": stub.Bytes, "ring_bytes": capacity, "server_pid": os.Getpid(),
-		"start_tick": live.Replay(), "attach_sync": attachSync,
+		"start_tick": live.Replay(), "attach_sync": attachSync, "fx_names": fxNames,
 	}
 	ring.SetFlags(ipc.FlagServerReady | ipc.FlagArmed | ipc.FlagPaused)
 	ready(info)
@@ -254,6 +269,15 @@ func serve(a *serveArgs) error {
 	ring.ClearFlags(ipc.FlagServerReady | ipc.FlagArmed)
 	fmt.Fprintln(os.Stderr, "DollyReplayServer: "+reason)
 	return nil
+}
+
+func loadNames(path string) (particles.Names, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return particles.ReadNames(f)
 }
 
 func servePipe(pipe *ipc.Pipe, sess *stream.Session, info map[string]any, sum string) string {

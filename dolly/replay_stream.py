@@ -270,7 +270,7 @@ class ReplayStreamClient:
                  stub_dir: Path | None = None, ring_mb: int = 8, idle_seconds: float = 15.0,
                  start_tick: int = 0, hide_mask: int = 0, ready_timeout: float = 120.0,
                  attach_sync: str = 'full',
-                 request_timeout: float = 30.0):
+                 request_timeout: float = 30.0, fx_names: Path | None = None):
         self.replay = Path(replay)
         self.owner_pid = int(owner_pid or os.getpid())
         self.helper = Path(helper) if helper else helper_path()
@@ -281,6 +281,8 @@ class ReplayStreamClient:
         if attach_sync not in ('full', 'delta'):
             raise ValueError("attach_sync must be 'full' or 'delta'")
         self.attach_sync = attach_sync
+        # Effect paths (one per line) that name particle systems in fx_list.
+        self.fx_names = Path(fx_names) if fx_names else None
         self.ready_timeout = float(ready_timeout)
         self.request_timeout = float(request_timeout)
         self._stub_dir = Path(stub_dir) if stub_dir else None
@@ -316,6 +318,8 @@ class ReplayStreamClient:
                    '--stub', str(stub), f'--ring-mb={self.ring_mb}',
                    f'--idle-seconds={self.idle_seconds:g}', f'--start={self.start_tick}',
                    f'--hide={self.hide_mask}', f'--attach-sync={self.attach_sync}']
+        if self.fx_names is not None and self.fx_names.is_file():
+            command.append(f'--fx-names={self.fx_names}')
         try:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE,
@@ -493,6 +497,25 @@ class ReplayStreamClient:
 
     def set_filter(self, hide_mask: int) -> dict:
         return self.request('set_filter', hide_mask=int(hide_mask))
+
+    def set_fx_filter(self, hide_all: bool = False, hidden=(), solo: int = 0) -> dict:
+        """Withhold particle systems (resource ids): every one, the hidden ones,
+        or all but ``solo``. A change re-sends the tick (a ``seek`` reply)."""
+        hidden = sorted({int(h) for h in hidden})
+        if len(hidden) > 1024 or any(not 0 < h < 1 << 64 for h in hidden) \
+                or not 0 <= int(solo) < 1 << 64:
+            raise ValueError('set_fx_filter: invalid particle system ids')
+        fields = {'hide_all': bool(hide_all)}
+        if hidden:
+            fields['hidden'] = hidden
+        if solo:
+            fields['solo'] = int(solo)
+        return self.request('set_fx_filter', **fields)
+
+    def fx_list(self, replay_tick: int | None = None) -> dict:
+        """The particle systems showing around the handed (or a given) tick."""
+        fields = {} if replay_tick is None else {'replay_tick': int(replay_tick)}
+        return self.request('fx_list', ordered=False, **fields).get('fx') or {}
 
     def set_export(self, enabled: bool) -> dict:
         return self.request('set_export', enabled=bool(enabled))

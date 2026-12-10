@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import time
 
 LOG = logging.getLogger("dolly.editor_session")
 
@@ -235,6 +236,147 @@ def publish_post_fx(app, bridge=None, *, force=False):
     return True
 
 
+# How often the replay stream's live effect list is re-read while the
+# editor runs (the FX drawer's rows follow the tick at this rate).
+FX_LIST_INTERVAL = 0.25
+
+
+def apply_fx_filter(app, *, force=False):
+    """Send the shot's effective FX filter (saved filter plus session solo) to
+    the game when it, or the game session, changed. Runs on the operation
+    worker; while another operation runs it retries on the next publish."""
+    from .editor_dispatch import fx_filter_effective
+    from .export_timing import console_connected
+    controller = getattr(app, "controller", None)
+    apply = getattr(controller, "apply_fx_filter", None)
+    if not callable(apply):
+        return False
+    fx = fx_filter_effective(app)
+    fast = getattr(controller, "_fast", None)
+    console = getattr(controller, "_console", None)
+    alive = getattr(controller, "_alive", None)
+    console_ready = bool(console_connected(console) and (alive() if callable(alive) else True))
+    signature = (fx, id(getattr(controller, "_session", None)),
+                 id(fast) if fast is not None and getattr(fast, "attached", False) else None,
+                 id(console) if console_ready else None)
+    if not force and getattr(app, "_fx_filter_applied", None) == signature:
+        return False
+    if not force and getattr(app, "_fx_filter_failed_sig", None) == signature:
+        return False
+    if not fx.active and getattr(controller, "_fx_filter", None) is None \
+            and not getattr(controller, "_particles_hidden_restore", None):
+        # Nothing was ever filtered: nothing to send or restore.
+        app._fx_filter_applied = signature
+        app._fx_filter_failed_sig = None
+        return False
+    submit = getattr(app, "_submit", None)
+    if callable(submit):
+        if getattr(app, "busy", False):
+            return False
+        def run():
+            try:
+                result = apply(fx)
+            except Exception:
+                if getattr(app, "_fx_filter_applied", None) == signature:
+                    app._fx_filter_applied = None
+                app._fx_filter_failed_sig = signature
+                raise
+            app._fx_filter_applied = signature
+            app._fx_filter_failed_sig = None
+            return result
+        if submit("Applying the FX filter", run) is False:
+            return False
+        return True
+    try:
+        apply(fx)
+    except Exception:  # noqa: BLE001 - a closed game must never break an edit
+        LOG.debug("FX filter apply deferred", exc_info=True)
+        return False
+    app._fx_filter_applied = signature
+    app._fx_filter_failed_sig = None
+    return True
+
+
+def _fx_filter_key(app) -> int:
+    """The FX filter chord as vk | modifiers << 16 (0 when cleared)."""
+    settings = getattr(app, "app_settings", None)
+    bindings = getattr(settings, "action_bindings", None) or {}
+    binding = bindings.get("scene_fx_filter")
+    if binding is None:
+        return 0
+    try:
+        return int(binding.vk) | (int(binding.modifiers) << 16)
+    except (AttributeError, TypeError, ValueError):
+        return 0
+
+
+def fx_filter_items(app, *, force=False):
+    """The effects the FX filter lists: the Stage's placed FX cues, or the
+    replay stream's systems around the handed tick (re-read at most every
+    ``FX_LIST_INTERVAL``). Returns ``(items, available, stage, tick)``."""
+    from . import fx_filter
+    controller = getattr(app, "controller", None)
+    if getattr(controller, "_stage_map", None):
+        from .editor_dispatch import anim_idle
+        anim = getattr(app.project, "anim_timeline", None) or anim_idle(app) or {}
+        playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
+        owners = {int(obj.uid): str(obj.name) for obj in (getattr(app.project, "objects", None) or ())
+                  if getattr(obj, "uid", 0)}
+        return fx_filter.stage_items(anim.get("fx", []), playhead, owners), True, True, \
+            int(playhead * 1000)
+    list_fx = getattr(controller, "replay_fx_list", None)
+    if not callable(list_fx):
+        return [], False, False, 0
+    now = time.monotonic()
+    cached = getattr(app, "_fx_list_cache", None)
+    if not force and cached is not None and now - getattr(app, "_fx_list_at", 0.0) < FX_LIST_INTERVAL:
+        return cached
+    reply = list_fx()
+    if reply is None:
+        result = ([], False, False, 0)
+    else:
+        result = (fx_filter.items_from_server(reply), True, False, int(reply.get("tick", 0) or 0))
+    app._fx_list_cache, app._fx_list_at = result, now
+    return result
+
+
+def publish_fx_filter(app, bridge=None, *, force=False):
+    """Publish the live FX filter block (DLYFXF01) when its rows, the filter,
+    the chord or the bridge changed."""
+    from . import fx_filter
+    from .editor_dispatch import fx_filter_effective
+    if bridge is None:
+        try:
+            bridge = _bridge(app)
+        except Exception:  # noqa: BLE001 - no game, no block
+            return False
+    publish = getattr(bridge, "configure_fx_filter", None)
+    if not callable(publish):
+        return False
+    fx = fx_filter_effective(app)
+    try:
+        items, available, stage, tick = fx_filter_items(app, force=force)
+    except Exception:  # noqa: BLE001 - a stream hiccup keeps the last rows
+        LOG.debug("FX list unavailable", exc_info=True)
+        items, available, stage, tick = [], False, False, 0
+    rows = fx_filter.rows(items, fx) if available else []
+    key = _fx_filter_key(app)
+    content = (tuple(rows), fx, available, stage, key)
+    if (not force and getattr(app, "_native_fx_filter_bridge", None) is bridge
+            and getattr(app, "_native_fx_filter_cache", None) == content):
+        return False
+    revision = (int(getattr(app, "_fx_filter_revision", 0)) + 1) & 0xFFFFFFFF
+    try:
+        publish(items, fx, available=available, stage=stage, revision=revision, tick=tick, key=key)
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("FX filter publish deferred", exc_info=True)
+        return False
+    app._fx_filter_revision = revision
+    app._fx_filter_rows = [item for item, _flags in rows]
+    app._native_fx_filter_bridge, app._native_fx_filter_cache = bridge, content
+    return True
+
+
 def configure(app):
     # After close() the controller still reports the editor active until its
     # disconnect finishes; never re-enable it while that close runs.
@@ -245,6 +387,10 @@ def configure(app):
         return
     # The shot's grade shows whether or not the in-game editor is open.
     publish_post_fx(app, bridge)
+    # So does its FX filter: the game withholds what it hides, and the Stage
+    # FX spawner reads the published block.
+    apply_fx_filter(app)
+    publish_fx_filter(app, bridge)
     status = app.controller.status()
     was_active = bool(getattr(app, "native_editor_active", False))
     active = bool(was_active or status.get("native_editor_active"))

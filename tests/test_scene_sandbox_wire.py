@@ -69,11 +69,13 @@ class WireLayoutTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_ANIM_OFFSET, object_wire.SCENE_RIG_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_ANIM_WAVE_OFFSET,
                          object_wire.SCENE_ANIM_OFFSET + object_wire.SCENE_ANIM_PAGE_BYTES)
-        # The Stage Collab page (DLYPER01) follows the wave page and ends the mapping.
+        # The Stage Collab page (DLYPER01) follows the wave page; the live FX filter
+        # page (DLYFXF01) follows it and ends the mapping.
         self.assertEqual(object_wire.SCENE_COLLAB_OFFSET, object_wire.SCENE_ANIM_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_COLLAB_MAPPING_BYTES)
+        self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES,
-                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096)
+                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384)
 
     def test_anim_audio_block_sits_in_the_sandbox_page_tail_without_overlap(self):
         from dolly import editor_wire as wire
@@ -421,15 +423,17 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-33], "scene_anim_cut")
-        self.assertEqual(names[-32], "set_stage_map_events")
-        self.assertEqual(names[-31], "set_video_sfx_ref")
-        # Stage Collab (218), Exposure / Plate (219..222) and Post-FX (223..228) are appended last.
+        self.assertEqual(names[-37], "scene_anim_cut")
+        self.assertEqual(names[-36], "set_stage_map_events")
+        self.assertEqual(names[-35], "set_video_sfx_ref")
+        # Stage Collab (218), Exposure / Plate (219..222), Post-FX (223..228) and the
+        # live FX filter (229..232) are appended last.
         self.assertEqual(names[218:219], editor_wire.COLLAB_ACTIONS)
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[219:223], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
         self.assertEqual(names[223:229], editor_wire.POST_FX_ACTIONS)
-        self.assertEqual(len(names), 229)
+        self.assertEqual(names[229:233], editor_wire.FX_FILTER_ACTIONS)
+        self.assertEqual(len(names), 233)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],

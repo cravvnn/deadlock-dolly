@@ -296,7 +296,7 @@ class WireTests(unittest.TestCase):
 
     def test_actions_are_appended_last(self):
         self.assertEqual(editor_wire.CAMERA_CUT_ACTIONS, ("scene_anim_camera", "scene_anim_cut"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-34:-32], editor_wire.CAMERA_CUT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-38:-36], editor_wire.CAMERA_CUT_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneAnimCamera) == 195", header)
         self.assertIn("SceneAnimCut) == 196", header)

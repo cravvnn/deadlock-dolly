@@ -100,6 +100,10 @@ type writer struct {
 	// hide is the mask of classes the client must not see; clientHide is the mask the
 	// client's current entities were sent under, which differs after a filter change.
 	hide, clientHide index.Mask
+	// fx withholds particle systems from the client (the FX filter); fxPurge marks a
+	// filter change whose next jump must also destroy released particles it now hides.
+	fx               particles.Filter
+	fxPurge          bool
 	stripMsgs        map[int32]bool
 	serverBase       uint32
 	offset           uint32
@@ -260,7 +264,7 @@ func (w *writer) run() (demofile.Header, error) {
 	if err := w.opening(opt.Start); err != nil {
 		return demofile.Header{}, err
 	}
-	plan, err := w.parts.PlanSeek(ix.Particles, opt.Start, 1/ix.Signon.Schema.TickInterval)
+	plan, err := w.parts.PlanSeekFiltered(ix.Particles, opt.Start, 1/ix.Signon.Schema.TickInterval, w.fx)
 	if err != nil {
 		return demofile.Header{}, err
 	}
@@ -303,7 +307,7 @@ func (w *writer) initClient() {
 	w.parts = particles.NewClient(0)
 	for _, r := range ix.Particles.Recs {
 		if r.Signon {
-			w.parts.Adopt(r.Index)
+			w.parts.AdoptHash(r.Index, r.NameHash)
 		}
 	}
 	w.sounds = sounds.NewClient(0)
@@ -718,7 +722,7 @@ func (w *writer) message(t uint32, sh rebase.Shift, m demofile.Message) error {
 		}
 		w.add(m.Kind, m.Data)
 	case particles.Kind:
-		b, err := w.parts.Translate(m.Data)
+		b, err := w.parts.TranslateFiltered(m.Data, w.fx)
 		if err != nil {
 			return err
 		}
@@ -945,9 +949,15 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 	sh := w.shift(t, to)
 	w.pk.Reset()
 	w.addTick(t)
-	plan, err := w.parts.PlanSeek(ix.Particles, to, 1/ix.Signon.Schema.TickInterval)
+	plan, err := w.parts.PlanSeekFiltered(ix.Particles, to, 1/ix.Signon.Schema.TickInterval, w.fx)
 	if err != nil {
 		return err
+	}
+	if w.fxPurge {
+		w.fxPurge = false
+		for _, m := range w.parts.Purge(w.fx) {
+			w.add(particles.Kind, m)
+		}
 	}
 	for _, m := range plan.Teardown {
 		w.add(particles.Kind, m)

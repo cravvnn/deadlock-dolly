@@ -4144,6 +4144,7 @@ class DollyApp:
     def _disconnect(self):
         from .editor_dispatch import anim_audio_stop
         anim_audio_stop(self)
+        self._fx_solo = ""
         def disconnect():
             return self._session_operation("Disconnecting", self.controller.disconnect)
         if self.busy:
@@ -5439,6 +5440,7 @@ class DollyApp:
             if was_connected and not connected:
                 from .editor_dispatch import anim_audio_stop
                 anim_audio_stop(self)
+                self._fx_solo = ""
             stage = str(status.get("startup_stage", "not_launched"))
             stage_labels = {
                 "not_launched": "Game not launched",
@@ -7506,6 +7508,7 @@ class DollyApp:
         self._anim_idle = {}
         self._anim_clipboard = None
         self._anim_clip_staged = None
+        self._fx_solo = ""
         self.file_path = None
         self.dirty = False
         self._session_origin = None
@@ -7547,6 +7550,7 @@ class DollyApp:
             self._anim_idle = {}
             self._anim_clipboard = None
             self._anim_clip_staged = None
+            self._fx_solo = ""
             self.file_path = Path(path)
             self.dirty = False
             self._session_origin = None

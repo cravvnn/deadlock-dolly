@@ -19,6 +19,10 @@ const (
 	OpSetExport = "set_export"
 	OpStatus    = "status"
 	OpClose     = "close"
+	// OpSetFxFilter withholds particle systems (hide_all, hidden, solo); OpFxList lists the
+	// systems showing around the handed tick.
+	OpSetFxFilter = "set_fx_filter"
+	OpFxList      = "fx_list"
 )
 
 // Request is one control command. Seq is monotonic per session and Epoch increases when
@@ -39,6 +43,11 @@ type Request struct {
 	OutTick  uint32  `json:"out_tick,omitempty"`
 	Enabled  *bool   `json:"enabled,omitempty"`
 	HideMask *uint32 `json:"hide_mask,omitempty"`
+	// FX filter: HideAll withholds every particle, Hidden the listed systems (resource
+	// ids), Solo (not zero) every system but one.
+	HideAll *bool    `json:"hide_all,omitempty"`
+	Hidden  []uint64 `json:"hidden,omitempty"`
+	Solo    uint64   `json:"solo,omitempty"`
 }
 
 // Reply answers one request. Fields beyond OK/Error depend on the op.
@@ -55,6 +64,7 @@ type Reply struct {
 	Info    any    `json:"info,omitempty"`
 	Seek    any    `json:"seek,omitempty"`
 	Records uint32 `json:"records,omitempty"`
+	Fx      any    `json:"fx,omitempty"`
 }
 
 // MaxRequestBytes bounds one request line.

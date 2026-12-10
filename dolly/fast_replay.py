@@ -245,7 +245,7 @@ class FastReplay:
     """One stream session: the helper, its stub and the replay clock it owns."""
 
     def __init__(self, replay, *, game_pid, stub_dir, client_factory=ReplayStreamClient,
-                 clock=time.monotonic, sleep=time.sleep, total_ticks=None):
+                 clock=time.monotonic, sleep=time.sleep, total_ticks=None, fx_names=None):
         self.replay = Path(replay)
         self.game_pid = int(game_pid)
         self.stub_dir = Path(stub_dir)
@@ -258,6 +258,10 @@ class FastReplay:
         self.attached_once = False
         self.rate = 1.0
         self.hide_mask = 0
+        # The live FX filter sent to the server (set_fx_filter fields) and the
+        # effect names file it reads at start.
+        self.fx_request = None
+        self.fx_names = fx_names
         self.loop = (False, 0, 0)
         self.exporting = False
         self._closed = False
@@ -282,8 +286,9 @@ class FastReplay:
         """Index the replay and write the stub; returns the stub path for ``playdemo``."""
         self.stub_dir.mkdir(parents=True, exist_ok=True)
         clean_stale_stubs(self.stub_dir)
+        extra = {"fx_names": self.fx_names} if self.fx_names else {}
         client = self._factory(self.replay, owner_pid=self.game_pid, stub_dir=self.stub_dir,
-                               idle_seconds=STUB_IDLE_SECONDS)
+                               idle_seconds=STUB_IDLE_SECONDS, **extra)
         self.client = client
         try:
             self.info = dict(client.start())
@@ -759,6 +764,23 @@ class FastReplay:
             self._read_paused(seek.get("seq"), SEEK_TIMEOUT, "filter", seek.get("server_tick"),
                               seek.get("demo_tick"))
         return reply
+
+    def set_fx_filter(self, hide_all=False, hidden=(), solo=0) -> dict:
+        """Withhold particle systems live (``fx_filter.FxFilter.server_request``)."""
+        request = {"hide_all": bool(hide_all), "hidden": sorted(int(h) for h in hidden),
+                   "solo": int(solo)}
+        reply = self._call("set_fx_filter", **request)
+        self.fx_request = request
+        seek = reply.get("seek") if isinstance(reply, dict) else None
+        if seek and self.player_paused:
+            # The filter record is read on the player's next tick.
+            self._read_paused(seek.get("seq"), SEEK_TIMEOUT, "FX filter", seek.get("server_tick"),
+                              seek.get("demo_tick"))
+        return reply
+
+    def fx_list(self) -> dict:
+        """The particle systems showing around the handed tick (``fx_list``)."""
+        return self._call("fx_list")
 
     def begin_export(self, ticks) -> None:
         """Lock-step export: the server only produces the ticks the shot steps through."""

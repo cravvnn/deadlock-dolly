@@ -357,6 +357,8 @@ EXPOSURE_LOCK_CVARS = {
     "mat_tonemap_force_rate": 0.0,
 }
 EXPOSURE_PIN_CVAR = "mat_tonemap_force_scale"
+# B-11 Hide all particles: r_drawparticles 0 while on, journaled and restored.
+DRAW_PARTICLES_CVAR = "r_drawparticles"
 EXPOSURE_PIN_MIN, EXPOSURE_PIN_MAX = 0.1, 4.0
 
 
@@ -465,6 +467,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
         self._ae_lock_restore = {}
         self._exposure_pin_restore = {}
         self._exposure_pin_value = 0.0
+        self._particles_hidden_restore = {}
+        self._fx_filter = None
         self._healthbar_restore = {}
         self._healthbars_hidden = False
         self._look_restore = {}
@@ -1125,6 +1129,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             self._ae_lock_restore.clear()
             self._exposure_pin_restore.clear()
             self._exposure_pin_value = 0.0
+            self._particles_hidden_restore.clear()
             self._healthbar_restore.clear()
             self._healthbars_hidden = False
             self._look_restore.clear()
@@ -2236,6 +2241,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 self._write_look_values({name: EXPOSURE_LOCK_CVARS[name] for name in self._ae_lock_restore})
             if self._exposure_pin_restore and self._exposure_pin_value > 0.0:
                 self._write_look_values({EXPOSURE_PIN_CVAR: self._exposure_pin_value})
+            if self._particles_hidden_restore:
+                self._write_look_values({DRAW_PARTICLES_CVAR: 0})
             if self._healthbars_hidden:
                 self._write_look_values({name: 0 for name in self._healthbar_restore})
             if self._glow_disabled:
@@ -4680,6 +4687,50 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             self._exposure_pin_restore, "Exposure pin restoration remains pending; retry clearing it.")
         self._exposure_pin_value = 0.0
 
+    def set_particles_hidden(self, hidden):
+        """Hide all particles (``r_drawparticles 0``) or restore the exact original.
+
+        The original is journaled once the write lands and is restored on the
+        next release, on disconnect and on replay recovery's reload."""
+        if type(hidden) is not bool:
+            raise ValueError("Hide all particles must be on or off.")
+        with self._op_lock:
+            if not hidden:
+                if self._particles_hidden_restore:
+                    self._restore_particles_hidden()
+                return False
+            if self._particles_hidden_restore:
+                return True
+            original = self._console_cvar(DRAW_PARTICLES_CVAR)
+            if original is None:
+                raise RuntimeError("This Deadlock build does not expose r_drawparticles. "
+                                   "No settings were changed.")
+            self._write_look_values({DRAW_PARTICLES_CVAR: 0})
+            self._particles_hidden_restore = {DRAW_PARTICLES_CVAR: original}
+            return True
+
+    def _restore_particles_hidden(self):
+        self._restore_cvar_journal(
+            self._particles_hidden_restore,
+            "The game did not restore {name}. Particles stay hidden until a retry restores it.")
+
+    def apply_fx_filter(self, fx):
+        """Apply the shot's live FX filter (``dolly.fx_filter.FxFilter``): the
+        replay stream withholds the hidden (or every unsoloed) system, and Hide
+        all also journals ``r_drawparticles 0``. Without a game the filter is
+        kept and applied once one connects."""
+        from .fx_filter import FxFilter
+        if not isinstance(fx, FxFilter):
+            raise ValueError("FX filter is invalid.")
+        fx = fx.validate()
+        self._fx_filter = fx
+        fast = getattr(self, "_fast", None)
+        if fast is not None and getattr(fast, "attached", False):
+            self.set_replay_fx_filter(fx)
+        if console_connected(self._console) and self._alive():
+            self.set_particles_hidden(fx.hide_all)
+        return fx
+
     def set_debug_view(self, option):
         """Apply a live rendering debug view for this session (never persisted)."""
         with self._op_lock:
@@ -6849,6 +6900,11 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                 self._restore_exposure_pin()
             except Exception:
                 LOG.warning("Could not restore exposure pin during disconnect", exc_info=True)
+        if self._particles_hidden_restore and console_connected(self._console) and self._alive():
+            try:
+                self._restore_particles_hidden()
+            except Exception:
+                LOG.warning("Could not restore r_drawparticles during disconnect", exc_info=True)
         if self._healthbar_restore and console_connected(self._console) and self._alive():
             try:
                 self._restore_healthbar_values()
@@ -6929,7 +6985,8 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
             self._recording_pending = False
             for journal in ('_game_ui_restore','_playback_restore','_replay_hud_restore',
                             '_healthbar_restore','_near_opacity_restore','_no_pop_in_restore',
-                            '_ae_lock_restore','_exposure_pin_restore','_look_restore',
+                            '_ae_lock_restore','_exposure_pin_restore','_particles_hidden_restore',
+                            '_look_restore',
                             '_dof_shader_restore','_stage_restore','_restore'):
                 getattr(self,journal,{}).clear()
             self._exposure_pin_value = 0.0
@@ -7043,6 +7100,7 @@ class Controller(FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesM
                                              | int(bool(self._no_pop_in_restore)) << 4
                                              | int(bool(self._ae_lock_restore)) << 5
                                              | int(bool(self._exposure_pin_restore)) << 6),
+                  "pending_particles_restoration": dict(self._particles_hidden_restore),
                   "exposure_pin": float(self._exposure_pin_value) if self._exposure_pin_restore else 0.0,
                   "debug_view": self._debug_view.current,
                   "pending_playback_restoration": dict(self._playback_restore),

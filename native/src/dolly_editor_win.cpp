@@ -7,6 +7,7 @@
 #include "dolly_lens_rain_wire.hpp"
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_post_fx_wire.hpp"
+#include "dolly_fx_filter_wire.hpp"
 #include <windows.h>
 #include <atomic>
 #include <algorithm>
@@ -92,6 +93,8 @@ std::uint32_t gAnimWaveSequence = 0;
 // DLYPER01: the Stage Collab room and peer presence page.
 std::shared_ptr<const CollabSnapshot> gCollabSnapshot;
 std::uint32_t gCollabSequence = 0;
+std::shared_ptr<const fx_filter::Snapshot> gFxFilterSnapshot;
+std::uint32_t gFxFilterSequence = 0;
 std::uint32_t gCameraCutsSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
@@ -1076,9 +1079,15 @@ EditorBinding editor_scene_key(SceneKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kSceneKeyCount)
         return EditorBinding{};
+    if (key == SceneKey::FxFilter) {
+        // Its chord rides in the DLYFXF01 header (vk | modifiers << 16).
+        if (auto fx = std::atomic_load(&gFxFilterSnapshot))
+            return EditorBinding{std::uint16_t(fx->key & 0xFFFFu), std::uint16_t(fx->key >> 16)};
+        return EditorBinding{'V', 0};
+    }
     if (auto keys = std::atomic_load(&gSceneKeysConfig))
         return EditorBinding{keys->keys[index][0], keys->keys[index][1]};
-    constexpr std::uint16_t kDefaults[kSceneKeyCount][2]{
+    constexpr std::uint16_t kDefaults[kSceneKeyWireCount][2]{
         {'G', 0}, {'R', 0}, {'S', 0}, {'X', 0}, {'Y', 0}, {'Z', 0},
         {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0}, {0xBC, 1},
     };
@@ -1251,6 +1260,16 @@ std::shared_ptr<const CollabSnapshot> editor_collab_snapshot() noexcept {
 }
 void editor_set_collab_snapshot_for_test(std::shared_ptr<const CollabSnapshot> snapshot) noexcept {
     std::atomic_store(&gCollabSnapshot, std::move(snapshot));
+}
+std::shared_ptr<const fx_filter::Snapshot> editor_fx_filter_snapshot() noexcept {
+    auto snapshot = std::atomic_load(&gFxFilterSnapshot);
+    if (!snapshot || !gConnected.load())
+        return {};
+    return snapshot;
+}
+void editor_set_fx_filter_snapshot_for_test(
+    std::shared_ptr<const fx_filter::Snapshot> snapshot) noexcept {
+    std::atomic_store(&gFxFilterSnapshot, std::move(snapshot));
 }
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
     return scene_sandbox_runtime::status();
@@ -2171,6 +2190,19 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if ((action == EditorAction::BrowsePostFxLut || action == EditorAction::ResetPostFx) &&
         (pose_override || value != 0))
         return false;
+    // Live FX filter (229..232): a system travels as its resource id's halves.
+    if (action == EditorAction::SetFxHidden &&
+        (!pose_override || !fx_filter::valid_hidden(value, (*pose_override)[0], (*pose_override)[1],
+                                                    (*pose_override)[2])))
+        return false;
+    if (action == EditorAction::SetFxSolo &&
+        (pose_override ? !fx_filter::valid_solo(value, (*pose_override)[0], (*pose_override)[1])
+                       : value != 0))
+        return false;
+    if (action == EditorAction::SetFxHideAll && (pose_override || !fx_filter::valid_hide_all(value)))
+        return false;
+    if (action == EditorAction::ResetFxFilter && (pose_override || value != 0))
+        return false;
     // Browse FX star (211): a catalog row id, no pose; the desktop resolves it
     // against vpk_particles.idx.
     if (action == EditorAction::SceneAnimFxFavorite &&
@@ -3060,6 +3092,33 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYFXF01: the live FX filter page (Replay FX drawer, Stage card
+            // and the Stage FX spawner's filter).
+            {
+                auto* fx_source = memory + kEditorFxFilterOffset;
+                auto* fx_sequence = reinterpret_cast<volatile LONG*>(fx_source + 8);
+                const LONG fx_first = InterlockedCompareExchange(fx_sequence, 0, 0);
+                if (!(fx_first & 1) && fx_first &&
+                    std::uint32_t(fx_first) != gFxFilterSequence) {
+                    try {
+                        auto raw = std::make_unique<fx_filter::Wire>();
+                        std::memcpy(raw.get(), fx_source, sizeof(fx_filter::Wire));
+                        MemoryBarrier();
+                        if (fx_first == InterlockedCompareExchange(fx_sequence, 0, 0)) {
+                            gFxFilterSequence = std::uint32_t(fx_first);
+                            if (auto decoded = fx_filter::decode(*raw))
+                                std::atomic_store(&gFxFilterSnapshot,
+                                                  std::shared_ptr<const fx_filter::Snapshot>(
+                                                      std::make_shared<fx_filter::Snapshot>(
+                                                          *decoded)));
+                            else
+                                std::atomic_store(&gFxFilterSnapshot,
+                                                  std::shared_ptr<const fx_filter::Snapshot>{});
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             if (anim_changed) {
                 try {
                     anim::Timeline timeline =
@@ -3268,6 +3327,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gAnimWaveSequence = 0;
             std::atomic_store(&gCollabSnapshot, std::shared_ptr<const CollabSnapshot>{});
             gCollabSequence = 0;
+            std::atomic_store(&gFxFilterSnapshot, std::shared_ptr<const fx_filter::Snapshot>{});
+            gFxFilterSequence = 0;
             gCameraCutsSequence = 0;
             stage_fx_runtime::disable();
             gSceneSandboxCleared = true;

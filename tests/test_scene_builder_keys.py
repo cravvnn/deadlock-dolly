@@ -20,13 +20,15 @@ class SceneBuilderBindingTests(unittest.TestCase):
     def test_defaults_labels_and_stable_action_table(self):
         defaults = default_action_bindings()
         self.assertEqual([defaults[name].label for name in SCENE_BUILDER_ACTIONS],
-                         ["G", "R", "S", "X", "Y", "Z", "O", "T", "K", "Shift+D", "U", "Ctrl+Comma"])
+                         ["G", "R", "S", "X", "Y", "Z", "O", "T", "K", "Shift+D", "U", "Ctrl+Comma",
+                          "V"])
         self.assertEqual([ACTION_LABELS[name] for name in SCENE_BUILDER_ACTIONS],
                          ["Move object", "Rotate object", "Scale object",
                           "Lock X axis", "Lock Y axis", "Lock Z axis",
                           "Toggle Scene Outliner", "Collapse / expand timeline",
                           "Quick search palette", "Drop object to surface",
-                          "Toggle Studio / Classic layout", "In-game settings"])
+                          "Toggle Studio / Classic layout", "In-game settings",
+                          "Toggle FX filter"])
         # The 26-entry wire action table (an ABI) is untouched.
         self.assertEqual(len(ACTION_ORDER), 26)
         self.assertEqual(len(ACTION_IDS), 26)
@@ -80,7 +82,8 @@ class SceneBuilderBindingTests(unittest.TestCase):
             path.write_text(json.dumps(raw), encoding="utf-8")
             loaded = load_settings(path)
             self.assertEqual([loaded.action_bindings[name].label for name in SCENE_BUILDER_ACTIONS],
-                             ["G", "R", "S", "X", "Y", "Z", "O", "T", "K", "Shift+D", "U", "Ctrl+Comma"])
+                             ["G", "R", "S", "X", "Y", "Z", "O", "T", "K", "Shift+D", "U", "Ctrl+Comma",
+                          "V"])
             # A rebinding round-trips.
             changed = dict(loaded.action_bindings)
             changed["scene_move"] = EditorBinding("T", ctrl=True)

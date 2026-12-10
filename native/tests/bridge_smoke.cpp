@@ -2956,7 +2956,7 @@ void editor_framing_checks() {
         std::memcpy(keys.magic, "DLYSCNK1", 8);
         keys.sequence = 2;
         keys.abi = kEditorSceneKeysAbi;
-        const std::uint16_t chords[kSceneKeyCount][2]{
+        const std::uint16_t chords[kSceneKeyWireCount][2]{
             {'T', 0}, {'R', 1}, {0, 0}, {'X', 0}, {'Y', 0}, {'Z', 4},
             {'O', 0}, {'H', 0}, {'K', 1}, {'D', 4}, {'U', 0},
         };
@@ -2981,7 +2981,7 @@ void editor_framing_checks() {
                     editor_scene_key(SceneKey::Move).modifiers == 0,
                 "Invalid Scene Builder modifiers replaced the published block");
         // Back to the defaults for the rest of the smoke.
-        const std::uint16_t defaults[kSceneKeyCount][2]{
+        const std::uint16_t defaults[kSceneKeyWireCount][2]{
             {'G', 0}, {'R', 0}, {'S', 0}, {'X', 0}, {'Y', 0}, {'Z', 0},
             {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0},
         };
@@ -3770,9 +3770,9 @@ void collab_wire_checks() {
 
 void anim_wave_wire_checks() {
     // DLYWAV01: the appended 8 KiB high-resolution Anim waveform page sits
-    // right after the Anim page and is the mapping's last block.
+    // right after the Anim page; the Collab and FX filter pages follow it.
     static_assert(kEditorAnimWaveOffset == 2269184 && kEditorCollabOffset == 2277376 &&
-                      kMappingBytes == 2281472,
+                      kEditorFxFilterOffset == 2281472 && kMappingBytes == 2297856,
                   "DLYWAV01 page offset and mapping size");
     static_assert(kEditorAnimAudioOffset == kEditorSceneSandboxOffset + 29184 &&
                       sizeof(EditorAnimAudioConfig) == 3312,
