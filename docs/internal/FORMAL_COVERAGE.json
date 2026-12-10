@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "4b06549cb9099eb579d65f4ad64682d3f3c7ebbf9cfe13a7540ac41804a607f4",
+      "sha256": "f5298398430af9273709e2409e762df20a72cff8ff8776934c12d2e938d12bfc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -19689,6 +19689,12 @@
       "sha256": "23dd91b5dbfc6783da67c0d078ff854dfb89474d1d912183338e71cc47f136f5"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.8.15-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7dea7e0e1f5fd9c4a4115b74ab597cb5acab7ca93f07a9f56dedc61d97a07c95"
+    },
+    {
       "path": "docs/RELEASE_NOTES_0.8.2-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -21422,7 +21428,7 @@
       "path": "dolly/__init__.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4b06549cb9099eb579d65f4ad64682d3f3c7ebbf9cfe13a7540ac41804a607f4"
+      "sha256": "f5298398430af9273709e2409e762df20a72cff8ff8776934c12d2e938d12bfc"
     },
     {
       "path": "dolly/__main__.py",
@@ -21578,7 +21584,7 @@
       "path": "dolly/controller.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "04038f68886b5f08d5270ac94b166ce065bd8aff3f51173298e376a2fc4c84b3"
+      "sha256": "0399cb5828cb03545842382f8d874ec737b51f8d95dc4055d9b758bc770900d1"
     },
     {
       "path": "dolly/convar_response.py",
@@ -21728,7 +21734,7 @@
       "path": "dolly/editor_dispatch.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "03759f32864b55621b20b3e7ccb2340945bf4b13aee4f15538fcc90cbd4c4428"
+      "sha256": "4b325cdad470d4e874f51e9079a914ceae26f227cf82e95db5ab0d663ed4d4e7"
     },
     {
       "path": "dolly/editor_dof.py",
@@ -21800,7 +21806,7 @@
       "path": "dolly/fast_replay_control.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "033090cfb69129ae26e24468de989634770bae54e08c23159c9acb8c01a4c926"
+      "sha256": "f450f31af666c57c905182f204045f3f4dc7d544b46bbb532544452fefe440af"
     },
     {
       "path": "dolly/ffmpeg_color.py",
@@ -21860,7 +21866,7 @@
       "path": "dolly/game_ui_handoff.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e96ec3d13668a991b7e94b1b9bf7249f9b089b5ec4b1efc1318666991ec4bdfc"
+      "sha256": "53b848019d0a1c8a20b94113eae11ada14e16aec8ec3edce651d41c08892022d"
     },
     {
       "path": "dolly/gameinfo_transaction.py",
@@ -21890,13 +21896,13 @@
       "path": "dolly/gui.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c4c5b27dfdacd2e407e85c79e3b58ce9f385950884c5445da4f947a0ed968807"
+      "sha256": "a8fe623523e649e22efddeec0e216632e80056f3af746891c6232290c68929f4"
     },
     {
       "path": "dolly/gui_layout.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e8a517863486f5b59b5db205160445345539cfde423b699b1d462fc192c80367"
+      "sha256": "65ee222e0830f32e9e1ae99c3364edfd993ea4076e3561eefe1f668e061d02f2"
     },
     {
       "path": "dolly/gui_theme.py",
@@ -22522,7 +22528,7 @@
       "path": "dolly/ui/export_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "dfe64a4e421d6bc24eb6363313f424893d681981ec25b153b2f3af09f5ad498b"
+      "sha256": "f0445ad2a1f265a1a266250b5cc24785bf5fc8c86b377fbd5a289798cd751701"
     },
     {
       "path": "dolly/ui/fade.py",
@@ -22534,7 +22540,7 @@
       "path": "dolly/ui/fast_replay_panel.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "bff794c851e8be27472ae60fa02777dc7f1254ae7947df59faa9951130c57b8f"
+      "sha256": "9648e6c817ccbe1da755fd1fde0080233e9c4397b775e283b837171fd5849344"
     },
     {
       "path": "dolly/ui/fonts.py",
@@ -24666,7 +24672,7 @@
       "path": "native/src/dolly_editor_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "89603e1c93c3462cd5287950043bf3bb545028be87f491a1a83c7ddbd1c4dbb2"
+      "sha256": "5799d45a09d0b05e9bc78906846d3f2ea77c0c2ccaf2d67a72c6765463b44035"
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -24779,7 +24785,7 @@
       "path": "native/src/dolly_overlay_panel.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d71844d78d86bad4a63322b881c770e0621c6bf7ddb6464228ff81afa6d21a40"
+      "sha256": "1020583616eacf66f18c28cdde988966e21d181b8b7bff3ba3ba6f6f0b58227f"
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -24815,13 +24821,13 @@
       "path": "native/src/dolly_rail_design.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a3adb209ca61b27d5a3be8171b0757c7399f31cefc6fba82ee62b395d133b869"
+      "sha256": "1d7dcc317d1388cca51d89f62555c8c25c55910498a0bfd6e5bc32337fe1969c"
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c314d6defdadbddebef51dad4f6b3e9711ac337b6536dec6d6cef809cb9680f1"
+      "sha256": "007a8348349d38defd4ee017c5545c6a9e55ac527379827bea1cf85126d3d1a1"
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -25060,7 +25066,7 @@
       "path": "native/src/dolly_studio_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7f87677153c154bcbe12d1a6c57c6aec6ca96762d980818ca0b0d5b7f425cc84"
+      "sha256": "0fe9f1ef4adf9c22265c062975917cd669bedd33ff5d992b0b63a13a0c489aa7"
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
