@@ -1,22 +1,22 @@
 {
   "format": 1,
-  "description": "6899 reviewed compatibility; offline exact-module review passed (all 126 client owners, Follow/contract spans relocated from retained reviewed 6897 image; supporting engine2/tier0/scenesystem/soundsystem/resourcesystem/rendersystemdx11/filesystem_stdio reviewed against retained 6897 binaries).",
-  "gameinfo_sha256": "bb537c9c945c6376ea2e8bba6f2a6c4bf98a715af32786280f6cda2f3b89d70f",
+  "description": "6905 reviewed compatibility; offline exact-module review passed (all 126 client owners, Follow/contract spans relocated from retained reviewed 6897 image; engine2/tier0/scenesystem/soundsystem/resourcesystem/rendersystemdx11/filesystem_stdio/meshsystem reviewed against retained 6897 binaries; stock gameinfo.gi and video_defaults updated).",
+  "gameinfo_sha256": "5e02ea236f290d00899ad3f5b3989bbdb7ff3a860897983deacbb4ae7929d41d",
   "modules": {
-    "citadel/bin/win64/client.dll": "79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87",
-    "bin/win64/engine2.dll": "b229deb4240fe5cf5ea5a21fc00e462b9a848bf0c7052e078c9a2bf9f4ce6b9b",
+    "citadel/bin/win64/client.dll": "c0e68c05a4270f2dc35127465f9a45b508a9687a80c2872066a508a01c3f6380",
+    "bin/win64/engine2.dll": "529f1916552d1b8d608a49f48beed6c14dcd7097306e4c1909e9c7cdcf83fc62",
     "bin/win64/tier0.dll": "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e"
   },
-  "unlocker_server_sha256": "ca54071f7f6459a73f45451169ac2419228c397b7c478241b54aa374d4492f0d",
+  "unlocker_server_sha256": "d54a52c08e255ad08ea86f31074b1bc07482fc6167a3ec423e8698186d5055b4",
   "video_sha256": "9d2366e991da6f2a58d2015897b63a1b7934eaa7db482664a7e883844867cc10",
   "cfg_manifest_sha256": "84b104784fa54664738479ce86576a5d2de41988ebd4c4232493acf6d3ba815b",
-  "stock_gameinfo_sha1": "79b8f885d86dec21fb9c902266e9daca8f20da42",
-  "stock_gameinfo_depot": "1422456_8818466619659317815",
-  "stock_provenance_sha256": "928bd50272a589cbfe2fd359043019e1fc0af09f4aaa6e09d0a7a410baebded4",
+  "stock_gameinfo_sha1": "4035ec91c3f4e9e0dfe6bf4bdecc6b7f9c52396b",
+  "stock_gameinfo_depot": "1422456_4574348135246552370",
+  "stock_provenance_sha256": "aa7b775fa17f8c57ffd6fab84170ff9237a83082f16537b7790fafe11f5870b7",
   "configuration_modules": {
-    "bin/win64/engine2.dll": "b229deb4240fe5cf5ea5a21fc00e462b9a848bf0c7052e078c9a2bf9f4ce6b9b",
+    "bin/win64/engine2.dll": "529f1916552d1b8d608a49f48beed6c14dcd7097306e4c1909e9c7cdcf83fc62",
     "bin/win64/tier0.dll": "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e",
     "bin/win64/filesystem_stdio.dll": "a5f0d223ad9c3460ac83500901da534e3d94ab9dd7cb9ff3f65132059f4dc663",
-    "bin/win64/rendersystemdx11.dll": "a65b2faa86bdc9bb5bab19dc69175f892d5dadbfafbcdccd59abe02bd6def645"
+    "bin/win64/rendersystemdx11.dll": "4be9f8cc87c3215b65497bd086a68dc40741dfdd999e742cae746d26398ca008"
   }
 }

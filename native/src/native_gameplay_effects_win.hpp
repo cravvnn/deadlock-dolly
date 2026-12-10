@@ -38,6 +38,11 @@ struct GameplayEffectsProfile {
     std::array<unsigned char, 5> screen_call;
 };
 constexpr GameplayEffectsProfile kGameplayEffectsProfiles[] = {
+    // Build 6905: reviewed intercepted ABI; controller, hook prologues, weight call site and screen
+    // option call site (0x66ddb8aa -> relocated option helper) verified against retained 6897 image.
+    {"c0e68c05a4270f2dc35127465f9a45b508a9687a80c2872066a508a01c3f6380",
+     0x447f000, 0x33e53a0, 0x8b8cc0, 0x8c8065, 0x5dde40, 0x6457bf, 36,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x40, 0x48, 0x8b, 0xd9, 0x33}, {0xe8, 0x5b, 0x0c, 0xff, 0xff}, {0x66, 0x0f, 0x6e, 0xca, 0x4c, 0x8d, 0x1d, 0x65, 0x06, 0xf4, 0x02, 0x66, 0x0f, 0x70, 0xc9, 0x00}, {0xe8, 0x81, 0x86, 0xf9, 0xff}},
     // Build 6899: reviewed intercepted ABI; controller, hook prologues, weight call site and screen
     // fragment relocated from 6897 by exact masked whole-function comparison.
     {"79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87",

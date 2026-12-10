@@ -285,6 +285,7 @@ docs/RELEASE_NOTES_0.8.13-beta.md
 docs/RELEASE_NOTES_0.8.14-beta.md
 docs/RELEASE_NOTES_0.8.15-beta.md
 docs/RELEASE_NOTES_0.8.16-beta.md
+docs/RELEASE_NOTES_0.8.17-beta.md
 docs/RELEASE_NOTES_0.8.2-beta.md
 docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
@@ -1070,6 +1071,7 @@ native/profiles/deadlock-2026-12-01-6894-complete.json
 native/profiles/deadlock-2026-12-02-6895-complete.json
 native/profiles/deadlock-2026-12-04-6897-complete.json
 native/profiles/deadlock-2026-12-06-6899-complete.json
+native/profiles/deadlock-2026-12-10-6905-complete.json
 native/profiles/deadlock-client-2026-09-07-engine-2026-08-13.json
 native/profiles/deadlock-client-2026-09-09-engine-2026-08-13.json
 native/profiles/manifest.json
@@ -1091,6 +1093,7 @@ native/profiles/scenesystem-2026-11-18-6864.json
 native/profiles/scenesystem-2026-11-24-6866.json
 native/profiles/scenesystem-2026-12-04-6897.json
 native/profiles/scenesystem-2026-12-06-6899.json
+native/profiles/scenesystem-2026-12-10-6905.json
 native/profiles/soundsystem-2026-09-09.json
 native/profiles/soundsystem-2026-09-29.json
 native/profiles/soundsystem-2026-09-30-6726.json
@@ -1108,6 +1111,7 @@ native/profiles/soundsystem-2026-11-18-6864.json
 native/profiles/soundsystem-2026-11-24-6866.json
 native/profiles/soundsystem-2026-12-04-6897.json
 native/profiles/soundsystem-2026-12-06-6899.json
+native/profiles/soundsystem-2026-12-10-6905.json
 native/replay_index/DollyReplayIndex.csproj
 native/replay_index/Program.cs
 native/replay_index/THIRD_PARTY_NOTICES.txt
@@ -1668,6 +1672,7 @@ third_party/cvar_unlocker/unlocker-build-6894.patch
 third_party/cvar_unlocker/unlocker-build-6895.patch
 third_party/cvar_unlocker/unlocker-build-6897.patch
 third_party/cvar_unlocker/unlocker-build-6899.patch
+third_party/cvar_unlocker/unlocker-build-6905.patch
 third_party/cvar_unlocker/unlocker-shutdown.patch
 third_party/notices/CS2RemoteConsole-MIT.txt
 third_party/notices/RUNTIME_NOTICES.md

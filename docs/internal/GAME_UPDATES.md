@@ -25,6 +25,53 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 10 build 6905 review
+
+Build 6905 (VersionDate Dec 10 2026, seasonal snow update) changes `client.dll`,
+`server.dll`, `engine2.dll`, `scenesystem.dll`, `soundsystem.dll`,
+`rendersystemdx11.dll`, `meshsystem.dll`, stock `game/citadel/gameinfo.gi`
+(adding `"phys_cull_internal_mesh_contacts" "1"`), `cfg/video_defaults_0..3.txt`
+inside `pak01_dir.vpk`, and the Steam depot manifests (`1422451`, `1422452`,
+`1422456`); `tier0.dll`, `resourcesystem.dll`, `filesystem_stdio.dll` and
+`deadlock.exe` are byte-identical to build 6899. The retained 6897 `client.dll`
+was reviewed directly against build 6905 (`SizeOfImage` `0x447f000`): 112 of 126
+reviewed owner regions relocated by exact masked comparison and 1 8-byte leaf
+(`0x606c70 -> 0x5dbc90`) by independent matched caller reference; 10 owners
+differed only in the MSVC `_Init_thread_epoch` TLS slot offset (`0x68 -> 0x70`,
+plus one unrelated enum immediate `4 -> 5` in `0x1b1e090 -> 0x1b3fe40`); the
+`CHudMinimap` initializer relocated (`0x1e906f0 -> 0x1eb9b30`, `+0x29440`, 34
+jump-table entries shifted by the exact delta, plus one `_Init_thread_epoch`
+`0x68 -> 0x70`); `Preload.CLIENT_CODE_SPANS[6]` matched its exact-masked prefix
+(`0x1c1e810 -> 0x1c36400`, `+0x25..+0x8a`); and the gameplay screen-option call
+site relocated inside unwind fragment #3 (`0x6457bf`, proven by `0x66ddb8aa` +
+call `0x5dde40`). All Dolly-consumed schema offsets (`m_pObserverServices`
+`+0xe98`, `m_eGameState` `+0x74`, attach fields) are unchanged, and the
+confetti/particle `kBuilds` row (`create 0xc49810`) was derived and verified.
+
+Supporting DLLs were reviewed directly against the retained 6897 binaries with
+zero unresolved proofs: `engine2.dll` grew to `0x907000` with all 12 reviewed
+functions, globals, movie-audio layout (`kEngine6905Layout` + `build6905` movie
+tables/accessors `0x4f8bb0`/`0x8b5fc8`/`0x5bb750`/`0x4f8c40`/`0x3bb80`,
+`0xfdfb0`, `0xffdac`/`0xfdfa0`), `replay_stream` (`CDiskDemoBuffer` `0x5281e8`,
+`CRealMemoryDemoBuffer` `0x528268`, `read_header_fn` `0x2cb40` with exact proof
+bytes and verified `read_queue` consumers), and dynamic `ApplyClockDrift`
+relocated cleanly; `soundsystem.dll` kept all 5 hook RVAs while relocating
+`voice_table` (`0x658fa0 -> 0x658f80`); `scenesystem.dll` shifted `.text`
+(`+0xb0`/`+0xf0`/`+0x100`) and `.data` (`+0x40`) with `CSceneSystem` vtable
+unchanged (`0x61e808`), producer `0x5ca20..0x5da9a`, and a new `SceneSystemLayout`
+row in `dolly_scene_sandbox_runtime_win.cpp` covering lights, barn lights,
+bodygroups, and face morphs; `rendersystemdx11.dll` kept its preload vtable
+(`0x3f8b18`) and query (`0x5bc10`); and `meshsystem.dll` (`0901b78f...`) kept
+byte-identical flex alloc/count bodies (`0x266e5`/`0x39f60`) and `MeshSystem001`
+vtable (`0x157968`, slot 19 `0x285b0`). Scene Sandbox client pins relocated to
+`CLightObjectDesc::Normalize` `0x22fe5b0` and drop-shadow helpers
+`0x65e620` / `0x65de40`. The exact-server unlocker was rebuilt against the new
+6905 `server.dll` paired with unchanged 6897/6899 `tier0.dll` (`0x2be7b70`;
+slots `0x9c3174`/`0x9c3180`/`0x9c7ab0`, adjustor spacing `0xc`), passing 3
+compiled suites and 1388 actual-function checks; the 6899 predecessor refuses
+the new pair. Offline verification only; no live game run was executed for this
+update.
+
 ## December 6 build 6899 review
 
 Build 6899 (VersionDate Dec 06 2026) changes `client.dll`, `server.dll`,

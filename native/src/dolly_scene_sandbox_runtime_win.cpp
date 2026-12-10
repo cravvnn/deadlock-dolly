@@ -36,30 +36,87 @@ using scene_sandbox::LiveItem;
 using scene_sandbox::LiveState;
 using scene_sandbox::Plan;
 
-// Reviewed build-6883 identities (analysis/scene-sandbox-6883/RE_REPORT.md).
-// scenesystem, resourcesystem and meshsystem are byte-identical in build 6889.
+// Reviewed scenesystem.dll layouts (6905 shifted .text +0xB0/+0xF0/+0x100 and
+// .data +0x40 relative to 6883-6899 while keeping vtables at the same RVAs).
+constexpr unsigned char kMeshMaskSetterBytes6883[] = {
+    0x49, 0x83, 0xFF, 0xFF, 0x75, 0x2A, 0x48, 0x8B, 0x83, 0xC0, 0x00, 0x00, 0x00, 0xC6,
+    0x83, 0xAF, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x07, 0x4C, 0x89, 0xB8,
+    0x20, 0x04, 0x00, 0x00, 0x4C, 0x8B, 0x7C, 0x24, 0x60, 0x48, 0x81, 0xC4, 0x80, 0x00,
+    0x00, 0x00, 0x5F, 0x5D, 0x5B, 0xC3, 0x49, 0x8D, 0x47, 0xFF, 0x48, 0x3D, 0xFE, 0x00,
+    0x00, 0x00, 0x77, 0x17, 0x44, 0x88, 0xBB, 0xAF, 0x00, 0x00, 0x00, 0x4C, 0x8B, 0x7C,
+    0x24, 0x60, 0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00, 0x5F, 0x5D, 0x5B, 0xC3, 0x48,
+    0x83, 0xBB, 0xC0, 0x00, 0x00, 0x00, 0x00, 0xC6, 0x83, 0xAF, 0x00, 0x00, 0x00, 0x00,
+    0x75, 0x13, 0x48, 0x8B, 0x0D, 0x83, 0xB1, 0x74, 0x00, 0x48, 0x8B, 0xD3, 0x48, 0x8B,
+    0x01, 0xFF, 0x90, 0xF8, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x83, 0xC0, 0x00, 0x00, 0x00,
+    0xEB, 0x99};
+constexpr unsigned char kMeshMaskSetterBytes6905[] = {
+    0x49, 0x83, 0xFF, 0xFF, 0x75, 0x2A, 0x48, 0x8B, 0x83, 0xC0, 0x00, 0x00, 0x00, 0xC6,
+    0x83, 0xAF, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x07, 0x4C, 0x89, 0xB8,
+    0x20, 0x04, 0x00, 0x00, 0x4C, 0x8B, 0x7C, 0x24, 0x60, 0x48, 0x81, 0xC4, 0x80, 0x00,
+    0x00, 0x00, 0x5F, 0x5D, 0x5B, 0xC3, 0x49, 0x8D, 0x47, 0xFF, 0x48, 0x3D, 0xFE, 0x00,
+    0x00, 0x00, 0x77, 0x17, 0x44, 0x88, 0xBB, 0xAF, 0x00, 0x00, 0x00, 0x4C, 0x8B, 0x7C,
+    0x24, 0x60, 0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00, 0x5F, 0x5D, 0x5B, 0xC3, 0x48,
+    0x83, 0xBB, 0xC0, 0x00, 0x00, 0x00, 0x00, 0xC6, 0x83, 0xAF, 0x00, 0x00, 0x00, 0x00,
+    0x75, 0x13, 0x48, 0x8B, 0x0D, 0xD3, 0xB0, 0x74, 0x00, 0x48, 0x8B, 0xD3, 0x48, 0x8B,
+    0x01, 0xFF, 0x90, 0xF8, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x83, 0xC0, 0x00, 0x00, 0x00,
+    0xEB, 0x99};
+constexpr unsigned char kSceneFlexGateBytes6883[] = {
+    0x48, 0x8B, 0x0D, 0x5D, 0x9B, 0x87, 0x00, 0x44, 0x8B, 0xF0, 0x80, 0x79,
+    0x58, 0x00, 0x74, 0x14, 0xF6, 0x43, 0x6F, 0x04, 0x74, 0x0E, 0x41, 0x83,
+    0xBF, 0x08, 0x01, 0x00, 0x00, 0x00, 0x7E, 0x04, 0xB1, 0x01, 0xEB, 0x02};
+constexpr unsigned char kSceneFlexGateBytes6905[] = {
+    0x48, 0x8B, 0x0D, 0xED, 0x9A, 0x87, 0x00, 0x44, 0x8B, 0xF0, 0x80, 0x79,
+    0x58, 0x00, 0x74, 0x14, 0xF6, 0x43, 0x6F, 0x04, 0x74, 0x0E, 0x41, 0x83,
+    0xBF, 0x08, 0x01, 0x00, 0x00, 0x00, 0x7E, 0x04, 0xB1, 0x01, 0xEB, 0x02};
+struct SceneSystemLayout {
+    std::uintptr_t singleton;
+    std::uintptr_t vtable;
+    std::uintptr_t world_destroy;
+    std::uintptr_t all_worlds_count;
+    std::uintptr_t all_worlds_array;
+    std::uintptr_t light_bounds;
+    std::uintptr_t create_object_slot;
+    std::uintptr_t delete_object_slot;
+    std::uintptr_t set_bounds_slot;
+    std::uintptr_t create_light_slot;
+    std::uintptr_t sync_flags_slot;
+    std::uintptr_t create_barn_slot;
+    std::uintptr_t attributes_slot;
+    std::uintptr_t attribute_sync_slot;
+    std::uintptr_t object_bounds;
+    std::uintptr_t mesh_mask_getter;
+    std::uintptr_t mesh_mask_setter;
+    const unsigned char* mesh_mask_setter_bytes;
+    std::size_t mesh_mask_setter_size;
+    std::uintptr_t flex_gate;
+    const unsigned char* flex_gate_bytes;
+    std::size_t flex_gate_size;
+    std::uintptr_t flex_producer;
+    std::uintptr_t flex_fetch1;
+    std::uintptr_t morph_set_count;
+};
+constexpr SceneSystemLayout kSceneLayouts[] = {
+    // Build 6905: verified against retained 6897 scenesystem.dll.
+    {0x952EC0, 0x61E808, 0x14CCF0, 0x955338, 0x955340, 0xCEC30, 0x0D8F20, 0x0DA780, 0x0D8890,
+     0x0D3290, 0x0DBE10, 0x0D3780, 0x0D6FA0, 0x0DBC10, 0x04E720, 0x04E790, 0x17FE22,
+     kMeshMaskSetterBytes6905, sizeof(kMeshMaskSetterBytes6905), 0x569AC, kSceneFlexGateBytes6905,
+     sizeof(kSceneFlexGateBytes6905), 0x5D155, 0x4DEA5D, 0x4DDF50},
+    // Builds 6883-6899.
+    {0x952E80, 0x61E808, 0x14CC00, 0x9552F8, 0x955300, 0xCEB40, 0x0D8E30, 0x0DA690, 0x0D87A0,
+     0x0D31A0, 0x0DBD20, 0x0D3690, 0x0D6EB0, 0x0DBB20, 0x04E670, 0x04E6E0, 0x17FD32,
+     kMeshMaskSetterBytes6883, sizeof(kMeshMaskSetterBytes6883), 0x568FC, kSceneFlexGateBytes6883,
+     sizeof(kSceneFlexGateBytes6883), 0x5D0A5, 0x4DE95D, 0x4DDE50},
+};
+const SceneSystemLayout* gSceneLayout = &kSceneLayouts[0];
 constexpr std::uint32_t kSceneImageSize = 0x009C3000;
 constexpr std::uint32_t kResourceImageSize = 0x000A4000;
 constexpr std::uint32_t kMeshImageSize = 0x0021E000;
-constexpr std::uintptr_t kSceneSingleton = 0x952E80;
-constexpr std::uintptr_t kSceneVtable = 0x61E808;
 constexpr std::uintptr_t kResourceSingleton = 0x971C0;
 constexpr std::uintptr_t kResourceVtable = 0x6BC58;
 constexpr std::uintptr_t kMeshVtable = 0x157968;
 constexpr std::uintptr_t kSceneWorldVtable = 0x622440;
-constexpr std::uintptr_t kSceneWorldDestroy = 0x14CC00;
-// Global CUtlVector<CSceneWorld*> maintained by CSceneWorld ctor (0x14C380 -> 0xEE620)
-// and dtor (0x14C4CD); every live CSceneWorld is listed here while allocated.
-constexpr std::uintptr_t kSceneAllWorldsCount = 0x9552F8;
-constexpr std::uintptr_t kSceneAllWorldsArray = 0x955300;
 constexpr std::uintptr_t kResourceNameInit = 0x382A0;
-constexpr std::uintptr_t kSceneLightBounds = 0xCEB40;
 constexpr std::uintptr_t kMeshBounds = 0xA3B0;
-constexpr std::uintptr_t kSceneCreateObjectSlot = 0x0D8E30;
-constexpr std::uintptr_t kSceneDeleteObjectSlot = 0x0DA690;
-constexpr std::uintptr_t kSceneSetBoundsSlot = 0x0D87A0;
-constexpr std::uintptr_t kSceneCreateLightSlot = 0x0D31A0;
-constexpr std::uintptr_t kSceneSyncFlagsSlot = 0x0DBD20;
 constexpr std::uintptr_t kResourceRequestGroupSlot = 0x1F070;
 constexpr std::uintptr_t kResourceDestroyManifestSlot = 0x1F200;
 constexpr std::uintptr_t kResourceBlockingLoadSlot = 0x1AF90;
@@ -78,14 +135,6 @@ constexpr std::size_t kResourceSlotStatusName = 51;
 constexpr std::size_t kResourceSlotHandle = 79;
 constexpr std::size_t kMeshSlotCreateSceneObject = 19;
 // CSceneBarnLightObject (analysis/scene-sandbox-6883/SHADOW_RE_NOTES.md §5).
-// Slot 37 CreateBarnLightObject(desc, world); slot 127 GetOrCreateAttributes;
-// slot 138 the attribute sync the client calls after a transform write when
-// [attrs+0x3F8] != 0; 0x4E670 the generic bounds refresh (desc vtable slot 14
-// for a barn light).
-constexpr std::uintptr_t kSceneCreateBarnSlot = 0x0D3690;
-constexpr std::uintptr_t kSceneAttributesSlot = 0x0D6EB0;
-constexpr std::uintptr_t kSceneAttributeSyncSlot = 0x0DBB20;
-constexpr std::uintptr_t kSceneObjectBounds = 0x04E670;
 constexpr std::uintptr_t kSceneBarnVtable = 0x61AF18;
 constexpr std::size_t kSlotCreateBarn = 37;
 constexpr std::size_t kSlotAttributes = 127;
@@ -94,44 +143,16 @@ constexpr unsigned char kSceneObjectBoundsPrologue[] = {
     0x48, 0x89, 0x7C, 0x24, 0x10, 0x55, 0x48, 0x8D, 0x6C,
     0x24, 0xA9, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00};
 // Bodygroups (analysis/scene-sandbox-6883/stage19-appearance/RE_NOTES.md).
-// A CSceneObject keeps its mesh group mask in the byte at +0xAF when it is
-// 1..0xFF, else in the uint64 at attrs+0x420 (attrs = [obj+0xC0], made by
-// slot 127 GetOrCreateAttributes) with the byte 0; no attributes means every
-// group. The draw loop's getter (0x4E6E0) reads exactly that and the CMDL
-// setter tail (0x17FD32) writes it; both bodies are pinned, so a moved
-// layout turns the toggles off instead of writing blind.
-constexpr std::uintptr_t kSceneMeshMaskGetter = 0x04E6E0;
-constexpr std::uintptr_t kSceneMeshMaskSetter = 0x17FD32;
 constexpr std::size_t kObjectMeshMaskByte = 0xAF;
 constexpr std::size_t kAttributesMeshMask = 0x420;
 constexpr unsigned char kMeshMaskGetterBytes[] = {
     0x0F, 0xB6, 0x87, 0xAF, 0x00, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x1C, 0x48, 0x8B,
     0x87, 0xC0, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x09, 0x48, 0x8B, 0x80,
     0x20, 0x04, 0x00, 0x00, 0xEB, 0x07, 0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF};
-constexpr unsigned char kMeshMaskSetterBytes[] = {
-    0x49, 0x83, 0xFF, 0xFF, 0x75, 0x2A, 0x48, 0x8B, 0x83, 0xC0, 0x00, 0x00, 0x00, 0xC6,
-    0x83, 0xAF, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x07, 0x4C, 0x89, 0xB8,
-    0x20, 0x04, 0x00, 0x00, 0x4C, 0x8B, 0x7C, 0x24, 0x60, 0x48, 0x81, 0xC4, 0x80, 0x00,
-    0x00, 0x00, 0x5F, 0x5D, 0x5B, 0xC3, 0x49, 0x8D, 0x47, 0xFF, 0x48, 0x3D, 0xFE, 0x00,
-    0x00, 0x00, 0x77, 0x17, 0x44, 0x88, 0xBB, 0xAF, 0x00, 0x00, 0x00, 0x4C, 0x8B, 0x7C,
-    0x24, 0x60, 0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00, 0x5F, 0x5D, 0x5B, 0xC3, 0x48,
-    0x83, 0xBB, 0xC0, 0x00, 0x00, 0x00, 0x00, 0xC6, 0x83, 0xAF, 0x00, 0x00, 0x00, 0x00,
-    0x75, 0x13, 0x48, 0x8B, 0x0D, 0x83, 0xB1, 0x74, 0x00, 0x48, 0x8B, 0xD3, 0x48, 0x8B,
-    0x01, 0xFF, 0x90, 0xF8, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x83, 0xC0, 0x00, 0x00, 0x00,
-    0xEB, 0x99};
 // Face morphs (build 6895, analysis/stage43-mrph-re/MRPH_RE_NOTES.md):
-// meshsystem 0x26670 sizes a CUtlVector<float> of raw flex controller values
-// on every CSceneAnimatableObject, count at obj+0x108 and data at obj+0x110,
-// from the model's controller count (0x39F60 with 1 returns [model+0x320])
-// and zeroes it (0x266E5). The model's controllers are a
-// CUtlVector<CFlexController*> at model+0x320 (count) / +0x328 (data), each
-// {const char* name; const char* type; float min; float max} (deduplicated by
-// name across the LOD morph sets, 0x1B3F0). scenesystem reads the vector each
-// frame (gate 0x568FC, producer 0x5D0A5) through its flex-rule VM (FETCH1
-// 0x4DE95D, morph-set count 0x4DDE50), in-between shapes included, into the
-// composite morph atlas. Every body is pinned and meshsystem is hashed, so a
-// moved layout turns the morphs off and leaves bones, bodygroups and props be.
 constexpr const char* kMeshSystemSha256s[] = {
+    // Build 6905 (byte-identical flex alloc/count bodies at 0x266E5 / 0x39F60).
+    "0901b78f9af5c66e3c60fb1d323fc4b41b91a34fd07ec2e44b7a6d1a9caa72cb",
     // Build 6899 (byte-identical flex alloc/count bodies at 0x266E5 / 0x39F60).
     "9f6f2e301ba15faf2e59503395dcd8d3324b7a21a7cf5d2eddea354a14314065",
     // Build 6897 (byte-identical flex alloc/count bodies at 0x266E5 / 0x39F60).
@@ -141,10 +162,6 @@ constexpr const char* kMeshSystemSha256s[] = {
 };
 constexpr std::uintptr_t kMeshFlexAlloc = 0x266E5;
 constexpr std::uintptr_t kMeshFlexCount = 0x39F60;
-constexpr std::uintptr_t kSceneFlexGate = 0x568FC;
-constexpr std::uintptr_t kSceneFlexProducer = 0x5D0A5;
-constexpr std::uintptr_t kSceneFlexFetch1 = 0x4DE95D;
-constexpr std::uintptr_t kSceneMorphSetCount = 0x4DDE50;
 constexpr std::size_t kModelFlexCount = 0x320;
 constexpr std::size_t kModelFlexControllers = 0x328;
 constexpr std::size_t kObjectFlexCount = 0x108;
@@ -170,27 +187,22 @@ constexpr unsigned char kMeshFlexCountBytes[] = {
     0x74, 0x07, 0x8B, 0x80, 0x28, 0x02, 0x00, 0x00, 0xC3, 0x33, 0xC0, 0xC3,
     0x8B, 0x81, 0x20, 0x03, 0x00, 0x00, 0xC3, 0x8B, 0x81, 0x78, 0x01, 0x00,
     0x00, 0xC3};
-// scenesystem+0x568FC: flexes evaluate only when [obj+0x108] > 0.
-constexpr unsigned char kSceneFlexGateBytes[] = {
-    0x48, 0x8B, 0x0D, 0x5D, 0x9B, 0x87, 0x00, 0x44, 0x8B, 0xF0, 0x80, 0x79,
-    0x58, 0x00, 0x74, 0x14, 0xF6, 0x43, 0x6F, 0x04, 0x74, 0x0E, 0x41, 0x83,
-    0xBF, 0x08, 0x01, 0x00, 0x00, 0x00, 0x7E, 0x04, 0xB1, 0x01, 0xEB, 0x02};
-// scenesystem+0x5D0A5: the producer hands obj+0x108 / obj+0x110 to the
-// flex-rule VM (0x5C000).
+// scenesystem flex_producer: the producer hands obj+0x108 / obj+0x110 to the
+// flex-rule VM.
 constexpr unsigned char kSceneFlexProducerBytes[] = {
     0x48, 0x8B, 0x45, 0x28, 0x4C, 0x8B, 0x64, 0x24, 0x48, 0x48, 0x8B, 0x4D,
     0x88, 0x4C, 0x89, 0x74, 0x24, 0x30, 0x4C, 0x8B, 0x74, 0x24, 0x40, 0x44,
     0x8B, 0x80, 0x08, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x90, 0x10, 0x01, 0x00,
     0x00, 0x4C, 0x89, 0x64, 0x24, 0x28, 0x4C, 0x89, 0x74, 0x24, 0x20, 0xE8,
     0x27, 0xEF, 0xFF, 0xFF};
-// scenesystem+0x4DE95D: FETCH1 reads one bounds-checked controller value.
+// scenesystem flex_fetch1: FETCH1 reads one bounds-checked controller value.
 constexpr unsigned char kSceneFlexFetch1Bytes[] = {
     0x83, 0xFF, 0x1F, 0x0F, 0x8F, 0x0E, 0x08, 0x00, 0x00, 0x48, 0x63, 0x46,
     0x04, 0x85, 0xC0, 0x0F, 0x88, 0x02, 0x08, 0x00, 0x00, 0x41, 0x3B, 0xC6,
     0x0F, 0x8D, 0xF9, 0x07, 0x00, 0x00, 0x49, 0x0F, 0xBF, 0x0C, 0x44, 0x85,
     0xC9, 0x0F, 0x88, 0xEC, 0x07, 0x00, 0x00, 0x41, 0x3B, 0xCF, 0x0F, 0x8D,
     0xE3, 0x07, 0x00, 0x00, 0x41, 0x8B, 0x4C, 0x8D, 0x00, 0xFF, 0xC7};
-// scenesystem+0x4DDE50: a morph set's morph count.
+// scenesystem morph_set_count: a morph set's morph count.
 constexpr unsigned char kSceneMorphSetCountBytes[] = {
     0x48, 0x8B, 0x81, 0x88, 0x01, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x75, 0x01,
     0xC3, 0x8B, 0x40, 0x20, 0xC3};
@@ -209,6 +221,11 @@ struct ClientNormalizer {
     std::uintptr_t drop_destroy;
 };
 constexpr ClientNormalizer kClientNormalizers[] = {
+    // Build 6905: CLightObjectDesc::Normalize (+0x2A180 from 6897, exact masked
+    // whole-function match) and drop-shadow pair (+0xD1C0 / +0xCA90 from 6897,
+    // exact 23/24-byte prologues and +0xF0/+0xFC/+0x108/+0x12C/+0x130 offsets).
+    {"c0e68c05a4270f2dc35127465f9a45b508a9687a80c2872066a508a01c3f6380", 0x0447F000, 0x22FE5B0,
+     0x65E620, 0x65DE40},
     // Build 6899: CLightObjectDesc::Normalize (-0x60 from 6897, verified at
     // CreateLightObject caller 0xA93451) and drop-shadow pair
     // (unchanged RVAs from 6897, exact 23/24-byte prologues and
@@ -1150,7 +1167,8 @@ bool world_alive(void* world) noexcept {
     __try {
         const auto scene = reinterpret_cast<std::uintptr_t>(gScene);
         const bool listed =
-            world_in_vector(gSceneBase + kSceneAllWorldsCount, gSceneBase + kSceneAllWorldsArray,
+            world_in_vector(gSceneBase + gSceneLayout->all_worlds_count,
+                            gSceneBase + gSceneLayout->all_worlds_array,
                             world) ||
             world_in_vector(scene + 0x1128, scene + 0x1130, world);
         if (!listed)
@@ -1167,7 +1185,7 @@ void probe_world_diag(void* observed, std::uint32_t& reg_count, std::uintptr_t& 
     obs_vt = 0;
     __try {
         if (gSceneBase)
-            reg_count = *reinterpret_cast<std::uint32_t*>(gSceneBase + kSceneAllWorldsCount);
+            reg_count = *reinterpret_cast<std::uint32_t*>(gSceneBase + gSceneLayout->all_worlds_count);
         if (observed)
             obs_vt = *reinterpret_cast<std::uintptr_t*>(observed);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1712,23 +1730,31 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
                   "The installed scene/resource/mesh modules are not reviewed build 6883/6889.");
         return false;
     }
-    if (*reinterpret_cast<void**>(gSceneBase + kSceneSingleton) !=
-        reinterpret_cast<void*>(gSceneBase + kSceneVtable)) {
+    const SceneSystemLayout* matched_layout = nullptr;
+    for (const auto& layout : kSceneLayouts) {
+        if (*reinterpret_cast<void**>(gSceneBase + layout.singleton) !=
+            reinterpret_cast<void*>(gSceneBase + layout.vtable)) {
+            continue;
+        }
+        void* candidate_scene = reinterpret_cast<void*>(gSceneBase + layout.singleton);
+        void** candidate_vt = *reinterpret_cast<void***>(candidate_scene);
+        if (exact_slot(candidate_vt, kSlotDeleteObject, gSceneBase, layout.delete_object_slot) &&
+            exact_slot(candidate_vt, kSlotSetBounds, gSceneBase, layout.set_bounds_slot) &&
+            exact_slot(candidate_vt, kSlotCreateLight, gSceneBase, layout.create_light_slot) &&
+            exact_slot(candidate_vt, kSlotSyncFlags, gSceneBase, layout.sync_flags_slot) &&
+            exact_slot(candidate_vt, kSlotCreateObject, gSceneBase, layout.create_object_slot)) {
+            matched_layout = &layout;
+            gScene = candidate_scene;
+            gSceneVtable = candidate_vt;
+            break;
+        }
+    }
+    if (!matched_layout) {
         gFatal.store(true, std::memory_order_release);
-        set_error(Error::ModuleMismatch, "The SceneSystem_002 singleton does not match 6883/6889.");
+        set_error(Error::ModuleMismatch, "The SceneSystem_002 singleton or vtable slots do not match a reviewed build.");
         return false;
     }
-    gScene = reinterpret_cast<void*>(gSceneBase + kSceneSingleton);
-    gSceneVtable = *reinterpret_cast<void***>(gScene);
-    if (!exact_slot(gSceneVtable, kSlotDeleteObject, gSceneBase, kSceneDeleteObjectSlot) ||
-        !exact_slot(gSceneVtable, kSlotSetBounds, gSceneBase, kSceneSetBoundsSlot) ||
-        !exact_slot(gSceneVtable, kSlotCreateLight, gSceneBase, kSceneCreateLightSlot) ||
-        !exact_slot(gSceneVtable, kSlotSyncFlags, gSceneBase, kSceneSyncFlagsSlot) ||
-        !exact_slot(gSceneVtable, kSlotCreateObject, gSceneBase, kSceneCreateObjectSlot)) {
-        gFatal.store(true, std::memory_order_release);
-        set_error(Error::ModuleMismatch, "The SceneSystem_002 vtable slots moved.");
-        return false;
-    }
+    gSceneLayout = matched_layout;
     if (*reinterpret_cast<void**>(gResourceBase + kResourceSingleton) !=
         reinterpret_cast<void*>(gResourceBase + kResourceVtable)) {
         gFatal.store(true, std::memory_order_release);
@@ -1776,9 +1802,9 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         set_error(Error::ModuleMismatch, "The MeshSystem001 vtable does not match 6883/6889.");
         return false;
     }
-    if (!plausible_code(gSceneBase + kSceneLightBounds) ||
+    if (!plausible_code(gSceneBase + gSceneLayout->light_bounds) ||
         !plausible_code(gMeshBase + kMeshBounds) ||
-        !plausible_code(gSceneBase + kSceneWorldDestroy)) {
+        !plausible_code(gSceneBase + gSceneLayout->world_destroy)) {
         gFatal.store(true, std::memory_order_release);
         set_error(Error::ModuleMismatch, "A reviewed scenesystem/meshsystem helper is missing.");
         return false;
@@ -1788,7 +1814,7 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
     gSyncFlags = reinterpret_cast<SyncFlagsFn>(gSceneVtable[kSlotSyncFlags]);
     gMeshBounds = reinterpret_cast<BoundsRefreshFn>(gMeshBase + kMeshBounds);
     gSetBounds = reinterpret_cast<SetBoundsFn>(gSceneVtable[kSlotSetBounds]);
-    gLightBounds = reinterpret_cast<LightBoundsFn>(gSceneBase + kSceneLightBounds);
+    gLightBounds = reinterpret_cast<LightBoundsFn>(gSceneBase + gSceneLayout->light_bounds);
     gNameInit = reinterpret_cast<NameInitFn>(gResourceBase + kResourceNameInit);
     gRequestGroup = reinterpret_cast<RequestGroupFn>(gResourceVtable[kResourceSlotRequestGroup]);
     gDestroyManifest =
@@ -1804,26 +1830,26 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
     gAttributes = nullptr;
     gAttributeSync = nullptr;
     gObjectBounds = nullptr;
-    if (exact_slot(gSceneVtable, kSlotCreateBarn, gSceneBase, kSceneCreateBarnSlot) &&
-        exact_slot(gSceneVtable, kSlotAttributes, gSceneBase, kSceneAttributesSlot) &&
-        exact_slot(gSceneVtable, kSlotAttributeSync, gSceneBase, kSceneAttributeSyncSlot) &&
-        bytes_match(gSceneBase + kSceneObjectBounds, kSceneObjectBoundsPrologue,
+    if (exact_slot(gSceneVtable, kSlotCreateBarn, gSceneBase, gSceneLayout->create_barn_slot) &&
+        exact_slot(gSceneVtable, kSlotAttributes, gSceneBase, gSceneLayout->attributes_slot) &&
+        exact_slot(gSceneVtable, kSlotAttributeSync, gSceneBase, gSceneLayout->attribute_sync_slot) &&
+        bytes_match(gSceneBase + gSceneLayout->object_bounds, kSceneObjectBoundsPrologue,
                     sizeof(kSceneObjectBoundsPrologue))) {
         gCreateBarn = reinterpret_cast<CreateBarnFn>(gSceneVtable[kSlotCreateBarn]);
         gAttributes = reinterpret_cast<AttributesFn>(gSceneVtable[kSlotAttributes]);
         gAttributeSync = reinterpret_cast<AttributeSyncFn>(gSceneVtable[kSlotAttributeSync]);
-        gObjectBounds = reinterpret_cast<ObjectBoundsFn>(gSceneBase + kSceneObjectBounds);
+        gObjectBounds = reinterpret_cast<ObjectBoundsFn>(gSceneBase + gSceneLayout->object_bounds);
         gBarnReady = true;
     }
     // Bodygroups are optional too: the exact attributes slot and both mask
     // bodies, or the toggles stay off.
     gMeshMaskReady = false;
     gMeshMaskAttributes = nullptr;
-    if (exact_slot(gSceneVtable, kSlotAttributes, gSceneBase, kSceneAttributesSlot) &&
-        bytes_match(gSceneBase + kSceneMeshMaskGetter, kMeshMaskGetterBytes,
+    if (exact_slot(gSceneVtable, kSlotAttributes, gSceneBase, gSceneLayout->attributes_slot) &&
+        bytes_match(gSceneBase + gSceneLayout->mesh_mask_getter, kMeshMaskGetterBytes,
                     sizeof(kMeshMaskGetterBytes)) &&
-        bytes_match(gSceneBase + kSceneMeshMaskSetter, kMeshMaskSetterBytes,
-                    sizeof(kMeshMaskSetterBytes))) {
+        bytes_match(gSceneBase + gSceneLayout->mesh_mask_setter,
+                    gSceneLayout->mesh_mask_setter_bytes, gSceneLayout->mesh_mask_setter_size)) {
         gMeshMaskAttributes = reinterpret_cast<AttributesFn>(gSceneVtable[kSlotAttributes]);
         gMeshMaskReady = true;
     }
@@ -1841,13 +1867,13 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
                     sizeof(kMeshFlexAllocBytes)) &&
         bytes_match(gMeshBase + kMeshFlexCount, kMeshFlexCountBytes,
                     sizeof(kMeshFlexCountBytes)) &&
-        bytes_match(gSceneBase + kSceneFlexGate, kSceneFlexGateBytes,
-                    sizeof(kSceneFlexGateBytes)) &&
-        bytes_match(gSceneBase + kSceneFlexProducer, kSceneFlexProducerBytes,
+        bytes_match(gSceneBase + gSceneLayout->flex_gate, gSceneLayout->flex_gate_bytes,
+                    gSceneLayout->flex_gate_size) &&
+        bytes_match(gSceneBase + gSceneLayout->flex_producer, kSceneFlexProducerBytes,
                     sizeof(kSceneFlexProducerBytes)) &&
-        bytes_match(gSceneBase + kSceneFlexFetch1, kSceneFlexFetch1Bytes,
+        bytes_match(gSceneBase + gSceneLayout->flex_fetch1, kSceneFlexFetch1Bytes,
                     sizeof(kSceneFlexFetch1Bytes)) &&
-        bytes_match(gSceneBase + kSceneMorphSetCount, kSceneMorphSetCountBytes,
+        bytes_match(gSceneBase + gSceneLayout->morph_set_count, kSceneMorphSetCountBytes,
                     sizeof(kSceneMorphSetCountBytes)) &&
         mesh_hashed;
     // The client normalizer is optional: hashing client.dll is only worth it
@@ -1876,7 +1902,7 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
 }
 
 bool install_destroy_hook() noexcept {
-    auto target = reinterpret_cast<void*>(gSceneBase + kSceneWorldDestroy);
+    auto target = reinterpret_cast<void*>(gSceneBase + gSceneLayout->world_destroy);
     const MH_STATUS initialized = MH_Initialize();
     if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED)
         return false;
@@ -1895,8 +1921,8 @@ bool install_destroy_hook() noexcept {
 void uninstall_destroy_hook() noexcept {
     if (!gDestroyHooked)
         return;
-    MH_DisableHook(reinterpret_cast<void*>(gSceneBase + kSceneWorldDestroy));
-    MH_RemoveHook(reinterpret_cast<void*>(gSceneBase + kSceneWorldDestroy));
+    MH_DisableHook(reinterpret_cast<void*>(gSceneBase + gSceneLayout->world_destroy));
+    MH_RemoveHook(reinterpret_cast<void*>(gSceneBase + gSceneLayout->world_destroy));
     gDestroyHooked = false;
     gOriginalDestroy = nullptr;
 }

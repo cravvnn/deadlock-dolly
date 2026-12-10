@@ -138,8 +138,8 @@
       "sha1": "d0fbb6004a63b86192ebfa760980c2aeb052a97f"
     },
     "game/citadel/gameinfo.gi": {
-      "bytes": 18808,
-      "sha1": "79b8f885d86dec21fb9c902266e9daca8f20da42"
+      "bytes": 18848,
+      "sha1": "4035ec91c3f4e9e0dfe6bf4bdecc6b7f9c52396b"
     },
     "game/core/cfg/sfm_default_animation_groups.vcfg": {
       "bytes": 51357,
@@ -365,13 +365,18 @@
       "1422451": "2727202799057834816",
       "1422452": "3602938575751610249",
       "1422456": "8818466619659317815"
+    },
+    {
+      "1422451": "1195561346529549074",
+      "1422452": "3582426025509674945",
+      "1422456": "4574348135246552370"
     }
   ],
   "video_resources": {
-    "cfg/video_defaults_0.txt": "6442c33610dd11f9992115c99547b5e0164e14b96d4cda0292510bc055b3a701",
-    "cfg/video_defaults_1.txt": "52124d493f87968a9a0cbf4d281c1e24b8938462649d9663e8fe4af8a4afa7db",
-    "cfg/video_defaults_2.txt": "aca75bc2db0279e703d9bce78fda60e89929526fdf96342c24c788219dd5ebe1",
-    "cfg/video_defaults_3.txt": "4d2d85b450b0eff9a2d65b78eceb50ada2d1d900ceaad9faed2db0412dfb6529",
+    "cfg/video_defaults_0.txt": "ea25246d9d314c35d5c5e3a2f5ff8a52280a0fd0d4323c15907334fa191d7ae8",
+    "cfg/video_defaults_1.txt": "b886323c69d23087b9c9198736a9aaee97d7192e4081dee780da39efdeba9124",
+    "cfg/video_defaults_2.txt": "db14d53812e952fc22d4dd115c4f580cb16c191b9eab36f60c9c3538b260812e",
+    "cfg/video_defaults_3.txt": "f6a074ee1f5ac9f5e9142ed5af908b56a7782443201ebb458bfc4f054d3273b5",
     "cfg/video_version.txt": "71221263e4448ad9eaeac8492df3033e69b827f4d909c5d1c542a5c2b6e6e2f0"
   }
 }
