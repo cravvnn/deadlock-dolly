@@ -773,7 +773,7 @@ bit 15 (`kFramingExtended`, `0x8000`) set:
 | 0 (`0x1`) | rule of thirds |
 | 1 (`0x2`) | centre cross |
 | 2 (`0x4`) | action safe (90 %) and title safe (80 %) |
-| 4..6 | aspect matte: `0` off, `1` 2.39:1, `2` 2.00:1, `3` 1.85:1, `4` 16:9, `5` 9:16 |
+| 4..6 | aspect matte: `0` off, `1` 2.39:1, `2` 2.00:1, `3` 1.85:1, `4` 16:9, `5` 9:16, `6` 4:3, `7` 1:1 square |
 | 8..14 | matte opacity percent `0..100` |
 
 Every other bit is zero. The guide shows while any guide bit or a matte is on.
@@ -1214,6 +1214,19 @@ header carries both values so native code can compare them cheaply. Row `id`
 is the catalog index (`0..row_count-1`) and is what `scene_sandbox_place_prop`,
 `set_model`, `request_thumbnail`, `duplicate` (indirectly) and
 `toggle_favorite` pass as `value`.
+
+### Format 4: official hero names
+
+`CACHE_FORMAT` is 4. Hero body models (current, legacy and their
+`models/dolly_stock/` stock shadows) are labeled with their official Deadlock
+names (`astro` -> `Holliday`, `gigawatt_prisoner` -> `Seven`, `archer_v2` ->
+`Grey Talon (Legacy)`); every other model keeps its path-derived label. The row
+layout is unchanged, so a format-3 index rebuilds once and the native reader
+accepts formats 1..4. The internal codename stays searchable through the model
+path, a few older codenames absent from the path (`orion`, `atlas`, `forge`,
+`krill`, `ghost`, `synth`, `tengu`, `engineer`) are matched as search aliases on
+both sides, and the Library tile tooltip adds `Internal name: <codename>` when
+the label does not already spell it.
 
 ### Format 3: Characters category
 

@@ -1233,6 +1233,14 @@ void render_overlay(IDXGISwapChain* chain) {
         panel_ui.draw_shader_notice();
     editor_text_input_active(panel && (ImGui::GetIO().WantTextInput ||
         ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)));
+    // RMB viewport flight hides the software cursor while it is held or
+    // arming. The flight state is final for this frame here (release, Escape,
+    // focus loss and a skipped viewport all clear it first), and the next
+    // frame starts again from io.MouseDrawCursor = panel.
+    if (!overlay_draws_cursor(panel, sandbox_drawn, panel_ui.viewport_fly_hides_cursor())) {
+        io.MouseDrawCursor = false;
+        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+    }
     ImGui::Render();
     panel_ui.flush_layout();
     immediate->OMSetRenderTargets(1, &target, nullptr);

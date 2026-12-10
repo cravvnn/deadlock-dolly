@@ -277,7 +277,7 @@ enum class EditorAction : std::uint32_t {
     SceneSandboxRigMirror,
     SceneSandboxRigPoseLib,
     // Cinematography pack, appended strictly after 187 (editor_wire.
-    // CINEMA_ACTIONS). SetFramingGuide: pose[0] aspect matte 0..5, pose[1]
+    // CINEMA_ACTIONS). SetFramingGuide: pose[0] aspect matte 0..7, pose[1]
     // opacity 0..100, pose[2] guide bits 0..7 (session state). SetCameraLookAt:
     // value uid (0 off), pose[0] anchor 0..3, pose[1] blend 0..1, pose[2..4]
     // offset. SetDofFocusTarget: value uid (0 manual), pose[0] anchor, pose[1]

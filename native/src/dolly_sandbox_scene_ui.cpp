@@ -1135,6 +1135,9 @@ double OverlayPanel::sandbox_gizmo_live(unsigned index) const noexcept {
 bool OverlayPanel::sandbox_fly_active() const noexcept {
     return rail_design_ && rail_design_->sandbox.fly.active;
 }
+bool OverlayPanel::viewport_fly_hides_cursor() const noexcept {
+    return rail_design_ && (rail_design_->sandbox.fly.active || rail_design_->sandbox.fly.pending);
+}
 int OverlayPanel::sandbox_fly_steps() const noexcept {
     return rail_design_ ? rail_design_->sandbox.fly.steps : 0;
 }

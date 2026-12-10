@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 from ._runtime_generated import ATTACH_FIELD_SPECS, VIEW_OFFSET_VALUE_OFFSETS
+from .vpk_models import HERO_DISPLAY_NAMES
 
 # The same reviewed range the players layer accepts for schema offsets.
 _MIN_OFFSET, _MAX_OFFSET = 8, 0x8000
@@ -78,22 +79,12 @@ def decode_view_offset(raw: bytes) -> tuple[float, float, float] | None:
 # names differ for some heroes, so the stem is authoritative). Unknown stems
 # fall back to a readable stem; a hero name is never guessed from a partial
 # match.
+# Official hero names by body model stem, shared with the Scene Library
+# (dolly.vpk_models.HERO_DISPLAY_NAMES). A live match's Rem body is the
+# ``familiar_wip`` model, so attach labels name it plainly.
 HERO_NAMES_BY_MODEL_STEM = {
-    "astro": "Holliday",
-    "abrams": "Abrams",
-    "baba": "Baba",
-    "chessmaster": "Solomon",
+    **HERO_DISPLAY_NAMES,
     "familiar_wip": "Rem",
-    "yamato": "Yamato",
-    "digger": "Mo and Krill",
-    "drifter": "Drifter",
-    "lash": "Lash",
-    "necro": "Graves",
-    "ratking": "Rat King",
-    "wraith": "Wraith",
-    "nano": "Calico",
-    "hornet": "Vindicta",
-    "warden": "Warden",
 }
 
 

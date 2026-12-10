@@ -24,7 +24,8 @@ constexpr Preset kPresets[kShakeCount]{
     {1.9, {0.4, 1.4, 2.2, 0.6, 0.5, 0.85}},
     {6.5, {1.8, 2.2, 2.0, 1.4, 1.2, 1.6}},
 };
-constexpr double kAspects[kAspectPresetCount]{0.0, 2.39, 2.0, 1.85, 16.0 / 9.0, 9.0 / 16.0};
+constexpr double kAspects[kAspectPresetCount]{0.0,        2.39,       2.0,        1.85,
+                                              16.0 / 9.0, 9.0 / 16.0, 4.0 / 3.0, 1.0};
 double radians(double degrees) noexcept { return degrees * (kPi / 180.0); }
 double degrees(double radians) noexcept { return radians * (180.0 / kPi); }
 bool within(double value, double low, double high) noexcept {

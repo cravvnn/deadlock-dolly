@@ -159,6 +159,12 @@ bool parse_row(std::string_view line, std::uint32_t index, Row& out) noexcept {
     out.thumb.assign(thumb);
     out.mod_pack.assign(mod_pack);
     out.haystack = lower_ascii(name) + " " + lower_ascii(model);
+    if (category == Category::Characters) {
+        for (const std::string_view alias : hero_search_aliases(hero_codename(model))) {
+            out.haystack.push_back(' ');
+            out.haystack.append(alias);
+        }
+    }
     if (!mod_pack.empty()) {
         out.haystack.push_back(' ');
         out.haystack += lower_ascii(mod_pack);
@@ -361,6 +367,75 @@ CharFilter classify_character(std::string_view model) noexcept {
             return CharFilter::Heroes;
     }
     return CharFilter::Weapons;
+}
+
+std::string hero_codename(std::string_view model) {
+    std::string lo = lower_ascii(model);
+    for (char& ch : lo)
+        if (ch == '\\')
+            ch = '/';
+    if (lo.rfind("models/dolly_stock/", 0) == 0)
+        lo.erase(7, 12);
+    static constexpr std::string_view kHeroPrefixes[]{"models/heroes/", "models/heroes_wip/",
+                                                      "models/heroes_staging/"};
+    bool hero_folder = false;
+    for (const std::string_view prefix : kHeroPrefixes)
+        if (lo.rfind(prefix, 0) == 0)
+            hero_folder = true;
+    if (!hero_folder || !character_model(lo))
+        return {};
+    const CharFilter kind = classify_character(lo);
+    if (kind != CharFilter::Heroes && kind != CharFilter::Legacy)
+        return {};
+    std::string_view view(lo);
+    if (view.size() > 7 && view.substr(view.size() - 7) == ".vmdl_c")
+        view.remove_suffix(7);
+    else if (view.size() > 5 && view.substr(view.size() - 5) == ".vmdl")
+        view.remove_suffix(5);
+    const std::size_t slash = view.rfind('/');
+    return std::string(slash == std::string_view::npos ? view : view.substr(slash + 1));
+}
+
+std::vector<std::string_view> hero_search_aliases(std::string_view codename) {
+    struct Alias {
+        std::string_view codename;
+        std::string_view aliases[2];
+    };
+    static constexpr Alias kAliases[]{
+        {"abrams", {"atlas", {}}},      {"archer", {"orion", {}}},
+        {"archer_v2", {"orion", {}}},   {"digger", {"krill", {}}},
+        {"engineer", {"forge", {}}},    {"geist", {"ghost", {}}},
+        {"ivy", {"tengu", {}}},         {"mcginnis", {"engineer", "forge"}},
+        {"pocket", {"synth", {}}},
+    };
+    std::vector<std::string_view> out;
+    if (codename.empty())
+        return out;
+    for (const auto& entry : kAliases)
+        if (entry.codename == codename)
+            for (const std::string_view alias : entry.aliases)
+                if (!alias.empty())
+                    out.push_back(alias);
+    return out;
+}
+
+std::string tooltip_alias(const Row& row) {
+    if (row.category != Category::Characters)
+        return {};
+    return tooltip_alias(row.name, row.model);
+}
+
+std::string tooltip_alias(std::string_view name, std::string_view model) {
+    std::string codename = hero_codename(model);
+    if (codename.empty())
+        return {};
+    std::string spelled = codename;
+    for (char& ch : spelled)
+        if (ch == '_')
+            ch = ' ';
+    if (lower_ascii(name).find(spelled) != std::string::npos)
+        return {};
+    return codename;
 }
 
 bool char_filter_matches(CharFilter filter, const Row& row) noexcept {

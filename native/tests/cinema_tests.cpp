@@ -211,7 +211,18 @@ void test_framing_flags() {
     CHECK(valid_framing_flags(flags));
     const auto back = decode_framing_flags(flags);
     CHECK(back.guides == kGuideSafe && back.aspect == 1 && back.opacity == 60);
-    CHECK(!valid_framing_flags(kFramingExtended | (6u << 4)));
+    // 4:3 (slot 6) and 1:1 square (slot 7) fill the 3-bit aspect field.
+    static_assert(kAspectPresetCount == kAspectMask + 1, "aspect slots fill 3 bits");
+    for (std::uint32_t slot : {6u, 7u}) {
+        const auto word = encode_framing_flags(FramingGuide{kGuideThirds, slot, 50});
+        CHECK(word == (kFramingExtended | kGuideThirds | (slot << 4) | (50u << 8)));
+        CHECK(valid_framing_flags(word));
+        const auto round = decode_framing_flags(word);
+        CHECK(round.aspect == slot && round.guides == kGuideThirds && round.opacity == 50);
+    }
+    CHECK(near(aspect_ratio(6), 4.0 / 3.0, 1e-12) && near(aspect_ratio(7), 1.0, 1e-12));
+    CHECK(aspect_ratio(8) == 0.0);
+    CHECK(!valid_framing_flags(kFramingExtended | (8u << 4)));
     CHECK(!valid_framing_flags(kFramingExtended | (101u << 8)));
     CHECK(!valid_framing_flags(kFramingExtended | 0x8u));
     CHECK(encode_framing_flags(FramingGuide{0, 0, 40}) == 0);
@@ -223,6 +234,25 @@ void test_framing_flags() {
           near(scope.y0, (1080 - 1920 / 2.39) / 2, 1e-3));
     const auto tall = matte_rect(1920, 1080, 5);
     CHECK(tall.y0 == 0 && tall.y1 == 1080 && near(tall.x1 - tall.x0, 1080 * 9.0 / 16, 1e-3));
+    // 4:3 and 1:1 pillarbox a 16:9 viewport and letterbox a narrower one.
+    const auto academy = matte_rect(1920, 1080, 6);
+    CHECK(academy.y0 == 0 && academy.y1 == 1080 && near(academy.x1 - academy.x0, 1440, 1e-3) &&
+          near(academy.x0, 240, 1e-3));
+    const auto square = matte_rect(1920, 1080, 7);
+    CHECK(square.y0 == 0 && square.y1 == 1080 && near(square.x1 - square.x0, 1080, 1e-3) &&
+          near(square.x0, 420, 1e-3));
+    const auto portrait_academy = matte_rect(1080, 1920, 6);
+    CHECK(portrait_academy.x0 == 0 && portrait_academy.x1 == 1080 &&
+          near(portrait_academy.y1 - portrait_academy.y0, 810, 1e-3) &&
+          near(portrait_academy.y0, 555, 1e-3));
+    const auto portrait_square = matte_rect(1080, 1920, 7);
+    CHECK(portrait_square.x0 == 0 && portrait_square.x1 == 1080 &&
+          near(portrait_square.y1 - portrait_square.y0, 1080, 1e-3) &&
+          near(portrait_square.y0, 420, 1e-3));
+    const auto exact = matte_rect(1440, 1080, 6);
+    CHECK(exact.x0 == 0 && exact.y0 == 0 && near(exact.x1, 1440, 1e-3) && near(exact.y1, 1080, 1e-3));
+    const auto out_of_range = matte_rect(1920, 1080, 8);
+    CHECK(out_of_range.x0 == 0 && out_of_range.x1 == 1920 && out_of_range.y1 == 1080);
     const auto full = matte_rect(1920, 1080, 0);
     CHECK(full.x0 == 0 && full.y0 == 0 && full.x1 == 1920 && full.y1 == 1080);
 }

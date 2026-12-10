@@ -233,8 +233,8 @@ SANDBOX_FILMMAKER_ACTIONS = ("scene_sandbox_add_three_point_rig", "scene_sandbox
                              "scene_sandbox_rig_pose_lib")
 # Cinematography pack (Camera drawer and the Effects drawer's Citadel DOF),
 # appended strictly after 187:
-#   set_framing_guide: value = 0, pose[0] = aspect matte preset 0..5 (Off,
-#                      2.39, 2.00, 1.85, 16:9, 9:16), pose[1] = matte opacity
+#   set_framing_guide: value = 0, pose[0] = aspect matte preset 0..7 (Off,
+#                      2.39, 2.00, 1.85, 16:9, 9:16, 4:3, 1:1), pose[1] = matte opacity
 #                      0..100 %, pose[2] = guide bits 0..7 (1 thirds, 2 centre
 #                      cross, 4 safe frames), pose[3..6] = 0; session state
 #   set_camera_look_at: value = PlacedObject.uid (0 off), pose[0] = anchor 0..3

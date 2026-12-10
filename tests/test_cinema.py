@@ -186,6 +186,52 @@ class SettingsAndFormatTests(unittest.TestCase):
         self.assertGreaterEqual(cinema.CINEMA_OFFSET, editor_wire.SCENE_KEYS_OFFSET + 40)
         self.assertLessEqual(cinema.CINEMA_OFFSET + 76, 2 * 1024 * 1024 + 61440)
 
+    def test_shake_keys_pack_into_native_shot_envelopes(self):
+        # Regression: a keyed shake made the cinema block larger than
+        # DLYCINE1 alone; the native envelope must accept DLYCINE1 + DLYSHK1.
+        from dolly.path import SpeedKey
+        lower = cinema.CINEMA_BYTES
+        upper = cinema.CINEMA_BYTES + cinema.SHAKE_KEYS_BYTES
+        for count in (1, 2, cinema.MAX_SHAKE_KEYS):
+            keys = tuple(cinema.ShakeKey(0.25 * i, 0.5 + 0.125 * (i % 5), 1.0 + 0.25 * (i % 3))
+                         for i in range(count))
+            settings = cinema.CinemaSettings(shake_preset="handheld", shake_seed=5,
+                                             shake_keys=keys)
+            blob = cinema.pack_shot_cinema(settings)
+            self.assertEqual(len(blob), cinema.CINEMA_BYTES + 16 + 12 * count)
+            self.assertTrue(lower <= len(blob) <= upper)
+            self.assertEqual(blob[lower:lower + 8], b"DLYSHK1\0")
+            self.assertEqual(cinema.unpack(blob), settings)
+            for speed_keys, magic in (([], b"DLYSHOT4"),
+                                      ([SpeedKey(0, 1, "smooth"), SpeedKey(0.5, 0.5, "linear")],
+                                       b"DLYSHOT5")):
+                project = Project(name="Shot", keyframes=[_key(0.0), _key(1.0)],
+                                  cinema=settings, speed_keys=speed_keys)
+                shot = native_effects.compile_shot(project)
+                with self.subTest(count=count, magic=magic):
+                    self.assertEqual(shot[:8], magic)
+                    if magic == b"DLYSHOT4":
+                        header = native_effects.SHOT_HEADER4.unpack_from(shot)
+                        _m, _v, camera, effects, attach, cine, reserved = header
+                        speed = 0
+                        size = native_effects.SHOT_HEADER4.size
+                    else:
+                        header = native_effects.SHOT_HEADER5.unpack_from(shot)
+                        _m, _v, camera, effects, attach, cine, speed, reserved = header
+                        self.assertGreater(speed, 0)
+                        size = native_effects.SHOT_HEADER5.size
+                    self.assertEqual(reserved, 0)
+                    self.assertEqual(cine, len(blob))
+                    self.assertTrue(lower <= cine <= upper)
+                    self.assertEqual(len(shot), size + camera + effects + attach + cine + speed)
+                    start = size + camera + effects + attach
+                    self.assertEqual(shot[start:start + cine], blob)
+                    self.assertLessEqual(len(shot), native_effects.MAX_SHOT_BYTES)
+        # The native envelope check bounds the cinema block the same way.
+        source = (ROOT / "native" / "src" / "dolly_effects.cpp").read_text(encoding="utf-8")
+        self.assertIn("sizeof(cinema::Wire) + sizeof(cinema::ShakeKeysWire)", source)
+        self.assertNotIn("cinema_bytes != sizeof(cinema::Wire)", source)
+
     def test_framing_flags(self):
         self.assertEqual(cinema.framing_flags(False), 0)
         self.assertEqual(cinema.framing_flags(True), 1)
@@ -197,7 +243,7 @@ class SettingsAndFormatTests(unittest.TestCase):
         self.assertIsNone(cinema.decode_framing_flags(0))
         self.assertEqual(cinema.framing_flags(True, cinema.FramingGuide(0, 0, 40)), 0)
         self.assertTrue(cinema.valid_framing_flags(flags))
-        for bad in (2, 0x8000 | 6 << 4, 0x8000 | 101 << 8, 0x8000 | 0x8):
+        for bad in (2, 0x8000 | 101 << 8, 0x8000 | 0x8):
             self.assertFalse(cinema.valid_framing_flags(bad))
         packed = editor_wire.pack_framing_grid(2, True, None, guide)
         self.assertEqual(struct.unpack_from("<I", packed, 16)[0], flags)
@@ -208,6 +254,32 @@ class SettingsAndFormatTests(unittest.TestCase):
         self.assertAlmostEqual(y1 - y0, 1920 / 2.39)
         x0, y0, x1, y1 = cinema.matte_rect(1920, 1080, 5)
         self.assertAlmostEqual(x1 - x0, 1080 * 9 / 16)
+
+    def test_four_three_and_square_aspect_slots(self):
+        self.assertEqual(len(cinema.ASPECT_PRESETS), cinema.ASPECT_MASK + 1)
+        self.assertEqual(cinema.ASPECT_PRESETS[6][0], "4:3")
+        self.assertAlmostEqual(cinema.ASPECT_PRESETS[6][1], 4 / 3)
+        self.assertEqual(cinema.ASPECT_PRESETS[7], ("1:1 Square", 1.0))
+        for slot in (6, 7):
+            guide = cinema.FramingGuide(cinema.GUIDE_THIRDS, slot, 50)
+            flags = cinema.framing_flags(True, guide)
+            self.assertEqual(flags, 0x8000 | cinema.GUIDE_THIRDS | slot << 4 | 50 << 8)
+            self.assertTrue(cinema.valid_framing_flags(flags))
+            self.assertEqual(cinema.decode_framing_flags(flags), guide)
+        # Pillarbox on 16:9 ...
+        self.assertEqual(cinema.matte_rect(1920, 1080, 6), (240.0, 0.0, 1680.0, 1080.0))
+        self.assertEqual(cinema.matte_rect(1920, 1080, 7), (420.0, 0.0, 1500.0, 1080.0))
+        # ... letterbox on a narrower (portrait) viewport.
+        self.assertEqual(cinema.matte_rect(1080, 1920, 6), (0.0, 555.0, 1080.0, 1365.0))
+        self.assertEqual(cinema.matte_rect(1080, 1920, 7), (0.0, 420.0, 1080.0, 1500.0))
+        self.assertEqual(cinema.matte_rect(1920, 1080, 8), (0.0, 0.0, 1920.0, 1080.0))
+        # Native mirrors the preset table and the 3-bit bound.
+        header = (ROOT / "native" / "include" / "dolly_cinema.hpp").read_text(encoding="utf-8")
+        self.assertIn("kAspectPresetCount = 8", header)
+        source = (ROOT / "native" / "src" / "dolly_cinema.cpp").read_text(encoding="utf-8")
+        self.assertIn("4.0 / 3.0, 1.0}", source)
+        drawers = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        self.assertIn('"9:16", "4:3", "1:1 Square"}', drawers)
 
     def test_removal_clears_targets_in_the_same_edit(self):
         settings = cinema.CinemaSettings(look_at_uid=7, focus_uid=9, shake_preset="breath")
@@ -353,7 +425,13 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(app.framing_guide, cinema.FramingGuide(cinema.GUIDE_SAFE, 1, 60))
         self.assertTrue(app.app_settings.framing_grid_enabled)
         self.assertEqual(len(app.history_keys), steps)
-        for value, pose in ((0, [6, 60, 0, 0, 0, 0, 0]), (0, [1, 101, 0, 0, 0, 0, 0]),
+        for slot, label in ((6, "4:3"), (7, "1:1 Square")):
+            self.dispatch(app, "set_framing_guide", 0, [slot, 60, 0, 0, 0, 0, 0])
+            self.assertEqual(app.framing_guide, cinema.FramingGuide(0, slot, 60))
+            self.assertEqual(cinema.ASPECT_PRESETS[slot][0], label)
+        self.assertEqual(len(app.history_keys), steps)
+        for value, pose in ((0, [8, 60, 0, 0, 0, 0, 0]), (0, [1.5, 60, 0, 0, 0, 0, 0]),
+                            (0, [-1, 60, 0, 0, 0, 0, 0]), (0, [1, 101, 0, 0, 0, 0, 0]),
                             (0, [1, 60, 8, 0, 0, 0, 0]), (1, [1, 60, 1, 0, 0, 0, 0]),
                             (False, [1, 60, 1, 0, 0, 0, 0]),
                             (0, [1, 60, 1, 4, 0, 0, 0]),
@@ -382,7 +460,7 @@ class DispatchTests(unittest.TestCase):
         self.assertAlmostEqual(yaw, 42.0, delta=1e-9)
         self.assertEqual(roll, 5.0)
         # Invalid framing flags decode to None matching native; extreme/non-finite shake is zero.
-        self.assertIsNone(cinema.decode_framing_flags(cinema.FRAMING_EXTENDED | (6 << 4)))
+        self.assertIsNone(cinema.decode_framing_flags(cinema.FRAMING_EXTENDED | (101 << 8)))
         self.assertEqual(cinema.evaluate_shake("handheld", 1.0, math.inf, 1, 1.0), (0.0,) * 6)
         self.assertEqual(cinema.evaluate_shake("handheld", 1.0, 4.0, 1, 1e308), (0.0,) * 6)
         # Swapping a character's model drops its held props and prunes cinema targets.

@@ -209,8 +209,8 @@ def plume_preset_changes(preset: str) -> dict:
 
 
 def _model_label(model: str) -> str:
-    from .vpk_models import display_name
-    return display_name(model)
+    from .vpk_models import library_display_name
+    return library_display_name(model)
 
 
 def _prune_cinema(project):

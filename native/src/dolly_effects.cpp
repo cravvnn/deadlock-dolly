@@ -25,6 +25,12 @@ struct Reader {
         return v;
     }
 };
+// A shot cinema block is DLYCINE1 plus an optional DLYSHK1 tail (compact or
+// full fixed-size); anything outside these bounds is rejected up front.
+bool cinema_block_size_ok(std::size_t bytes) {
+    return bytes >= sizeof(cinema::Wire) &&
+           bytes <= sizeof(cinema::Wire) + sizeof(cinema::ShakeKeysWire);
+}
 bool valid(unsigned id, double v) {
     const auto& s = kEffects[id];
     return std::isfinite(v) && v >= s.minimum && v <= s.maximum &&
@@ -99,8 +105,10 @@ bool NativeShot::load(const void* data, std::size_t size, std::string& error) {
             r.remaining ||
         effect_bytes < 16 || attach_bytes > AttachTrack::max_bytes3 ||
         // DLYSHOT4 always carries cinema; DLYSHOT5 carries it only when set.
-        (cinema_capable && !speed_capable && cinema_bytes != sizeof(cinema::Wire)) ||
-        (speed_capable && cinema_bytes != 0 && cinema_bytes != sizeof(cinema::Wire)) ||
+        // The block is DLYCINE1 plus an optional compact DLYSHK1 tail;
+        // cinema::decode() validates the exact inner structure.
+        (cinema_capable && !speed_capable && !cinema_block_size_ok(cinema_bytes)) ||
+        (speed_capable && cinema_bytes != 0 && !cinema_block_size_ok(cinema_bytes)) ||
         (speed_capable &&
          (speed_pieces < 1 || speed_pieces > speed_curve::kMaxPieces ||
           speed_bytes != speed_curve::kHeaderBytes + speed_curve::kPieceBytes * speed_pieces)))

@@ -991,8 +991,15 @@ class ScenePage:
 
     @staticmethod
     def _format_asset_label(row) -> str:
+        """Selected-asset caption: the clean tile name plus, for a hero body
+        whose name differs from its internal codename, that codename."""
+        from ..vpk_models import tooltip_alias
+        label = row.name
+        alias = tooltip_alias(row.name, getattr(row, "model", ""))
+        if alias:
+            label += f" · Internal name: {alias}"
         pack = getattr(row, "mod_pack", "")
-        return f"{row.name} · Mod: {pack}" if pack else row.name
+        return f"{label} · Mod: {pack}" if pack else label
 
     def _grid_click(self, event):
         kind, item = self._grid_hit(event)
@@ -1242,8 +1249,8 @@ class ScenePage:
     def _object_name(obj) -> str:
         model = getattr(obj, "model", "") or ""
         if model:
-            from ..vpk_models import display_name
-            return display_name(model)
+            from ..vpk_models import library_display_name
+            return library_display_name(model)
         from ..object_library import object_label
         return object_label(getattr(obj, "library_id", "object"))
 

@@ -719,7 +719,7 @@ void OverlayPanel::draw_framing_grid(const EditorSnapshot& state) {
         }
     }
     // B-07: Non-recorded social 9:16 UI safe-zone danger masks (TikTok / Reels / Shorts).
-    if (guide.aspect == 5 && guide.social_safe >= 1 && guide.social_safe < cinema::kSocialPresetCount &&
+    if (guide.aspect == cinema::kAspectVertical && guide.social_safe >= 1 && guide.social_safe < cinema::kSocialPresetCount &&
         w > 24.0f && h > 24.0f) {
         struct SocialSpec {
             const char* name;

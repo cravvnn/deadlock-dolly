@@ -54,7 +54,8 @@ import threading
 from . import panorama_assets
 
 # 3: hero and NPC bodies moved from Misc to the new Characters category.
-CACHE_FORMAT = 3
+# 4: hero bodies carry their official Deadlock names (``astro`` -> Holliday).
+CACHE_FORMAT = 4
 CACHE_DIR_NAME = "scene_sandbox"
 JSON_NAME = "vpk_models.json"
 INDEX_NAME = "vpk_models.idx"
@@ -726,6 +727,173 @@ def display_name(model: str) -> str:
     return " ".join(result) or stem or "Model"
 
 
+# Official Deadlock hero names keyed by the hero body model's file stem (the
+# internal codename). Only hero body models under the hero folders use them
+# (see :func:`hero_display_name`); a prop that merely shares a word keeps its
+# plain path-derived label.
+HERO_DISPLAY_NAMES = {
+    # Current heroes.
+    "abrams": "Abrams",
+    "archer": "Grey Talon",
+    "astro": "Holliday",
+    "bebop": "Bebop",
+    "bookworm": "Paige",
+    "chrono": "Paradox",
+    "digger": "Mo & Krill",
+    "doorman": "The Doorman",
+    "drifter": "Drifter",
+    "dynamo": "Dynamo",
+    "familiar": "Rem",
+    "familiar_wip": "Rem (WIP)",
+    "fencer": "Apollo",
+    "frank": "Victor",
+    "geist": "Lady Geist",
+    "gigawatt": "Seven",
+    "gigawatt_prisoner": "Seven",
+    "haze": "Haze",
+    "hornet": "Vindicta",
+    "inferno": "Infernus",
+    "ivy": "Ivy",
+    "kelvin": "Kelvin",
+    "lash": "Lash",
+    "magician": "Sinclair",
+    "mcginnis": "McGinnis",
+    "mirage": "Mirage",
+    "nano": "Calico",
+    "necro": "Graves",
+    "pocket": "Pocket",
+    "priest": "Venator",
+    "punkgoat": "Billy",
+    "shiv": "Shiv",
+    "unicorn": "Celeste",
+    "vampirebat": "Mina",
+    "viper": "Vyper",
+    "viscous": "Viscous",
+    "warden": "Warden",
+    "werewolf": "Silver",
+    "werewolf_transform": "Silver (Transformed)",
+    "wraith": "Wraith",
+    "yamato": "Yamato",
+    # Legacy, unreleased and work-in-progress heroes.
+    "archer_v2": "Grey Talon",
+    "artist": "Violet",
+    "atlas": "Abrams",
+    "atlas_detective": "Abrams Detective",
+    "baba": "Baba",
+    "chessmaster": "Solomon",
+    "deadpack": "Deadman Danny",
+    "engineer": "McGinnis",
+    "forge": "McGinnis",
+    "frank_basebody": "Victor Basebody",
+    "ghost": "Lady Geist",
+    "krill": "Mo & Krill",
+    "nurse": "Nurse Harrow",
+    "operative": "Raven",
+    "orion": "Grey Talon",
+    "prof_dynamo": "Prof. Dynamo",
+    "ratking": "Rat King",
+    "slork": "Fathom",
+    "synth": "Pocket",
+    "tengu": "Ivy",
+    "wrecker": "Wrecker",
+    "yakuza": "The Boss",
+}
+# Older codenames that never appear in the current body's model path, so a
+# search for them still finds the hero (mirrored by native
+# dolly_sandbox_catalog.cpp hero_search_aliases).
+HERO_SEARCH_ALIASES = {
+    "abrams": ("atlas",),
+    "archer": ("orion",),
+    "archer_v2": ("orion",),
+    "digger": ("krill",),
+    "engineer": ("forge",),
+    "geist": ("ghost",),
+    "ivy": ("tengu",),
+    "mcginnis": ("engineer", "forge"),
+    "pocket": ("synth",),
+}
+_HERO_BODY_PREFIXES = ("models/heroes/", "models/heroes_wip/", "models/heroes_staging/")
+_CURRENT_HERO_NAMES = frozenset(HERO_DISPLAY_NAMES[path.rsplit("/", 1)[1]]
+                                for path in _CURRENT_HERO_PATHS
+                                if path.rsplit("/", 1)[1] in HERO_DISPLAY_NAMES)
+
+
+def _model_view(model: str) -> str:
+    """Canonical lowercase path without the ``.vmdl_c`` / ``.vmdl`` suffix."""
+    lo = canonical_model_path(str(model or "")).casefold()
+    if lo.endswith(".vmdl_c"):
+        return lo[:-7]
+    if lo.endswith(".vmdl"):
+        return lo[:-5]
+    return lo
+
+
+def hero_codename(model: str) -> str:
+    """The internal codename (file stem) of a hero body model, else ``""``.
+
+    Only body models under the hero folders count (stock shadows under
+    ``models/dolly_stock/`` resolve to their stock path first); weapons, pets,
+    helpers and every prop return ``""``.
+    """
+    view = _model_view(model)
+    if not view.startswith(_HERO_BODY_PREFIXES):
+        return ""
+    from .object_model import is_character_model
+    if not is_character_model(canonical_model_path(str(model or ""))):
+        return ""
+    if classify_character(model) not in ("Heroes", "WIP / Legacy"):
+        return ""
+    return view.rsplit("/", 1)[-1]
+
+
+def hero_display_name(model: str) -> str | None:
+    """The official hero name for a hero body model, or ``None``.
+
+    A legacy body whose name is also a current hero's reads ``(Legacy)`` so
+    both rows stay distinct in the ``All`` list.
+    """
+    codename = hero_codename(model)
+    name = HERO_DISPLAY_NAMES.get(codename)
+    if name is None:
+        return None
+    if _model_view(model) in _LEGACY_HERO_PATHS and name in _CURRENT_HERO_NAMES:
+        return f"{name} (Legacy)"
+    return name
+
+
+def library_display_name(model: str) -> str:
+    """Library label: the official hero name for hero bodies, else :func:`display_name`."""
+    return hero_display_name(model) or display_name(model)
+
+
+def hero_search_aliases(model: str) -> tuple[str, ...]:
+    """Extra lowercase search tokens (older codenames) for a hero body model."""
+    return HERO_SEARCH_ALIASES.get(hero_codename(model), ())
+
+
+def tooltip_alias(name: str, model: str) -> str:
+    """The internal codename to show in a tile tooltip, or ``""``.
+
+    Shown only for hero bodies whose label does not already spell the codename
+    (``Holliday`` shows ``astro``; ``Haze`` shows nothing). Mirrors native
+    ``sandbox_catalog::tooltip_alias``.
+    """
+    codename = hero_codename(model)
+    if not codename:
+        return ""
+    if codename.replace("_", " ") in str(name or "").casefold():
+        return ""
+    return codename
+
+
+def _search_haystack(row) -> str:
+    haystack = row.name.casefold() + " " + row.model.casefold()
+    aliases = hero_search_aliases(row.model) if row.category == "Characters" else ()
+    if aliases:
+        haystack += " " + " ".join(aliases)
+    return haystack
+
+
 def is_placeable(model: str) -> bool:
     """True for a stock compiled model path that belongs in the browser."""
     if not isinstance(model, str) or len(model) > 255:
@@ -962,7 +1130,7 @@ def search_characters(catalog: Catalog, query: str = "", subcategory: str = "Her
         if subcategory not in ("All", "Favorites", "Modded") and classify_character(row.model) != subcategory:
             continue
         if tokens:
-            haystack = row.name.casefold() + " " + row.model.casefold()
+            haystack = _search_haystack(row)
             if row.mod_pack:
                 haystack += " " + row.mod_pack.casefold() + " mod"
             if not all(token in haystack for token in tokens):
@@ -1120,7 +1288,7 @@ def scan(vpk_path, *, cache_dir=None) -> Catalog:
         raise ValueError("The stock model catalog is larger than this build supports")
     # Duplicate stems are common across architecture families; qualify those
     # rows with their parent folder so two tiles never read identically.
-    stems = [display_name(model) for model in models]
+    stems = [library_display_name(model) for model in models]
     counts = {}
     for model, stem in zip(models, stems):
         if model not in shadow_models:
@@ -1168,7 +1336,7 @@ def search(catalog: Catalog, query: str = "", category: str | None = None,
         if category not in (None, "All", "Favorites") and row.category != category:
             continue
         if tokens:
-            haystack = row.name.casefold() + " " + row.model.casefold()
+            haystack = _search_haystack(row)
             if not all(token in haystack for token in tokens):
                 continue
         rows.append(row)
@@ -1384,17 +1552,18 @@ def catalog_signature(catalog: Catalog) -> tuple:
 __all__ = [
     "CACHE_FORMAT", "CATEGORIES", "CATEGORY_FILTERS", "CHARACTER_SUBCATEGORIES",
     "DOLLY_STOCK_PREFIX", "PROP_CATEGORY_FILTERS", "STOCK_SHADOW_VPK_NAME",
-    "Catalog", "FAVORITES",
+    "Catalog", "FAVORITES", "HERO_DISPLAY_NAMES", "HERO_SEARCH_ALIASES",
     "INDEX_HEADER_COLUMNS", "INDEX_HEADER_MAGIC", "JSON_NAME", "INDEX_NAME",
     "MAX_MODEL_BYTES", "MAX_USER_FAVORITES", "MODS_SIG_NAME", "ModelRow", "THUMBS_DIR",
     "USER_FAVORITES_FORMAT", "USER_FAVORITES_NAME", "apply_user_favorites",
     "build_stock_shadow_vpk", "canonical_model_path",
     "catalog_signature", "category_for", "classify_character", "clear_entry_cache",
     "default_cache_dir", "discover_mod_vpks", "display_name",
-    "dolly_stock_shadow_path", "is_dolly_stock_shadow_path", "is_modded_model",
+    "dolly_stock_shadow_path", "hero_codename", "hero_display_name", "hero_search_aliases",
+    "is_dolly_stock_shadow_path", "is_modded_model", "library_display_name",
     "is_placeable", "load_catalog", "mod_fingerprint", "mod_model_stamp",
     "read_cache", "read_index", "read_user_favorites", "read_vpk_entry",
     "resolve_vpk", "scan", "search", "search_characters", "stock_shadow_candidates",
-    "thumb_name", "thumb_relpath", "toggle_favorite", "vpk_fingerprint",
+    "thumb_name", "thumb_relpath", "toggle_favorite", "tooltip_alias", "vpk_fingerprint",
     "write_cache", "write_user_favorites",
 ]

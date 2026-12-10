@@ -4196,7 +4196,7 @@ void attachment_section(RailDesignState& d, SandboxUiState& sandbox,
 
 // ---- Cinematography pack (Camera drawer and Citadel DOF) ---------------------
 constexpr const char* kAspectLabels[cinema::kAspectPresetCount]{
-    "Off", "2.39:1 Scope", "2.00:1", "1.85:1", "16:9", "9:16"};
+    "Off", "2.39:1 Scope", "2.00:1", "1.85:1", "16:9", "9:16", "4:3", "1:1 Square"};
 constexpr const char* kSocialSafeLabels[cinema::kSocialPresetCount]{
     "Off", "TikTok", "Reels", "Shorts"};
 constexpr const char* kShakeLabels[cinema::kShakeCount]{"Off", "Handheld", "Breath", "Walk",
@@ -4382,7 +4382,7 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
         }
         k::VGap(10);
         {
-            const bool social_off = locked || guide.aspect != 5;
+            const bool social_off = locked || guide.aspect != cinema::kAspectVertical;
             f::Greyed off(social_off);
             int social = int(std::min(guide.social_safe, cinema::kSocialPresetCount - 1));
             k::BeginRow(30, 10);
@@ -6164,11 +6164,22 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                  ImVec2(p0.x + 4.0f * scale, p0.y + 0.5f * scale), 14,
                                  t::U32(t::Rgb(0xaec8ff)));
                 }
-                if (hovered && !star_hover && !mod_pack.empty()) {
-                    std::string tip(label);
-                    tip += "\nMod: ";
-                    tip.append(mod_pack);
-                    k::ShowTooltip(tip.c_str());
+                if (hovered && !star_hover && kind == 0) {
+                    // Hero bodies show their internal codename ("Holliday" ->
+                    // astro) beside the clean tile label; mods show their pack.
+                    const std::string alias = sc::tooltip_alias(label, model);
+                    if (!alias.empty() || !mod_pack.empty()) {
+                        std::string tip(label);
+                        if (!alias.empty()) {
+                            tip += "\nInternal name: ";
+                            tip += alias;
+                        }
+                        if (!mod_pack.empty()) {
+                            tip += "\nMod: ";
+                            tip.append(mod_pack);
+                        }
+                        k::ShowTooltip(tip.c_str());
+                    }
                 }
             };
             const float tile_gap = 6;

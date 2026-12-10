@@ -1428,6 +1428,160 @@ std::vector<std::uint8_t> shot5_block(const std::vector<std::uint8_t>& camera,
     return data;
 }
 
+std::vector<std::uint8_t> shot_cinema_block(const dolly::cinema::Settings& settings,
+                                            std::size_t key_count) {
+    // DLYCINE1 plus a compact DLYSHK1 tail (16 + 12 * n bytes), as packed by
+    // dolly/cinema.py:pack_shot_cinema.
+    const auto wire = dolly::cinema::encode(settings);
+    std::vector<std::uint8_t> data(sizeof(wire));
+    std::memcpy(data.data(), &wire, sizeof(wire));
+    if (key_count) {
+        const auto keys = dolly::cinema::encode_shake_keys(settings);
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(&keys);
+        data.insert(data.end(), bytes,
+                    bytes + 16 + key_count * sizeof(dolly::cinema::ShakeKeyWire));
+    }
+    return data;
+}
+
+std::vector<std::uint8_t> shot4_block(const std::vector<std::uint8_t>& camera,
+                                      const std::vector<std::uint8_t>& effects,
+                                      const std::vector<std::uint8_t>& cinema) {
+    std::vector<std::uint8_t> data;
+    raw(data, "DLYSHOT4", 8);
+    u32(data, 1);
+    u32(data, static_cast<std::uint32_t>(camera.size()));
+    u32(data, static_cast<std::uint32_t>(effects.size()));
+    u32(data, 0);
+    u32(data, static_cast<std::uint32_t>(cinema.size()));
+    u32(data, 0);
+    push_block(data, camera);
+    push_block(data, effects);
+    push_block(data, cinema);
+    return data;
+}
+
+std::vector<std::uint8_t> shot5_cinema_block(const std::vector<std::uint8_t>& camera,
+                                             const std::vector<std::uint8_t>& effects,
+                                             const std::vector<std::uint8_t>& cinema,
+                                             const std::vector<std::uint8_t>& speed) {
+    std::vector<std::uint8_t> data;
+    raw(data, "DLYSHOT5", 8);
+    u32(data, 1);
+    u32(data, static_cast<std::uint32_t>(camera.size()));
+    u32(data, static_cast<std::uint32_t>(effects.size()));
+    u32(data, 0);
+    u32(data, static_cast<std::uint32_t>(cinema.size()));
+    u32(data, static_cast<std::uint32_t>(speed.size()));
+    u32(data, 0);
+    push_block(data, camera);
+    push_block(data, effects);
+    push_block(data, cinema);
+    push_block(data, speed);
+    return data;
+}
+
+dolly::cinema::Settings keyed_shake_settings(std::size_t key_count) {
+    dolly::cinema::Settings s;
+    s.shake = dolly::cinema::Shake::Handheld;
+    s.shake_intensity = 1.0;
+    s.shake_speed = 1.0;
+    s.shake_seed = 42;
+    s.shake_key_count = static_cast<std::uint32_t>(key_count);
+    for (std::size_t i = 0; i < key_count; ++i)
+        s.shake_keys[i] = {0.0625 * double(i), 0.5 + 0.125 * double(i % 8),
+                           1.0 + 0.25 * double(i % 4)};
+    return s;
+}
+
+void shake_key_envelope_loading() {
+    // Regression: a shot whose cinema block carries DLYSHK1 shake keys used to
+    // fail the envelope size check, so Play shot / Record video never acked.
+    const auto camera = camera_block();
+    const auto effects = effects_block();
+    const std::vector<dolly::speed_curve::Key> speed_keys{{0.0, 1.0, 1u}, {0.5, 0.25, 0u}};
+    const auto speed = speed_block(speed_keys, 1.0);
+    std::string error;
+    for (std::size_t n = 1; n <= dolly::cinema::kMaxShakeKeys; ++n) {
+        const auto settings = keyed_shake_settings(n);
+        const auto cinema = shot_cinema_block(settings, n);
+        require(cinema.size() == sizeof(dolly::cinema::Wire) + 16 + 12 * n,
+                "Compact shake tail size");
+        const auto four = shot4_block(camera, effects, cinema);
+        dolly::NativeShot shot4;
+        require(shot4.load(four.data(), four.size(), error), error.c_str());
+        require(shot4.has_cinema && shot4.cinema.shake_key_count == n,
+                "DLYSHOT4 keeps every shake key");
+        const auto five = shot5_cinema_block(camera, effects, cinema, speed);
+        dolly::NativeShot shot5;
+        require(shot5.load(five.data(), five.size(), error), error.c_str());
+        require(shot5.has_cinema && shot5.has_speed && shot5.cinema.shake_key_count == n,
+                "DLYSHOT5 keeps every shake key and its speed map");
+        for (double t : {0.0, 0.03, 0.2, 0.5, 0.9}) {
+            const auto expected = dolly::cinema::evaluate_shake_at(settings, t);
+            const auto got4 = dolly::cinema::evaluate_shake_at(shot4.cinema, t);
+            const auto got5 = dolly::cinema::evaluate_shake_at(shot5.cinema, t);
+            for (std::size_t c = 0; c < expected.size(); ++c)
+                require(near(expected[c], got4[c], 1e-6) && near(expected[c], got5[c], 1e-6),
+                        "Loaded shake keys evaluate like the authored settings");
+        }
+    }
+    // A full fixed-size DLYSHK1 block (the editor mapping layout) also loads.
+    {
+        const auto settings = keyed_shake_settings(3);
+        auto cinema = shot_cinema_block(settings, 0);
+        const auto keys = dolly::cinema::encode_shake_keys(settings);
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(&keys);
+        cinema.insert(cinema.end(), bytes, bytes + sizeof(keys));
+        const auto four = shot4_block(camera, effects, cinema);
+        dolly::NativeShot shot;
+        require(shot.load(four.data(), four.size(), error) && shot.cinema.shake_key_count == 3,
+                "A full-size DLYSHK1 tail loads");
+    }
+    // Unkeyed cinema still loads in both envelopes.
+    {
+        const auto cinema = shot_cinema_block(keyed_shake_settings(0), 0);
+        const auto four = shot4_block(camera, effects, cinema);
+        const auto five = shot5_cinema_block(camera, effects, cinema, speed);
+        dolly::NativeShot a, b;
+        require(a.load(four.data(), four.size(), error) && a.cinema.shake_key_count == 0,
+                "Plain DLYCINE1 loads in DLYSHOT4");
+        require(b.load(five.data(), five.size(), error) && b.cinema.shake_key_count == 0,
+                "Plain DLYCINE1 loads in DLYSHOT5");
+    }
+    const auto good = shot_cinema_block(keyed_shake_settings(4), 4);
+    auto refused = [&](const std::vector<std::uint8_t>& cinema, const char* message) {
+        dolly::NativeShot shot;
+        const auto four = shot4_block(camera, effects, cinema);
+        require(!shot.load(four.data(), four.size(), error), message);
+        const auto five = shot5_cinema_block(camera, effects, cinema, speed);
+        require(!shot.load(five.data(), five.size(), error), message);
+    };
+    auto truncated = good;
+    truncated.pop_back();
+    refused(truncated, "A truncated DLYSHK1 tail is refused");
+    auto header_only = shot_cinema_block(keyed_shake_settings(0), 0);
+    header_only.resize(header_only.size() + 8);
+    refused(header_only, "A DLYSHK1 tail shorter than its header is refused");
+    auto bad_magic = good;
+    bad_magic[sizeof(dolly::cinema::Wire)] = 'X';
+    refused(bad_magic, "A DLYSHK1 tail with a bad magic is refused");
+    auto oversized = shot_cinema_block(keyed_shake_settings(16), 0);
+    const auto full = dolly::cinema::encode_shake_keys(keyed_shake_settings(16));
+    const auto* full_bytes = reinterpret_cast<const std::uint8_t*>(&full);
+    oversized.insert(oversized.end(), full_bytes, full_bytes + sizeof(full));
+    oversized.push_back(0);
+    refused(oversized, "A cinema block larger than DLYCINE1 + DLYSHK1 is refused");
+    auto padded = good;
+    padded.push_back(0);
+    refused(padded, "A DLYSHK1 tail with trailing bytes is refused");
+    auto too_many = good;
+    too_many[sizeof(dolly::cinema::Wire) + 14] = 17;
+    refused(too_many, "A DLYSHK1 count above 16 is refused");
+    refused(std::vector<std::uint8_t>(good.begin(), good.begin() + 40),
+            "A cinema block shorter than DLYCINE1 is refused");
+}
+
 void speed_envelope_loading() {
     // DLYSHOT5: a speed curve after the (empty) attach and cinema blocks.
     const auto camera = camera_block();
@@ -1646,6 +1800,7 @@ int main() {
         track_rejections();
         bone_segments();
         envelope_loading();
+        shake_key_envelope_loading();
         vertical_aim_lock();
         camera_relative_preview_motion();
         snap_round_trip();

@@ -33,8 +33,9 @@ inline constexpr char kHeaderMagic[] = "DLYVMIDX";
 // format-1 index from an older cache still parses (the desktop rebuilds it).
 inline constexpr std::uint32_t kFormat = 2;
 inline constexpr std::uint32_t kFormatMin = 1;
-// Format 3 adds the Characters category (hero and NPC bodies).
-inline constexpr std::uint32_t kFormatMax = 3;
+// Format 3 adds the Characters category (hero and NPC bodies). Format 4
+// names hero bodies with their official Deadlock names (row layout unchanged).
+inline constexpr std::uint32_t kFormatMax = 4;
 // The stock archive has ~6.5k placeable models; the ceiling only bounds a
 // malformed or malicious index, never a real game build.
 inline constexpr std::size_t kMaxRows = 200000;
@@ -103,6 +104,17 @@ bool char_filter_matches(CharFilter filter, const struct Row& row) noexcept;
 // CHARACTER_PREFIXES, any case, either slash): a posable character the
 // Scene drawer previews standing in its idle pose.
 bool character_model(std::string_view model) noexcept;
+// The internal codename (lowercase file stem) of a hero body model under the
+// hero folders (a models/dolly_stock/ shadow resolves to its stock path), or
+// empty for weapons, helpers, NPCs and props. Mirrors dolly/vpk_models.py.
+std::string hero_codename(std::string_view model);
+// Older codenames absent from the body's model path (e.g. "orion" for
+// archer), appended to the search haystack. Mirrors HERO_SEARCH_ALIASES.
+std::vector<std::string_view> hero_search_aliases(std::string_view codename);
+// The codename a Library tile tooltip shows ("astro" for Holliday), or empty
+// when the row is not a hero body or its name already spells the codename.
+std::string tooltip_alias(std::string_view name, std::string_view model);
+std::string tooltip_alias(const struct Row& row);
 
 // Wire light order from scene_sandbox::kWire* and dolly/vpk_thumbnails.py.
 inline constexpr std::uint32_t kLightTypeCount = 5;
@@ -115,9 +127,9 @@ const char* light_type(std::uint32_t type) noexcept;
 // "<cache_dir>/thumbs/lights/<type>.png", relative to the sandbox cache directory.
 std::string light_thumb_relpath(std::uint32_t type);
 
-// One parsed index row. `haystack` is the lowercased "<name> <model>" the
-// search scans, built once at parse time so a frame never re-lowercases 6,548
-// rows.
+// One parsed index row. `haystack` is the lowercased "<name> <model>" (plus
+// any hero search aliases and the mod pack) the search scans, built once at
+// parse time so a frame never re-lowercases 6,548 rows.
 struct Row {
     std::uint32_t id = 0;
     Category category = Category::Misc;

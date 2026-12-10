@@ -477,6 +477,11 @@ class StockShadowCoexistenceTests(unittest.TestCase):
                 self.assertEqual(models[orig].mod_pack, "rem_chrome_hearts")
                 self.assertEqual(models[shadow].mod_pack, "")
                 self.assertTrue(models[shadow].name.endswith("(Stock)"))
+                # Both the modded skin and its stock shadow carry the official name.
+                self.assertEqual(models[orig].name, "Rem (WIP)")
+                self.assertEqual(models[shadow].name, "Rem (WIP) (Stock)")
+                self.assertEqual(vpk_models.tooltip_alias(models[shadow].name, shadow),
+                                 "familiar_wip")
                 pak03 = root / "pak03_dir.vpk"
                 count = vpk_models.build_stock_shadow_vpk(vpk, pak03)
                 self.assertEqual(count, 1)
@@ -486,6 +491,191 @@ class StockShadowCoexistenceTests(unittest.TestCase):
                 self.assertEqual(packed, [shadow])
             finally:
                 vpk_models.clear_entry_cache()
+
+
+HERO_MODELS = (
+    "models/heroes_staging/astro/astro.vmdl_c",
+    "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl_c",
+    "models/heroes_staging/archer/archer.vmdl_c",
+    "models/heroes_staging/archer_v2/archer_v2.vmdl_c",
+    "models/heroes_wip/bookworm/bookworm.vmdl_c",
+    "models/heroes_wip/unicorn/unicorn.vmdl_c",
+    "models/heroes_staging/haze/haze.vmdl_c",
+    "models/heroes_wip/inferno/inferno.vmdl_c",
+    "models/heroes_staging/inferno_v4/inferno.vmdl_c",
+    "models/heroes_wip/werewolf/transform/werewolf_transform.vmdl_c",
+    "models/heroes_staging/astro/astro_gun.vmdl_c",
+    "models/props_street/astro_sign.vmdl_c",
+    "models/heroes_wip/mcginnis/mcginnis.vmdl_c",
+)
+
+
+class HeroDisplayNameTests(unittest.TestCase):
+    def test_cache_format_is_four_on_both_sides(self):
+        self.assertEqual(vpk_models.CACHE_FORMAT, 4)
+        header = (Path(__file__).resolve().parents[1] / "native" / "include"
+                  / "dolly_sandbox_catalog.hpp").read_text(encoding="utf-8")
+        self.assertIn("kFormatMax = 4;", header)
+        self.assertIn("kFormatMin = 1;", header)
+
+    def test_official_names_only_for_hero_bodies(self):
+        expected = {
+            "models/heroes_staging/astro/astro.vmdl_c": "Holliday",
+            "models/dolly_stock/heroes_staging/astro/astro.vmdl_c": "Holliday",
+            "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl_c": "Seven",
+            "models/heroes_staging/archer/archer.vmdl_c": "Grey Talon",
+            "models/heroes_staging/archer_v2/archer_v2.vmdl_c": "Grey Talon (Legacy)",
+            "models/heroes_wip/bookworm/bookworm.vmdl_c": "Paige",
+            "models/heroes_wip/unicorn/unicorn.vmdl_c": "Celeste",
+            "models/heroes_staging/digger/digger.vmdl_c": "Mo & Krill",
+            "models/heroes_wip/doorman_v2/doorman.vmdl_c": "The Doorman",
+            "models/heroes_wip/familiar/familiar.vmdl_c": "Rem",
+            "models/heroes_wip/familiar/familiar_wip.vmdl_c": "Rem (WIP)",
+            "models/heroes_wip/werewolf/transform/werewolf_transform.vmdl_c":
+                "Silver (Transformed)",
+            "models/heroes_staging/inferno_v4/inferno.vmdl_c": "Infernus (Legacy)",
+            "models/heroes_staging/magician/magician.vmdl_c": "Sinclair (Legacy)",
+            "models/heroes_staging/magician_v2/magician.vmdl_c": "Sinclair",
+            "models/heroes_staging/viper/viper.vmdl_c": "Vyper",
+            "models/heroes_wip/chessmaster/chessmaster.vmdl_c": "Solomon",
+            "models/heroes_staging/operative/operative.vmdl_c": "Raven",
+            "models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c":
+                "Abrams Detective",
+            "models/heroes_staging/haze/haze.vmdl_c": "Haze",
+        }
+        for model, name in expected.items():
+            with self.subTest(model=model):
+                self.assertEqual(vpk_models.library_display_name(model), name)
+        # Props, weapons and helpers that share a word keep their own labels.
+        for model, name in (
+                ("models/heroes_staging/astro/astro_gun.vmdl_c", "Astro Gun"),
+                ("models/props_street/astro.vmdl_c", "Astro"),
+                ("models/heroes_wip/familiar/helper/familiar_helper_hero_select.vmdl_c",
+                 "Familiar Helper Hero Select"),
+                ("models/npc/trooper/trooper.vmdl_c", "Trooper")):
+            with self.subTest(model=model):
+                self.assertIsNone(vpk_models.hero_display_name(model))
+                self.assertEqual(vpk_models.hero_codename(model), "")
+                self.assertEqual(vpk_models.library_display_name(model), name)
+
+    def test_unnamed_legacy_body_keeps_its_path_label(self):
+        model = "models/heroes_staging/viscous/viscous_inflated.vmdl_c"
+        self.assertIsNone(vpk_models.hero_display_name(model))
+        self.assertEqual(vpk_models.library_display_name(model), "Viscous Inflated")
+        self.assertEqual(vpk_models.hero_codename(model), "viscous_inflated")
+        self.assertEqual(vpk_models.tooltip_alias("Viscous Inflated", model), "")
+
+    def test_every_listed_hero_body_has_an_official_name(self):
+        for path in vpk_models._CURRENT_HERO_PATHS:
+            with self.subTest(path=path):
+                self.assertIsNotNone(vpk_models.hero_display_name(path + ".vmdl_c"))
+
+    def test_tooltip_alias(self):
+        alias = vpk_models.tooltip_alias
+        self.assertEqual(alias("Holliday", "models/heroes_staging/astro/astro.vmdl_c"), "astro")
+        self.assertEqual(alias("Holliday (Stock)",
+                               "models/dolly_stock/heroes_staging/astro/astro.vmdl_c"), "astro")
+        self.assertEqual(alias("Seven", "models/heroes_staging/gigawatt_prisoner/"
+                                        "gigawatt_prisoner.vmdl_c"), "gigawatt_prisoner")
+        self.assertEqual(alias("Haze", "models/heroes_staging/haze/haze.vmdl_c"), "")
+        self.assertEqual(alias("Gen Man", "models/heroes_staging/gen_man/gen_man.vmdl_c"), "")
+        self.assertEqual(alias("Astro Gun", "models/heroes_staging/astro/astro_gun.vmdl_c"), "")
+        self.assertEqual(alias("Astro", "models/props_street/astro.vmdl_c"), "")
+        from dolly.ui.scene_page import ScenePage
+        row = vpk_models.ModelRow(0, "Characters", False, "Holliday",
+                                  "models/heroes_staging/astro/astro.vmdl_c", "thumbs/x.png")
+        caption = ScenePage._format_asset_label(row)
+        self.assertEqual(caption, "Holliday · Internal name: astro")
+
+    def test_scan_names_and_codename_search(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vpk = write_stock_vpk(Path(directory) / "pak01_dir.vpk", MODELS + HERO_MODELS)
+            catalog = vpk_models.scan(vpk)
+        by_model = {row.model: row for row in catalog.rows}
+        self.assertEqual(by_model["models/heroes_staging/astro/astro.vmdl_c"].name, "Holliday")
+        self.assertEqual(by_model["models/heroes_staging/archer_v2/archer_v2.vmdl_c"].name,
+                         "Grey Talon (Legacy)")
+        self.assertEqual(by_model["models/heroes_wip/inferno/inferno.vmdl_c"].name, "Infernus")
+        self.assertEqual(by_model["models/heroes_staging/inferno_v4/inferno.vmdl_c"].name,
+                         "Infernus (Legacy)")
+        self.assertEqual(by_model["models/props_street/astro_sign.vmdl_c"].name, "Astro Sign")
+        self.assertEqual(by_model["models/heroes_staging/astro/astro_gun.vmdl_c"].name,
+                         "Astro Gun")
+
+        def found(query, model):
+            models = {row.model for row in vpk_models.search_characters(catalog, query, "All")}
+            general = {row.model for row in vpk_models.search(catalog, query)}
+            return model in models and model in general
+
+        for queries, model in (
+                (("holliday", "astro", "HOLLIDAY"), "models/heroes_staging/astro/astro.vmdl_c"),
+                (("seven", "gigawatt"),
+                 "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl_c"),
+                (("grey talon", "archer", "orion"), "models/heroes_staging/archer/archer.vmdl_c"),
+                (("paige", "bookworm"), "models/heroes_wip/bookworm/bookworm.vmdl_c"),
+                (("celeste", "unicorn"), "models/heroes_wip/unicorn/unicorn.vmdl_c"),
+                (("mcginnis", "engineer", "forge"), "models/heroes_wip/mcginnis/mcginnis.vmdl_c"),
+                (("abrams", "atlas"), "models/heroes_staging/abrams/abrams.vmdl_c")):
+            for query in queries:
+                with self.subTest(query=query):
+                    self.assertTrue(found(query, model))
+        self.assertFalse(found("orion", "models/heroes_staging/astro/astro.vmdl_c"))
+        # The native index carries the clean names under format 4.
+        with tempfile.TemporaryDirectory() as directory:
+            vpk_models.write_cache(catalog, directory)
+            header, rows = vpk_models.read_index(directory)
+        self.assertEqual(header[1], "4")
+        self.assertIn("Holliday", [row.name for row in rows])
+
+    def test_native_alias_table_mirrors_python(self):
+        source = (Path(__file__).resolve().parents[1] / "native" / "src"
+                  / "dolly_sandbox_catalog.cpp").read_text(encoding="utf-8")
+        for codename, aliases in vpk_models.HERO_SEARCH_ALIASES.items():
+            for alias in aliases:
+                with self.subTest(codename=codename, alias=alias):
+                    self.assertRegex(source, r'\{"%s", \{[^}]*"%s"' % (codename, alias))
+
+    def test_attach_camera_uses_official_names(self):
+        from dolly import attach_camera
+        self.assertEqual(attach_camera.hero_name("models/heroes_staging/astro/astro.vmdl_c"),
+                         "Holliday")
+        self.assertEqual(attach_camera.hero_name(
+            "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl_c"), "Seven")
+        # A live match's Rem body keeps the plain name in attach labels.
+        self.assertEqual(attach_camera.hero_name("models/heroes_wip/familiar/familiar_wip.vmdl_c"),
+                         "Rem")
+        self.assertEqual(attach_camera.hero_name("models/x/new_thing.vmdl_c"), "New Thing")
+
+    def test_placed_hero_defaults_to_the_official_name(self):
+        from types import SimpleNamespace
+        from dolly import object_picker
+        from dolly.ui.scene_page import ScenePage
+        self.assertEqual(object_picker._model_label("models/heroes_staging/astro/astro.vmdl_c"),
+                         "Holliday")
+        self.assertEqual(object_picker._model_label("models/props_street/barrel_01.vmdl_c"),
+                         "Barrel 01")
+        self.assertEqual(
+            ScenePage._object_name(SimpleNamespace(model="models/heroes_staging/astro/astro.vmdl_c")),
+            "Holliday",
+        )
+        self.assertEqual(
+            ScenePage._object_name(
+                SimpleNamespace(model="models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl_c")
+            ),
+            "Seven",
+        )
+        self.assertEqual(
+            ScenePage._object_name(SimpleNamespace(model="models/props_street/barrel_01.vmdl_c")),
+            "Barrel 01",
+        )
+
+    def test_native_attach_hero_names_mirror_python(self):
+        from dolly import attach_camera
+        source = (Path(__file__).resolve().parents[1] / "native" / "src"
+                  / "dolly_attach.cpp").read_text(encoding="utf-8")
+        for stem, label in attach_camera.HERO_NAMES_BY_MODEL_STEM.items():
+            with self.subTest(stem=stem, label=label):
+                self.assertIn('{"%s", "%s"}' % (stem, label), source)
 
 
 if __name__ == "__main__":

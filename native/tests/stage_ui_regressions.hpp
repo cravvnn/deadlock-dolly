@@ -746,6 +746,10 @@ static void stage_ui_captures(const char* output) {
             frame();
             require(panel.sandbox_orbit_active(),
                     "Stage UI: MMB pressed during a transient busy tick did not activate orbit");
+            require(!panel.viewport_fly_hides_cursor() &&
+                        dolly::overlay_draws_cursor(true, true,
+                                                    panel.viewport_fly_hides_cursor()),
+                    "Stage UI: MMB orbit hid the cursor");
             io.AddMouseButtonEvent(2, false);
             frame();
             require(!panel.sandbox_orbit_active(), "orbit releases with MMB");
@@ -765,6 +769,14 @@ static void stage_ui_captures(const char* output) {
             io.AddMouseButtonEvent(2, false);
             frame();
         }
+        // The overlay hides its cursor only for a live / armed RMB flight in a
+        // drawn viewport; a hidden panel never draws one.
+        static_assert(dolly::overlay_draws_cursor(true, true, false) &&
+                          !dolly::overlay_draws_cursor(true, true, true) &&
+                          dolly::overlay_draws_cursor(true, false, true) &&
+                          !dolly::overlay_draws_cursor(false, true, false) &&
+                          !dolly::overlay_draws_cursor(false, false, false),
+                      "overlay cursor policy");
         // RMB-hold viewport flight: over the open viewport the right button
         // flies (mouse look, W A S D, E / Q, Shift boost, wheel pace) and
         // ends on release; over the dock or a drawer it never flies.
@@ -778,6 +790,10 @@ static void stage_ui_captures(const char* output) {
             frame();
             require(panel.sandbox_fly_active() && !dolly::editor_anim_camera_lock(),
                     "Stage UI: RMB over the viewport did not start flight (or kept the lock)");
+            require(panel.viewport_fly_hides_cursor() &&
+                        !dolly::overlay_draws_cursor(true, true,
+                                                     panel.viewport_fly_hides_cursor()),
+                    "Stage UI: RMB flight kept the cursor visible");
             require(panel.sandbox_interaction_active(),
                     "Stage UI: flight does not own Escape and the panel hotkeys");
             // Mouse look: one turn step about the camera itself.
@@ -850,6 +866,10 @@ static void stage_ui_captures(const char* output) {
             io.AddMouseButtonEvent(1, false);
             frame();
             require(!panel.sandbox_fly_active(), "Stage UI: flight outlived the right button");
+            require(!panel.viewport_fly_hides_cursor() &&
+                        dolly::overlay_draws_cursor(true, true,
+                                                    panel.viewport_fly_hides_cursor()),
+                    "Stage UI: the cursor stayed hidden after RMB release");
             dolly::orbit_steps.clear();
             move(ImVec2(scene_pt.x + 80, scene_pt.y + 30));
             io.AddKeyEvent(ImGuiKey_W, true);
@@ -866,6 +886,8 @@ static void stage_ui_captures(const char* output) {
             frame();
             io.AddKeyEvent(ImGuiKey_Escape, false);
             require(!panel.sandbox_fly_active(), "Stage UI: Escape did not end held flight");
+            require(!panel.viewport_fly_hides_cursor(),
+                    "Stage UI: Escape left the cursor hidden while RMB stayed down");
             io.AddMouseButtonEvent(1, false);
             frame();
             // Losing manual camera ends a held flight too.
@@ -876,9 +898,44 @@ static void stage_ui_captures(const char* output) {
             snapshot.manual_active = false;
             frame();
             require(!panel.sandbox_fly_active(), "Stage UI: flight outlived the manual camera");
+            require(!panel.viewport_fly_hides_cursor(),
+                    "Stage UI: the cursor stayed hidden after the manual camera went away");
             snapshot.manual_active = true;
             io.AddMouseButtonEvent(1, false);
             frame();
+            // An armed flight (waiting on the manual handoff) already hides
+            // the cursor; releasing before the handoff lands restores it.
+            {
+                snapshot.manual_active = false;
+                move(scene_pt);
+                io.AddMouseButtonEvent(1, true);
+                frame();
+                require(!panel.sandbox_fly_active() && panel.viewport_fly_hides_cursor(),
+                        "Stage UI: an armed RMB flight did not hide the cursor");
+                frame();
+                require(panel.viewport_fly_hides_cursor(),
+                        "Stage UI: an armed RMB flight lost the hidden cursor");
+                io.AddMouseButtonEvent(1, false);
+                frame();
+                require(!panel.viewport_fly_hides_cursor(),
+                        "Stage UI: releasing an armed flight kept the cursor hidden");
+                snapshot.manual_active = true;
+                frame();
+            }
+            // Focus loss ends the flight and brings the cursor back.
+            {
+                move(scene_pt);
+                io.AddMouseButtonEvent(1, true);
+                frame();
+                require(panel.viewport_fly_hides_cursor(), "Stage UI: the fourth flight did not start");
+                snapshot.focused = false;
+                frame();
+                require(!panel.sandbox_fly_active() && !panel.viewport_fly_hides_cursor(),
+                        "Stage UI: focus loss left the cursor hidden");
+                snapshot.focused = true;
+                io.AddMouseButtonEvent(1, false);
+                frame();
+            }
             // RMB-hold flight must still work in an empty scene (0 placed items).
             {
                 const unsigned saved_count = dolly::scene_sandbox_stub.count;
@@ -906,6 +963,8 @@ static void stage_ui_captures(const char* output) {
             move(ImVec2(over_dock.x + 30, over_dock.y));
             require(!panel.sandbox_fly_active() && dolly::orbit_steps.empty(),
                     "Stage UI: RMB over the dock started flight");
+            require(!panel.viewport_fly_hides_cursor(),
+                    "Stage UI: RMB over the dock hid the cursor");
             io.AddMouseButtonEvent(1, false);
             frame();
             move(ImVec2(-100, -100));

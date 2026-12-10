@@ -587,7 +587,12 @@ ASPECT_PRESETS = (
     ("1.85:1", 1.85),
     ("16:9", 16.0 / 9.0),
     ("9:16", 9.0 / 16.0),
+    ("4:3", 4.0 / 3.0),
+    ("1:1 Square", 1.0),
 )
+# Every 3-bit aspect slot (0..7) is now a named preset.
+assert len(ASPECT_PRESETS) == ASPECT_MASK + 1
+ASPECT_VERTICAL = 5  # the 9:16 matte that hosts the social safe-zone masks
 OPACITY_DEFAULT = 75
 # What the guide shows before anyone picks a matte: the legacy thirds + cross.
 GUIDE_DEFAULT = (0, OPACITY_DEFAULT, GUIDE_THIRDS | GUIDE_CROSS)

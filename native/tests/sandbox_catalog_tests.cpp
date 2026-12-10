@@ -138,6 +138,80 @@ void test_parse_and_search() {
     std::printf("Sandbox catalog: header, rows, multi-token search and filters passed.\n");
 }
 
+void test_hero_names_and_aliases() {
+    // Format 4 (dolly/vpk_models.py CACHE_FORMAT) names hero bodies with their
+    // official names; the codename stays searchable through the model path.
+    static_assert(kFormatMin == 1 && kFormatMax == 4, "catalog format window");
+    std::string text = "DLYVMIDX\t4\t4096\t1700000000000000000\t9\tC:/game/citadel/pak01_dir.vpk\n";
+    text += row(0, "Characters", false, "Holliday", "models/heroes_staging/astro/astro.vmdl_c");
+    text += row(1, "Characters", false, "Seven",
+                "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl_c");
+    text += row(2, "Characters", false, "Grey Talon", "models/heroes_staging/archer/archer.vmdl_c");
+    text += row(3, "Characters", false, "Paige", "models/heroes_wip/bookworm/bookworm.vmdl_c");
+    text += row(4, "Characters", false, "Celeste", "models/heroes_wip/unicorn/unicorn.vmdl_c");
+    text += row(5, "Characters", false, "Haze", "models/heroes_staging/haze/haze.vmdl_c");
+    text += row(6, "Characters", false, "Holliday (Stock)",
+                "models/dolly_stock/heroes_staging/astro/astro.vmdl_c");
+    text += row(7, "Characters", false, "Astro Gun",
+                "models/heroes_staging/astro/astro_gun.vmdl_c");
+    text += row(8, "Props", false, "Astro", "models/props_misc/astro.vmdl_c");
+    Catalog catalog = parse_or_throw(text);
+    require(catalog.rows.size() == 9, "format-4 hero index did not parse");
+    std::vector<std::uint32_t> found;
+    auto finds = [&](const char* q, std::uint32_t id) {
+        search_characters(catalog, q, CharFilter::All, found);
+        for (const auto value : found)
+            if (value == id)
+                return true;
+        return false;
+    };
+    require(finds("holliday", 0) && finds("astro", 0) && finds("HOLLIDAY", 6),
+            "Holliday / astro search failed");
+    require(finds("seven", 1) && finds("gigawatt", 1), "Seven / gigawatt search failed");
+    require(finds("grey talon", 2) && finds("archer", 2) && finds("orion", 2),
+            "Grey Talon / archer / orion search failed");
+    require(finds("paige", 3) && finds("bookworm", 3), "Paige / bookworm search failed");
+    require(finds("celeste", 4) && finds("unicorn", 4), "Celeste / unicorn search failed");
+    require(!finds("orion", 0) && !finds("orion", 5), "a search alias leaked to other heroes");
+    // Codenames come only from hero bodies.
+    require(hero_codename("models/heroes_staging/astro/astro.vmdl_c") == "astro" &&
+                hero_codename("models/dolly_stock/heroes_staging/astro/astro.vmdl_c") == "astro" &&
+                hero_codename("models/heroes_wip/werewolf/transform/werewolf_transform.vmdl_c") ==
+                    "werewolf_transform" &&
+                hero_codename("models/heroes_staging/archer_v2/archer_v2.vmdl_c") == "archer_v2",
+            "hero codename differs");
+    require(hero_codename("models/heroes_staging/astro/astro_gun.vmdl_c").empty() &&
+                hero_codename("models/props_misc/astro.vmdl_c").empty() &&
+                hero_codename("models/npc/trooper/trooper.vmdl_c").empty() &&
+                hero_codename(
+                    "models/heroes_wip/familiar/helper/familiar_helper_hero_select.vmdl_c")
+                    .empty(),
+            "a non-hero model produced a codename");
+    // Tooltip alias: only when the clean label does not already spell it.
+    require(tooltip_alias(catalog.rows[0]) == "astro" &&
+                tooltip_alias(catalog.rows[1]) == "gigawatt_prisoner" &&
+                tooltip_alias(catalog.rows[6]) == "astro",
+            "tooltip alias missing for a renamed hero");
+    require(tooltip_alias(catalog.rows[5]).empty() && tooltip_alias(catalog.rows[7]).empty() &&
+                tooltip_alias(catalog.rows[8]).empty(),
+            "tooltip alias shown for a matching name or a non-hero");
+    require(tooltip_alias("Gen Man", "models/heroes_staging/gen_man/gen_man.vmdl_c").empty(),
+            "a path-derived hero label showed its own codename");
+    const auto mcginnis = hero_search_aliases("mcginnis");
+    require(mcginnis.size() == 2 && mcginnis[0] == "engineer" && mcginnis[1] == "forge" &&
+                hero_search_aliases("astro").empty() && hero_search_aliases("").empty(),
+            "hero search aliases differ");
+    // Formats 1..4 parse; 5 is from a newer build.
+    std::string newer = text;
+    newer[9] = '5';
+    Catalog keep = catalog;
+    require(!parse(newer, keep) && keep.rows.size() == 9, "format 5 index accepted");
+    std::string older = text;
+    older[9] = '3';
+    require(parse(older, keep), "format 3 index rejected");
+    std::printf("Sandbox catalog: hero names, codename search and tooltip aliases passed.\n");
+}
+
 void expect_rejected(std::string_view text, const char* message) {
     Catalog catalog = parse_or_throw(sample_index());
     const std::string keep = catalog.rows[0].name;
@@ -149,7 +223,7 @@ void expect_rejected(std::string_view text, const char* message) {
 void test_rejections() {
     expect_rejected("", "empty index accepted");
     expect_rejected("NOTMAGIC\t1\t1\t2\t1\tC:/x.vpk\n", "bad magic accepted");
-    expect_rejected("DLYVMIDX\t3\t1\t2\t1\tC:/x.vpk\n", "bad format accepted");
+    expect_rejected("DLYVMIDX\t5\t1\t2\t1\tC:/x.vpk\n", "bad format accepted");
     expect_rejected("DLYVMIDX\t0\t1\t2\t1\tC:/x.vpk\n", "format zero accepted");
     expect_rejected("DLYVMIDX\t1\t1\t2\t1\n", "five-column header accepted");
     expect_rejected("DLYVMIDX\t1\t1\t2\t1\tC:/x.vpk\textra\n", "seven-column header accepted");
@@ -548,6 +622,7 @@ int main() {
     try {
         test_parse_and_search();
         test_rejections();
+        test_hero_names_and_aliases();
         test_cache_reload();
         test_pose_index();
         test_particle_index();

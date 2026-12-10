@@ -56,6 +56,14 @@ struct PickerPortrait {
     ImTextureID (*texture)() noexcept;
 };
 
+// Whether the overlay draws its software cursor this frame: only while the
+// panel owns input, and never during a held (or arming) right-button viewport
+// flight. Middle-mouse orbit, popups and ordinary UI keep the cursor.
+constexpr bool overlay_draws_cursor(bool panel, bool sandbox_drawn,
+                                    bool viewport_fly_hides_cursor) noexcept {
+    return panel && !(sandbox_drawn && viewport_fly_hides_cursor);
+}
+
 // One presentation owner per overlay context; existing per-widget static edit
 // caches remain process-lived to preserve device-loss behavior.
 class OverlayPanel {
@@ -357,6 +365,9 @@ public:
     bool sandbox_gizmo_trackball() const noexcept;
     // RMB-hold viewport flight: whether it is live and the camera steps sent.
     bool sandbox_fly_active() const noexcept;
+    // True while RMB flight is live or armed (waiting on the manual handoff):
+    // the overlay hides its cursor for exactly that span.
+    bool viewport_fly_hides_cursor() const noexcept;
     int sandbox_fly_steps() const noexcept;
     double sandbox_fly_speed() const noexcept;
     bool sandbox_gizmo_surface() const noexcept;
