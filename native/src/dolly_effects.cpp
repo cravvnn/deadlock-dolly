@@ -73,23 +73,37 @@ bool NativeShot::load(const void* data, std::size_t size, std::string& error) {
     auto p = static_cast<const unsigned char*>(data);
     // DLYSHOT3 appends an attach block after the effect tracks; DLYSHOT2 stays
     // accepted for shots authored before attach keys existed. DLYSHOT4 adds a
-    // cinematography block after the (possibly empty) attach block.
-    const bool cinema_capable = !std::memcmp(p, "DLYSHOT4", 8);
+    // cinematography block after the (possibly empty) attach block. DLYSHOT5
+    // adds a speed-curve block after the (possibly empty) cinema block.
+    const bool speed_capable = !std::memcmp(p, "DLYSHOT5", 8);
+    const bool cinema_capable = speed_capable || !std::memcmp(p, "DLYSHOT4", 8);
     const bool attach_capable = cinema_capable || !std::memcmp(p, "DLYSHOT3", 8);
     if (!attach_capable && std::memcmp(p, "DLYSHOT2", 8))
         return fail("Native shot protocol differs");
     Reader r{p + 8, size - 8};
     auto version = r.u32(), camera_bytes = r.u32(), effect_bytes = r.u32();
-    std::uint32_t attach_bytes = 0, cinema_bytes = 0;
+    std::uint32_t attach_bytes = 0, cinema_bytes = 0, speed_bytes = 0;
     if (attach_capable)
         attach_bytes = r.u32();
     if (cinema_capable)
         cinema_bytes = r.u32();
+    if (speed_capable)
+        speed_bytes = r.u32();
     auto reserved = r.u32();
+    const std::size_t speed_pieces =
+        speed_bytes >= speed_curve::kHeaderBytes
+            ? (speed_bytes - speed_curve::kHeaderBytes) / speed_curve::kPieceBytes
+            : 0;
     if (version != 1 || reserved ||
-        std::size_t(camera_bytes) + effect_bytes + attach_bytes + cinema_bytes != r.remaining ||
+        std::size_t(camera_bytes) + effect_bytes + attach_bytes + cinema_bytes + speed_bytes !=
+            r.remaining ||
         effect_bytes < 16 || attach_bytes > AttachTrack::max_bytes3 ||
-        (cinema_capable && cinema_bytes != sizeof(cinema::Wire)))
+        // DLYSHOT4 always carries cinema; DLYSHOT5 carries it only when set.
+        (cinema_capable && !speed_capable && cinema_bytes != sizeof(cinema::Wire)) ||
+        (speed_capable && cinema_bytes != 0 && cinema_bytes != sizeof(cinema::Wire)) ||
+        (speed_capable &&
+         (speed_pieces < 1 || speed_pieces > speed_curve::kMaxPieces ||
+          speed_bytes != speed_curve::kHeaderBytes + speed_curve::kPieceBytes * speed_pieces)))
         return fail("Invalid native shot envelope");
     NativeShot candidate;
     if (!candidate.camera.load(r.p, camera_bytes, error))
@@ -182,6 +196,14 @@ bool NativeShot::load(const void* data, std::size_t size, std::string& error) {
         candidate.has_cinema = true;
         r.p += cinema_bytes;
         r.remaining -= cinema_bytes;
+    }
+    if (speed_bytes) {
+        if (!candidate.speed.load(r.p, speed_bytes) ||
+            candidate.speed.shot_duration() < candidate.camera.duration() - 1e-9)
+            return fail("Invalid native shot speed curve");
+        candidate.has_speed = true;
+        r.p += speed_bytes;
+        r.remaining -= speed_bytes;
     }
     if (r.remaining)
         return fail("Trailing native shot bytes");

@@ -1085,6 +1085,15 @@ std::shared_ptr<const camera_cuts::Config> camera_cuts_stub;
 std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept {
     return camera_cuts_stub;
 }
+// DLYTME01 cut blends and speed keys (empty unless a test sets it).
+std::shared_ptr<const shot_timing::Config> shot_timing_stub;
+std::shared_ptr<const shot_timing::Config> editor_shot_timing_snapshot() noexcept {
+    return shot_timing_stub;
+}
+void editor_set_shot_timing_snapshot_for_test(
+    std::shared_ptr<const shot_timing::Config> snapshot) noexcept {
+    shot_timing_stub = std::move(snapshot);
+}
 // DLYAUD01 Anim audio the dock reads back (empty unless a test sets it).
 std::shared_ptr<const EditorAnimAudioConfig> anim_audio_stub;
 std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexcept {
@@ -1155,6 +1164,7 @@ namespace dolly::scene_sandbox_runtime {
 AnimClock anim_clock_stub{};
 std::uint32_t anim_scrub_sets = 0, anim_scrub_clears = 0, anim_override_clears = 0;
 void submit_timeline(std::shared_ptr<const anim::Timeline>) noexcept {}
+void submit_speed_curve(std::shared_ptr<const speed_curve::Map>) noexcept {}
 void set_shot_clock(double) noexcept {}
 bool anim_loop_range_active_stub = false;
 double anim_loop_in_stub = 0.0, anim_loop_out_stub = 0.0;

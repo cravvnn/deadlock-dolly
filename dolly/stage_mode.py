@@ -701,6 +701,11 @@ class StageModeMixin:
                                       "camera_backend": "native", "stage": self._stage_map,
                                       "camera_rate": "main view callbacks",
                                       "clock": "stage QPC; speed / fps per view in fixed step"}
+            if project.speed_keys:
+                from . import speed_curve
+                speed_map = speed_curve.compile_map(project.speed_keys, project.duration, speed)
+                self._playback_details["speed_curve"] = {
+                    "keys": len(project.speed_keys), "out_duration": speed_map.out_duration}
             self._playback_metrics = {"updates": 0, "requested_updates_per_second": rate,
                                       "elapsed_seconds": 0}
             self._playback_samples.clear()

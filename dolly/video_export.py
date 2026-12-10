@@ -631,8 +631,11 @@ def _anim_audio_for_take(options: "VideoOptions", project) -> "dict | None":
     track = getattr(project, "anim_audio", None) if project is not None else None
     if not anim_audio.export_ready(track):
         return None
+    # A speed curve ramps the picture; music cannot follow it without pitch
+    # artefacts, so it is treated like a slow-motion take.
     if (options.speed != 1.0 or options.plate != "color" or options.white_clear
-            or options.camera_only or options.bundle_audio):
+            or options.camera_only or options.bundle_audio
+            or getattr(project, "speed_keys", None)):
         LOG.info("Anim audio is not added to this take (slow motion, layer pass or game audio).")
         return None
     return anim_audio.validate(track)
@@ -647,7 +650,7 @@ def _anim_audio_for_bundled_take(options: "VideoOptions", project) -> "dict | No
     if not getattr(options, "bundle_audio", False) or not anim_audio.export_ready(track):
         return None
     if (options.speed != 1.0 or options.plate != "color" or options.white_clear
-            or options.camera_only):
+            or options.camera_only or getattr(project, "speed_keys", None)):
         return None
     return anim_audio.validate(track)
 
@@ -865,7 +868,8 @@ class VideoExport:
     def _start(self, options: VideoOptions, project=None, *, frozen=False,
                before_record=None, capture_only=False, pov=False, start_time=0.0) -> dict:
         options = options.validated()
-        if options.camera_only and (project is None or frozen or capture_only or pov):
+        if options.camera_only and (project is None or frozen or capture_only or pov
+                                    or getattr(project, "speed_keys", None)):
             raise ValueError("Camera-only export requires a normal-speed native camera path.")
         if self.status().get("state") in ACTIVE_STATES or self.finish_pending:
             raise RuntimeError("Finish the current recording before starting another.")
@@ -886,7 +890,11 @@ class VideoExport:
             if deployment is None or dimensions is None or project is None:
                 raise RuntimeError("Could not check Players temporary space. Show the game window "
                                    "and choose a camera path before exporting.")
-            frames = math.ceil(project.duration * options.fps / options.speed - 1e-6) + 2
+            from . import speed_curve
+            speed_map = speed_curve.project_map(project, options.speed)
+            frames = (math.ceil(speed_map.out_duration * options.fps - 1e-6) + 2
+                      if speed_map is not None else
+                      math.ceil(project.duration * options.fps / options.speed - 1e-6) + 2)
             player_layer.check_capture_space(options.players_scratch or deployment, *dimensions, frames)
         prepare = getattr(self.controller, "prepare_native_recording", None)
         self._pov = bool(pov)

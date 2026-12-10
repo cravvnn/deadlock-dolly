@@ -1037,6 +1037,265 @@ class EditorEventBusyTests(unittest.TestCase):
         self.assertEqual(configured, [{"enabled": False, "owner": "disabled"}])
 
 
+class SpeedCurveLaneTests(unittest.TestCase):
+    """B-10: the desktop Curves workspace's Speed group (one Undo step per gesture)."""
+
+    def setUp(self):
+        import tkinter as tk
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.addCleanup(self.root.destroy)
+        self.edits = []
+
+    def workspace(self, project, on_speed_edit=None):
+        from dolly.curve_workspace import CameraCurveWorkspace
+        workspace = CameraCurveWorkspace(
+            self.root, on_change=lambda *edit: None, on_select=lambda _index: None,
+            on_reset=lambda _channel: None, context=lambda: ("shot", 1),
+            on_speed_edit=on_speed_edit or self.apply)
+        workspace.pack()
+        workspace.winfo_ismapped = lambda: True
+        workspace.speed_lane.canvas.winfo_width = lambda: 900
+        workspace.speed_lane.canvas.winfo_height = lambda: 300
+        workspace.set_project(project, None)
+        self.workspace_ref = workspace
+        return workspace
+
+    def apply(self, op, index, time_s, speed, ease):
+        """What the app's commit does: one speed_curve edit, then a refresh."""
+        from dolly import speed_curve
+        self.edits.append((op, index, time_s, speed, ease))
+        project, added = self.workspace_ref.state.project, None
+        if op == 0:
+            project, added = speed_curve.add_key(project, time_s, speed, ease)
+        elif op == 1:
+            project = speed_curve.edit_key(project, index, time_s, speed)
+        elif op == 2:
+            project = speed_curve.set_ease(project, index, ease)
+        elif op == 3:
+            project = speed_curve.delete_key(project, index)
+        else:
+            project = speed_curve.reset(project)
+        self.workspace_ref.set_project(project, None)
+        return added if added is not None else True
+
+    @staticmethod
+    def event(x, y):
+        return SimpleNamespace(x=x, y=y, state=0, keysym="", delta=0)
+
+    def test_speed_tab_is_group_three_and_disables_normalize_and_fit(self):
+        from dolly.curve_workspace import GROUPS, CHANNELS
+        self.assertEqual(GROUPS, ("Position", "Rotation", "Framing", "Speed"))
+        self.assertEqual(CHANNELS[3], ("speed",))
+        workspace = self.workspace(Project(keyframes=[_key(0.0), _key(10.0, 100)]))
+        self.assertEqual([str(button.cget("text")) for button in workspace.tab_buttons], list(GROUPS))
+        self.assertEqual(len(workspace.lanes), 3)
+        workspace.select_group(3)
+        self.assertEqual(workspace.group, 3)
+        self.assertIs(workspace.visible_lane(), workspace.speed_lane)
+        self.assertEqual(str(workspace.tab_buttons[3].cget("style")), "Kit.Tab.Selected.TButton")
+        self.assertEqual(str(workspace.normalize_check.cget("state")), "disabled")
+        self.assertEqual(str(workspace.frame_all_button.cget("state")), "disabled")
+        self.assertEqual(workspace.speed_lane.winfo_manager(), "grid")
+        self.assertEqual(workspace.lanes[0].winfo_manager(), "")
+        self.assertEqual([str(button.cget("text")) for button in workspace.speed_lane.ease_buttons],
+                         ["Linear", "Smooth", "Step"])
+        workspace.select_group(0)
+        self.assertEqual(str(workspace.normalize_check.cget("state")), "normal")
+        self.assertEqual(str(workspace.frame_all_button.cget("state")), "normal")
+        workspace.select_group(4)  # out of range: ignored
+        self.assertEqual(workspace.group, 0)
+
+    def test_lane_draws_a_flat_line_and_hint_without_keys(self):
+        from dolly.curve_workspace import SPEED_EMPTY_HINT
+        workspace = self.workspace(Project(keyframes=[_key(0.0), _key(10.0, 100)]))
+        workspace.select_group(3)
+        lane = workspace.speed_lane
+        lane._redraw()
+        canvas = lane.canvas
+        self.assertEqual(lane._context_text, "No speed keys")
+        self.assertEqual(str(lane.hint.cget("text")), SPEED_EMPTY_HINT)
+        self.assertFalse(canvas.find_withtag("keys"))
+        curves = canvas.find_withtag("curve")
+        self.assertEqual(len(curves), 1)
+        ys = canvas.coords(curves[0])[1::2]
+        self.assertEqual(len(set(round(y, 3) for y in ys)), 1)  # a flat 1.0x line
+        unity = canvas.find_withtag("unity")[0]
+        self.assertAlmostEqual(canvas.coords(unity)[1], ys[0])
+        self.assertEqual(canvas.itemcget(unity, "dash").split(), ["6", "4"])
+        labels = {canvas.itemcget(item, "text") for item in canvas.find_withtag("value-label")}
+        self.assertEqual(labels, {"0.05x", "0.1x", "0.25x", "0.5x", "1x", "2x", "4x"})
+        self.assertEqual(str(lane.output_label.cget("text")), "Output: 10.0 s (shot 10.0 s)")
+        self.assertEqual(str(lane.playhead_label.cget("text")), "1.00x at playhead")
+        for button in (lane.delete_button, lane.reset_button):
+            self.assertEqual(str(button.cget("state")), "disabled")
+
+    def test_lane_draws_keys_and_readouts(self):
+        from dolly.path import SpeedKey
+        from dolly import speed_curve
+        project = Project(keyframes=[_key(0.0), _key(10.0, 100)],
+                          speed_keys=[SpeedKey(2.0, 0.5, "linear"), SpeedKey(6.0, 2.0, "step")])
+        workspace = self.workspace(project)
+        workspace.select_group(3)
+        lane = workspace.speed_lane
+        workspace.state.current_time = 4.0
+        lane._redraw()
+        self.assertEqual(len(lane.canvas.find_withtag("keys")), 2)
+        self.assertEqual(lane._context_text, "2 speed keys")
+        out = speed_curve.compile_map(project.speed_keys, 10.0).out_duration
+        self.assertEqual(str(lane.output_label.cget("text")),
+                         f"Output: {speed_curve.format_seconds(out)} (shot 10.0 s)")
+        self.assertEqual(str(lane.playhead_label.cget("text")), "1.25x at playhead")
+        self.assertEqual(str(lane.hint.cget("text")), "")
+        # A log2 axis: 1x sits halfway between 0.25x and 4x.
+        bounds = lane._bounds
+        y = {speed: lane.point(0.0, speed)[1] for speed in (0.25, 1.0, 4.0)}
+        self.assertAlmostEqual(y[1.0] - y[4.0], (y[0.25] - y[4.0]) / 2)
+        self.assertAlmostEqual(y[4.0], bounds.top)
+        # Selecting a key lights its ease and fills the value.
+        x, ky = lane._points[1]
+        lane._press(self.event(x, ky))
+        lane._release()
+        self.assertEqual(lane.selected, 1)
+        self.assertEqual(lane._context_text, "Key 2 of 2 | 6.00 s")
+        self.assertEqual(lane.value_text.get(), "2.00")
+        self.assertEqual(str(lane.ease_buttons[2].cget("style")), "Kit.Tab.Selected.TButton")
+        self.assertEqual(self.edits, [])  # a click without a drag commits nothing
+
+    def test_drag_drafts_locally_and_commits_once_on_release(self):
+        from dolly.path import SpeedKey
+        project = Project(keyframes=[_key(0.0), _key(10.0, 100)],
+                          speed_keys=[SpeedKey(2.0, 0.5, "linear"), SpeedKey(6.0, 2.0, "smooth")])
+        workspace = self.workspace(project)
+        workspace.select_group(3)
+        lane = workspace.speed_lane
+        lane._redraw()
+        x, y = lane._points[0]
+        lane._press(self.event(x, y))
+        # Past the next key in time and above 4x: clamped to the gap and the range.
+        far = lane.point(9.0, 4.0)
+        lane._motion(self.event(far[0], far[1] - 50))
+        lane._motion(self.event(*lane.point(3.0, 1.02)))
+        self.assertEqual(self.edits, [])
+        self.assertEqual(lane._draft[0].time_s, 3.0)
+        self.assertEqual(lane._draft[0].speed, 1.0)  # snaps to 1.00x within 0.03
+        self.assertIs(workspace.state.project, project)  # nothing committed mid-drag
+        lane._release()
+        self.assertEqual(self.edits, [(1, 0, 3.0, 1.0, "linear")])
+        self.assertEqual(workspace.state.project.speed_keys[0], SpeedKey(3.0, 1.0, "linear"))
+        # A drag into the next key stops one gap short of it.
+        x, y = lane._points[0]
+        lane._press(self.event(x, y))
+        lane._motion(self.event(*lane.point(9.0, 0.5)))
+        self.assertAlmostEqual(lane._draft[0].time_s, 5.99)
+        lane.cancel()
+        self.assertEqual(len(self.edits), 1)
+
+    def test_double_click_adds_and_delete_and_reset(self):
+        workspace = self.workspace(Project(keyframes=[_key(0.0), _key(10.0, 100)]))
+        workspace.select_group(3)
+        lane = workspace.speed_lane
+        lane._redraw()
+        lane._double_press(self.event(*lane.point(5.0, 2.0)))
+        self.assertEqual(len(self.edits), 1)
+        op, index, time_s, speed, ease = self.edits[0]
+        self.assertEqual((op, index, speed, ease), (0, None, None, "smooth"))
+        self.assertAlmostEqual(time_s, 5.0, delta=0.05)
+        self.assertEqual(lane.selected, 0)
+        self.assertEqual(workspace.state.project.speed_keys[0].speed, 1.0)  # the curve's value there
+        lane.set_ease(0)
+        self.assertEqual(self.edits[-1], (2, 0, None, None, "linear"))
+        lane.value_entry.focus_force()
+        lane._begin_value()
+        lane.value_text.set("9")
+        lane._apply_value()
+        self.assertTrue(lane._value_error)
+        self.assertEqual(len(self.edits), 2)
+        lane.value_text.set("0.35")
+        lane._apply_value()
+        self.assertEqual(self.edits[-1][:2], (1, 0))
+        self.assertEqual(workspace.state.project.speed_keys[0].speed, 0.35)
+        lane._delete_key_event()
+        self.assertEqual(self.edits[-1][:2], (3, 0))
+        self.assertEqual(workspace.state.project.speed_keys, [])
+        self.assertIsNone(lane.selected)
+        lane.add_key()
+        self.assertEqual(self.edits[-1][0], 0)
+        lane.reset()
+        self.assertEqual(self.edits[-1][0], 4)
+        self.assertEqual(workspace.state.project.speed_keys, [])
+
+
+class ChangeSpeedCurveTests(unittest.TestCase):
+    """gui._change_speed_curve: one validated commit (one Undo step) per edit."""
+
+    def _app(self, project, read_only=False):
+        app = SimpleNamespace(project=project, status_text=_Var(), busy=False, playing=False,
+                              camera_tree=SimpleNamespace(selection=lambda: ("1",)),
+                              collab_session=SimpleNamespace(is_read_only_viewer=lambda: read_only),
+                              refreshes=0, commits=[])
+        app._shot_edit_ready = lambda: True
+        app._selection_index = lambda tree: gui.DollyApp._selection_index(app, tree)
+        app._guard = lambda title, function: gui.DollyApp._guard(app, title, function)
+        app._error = lambda title, exc: app.status_text.set(f"{title}: {exc}")
+
+        def refresh():
+            app.refreshes += 1
+        app._refresh_curve = refresh
+
+        def commit(candidate, time=None):
+            app.commits.append((candidate, time, getattr(app, "_history_edit_group", "unset")))
+            app.project = candidate
+        app._commit_project = commit
+        return app
+
+    def test_each_op_is_one_commit_keeping_the_camera_selection(self):
+        from dolly.path import SpeedKey
+        app = self._app(Project(keyframes=[_key(0.0), _key(4.0, 100)]))
+        change = lambda *args: gui.DollyApp._change_speed_curve(app, *args)  # noqa: E731
+        self.assertEqual(change(0, None, 2.0, 0.5, "smooth"), 0)
+        self.assertEqual(len(app.commits), 1)
+        candidate, select_time, group = app.commits[0]
+        self.assertEqual(candidate.speed_keys, [SpeedKey(2.0, 0.5, "smooth")])
+        self.assertEqual(select_time, 4.0)
+        self.assertIsNone(group)  # committed inside _history_group: its own Undo step
+        self.assertIn("Speed curve: 1 key", app.status_text.get())
+        self.assertIs(change(1, 0, 3.0, 2.0, None), True)
+        self.assertEqual(app.project.speed_keys, [SpeedKey(3.0, 2.0, "smooth")])
+        self.assertIs(change(2, 0, None, None, "step"), True)
+        self.assertEqual(app.project.speed_keys[0].ease, "step")
+        # The same ease again is not another Undo step.
+        self.assertIs(change(2, 0, None, None, "step"), False)
+        self.assertEqual(len(app.commits), 3)
+        self.assertIs(change(3, 0, None, None, None), True)
+        self.assertEqual(app.project.speed_keys, [])
+        self.assertIs(change(4, None, None, None, None), False)  # nothing to reset
+        self.assertEqual(len(app.commits), 4)
+        self.assertGreaterEqual(app.refreshes, 6)
+
+    def test_bad_edits_and_read_only_viewers_commit_nothing(self):
+        app = self._app(Project(keyframes=[_key(0.0), _key(4.0, 100)]))
+        self.assertIsNone(gui.DollyApp._change_speed_curve(app, 3, 0, None, None, None))
+        self.assertIn("Choose a speed key", app.status_text.get())
+        viewer = self._app(Project(keyframes=[_key(0.0), _key(4.0, 100)]), read_only=True)
+        self.assertIs(gui.DollyApp._change_speed_curve(viewer, 0, None, 1.0, None, "smooth"), False)
+        self.assertIn("Read-only", viewer.status_text.get())
+        self.assertEqual(app.commits + viewer.commits, [])
+
+
+class ExportSpeedHintTests(unittest.TestCase):
+    def test_hint_reads_the_output_at_the_export_speed(self):
+        from dolly.path import SpeedKey
+        from dolly.ui.export_page import speed_curve_hint
+        plain = Project(keyframes=[_key(0.0), _key(10.0, 100)])
+        self.assertEqual(speed_curve_hint(plain, "1"), "")
+        self.assertEqual(speed_curve_hint(None, "1"), "")
+        timed = Project(keyframes=[_key(0.0), _key(10.0, 100)], speed_keys=[SpeedKey(0.0, 0.5, "linear")])
+        self.assertEqual(speed_curve_hint(timed, "1"), "Speed curve active: output 20.0 s at 1x.")
+        self.assertEqual(speed_curve_hint(timed, "2"), "Speed curve active: output 10.0 s at 2x.")
+        self.assertEqual(speed_curve_hint(timed, "bad"), "")
+
+
 if __name__ == "__main__":
     unittest.main()
 

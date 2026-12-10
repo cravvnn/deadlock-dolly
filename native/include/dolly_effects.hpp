@@ -2,6 +2,7 @@
 #include "dolly_cinema.hpp"
 #include "dolly_attach.hpp"
 #include "dolly_path.hpp"
+#include "dolly_speed_curve.hpp"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -78,6 +79,10 @@ public:
     // shake). Older envelopes leave has_cinema false.
     bool has_cinema = false;
     cinema::Settings cinema;
+    // DLYSHOT5 only: the shot's speed curve (gain baked in). The shot phase
+    // stays shot time; only the rate at which it advances follows the map.
+    bool has_speed = false;
+    speed_curve::Map speed;
     bool load(const void* data, std::size_t size, std::string& error);
 };
 }

@@ -1389,6 +1389,95 @@ void snap_round_trip() {
             "Legacy attached shots changed orientation");
 }
 
+// A DLYSPD01 block of `keys` over `duration` (dolly.native_effects.compile_speed).
+std::vector<std::uint8_t> speed_block(const std::vector<dolly::speed_curve::Key>& keys,
+                                      double duration) {
+    dolly::speed_curve::Map map;
+    map.compile(keys.data(), keys.size(), duration);
+    std::vector<std::uint8_t> data;
+    raw(data, "DLYSPD01", 8);
+    u32(data, 1);
+    u32(data, static_cast<std::uint32_t>(map.pieces().size()));
+    number(data, map.shot_duration());
+    number(data, map.out_duration());
+    for (const auto& piece : map.pieces())
+        for (double value : {piece.begin, piece.end, piece.e0, piece.e1, piece.out0})
+            number(data, value);
+    return data;
+}
+
+std::vector<std::uint8_t> shot5_block(const std::vector<std::uint8_t>& camera,
+                                      const std::vector<std::uint8_t>& effects,
+                                      const std::vector<std::uint8_t>& attach,
+                                      std::uint32_t cinema_bytes,
+                                      const std::vector<std::uint8_t>& speed) {
+    std::vector<std::uint8_t> data;
+    raw(data, "DLYSHOT5", 8);
+    u32(data, 1);
+    u32(data, static_cast<std::uint32_t>(camera.size()));
+    u32(data, static_cast<std::uint32_t>(effects.size()));
+    u32(data, static_cast<std::uint32_t>(attach.size()));
+    u32(data, cinema_bytes);
+    u32(data, static_cast<std::uint32_t>(speed.size()));
+    u32(data, 0);
+    push_block(data, camera);
+    push_block(data, effects);
+    push_block(data, attach);
+    data.resize(data.size() + cinema_bytes);  // never a valid cinema block here
+    push_block(data, speed);
+    return data;
+}
+
+void speed_envelope_loading() {
+    // DLYSHOT5: a speed curve after the (empty) attach and cinema blocks.
+    const auto camera = camera_block();
+    const auto effects = effects_block();
+    const std::vector<dolly::speed_curve::Key> keys{{0.0, 1.0, 1u}, {0.5, 0.25, 0u}};
+    std::string error;
+    dolly::NativeShot shot;
+    const auto curved = shot5_block(camera, effects, {}, 0, speed_block(keys, 1.0));
+    require(shot.load(curved.data(), curved.size(), error), error.c_str());
+    require(shot.has_speed && !shot.speed.empty() && shot.attach.empty(),
+            "A DLYSHOT5 envelope carries its speed map");
+    dolly::speed_curve::Map expected;
+    expected.compile(keys.data(), keys.size(), 1.0);
+    require(near(shot.speed.out_duration(), expected.out_duration()) &&
+                near(shot.speed.shot_time(1.0), expected.shot_time(1.0)),
+            "The loaded speed map matches the compiled curve");
+    dolly::NativeShot with_attach;
+    const auto attached =
+        shot5_block(camera, effects, attach_block({enabled_segment()}), 0, speed_block(keys, 1.0));
+    require(with_attach.load(attached.data(), attached.size(), error), error.c_str());
+    require(with_attach.has_speed && !with_attach.attach.empty(),
+            "DLYSHOT5 keeps its attach block");
+    dolly::NativeShot refused;
+    const auto short_curve = shot5_block(camera, effects, {}, 0, speed_block(keys, 0.5));
+    require(!refused.load(short_curve.data(), short_curve.size(), error),
+            "A speed map shorter than the camera is refused");
+    const auto no_speed = shot5_block(camera, effects, {}, 0, {});
+    require(!refused.load(no_speed.data(), no_speed.size(), error),
+            "A DLYSHOT5 envelope without a speed block is refused");
+    auto bad_speed = speed_block(keys, 1.0);
+    bad_speed[8] = 2;  // abi
+    const auto bad_abi = shot5_block(camera, effects, {}, 0, bad_speed);
+    require(!refused.load(bad_abi.data(), bad_abi.size(), error),
+            "A DLYSPD01 block with an unknown abi is refused");
+    auto ragged = speed_block(keys, 1.0);
+    ragged.pop_back();
+    const auto bad_size = shot5_block(camera, effects, {}, 0, ragged);
+    require(!refused.load(bad_size.data(), bad_size.size(), error),
+            "A DLYSPD01 block of the wrong size is refused");
+    const auto odd_cinema = shot5_block(camera, effects, {}, 12, speed_block(keys, 1.0));
+    require(!refused.load(odd_cinema.data(), odd_cinema.size(), error),
+            "A DLYSHOT5 cinema block of the wrong size is refused");
+    // The earlier envelopes still load without a speed map.
+    dolly::NativeShot legacy;
+    const auto previous = shot3_block(camera, effects, {});
+    require(legacy.load(previous.data(), previous.size(), error) && !legacy.has_speed &&
+                legacy.speed.empty(),
+            "DLYSHOT3 stays constant-speed");
+}
+
 void envelope_loading() {
     const auto camera = camera_block();
     const auto effects = effects_block();
@@ -1423,6 +1512,7 @@ void envelope_loading() {
     dolly::NativeShot broken;
     require(!broken.load(truncated.data(), truncated.size(), error),
             "An envelope length mismatch is refused");
+    speed_envelope_loading();
 }
 
 } // namespace

@@ -272,7 +272,8 @@ class NamesFileTests(unittest.TestCase):
 
 class SavedShotTests(unittest.TestCase):
     def test_version_25_only_when_used(self):
-        self.assertEqual(LATEST_FORMAT_VERSION, FX_FILTER_FORMAT_VERSION)
+        # Cut blends and the speed curve (26) followed the FX filter.
+        self.assertEqual(LATEST_FORMAT_VERSION, FX_FILTER_FORMAT_VERSION + 1)
         self.assertEqual(FX_FILTER_FORMAT_VERSION, 25)
         plain = Project(name="Plain").to_dict()
         self.assertNotIn("fx_filter", plain)
@@ -320,9 +321,9 @@ class ActionTests(unittest.TestCase):
 
     def test_action_ids_are_appended_after_post_fx(self):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        # B-12's loop actions follow at 233..241.
-        self.assertEqual(editor_wire.LAST_ACTION, 241)
-        self.assertEqual(len(names), 242)
+        # B-12's loop actions follow at 233..241, the speed curve at 242.
+        self.assertEqual(editor_wire.LAST_ACTION, 242)
+        self.assertEqual(len(names), 243)
         self.assertEqual(tuple(names[229:233]), tuple(editor_wire.FX_FILTER_ACTIONS))
         self.assertEqual(tuple(editor_wire.FX_FILTER_ACTIONS),
                          ("set_fx_hidden", "set_fx_solo", "set_fx_hide_all", "reset_fx_filter"))

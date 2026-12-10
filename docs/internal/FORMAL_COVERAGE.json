@@ -1,24 +1,24 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 528,
+  "accounted_units": 532,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 5,
-    "no independent lifecycle": 70,
+    "no independent lifecycle": 72,
     "stateful partial/open": 136,
     "generated data/schema": 12,
     "pure/stateless atomic sidecar persistence": 2,
     "child-job contract open": 65,
-    "native owner/delegated contract open": 207,
+    "native owner/delegated contract open": 209,
     "offline-tool scope": 31
   },
   "families": {
     "L05": 88,
     "L03": 30,
-    "value": 68,
+    "value": 70,
     "generated": 12,
-    "L01": 143,
+    "L01": 145,
     "L02": 60,
     "L04": 82,
     "L06": 31
@@ -564,7 +564,7 @@
     },
     {
       "path": "dolly/camera_cuts.py",
-      "sha256": "364e4d81690e49f50c7809e0cc623d41e36cd0231b3f7e46281d2630d0630d81",
+      "sha256": "1d750c0a4f158f30151965027140afc8552ee4d8828072611c4ca75867ec8828",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -610,11 +610,12 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/camera_export.py",
-      "sha256": "1e125c3e962735d8a6ef0dea704e89dca878f154a07d66a5dda7ce2dbe624b4b",
+      "sha256": "e6ef5dc042362aadcd9bbec0b1bb266fb065f0b0b897cd9afe94c870313a73f8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -695,11 +696,12 @@
       "full_formal_signoff": false,
       "reconciliation_20261122": "2026-11-22: no-overwrite publish now calls file_ops.publish_new (same rename/link semantics, cleanup kept in the caller). ExportCleanup scope unchanged.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/capture_estimate.py",
-      "sha256": "c5bd9a52d071d6eb40f882349055367dc25cbd8faf86b5615934d583dd8b457b",
+      "sha256": "f170a3c8ab4f60e6f8ab558704d28192abdac76bf45ec785e8ecae9e28e77cad",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -733,7 +735,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123capwait": "2026-11-23: new; Export estimate (frames, video length, learned time) and recording progress text, shared cases mirrored in native capture_estimate_tests."
+      "reconciliation_20261123capwait": "2026-11-23: new; Export estimate (frames, video length, learned time) and recording progress text, shared cases mirrored in native capture_estimate_tests.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/cinema.py",
@@ -852,7 +855,7 @@
     },
     {
       "path": "dolly/collab_crdt.py",
-      "sha256": "e7192cf262bc1bca5519a709f5a98c240fb9ee5fe742f3a91f41aa3e2c09584b",
+      "sha256": "090392e5e791b84949353e591b19a49f6f6c9d180f1d504ee9d2c629c1c862eb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -878,11 +881,12 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
-      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/collab_protocol.py",
-      "sha256": "d947539bb5e5abc70c0b15ff28b929ebd7b9a6af9e4d5d3a9dda8bf95db30193",
+      "sha256": "ae911b4fdcb8220311cf06a8d2672a5d658f595f3fbfa57403c23fbd141c4dc3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -901,11 +905,12 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
-      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/collab_session.py",
-      "sha256": "bced8dea0dd22dd5d8bd089c09cdffbfd85eeffd484e53a0ae4f10c0cf22653e",
+      "sha256": "0ffa9be86634ff4b7b3db5daa0786fdf8eec85436e0a90fe44cd291a5e70e184",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -930,7 +935,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
-      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/collab_ui.py",
@@ -1131,7 +1137,7 @@
     },
     {
       "path": "dolly/controller.py",
-      "sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df",
+      "sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1323,7 +1329,8 @@
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/convar_response.py",
@@ -1547,7 +1554,7 @@
     },
     {
       "path": "dolly/curve_workspace.py",
-      "sha256": "6da01ad3616d3a4d309f6de8686bc3512a170abf51e5df3fb30d6ea5a5104250",
+      "sha256": "00fe0c30074a961bbdd673d044f0b2afe19c14a0f4c58761a766011590cad846",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1594,7 +1601,8 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes"
+      "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/debug_view.py",
@@ -1707,7 +1715,7 @@
     },
     {
       "path": "dolly/demo_loop.py",
-      "sha256": "0fa3127724010624b91e2436e28c17046ea65aa4f01efa2ff35fc875d838a68b",
+      "sha256": "f6948acc16318216c741fe17bc825b462dccf72cea15ebc4e879ea34d2b16633",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1741,7 +1749,8 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/demo_packets.py",
@@ -2358,7 +2367,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "1d232f97b96829512b6175a09be79dee653cc9df95c5ff1f9d0930f69a2c6510",
+      "sha256": "fe5265e9bf03ac849fa5cb2c54fe3583fa79390ebcfbb74cc750a42f8d4945ea",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2532,7 +2541,8 @@
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/editor_dof.py",
@@ -2569,7 +2579,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "112c35466a6083ac15dd8b944c8e62d95ef526b7b871125f7b00b0fb570160d3",
+      "sha256": "329b850606d4b8cf9d3e4d8a5b0ed76b46316122d37251828c995f810b1025e8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2623,7 +2633,8 @@
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/editor_session.py",
@@ -2720,7 +2731,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "79375600b16be5ed6e4f70a1bf9e6d92956a95dd8654300299227dcf43c1b815",
+      "sha256": "3f445ec63608cdf9067b6ee8cf76629c37739d229b1a8cc2487622bd12ee0de1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2792,7 +2803,8 @@
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/encoder_select.py",
@@ -3614,7 +3626,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "87810387a7893b69a0214a380f1a86903d38e0b3af2ae690e970e5620f97eed0",
+      "sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3785,11 +3797,12 @@
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/gui_layout.py",
-      "sha256": "ce27cca4c0826301d81aaf3343ff99f30d6dfcdb3d7db1c31fce0f8edf8b08a7",
+      "sha256": "c3dcf8a7fa304ffec68079ba0e7223b43716b5e3ef908a3fb289f793de013b2a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3835,7 +3848,8 @@
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/gui_theme.py",
@@ -4428,7 +4442,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "93912b9e8af0297cdf1de369550ab62da437a1513c273f2e657b1a7c3a40c792",
+      "sha256": "f7452095cc51a1f7f028ed92726ed63461a93e4071e07d6c7f8d99d6d496855c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -4541,7 +4555,8 @@
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/native_capabilities.py",
@@ -4569,7 +4584,7 @@
     },
     {
       "path": "dolly/native_effects.py",
-      "sha256": "761f4b18f3967060e526d12c2c4f9a9b6ae55f74cdc6cfd65d41b69388de26fe",
+      "sha256": "abed0dd6fc63193d0f83ec1f55a9bc33d4680a6d4b7c0b7e79f75fa6f3e87bd8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4602,7 +4617,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/native_errors.py",
@@ -4629,7 +4645,7 @@
     },
     {
       "path": "dolly/native_path.py",
-      "sha256": "aefca12f20448f89aa5ab83397ed77a061552e529c88e8980d0fac6a3f04d5bd",
+      "sha256": "e8a4b95f17eb5a49c12bed0791fbcdef5ec588e415d90a419e1f8b83f8bf4077",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4658,7 +4674,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/navigation.py",
@@ -4790,7 +4807,7 @@
     },
     {
       "path": "dolly/object_wire.py",
-      "sha256": "946d5107b6b1e5035e5da2afac47d442543241fa192e363d877acd6471747113",
+      "sha256": "77918660f75cbd01c82360e961fe195dcb170be82a8ee526c710caa5d96c08d5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4829,7 +4846,8 @@
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/pacing.py",
@@ -4924,7 +4942,7 @@
     },
     {
       "path": "dolly/path.py",
-      "sha256": "4720435f73cfe13c1142b19d6c3eb751fdff17f5ac46eacf8be38367a730e1cd",
+      "sha256": "218350ec1cfbf94d769f83c43baa6b64974ffd6ba2df21d3ce2a58881a716fba",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -5047,7 +5065,8 @@
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
-      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/paused_flight.py",
@@ -5159,7 +5178,7 @@
     },
     {
       "path": "dolly/player_layer.py",
-      "sha256": "331a33209513aa447b0cfd66fec5057118f19e217467b876115191d248d7607a",
+      "sha256": "3f02712c9a52c11c95565b75d49238f07615b7b1ca384a66eccc2c562a82d472",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -5231,7 +5250,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261120": "2026-11-20: wait_until_armed names an unsupported game build and shows one status line.",
-      "reconciliation_20261122": "2026-11-22: unused write_previews/encode_layer removed; a failed capture-marker write removes the temp and the new scratch folder (player_scratch.discard_new)."
+      "reconciliation_20261122": "2026-11-22: unused write_previews/encode_layer removed; a failed capture-marker write removes the temp and the new scratch folder (player_scratch.discard_new).",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/player_pixels.py",
@@ -6388,6 +6408,35 @@
       "full_formal_signoff": false
     },
     {
+      "path": "dolly/shot_timing.py",
+      "sha256": "58fb8a80092b470146189a728d01e5c1053ed1e014f76980fc2baa63e591f3a0",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Schema/value/compiler/parser/read-only or synchronous caller-owned transform; no independent pending worker/session/retry state. Validation and numerical/file-input behavior stay with owner tests.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_camera_blends.py",
+        "tests/test_speed_curve.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "DLYTME01 cut blend / speed key wire block (B-10).",
+        "classes": [],
+        "functions": [
+          "pack",
+          "unpack"
+        ],
+        "imports": [
+          "__future__",
+          "struct"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "dolly/skybox.py",
       "sha256": "c0b2fb239dc155991ba4e91dd84907491d81cf5e3df945c1561a10785254b3e4",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -6534,6 +6583,59 @@
       "full_formal_signoff": false
     },
     {
+      "path": "dolly/speed_curve.py",
+      "sha256": "ac7d206c967163b4f7a0b28b9d1f4da65aaea889ad7250ce461ac50877b770a0",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Schema/value/compiler/parser/read-only or synchronous caller-owned transform; no independent pending worker/session/retry state. Validation and numerical/file-input behavior stay with owner tests.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_speed_curve.py",
+        "native/tests/speed_curve_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Closed-form speed multiplier curve map and edit helpers (B-10).",
+        "classes": [
+          "Piece",
+          "SpeedMap"
+        ],
+        "functions": [
+          "_points",
+          "curve_points",
+          "_span_out",
+          "compile_map",
+          "project_map",
+          "out_duration",
+          "window_seconds",
+          "format_seconds",
+          "_time",
+          "_speed",
+          "_number",
+          "_index",
+          "_with",
+          "value_at",
+          "add_key",
+          "edit_key",
+          "set_ease",
+          "delete_key",
+          "reset",
+          "_whole",
+          "valid_action"
+        ],
+        "imports": [
+          "__future__",
+          "bisect",
+          "dataclasses",
+          "math"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "dolly/stage_fx.py",
       "sha256": "f4e2c782a85b07382f063630528aa6bfa83b7d2f8e21c63714ced7f01645986e",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -6592,7 +6694,7 @@
     },
     {
       "path": "dolly/stage_mode.py",
-      "sha256": "3fbb947584db1ff0b42a02465047f1d2c9f806f14cd62a4b9c72a28f4e0de73c",
+      "sha256": "1b37a206ff3c6a3b1eeb4c19c99727f0888e0af8538d72bdbc2bea137cee6a68",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -6633,11 +6735,12 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
-      "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model."
+      "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/stage_sfx.py",
-      "sha256": "1a6ca17e16f5a78c87a5ed978fa32361a9f94962f2c20e1b70c41266c0f15f81",
+      "sha256": "ad12f2bd033fca0449df96c60aece6ed4c8e752031aada23fd22fc0afcd07267",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -6694,7 +6797,8 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/stock_provenance.py",
@@ -7061,7 +7165,7 @@
     },
     {
       "path": "dolly/ui/camera_page.py",
-      "sha256": "205cf30fd3a5720cfd6662fee42b272ced785d52394798845971fceaa2174da6",
+      "sha256": "e3b174e1404f2f8cf4dc71859ba54961e056070cf7d48c2b87e40c00b3f9a668",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -7097,7 +7201,8 @@
           "mutable instance"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/ui/canvas_controls.py",
@@ -7283,7 +7388,7 @@
     },
     {
       "path": "dolly/ui/export_page.py",
-      "sha256": "b2058a35b2a6436b45cf68c26432a7a2c827134bba61aa06667fa6b0660b9b0d",
+      "sha256": "bbaedf89201496f35ac78a81c7a214b76a9b085b02d71bea8e42c284f28a363f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -7319,7 +7424,8 @@
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/ui/fade.py",
@@ -8733,7 +8839,7 @@
     },
     {
       "path": "dolly/video_export.py",
-      "sha256": "cda64e158ca231863683e09f6eeea1fcfffe6e6ad45c714bbe0dc3dad72b4b89",
+      "sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -8844,7 +8950,8 @@
       "reconciliation_20261122": "2026-11-22: Auto resolves its encoder once per take (VideoOptions.auto_codec); odd depth preview sizes are padded for yuv420p encoders; stop() waits past the native finalize cap by default; validated() refuses a name whose .partial take file exists and default_video_path skips it (partial_video_path).",
       "reconciliation_20261123weather": "2026-11-23 weather branch: VideoOptions.plate (default color) is validated and sent with each recording pass.",
       "reconciliation_20261123capwait": "2026-11-23: a newly failed or cancelled recorder state is logged once with its reason",
-      "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged)."
+      "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/visualization_preview_wire.py",
@@ -9335,7 +9442,7 @@
     },
     {
       "path": "native/include/dolly_camera_cuts.hpp",
-      "sha256": "6ede13c118ace43a3f27a0bbd5fad930439f70d1b096ed4a8d4250fe756945a1",
+      "sha256": "41a12b5a6a9d2050c8fa9388c48ace03fee27f49c314e1dbf70d4258b59d033e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9359,7 +9466,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_capabilities.hpp",
@@ -9690,7 +9798,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "f28a46f3e84e476c8abe0495c470be4cd09e6c41f4abdfb5c4973a837a142dcf",
+      "sha256": "5edf136c0cd4496a94923a3785afa48ad051f802ee85743456d3a77505c5e794",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -9750,11 +9858,12 @@
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_effects.hpp",
-      "sha256": "b34f23e130d129f933ec7580f1d15b17ebf66c473dab07c740b0bf3b782eaf37",
+      "sha256": "0553f62a98057fa16155422ce7fbb1fac8046a30a616e972ae33951216e64a66",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9781,7 +9890,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation": "Season2 typed-cvar admission adds6861setter address. Effect snapshot/restore ownership remains open with existing effect tests.",
-      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model."
+      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_encoder_error.hpp",
@@ -11130,7 +11240,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
-      "sha256": "1605e1b4edf33ad931a7491e560a3e4366d49466474e9cbb1b2544afd28fcdbb",
+      "sha256": "77bbf3a6e069c86dbfc5b9b234e5f65c55557d99b4eb02e6695ac5cf37a6ae39",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11166,7 +11276,8 @@
       "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
-      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
@@ -11191,6 +11302,36 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261130scrub": "2026-11-30: added. Pure scrub math (value mapping, modifier rates, snap steps, click-vs-drag, re-anchoring); no lifecycle state."
+    },
+    {
+      "path": "native/include/dolly_shot_timing.hpp",
+      "sha256": "d70a388585ca3d73848c7eb432626266b141a2878dcbbfa4153982d2490dba91",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/speed_curve_tests.cpp",
+        "tests/test_camera_blends.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "cmath",
+          "cstddef",
+          "cstdint",
+          "cstring",
+          "vector",
+          "dolly_camera_cuts.hpp",
+          "dolly_post_fx_wire.hpp",
+          "dolly_protocol.hpp",
+          "dolly_speed_curve.hpp"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_sound_capture.hpp",
@@ -11257,8 +11398,35 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/include/dolly_speed_curve.hpp",
+      "sha256": "d10b938ebbce4c7f90bb97f0e4fca17cf5f76fee57860444712d3b5ded7b9ddd",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/speed_curve_tests.cpp",
+        "tests/test_speed_curve.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "algorithm",
+          "cmath",
+          "cstddef",
+          "cstdint",
+          "cstring",
+          "vector"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "native/include/dolly_stage.hpp",
-      "sha256": "c3460788b1fd1e59d9c4a1e8304fec1dc81117266e9f8f27618bd9fa2fd3716c",
+      "sha256": "f6aa9ef90046184df0fd467360f27a4c8c06a545bf22205a7c47347d0b54f8c0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11278,7 +11446,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
-      "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model."
+      "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_stage_fx.hpp",
@@ -12822,7 +12991,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "87878b3e73dd085f524b2617415c714e6414927083a6fca8fcca233a785cb042",
+      "sha256": "1a107c3b7fca0c23c00aa55722d5467204338c44ee2417f67d80d660180dd147",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12933,7 +13102,8 @@
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_anim_keys.hpp",
@@ -12960,7 +13130,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "7b5f1c6b823eb92f92c361f6072c30ff724c011ae1b54aba05f94b670f4e6522",
+      "sha256": "8743bdd03e8ffe98b36282f43f4eacd7cb8de7f2fd849b8fd70a59730489fc8b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -12998,7 +13168,8 @@
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
       "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
-      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -13496,7 +13667,7 @@
     },
     {
       "path": "native/src/dolly_curve_panel.cpp",
-      "sha256": "ca2a755993458979647b201095589334739bebe601e09d51efc1dbb257b38341",
+      "sha256": "3a5a09ee9d4e5b530270a0bafb4a54d89012dbe32373280a4471bd5e930c905b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13522,7 +13693,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261123": "2026-11-23:; speed list offers 0.05x and 0.1x",
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
-      "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged)."
+      "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_cut_thumbs.cpp",
@@ -13714,7 +13886,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "3b1d46409e4b718b159b7fb8f69babdba5b99c1ede9c6884db36c1533552710d",
+      "sha256": "1a014ced31409ba99cc274c772fb08989f9e4a62a47c89ad6cebaf0e251ffc8c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13789,11 +13961,12 @@
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_effects.cpp",
-      "sha256": "4b475860e8196245cf3a66c19a62bd5b12e43979a962ab5833aa3adafab915f8",
+      "sha256": "9f0367b3f42d44c5e6612bf695e39fbd0246285ece2f8d05202c5f95029f7249",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13816,7 +13989,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model."
+      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_env_render_dx11.cpp",
@@ -14328,7 +14502,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "a6cdc1b3d41c1cc6bdcaf80168fcb56e0cfa873af5e6dd8befa28bd609397476",
+      "sha256": "43a6f4154419af9314842cd76b62eb8245d52d215ca3780b1bdab74ac32bf0c8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14377,7 +14551,8 @@
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -15660,7 +15835,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "fd0d77fb40eef90763618c7d0b911adb18c804380b309dc8c3c5b324cf3118a3",
+      "sha256": "513ee51aea82af4f7b7142c5a0b4caf3311b829d731780ee05891c42802625a5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15719,7 +15894,8 @@
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
       "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
-      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -15993,7 +16169,7 @@
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
-      "sha256": "7323ff406cf0bf639e317889846f51250af9d5420574cc9c8dd60178cc3ddaeb",
+      "sha256": "06168bd7887f149747fe800f4d26eab363781d76befed9ad2e1686d50a5e0507",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16021,7 +16197,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log",
-      "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model."
+      "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_ui_storage.cpp",
@@ -17951,7 +18128,7 @@
       "instances": [
         "ArchiveCreateApi"
       ],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/AtomicCopy.tla": {
       "path": "dolly/update_worker.py",
@@ -18028,7 +18205,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "93912b9e8af0297cdf1de369550ab62da437a1513c273f2e657b1a7c3a40c792"
+      "owner_utf8_lf_sha256": "f7452095cc51a1f7f028ed92726ed63461a93e4071e07d6c7f8d99d6d496855c"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -18037,7 +18214,7 @@
         "dolly/CameraSessionJoin.cfg",
         "dolly/CameraSessionJoin-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/CameraSessionModes.tla": {
       "path": "dolly/controller.py",
@@ -18049,7 +18226,7 @@
       "instances": [
         "CameraRetirementApi"
       ],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/CaptureRestoreJoin.tla": {
       "path": "dolly/video_export.py",
@@ -18057,7 +18234,7 @@
       "configs": [
         "dolly/CaptureRestoreJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "cda64e158ca231863683e09f6eeea1fcfffe6e6ad45c714bbe0dc3dad72b4b89"
+      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
     },
     "dolly/CleanupMarker.tla": {
       "path": "dolly/session_cleanup.py",
@@ -18099,7 +18276,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "87810387a7893b69a0214a380f1a86903d38e0b3af2ae690e970e5620f97eed0"
+      "owner_utf8_lf_sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -18132,7 +18309,7 @@
       "instances": [
         "ConsoleReconnectApi"
       ],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/ConsoleStart.tla": {
       "path": "dolly/console.py",
@@ -18172,7 +18349,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "87810387a7893b69a0214a380f1a86903d38e0b3af2ae690e970e5620f97eed0"
+      "owner_utf8_lf_sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -18189,7 +18366,7 @@
         "dolly/DollyRoot.cfg",
         "dolly/DollyRoot-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/EditorEventQueue.tla": {
       "path": "dolly/editor_session.py",
@@ -18211,7 +18388,7 @@
       "instances": [
         "EncoderUnwindApi"
       ],
-      "owner_utf8_lf_sha256": "331a33209513aa447b0cfd66fec5057118f19e217467b876115191d248d7607a"
+      "owner_utf8_lf_sha256": "3f02712c9a52c11c95565b75d49238f07615b7b1ca384a66eccc2c562a82d472"
     },
     "dolly/ExportCleanup.tla": {
       "path": "dolly/camera_export.py",
@@ -18223,7 +18400,7 @@
       "instances": [
         "ExportCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "1e125c3e962735d8a6ef0dea704e89dca878f154a07d66a5dda7ce2dbe624b4b"
+      "owner_utf8_lf_sha256": "e6ef5dc042362aadcd9bbec0b1bb266fb065f0b0b897cd9afe94c870313a73f8"
     },
     "dolly/FollowLens.tla": {
       "path": "dolly/follow_camera.py",
@@ -18241,7 +18418,7 @@
         "dolly/FollowSelection.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/GameExitClose.tla": {
       "path": "dolly/native_bridge.py",
@@ -18250,7 +18427,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "93912b9e8af0297cdf1de369550ab62da437a1513c273f2e657b1a7c3a40c792"
+      "owner_utf8_lf_sha256": "f7452095cc51a1f7f028ed92726ed63461a93e4071e07d6c7f8d99d6d496855c"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -18290,7 +18467,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "93912b9e8af0297cdf1de369550ab62da437a1513c273f2e657b1a7c3a40c792"
+      "owner_utf8_lf_sha256": "f7452095cc51a1f7f028ed92726ed63461a93e4071e07d6c7f8d99d6d496855c"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -18333,7 +18510,7 @@
         "dolly/HudOwnership.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -18429,7 +18606,7 @@
         "dolly/PlaybackIdentity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/PlaybackStart.tla": {
       "path": "dolly/controller.py",
@@ -18440,7 +18617,7 @@
       "instances": [
         "PlaybackStartApi"
       ],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/PlayerFailure.tla": {
       "path": "dolly/video_export.py",
@@ -18449,7 +18626,7 @@
         "dolly/PlayerFailure.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "cda64e158ca231863683e09f6eeea1fcfffe6e6ad45c714bbe0dc3dad72b4b89"
+      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
     },
     "dolly/PlayersRecovery.tla": {
       "path": "dolly/video_export.py",
@@ -18458,7 +18635,7 @@
         "dolly/PlayersRecovery.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "cda64e158ca231863683e09f6eeea1fcfffe6e6ad45c714bbe0dc3dad72b4b89"
+      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
     },
     "dolly/PlayersRestoreRetry.tla": {
       "path": "dolly/video_export.py",
@@ -18467,7 +18644,7 @@
         "dolly/PlayersRestoreRetry.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "cda64e158ca231863683e09f6eeea1fcfffe6e6ad45c714bbe0dc3dad72b4b89"
+      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
     },
     "dolly/PngStage.tla": {
       "path": "dolly/screenshot.py",
@@ -18488,7 +18665,7 @@
       "configs": [
         "dolly/PreparedShot.cfg"
       ],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/PresetPublish.tla": {
       "path": "dolly/reshade_setup.py",
@@ -18512,7 +18689,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "87810387a7893b69a0214a380f1a86903d38e0b3af2ae690e970e5620f97eed0"
+      "owner_utf8_lf_sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -18557,7 +18734,7 @@
       "instances": [
         "RecorderReadUncertaintyApi"
       ],
-      "owner_utf8_lf_sha256": "cda64e158ca231863683e09f6eeea1fcfffe6e6ad45c714bbe0dc3dad72b4b89"
+      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
     },
     "dolly/ReleaseJoin.tla": {
       "path": "dolly/native_bridge.py",
@@ -18565,7 +18742,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "93912b9e8af0297cdf1de369550ab62da437a1513c273f2e657b1a7c3a40c792",
+      "owner_utf8_lf_sha256": "f7452095cc51a1f7f028ed92726ed63461a93e4071e07d6c7f8d99d6d496855c",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -18601,7 +18778,7 @@
       "instances": [
         "SaveCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "4720435f73cfe13c1142b19d6c3eb751fdff17f5ac46eacf8be38367a730e1cd"
+      "owner_utf8_lf_sha256": "218350ec1cfbf94d769f83c43baa6b64974ffd6ba2df21d3ce2a58881a716fba"
     },
     "dolly/SaveResult.tla": {
       "path": "dolly/settings.py",
@@ -18632,7 +18809,7 @@
         "dolly/SceneOpacity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "8388c2e71d60ac8c74e4f16ac5d48694e4c182a598a597fd77c17376fe8602df"
+      "owner_utf8_lf_sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     "dolly/ScratchCompletion.tla": {
       "path": "dolly/player_layer.py",
@@ -18643,7 +18820,7 @@
       "instances": [
         "ScratchCompletionApi"
       ],
-      "owner_utf8_lf_sha256": "331a33209513aa447b0cfd66fec5057118f19e217467b876115191d248d7607a"
+      "owner_utf8_lf_sha256": "3f02712c9a52c11c95565b75d49238f07615b7b1ca384a66eccc2c562a82d472"
     },
     "dolly/ScratchCreate.tla": {
       "path": "dolly/player_scratch.py",
@@ -18688,7 +18865,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "93912b9e8af0297cdf1de369550ab62da437a1513c273f2e657b1a7c3a40c792"
+      "owner_utf8_lf_sha256": "f7452095cc51a1f7f028ed92726ed63461a93e4071e07d6c7f8d99d6d496855c"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -18746,7 +18923,7 @@
       "instances": [
         "VideoStopOwnershipApi"
       ],
-      "owner_utf8_lf_sha256": "cda64e158ca231863683e09f6eeea1fcfffe6e6ad45c714bbe0dc3dad72b4b89"
+      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
     },
     "dolly/WorkspaceCleanup.tla": {
       "path": "dolly/update_worker.py",
@@ -18865,7 +19042,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "87878b3e73dd085f524b2617415c714e6414927083a6fca8fcca233a785cb042"
+      "owner_utf8_lf_sha256": "1a107c3b7fca0c23c00aa55722d5467204338c44ee2417f67d80d660180dd147"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -18913,7 +19090,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "87878b3e73dd085f524b2617415c714e6414927083a6fca8fcca233a785cb042"
+      "owner_utf8_lf_sha256": "1a107c3b7fca0c23c00aa55722d5467204338c44ee2417f67d80d660180dd147"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -21025,7 +21202,7 @@
       "path": "dolly/demo_loop.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "114f774283f6ef01c3d0fdb007d401c1299a6303f230b72433d1d8b6556aca08"
+      "sha256": "f6948acc16318216c741fe17bc825b462dccf72cea15ebc4e879ea34d2b16633"
     },
     {
       "path": "dolly/DialogRule.cfg",
@@ -22227,19 +22404,19 @@
       "path": "dolly/camera_cuts.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "364e4d81690e49f50c7809e0cc623d41e36cd0231b3f7e46281d2630d0630d81"
+      "sha256": "1d750c0a4f158f30151965027140afc8552ee4d8828072611c4ca75867ec8828"
     },
     {
       "path": "dolly/camera_export.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1e125c3e962735d8a6ef0dea704e89dca878f154a07d66a5dda7ce2dbe624b4b"
+      "sha256": "e6ef5dc042362aadcd9bbec0b1bb266fb065f0b0b897cd9afe94c870313a73f8"
     },
     {
       "path": "dolly/capture_estimate.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c5bd9a52d071d6eb40f882349055367dc25cbd8faf86b5615934d583dd8b457b"
+      "sha256": "f170a3c8ab4f60e6f8ab558704d28192abdac76bf45ec785e8ecae9e28e77cad"
     },
     {
       "path": "dolly/cinema.py",
@@ -22299,7 +22476,7 @@
       "path": "dolly/controller.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "235f475bdefffaf60e45186afb6b001e9a58f3764ed1e1fa19e454e3a2294b87"
+      "sha256": "efe92ab0d76919aa610282660c989e6ff56c72dce0f90ff8accc70a918f4b8be"
     },
     {
       "path": "dolly/convar_response.py",
@@ -22353,7 +22530,7 @@
       "path": "dolly/curve_workspace.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6da01ad3616d3a4d309f6de8686bc3512a170abf51e5df3fb30d6ea5a5104250"
+      "sha256": "00fe0c30074a961bbdd673d044f0b2afe19c14a0f4c58761a766011590cad846"
     },
     {
       "path": "dolly/debug_view.py",
@@ -22377,13 +22554,13 @@
       "path": "dolly/demo_sidecar.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a0d2425639408bbe705bb9bd0862c6877e87600c33d71df47276f942a5a8c39b"
+      "sha256": "0c0319a39410575b848595e51cd28985f0a3e631d67cc8b500180ac1449bab6d"
     },
     {
       "path": "dolly/demo_workspace.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "732002bf876b5910a91e840e6aabc184e377eea7cb6336fa4357bec1550ec93d"
+      "sha256": "248ccd73898b9665532cd769082e94346dcdedc26e137f7fb0493978bd2789d9"
     },
     {
       "path": "dolly/demo_workspace_wire.py",
@@ -22461,7 +22638,7 @@
       "path": "dolly/editor_dispatch.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1d232f97b96829512b6175a09be79dee653cc9df95c5ff1f9d0930f69a2c6510"
+      "sha256": "fe5265e9bf03ac849fa5cb2c54fe3583fa79390ebcfbb74cc750a42f8d4945ea"
     },
     {
       "path": "dolly/editor_dof.py",
@@ -22473,7 +22650,7 @@
       "path": "dolly/editor_publication.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6fce4319ec6e517ff16860aa7bced9731ae44e7f1ef7ce11d9587a01d6e1bb35"
+      "sha256": "329b850606d4b8cf9d3e4d8a5b0ed76b46316122d37251828c995f810b1025e8"
     },
     {
       "path": "dolly/editor_session.py",
@@ -22491,7 +22668,7 @@
       "path": "dolly/editor_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "79375600b16be5ed6e4f70a1bf9e6d92956a95dd8654300299227dcf43c1b815"
+      "sha256": "3f445ec63608cdf9067b6ee8cf76629c37739d229b1a8cc2487622bd12ee0de1"
     },
     {
       "path": "dolly/encoder_select.py",
@@ -22527,7 +22704,7 @@
       "path": "dolly/fast_replay.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "693ffed45877c66d117a8911aef91edef42cfa4a830331f23da08bb0a02829b7"
+      "sha256": "b986c0e0488c8a141f9c894bb3742edfc5e4f4a2eef1371e014e93c339147e90"
     },
     {
       "path": "dolly/fast_replay_control.py",
@@ -22629,13 +22806,13 @@
       "path": "dolly/gui.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ec078c38cc32bd9defc073f395b990b12b5591ac42fc19a0d9ef7db04ca4ce11"
+      "sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4"
     },
     {
       "path": "dolly/gui_layout.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ce27cca4c0826301d81aaf3343ff99f30d6dfcdb3d7db1c31fce0f8edf8b08a7"
+      "sha256": "c3dcf8a7fa304ffec68079ba0e7223b43716b5e3ef908a3fb289f793de013b2a"
     },
     {
       "path": "dolly/gui_theme.py",
@@ -22725,7 +22902,7 @@
       "path": "dolly/native_bridge.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "93912b9e8af0297cdf1de369550ab62da437a1513c273f2e657b1a7c3a40c792"
+      "sha256": "f7452095cc51a1f7f028ed92726ed63461a93e4071e07d6c7f8d99d6d496855c"
     },
     {
       "path": "dolly/native_capabilities.py",
@@ -22737,7 +22914,7 @@
       "path": "dolly/native_effects.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "761f4b18f3967060e526d12c2c4f9a9b6ae55f74cdc6cfd65d41b69388de26fe"
+      "sha256": "abed0dd6fc63193d0f83ec1f55a9bc33d4680a6d4b7c0b7e79f75fa6f3e87bd8"
     },
     {
       "path": "dolly/native_errors.py",
@@ -22749,7 +22926,7 @@
       "path": "dolly/native_path.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "aefca12f20448f89aa5ab83397ed77a061552e529c88e8980d0fac6a3f04d5bd"
+      "sha256": "e8a4b95f17eb5a49c12bed0791fbcdef5ec588e415d90a419e1f8b83f8bf4077"
     },
     {
       "path": "dolly/navigation.py",
@@ -22779,7 +22956,7 @@
       "path": "dolly/object_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "946d5107b6b1e5035e5da2afac47d442543241fa192e363d877acd6471747113"
+      "sha256": "77918660f75cbd01c82360e961fe195dcb170be82a8ee526c710caa5d96c08d5"
     },
     {
       "path": "dolly/pacing.py",
@@ -22803,7 +22980,7 @@
       "path": "dolly/path.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4720435f73cfe13c1142b19d6c3eb751fdff17f5ac46eacf8be38367a730e1cd"
+      "sha256": "218350ec1cfbf94d769f83c43baa6b64974ffd6ba2df21d3ce2a58881a716fba"
     },
     {
       "path": "dolly/paused_flight.py",
@@ -22827,7 +23004,7 @@
       "path": "dolly/player_layer.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "331a33209513aa447b0cfd66fec5057118f19e217467b876115191d248d7607a"
+      "sha256": "3f02712c9a52c11c95565b75d49238f07615b7b1ca384a66eccc2c562a82d472"
     },
     {
       "path": "dolly/player_pixels.py",
@@ -22977,13 +23154,19 @@
       "path": "dolly/settings.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c6cadf40f1eb3393d80fc5f4f9418f5f7680b168281854b9487499a3c985bc3b"
+      "sha256": "17823f53827404a55a703bef0ab60e5f53bbd14c7870c7dc3fda61c7cc677025"
     },
     {
       "path": "dolly/shot_history.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "56c932598856105637b671343b44e97864ee4032545d166740759ad0a681baa4"
+    },
+    {
+      "path": "dolly/shot_timing.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "58fb8a80092b470146189a728d01e5c1053ed1e014f76980fc2baa63e591f3a0"
     },
     {
       "path": "dolly/skybox.py",
@@ -23010,6 +23193,12 @@
       "sha256": "003efd0df0ec2da94a87cebdba6347664e48b67b4a624e8bc8693d508b39c050"
     },
     {
+      "path": "dolly/speed_curve.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "ac7d206c967163b4f7a0b28b9d1f4da65aaea889ad7250ce461ac50877b770a0"
+    },
+    {
       "path": "dolly/stage_fx.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -23019,13 +23208,13 @@
       "path": "dolly/stage_mode.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3fbb947584db1ff0b42a02465047f1d2c9f806f14cd62a4b9c72a28f4e0de73c"
+      "sha256": "1b37a206ff3c6a3b1eeb4c19c99727f0888e0af8538d72bdbc2bea137cee6a68"
     },
     {
       "path": "dolly/stage_sfx.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1a6ca17e16f5a78c87a5ed978fa32361a9f94962f2c20e1b70c41266c0f15f81"
+      "sha256": "ad12f2bd033fca0449df96c60aece6ed4c8e752031aada23fd22fc0afcd07267"
     },
     {
       "path": "dolly/stock_provenance.py",
@@ -23231,7 +23420,7 @@
       "path": "dolly/ui/camera_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "205cf30fd3a5720cfd6662fee42b272ced785d52394798845971fceaa2174da6"
+      "sha256": "e3b174e1404f2f8cf4dc71859ba54961e056070cf7d48c2b87e40c00b3f9a668"
     },
     {
       "path": "dolly/ui/canvas_controls.py",
@@ -23267,7 +23456,7 @@
       "path": "dolly/ui/export_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b2058a35b2a6436b45cf68c26432a7a2c827134bba61aa06667fa6b0660b9b0d"
+      "sha256": "bbaedf89201496f35ac78a81c7a214b76a9b085b02d71bea8e42c284f28a363f"
     },
     {
       "path": "dolly/ui/fade.py",
@@ -23333,7 +23522,7 @@
       "path": "dolly/ui/library_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8dc93a4e56d2608da02c81bea4b75e9e79d98a1755d35aa2f2f26ff822938482"
+      "sha256": "09a4338052508ca6d5e7aca910db9f9a11eec3bc1ceb27e34882bc7b49d205cd"
     },
     {
       "path": "dolly/ui/look_page.py",
@@ -23465,7 +23654,7 @@
       "path": "dolly/video_export.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c6ca600519ce0cb83d7500d1592f49fdfd8c21308a08c77b5ab9e75d9ae67017"
+      "sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
     },
     {
       "path": "dolly/visualization_preview_wire.py",
@@ -23625,7 +23814,7 @@
       "path": "native/include/dolly_camera_cuts.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6ede13c118ace43a3f27a0bbd5fad930439f70d1b096ed4a8d4250fe756945a1"
+      "sha256": "41a12b5a6a9d2050c8fa9388c48ace03fee27f49c314e1dbf70d4258b59d033e"
     },
     {
       "path": "native/include/dolly_capabilities.hpp",
@@ -23714,13 +23903,13 @@
       "path": "native/include/dolly_editor.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f28a46f3e84e476c8abe0495c470be4cd09e6c41f4abdfb5c4973a837a142dcf"
+      "sha256": "5edf136c0cd4496a94923a3785afa48ad051f802ee85743456d3a77505c5e794"
     },
     {
       "path": "native/include/dolly_effects.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b34f23e130d129f933ec7580f1d15b17ebf66c473dab07c740b0bf3b782eaf37"
+      "sha256": "0553f62a98057fa16155422ce7fbb1fac8046a30a616e972ae33951216e64a66"
     },
     {
       "path": "native/include/dolly_encoder_error.hpp",
@@ -24056,13 +24245,19 @@
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1605e1b4edf33ad931a7491e560a3e4366d49466474e9cbb1b2544afd28fcdbb"
+      "sha256": "77bbf3a6e069c86dbfc5b9b234e5f65c55557d99b4eb02e6695ac5cf37a6ae39"
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "89c07fa40f7a8bc987f92aad842550007fee9c88392741281fc865c04f38585c"
+    },
+    {
+      "path": "native/include/dolly_shot_timing.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d70a388585ca3d73848c7eb432626266b141a2878dcbbfa4153982d2490dba91"
     },
     {
       "path": "native/include/dolly_sound_capture.hpp",
@@ -24083,10 +24278,16 @@
       "sha256": "0a8bf50906548e7aa958d5ff733f9c8e4b37ee535a35e4667efabfc1b2831a0e"
     },
     {
+      "path": "native/include/dolly_speed_curve.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d10b938ebbce4c7f90bb97f0e4fca17cf5f76fee57860444712d3b5ded7b9ddd"
+    },
+    {
       "path": "native/include/dolly_stage.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c3460788b1fd1e59d9c4a1e8304fec1dc81117266e9f8f27618bd9fa2fd3716c"
+      "sha256": "f6aa9ef90046184df0fd467360f27a4c8c06a545bf22205a7c47347d0b54f8c0"
     },
     {
       "path": "native/include/dolly_stage_fx.hpp",
@@ -25119,13 +25320,13 @@
       "path": "native/replay_server/internal/stream/session.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b0facc6ee15fb182b15348595dd6f8358990ef3a398d7dcfbdeb357128085cc0"
+      "sha256": "09cd01f4b32af86d5ac0fce9d9f24d906605bdd17117b94b8d3155e0113a8527"
     },
     {
       "path": "native/replay_server/internal/stream/session_test.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "90973755d108e155053cfc270070d9e6a4077421ddbc3bea1351cf112a46f92f"
+      "sha256": "fcc683cee035a11cf73d224e0c62cb8e7b5295da36824603bafd8a0241a89a1b"
     },
     {
       "path": "native/replay_server/internal/tables/tables.go",
@@ -25298,7 +25499,7 @@
       "path": "native/src/bridge_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "87878b3e73dd085f524b2617415c714e6414927083a6fca8fcca233a785cb042"
+      "sha256": "1a107c3b7fca0c23c00aa55722d5467204338c44ee2417f67d80d660180dd147"
     },
     {
       "path": "native/src/dolly_anim_keys.hpp",
@@ -25310,7 +25511,7 @@
       "path": "native/src/dolly_anim_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7b5f1c6b823eb92f92c361f6072c30ff724c011ae1b54aba05f94b670f4e6522"
+      "sha256": "8743bdd03e8ffe98b36282f43f4eacd7cb8de7f2fd849b8fd70a59730489fc8b"
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -25423,7 +25624,7 @@
       "path": "native/src/dolly_curve_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ca2a755993458979647b201095589334739bebe601e09d51efc1dbb257b38341"
+      "sha256": "3a5a09ee9d4e5b530270a0bafb4a54d89012dbe32373280a4471bd5e930c905b"
     },
     {
       "path": "native/src/dolly_cut_thumbs.cpp",
@@ -25471,13 +25672,13 @@
       "path": "native/src/dolly_editor_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3b1d46409e4b718b159b7fb8f69babdba5b99c1ede9c6884db36c1533552710d"
+      "sha256": "1a014ced31409ba99cc274c772fb08989f9e4a62a47c89ad6cebaf0e251ffc8c"
     },
     {
       "path": "native/src/dolly_effects.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4b475860e8196245cf3a66c19a62bd5b12e43979a962ab5833aa3adafab915f8"
+      "sha256": "9f0367b3f42d44c5e6612bf695e39fbd0246285ece2f8d05202c5f95029f7249"
     },
     {
       "path": "native/src/dolly_env_render_dx11.cpp",
@@ -25584,7 +25785,7 @@
       "path": "native/src/dolly_overlay_panel.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a6cdc1b3d41c1cc6bdcaf80168fcb56e0cfa873af5e6dd8befa28bd609397476"
+      "sha256": "43a6f4154419af9314842cd76b62eb8245d52d215ca3780b1bdab74ac32bf0c8"
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -25644,7 +25845,7 @@
       "path": "native/src/dolly_rail_drawers.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "929f46217fdc482d4462277b2232f30db1dd3d8673b2472b6368d87edc96f63a"
+      "sha256": "74f10a1d0f5cfa851932e72980b3b80be4163b033cf018a639f2f3bcaa874d7c"
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -25836,7 +26037,7 @@
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "fd0d77fb40eef90763618c7d0b911adb18c804380b309dc8c3c5b324cf3118a3"
+      "sha256": "513ee51aea82af4f7b7142c5a0b4caf3311b829d731780ee05891c42802625a5"
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -25889,13 +26090,13 @@
       "path": "native/src/dolly_studio_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3c501a8ce14a6270193bc5cbca3f5b80a5864e7f20dc40d2481b1663979117da"
+      "sha256": "eecc6e1842350f2a5f6a93109ce9ceb63faf8738357ec65016e3259c62ed1847"
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7323ff406cf0bf639e317889846f51250af9d5420574cc9c8dd60178cc3ddaeb"
+      "sha256": "06168bd7887f149747fe800f4d26eab363781d76befed9ad2e1686d50a5e0507"
     },
     {
       "path": "native/src/dolly_ui_storage.cpp",
@@ -26376,6 +26577,11 @@
     },
     {
       "path": "native/tests/sound_compat_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/speed_curve_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -26866,6 +27072,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tests/test_camera_blends.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tests/test_camera_cuts.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -27210,6 +27421,11 @@
     },
     {
       "path": "tests/test_source2viewer.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_speed_curve.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -28508,10 +28724,10 @@
   ],
   "export_categories": {
     "metadata/configuration/documentation input": 662,
-    "implementation/tool": 514,
+    "implementation/tool": 518,
     "asset/compiled helper input": 30,
     "formal spec/interface": 169,
-    "test/support input": 186,
+    "test/support input": 189,
     "external dependency/resource": 220,
     "documentation": 1,
     "formal model / mutant suite": 3,

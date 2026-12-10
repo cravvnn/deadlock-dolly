@@ -482,6 +482,37 @@ camera_view::Cache gCameraCache;
 #include "native_effects_win.hpp"
 #include "native_relief_win.hpp"
 #include "native_gameplay_effects_win.hpp"
+
+// A speed-curve shot's fixed-step export: the step to the next frame follows
+// the curve, so each rendered Play view writes host_framerate through the same
+// verified typed ConVar interface the relief cvars use. Bound lazily on the
+// first curved fixed-step frame; ExportTimingMixin (Python) still snapshots,
+// sets and restores the cvar around the take, so this never restores.
+struct HostFramerateStep {
+    ReliefCvar cvar{};
+    bool tried = false;
+
+    bool write(double rate) noexcept {
+        if (!tried) {
+            tried = true;
+            cvar.bind("host_framerate", 0.0);
+        }
+        return cvar.bound && cvar.type == 2 && cvar.write(rate);
+    }
+};
+HostFramerateStep gHostFramerateStep;
+
+// host_framerate for the next frame of a curved fixed-step take: one output
+// frame at `fps` advances the phase by map.advance(phase, 1 / fps) - phase.
+// Stateless: derived from the phase the frame really has, so float rounding of
+// the cvar or a frame of write latency never accumulates into drift.
+static double curved_host_framerate(const speed_curve::Map& map, double phase,
+                                    std::uint32_t fps) noexcept {
+    const double rate = double(fps);
+    const double step = map.advance(phase, 1.0 / rate) - phase;
+    const double value = step > 0 && std::isfinite(step) ? 1.0 / step : rate;
+    return std::clamp(value, rate / speed_curve::kSpeedMax, rate / speed_curve::kSpeedMin);
+}
 #include "dolly_attach_runtime.hpp"
 
 // Reviewed engine2 identities select one of the compiled replay layouts. A
@@ -1225,7 +1256,13 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     // timescale; leaving the Stage (or another Stage map) starts it again. A
     // playing shot follows its own phase (weather_time), and the sandbox wall
     // clock (single clips, Anim Play, cloth) runs at the same timescale.
-    const double stage_speed = stage_session ? editor_stage_playback_speed() : 1.0;
+    double stage_speed = stage_session ? editor_stage_playback_speed() : 1.0;
+    // A playing speed-curve shot drives the Stage timescale (clips, cloth and
+    // the sandbox wall clock) with the curve's speed at its phase.
+    if (stage_command && command->shot && command->shot->has_speed &&
+        command->wire.mode == std::uint32_t(Mode::Play) && command->wire.command == seen &&
+        !completed)
+        stage_speed = command->shot->speed.speed_at(phase);
     scene_sandbox_runtime::set_stage_timescale(stage_speed);
     if (stage_session)
         gStageWeatherWall = gStageWeatherClock.wall(
@@ -1982,25 +2019,35 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         last_game = demo.time;
         last_tick = demo.tick;
     } else if (!completed) {
+        const speed_curve::Map* curve =
+            command->shot && command->shot->has_speed && !(c.flags & kGamePov)
+                ? &command->shot->speed
+                : nullptr;
+        const std::uint32_t step_fps =
+            stage::step_fps(video::fixed_step_fps(), editor_stage_fixed_step_fps());
         if (stage_command) {
             // No replay clock: QPC in real time, speed / fps per admitted view
             // while a fixed-step export records. Never gated on a demo tick. A
             // standalone Players pass runs without the native recorder, so the
             // rate Dolly published for the Stage export holds the clock instead.
-            phase = stage_clock.advance(
-                phase, now, c.speed,
-                stage::step_fps(video::fixed_step_fps(), editor_stage_fixed_step_fps()));
+            // A speed curve maps the same output clock through the curve.
+            phase = curve ? stage_clock.advance_mapped(phase, now, *curve, step_fps)
+                          : stage_clock.advance(phase, now, c.speed, step_fps);
         } else if (c.flags & kFrozen) {
             if (!demo.paused || demo.tick != last_tick) {
                 fault = 14;
                 finish(State::Fault, fault, "The replay moved during frozen native playback.");
                 return;
             }
-            phase = play_base + (now - real_anchor) * c.speed;
+            phase = curve ? curve->shot_time(curve->out_time(play_base) + (now - real_anchor))
+                          : play_base + (now - real_anchor) * c.speed;
         } else {
             if (!demo.paused) {
                 double delta = demo.time - last_game;
-                double permitted = std::max(.25, real_delta * c.speed * 3 + 2 * demo.interval);
+                // Python drives demo_timescale along the curve, so the replay
+                // may run as fast as the curve's fastest speed.
+                const double fastest = curve ? curve->max_speed() : double(c.speed);
+                double permitted = std::max(.25, real_delta * fastest * 3 + 2 * demo.interval);
                 if (delta < -2 * demo.interval || delta > permitted || demo.tick < last_tick ||
                     demo.tick - last_tick > 128) {
                     fault = 15;
@@ -2019,6 +2066,16 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         if (phase >= command->path->duration()) {
             phase = command->path->duration();
             completed = true;
+        }
+        // A curved fixed-step take: the next frame's engine step follows the
+        // curve at the phase this frame really has.
+        if (curve && step_fps && !completed && c.mode == std::uint32_t(Mode::Play) &&
+            !gHostFramerateStep.write(curved_host_framerate(*curve, phase, step_fps))) {
+            fault = 43;
+            finish(State::Fault, fault,
+                   "Speed curve export could not drive host_framerate; export at a constant "
+                   "speed.");
+            return;
         }
     }
     if (c.flags & kGamePov) {
@@ -2166,6 +2223,9 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     if (rack_command != c.command || phase < rack_phase) {
         rack_focus.reset();
         rack_command = c.command;
+    } else if (command->shot && command->shot->has_speed) {
+        // A speed curve: rendered time is the output time between the phases.
+        rack_dt = command->shot->speed.out_time(phase) - command->shot->speed.out_time(rack_phase);
     } else if (c.speed > 0) {
         rack_dt = (phase - rack_phase) / double(c.speed);
     }

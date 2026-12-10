@@ -78,8 +78,10 @@ class SoundCue:
     mixed: bool = False
     reason: str = ""
 
-    def sheet(self, speed: float) -> dict:
-        row = {"time_s": round(self.time_s, 4), "video_time_s": round(self.time_s / speed, 4),
+    def sheet(self, speed: float, speed_map=None) -> dict:
+        video_time = (speed_map.out_time(self.time_s) if speed_map is not None
+                      else self.time_s / speed)
+        row = {"time_s": round(self.time_s, 4), "video_time_s": round(video_time, 4),
                "source": self.source, "label": self.label}
         for name in ("clip", "tag", "fx", "event", "vsnd"):
             value = getattr(self, name)
@@ -497,11 +499,12 @@ class Result:
 
 def export_reference(timeline, objects, video_path, *, duration_s, speed=1.0, vpk_path=None,
                      archive=None, decoder=None, ffmpeg="auto", clip_paths=None,
-                     cancel=None) -> Result:
+                     cancel=None, speed_map=None) -> Result:
     """Write ``<stem>_sfx_ref.wav`` and ``<stem>_sfx_cues.json`` beside
     ``video_path``. Never raises: a missing VPK or an empty timeline skips
     cleanly and a sound that cannot be found or decoded is skipped and
-    counted (``Result``)."""
+    counted (``Result``). A speed-curve take passes its ``speed_map``
+    (``dolly.speed_curve``, gain included): cues land at ``out_time(cue)``."""
     result = Result()
     try:
         if cancel is not None and cancel.is_set():
@@ -540,7 +543,8 @@ def export_reference(timeline, objects, video_path, *, duration_s, speed=1.0, vp
             if samples is None:
                 cue.reason = "the sound could not be decoded"
                 continue
-            placed.append((cue.time_s / speed, samples, cue.gain))
+            placed.append((speed_map.out_time(cue.time_s) if speed_map is not None
+                           else cue.time_s / speed, samples, cue.gain))
             cue.mixed = True
         if cancel is not None and cancel.is_set():
             result.skipped = "cancelled"
@@ -548,7 +552,8 @@ def export_reference(timeline, objects, video_path, *, duration_s, speed=1.0, vp
         result.mixed = len(placed)
         video = Path(video_path)
         stem = video.with_suffix("")
-        raw_base = float(duration_s) / speed
+        raw_base = (speed_map.out_duration if speed_map is not None
+                    else float(duration_s) / speed)
         base_len = raw_base if math.isfinite(raw_base) and raw_base > 0.0 else 0.0
         length = max([base_len]
                      + [t + len(s) / (CHANNELS * SAMPLE_RATE) for t, s, _g in placed
@@ -566,7 +571,7 @@ def export_reference(timeline, objects, video_path, *, duration_s, speed=1.0, vp
                  "sample_rate": SAMPLE_RATE, "channels": CHANNELS,
                  "duration_s": round(length, 4), "speed": speed,
                  "normalize_gain": round(applied, 6), "mixed": result.mixed,
-                 "total": result.total, "cues": [cue.sheet(speed) for cue in cues]}
+                 "total": result.total, "cues": [cue.sheet(speed, speed_map) for cue in cues]}
         cues_target = stem.with_name(stem.name + CUES_SUFFIX)
         partial = cues_target.with_name(cues_target.name + ".partial")
         try:

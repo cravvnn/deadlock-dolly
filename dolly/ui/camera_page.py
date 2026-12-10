@@ -107,6 +107,7 @@ class CameraActions:
     anim_curve_context: Callable[..., object] | None = None   # () -> (timeline, objects, selected)
     edit_anim_curve: Callable[..., object] | None = None      # (list name, key index, pose)
     change_camera_ease: Callable[..., object] | None = None   # (key index, ease, bezier)
+    change_speed_curve: Callable[..., object] | None = None   # (op, index, time_s, speed, ease)
 
 
 class _Spare:
@@ -252,6 +253,7 @@ class CameraPage:
             context=commands.curve_context, fixed_lane_height=LANE_HEIGHT, fill_lanes=True,
             anim_context=commands.anim_curve_context, on_anim_edit=commands.edit_anim_curve,
             on_ease_change=commands.change_camera_ease,
+            on_speed_edit=commands.change_speed_curve,
             modes=(("Interpolation", state.interpolation, ("smooth", "spline", "linear", "track"), commands.apply_options),
                    ("Framing", state.lens_interpolation, ("smooth", "linear", "step"), commands.apply_options)),
             on_legend=lambda text: card.info.configure(text=text))

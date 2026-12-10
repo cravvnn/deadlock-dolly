@@ -299,7 +299,8 @@ int main() {
             EditorAction::ObjectTransform, EditorAction::SceneSandboxRigPoseLib,
             EditorAction::SetPostFxToggle, EditorAction::SetPostFxScalar,
             EditorAction::SetFxHidden, EditorAction::SetFxSolo,
-            EditorAction::SetLoopRange, EditorAction::SetDemoMarker};
+            EditorAction::SetLoopRange, EditorAction::SetDemoMarker,
+            EditorAction::SceneAnimSpeed};
         for (EditorAction action : posed)
             require(editor_action_accepts_pose(action));
         // Plain value actions never take a pose.

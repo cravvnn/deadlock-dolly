@@ -97,7 +97,7 @@ void test_layout() {
                       unsigned(EditorAction::RemoveDemoMarker) == 239 &&
                       unsigned(EditorAction::SetExportLoopRange) == 240 &&
                       unsigned(EditorAction::DismissDemoResume) == 241 &&
-                      kEditorActionLast == EditorAction::DismissDemoResume,
+                      unsigned(kEditorActionLast) >= 241,
                   "demo loop actions are appended after 232");
     static_assert(editor_action_accepts_pose(EditorAction::SetLoopRange) &&
                       editor_action_accepts_pose(EditorAction::SetDemoMarker) &&

@@ -17,6 +17,7 @@
 #include "dolly_collab_wire.hpp"
 #include "dolly_fx_filter_wire.hpp"
 #include "dolly_demo_workspace_wire.hpp"
+#include "dolly_shot_timing.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -304,7 +305,8 @@ enum class EditorAction : std::uint32_t {
     // the camera id, pose[0] op (0 edit it, 1 add the next camera, 2 delete
     // it). SceneAnimCut: pose[0] op (0 add a cut of camera `value` at pose[1]
     // for pose[2] s, 1 move / trim cut `value`, 2 switch it to camera pose[1],
-    // 3 split it at pose[1], 4 delete it). Each one Undo step.
+    // 3 split it at pose[1], 4 delete it, 5 blend it in over pose[1] s with
+    // ease pose[2]). Each one Undo step.
     SceneAnimCamera,
     SceneAnimCut,
     // Stage settings, appended strictly after 196 (editor_wire.
@@ -453,7 +455,14 @@ enum class EditorAction : std::uint32_t {
     SetDemoMarker,
     RemoveDemoMarker,
     SetExportLoopRange,
-    DismissDemoResume
+    DismissDemoResume,
+    // Speed curve keys (dolly/speed_curve.py), appended strictly after 241
+    // (editor_wire.SPEED_ACTIONS). pose[0] = op: 0 add a key at pose[1] s
+    // (pose[2] = speed, or 0 for the curve's value there; pose[3] = ease 0
+    // linear / 1 smooth / 2 step); 1 move key `value` to pose[1] s, pose[2] x
+    // (pose[6] = 1 merges a drag); 2 set key `value`'s ease to pose[1]; 3
+    // delete key `value`; 4 reset to a constant 1.0x. Each one Undo step.
+    SceneAnimSpeed
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -605,8 +614,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetLoopIn) == 233 &&
                   static_cast<std::uint32_t>(EditorAction::SetExportLoopRange) == 240 &&
                   static_cast<std::uint32_t>(EditorAction::DismissDemoResume) == 241,
               "Stable demo loop action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::DismissDemoResume;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 241, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimSpeed) == 242,
+              "Speed curve action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimSpeed;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 242, "Last editor action ID");
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
 //   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
@@ -880,6 +891,7 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SetFxSolo:
     case A::SetLoopRange:
     case A::SetDemoMarker:
+    case A::SceneAnimSpeed:
         return true;
     default:
         return false;
@@ -1748,6 +1760,12 @@ std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept;
 std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept;
 // The last accepted DLYCUT01 cameras and cut strips (null before the first).
 std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept;
+// The last accepted DLYTME01 cut blends and speed curve keys (null before the
+// first one, after an invalid block and once the session closes).
+std::shared_ptr<const shot_timing::Config> editor_shot_timing_snapshot() noexcept;
+// Test hook: replaces the published shot timing snapshot (null clears it).
+void editor_set_shot_timing_snapshot_for_test(
+    std::shared_ptr<const shot_timing::Config> snapshot) noexcept;
 // Live sandbox runtime diagnostics for the overlay: module availability, world,
 // spawned props/lights, loading and failed models, and the last error.
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;

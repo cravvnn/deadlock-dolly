@@ -206,6 +206,15 @@ class CollabCompletenessContractTests(unittest.TestCase):
         )
         self.assertEqual(stale, [], f"Removed Project field(s) still listed in Collab contract: {stale}")
 
+    def test_speed_curve_and_cut_blends_are_per_player_timeline_edits(self):
+        # B-10: the speed curve rides tl:<peer>:speed (anim_speed), cut blends
+        # ride the existing cut values; both are shared Stage edits that a
+        # read-only Viewer is refused.
+        self.assertIn("speed_keys", COLLAB_TIMELINE_PROJECT_FIELDS)
+        self.assertTrue(ed.collab_stage_edit("scene_anim_speed"))
+        self.assertTrue(ed.collab_stage_edit("scene_anim_cut"))
+        self.assertNotIn("scene_anim_speed", ed._COLLAB_LOCAL_OPS)
+
     def test_every_editor_action_has_an_explicit_collab_policy(self):
         all_actions = list(editor_actions.ACTION_ORDER) + list(ew.EXTRA_ACTIONS)
         self.assertEqual(len(all_actions), ew.LAST_ACTION + 1)

@@ -23,8 +23,22 @@ MIN_RATE_FRAMES = 30
 ALMOST_DONE_SECONDS = 5.0
 
 
-def take_frames(duration: float, fps: float, speed: float, fixed_step: bool) -> int | None:
-    """Frames one take renders, or None when the shot length is unknown."""
+def take_frames(duration: float, fps: float, speed: float, fixed_step: bool,
+                out_duration: float | None = None) -> int | None:
+    """Frames one take renders, or None when the shot length is unknown.
+
+    ``out_duration`` (a speed-curve shot's output seconds, ``speed_curve``)
+    replaces ``duration / speed`` when given.
+    """
+    if out_duration is not None:
+        try:
+            out_duration, fps = float(out_duration), float(fps)
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(out_duration) and math.isfinite(fps)) or out_duration <= 0 \
+                or fps <= 0:
+            return None
+        return max(1, math.ceil(out_duration * fps - 1e-6))
     try:
         duration, fps, speed = float(duration), float(fps), float(speed)
     except (TypeError, ValueError):
@@ -38,7 +52,10 @@ def take_frames(duration: float, fps: float, speed: float, fixed_step: bool) -> 
     return max(1, math.ceil(duration * fps / speed - 1e-6))
 
 
-def video_seconds(duration: float, speed: float, fixed_step: bool) -> float:
+def video_seconds(duration: float, speed: float, fixed_step: bool,
+                  out_duration: float | None = None) -> float:
+    if out_duration is not None:
+        return float(out_duration)
     return float(duration) / (float(speed) if fixed_step else 1.0)
 
 

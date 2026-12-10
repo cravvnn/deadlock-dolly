@@ -778,10 +778,12 @@ dolly/session_cleanup.py
 dolly/session_recovery.py
 dolly/settings.py
 dolly/shot_history.py
+dolly/shot_timing.py
 dolly/skybox.py
 dolly/smoothing.py
 dolly/source2_assets.py
 dolly/source2viewer.py
+dolly/speed_curve.py
 dolly/stage_fx.py
 dolly/stage_mode.py
 dolly/stage_sfx.py
@@ -965,9 +967,11 @@ native/include/dolly_sandbox_catalog.hpp
 native/include/dolly_scene_sandbox.hpp
 native/include/dolly_scene_sandbox_runtime.hpp
 native/include/dolly_scrub_math.hpp
+native/include/dolly_shot_timing.hpp
 native/include/dolly_sound_capture.hpp
 native/include/dolly_sound_compat.hpp
 native/include/dolly_source_axes.hpp
+native/include/dolly_speed_curve.hpp
 native/include/dolly_stage.hpp
 native/include/dolly_stage_fx.hpp
 native/include/dolly_stage_fx_meta.hpp
@@ -1390,6 +1394,7 @@ native/tests/scene_sandbox_tests.cpp
 native/tests/scrub_math_tests.cpp
 native/tests/sequence_writer_start_tests.cpp
 native/tests/sound_compat_tests.cpp
+native/tests/speed_curve_tests.cpp
 native/tests/stage_dock_regressions.hpp
 native/tests/stage_fx_meta_tests.cpp
 native/tests/stage_fx_tests.cpp
@@ -1487,6 +1492,7 @@ tests/test_bone_picker_recovery.py
 tests/test_bridge_close.py
 tests/test_bridge_lifetime.py
 tests/test_build_tooling.py
+tests/test_camera_blends.py
 tests/test_camera_cuts.py
 tests/test_camera_ease.py
 tests/test_camera_session_contracts.py
@@ -1557,6 +1563,7 @@ tests/test_shot_definitions_audit.py
 tests/test_shot_edit_fixes.py
 tests/test_source2_assets.py
 tests/test_source2viewer.py
+tests/test_speed_curve.py
 tests/test_stage_fx.py
 tests/test_stage_mode.py
 tests/test_stage_sfx.py

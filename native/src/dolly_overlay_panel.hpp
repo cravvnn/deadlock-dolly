@@ -502,8 +502,23 @@ public:
     ImVec4 curve_source_rect() const noexcept { return curve_source_rect_; }
     ImVec4 curve_normalize_rect() const noexcept { return curve_normalize_rect_; }
     ImVec4 curve_ease_rect(unsigned i) const noexcept { return i < 3 ? curve_ease_rects_[i] : ImVec4(); }
-    // The rail Camera graph's Position / Rotation / Framing tabs.
-    ImVec4 curve_group_rect(unsigned i) const noexcept { return i < 3 ? curve_group_rects_[i] : ImVec4(); }
+    // The rail Camera graph's Position / Rotation / Framing / Speed tabs.
+    ImVec4 curve_group_rect(unsigned i) const noexcept { return i < 4 ? curve_group_rects_[i] : ImVec4(); }
+    // The Speed group: the selected speed key (-1 none), whether a key drag
+    // is live and its draft, and the rects of + Key, Delete, Reset, the
+    // Output pill, the playhead pill and the plot (indices 0..5).
+    int curve_speed_selected() const noexcept { return speed_sel_; }
+    void set_curve_speed_selected(int index) noexcept {
+        speed_sel_ = index;
+        speed_seen_time_ = -1;  // adopt the key's time on the next frame
+        speed_pending_time_ = -1;
+        speed_pending_frames_ = 0;
+    }
+    bool curve_speed_dragging() const noexcept { return speed_drag_.active; }
+    ImVec4 curve_speed_rect(unsigned i) const noexcept { return i < 6 ? speed_rects_[i] : ImVec4(); }
+    ImVec2 curve_speed_key_point(std::size_t index) const noexcept {
+        return index < speed_points_.size() ? speed_points_[index] : ImVec2();
+    }
     ImVec4 curve_anim_plot_rect() const noexcept { return curve_anim_plot_rect_; }
     ImVec2 curve_anim_key_point(std::size_t index) const noexcept {
         return index < curve_anim_points_.size() ? curve_anim_points_[index] : ImVec2();
@@ -668,6 +683,10 @@ public:
     // (-1 none) and whether the camera selector popover is open.
     bool anim_cuts_lane_shown() const noexcept { return anim_.cuts_lane_shown; }
     int anim_cut_strips_drawn() const noexcept { return anim_.cut_strips_drawn; }
+    // Cut blends: wedges painted last frame and the first blend diamond's
+    // screen rect (zero when none is drawn).
+    int anim_cut_blend_wedges_drawn() const noexcept { return anim_.cut_blend_wedges_drawn; }
+    ImVec4 anim_cut_blend_handle() const noexcept { return anim_.cut_blend_handle; }
     int anim_cut_selected() const noexcept { return anim_.sel_kind == 8 ? anim_.sel_index : -1; }
     bool anim_camera_menu_open() const noexcept { return anim_.camera_menu_open; }
     // The Cuts lane gutter's + Cut pill (anim_rect(30)) and whether the empty
@@ -991,6 +1010,7 @@ private:
     bool draw_timeline_modes();
     void draw_curve_source_header(const EditorSnapshot& state);
     void draw_curve_anim_workspace(const EditorSnapshot& state, const EditorCameraList& list);
+    void draw_curve_speed_workspace(const EditorSnapshot& state, const EditorCameraList& list);
     void draw_curve_rail_footer(const EditorSnapshot& state, const EditorCameraList& list,
                                 const char* reason, bool can_select, bool matching, bool locked);
     bool draw_dock_modes();
@@ -1153,6 +1173,11 @@ private:
         float cut_draft_start = 0, cut_draft_length = 0;
         float cut_low = 0, cut_high = 0;  // the neighbours' bounds
         int cut_strips_drawn = 0;
+        // Cut blends (DLYTME01): the diamond's draft seconds while dragged,
+        // the wedges painted last frame and the first drawn diamond's rect.
+        float cut_blend_draft = 0;
+        int cut_blend_wedges_drawn = 0;
+        ImVec4 cut_blend_handle{};
         bool cuts_lane_shown = false;
         bool camera_menu_open = false;
         bool empty_camera_hint = false;
@@ -1343,8 +1368,25 @@ private:
     double curve_last_graph_at_ = -1e30;
     bool curve_showing_last_ = false;
     ImVec4 curve_source_rect_{}, curve_normalize_rect_{}, curve_fullscreen_rect_{},
-        curve_ease_rects_[3]{}, curve_group_rects_[3]{};
+        curve_ease_rects_[3]{}, curve_group_rects_[4]{};
     ImVec4 curve_anim_plot_rect_{};
+    // The Camera graph's Speed group (DLYTME01 keys): the selected key, a
+    // key drag's draft (one op 1 send on release) and the test hooks.
+    int speed_sel_ = -1;
+    int curve_group_next_ = -1;  // a group switch applied at the next frame's start
+    struct SpeedDrag {
+        int index = -1;
+        double time = 0, speed = 1;
+        double press_time = 0, press_speed = 1;
+        float press_x = 0, press_y = 0;
+        bool active = false, moved = false;
+    } speed_drag_;
+    std::uint32_t speed_seen_keys_ = 0;
+    double speed_seen_time_ = 0;
+    double speed_pending_time_ = -1;
+    int speed_pending_frames_ = 0;
+    ImVec4 speed_rects_[6]{};
+    std::vector<ImVec2> speed_points_;
     std::vector<ImVec2> curve_anim_points_;
     char curve_value_pill_[64]{};
     void draw_anim_camera_frustum(const EditorSnapshot& state, const VisualizationPath& path);

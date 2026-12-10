@@ -31,6 +31,7 @@ curves; their final timestamp extends the overall native shot duration.
 from __future__ import annotations
 
 from bisect import bisect_right
+import math
 import struct
 
 from . import anim_timeline
@@ -216,8 +217,11 @@ def compile_master(project: Project) -> bytes:
     constant). A time shift leaves every rate unchanged. A cut is one step
     segment ``[cut - CUT_HOLD, cut]`` holding the outgoing camera, so the
     native evaluator (which keeps segments connected) switches cameras at
-    the cut time itself and never blends two cameras. A shot without cut
-    strips compiles exactly like :func:`compile_project`.
+    the cut time itself. A cut blend (:meth:`Project.master_blends`) becomes
+    a run of ordinary cubic Hermite segments fitted through the exact blend
+    (:func:`_blend_pieces`), so the format and the native evaluator are
+    unchanged. A shot without cut strips compiles exactly like
+    :func:`compile_project`.
     """
     from .path import CUT_HOLD
     if not isinstance(project, Project):
@@ -255,23 +259,42 @@ def compile_master(project: Project) -> bytes:
             return 1, held, held, 0.0, 0.0, None
         return _piece(samples, begin, end)
 
+    blends = {blend[0]: blend for blend in project.master_blends()}
+    cache: dict = {}
     pieces = []  # per span: [(begin, end, [(kind, left, right, d0, d1, word)] per channel)]
     for index, (begin, end, cam, offset) in enumerate(spans):
         samples = channels(cam)
         stop = end if index + 1 == len(spans) else end - CUT_HOLD
-        cam_begin, cam_stop = begin + offset, stop + offset
-        cam_knots = {cam_begin, cam_stop}
-        for name in names:
-            channel = samples[name]
-            if channel is not None:
-                cam_knots.update(t for t in channel.times if cam_begin + 1e-9 < t < cam_stop - 1e-9)
-        cam_knots = sorted(cam_knots)
-        shot_knots = [begin if i == 0 else stop if i + 1 == len(cam_knots) else k - offset
-                      for i, k in enumerate(cam_knots)]
-        pieces.append([(s_left, s_right, [piece(samples[name], c_left, c_right)
-                                          for name in names])
-                       for (s_left, s_right), (c_left, c_right)
-                       in zip(zip(shot_knots, shot_knots[1:]), zip(cam_knots, cam_knots[1:]))])
+        blend = blends.get(index)
+        own_begin = begin
+        blended = []
+        if blend is not None:
+            blend_end = min(blend[2], stop)
+            blended = _blend_pieces(project, cache, blend, cam, offset, names,
+                                    channels(blend[4]), samples, blend_end)
+            own_begin = blend_end
+        own = []
+        if own_begin < stop:
+            cam_begin, cam_stop = own_begin + offset, stop + offset
+            cam_knots = {cam_begin, cam_stop}
+            for name in names:
+                channel = samples[name]
+                if channel is not None:
+                    cam_knots.update(t for t in channel.times
+                                     if cam_begin + 1e-9 < t < cam_stop - 1e-9)
+            cam_knots = sorted(cam_knots)
+            shot_knots = [own_begin if i == 0 else stop if i + 1 == len(cam_knots) else k - offset
+                          for i, k in enumerate(cam_knots)]
+            own = [(s_left, s_right, [piece(samples[name], c_left, c_right) for name in names])
+                   for (s_left, s_right), (c_left, c_right)
+                   in zip(zip(shot_knots, shot_knots[1:]), zip(cam_knots, cam_knots[1:]))]
+        if blended and own:
+            # Land the blend bit-for-bit on the span's own first values.
+            last_begin, last_end, last_entries = blended[-1]
+            blended[-1] = (last_begin, last_end, [
+                entry[:2] + (start[1],) + entry[3:]
+                for entry, start in zip(last_entries, own[0][2])])
+        pieces.append(blended + own)
     records = []
     for index, span_pieces in enumerate(pieces):
         records.extend(span_pieces)
@@ -283,6 +306,9 @@ def compile_master(project: Project) -> bytes:
                 (0, before[2], after[1], 0.0, 0.0, None)
                 for before, after in zip(outgoing[2], incoming[2])]))
     if len(records) > MAX_CAMERA_KEYS - 1:
+        if blends:
+            raise ValueError("These camera blends need too many native segments; shorten a "
+                             "blend or use fewer cuts")
         raise ValueError("These camera cuts need too many native segments; use fewer cameras")
     first = [entry[1] for entry in records[0][2]]
     last = [entry[2] for entry in records[-1][2]]
@@ -296,6 +322,126 @@ def compile_master(project: Project) -> bytes:
             result.extend(CHANNEL_RECORD.pack(kind, flag if word is None else word,
                                               left, right, d0, d1))
     return bytes(result)
+
+
+# Cut blends: Hermite pieces per unit of blend time, their bounds, and the
+# verification tolerance per channel (position units, degrees, aspect / lens).
+BLEND_STEPS_PER_SECOND = 32
+BLEND_MIN_STEPS, BLEND_MAX_STEPS = 16, 160
+BLEND_DOUBLINGS = 2
+_BLEND_TOLERANCE = {"x": .005, "y": .005, "z": .005, "pitch": .005, "yaw": .005,
+                    "roll": .005, "aspect_ratio": 1e-4, "lens_scale": 1e-4}
+
+
+def _jump_times(samples, offset: float) -> set[float]:
+    """Shot times at which a stepped channel of one camera jumps."""
+    if samples is None:
+        return set()
+    if samples.interpolation == "step":
+        return {t - offset for t in samples.times[1:]}
+    jumps = set()
+    if samples.eases is not None:
+        times = samples.key_times
+        jumps.update(times[i + 1] - offset for i, ease in enumerate(samples.eases[:-1])
+                     if ease == "step" and i + 1 < len(times))
+    return jumps
+
+
+def _blend_knots(a: float, b: float, steps: int, sources, jumps) -> list[float]:
+    """The uniform grid of [a, b] united with every source key time inside it."""
+    knots = {a + (b - a) * i / steps for i in range(steps + 1)}
+    knots.add(b)
+    knots.update(jumps)
+    for samples, offset in sources:
+        if samples is not None:
+            knots.update(t - offset for t in samples.times if a < t - offset < b)
+    result = []
+    for knot in sorted(k for k in knots if a <= k <= b):
+        if result and knot - result[-1] < 1e-6:
+            if (knot == b or knot in jumps) and len(result) > 1:
+                result[-1] = knot
+            continue
+        result.append(knot)
+    if result[0] != a:
+        result.insert(0, a)
+    return result
+
+
+def _blend_pieces(project: Project, cache: dict, blend, cam: int, offset: float, names,
+                  out_samples: dict, in_samples: dict, stop: float) -> list:
+    """The cut blend ``blend`` over ``[a, stop]`` as cubic Hermite records.
+
+    Each piece is the unique cubic through the exact blend sampled at its
+    ends and thirds; between two knots every source channel is one smooth
+    piece, and a stepped source jumps with a kind 0 record of ``CUT_HOLD``
+    like the cut itself. A fit off by more than ``_BLEND_TOLERANCE`` at any
+    of 7 interior points per piece doubles the step count (at most twice).
+    """
+    from .path import CUT_HOLD
+    _index, a, _b, _ease, _out_cam, out_offset = blend
+    lens_flag = [int(name == "lens_scale") for name in names]
+    sources = [(out_samples[name], out_offset) for name in names] + [
+        (in_samples[name], offset) for name in names]
+    jumps = set()
+    for samples, shift in sources:
+        jumps.update(t for t in _jump_times(samples, shift) if a < t <= stop)
+
+    def exact(time: float) -> list[float]:
+        return [project.blend_value(cache, blend, cam, offset, name, time) for name in names]
+
+    steps = min(BLEND_MAX_STEPS, max(BLEND_MIN_STEPS,
+                                     math.ceil(BLEND_STEPS_PER_SECOND * (stop - a))))
+    for attempt in range(BLEND_DOUBLINGS + 1):
+        knots = _blend_knots(a, stop, steps, sources, jumps)
+        records = []
+        for t0, t1 in zip(knots, knots[1:]):
+            jump = t1 in jumps and t1 - CUT_HOLD > t0 + 1e-9
+            end = t1 - CUT_HOLD if jump else t1
+            h = end - t0
+            f = [exact(t0), exact(t0 + h / 3), exact(t0 + 2 * h / 3), exact(end)]
+            entries = []
+            for channel in range(len(names)):
+                f0, f1, f2, f3 = (row[channel] for row in f)
+                d0 = (-11 * f0 + 18 * f1 - 9 * f2 + 2 * f3) / (2 * h)
+                d1 = (-2 * f0 + 9 * f1 - 18 * f2 + 11 * f3) / (2 * h)
+                # Flags 0: no endpoint clamp, so an interior extremum is
+                # kept; the lens channel must carry flag 1.
+                entries.append((2, f0, f3, d0, d1, lens_flag[channel]))
+            records.append((t0, end, entries))
+            if jump:
+                landing = exact(t1)
+                records.append((end, t1, [(0, value, after, 0.0, 0.0, None)
+                                          for value, after in zip(f[3], landing)]))
+        # Connect every record bit-for-bit to its predecessor.
+        for position in range(1, len(records)):
+            begin, end, entries = records[position]
+            before = records[position - 1][2]
+            records[position] = (begin, end, [(entry[0], previous[2]) + entry[2:]
+                                              for entry, previous in zip(entries, before)])
+        if attempt == BLEND_DOUBLINGS or _blend_fits(records, names, lens_flag, exact):
+            return records
+        steps *= 2
+    return records
+
+
+def _blend_fits(records, names, lens_flag, exact) -> bool:
+    """Whether every Hermite record stays within tolerance of the exact blend."""
+    for begin, end, entries in records:
+        if entries[0][0] != 2:
+            continue
+        span = end - begin
+        for i in range(1, 8):
+            u = i / 8
+            truth = exact(begin + span * u)
+            u2, u3 = u * u, u * u * u
+            for channel, (kind, left, right, d0, d1, _word) in enumerate(entries):
+                value = ((2 * u3 - 3 * u2 + 1) * left + (u3 - 2 * u2 + u) * span * d0
+                         + (-2 * u3 + 3 * u2) * right + (u3 - u2) * span * d1)
+                if lens_flag[channel]:
+                    value = max(min(left, right), min(max(left, right), value))
+                if abs(value - truth[channel]) > _BLEND_TOLERANCE[names[channel]]:
+                    return False
+    return True
 
 
 def evaluate_blob(blob: bytes, time: float) -> tuple[float, ...]:

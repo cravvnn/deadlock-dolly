@@ -73,6 +73,7 @@ from dolly.debug_view import DEBUG_VIEW_DEFAULT, debug_view_id, debug_view_label
 from dolly.smoothing import smoothing_window
 from dolly.source2viewer import HELP_SIZE_MB, find_viewer
 from dolly import capture_estimate
+from dolly import speed_curve
 from dolly.video_export import (ACTIVE_STATES, BITRATE_PRESETS, CODEC_BY_KEY, CODEC_CHOICES,
                                 CODEC_LABEL_TO_KEY, CONTAINER_CHOICES, CONTAINER_LABEL_TO_KEY,
                                 DEFAULT_CODEC_KEY, DEFAULT_CONTAINER, LOST_FRAMES_ERROR, VideoExport, VideoOptions,
@@ -211,19 +212,28 @@ def take_estimate_text(app):
         if not stage:
             from .editor_publication import demo_range_plan
             range_plan = demo_range_plan(app)
+        window = None  # a speed-curve camera path's shot window
         if range_plan.get("on") and range_plan.get("ok"):
             duration = float(range_plan["seconds"])
+            if "t0" in range_plan:
+                window = (float(range_plan["t0"]), float(range_plan["t1"]))
         elif pov or (not stage and len(keys) == 1 and keys[0].source == "attach"):
             duration = float(app.video_pov_duration.get())
         elif app.project.is_playable_shot():
             duration = app.project.shot_duration()
+            window = (0.0, duration)
         else:
             return None
         fixed = bool(app.video_fixed_step.get())
         speed = float(app.video_export_speed.get())
         # A live stage plays a real-time take at Export speed too.
         scaled = fixed or stage
-        frames = capture_estimate.take_frames(duration, int(app.video_fps.get()), speed, scaled)
+        out_duration = None
+        if window is not None and getattr(app.project, "speed_keys", None):
+            out_duration = speed_curve.window_seconds(app.project, *window,
+                                                      speed if scaled else 1.0)
+        frames = capture_estimate.take_frames(duration, int(app.video_fps.get()), speed, scaled,
+                                              out_duration=out_duration)
         if frames is None:
             return None
         depth = bool(app.video_depth.get())
@@ -231,7 +241,8 @@ def take_estimate_text(app):
         layered = any(getattr(app, name, None) is not None and getattr(app, name).get()
                       for name in ("video_layer_world", "video_layer_players", "video_layer_effects", "video_layer_sky"))
         return capture_estimate.estimate_line(
-            frames, capture_estimate.video_seconds(duration, speed, scaled), rate, per_pass=layered)
+            frames, capture_estimate.video_seconds(duration, speed, scaled, out_duration), rate,
+            per_pass=layered)
     except (AttributeError, ValueError, TypeError, tk.TclError):
         return None
 
@@ -1663,7 +1674,10 @@ class DollyApp:
         ffmpeg = ffmpeg_var.get().strip() if ffmpeg_var is not None else ""
         return {"timeline": copy.deepcopy(timeline), "objects": objects, "speed": float(speed),
                 "duration_s": float(getattr(project, "duration", 0.0) or 0.0), "game": game,
-                "ffmpeg": ffmpeg or "auto"}
+                "ffmpeg": ffmpeg or "auto",
+                # A speed curve retimes the cues; the take's map rebuilds from these.
+                "speed_keys": [{"time_s": k.time_s, "speed": k.speed, "ease": k.ease}
+                               for k in getattr(project, "speed_keys", None) or ()]}
 
     def _export_stage_sfx(self, video):
         """Write the reference SFX of the finished Stage take on a tracked worker.
@@ -1700,10 +1714,16 @@ class DollyApp:
                         clip_paths = vpk_models.clip_paths(vpk)
                     except (OSError, ValueError):
                         clip_paths = None
+                speed_map = None
+                if take.get("speed_keys") and take["duration_s"] > 0:
+                    from .path import SpeedKey
+                    keys = [SpeedKey(k["time_s"], k["speed"], k["ease"])
+                            for k in take["speed_keys"]]
+                    speed_map = speed_curve.compile_map(keys, take["duration_s"], take["speed"])
                 result = stage_sfx.export_reference(
                     take["timeline"], take["objects"], video, duration_s=take["duration_s"],
                     speed=take["speed"], vpk_path=vpk, ffmpeg=take.get("ffmpeg", "auto"),
-                    clip_paths=clip_paths, cancel=cancel)
+                    clip_paths=clip_paths, cancel=cancel, speed_map=speed_map)
                 if cancel.is_set():
                     return
                 self._enqueue_log(result.message())
@@ -2216,12 +2236,20 @@ class DollyApp:
         self._take_stage_speed = speed if stage and not options.fixed_step else None
         tracker = getattr(self, "_take_progress", None)
         take_range = getattr(self, "_take_range", None)
-        take_seconds = (take_range["seconds"] if take_range and take_range.get("source") == "path"
+        path_range = bool(take_range and take_range.get("source") == "path")
+        take_seconds = (take_range["seconds"] if path_range
                         and project is not None else project.duration if project is not None else None)
+        take_out = None
+        if project is not None and not pov and getattr(project, "speed_keys", None):
+            # A speed curve: the take's output length through the curve.
+            window = ((take_range["t0"], take_range["t1"]) if path_range
+                      else (0.0, project.duration))
+            take_out = speed_curve.window_seconds(
+                project, *window, options.speed if options.fixed_step or stage else 1.0)
         if tracker is not None:
             tracker.begin(
                 capture_estimate.take_frames(take_seconds, options.fps, options.speed,
-                                             options.fixed_step or stage)
+                                             options.fixed_step or stage, out_duration=take_out)
                 if project is not None else None,
                 depth=getattr(options, "depth", False), depth_exr=getattr(options, "depth_exr", False),
                 fixed_step=options.fixed_step)
@@ -2646,23 +2674,39 @@ class DollyApp:
         take_start_time = (float(take_range["t0"])
                            if (take_range and take_range.get("source") == "path"
                                and pov_project is None and bone_project is None) else 0.0)
+        if take_start_time:
+            start_options = {**start_options, "start_time": take_start_time}
         return self.video_export.start(options, project=pov_project or bone_project or self._snapshot(),
                                        before_record=before_record, pov=pov_project is not None,
-                                       start_time=take_start_time, **start_options)
+                                       **start_options)
+
+    @staticmethod
+    def _players_engine_speed(base, project) -> float:
+        """The export speed whose fixed-step clock the Players layer must
+        sustain: a speed curve's slowest effective speed, else Export speed."""
+        speed_map = (speed_curve.project_map(project, base.speed)
+                     if project is not None and getattr(project, "speed_keys", None) else None)
+        return speed_map.min_speed if speed_map is not None else base.speed
 
     def _player_layer_frames(self, base, *, project=None):
         """Preflight estimate; actual capture uses the completed color take's count."""
-        player_layer.validate_engine_rate(base.fps, base.speed)
         project = project or getattr(self, "_pov_project", None) or self.project
+        player_layer.validate_engine_rate(base.fps, self._players_engine_speed(base, project))
         if project is None or not project.is_playable_shot():
             raise RuntimeError("The players layer needs a camera path so its frames match the color take.")
         take_range = getattr(self, "_take_range", None)
-        if (take_range and take_range.get("source") == "path"
-                and getattr(self, "_pov_project", None) is None):
+        path_range = bool(take_range and take_range.get("source") == "path"
+                          and getattr(self, "_pov_project", None) is None)
+        if path_range:
             duration = float(take_range["seconds"])
         else:
             duration = project.shot_duration()
-        frames = int(math.ceil(duration * base.fps / base.speed - 1e-6))
+        if getattr(project, "speed_keys", None):
+            window = (take_range["t0"], take_range["t1"]) if path_range else (0.0, duration)
+            frames = int(math.ceil(
+                speed_curve.window_seconds(project, *window, base.speed) * base.fps - 1e-6))
+        else:
+            frames = int(math.ceil(duration * base.fps / base.speed - 1e-6))
         if not player_layer.MIN_FRAMES <= frames <= player_layer.MAX_FRAMES:
             raise RuntimeError("The players layer supports %d..%d frames at %d FPS."
                                % (player_layer.MIN_FRAMES, player_layer.MAX_FRAMES, base.fps))
@@ -2678,7 +2722,9 @@ class DollyApp:
         hides the skinned objects, and the capture would then seal no frames.
         """
         base = self._base_capture
-        player_layer.validate_engine_rate(base.fps, base.speed)
+        player_layer.validate_engine_rate(
+            base.fps, self._players_engine_speed(base, getattr(self, "_pov_project", None)
+                                                 or self.project))
         deployment = self.controller.deployment_directory()
         if deployment is None:
             raise RuntimeError("Launch the game through Dolly before recording the players layer.")
@@ -6389,6 +6435,55 @@ class DollyApp:
         finally:
             self._refresh_curve()
 
+    def _change_speed_curve(self, op, index=None, time_s=None, speed=None, ease=None):
+        """Commit one Speed lane edit (``speed_curve`` op 0 add, 1 edit, 2 ease, 3 delete,
+        4 reset) as one Undo step. An add returns the new key's index."""
+        if not self._shot_edit_ready():
+            self._refresh_curve()
+            return False
+        session = getattr(self, "collab_session", None)
+        if session is not None and session.is_read_only_viewer():
+            self.status_text.set("Read-only: Viewer. Speed curve edits are off in this Stage Collab room.")
+            self._refresh_curve()
+            return False
+        if session is not None and getattr(session, "mirroring_timeline", False):
+            self.status_text.set("Viewing a peer's timeline. Stop following or Copy to mine before editing.")
+            self._refresh_curve()
+            return False
+
+        def operation():
+            project, added = self.project, None
+            if op == speed_curve.SPEED_ADD:
+                candidate, added = speed_curve.add_key(project, time_s, speed, ease or "smooth")
+            elif op == speed_curve.SPEED_EDIT:
+                candidate = speed_curve.edit_key(project, index, time_s, speed)
+            elif op == speed_curve.SPEED_EASE:
+                candidate = speed_curve.set_ease(project, index, ease)
+            elif op == speed_curve.SPEED_DELETE:
+                candidate = speed_curve.delete_key(project, index)
+            elif op == speed_curve.SPEED_RESET:
+                candidate = speed_curve.reset(project)
+            else:
+                raise ValueError("Unknown speed curve edit.")
+            if candidate is project:
+                return added if added is not None else False
+            # Keep the selected camera selected: the edit is the shot's clock, not a camera.
+            selected = self._selection_index(self.camera_tree)
+            select_time = project.keyframes[selected].time if selected is not None else None
+            with _history_group(self):
+                self._commit_project(candidate, select_time)
+            out = speed_curve.out_duration(candidate)
+            self.status_text.set(f"Speed curve: {len(candidate.speed_keys)} key"
+                                 f"{'s' if len(candidate.speed_keys) != 1 else ''}, output "
+                                 f"{speed_curve.format_seconds(out)}." if candidate.speed_keys else
+                                 "Speed curve reset to a constant 1.0x.")
+            return added if added is not None else True
+
+        try:
+            return self._guard("Edit speed curve", operation)
+        finally:
+            self._refresh_curve()
+
     def _change_camera_tangent(self, index, channel, mode, incoming=None, outgoing=None):
         """Commit one XYZ handle gesture through the normal shot/history path."""
         if not self._shot_edit_ready():
@@ -7568,6 +7663,9 @@ class DollyApp:
             view.fit_camera_rows()   # the Cameras table follows the shot (3 to 8 rows, as the bento allows)
         self._refresh_curve()
         self._update_export_camera_note()
+        export_view = getattr(self, "export_view", None)
+        if export_view is not None and hasattr(export_view, "sync_speed_curve"):
+            export_view.sync_speed_curve()
         if selected_time is not None:
             self._select_key()
 

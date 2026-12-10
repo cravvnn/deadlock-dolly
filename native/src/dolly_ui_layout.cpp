@@ -24,7 +24,7 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
     if (std::sscanf(line, "MainTab=%d", &value) == 1 && value >= 0 && value < 5) panel.lite_page_ = value;
     // The timeline tab is session navigation. Legacy TimelineMode entries must
     // not replace Replay on startup, nor reset a tab during a later INI load.
-    if (std::sscanf(line, "CurveGroup=%d", &value) == 1 && value >= 0 && value < 3) panel.curve_group_ = value;
+    if (std::sscanf(line, "CurveGroup=%d", &value) == 1 && value >= 0 && value < 4) panel.curve_group_ = value;
     if (std::sscanf(line, "StageMapEventsPaused=%d", &value) == 1 && (value == 0 || value == 1))
         panel.stage_map_events_paused_ = value != 0;
     if (std::sscanf(line, "CurveCompare=%d", &value) == 1 && (value == 0 || value == 1)) panel.curve_compare_ = value != 0;

@@ -49,6 +49,17 @@ class CaptureEstimate(unittest.TestCase):
         self.assertIsNone(ce.take_frames(float("nan"), 60, 1, True))
         self.assertIsNone(ce.take_frames("x", 60, 1, True))
 
+    def test_speed_curve_output_seconds_replace_duration_over_speed(self):
+        # A speed-curve shot counts its frames from its output seconds
+        # (speed_curve.SpeedMap.out_duration; gain already applied).
+        self.assertEqual(ce.take_frames(10, 60, 1, True, out_duration=17.818311486793093), 1070)
+        self.assertEqual(ce.take_frames(10, 60, .25, True, out_duration=12.0), 720)
+        self.assertEqual(ce.take_frames(10, 60, 1, False, out_duration=1 / 60), 1)
+        self.assertIsNone(ce.take_frames(10, 60, 1, True, out_duration=0))
+        self.assertIsNone(ce.take_frames(10, 60, 1, True, out_duration="x"))
+        self.assertEqual(ce.video_seconds(10, .25, True, out_duration=17.5), 17.5)
+        self.assertEqual(ce.video_seconds(10, .25, True), 40.0)
+
     def test_rate_needs_enough_of_the_take(self):
         self.assertIsNone(ce.capture_rate(29, 100))
         self.assertIsNone(ce.capture_rate(1000, 4.9))

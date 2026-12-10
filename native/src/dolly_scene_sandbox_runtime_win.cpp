@@ -740,6 +740,8 @@ std::array<LoadSlot, kModelSlots> gSlots;
 // by gAnimMutex; the clock the dock draws is published back under it.
 std::mutex gAnimMutex;
 std::shared_ptr<const anim::Timeline> gAnimDesired;
+// The shot's speed curve (gain 1) for the Anim dock's Play; guarded by gAnimMutex.
+std::shared_ptr<const speed_curve::Map> gAnimSpeedCurve;
 std::atomic<std::uint32_t> gAnimRevision{0};
 std::uint32_t gAppliedAnimRevision = 0;
 std::shared_ptr<const anim::Timeline> gAnim;
@@ -3458,8 +3460,10 @@ void advance_anim_clock(const StageStep& step) noexcept {
     }
     bool playing = false, scrubbing = false, scrub_fx = true, restart = false, loop_range = false;
     double scrub = 0.0, scrub_duration = 0.0, loop_in = 0.0, loop_out = 0.0;
+    std::shared_ptr<const speed_curve::Map> speed_map;
     {
         std::lock_guard<std::mutex> lock(gAnimMutex);
+        speed_map = gAnimSpeedCurve;
         playing = gAnimPlaying;
         scrubbing = gAnimScrubbing;
         scrub_fx = gAnimScrubFx;
@@ -3537,7 +3541,12 @@ void advance_anim_clock(const StageStep& step) noexcept {
             }
         }
         bool ended = false;
-        gAnimTime = anim::advance_playback_range(gAnimTime, step.wall, eff_start, eff_end, duration,
+        // A speed curve: the wall step is output time, the clock moves by
+        // the shot time it maps to.
+        const double delta = speed_map && !speed_map->empty()
+                                 ? speed_map->advance(gAnimTime, step.wall) - gAnimTime
+                                 : step.wall;
+        gAnimTime = anim::advance_playback_range(gAnimTime, delta, eff_start, eff_end, duration,
                                                  gAnim->loop, ended);
         if (ended) {
             std::lock_guard<std::mutex> lock(gAnimMutex);
@@ -5208,6 +5217,11 @@ void submit_timeline(std::shared_ptr<const anim::Timeline> timeline) noexcept {
         }
     }
     gAnimRevision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void submit_speed_curve(std::shared_ptr<const speed_curve::Map> map) noexcept {
+    std::lock_guard<std::mutex> lock(gAnimMutex);
+    gAnimSpeedCurve = std::move(map);
 }
 
 void set_cinema_targets(std::uint32_t look_at_uid, std::uint32_t focus_uid) noexcept {

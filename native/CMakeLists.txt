@@ -533,6 +533,15 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_camera_cuts_tests COMMAND camera_cuts_tests)
     set_tests_properties(native_camera_cuts_tests PROPERTIES TIMEOUT 15)
+    # Speed multiplier curve: the closed-form map, DLYSPD01, the 242 payloads
+    # and the DLYTME01 decode.
+    add_executable(speed_curve_tests tests/speed_curve_tests.cpp)
+    target_link_libraries(speed_curve_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(speed_curve_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_speed_curve_tests COMMAND speed_curve_tests)
+    set_tests_properties(native_speed_curve_tests PROPERTIES TIMEOUT 15)
     # 3D blocking overlays: motion trail sampler / projector and onion-skin ghosts.
     add_executable(blocking_overlay_tests tests/blocking_overlay_tests.cpp)
     target_link_libraries(blocking_overlay_tests PRIVATE dolly_scene_sandbox dolly_path)

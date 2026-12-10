@@ -186,7 +186,31 @@ void test_valid_action() {
     double del[7]{4, 0, 0, 0, 0, 0, 0};
     require(cc::valid_action(1, 0, del) && !cc::valid_action(1, 32, del),
             "Cut delete range is wrong");
-    del[0] = 5;
+    // Op 5: the cut's incoming blend (seconds, ease id, optional merge flag).
+    double blend[7]{5, 0.5, 1, 0, 0, 0, 0};
+    require(cc::valid_action(1, 0, blend), "A cut blend was rejected");
+    blend[1] = 0;
+    blend[2] = 3;
+    require(cc::valid_action(1, 31, blend), "A hard cut with ease out was rejected");
+    blend[6] = 1;
+    require(cc::valid_action(1, 0, blend), "A merged blend was rejected");
+    blend[6] = 2;
+    require(!cc::valid_action(1, 0, blend), "A bad blend merge flag accepted");
+    blend[6] = 0;
+    blend[1] = 5.01;
+    require(!cc::valid_action(1, 0, blend), "A blend over 5 s accepted");
+    blend[1] = -0.1;
+    require(!cc::valid_action(1, 0, blend), "A negative blend accepted");
+    blend[1] = 1;
+    blend[2] = 4;
+    require(!cc::valid_action(1, 0, blend), "Blend ease 4 accepted");
+    blend[2] = 1.5;
+    require(!cc::valid_action(1, 0, blend), "A fractional blend ease accepted");
+    blend[2] = 1;
+    blend[3] = 1;
+    require(!cc::valid_action(1, 0, blend), "Stray blend payload accepted");
+    require(cc::kCutBlend == 5 && cc::kCutOps == 6, "Cut op ids moved");
+    del[0] = 6;
     require(!cc::valid_action(1, 0, del), "An unknown cut op accepted");
     require(!cc::valid_action(2, 0, del) && !cc::valid_action(1, 0, nullptr),
             "An unknown action kind or a missing pose accepted");

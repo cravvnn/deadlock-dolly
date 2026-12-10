@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include "dolly_speed_curve.hpp"
 
 // Stage mode: a live, unpaused local map (Hideout or Midtown) with no replay.
 // The session identity travels in the existing ControlHeader.demo_name /
@@ -98,6 +99,29 @@ struct Clock {
         }
         const double elapsed = now - anchor;
         return base + (elapsed > 0 ? elapsed : 0) * speed;
+    }
+    // The same clock through a speed curve (gain baked into `map`): output
+    // seconds advance at the wall / fixed-step rate and the phase is the shot
+    // time they map to, in closed form from the rebased `base` (no drift).
+    double advance_mapped(double current, double now, const speed_curve::Map& map,
+                          std::uint32_t fps) noexcept {
+        if (fps) {
+            if (!fixed) {
+                base = current;
+                steps = 0;
+                fixed = true;
+            } else {
+                ++steps;
+            }
+            return map.shot_time(map.out_time(base) + double(steps) / double(fps));
+        }
+        if (fixed) {
+            base = current;
+            anchor = now;
+            fixed = false;
+        }
+        const double elapsed = now - anchor;
+        return map.shot_time(map.out_time(base) + (elapsed > 0 ? elapsed : 0));
     }
 };
 

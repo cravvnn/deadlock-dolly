@@ -5,7 +5,9 @@ format and coefficients remain unchanged inside the versioned shot envelope.
 Shots without attach keys compile to the original DLYSHOT2 bytes; an attached
 key switches to DLYSHOT3 with one DLYATT01 segment per keyframe interval.
 Non-default cinematography switches to DLYSHOT4, which appends one DLYCINE1
-block after the (possibly empty) attach block.
+block after the (possibly empty) attach block. A shot with speed keys switches
+to DLYSHOT5, which appends one DLYSPD01 speed-curve block (dolly.speed_curve,
+gain baked in) after the (possibly empty) attach and cinema blocks.
 """
 import math
 import struct
@@ -36,6 +38,14 @@ SHOT_HEADER3 = struct.Struct("<8s5I")
 # block (which may be empty); used only while the shot's cinema differs from
 # the defaults, so every other shot keeps its DLYSHOT2 / DLYSHOT3 bytes.
 SHOT_HEADER4 = struct.Struct("<8s6I")
+# DLYSHOT5: magic, version 1, camera, effects, attach, cinema, speed, reserved 0.
+SHOT_HEADER5 = struct.Struct("<8s7I")
+# DLYSPD01: magic, abi 1, piece count, shot_duration, out_duration (32 bytes),
+# then per piece begin, end, e0, e1, out0 (40 bytes).
+SPEED_HEADER = struct.Struct("<8s2I2d")
+SPEED_PIECE = struct.Struct("<5d")
+SPEED_ABI = 1
+MAX_SPEED_PIECES = 4096
 EFFECT_HEADER = struct.Struct("<8s2I")
 TRACK_HEADER = struct.Struct("<4I5d")
 ATTACH_HEADER = struct.Struct("<8s3I")
@@ -210,13 +220,35 @@ def compile_cinema(project):
     return cinema.pack_shot_cinema(settings)
 
 
-def compile_shot(project):
+def compile_speed(project, gain=1.0):
+    """The shot's DLYSPD01 speed-curve block at ``gain``, or ``b""`` without keys."""
+    from . import speed_curve
+    speed_map = speed_curve.project_map(project, gain)
+    if speed_map is None:
+        return b""
+    if len(speed_map.pieces) > MAX_SPEED_PIECES:
+        raise ValueError("The speed curve needs too many native pieces; use fewer speed keys")
+    result = bytearray(SPEED_HEADER.pack(b"DLYSPD01", SPEED_ABI, len(speed_map.pieces),
+                                         speed_map.shot_duration, speed_map.out_duration))
+    for piece in speed_map.pieces:
+        result.extend(SPEED_PIECE.pack(piece.begin, piece.end, piece.e0, piece.e1, piece.out0))
+    return bytes(result)
+
+
+def compile_shot(project, gain=1.0, curve=True):
+    """One native shot. ``gain`` is baked into a speed curve's block;
+    ``curve=False`` (a POV take) leaves the curve out."""
     # Cut strips play the cut-assembled camera (compile_master); a shot
     # without them compiles exactly as before.
     camera, effects, attach = (compile_master(project), compile_effects(project),
                                compile_attach(project))
     cinema_block = compile_cinema(project)
-    if cinema_block:
+    speed_block = compile_speed(project, gain) if curve else b""
+    if speed_block:
+        result = (SHOT_HEADER5.pack(b"DLYSHOT5", 1, len(camera), len(effects), len(attach),
+                                    len(cinema_block), len(speed_block), 0)
+                  + camera + effects + attach + cinema_block + speed_block)
+    elif cinema_block:
         result = (SHOT_HEADER4.pack(b"DLYSHOT4", 1, len(camera), len(effects), len(attach),
                                     len(cinema_block), 0)
                   + camera + effects + attach + cinema_block)

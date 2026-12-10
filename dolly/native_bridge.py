@@ -297,6 +297,7 @@ class NativeBridge(MediaTransport):
         self._editor_scene_anim_sequence = 0
         self._editor_stage_fx_sequence = 0
         self._editor_camera_cuts_sequence = 0
+        self._editor_shot_timing_sequence = 0
         self._editor_anim_audio_sequence = 0
         self._editor_anim_wave_sequence = 0
         self._post_fx_sequence = 0
@@ -677,7 +678,9 @@ class NativeBridge(MediaTransport):
         demo = demo_name.encode("utf-8")
         if len(demo) >= 512:
             raise ValueError("Replay name is too long for the native camera protocol")
-        payload = compile_shot(project)
+        # A speed curve carries the Play / Export speed as its gain; a POV
+        # take plays at a constant speed.
+        payload = compile_shot(project, gain=speed, curve=pov is not True)
         if type(pov) is not bool or (pov and (frozen or project.tracks or project.setup_values
                                              or any(key.source != "free" for key in project.all_camera_keys()))):
             raise ValueError("POV segments cannot override the game's camera or effects")
@@ -1191,6 +1194,11 @@ class NativeBridge(MediaTransport):
             from . import camera_cuts
             self._publish_block(camera_cuts.CUTS_OFFSET, "_editor_camera_cuts_sequence",
                                 lambda odd: camera_cuts.pack(odd, cuts_source))
+            # The cut blends and the speed curve (DLYTME01) follow in the Anim
+            # waveform page's tail; the dock pairs them with DLYCUT01 by count.
+            from . import shot_timing
+            self._publish_block(shot_timing.WIRE_OFFSET, "_editor_shot_timing_sequence",
+                                lambda odd: shot_timing.pack(odd, cuts_source))
 
     def wait_scene_sandbox_ready(self, timeout=5.0) -> bool:
         """Wait until any async Scene sandbox models finish streaming (or timeout)."""

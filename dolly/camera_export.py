@@ -103,9 +103,24 @@ def comp_size(standard_aspect: float, width: int = DEFAULT_COMP) -> tuple[int, i
     return width, height
 
 
+def _speed_map(project: Project, speed: float, speed_map):
+    """The take's speed curve map (built at ``speed`` from the shot's keys
+    unless given), or None for a constant-speed shot."""
+    if speed_map is not None:
+        return speed_map
+    if not getattr(project, "speed_keys", None):
+        return None
+    from . import speed_curve
+    return speed_curve.project_map(project, speed)
+
+
 def sample_camera(project: Project, fps: float, speed: float = 1.0,
-                  video_frames: int | None = None) -> Take:
-    """Sample the camera data once per video frame."""
+                  video_frames: int | None = None, speed_map=None) -> Take:
+    """Sample the camera data once per video frame.
+
+    With a speed curve (``speed_map``, built from the shot's keys at ``speed``
+    when omitted) frame ``k`` shows shot time ``speed_map.shot_time(k / fps)``.
+    """
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError(f"Invalid fps ({fps})")
     if not math.isfinite(speed) or speed <= 0:
@@ -114,12 +129,13 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
         raise ValueError(f"Invalid frame count ({video_frames})")
 
     project.validate()
+    speed_map = _speed_map(project, speed, speed_map)
     if project.camera_cuts:
-        return _sample_master(project, fps, speed, video_frames)
+        return _sample_master(project, fps, speed, video_frames, speed_map)
     if not project.keyframes:
         raise ValueError("Add a camera keyframe before exporting the camera.")
 
-    duration = project.duration / speed
+    duration = speed_map.out_duration if speed_map is not None else project.duration / speed
     count = int(math.floor(duration * fps + 1e-9)) + 1
     if video_frames is not None:
         count = min(count, video_frames)
@@ -137,7 +153,7 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
 
     for index in range(count):
         time = index / fps
-        phase = time * speed
+        phase = speed_map.shot_time(time) if speed_map is not None else time * speed
         lens_scale = lens.evaluate(phase) if lens is not None else DEFAULT_LENS
         xyz = tuple(channel.evaluate(phase) for channel in position)
         pitch_yaw_roll = tuple(channel.evaluate(phase) for channel in angles)
@@ -157,15 +173,15 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
 
 
 def _sample_master(project: Project, fps: float, speed: float,
-                   video_frames: int | None) -> Take:
+                   video_frames: int | None, speed_map=None) -> Take:
     """Sample the cut-assembled camera once per video frame (cut strips).
 
-    Each frame evaluates the camera its cut strip names, so a cut lands on
-    exactly one frame and no frame blends two cameras.
+    Each frame evaluates :meth:`Project.master_pose`: a hard cut lands on
+    exactly one frame, a cut blend moves smoothly between its two cameras.
     """
     if not project.all_camera_keys():
         raise ValueError("Add a camera keyframe before exporting the camera.")
-    duration = project.duration / speed
+    duration = speed_map.out_duration if speed_map is not None else project.duration / speed
     count = int(math.floor(duration * fps + 1e-9)) + 1
     if video_frames is not None:
         count = min(count, video_frames)
@@ -173,28 +189,20 @@ def _sample_master(project: Project, fps: float, speed: float,
     from . import cinema
     settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
     shaped = settings.look_at_enabled or settings.shake_enabled
-    channels = {}
+    cache: dict = {}
     frames = []
     for index in range(count):
         time = index / fps
-        phase = time * speed
-        cam, at = project.master_camera_at(phase)
-        if cam not in channels:
-            view = project.camera_view(cam)
-            lens = (view._camera_channel_samples("lens_scale")
-                    if any(key.lens_scale is not None for key in view.keyframes) else None)
-            channels[cam] = ([view._camera_channel_samples(name) for name in POSITION_CHANNELS],
-                             [view._camera_channel_samples(name) for name in CURVE_CHANNELS],
-                             view._camera_channel_samples("aspect_ratio"), lens)
-        position, angles, aspect, lens = channels[cam]
-        lens_scale = lens.evaluate(at) if lens is not None else DEFAULT_LENS
-        xyz = tuple(channel.evaluate(at) for channel in position)
-        pitch_yaw_roll = tuple(channel.evaluate(at) for channel in angles)
+        phase = speed_map.shot_time(time) if speed_map is not None else time * speed
+        pose = project.master_pose(phase, cache)
+        lens_scale = pose["lens_scale"] if has_lens else DEFAULT_LENS
+        xyz = tuple(pose[name] for name in POSITION_CHANNELS)
+        pitch_yaw_roll = tuple(pose[name] for name in CURVE_CHANNELS)
         if shaped:
             xyz, pitch_yaw_roll = cinema.apply_camera(project, settings, phase, xyz,
                                                       pitch_yaw_roll)
         frames.append(Frame(index, time, xyz, pitch_yaw_roll,
-                            horizontal_fov(lens_scale, aspect.evaluate(at)), phase))
+                            horizontal_fov(lens_scale, pose["aspect_ratio"]), phase))
     warnings = []
     if any(key.source == "attach" for key in project.all_camera_keys()):
         warnings.append("Attach keys are currently unsupported; their markers are left out.")
@@ -206,14 +214,15 @@ def _sample_master(project: Project, fps: float, speed: float,
 def take_cuts(project: Project, frames: list[Frame]) -> tuple[tuple[int, str], ...]:
     """Every frame where the cut-assembled camera cuts (after the first),
     including a cut between two strips of one camera (it replays from its
-    start)."""
+    start). A boundary that blends is a move, not a cut marker."""
     if not project.camera_cuts or not frames:
         return ()
+    blended = {blend[0] for blend in project.master_blends()}
     cuts = []
     previous = project.master_locate(frames[0].phase)[0]
     for frame in frames[1:]:
         span, cam, _at = project.master_locate(frame.phase)
-        if span != previous:
+        if span != previous and span not in blended:
             cuts.append((frame.frame, project.camera_name(cam)))
         previous = span
     return tuple(cuts)
@@ -335,7 +344,8 @@ def _compare_camera_sources(track: Take, bundle: Take):
 
 def load_take(project: Project, fps: float, camera_data: str | Path | None = None,
               speed: float = 1.0, video_frames: int | None = None, pov: bool = False,
-              *, expected_status=None, camera_bundle=None, require_recorded=False) -> Take:
+              *, expected_status=None, camera_bundle=None, require_recorded=False,
+              speed_map=None) -> Take:
     """The shared input for both exporters. Auto-export never invents missing motion."""
     if camera_data is not None:
         take = sample_camera_data(camera_data, fps, expected_status=expected_status)
@@ -352,7 +362,7 @@ def load_take(project: Project, fps: float, camera_data: str | Path | None = Non
     else:
         if any(key.source == "attach" for key in project.all_camera_keys()):
             raise ValueError("Attached camera export needs recorded camera data")
-        take = sample_camera(project, fps, speed, video_frames)
+        take = sample_camera(project, fps, speed, video_frames, speed_map)
         take.warnings.append("Camera sampled from authored keys, not a recorded view.")
     if video_frames is not None and take.video_frames != video_frames:
         raise ValueError("Camera and video frame counts disagree")

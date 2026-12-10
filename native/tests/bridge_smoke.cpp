@@ -3375,6 +3375,12 @@ void editor_framing_checks() {
                 {EditorAction::SceneAnimCut, 0, {2, 3, 0, 0, 0, 0, 0}, "switch camera"},
                 {EditorAction::SceneAnimCut, 0, {3, 1.0, 0, 0, 0, 0, 0}, "split at playhead"},
                 {EditorAction::SceneAnimCut, 31, {4, 0, 0, 0, 0, 0, 0}, "delete cut"},
+                {EditorAction::SceneAnimCut, 1, {5, 0.5, 1, 0, 0, 0, 0}, "cut blend"},
+                {EditorAction::SceneAnimSpeed, 0, {0, 2.5, 0, 1, 0, 0, 0}, "+ speed key"},
+                {EditorAction::SceneAnimSpeed, 2, {1, 3.0, 0.25, 0, 0, 0, 1}, "speed key drag"},
+                {EditorAction::SceneAnimSpeed, 2, {2, 2, 0, 0, 0, 0, 0}, "speed key ease"},
+                {EditorAction::SceneAnimSpeed, 2, {3, 0, 0, 0, 0, 0, 0}, "delete speed key"},
+                {EditorAction::SceneAnimSpeed, 0, {4, 0, 0, 0, 0, 0, 0}, "reset speed"},
             };
             for (const auto& c : camera_cases) {
                 dolly::gAcknowledged = dolly::gLastEvent;
@@ -3389,14 +3395,19 @@ void editor_framing_checks() {
                         std::string("Camera cut action was dropped by editor_enqueue: ") + c.what);
             }
             require(std::uint32_t(EditorAction::SceneAnimCamera) == 195 &&
-                        std::uint32_t(EditorAction::SceneAnimCut) == 196,
+                        std::uint32_t(EditorAction::SceneAnimCut) == 196 &&
+                        std::uint32_t(EditorAction::SceneAnimSpeed) == 242 &&
+                        kEditorActionLast == EditorAction::SceneAnimSpeed,
                     "Camera cut action ids moved");
             dolly::gAcknowledged = dolly::gLastEvent;
             CameraPose camera_junk{0, 1, 0, 0, 0, 0, 0};
             CameraPose cut_short{0, 1.0, 0.01, 0, 0, 0, 0};
             CameraPose cut_add_merge{0, 1.0, 1.0, 0, 0, 0, 1};
             CameraPose cut_switch_far{2, 8, 0, 0, 0, 0, 0};
-            CameraPose cut_bad_op{5, 0, 0, 0, 0, 0, 0};
+            CameraPose cut_bad_op{6, 0, 0, 0, 0, 0, 0};
+            CameraPose cut_long_blend{5, 5.5, 1, 0, 0, 0, 0};
+            CameraPose speed_fast{0, 1.0, 4.5, 1, 0, 0, 0};
+            CameraPose speed_bad_op{5, 0, 0, 0, 0, 0, 0};
             CameraPose camera_select{0, 0, 0, 0, 0, 0, 0};
             require(!editor_enqueue(EditorAction::SceneAnimCamera, 1, &camera_junk) &&
                         !editor_enqueue(EditorAction::SceneAnimCamera, 8, &camera_select) &&
@@ -3405,6 +3416,10 @@ void editor_framing_checks() {
                         !editor_enqueue(EditorAction::SceneAnimCut, 1, &cut_add_merge) &&
                         !editor_enqueue(EditorAction::SceneAnimCut, 0, &cut_switch_far) &&
                         !editor_enqueue(EditorAction::SceneAnimCut, 0, &cut_bad_op) &&
+                        !editor_enqueue(EditorAction::SceneAnimCut, 0, &cut_long_blend) &&
+                        !editor_enqueue(EditorAction::SceneAnimSpeed, 0, &speed_fast) &&
+                        !editor_enqueue(EditorAction::SceneAnimSpeed, 0, &speed_bad_op) &&
+                        !editor_enqueue(EditorAction::SceneAnimSpeed, 0) &&
                         !editor_enqueue(EditorAction::SceneAnimCut, 32, &camera_select) &&
                         !editor_enqueue(EditorAction::SceneAnimCut, 0.5, &camera_select),
                     "A malformed camera cut action entered the event ring");

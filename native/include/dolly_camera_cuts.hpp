@@ -43,8 +43,13 @@ enum CameraOp : std::uint32_t {
 inline constexpr std::size_t kNameWords = 6;
 inline constexpr std::size_t kNameMaxBytes = kNameBytes - 1;
 // scene_anim_cut (196) ops in pose[0]; `value` is the camera (add) or cut index.
+// Blend: pose[1] = the cut's incoming blend in seconds (0 = a hard cut),
+// pose[2] = ease id (0 linear, 1 smooth, 2 ease in, 3 ease out), pose[6] = 1
+// merges a drag into one Undo step.
 enum CutOp : std::uint32_t { kCutAdd = 0, kCutEdit = 1, kCutSwitch = 2, kCutSplit = 3,
-                             kCutDelete = 4, kCutOps = 5 };
+                             kCutDelete = 4, kCutBlend = 5, kCutOps = 6 };
+inline constexpr double kBlendMax = 5.0;
+inline constexpr std::uint32_t kBlendEases = 4;
 
 #pragma pack(push, 1)
 struct WireCut {
@@ -420,6 +425,10 @@ inline bool valid_action(unsigned kind, double value, const double* pose) noexce
     if (cut_op == kCutSplit)
         return pose[1] >= 0 && pose[1] <= kTimeLimit && pose[2] == std::floor(pose[2]) &&
                pose[2] >= 0 && pose[2] <= double(kMaxCameras) && zero(3, 7);
+    if (cut_op == kCutBlend)
+        return pose[1] >= 0 && pose[1] <= kBlendMax && pose[2] == std::floor(pose[2]) &&
+               pose[2] >= 0 && pose[2] <= double(kBlendEases - 1) && zero(3, 6) &&
+               (pose[6] == 0 || pose[6] == 1);
     return zero(1, 7);
 }
 

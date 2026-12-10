@@ -100,8 +100,10 @@ _COLOR_FIELDS = ("fog_color", "sky_tint")
 ANIM_LISTS = (("clips", "anim_strip"), ("poses", "anim_pose"), ("moves", "anim_move"), ("fx", "anim_fx"))
 _ANIM_NAMESPACES = {ns: name for name, ns in ANIM_LISTS}
 _CAMERA_NAMESPACES = ("cam", "anim_cut")
-# Project fields one player's timeline holds (Anim timeline, shot cameras, cuts, cinema).
-TIMELINE_FIELDS = ("anim_timeline", "keyframes", "cameras", "camera_cuts", "cinema", "active_camera_id")
+# Project fields one player's timeline holds (Anim timeline, shot cameras, cuts, cinema,
+# the speed curve). ``active_camera_id`` stays last (_mirror_fields skips it).
+TIMELINE_FIELDS = ("anim_timeline", "keyframes", "cameras", "camera_cuts", "cinema", "speed_keys",
+                   "active_camera_id")
 TIMELINE_DOMAINS = frozenset({"anim", "cameras"})
 TIMELINE_PUSH_KEY = "stage:timeline_push"
 
@@ -298,6 +300,11 @@ def _camera_items(project) -> dict:
     keyframes = list(getattr(project, "keyframes", None) or ())
     cameras = list(getattr(project, "cameras", None) or ())
     cuts = list(getattr(project, "camera_cuts", None) or ())
+    speed_keys = list(getattr(project, "speed_keys", None) or ())
+    if speed_keys:
+        # The whole curve is one value: last writer wins on the curve.
+        out["anim_speed"] = {"keys": [{"time_s": float(k.time_s), "speed": float(k.speed),
+                                       "ease": k.ease} for k in speed_keys]}
     if not keyframes and not cameras and not cuts:
         return out
     for camera in cameras or [ShotCamera(0, default_camera_name(0))]:
@@ -317,7 +324,8 @@ def _valid_cuts(raw: Iterable[Mapping], ids: set) -> list:
     Two peers can add overlapping strips at once (different ``anim_cut:<start>``
     keys); the earlier strip wins and the later overlapping one is dropped.
     """
-    from .path import CUT_MIN, CUT_TIME_LIMIT, MAX_CAMERA_CUTS, CameraCut
+    from .path import (BLEND_EASES, BLEND_MAX, CUT_MIN, CUT_TIME_LIMIT, MAX_CAMERA_CUTS,
+                       CameraCut)
     cuts = []
     for value in raw:
         try:
@@ -328,7 +336,14 @@ def _valid_cuts(raw: Iterable[Mapping], ids: set) -> list:
                 or int(cam_id) not in ids or not math.isfinite(start) or not math.isfinite(length)
                 or start < 0.0 or length < CUT_MIN - 1e-9 or start + length > CUT_TIME_LIMIT):
             continue
-        cuts.append(CameraCut(int(cam_id), start, length))
+        # A bad blend never drops the cut: it plays as a hard cut instead.
+        blend, ease = value.get("blend_s", 0.0), value.get("blend_ease", "smooth")
+        if (isinstance(blend, bool) or not isinstance(blend, (int, float))
+                or not math.isfinite(blend) or blend < 0.0 or ease not in BLEND_EASES):
+            blend, ease = 0.0, "smooth"
+        blend = min(float(blend), BLEND_MAX, length)
+        cuts.append(CameraCut(int(cam_id), start, length, blend,
+                              ease if blend > 0 else "smooth"))
     cuts.sort(key=lambda cut: (cut.start_s, cut.cam_id, cut.duration_s))
     kept: list = []
     previous_end = -math.inf
@@ -342,8 +357,41 @@ def _valid_cuts(raw: Iterable[Mapping], ids: set) -> list:
     return kept
 
 
+def _valid_speed(raw) -> list:
+    """A remote ``anim_speed`` value -> speed keys a Project accepts (never raises):
+    finite entries, speed clamped, an unknown ease made smooth, sorted, spaced
+    at least ``SPEED_KEY_GAP`` apart, at most ``MAX_SPEED_KEYS``."""
+    from .path import (CUT_TIME_LIMIT, MAX_SPEED_KEYS, SPEED_EASES, SPEED_KEY_GAP, SPEED_MAX,
+                       SPEED_MIN, SpeedKey)
+    entries = raw.get("keys") if isinstance(raw, dict) else None
+    if not isinstance(entries, list):
+        return []
+    keys = []
+    for value in entries:
+        if not isinstance(value, dict):
+            continue
+        time, speed = value.get("time_s"), value.get("speed")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+               for v in (time, speed)):
+            continue
+        if not 0.0 <= time <= CUT_TIME_LIMIT:
+            continue
+        ease = value.get("ease")
+        keys.append(SpeedKey(float(time), min(SPEED_MAX, max(SPEED_MIN, float(speed))),
+                             ease if ease in SPEED_EASES else "smooth"))
+    keys.sort(key=lambda key: key.time_s)
+    kept: list = []
+    for key in keys:
+        if kept and key.time_s < kept[-1].time_s + SPEED_KEY_GAP - 1e-9:
+            continue
+        kept.append(key)
+        if len(kept) >= MAX_SPEED_KEYS:
+            break
+    return kept
+
+
 def _cameras_from_items(project, items: Mapping) -> dict:
-    """``cam:`` / ``anim_cut:`` keys -> Project field updates."""
+    """``cam:`` / ``anim_cut:`` / ``anim_speed`` keys -> Project field updates."""
     from .path import (LATEST_FORMAT_VERSION, MAX_CAMERAS, ShotCamera, _parse_keyframes,
                        default_camera_name, validate_camera_name)
     cams: dict[int, dict] = {}
@@ -354,8 +402,10 @@ def _cameras_from_items(project, items: Mapping) -> dict:
             cams[int(ident)] = value
         elif namespace == "anim_cut" and isinstance(value, dict):
             raw_cuts.append(value)
+    speed_keys = _valid_speed(items.get("anim_speed"))
     if not cams:
-        return {"keyframes": [], "cameras": [], "camera_cuts": [], "active_camera_id": 0}
+        return {"keyframes": [], "cameras": [], "camera_cuts": [], "active_camera_id": 0,
+                "speed_keys": speed_keys}
     if 0 not in cams:   # Cam A always exists; a room that lost it gets an empty one back
         cams[0] = {"name": default_camera_name(0), "keyframes": []}
     ids = sorted(cams)
@@ -375,7 +425,8 @@ def _cameras_from_items(project, items: Mapping) -> dict:
     single = ids == [0] and names[0] == default_camera_name(0) and not cuts
     cameras = [] if single else [ShotCamera(cam_id, names[cam_id], [] if cam_id == active else parsed[cam_id])
                                  for cam_id in ids]
-    return {"keyframes": parsed[active], "cameras": cameras, "camera_cuts": cuts, "active_camera_id": active}
+    return {"keyframes": parsed[active], "cameras": cameras, "camera_cuts": cuts,
+            "active_camera_id": active, "speed_keys": speed_keys}
 
 
 def _cinema_items(project) -> dict:
@@ -441,7 +492,7 @@ def diff_flat(old: Mapping, new: Mapping) -> dict:
 def _domain_of(key: str) -> str:
     if key in ("anim_meta",):
         return "anim"
-    if key == "anim_cinema":
+    if key in ("anim_cinema", "anim_speed"):
         return "cameras"
     if key == "stage:meta":
         return "stage"

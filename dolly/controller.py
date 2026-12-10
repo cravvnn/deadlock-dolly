@@ -54,6 +54,7 @@ from .display import client_aspect_ratio
 from .pacing import FrameWait
 from .runtime import application_root
 from . import launcher
+from . import speed_curve
 from .native_effects import compile_effects
 from .preload import PreloadMonitor
 from .replay_camera import ReplayCameraMonitor
@@ -5914,6 +5915,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._playback_details["tick_rate_warning"] = tick_rate_warning
             if end is not None:
                 self._playback_details["end_time"] = min(float(end), float(project.duration))
+            # A speed curve (gain = the Play / Export speed): the native camera
+            # follows it and _run_native drives demo_timescale along it.
+            speed_map = None
+            if project.speed_keys:
+                speed_map = speed_curve.compile_map(project.speed_keys, project.duration, speed)
+                self._playback_details["speed_curve"] = {
+                    "keys": len(project.speed_keys), "out_duration": speed_map.out_duration}
             native = self._native_bridge()
             self._playback_details["camera_backend"] = "native" if native is not None else "console"
             self._playback_details["replay_recovery"] = deepcopy(self._replay_recovery) if native is not None and not frozen else None
@@ -6042,7 +6050,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     native.play()
                     if not frozen:
                         self._demo_speed_changed = True
-                        self._request("demo_timescale " + numeric(speed) + "; demo_resume")
+                        initial = (round(speed_map.speed_at(start), 4) if speed_map is not None
+                                   else speed)
+                        self._request("demo_timescale " + numeric(initial) + "; demo_resume")
                     self._playback_details["initial_tick"] = positioned_demo.get("tick")
                     self._applied_pose = frame
                     message = ("Playing native frozen preview." if frozen
@@ -6069,6 +6079,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._request(command)
                 self._applied_pose = frame
                 message = ("Playing frozen preview." if frozen else "Playing shot with the replay.")
+                if speed_map is not None:
+                    message += (" Speed curve needs the Native camera; playing at "
+                                f"{numeric(speed)}x.")
                 if tick_rate_warning:
                     message += " WARNING: " + tick_rate_warning
                 self._message(message, playing=True, playback_error=None, time=start)
@@ -6354,6 +6367,14 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         identity_misses = 0
         waiter = FrameWait()
         end_time = (self._playback_details or {}).get("end_time")
+        # A speed curve drives demo_timescale along speed(phase) (the camera
+        # stays locked to replay time); a fixed-step export is paced by the
+        # native host_framerate writer instead.
+        curve = curve_gain = curve_sent = None
+        if project.speed_keys and not frozen:
+            curve_gain = speed
+            curve = speed_curve.compile_map(project.speed_keys, project.duration, speed)
+            curve_sent = round(curve.speed_at(start), 4)
         try:
             if bridge is None:
                 raise RuntimeError("This session has no native camera bridge. Relaunch with the Native camera driver.")
@@ -6426,6 +6447,15 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                             and int(observed_demo["tick"]) != paused_clock[1]):
                         raise RuntimeError("The replay jumped during the native shot. Camera playback stopped.")
                     next_identity = time.perf_counter() + .5
+                if curve is not None and status.get("state") == "playing":
+                    gain = (self._playback_details or {}).get("speed", curve_gain)
+                    if (isinstance(gain, (int, float)) and math.isfinite(gain)
+                            and .05 <= gain <= 4 and gain != curve_gain):
+                        curve_gain = float(gain)
+                        curve = speed_curve.compile_map(project.speed_keys, project.duration,
+                                                        curve_gain)
+                        curve_sent = None
+                    curve_sent = self._drive_curve_timescale(curve, phase, curve_sent)
                 evaluated = project.evaluate(min(project.duration, max(0, phase)))
                 if status.get("effect_count", 0) != expected_effects:
                     raise RuntimeError("Native effect count does not match the shot. Rebuild the complete Windows package.")
@@ -6462,6 +6492,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         if (isinstance(candidate, (int, float)) and math.isfinite(candidate)
                                 and .05 <= candidate <= 4):
                             live_speed = float(candidate)
+                    if curve is not None:
+                        live_speed = max(live_speed, curve.max_speed)
                     allowed = max(128, project.tick_rate * 2,
                                   max(0, now - previous_poll) * project.tick_rate * live_speed * 2 + 4)
                     if status.get("paused") is not True:
@@ -6534,6 +6566,12 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._playback_details["error"] = failure
         finally:
             waiter.close()
+            if curve_sent is not None:
+                # Leave the replay at the user's chosen speed, not the curve's last.
+                try:
+                    self._request("demo_timescale " + numeric(self._chosen_replay_speed()))
+                except Exception:  # noqa: BLE001 - the finish path still restores
+                    LOG.debug("Speed curve timescale restore failed", exc_info=True)
             return_to_flight = (finished and bool((self._playback_details or {}).get("resume_free_camera"))
                                 and not frozen and not self._recorder_active())
             restoration = self._finish_native_playback(return_to_flight=return_to_flight)
@@ -6551,6 +6589,21 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                               else ("Native shot finished. Replay paused and final camera held. Play shot restarts; Stop / restore returns the game view and HUD." if self._native_active
                                     else "Native shot finished. Replay paused at the final camera. Stop / restore returns the game view and HUD."),
                               playing=False, shot_finished=True)
+
+    def _drive_curve_timescale(self, curve, phase, sent):
+        """Send ``demo_timescale`` following the speed curve at ``phase`` when it
+        moved more than 1 % from the last value sent (at most once per monitor
+        pass). A fixed-step export is paced natively, so nothing is sent then.
+        Returns the value in effect."""
+        timing = getattr(self, "_export_timing", None)
+        if timing is not None and not timing.get("suspended"):
+            return sent
+        target = round(curve.speed_at(phase), 4)
+        if sent is None or abs(target - sent) > 0.01 * sent:
+            self._request("demo_timescale " + numeric(target))
+            self._demo_speed_changed = True
+            return target
+        return sent
 
     def _finish_playback(self):
         # Camera/cvar framing remains available for inspection until Stop.

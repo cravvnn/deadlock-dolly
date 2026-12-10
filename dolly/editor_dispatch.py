@@ -2197,9 +2197,66 @@ def _scene_anim_cut(app, event, publish):
         _camera_commit(app, publish, candidate,
                        f"Split the cut at {values[1]:.2f} s." if second is None else
                        f"Cut to {candidate.camera_name(second)} at {values[1]:.2f} s.")
+    elif op == camera_cuts.CUT_BLEND:
+        from .path import BLEND_EASES
+        candidate = camera_cuts.set_cut_blend(project, index, values[1],
+                                              BLEND_EASES[int(values[2])])
+        if candidate is project:
+            return
+        cut = candidate.camera_cuts[index]
+        name = candidate.camera_name(cut.cam_id)
+        _camera_commit(app, publish, candidate,
+                       f"{name} blends in over {cut.blend_s:.2f} s." if cut.blend_s
+                       else f"{name} hard cuts.",
+                       merge_key=f"anim:cut:blend:{index}" if values[6] else None)
     else:
         candidate = camera_cuts.delete_cut(project, index)
         _camera_commit(app, publish, candidate, "Deleted the cut strip.")
+
+
+# -- Speed curve (editor_wire.SPEED_ACTIONS) ----------------------------------------
+
+def _speed_message(project, prefix: str) -> str:
+    from . import speed_curve
+    output = speed_curve.format_seconds(speed_curve.out_duration(project))
+    return f"{prefix} Output {output}."
+
+
+def _scene_anim_speed(app, event, publish):
+    """Add / move / ease / delete / reset a speed curve key (scene_anim_speed, 242)."""
+    from . import speed_curve
+    from .path import SPEED_EASES
+    values = _scene_pose_values(event, 7)
+    raw = event.get("value")
+    if not speed_curve.valid_action(raw, values):
+        raise ValueError("The speed key edit is invalid")
+    index, op = int(raw), int(values[0])
+    project = app.project
+    merge_key = None
+    if op == speed_curve.SPEED_ADD:
+        candidate, index = speed_curve.add_key(project, values[1], values[2] or None,
+                                               SPEED_EASES[int(values[3])])
+        key = candidate.speed_keys[index]
+        message = _speed_message(candidate,
+                                 f"Speed key at {key.time_s:.2f} s: {key.speed:.2f}x.")
+    elif op == speed_curve.SPEED_EDIT:
+        candidate = speed_curve.edit_key(project, index, values[1], values[2])
+        key = candidate.speed_keys[index]
+        message = _speed_message(candidate,
+                                 f"Speed key at {key.time_s:.2f} s: {key.speed:.2f}x.")
+        merge_key = f"anim:speed:{index}" if values[6] else None
+    elif op == speed_curve.SPEED_EASE:
+        candidate = speed_curve.set_ease(project, index, SPEED_EASES[int(values[1])])
+        message = f"Speed key {index + 1} eases {SPEED_EASES[int(values[1])]}."
+    elif op == speed_curve.SPEED_DELETE:
+        candidate = speed_curve.delete_key(project, index)
+        message = _speed_message(candidate, "Deleted the speed key.")
+    else:
+        candidate = speed_curve.reset(project)
+        message = "Speed reset to 1.0x."
+    if candidate is project:
+        return
+    _camera_commit(app, publish, candidate, message, merge_key=merge_key)
 
 
 # -- Anim clipboard (editor_wire.ANIM_CLIPBOARD_ACTIONS) --------------------------
@@ -4284,6 +4341,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_anim_camera(app, event, publish)
     elif action == "scene_anim_cut":
         _scene_anim_cut(app, event, publish)
+    elif action == "scene_anim_speed":
+        _scene_anim_speed(app, event, publish)
     elif action == "scene_anim_clipboard":
         _scene_anim_clipboard(app, event, publish)
     elif action == "scene_anim_audio":

@@ -612,7 +612,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 241` (232 before the replay loop actions, 228 before the live FX filter actions, 222 before the Post-FX actions, 218 before exposure pin and clean plate / sky layer actions, 217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 242` (241 before the speed curve action, 232 before the replay loop actions, 228 before the live FX filter actions, 222 before the Post-FX actions, 218 before exposure pin and clean plate / sky layer actions, 217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -664,7 +664,7 @@ preset action, 168 before the stage 3 rig actions).
 | 193 | `scene_anim_fx_edit` | cue index `0..31` (`0` for ops 4, 5) | op in `pose[0]` (`0` move / trim: start, length in `pose[1..2]`; `1` delete; `2` retarget: uid, anchor, scale, CP1 radius in `pose[1..4]`; `3` place: values in `pose[1..3]`, `pose[4]` `0` offset / `1` angles / `2` reset, `pose[6]` `1` merges a drag; `4` Add clip FX: strip index `0..63` in `pose[1]`; `5` + Muzzle flash: uid, start, muzzle anchor `6..8`, length in `pose[1..4]`), then zeros |
 | 194 | `scene_sandbox_attach` | `index + 64 * op + 4096 * parent + 262144 * target` (`rig_pose.encode_attach_request`): prop index, op `0` detach / `1` attach, character index, socket `0..4` or bone key | position, angles, scale in `pose[0..6]`: bone-local on attach (Snap to bone zeroes the offset, Keep world pose keeps the prop in place), world on detach (baked so it never jumps) |
 | 195 | `scene_anim_camera` | camera id `0..7` (Cam A..H) | op in `pose[0]` (`0` edit this camera, `1` + New Cam, `2` delete it; Cam A cannot be deleted; `3` rename: the UTF-8 name, 1..23 bytes with no control characters, as six little-endian 32-bit words in `pose[1..6]`, `camera_cuts::encode_name`), then zeros |
-| 196 | `scene_anim_cut` | camera id `0..7` (add) or cut index `0..31` | op in `pose[0]` (`0` add: start, length in `pose[1..2]`; `1` move / trim: start, length in `pose[1..2]`, `pose[6]` `1` merges a drag into one Undo step; `2` switch camera in `pose[1]`; `3` split at the time in `pose[1]`, `pose[2]` the second half's camera + 1 (`0` keeps it); `4` delete), then zeros |
+| 196 | `scene_anim_cut` | camera id `0..7` (add) or cut index `0..31` | op in `pose[0]` (`0` add: start, length in `pose[1..2]`; `1` move / trim: start, length in `pose[1..2]`, `pose[6]` `1` merges a drag into one Undo step; `2` switch camera in `pose[1]`; `3` split at the time in `pose[1]`, `pose[2]` the second half's camera + 1 (`0` keeps it); `4` delete; `5` blend: the incoming blend's seconds `0..5` in `pose[1]` (`0` is a hard cut), its ease `0..3` (linear, smooth, ease in, ease out) in `pose[2]`, `pose[6]` `1` merges a drag), then zeros |
 | 197 | `set_stage_map_events` | `1` pause (the default) / `0` resume the live map's events | no pose; Stage sessions only (never sent or applied in Replay); published back as bit 3 of `scene_appearance_flags` |
 | 198 | `set_video_sfx_ref` | `1` write / `0` skip the reference SFX track | no pose; Stage sessions only, refused while busy; published back as bit 2 (`4`) of `camera_export_flags` |
 | 199 | `set_fog_color` | `0` | colour in `pose[0..2]` (`0..1`), `pose[3]` `1` merges a picker drag into one Undo step, then zeros |
@@ -710,6 +710,7 @@ preset action, 168 before the stage 3 rig actions).
 | 239 | `remove_demo_marker` | tick | no pose |
 | 240 | `set_export_loop_range` | `0` or `1` | no pose; "Use In/Out range", session only |
 | 241 | `dismiss_demo_resume` | `0` | no pose; drops the Resume offer (taking it is `seek_replay_tick` then this) |
+| 242 | `scene_anim_speed` | speed key index `0..63` (`0` for add / reset) | op in `pose[0]`: `0` add at the time in `pose[1]`, speed `0.05..4` in `pose[2]` (`0` keeps the curve's speed there), ease `0..2` (linear, smooth, step) in `pose[3]`; `1` move / set: time, speed in `pose[1..2]`, `pose[6]` `1` merges a drag; `2` ease in `pose[1]`; `3` delete; `4` reset to a constant 1.0x; then zeros. One Undo step each; published back in the DLYTME01 block |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -1323,6 +1324,37 @@ clears it on a wrong magic / ABI or when the session closes. The Anim dock's
 waveform drawer prefers it (linear interpolation when zoomed past one bin per
 pixel, max-pooled peaks and averaged RMS when zoomed out) and falls back to
 `DLYAUD01`'s 256 peaks (with a `0.62 * peak` core) while it is absent.
+
+## Shot timing block (DLYTME01)
+
+`DLYTME01` (1,200 bytes, ABI 1) lives in the Anim waveform page's free tail
+at `kEditorAnimWaveOffset + 4,608 = 2,273,792` (after `DLYWAV01` at +0 and
+`DLYPFX01` at +4,352; `dolly/shot_timing.py`,
+`native/include/dolly_shot_timing.hpp`), so the mapping size does not change.
+It carries every cut strip's incoming blend and the shot's speed curve keys
+for the Anim dock's Cuts lane, the Curves dock's Speed group and the Stage
+Anim dock clock.
+
+- **Header (`48` bytes, `<8s6I2d`):** magic `DLYTME01`, seqlock `sequence`,
+  `abi = 1`, `cut_count` (equals `DLYCUT01`'s), `key_count` (`<= 64`),
+  `flags` (`0`), `reserved` (`0`), `shot_duration` (`Project.duration`),
+  `out_duration` (output seconds at 1x; `shot_duration` without keys).
+- **Blends (`32 x 12` bytes at +48, `<2fI`):** `blend_s` (authored,
+  `0..5`), `effective_s` (the seconds that play, `Project.master_blends`;
+  `0` when the cut stays hard: an attach key, a span that does not start at
+  the cut, or a strip too short), `ease` (`0..3`).
+- **Keys (`64 x 12` bytes at +432, `<2fI`):** `time_s`, `speed`
+  (`0.05..4`), `ease` (`0..2`), times at least `0.01` s apart.
+- **Validation:** a wrong magic or ABI, an odd sequence, non-zero flags or
+  reserved, more than 32 cuts or 64 keys, a blend above 5 s or with
+  `effective_s > blend_s`, an unknown ease, keys out of order or out of
+  range, or a negative duration reject the block whole.
+- `DLYCUT01` and `DLYTME01` are published one after the other, not
+  atomically: a dock uses the blends only while both cut counts agree.
+
+The camera path itself receives the curve in the shot (`DLYSHOT5` with a
+`DLYSPD01` block: `<8s2I2d>` header then `<5d>` pieces, gain baked in);
+`DLYTME01` is only the docks' copy of the authored keys.
 
 ## Stage Collab presence block (DLYPER01)
 

@@ -423,18 +423,20 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-46], "scene_anim_cut")
-        self.assertEqual(names[-45], "set_stage_map_events")
-        self.assertEqual(names[-44], "set_video_sfx_ref")
+        self.assertEqual(names[-47], "scene_anim_cut")
+        self.assertEqual(names[-46], "set_stage_map_events")
+        self.assertEqual(names[-45], "set_video_sfx_ref")
         # Stage Collab (218), Exposure / Plate (219..222), Post-FX (223..228), the
-        # live FX filter (229..232) and the demo loop workspace (233..241) are appended last.
+        # live FX filter (229..232), the demo loop workspace (233..241) and the
+        # speed curve (242) are appended last.
         self.assertEqual(names[218:219], editor_wire.COLLAB_ACTIONS)
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[219:223], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
         self.assertEqual(names[223:229], editor_wire.POST_FX_ACTIONS)
         self.assertEqual(names[229:233], editor_wire.FX_FILTER_ACTIONS)
         self.assertEqual(names[233:242], editor_wire.DEMO_WORKSPACE_ACTIONS)
-        self.assertEqual(len(names), 242)
+        self.assertEqual(names[242], "scene_anim_speed")
+        self.assertEqual(len(names), 243)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],

@@ -171,7 +171,9 @@ CLOSE_RATE_LIMITED = 4008
 # stand alone. The room accepts any key (1..256 chars); Dolly only writes these.
 ID_NAMESPACES = ("scene", "rig", "anim_strip", "anim_pose", "anim_move", "anim_fx",
                  "anim_cut", "anim_marker", "cam", "weather", "atmo", "post_fx", "fx_filter")
-EXACT_KEYS = ("anim_meta", "anim_cinema", "stage:meta", "stage:timeline_push")
+# ``anim_speed``: the shot's whole speed curve (``{"keys": [...]}``), last
+# writer wins on the whole curve so two peers never merge into one neither made.
+EXACT_KEYS = ("anim_meta", "anim_cinema", "anim_speed", "stage:meta", "stage:timeline_push")
 WEATHER_FIELDS = ("preset", "quality", "intensity", "wind", "precip", "ground", "lens")
 ATMO_FIELDS = ("fog_color", "fog_opacity", "fog_start", "fog_end", "fog_clear_indoors",
                "sky_kind", "sky_index", "sky_path", "sky_yaw", "sky_exposure", "sky_tint")
@@ -189,6 +191,7 @@ TIMELINE_KINDS = {"strip": "anim_strip", "pose": "anim_pose", "move": "anim_move
                   "cam": "cam", "cut": "anim_cut"}
 TIMELINE_META = "meta"
 TIMELINE_CINEMA = "cinema"
+TIMELINE_SPEED = "speed"
 _TIMELINE_LEGACY = {legacy: kind for kind, legacy in TIMELINE_KINDS.items()}
 _TIMELINE_KEY = re.compile(r"^tl:([1-9][0-9]{0,15}):([a-z]+)(?::(.+))?$", re.S)
 # Playhead / duration range carried in presence (one day).
@@ -350,7 +353,8 @@ def is_valid_key(key: Any) -> bool:
 
 def split_timeline_key(key: Any) -> tuple[int, str] | None:
     """``"tl:5:strip:x"`` -> ``(5, "anim_strip:x")``, ``"tl:5:meta"`` -> ``(5, "anim_meta")``,
-    ``"tl:5:cinema"`` -> ``(5, "anim_cinema")``; else None."""
+    ``"tl:5:cinema"`` -> ``(5, "anim_cinema")``, ``"tl:5:speed"`` -> ``(5, "anim_speed")``;
+    else None."""
     if not isinstance(key, str):
         return None
     match = _TIMELINE_KEY.match(key)
@@ -364,6 +368,8 @@ def split_timeline_key(key: Any) -> tuple[int, str] | None:
         return (owner, "anim_meta") if ident is None else None
     if kind == TIMELINE_CINEMA:
         return (owner, "anim_cinema") if ident is None else None
+    if kind == TIMELINE_SPEED:
+        return (owner, "anim_speed") if ident is None else None
     legacy = TIMELINE_KINDS.get(kind)
     if legacy is None or not ident or any(ord(c) < 0x20 for c in ident):
         return None
@@ -376,6 +382,8 @@ def timeline_key(owner: int, legacy_key: str) -> str | None:
         return f"{TIMELINE_NAMESPACE}:{int(owner)}:{TIMELINE_META}"
     if legacy_key == "anim_cinema":
         return f"{TIMELINE_NAMESPACE}:{int(owner)}:{TIMELINE_CINEMA}"
+    if legacy_key == "anim_speed":
+        return f"{TIMELINE_NAMESPACE}:{int(owner)}:{TIMELINE_SPEED}"
     namespace, sep, ident = legacy_key.partition(":")
     kind = _TIMELINE_LEGACY.get(namespace)
     if not sep or kind is None:

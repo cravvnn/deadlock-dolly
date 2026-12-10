@@ -100,6 +100,9 @@ std::uint32_t gFxFilterSequence = 0;
 std::shared_ptr<const demo_workspace_wire::Snapshot> gDemoWorkspaceSnapshot;
 std::uint32_t gDemoWorkspaceSequence = 0;
 std::uint32_t gCameraCutsSequence = 0;
+// DLYTME01: cut blends and the speed curve (the Anim waveform page's tail).
+std::shared_ptr<const shot_timing::Config> gShotTimingConfig;
+std::uint32_t gShotTimingSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
 std::shared_ptr<const EditorReplayEvents> gReplayEvents;
@@ -1252,6 +1255,16 @@ std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcep
         return {};
     return config;
 }
+std::shared_ptr<const shot_timing::Config> editor_shot_timing_snapshot() noexcept {
+    auto config = std::atomic_load(&gShotTimingConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
+void editor_set_shot_timing_snapshot_for_test(
+    std::shared_ptr<const shot_timing::Config> snapshot) noexcept {
+    std::atomic_store(&gShotTimingConfig, std::move(snapshot));
+}
 std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexcept {
     auto config = std::atomic_load(&gAnimAudioConfig);
     if (!config || !gConnected.load())
@@ -1691,6 +1704,15 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          editor_recording_locks_cameras(editor_recording_status().state) || !pose_override ||
          !camera_cuts::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimCamera),
                                     value, pose_override->data())))
+        return false;
+    // Speed curve keys (242): the key index in `value`, the op, time, speed
+    // and ease in the pose; same gate as the cut switcher.
+    const bool speed_action = action == EditorAction::SceneAnimSpeed;
+    if (speed_action &&
+        (!state.ready || state.busy || state.playing || state.attach_preview ||
+         state.renderlock_exporting ||
+         editor_recording_locks_cameras(editor_recording_status().state) || !pose_override ||
+         !speed_curve::valid_action(value, pose_override->data())))
         return false;
     // Anim clipboard (208): the op in `value`; a stage carries the kind, a
     // chunk base and five 48-bit index masks, paste / duplicate the playhead.
@@ -3067,6 +3089,39 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYTME01: cut blends and the speed curve keys (Cuts lane wedges,
+            // the Curves dock's Speed group and the Stage Anim dock clock).
+            {
+                auto* timing_source = memory + shot_timing::kWireOffset;
+                auto* timing_sequence = reinterpret_cast<volatile LONG*>(timing_source + 8);
+                const LONG timing_first = InterlockedCompareExchange(timing_sequence, 0, 0);
+                if (!(timing_first & 1) && timing_first &&
+                    std::uint32_t(timing_first) != gShotTimingSequence) {
+                    try {
+                        auto raw = std::make_unique<shot_timing::WireBlock>();
+                        std::memcpy(raw.get(), timing_source, sizeof(shot_timing::WireBlock));
+                        MemoryBarrier();
+                        if (timing_first == InterlockedCompareExchange(timing_sequence, 0, 0)) {
+                            gShotTimingSequence = std::uint32_t(timing_first);
+                            auto timing = std::make_shared<shot_timing::Config>();
+                            if (shot_timing::decode(*raw, *timing)) {
+                                std::atomic_store(&gShotTimingConfig,
+                                                  std::shared_ptr<const shot_timing::Config>(timing));
+                                scene_sandbox_runtime::submit_speed_curve(
+                                    timing->keys.empty()
+                                        ? std::shared_ptr<const speed_curve::Map>{}
+                                        : std::make_shared<const speed_curve::Map>(timing->map()));
+                                anim_changed = true;
+                            } else {
+                                std::atomic_store(&gShotTimingConfig,
+                                                  std::shared_ptr<const shot_timing::Config>{});
+                                scene_sandbox_runtime::submit_speed_curve({});
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             // DLYAUD01: the Anim audio track, markers and Face bar (dock only)
             // in the sandbox page's tail.
             {
@@ -3409,6 +3464,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::atomic_store(&gStageFxConfig, std::shared_ptr<const stage_fx::Config>{});
             gStageFxSequence = 0;
             std::atomic_store(&gCameraCutsConfig, std::shared_ptr<const camera_cuts::Config>{});
+            std::atomic_store(&gShotTimingConfig, std::shared_ptr<const shot_timing::Config>{});
+            scene_sandbox_runtime::submit_speed_curve({});
+            gShotTimingSequence = 0;
             std::atomic_store(&gAnimAudioConfig, std::shared_ptr<const EditorAnimAudioConfig>{});
             gAnimAudioSequence = 0;
             std::atomic_store(&gAnimWaveConfig, std::shared_ptr<const EditorAnimWaveConfig>{});

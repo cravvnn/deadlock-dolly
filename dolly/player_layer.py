@@ -158,7 +158,11 @@ def reference_frame_count(color_path: Path, fps: int) -> int:
 
 
 def validate_engine_rate(fps: int, speed: float) -> float:
-    """Refuse a Players fixed-step clock the native capture cannot sustain."""
+    """Refuse a Players fixed-step clock the native capture cannot sustain.
+
+    A speed-curve shot passes its slowest effective speed
+    (``speed_curve.SpeedMap.min_speed``), the fastest engine clock it asks for.
+    """
     if type(fps) is not int or fps not in (30, 60, 120, 300, 600):
         raise RuntimeError("The Players layer needs a supported video FPS.")
     if not math.isfinite(speed) or not .05 <= speed <= 4:

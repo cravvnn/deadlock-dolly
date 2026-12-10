@@ -64,13 +64,18 @@ def format_duration(seconds: float) -> str:
     return f"{seconds:.1f} s" if seconds < 60 else demo_workspace.format_time(seconds)
 
 
-def range_export_window(source, *, in_tick, out_tick, tick_rate, start_tick=None, duration=None):
+def range_export_window(source, *, in_tick, out_tick, tick_rate, start_tick=None, duration=None,
+                        speed_map=None):
     """What "Use In/Out range" records for a camera ``source``.
 
     ``source`` is ``"pov"`` (Player POV), ``"bone"`` (a single attached camera)
     or ``"path"`` (the shot's camera path). Returns a dict with ``ok`` and
     either ``reason`` or the window: ``start_tick`` / ``seconds`` for POV and
-    bone takes, ``t0`` / ``t1`` (shot seconds) for a camera path.
+    bone takes, ``t0`` / ``t1`` (shot seconds) for a camera path. A camera
+    path with a speed curve (``speed_map``, ``dolly.speed_curve``) also gets
+    ``out_seconds``, the window's output length ``out_time(t1) -
+    out_time(t0)``; ``seconds`` stays shot (replay) seconds, so the replay
+    tick bounds remain ``[in_tick, out_tick]``.
     """
     if in_tick is None or out_tick is None or out_tick - in_tick < demo_workspace.MIN_LOOP_TICKS:
         return {"ok": False, "reason": "Set In ([) and Out (]) first."}
@@ -91,7 +96,10 @@ def range_export_window(source, *, in_tick, out_tick, tick_rate, start_tick=None
     t1 = min(max((out_tick - start_tick) / rate, 0.0), total)
     if t1 - t0 < POV_MIN_SECONDS:
         return {"ok": False, "reason": "The In/Out range does not overlap this shot."}
-    return {"ok": True, "t0": t0, "t1": t1, "seconds": t1 - t0}
+    plan = {"ok": True, "t0": t0, "t1": t1, "seconds": t1 - t0}
+    if speed_map is not None:
+        plan["out_seconds"] = speed_map.out_time(t1) - speed_map.out_time(t0)
+    return plan
 
 
 class DemoWorkspaceMixin:

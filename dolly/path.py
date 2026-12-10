@@ -85,7 +85,11 @@ POST_FX_FORMAT_VERSION = 24
 # paths; a solo is a session preview and is never saved). Written only while
 # something is hidden, so every other shot keeps its older version and bytes.
 FX_FILTER_FORMAT_VERSION = 25
-LATEST_FORMAT_VERSION = FX_FILTER_FORMAT_VERSION
+# Blended camera cuts (CameraCut.blend_s) and the keyframed speed curve
+# (Project.speed_keys, dolly.speed_curve). Written only while a cut has a blend
+# or the curve has a key, so every other shot keeps its older version and bytes.
+SPEED_BLEND_FORMAT_VERSION = 26
+LATEST_FORMAT_VERSION = SPEED_BLEND_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -827,6 +831,27 @@ CUT_TIME_LIMIT = 86400.0
 # cut, so the native path (which needs connected segments) switches with one
 # step segment and never blends two cameras.
 CUT_HOLD = 1e-6
+# A cut's incoming blend (CameraCut.blend_s): the cut fades in from the
+# outgoing camera over [start_s, start_s + blend_s], inside its own strip.
+BLEND_MAX = 5.0
+BLEND_EASES = ("linear", "smooth", "ease_in", "ease_out")   # wire ids 0..3
+# Speed curve (Project.speed_keys): shot seconds per output second.
+SPEED_MIN, SPEED_MAX = 0.05, 4.0
+SPEED_EASES = ("linear", "smooth", "step")                  # wire ids 0..2
+MAX_SPEED_KEYS = 64
+SPEED_KEY_GAP = 0.01
+
+
+def blend_weight(ease: str, u: float) -> float:
+    """The incoming camera's weight ``w(u)`` of a cut blend, ``u`` in [0, 1]."""
+    u = min(1.0, max(0.0, u))
+    if ease == "linear":
+        return u
+    if ease == "ease_in":
+        return u * u
+    if ease == "ease_out":
+        return 1.0 - (1.0 - u) * (1.0 - u)
+    return u * u * (3.0 - 2.0 * u)
 
 
 def default_camera_name(cam_id: int) -> str:
@@ -842,10 +867,17 @@ class ShotCamera:
 
 @dataclass(frozen=True)
 class CameraCut:
-    """One cut strip: ``cam_id`` owns ``[start_s, start_s + duration_s]``."""
+    """One cut strip: ``cam_id`` owns ``[start_s, start_s + duration_s]``.
+
+    ``blend_s`` > 0 blends in from the outgoing camera over the strip's first
+    ``blend_s`` seconds (``blend_ease`` shapes it); 0 is a hard cut, whose ease
+    is always ``"smooth"`` so an unblended cut equals one from an older shot.
+    """
     cam_id: int
     start_s: float
     duration_s: float
+    blend_s: float = 0.0
+    blend_ease: str = "smooth"
 
     @property
     def end_s(self) -> float:
@@ -869,7 +901,8 @@ def validate_camera_name(name: Any) -> str:
 
 
 def _cut_dict(cut: CameraCut) -> dict[str, Any]:
-    return {"cam_id": cut.cam_id, "start_s": cut.start_s, "duration_s": cut.duration_s}
+    return {"cam_id": cut.cam_id, "start_s": cut.start_s, "duration_s": cut.duration_s,
+            **({"blend_s": cut.blend_s, "blend_ease": cut.blend_ease} if cut.blend_s > 0 else {})}
 
 
 def _validate_cuts(cuts: Any, ids: Iterable[int]) -> None:
@@ -890,6 +923,11 @@ def _validate_cuts(cuts: Any, ids: Iterable[int]) -> None:
         if start < previous_end - 1e-9:
             raise ValueError("Camera cuts must be sorted and must not overlap")
         previous_end = start + length
+        blend = _finite(cut.blend_s, f"Camera cut {index} blend")
+        if not 0 <= blend <= min(BLEND_MAX, length) + 1e-9:
+            raise ValueError(f"Camera cut {index} blend must be 0 to {BLEND_MAX:g} s and fit "
+                             "inside its strip")
+        _choice(cut.blend_ease, BLEND_EASES, f"Camera cut {index} blend ease")
 
 
 def _parse_cameras(raw: Any, version: int) -> list[ShotCamera]:
@@ -907,16 +945,64 @@ def _parse_cameras(raw: Any, version: int) -> list[ShotCamera]:
     return cameras
 
 
-def _parse_cuts(raw: Any) -> list[CameraCut]:
+def _parse_cuts(raw: Any, version: int = 0) -> list[CameraCut]:
     cuts = []
+    members = ("cam_id", "start_s", "duration_s")
+    if version >= SPEED_BLEND_FORMAT_VERSION:
+        members += ("blend_s", "blend_ease")
     for index, item in enumerate(_array(raw, "Camera cuts")):
         entry = _object(item, f"Camera cut {index}")
-        _members(entry, ("cam_id", "start_s", "duration_s"), "camera cut")
+        _members(entry, members, "camera cut")
         try:
-            cuts.append(CameraCut(entry["cam_id"], entry["start_s"], entry["duration_s"]))
+            cuts.append(CameraCut(entry["cam_id"], entry["start_s"], entry["duration_s"],
+                                  entry.get("blend_s", 0.0), entry.get("blend_ease", "smooth")))
         except KeyError as exc:
             raise ValueError(f"Camera cut {index} is missing required fields") from exc
     return cuts
+
+
+@dataclass(frozen=True)
+class SpeedKey:
+    """One key of the shot's speed curve: ``speed`` shot seconds per output
+    second at shot time ``time_s``; ``ease`` shapes the segment to the next key."""
+    time_s: float
+    speed: float
+    ease: str = "smooth"
+
+
+def _speed_key_dict(key: SpeedKey) -> dict[str, Any]:
+    return {"time_s": key.time_s, "speed": key.speed, "ease": key.ease}
+
+
+def _validate_speed_keys(keys: Any) -> None:
+    if not isinstance(keys, list) or len(keys) > MAX_SPEED_KEYS:
+        raise ValueError(f"A shot holds at most {MAX_SPEED_KEYS} speed keys")
+    previous = -math.inf
+    for index, key in enumerate(keys):
+        if not isinstance(key, SpeedKey):
+            raise ValueError(f"Speed key {index} must be a SpeedKey")
+        time = _finite(key.time_s, f"Speed key {index} time")
+        if not 0 <= time <= CUT_TIME_LIMIT:
+            raise ValueError(f"Speed key {index} must be at 0 s or later")
+        if time < previous + SPEED_KEY_GAP - 1e-9:
+            raise ValueError(f"Speed keys must be sorted and at least {SPEED_KEY_GAP:g} s apart")
+        previous = time
+        speed = _finite(key.speed, f"Speed key {index} speed")
+        if not SPEED_MIN - 1e-9 <= speed <= SPEED_MAX + 1e-9:
+            raise ValueError(f"Speed key {index} must be {SPEED_MIN:g}x to {SPEED_MAX:g}x")
+        _choice(key.ease, SPEED_EASES, f"Speed key {index} ease")
+
+
+def _parse_speed_keys(raw: Any) -> list[SpeedKey]:
+    keys = []
+    for index, item in enumerate(_array(raw, "Speed keys")):
+        entry = _object(item, f"Speed key {index}")
+        _members(entry, ("time_s", "speed", "ease"), "speed key")
+        try:
+            keys.append(SpeedKey(entry["time_s"], entry["speed"], entry["ease"]))
+        except KeyError as exc:
+            raise ValueError(f"Speed key {index} is missing required fields") from exc
+    return keys
 
 
 @dataclass(frozen=True)
@@ -1004,6 +1090,8 @@ class Project:
     camera_cuts: list[CameraCut] = field(default_factory=list)
     # The camera being edited; its keys are ``keyframes``.
     active_camera_id: int = 0
+    # Speed curve over shot time (dolly.speed_curve); [] plays at a constant 1.0x.
+    speed_keys: list[SpeedKey] = field(default_factory=list)
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -1090,6 +1178,7 @@ class Project:
             raise ValueError("The shot's FX filter is invalid")
         self.fx_filter.validate()
         self._validate_cameras()
+        _validate_speed_keys(self.speed_keys)
 
     def _validate_keyframes(self) -> None:
         """Validate ``keyframes`` (the camera being edited)."""
@@ -1216,7 +1305,7 @@ class Project:
     def camera_view(self, cam_id: int) -> "Project":
         """A single-camera shot evaluating only ``cam_id`` (shared settings)."""
         return replace(self, keyframes=list(self.camera_keys(cam_id)), cameras=[],
-                       camera_cuts=[], active_camera_id=0)
+                       camera_cuts=[], active_camera_id=0, speed_keys=[])
 
     def with_active_camera(self, cam_id: int) -> "Project":
         """A copy editing ``cam_id``: its keys move into ``keyframes``."""
@@ -1320,6 +1409,116 @@ class Project:
             return index, cam, end - CUT_HOLD + offset
         return index, cam, time + offset
 
+    def master_blends(self) -> list[tuple[int, float, float, str, int, float]]:
+        """(span index, begin, end, ease, outgoing camera, outgoing offset) of
+        every cut blend that plays, in span order.
+
+        A span that starts exactly where a cut strip with ``blend_s > 0``
+        starts blends in from the previous span's camera over
+        ``[begin, begin + min(blend_s, strip length)]``. A strip at 0 s, one
+        merged with the previous span, or a blend touching a camera with
+        attach keys stays a hard cut.
+        """
+        spans = self.master_spans()
+        if len(spans) < 2:
+            return []
+        starts = {cut.start_s: cut for cut in self.camera_cuts if cut.blend_s > 0}
+        if not starts:
+            return []
+        attached: dict[int, bool] = {}
+
+        def has_attach(cam: int) -> bool:
+            if cam not in attached:
+                attached[cam] = any(key.source == "attach" for key in self.camera_keys(cam))
+            return attached[cam]
+
+        blends = []
+        for index in range(1, len(spans)):
+            begin, _finish, cam, _offset = spans[index]
+            cut = starts.get(begin)
+            if cut is None:
+                continue
+            out_cam, out_offset = spans[index - 1][2], spans[index - 1][3]
+            if has_attach(out_cam) or has_attach(cam):
+                continue
+            end = begin + min(cut.blend_s, cut.duration_s)
+            if end - begin <= 4 * CUT_HOLD:
+                continue
+            blends.append((index, begin, end, cut.blend_ease, out_cam, out_offset))
+        return blends
+
+    def master_pose(self, time: float, cache: dict | None = None) -> dict[str, float]:
+        """The cut-assembled, blended camera fields at ``time`` (no cvars and
+        no validation; the caller validated the shot).
+
+        ``cache`` (optional, reused across calls of one sampling pass) keeps
+        each camera's prepared channel tables and the span / blend layout.
+        """
+        if cache is None:
+            cache = {}
+        if not self.camera_cuts:
+            if not self.keyframes:
+                raise ValueError("Add a camera keyframe before evaluating the shot")
+            fields = CAMERA_FIELDS + (("lens_scale",) if any(
+                key.lens_scale is not None for key in self.keyframes) else ())
+            return {name: self._master_channel(cache, self.active_camera_id, name, time)
+                    for name in fields}
+        if "spans" not in cache:
+            cache["spans"] = self.master_spans()
+            cache["blends"] = {blend[0]: blend for blend in self.master_blends()}
+        spans = cache["spans"]
+        fields = CAMERA_FIELDS + (("lens_scale",) if self.master_has_lens() else ())
+        if not spans:
+            raise ValueError("Add a camera keyframe before evaluating the shot")
+        index = max(0, bisect_right([span[0] for span in spans], time) - 1)
+        _begin, end, cam, offset = spans[index]
+        if index + 1 < len(spans) and time > end - CUT_HOLD:
+            time = end - CUT_HOLD
+        blend = cache["blends"].get(index)
+        if blend is None or not blend[1] <= time < blend[2]:
+            return {name: self._master_channel(cache, cam, name, time + offset)
+                    for name in fields}
+        return {name: self.blend_value(cache, blend, cam, offset, name, time)
+                for name in fields}
+
+    def blend_value(self, cache: dict, blend: tuple, cam: int, offset: float, name: str,
+                    time: float) -> float:
+        """Channel ``name`` of cut blend ``blend`` (a :meth:`master_blends` row)
+        into camera ``cam`` at ``offset``, at shot time ``time``.
+
+        The outgoing camera keeps playing its own timeline; yaw and roll take
+        the shortest way with the 360-degree branch fixed at the blend start,
+        so the value is continuous across the window and equals the incoming
+        camera's own value at the blend end.
+        """
+        index, a, b, ease, out_cam, out_offset = blend
+        weight = blend_weight(ease, (time - a) / (b - a))
+        outgoing = self._master_channel(cache, out_cam, name, time + out_offset)
+        incoming = self._master_channel(cache, cam, name, time + offset)
+        if name in ("yaw", "roll"):
+            branch = cache.get(("branch", index, name))
+            if branch is None:
+                branch = math.floor((self._master_channel(cache, out_cam, name, a + out_offset)
+                                     - self._master_channel(cache, cam, name, a + offset)
+                                     + 180.0) / 360.0)
+                cache[("branch", index, name)] = branch
+            outgoing -= 360.0 * branch
+        return outgoing + weight * (incoming - outgoing)
+
+    def _master_channel(self, cache: dict, cam: int, name: str, at: float) -> float:
+        """One camera's channel at its own time ``at`` (cached tables)."""
+        key = ("channel", cam, name)
+        samples = cache.get(key)
+        if samples is None:
+            view = self if not self.camera_cuts and cam == self.active_camera_id \
+                else self.camera_view(cam)
+            if name == "lens_scale" and not any(k.lens_scale is not None for k in view.keyframes):
+                samples = float(channel_value(view.keyframes[0], "lens_scale"))
+            else:
+                samples = view._camera_channel_samples(name)
+            cache[key] = samples
+        return samples if isinstance(samples, float) else samples.evaluate(at)
+
     def master_camera_at(self, time: float) -> tuple[int, float]:
         """``(camera, evaluation time)`` of the cut-assembled camera at ``time``
         (the camera's own time; see :meth:`master_locate`)."""
@@ -1418,15 +1617,26 @@ class Project:
                 raise ValueError(f"{camera.name}: {exc}") from exc
             cameras.append(replace(camera, keyframes=view.keyframes))
         cuts = [CameraCut(cut.cam_id, round(cut.start_s * factor, 4) + 0.0,
-                          max(CUT_MIN, round(cut.duration_s * factor, 4)))
+                          max(CUT_MIN, round(cut.duration_s * factor, 4)),
+                          round(cut.blend_s * factor, 4) + 0.0, cut.blend_ease)
                 for cut in self.camera_cuts]
         for index in range(1, len(cuts)):
             previous = cuts[index - 1]
             if cuts[index].start_s < previous.end_s:
                 cuts[index - 1] = replace(previous, duration_s=round(
                     cuts[index].start_s - previous.start_s, 4))
+        for index, cut in enumerate(cuts):
+            blend = min(cut.blend_s, BLEND_MAX, cut.duration_s)
+            cuts[index] = replace(cut, blend_s=blend,
+                                  blend_ease=cut.blend_ease if blend > 0 else "smooth")
+        speed_keys: list[SpeedKey] = []
+        for key in self.speed_keys:
+            moved = replace(key, time_s=min(CUT_TIME_LIMIT, round(key.time_s * factor, 4) + 0.0))
+            if speed_keys and moved.time_s < speed_keys[-1].time_s + SPEED_KEY_GAP - 1e-9:
+                continue
+            speed_keys.append(moved)
         replace(self, keyframes=keys, tracks=tracks, tick_rate=rate, anim_timeline=anim,
-                cameras=cameras, camera_cuts=cuts).validate()
+                cameras=cameras, camera_cuts=cuts, speed_keys=speed_keys).validate()
         for key, retimed in zip(self.keyframes, keys):
             key.time, key.tangents, key.source_blend = retimed.time, retimed.tangents, retimed.source_blend
         for track, retimed in zip(self.tracks, tracks):
@@ -1435,6 +1645,7 @@ class Project:
         self.anim_timeline = anim
         self.cameras = cameras
         self.camera_cuts = cuts
+        self.speed_keys = speed_keys
         self.tick_rate = rate
 
     def camera_channel_samples(self, name: str) -> CameraChannelSamples:
@@ -1608,14 +1819,7 @@ class Project:
 
     def _evaluate_master(self, time: float) -> dict[str, Any]:
         """The cut-assembled camera of an already validated shot at ``time``."""
-        cam, at = self.master_camera_at(time)
-        view = self.camera_view(cam)
-        result: dict[str, Any] = {name: view._camera_channel_samples(name).evaluate(at)
-                                  for name in CAMERA_FIELDS}
-        if self.master_has_lens():
-            result["lens_scale"] = (view._camera_channel_samples("lens_scale").evaluate(at)
-                                    if any(k.lens_scale is not None for k in view.keyframes)
-                                    else channel_value(view.keyframes[0], "lens_scale"))
+        result: dict[str, Any] = self.master_pose(time)
         result["cvars"] = self._evaluate_cvars(time)
         return result
 
@@ -1722,6 +1926,10 @@ class Project:
         if fx_filter_used:
             version = FX_FILTER_FORMAT_VERSION
             particles_used = True
+        timing_used = bool(self.speed_keys) or any(cut.blend_s > 0 for cut in self.camera_cuts)
+        if timing_used:
+            version = SPEED_BLEND_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1743,6 +1951,8 @@ class Project:
             **({"cinema": self.cinema.to_dict()} if cinema_used else {}),
             **({"post_fx": self.post_fx.to_dict()} if post_fx_used else {}),
             **({"fx_filter": self.fx_filter.saved.to_dict()} if fx_filter_used else {}),
+            **({"speed_keys": [_speed_key_dict(key) for key in self.speed_keys]}
+               if self.speed_keys else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -1812,6 +2022,8 @@ class Project:
             allowed += ("post_fx",)
         if version >= FX_FILTER_FORMAT_VERSION:
             allowed += ("fx_filter",)
+        if version >= SPEED_BLEND_FORMAT_VERSION:
+            allowed += ("speed_keys",)
         _members(obj, allowed, "project")
         keyframes = _parse_keyframes(obj.get("keyframes", []), version)
         tracks: list[CvarTrack] = []
@@ -1865,7 +2077,8 @@ class Project:
                       fx_filter=(FxFilter.from_dict(obj["fx_filter"])
                                  if "fx_filter" in obj else FX_FILTER_DEFAULT))
         cameras = _parse_cameras(obj.get("cameras", []), version)
-        cuts = _parse_cuts(obj.get("camera_cuts", []))
+        cuts = _parse_cuts(obj.get("camera_cuts", []), version)
+        project.speed_keys = _parse_speed_keys(obj.get("speed_keys", []))
         active = obj.get("active_camera", 0)
         if cameras or cuts or "active_camera" in obj:
             project.cameras = cameras

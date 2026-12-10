@@ -254,8 +254,19 @@ class WireTests(unittest.TestCase):
         self.assertFalse(ok(1, 0, [2, 8, 0, 0, 0, 0, 0]))
         self.assertTrue(ok(1, 31, [4, 0, 0, 0, 0, 0, 0]))
         self.assertFalse(ok(1, 32, [4, 0, 0, 0, 0, 0, 0]))
-        self.assertFalse(ok(1, 0, [5, 0, 0, 0, 0, 0, 0]))
+        self.assertFalse(ok(1, 0, [6, 0, 0, 0, 0, 0, 0]))
         self.assertFalse(ok(1, 0.5, [4, 0, 0, 0, 0, 0, 0]))
+        # Blend (op 5): seconds 0..5, ease id 0..3, optional merge flag.
+        self.assertEqual((camera_cuts.CUT_BLEND, camera_cuts.CUT_OPS), (5, 6))
+        self.assertTrue(ok(1, 0, [5, 0, 0, 0, 0, 0, 0]))
+        self.assertTrue(ok(1, 31, [5, 0.5, 1, 0, 0, 0, 0]))
+        self.assertTrue(ok(1, 0, [5, 5.0, 3, 0, 0, 0, 1]))
+        self.assertFalse(ok(1, 0, [5, 5.01, 1, 0, 0, 0, 0]))
+        self.assertFalse(ok(1, 0, [5, -0.1, 1, 0, 0, 0, 0]))
+        self.assertFalse(ok(1, 0, [5, 0.5, 4, 0, 0, 0, 0]))
+        self.assertFalse(ok(1, 0, [5, 0.5, 1.5, 0, 0, 0, 0]))
+        self.assertFalse(ok(1, 0, [5, 0.5, 1, 1, 0, 0, 0]))
+        self.assertFalse(ok(1, 0, [5, 0.5, 1, 0, 0, 0, 2]))
         self.assertFalse(ok(1, 0, [4, float("nan"), 0, 0, 0, 0, 0]))
         # Split: pose[2] = 1 + the second half's camera, 0 keeps it.
         self.assertTrue(ok(1, 0, [3, 2.5, 0, 0, 0, 0, 0]))
@@ -296,7 +307,7 @@ class WireTests(unittest.TestCase):
 
     def test_actions_are_appended_last(self):
         self.assertEqual(editor_wire.CAMERA_CUT_ACTIONS, ("scene_anim_camera", "scene_anim_cut"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-47:-45], editor_wire.CAMERA_CUT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-48:-46], editor_wire.CAMERA_CUT_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneAnimCamera) == 195", header)
         self.assertIn("SceneAnimCut) == 196", header)

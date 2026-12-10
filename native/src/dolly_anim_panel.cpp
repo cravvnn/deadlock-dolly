@@ -245,6 +245,7 @@ enum DragKind : int {
     DragCutMove,
     DragCutLeft,
     DragCutRight,
+    DragCutBlend,
     DragLoopIn,
     DragLoopOut,
     DragLoopMove,
@@ -411,6 +412,7 @@ const ImVec4 kFxViolet = t::Rgb(0x9B6BFF);
 const ImVec4 kFxAmber = t::Rgb(0xFFB547);
 constexpr float kFxPillX0 = kLockX0, kFxPillX1 = kLockX1;
 constexpr float kFxMinWidth = 6;  // the shortest strip drawn (design px)
+constexpr float kCutBlendHandleMin = 28;  // narrowest strip with a blend diamond
 // + Cut: the Cuts lane gutter pill, where the Camera lane keeps Cam.
 constexpr float kCutPillX0 = kLockX0, kCutPillX1 = kLockX1;
 constexpr const char* kCutPillSplitTip =
@@ -627,6 +629,21 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     static const camera_cuts::Config kDefaultCameras{};
     const camera_cuts::Config& cameras = cuts_published ? *cuts_published : kDefaultCameras;
     const std::size_t cut_count = cameras.cuts.size();
+    // Cut blends (DLYTME01): used only while its cut count matches DLYCUT01's
+    // (the two blocks are published one after the other).
+    const auto shot_timing_published = editor_shot_timing_snapshot();
+    const shot_timing::Config* timing =
+        shot_timing_published && shot_timing_published->cut_count == cut_count
+            ? shot_timing_published.get()
+            : nullptr;
+    // The camera a blended strip blends out of: the previous strip's when it
+    // ends at this strip's start, else Cam A (uncovered time plays Cam A).
+    auto blend_source = [&](std::size_t index) -> std::uint32_t {
+        if (index > 0 && index < cut_count &&
+            std::abs(cameras.cuts[index - 1].end() - double(cameras.cuts[index].start)) < 1e-4)
+            return cameras.cuts[index - 1].cam_id;
+        return 0u;
+    };
     // Anim audio (DLYAUD01): the shot's music / dialogue track, its beats
     // (timeline seconds) and named markers, and the Face activity bar.
     const auto audio = editor_anim_audio_snapshot();
@@ -727,6 +744,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                           !state.attach_preview && !state.renderlock_exporting &&
                           !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
+    // A read-only Stage Collab Viewer sees cut blends but gets no blend handle.
+    const auto collab_role = editor_collab_snapshot();
+    const bool blend_editable = editable && !(collab_role && collab_role->view_only());
     // Camera keys edit the shot itself: the panel must own the paused camera.
     const bool camera_editable =
         editable && camera_list_ok && state.owner == EditorOwner::Panel;
@@ -2194,7 +2214,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
 
     // What lies under the pointer: a key diamond, a clip edge or body.
     int hit_kind = 0, hit_index = -1;  // 1 strip, 2 pose key, 3 move key, 4 camera key
-    int hit_edge = 0;                  // -1 left, 1 right (strips)
+    int hit_edge = 0;                  // -1 left, 1 right (strips), 2 cut blend
     if (graph && lane_hit && lane_hit->kind == LaneCamera && mouse_x >= kTrackX - kDiamond &&
         mouse_x <= track_end) {
         float best = kDiamond + 2;
@@ -2322,7 +2342,18 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (mouse_x < x0 - 2 || mouse_x > x1 + 2)
                 continue;
             const float grab = std::min(kEdgeGrab, (x1 - x0) * .35f);
-            const int edge = mouse_x - x0 <= grab ? -1 : x1 - mouse_x <= grab ? 1 : 0;
+            int edge = mouse_x - x0 <= grab ? -1 : x1 - mouse_x <= grab ? 1 : 0;
+            // The blend diamond (edge 2): a 12 x 12 zone around its centre,
+            // winning over the left trim only past the grab width.
+            if (timing && blend_editable && x1 - x0 >= kCutBlendHandleMin && mouse_x - x0 > grab) {
+                const float xb = timing->blends[i].effective > 0
+                                     ? std::min(x1, x_of(double(cut.start) + double(timing->blends[i].blend)))
+                                     : x0;
+                const float hx = std::clamp(xb, x0 + 10.0f, x1 - 10.0f);
+                const float hy = lane_top(*lane_hit) + 6.0f;
+                if (std::abs(mouse_x - hx) <= 6.0f && std::abs(mouse_y - hy) <= 6.0f)
+                    edge = 2;
+            }
             if (hit_kind == 8 && hit_edge != 0 && edge == 0)
                 continue;
             hit_kind = 8;
@@ -2587,7 +2618,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             // moves the playhead there.
             const auto& cut = cameras.cuts[std::size_t(hit_index)];
             set_single_sel(8, hit_index);
-            anim_.drag = hit_edge < 0 ? DragCutLeft : hit_edge > 0 ? DragCutRight : DragCutMove;
+            anim_.drag = hit_edge == 2  ? DragCutBlend
+                         : hit_edge < 0 ? DragCutLeft
+                         : hit_edge > 0 ? DragCutRight
+                                        : DragCutMove;
+            anim_.cut_blend_draft =
+                timing ? timing->blends[std::size_t(hit_index)].blend : 0.0f;
             anim_.drag_index = hit_index;
             anim_.cut_origin_start = anim_.cut_draft_start = cut.start;
             anim_.cut_origin_length = anim_.cut_draft_length = cut.duration;
@@ -3043,6 +3079,38 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.drag = DragNone;
                 anim_.fx_drag_id = 0;
                 anim_.fx_drop_new_track = false;
+                anim_.drag_snap_active = false;
+            }
+            break;
+        }
+        case DragCutBlend: {
+            // The blend diamond: 0.01 s steps (Alt free) inside the strip, at
+            // most 5 s; under 0.02 s it snaps to a hard cut. One send on release.
+            const double start0 = double(anim_.cut_origin_start);
+            const double limit =
+                std::min(camera_cuts::kBlendMax, double(anim_.cut_origin_length));
+            double draft = std::clamp(snap(time_of(mouse.x)) - start0, 0.0, limit);
+            if (draft < 0.02)
+                draft = 0.0;
+            anim_.cut_blend_draft = float(draft);
+            if (anim_.moved)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            if (!held) {
+                const std::size_t index = std::size_t(std::max(anim_.drag_index, 0));
+                const bool same_cut = anim_.drag_index >= 0 && index < cut_count &&
+                                      cameras.cuts[index].start == anim_.cut_origin_start;
+                if (anim_.moved && same_cut && timing) {
+                    const auto& blend = timing->blends[index];
+                    const double rounded = std::round(draft * 10000.0) / 10000.0;
+                    if (std::abs(rounded - double(blend.blend)) > 1e-5) {
+                        CameraPose p{};
+                        p[0] = camera_cuts::kCutBlend;
+                        p[1] = rounded;
+                        p[2] = double(blend.blend > 0 ? blend.ease : 1u);
+                        d.send(EditorAction::SceneAnimCut, double(anim_.drag_index), &p);
+                    }
+                }
+                anim_.drag = DragNone;
                 anim_.drag_snap_active = false;
             }
             break;
@@ -3626,9 +3694,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         } else if (cut_menu) {
             const int index = anim_.menu_index;
             const auto& cut = cameras.cuts[std::size_t(index)];
-            char title[64];
-            std::snprintf(title, sizeof(title), "%s \xC2\xB7 %.2f - %.2f s",
-                          cameras.name(cut.cam_id), double(cut.start), cut.end());
+            const shot_timing::Blend cut_blend =
+                timing ? timing->blends[std::size_t(index)] : shot_timing::Blend{};
+            char title[96];
+            if (cut_blend.blend > 0)
+                std::snprintf(title, sizeof(title), "%s \xC2\xB7 %.2f - %.2f s \xC2\xB7 blend %.2f s",
+                              cameras.name(cut.cam_id), double(cut.start), cut.end(),
+                              double(cut_blend.blend));
+            else
+                std::snprintf(title, sizeof(title), "%s \xC2\xB7 %.2f - %.2f s",
+                              cameras.name(cut.cam_id), double(cut.start), cut.end());
             popup_header(title);
             ImGui::Separator();
             if (kara_begin_menu("Switch camera")) {
@@ -3642,6 +3717,42 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         p[1] = double(id);
                         d.send(EditorAction::SceneAnimCut, double(index), &p);
                     }
+                }
+                ImGui::EndMenu();
+            }
+            // The cut's incoming blend: a duration preset (a preset longer than
+            // the strip is disabled) and its ease (disabled on a hard cut).
+            if (kara_begin_menu("Blend", timing != nullptr && blend_editable)) {
+                auto send_blend = [&](double seconds, std::uint32_t ease) {
+                    CameraPose p{};
+                    p[0] = camera_cuts::kCutBlend;
+                    p[1] = std::round(seconds * 10000.0) / 10000.0;
+                    p[2] = double(ease);
+                    d.send(EditorAction::SceneAnimCut, double(index), &p);
+                };
+                const double current = double(cut_blend.blend);
+                const std::uint32_t ease = current > 0 ? cut_blend.ease : 1u;
+                if (kara_menu_item("Hard cut", current <= 0.005) && current > 0)
+                    send_blend(0.0, cut_blend.ease);
+                static constexpr struct {
+                    const char* label;
+                    double seconds;
+                } kPresets[] = {{"0.25 s", .25}, {"0.5 s", .5}, {"1.0 s", 1.0}, {"2.0 s", 2.0}};
+                for (const auto& preset : kPresets) {
+                    const bool on = std::abs(current - preset.seconds) < 0.005;
+                    if (kara_menu_item(preset.label, on,
+                                       preset.seconds <= double(cut.duration) + 1e-6) &&
+                        !on)
+                        send_blend(preset.seconds, ease);
+                }
+                ImGui::Separator();
+                static constexpr const char* kEaseNames[camera_cuts::kBlendEases] = {
+                    "Linear", "Smooth", "Ease in", "Ease out"};
+                for (std::uint32_t id = 0; id < camera_cuts::kBlendEases; ++id) {
+                    bool on = current > 0 && cut_blend.ease == id;
+                    if (kara_menu_toggle(kEaseNames[id], &on, current > 0) &&
+                        cut_blend.ease != id)
+                        send_blend(current, id);
                 }
                 ImGui::EndMenu();
             }
@@ -5631,6 +5742,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     anim_.cut_strips_drawn = 0;
     anim_.cut_cards_drawn = anim_.cut_thumbs_drawn = 0;
     anim_.rects[27] = ImVec4();
+    anim_.cut_blend_wedges_drawn = 0;
+    anim_.cut_blend_handle = ImVec4();
     const bool expanded_cards = anim_.cuts_expanded;
     if (cuts_lane) {
         const Lane* cuts_row = nullptr;
@@ -5659,6 +5772,28 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const ImVec2 lo = screen(x0, top + 2), hi = screen(x1, top + lane_h - 2);
             const bool edited = cut.cam_id == cameras.active;
             const char* name = cameras.name(cut.cam_id);
+            // The incoming blend: a wedge in the outgoing camera's colour over
+            // the seconds that play (the draft while its diamond is dragged).
+            const bool blend_drag = anim_.drag == DragCutBlend && anim_.drag_index == int(i);
+            const double blend_authored =
+                blend_drag ? double(anim_.cut_blend_draft)
+                           : (timing ? double(timing->blends[i].blend) : 0.0);
+            const double blend_shown =
+                blend_drag ? blend_authored : (timing ? double(timing->blends[i].effective) : 0.0);
+            const float xb = blend_shown > 0 ? std::min(x1, x_of(start + blend_shown)) : x0;
+            auto paint_wedge = [&] {
+                if (blend_shown <= 0 || xb <= x0)
+                    return;
+                const float bx = screen(xb, top).x;
+                dl->PushClipRect(lo, hi, true);
+                dl->AddTriangleFilled(ImVec2(lo.x, lo.y), ImVec2(bx, lo.y), ImVec2(lo.x, hi.y),
+                                      t::U32(t::Mix(t::bg_field, cut_color(blend_source(i)), .62f)));
+                const ImVec4 edge = t::text_primary;
+                dl->AddLine(ImVec2(lo.x, hi.y), ImVec2(bx, lo.y),
+                            t::U32(ImVec4(edge.x, edge.y, edge.z, .55f)), s);
+                dl->PopClipRect();
+                ++anim_.cut_blend_wedges_drawn;
+            };
             if (expanded_cards) {
                 // A camera card: Kara plate, a clean inset 2 px stripe in the
                 // camera's color, a cobalt edge on the active cut, the
@@ -5669,6 +5804,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                                    : over   ? .16f
                                                                             : .08f)),
                                   4 * s);
+                paint_wedge();
+                if (blend_shown > 0 && xb - x0 >= 48) {
+                    char blend_label[24];
+                    std::snprintf(blend_label, sizeof(blend_label), "%.2f s", blend_shown);
+                    k::PaintText(dl, k::Role::Small, blend_label,
+                                 screen(x0 + 6, top + lane_h - 2 - 16), 14, t::U32(t::text_muted));
+                }
                 dl->PushClipRect(lo, hi, true);
                 const float stripe_inset = std::min(4.0f * s, (hi.x - lo.x) * .25f);
                 dl->AddRectFilled(ImVec2(lo.x + stripe_inset, lo.y + 1.0f * s),
@@ -5701,6 +5843,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                 std::max(1.0f, s));
                     text_x = x0 + 5 + kCutThumbW + 7;
                 }
+                text_x = std::max(text_x, xb + 4);
                 const float tx_end = x1 - 5;
                 if (tx_end - text_x >= 18) {
                     k::PaintText(dl, k::Role::Label, name, screen(text_x, top + 6), 16,
@@ -5730,6 +5873,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                                    : over   ? .5f
                                                                             : .38f)),
                                   3 * s);
+                paint_wedge();
                 // Strips of the edited camera (whose diamonds the Camera lane
                 // shows) wear a brighter border.
                 dl->AddRect(ImVec2(lo.x + .5f, lo.y + .5f), ImVec2(hi.x - .5f, hi.y - .5f),
@@ -5744,7 +5888,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     dl->AddLine(ImVec2(lo.x + 3 * s, gy0), ImVec2(lo.x + 3 * s, gy1), grip, 1.5f * s);
                     dl->AddLine(ImVec2(hi.x - 3 * s, gy0), ImVec2(hi.x - 3 * s, gy1), grip, 1.5f * s);
                 }
-                const float tx0 = std::max(x0 + 6, kTrackX + 2), tx1 = x1 - 6;
+                const float tx0 = std::max({x0 + 6, xb + 4, kTrackX + 2}), tx1 = x1 - 6;
                 if (tx1 - tx0 >= k::TextWidth(name, k::Role::Small)) {
                     dl->PushClipRect(screen(tx0, top), screen(tx1, top + kCameraLane), true);
                     k::PaintText(dl, k::Role::Small, name,
@@ -5753,14 +5897,52 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     dl->PopClipRect();
                 }
             }
+            // The blend diamond: while the strip is hovered or selected (or
+            // its diamond is dragged), never for a Viewer or a narrow strip.
+            if (timing && blend_editable && x1 - x0 >= kCutBlendHandleMin &&
+                (over || selected || blend_drag)) {
+                const float hx = std::clamp(blend_shown > 0 || blend_drag
+                                                ? std::min(x1, x_of(start + blend_authored))
+                                                : x0,
+                                            x0 + 10.0f, x1 - 10.0f);
+                const ImVec2 c = screen(hx, top + 6);
+                const float r = 3.5f * s;
+                const bool hot = blend_drag || (over && hit_edge == 2);
+                const ImVec4 fill = hot                  ? t::accent_hover
+                                    : blend_authored > 0 ? t::text_primary
+                                                         : t::text_muted;
+                const ImVec2 q0(c.x, c.y - r), q1(c.x + r, c.y), q2(c.x, c.y + r),
+                    q3(c.x - r, c.y);
+                dl->AddQuadFilled(q0, q1, q2, q3, t::U32(fill));
+                dl->AddQuad(q0, q1, q2, q3, t::U32(t::bg_window), 1.0f);
+                if (anim_.cut_blend_handle.z <= anim_.cut_blend_handle.x)
+                    anim_.cut_blend_handle =
+                        ImVec4(c.x - 6 * s, c.y - 6 * s, c.x + 6 * s, c.y + 6 * s);
+            }
             if (anim_.cut_strips_drawn == 0)
                 anim_.rects[27] = ImVec4(lo.x, lo.y, hi.x, hi.y);
             ++anim_.cut_strips_drawn;
-            if (over && !anim_.moved) {
-                char tip[160];
-                std::snprintf(tip, sizeof(tip), "%s: %.2f s to %.2f s. Drag to move, edges trim, "
-                              "double-click to edit, right-click to switch.", name,
-                              double(cut.start), cut.end());
+            if (blend_drag && anim_.moved) {
+                char tip[32];
+                if (blend_authored > 0)
+                    std::snprintf(tip, sizeof(tip), "Blend %.2f s", blend_authored);
+                else
+                    std::snprintf(tip, sizeof(tip), "Hard cut");
+                k::ShowTooltip(tip);
+            } else if (over && !anim_.moved) {
+                char tip[224];
+                int used = std::snprintf(tip, sizeof(tip),
+                                         "%s: %.2f s to %.2f s. Drag to move, edges trim, "
+                                         "double-click to edit, right-click to switch.",
+                                         name, double(cut.start), cut.end());
+                if (used > 0 && std::size_t(used) < sizeof(tip) && timing) {
+                    if (blend_authored > 0)
+                        std::snprintf(tip + used, sizeof(tip) - std::size_t(used),
+                                      " Blend %.2f s.", blend_authored);
+                    else if (blend_editable)
+                        std::snprintf(tip + used, sizeof(tip) - std::size_t(used),
+                                      " Drag the diamond to blend in.");
+                }
                 k::ShowTooltip(tip);
             }
         }

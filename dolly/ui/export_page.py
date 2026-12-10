@@ -58,6 +58,20 @@ FPS_CHOICES = ("30", "60", "120", "300", "600")
 SPEED_CHOICES = ("0.05", "0.1", "0.25", "0.5", "1", "2", "4")
 CLEAN_PLATE_INFO = "Records the World layer without Lens Rain or ReShade."
 
+
+def speed_curve_hint(project, speed) -> str:
+    """The Export speed row's hint for a shot with speed keys, else ``""``:
+    "Speed curve active: output 12.4 s at 1x." (``speed`` is the Export speed)."""
+    if project is None or not getattr(project, "speed_keys", None):
+        return ""
+    from .. import speed_curve
+    try:
+        gain = float(speed)
+        seconds = speed_curve.out_duration(project, gain)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return ""
+    return f"Speed curve active: output {speed_curve.format_seconds(seconds)} at {gain:g}x."
+
 EXPORT_COLUMNS = ColumnSpec(main=613, side=297, gap=20, main_min=520, side_min=297)
 BENTO_GAP = 20             # the bento's gutters, between the columns and between cards
 LABEL_WIDTH = 85           # Video Export's field labels share one column
@@ -96,6 +110,8 @@ class ExportState:
     video_layer_sky: "tk.Variable | None" = None
     # B-12 "Use In/Out range": shown by the app only while a loop region is complete.
     export_loop_range: "tk.Variable | None" = None
+    # B-10: () -> the open shot (Project); the Speed row's hint reads its speed curve.
+    speed_curve_project: "Callable[[], object] | None" = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +226,16 @@ class ExportPage:
         row.label("Export speed")
         row.gap(10)
         self.video_speed_combo = _dropdown(row, state.video_export_speed, SPEED_CHOICES)
+        # B-10: shown while the shot has speed keys (refreshed when the page shows and
+        # when Export speed changes).
+        self._speed_curve_project = state.speed_curve_project
+        self._video_export_speed = state.video_export_speed
+        self.video_speed_hint_text = tk.StringVar(master=self.page)
+        self.video_speed_hint = card.text(textvariable=self.video_speed_hint_text, top=6)
+        self.video_speed_hint.set_visible(False)
+        if state.speed_curve_project is not None:
+            self._trace(state.video_export_speed, lambda *_args: self.sync_speed_curve())
+            self.page.bind("<Map>", lambda _event: self.sync_speed_curve(), add="+")
         self.video_fixed_checkbox = _check(card.row(height=18), "Fixed-step export (frame-accurate)",
                                            state.video_fixed_step)
 
@@ -346,6 +372,17 @@ class ExportPage:
                 world_on = bool(self._video_layer_world.get())
                 self.video_clean_world_row.set_visible(world_on)
                 self.video_clean_world_checkbox.configure(state="normal" if world_on else "disabled")
+        except tk.TclError:
+            pass   # the page is gone
+
+    def sync_speed_curve(self) -> None:
+        """Show the Speed row's hint while the open shot has a speed curve."""
+        source = self._speed_curve_project
+        try:
+            text = speed_curve_hint(source() if callable(source) else None, self._video_export_speed.get())
+            if self.video_speed_hint_text.get() != text:
+                self.video_speed_hint_text.set(text)
+            self.video_speed_hint.set_visible(bool(text))
         except tk.TclError:
             pass   # the page is gone
 

@@ -287,7 +287,10 @@ SANDBOX_ATTACH_ACTIONS = ("scene_sandbox_attach",)
 #                   for pose[2] s; 1 move / trim cut `value` (0..31) to
 #                   pose[1] start, pose[2] length, pose[6] = 1 merges a drag;
 #                   2 switch cut `value` to camera pose[1]; 3 split cut
-#                   `value` at pose[1] s; 4 delete cut `value`. Unused 0.
+#                   `value` at pose[1] s; 4 delete cut `value`; 5 blend cut
+#                   `value` in over pose[1] s (0..5, 0 = a hard cut) with ease
+#                   pose[2] (0 linear, 1 smooth, 2 ease in, 3 ease out),
+#                   pose[6] = 1 merges a drag. Unused 0.
 # Every edit is one Undo step (a merged drag included).
 # Exact ids: 195 scene_anim_camera, 196 scene_anim_cut.
 CAMERA_CUT_ACTIONS = ("scene_anim_camera", "scene_anim_cut")
@@ -524,9 +527,20 @@ DEMO_WORKSPACE_ACTIONS = (
     "dismiss_demo_resume",
 )
 EXTRA_ACTIONS += DEMO_WORKSPACE_ACTIONS
+# Speed curve (the Curves dock's Speed group, dolly.speed_curve), appended
+# strictly after 241:
+#   242 scene_anim_speed: pose[0] = op: 0 add a key at pose[1] s (pose[2] =
+#                         speed 0.05..4, or 0 for the curve's value there;
+#                         pose[3] = ease 0 linear / 1 smooth / 2 step); 1 move
+#                         key `value` to pose[1] s, pose[2] x (pose[6] = 1
+#                         merges a drag); 2 set key `value`'s ease to pose[1];
+#                         3 delete key `value`; 4 reset to a constant 1.0x.
+#                         Unused 0; each one Undo step.
+SPEED_ACTIONS = ("scene_anim_speed",)
+EXTRA_ACTIONS += SPEED_ACTIONS
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 241
+LAST_ACTION = 242
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

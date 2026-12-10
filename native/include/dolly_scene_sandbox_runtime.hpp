@@ -25,6 +25,7 @@
 #include "dolly_anim_timeline.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox.hpp"
+#include "dolly_speed_curve.hpp"
 
 namespace dolly::clip_service {
 struct Shape;
@@ -379,6 +380,10 @@ void set_fx_targets(const std::uint32_t* uids, std::size_t count) noexcept;
 // Bridge worker: the editor's last accepted DLYANM01 timeline (null or empty
 // stops every timeline track; the published poses and transforms return).
 void submit_timeline(std::shared_ptr<const anim::Timeline> timeline) noexcept;
+// Bridge worker: the shot's speed curve from the last accepted DLYTME01 block
+// (gain 1; null or empty: constant speed). The Stage Anim dock's Play follows
+// it; a moving replay, a scrub and a playing camera shot are unchanged.
+void submit_speed_curve(std::shared_ptr<const speed_curve::Map> map) noexcept;
 // View thread: shot seconds while a camera path plays or records (negative
 // otherwise). A capture then shows the timeline frame-accurately from the
 // shot start; a value not refreshed for a few ticks is ignored.

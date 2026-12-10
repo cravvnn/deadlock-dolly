@@ -89,13 +89,18 @@ def demo_range_plan(app) -> dict:
     rate = status.get("tick_rate") or getattr(project, "tick_rate", None)
     start_tick = getattr(project, "start_tick", None)
     duration = None
+    speed_map = None
     if project is not None and source == "path":
         try:
             duration = float(project.duration) if project.is_playable_shot() else None
+            if duration is not None and getattr(project, "speed_keys", None):
+                from . import speed_curve
+                speed_map = speed_curve.project_map(project)
         except Exception:  # noqa: BLE001 - an unplayable shot has no window
             duration = None
     plan = range_export_window(source, in_tick=status["in_tick"], out_tick=status["out_tick"],
-                               tick_rate=rate, start_tick=start_tick, duration=duration)
+                               tick_rate=rate, start_tick=start_tick, duration=duration,
+                               speed_map=speed_map)
     raw_ticks = int(status["out_tick"]) - int(status["in_tick"])
     range_ticks = (max(1, int(round(float(plan["seconds"]) * float(rate))))
                    if plan.get("ok") and plan.get("seconds") else raw_ticks)
@@ -187,11 +192,16 @@ def _camera_signature(project):
     cameras = getattr(project, "cameras", None) or ()
     cuts = getattr(project, "camera_cuts", None) or ()
     active_keys = len(getattr(project, "keyframes", None) or ())
+    # The speed curve rides in DLYTME01 beside the cut blends.
+    speed = tuple((key.time_s, key.speed, key.ease)
+                  for key in getattr(project, "speed_keys", None) or ())
     if not cameras and not cuts:
-        return (active_keys,)
+        return (active_keys, speed) if speed else (active_keys,)
     return (getattr(project, "active_camera_id", 0), active_keys,
             tuple((camera.id, camera.name, repr(camera.keyframes)) for camera in cameras),
-            tuple((cut.cam_id, cut.start_s, cut.duration_s) for cut in cuts))
+            tuple((cut.cam_id, cut.start_s, cut.duration_s,
+                   getattr(cut, "blend_s", 0.0), getattr(cut, "blend_ease", "smooth"))
+                  for cut in cuts), speed)
 
 
 def _configure_visualization(app, bridge, active, selected):

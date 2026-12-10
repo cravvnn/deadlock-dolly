@@ -1867,6 +1867,216 @@ static void anim_dock_regressions(const char* output) {
                             "Expanded cuts: collapsing did not restore the 18 px Cuts lane");
                     settle(20);
                 }
+                // B-10 cut blends (DLYTME01): Cam B blends in from Cam A over
+                // 0.5 s (smooth); Cam C blends in from Cam A after a gap over
+                // 0.3 s (ease out). Wedges draw where a blend plays; the
+                // diamond on a hovered or selected strip drags the blend.
+                {
+                    auto blended = std::make_shared<dolly::camera_cuts::Config>();
+                    blended->sequence = 6;
+                    blended->camera_mask = 0b111;
+                    blended->keys[0] = 4;
+                    blended->keys[1] = 2;
+                    blended->keys[2] = 2;
+                    std::snprintf(blended->names[0], sizeof(blended->names[0]), "Cam A");
+                    std::snprintf(blended->names[1], sizeof(blended->names[1]), "Cam B");
+                    std::snprintf(blended->names[2], sizeof(blended->names[2]), "Cam C");
+                    blended->cuts = {{0, 0.0f, 1.2f}, {1, 1.2f, 1.3f}, {2, 2.6f, 1.2f}};
+                    dolly::camera_cuts_stub = blended;
+                    auto timing = std::make_shared<shot_timing::Config>();
+                    timing->sequence = 2;
+                    timing->cut_count = 3;
+                    timing->blends[1] = {0.5f, 0.5f, 1u};
+                    timing->blends[2] = {0.3f, 0.3f, 3u};
+                    timing->shot_duration = timing->out_duration = 3.8;
+                    dolly::editor_set_shot_timing_snapshot_for_test(timing);
+                    const double clock_saved = sr::anim_clock_stub.time;
+                    sr::anim_clock_stub.time = 1.35;
+                    move(ImVec2(-100, -100));
+                    settle(4);
+                    require(panel.anim_cut_strips_drawn() == 3 &&
+                                panel.anim_cut_blend_wedges_drawn() == 2,
+                            "Cut blends: the two blend wedges are not drawn");
+                    // Only a hovered or selected strip shows its diamond (the
+                    // earlier tests may leave Cam A's strip selected: its
+                    // diamond rests 10 px inside its left edge).
+                    if (panel.anim_cut_selected() < 0)
+                        require(empty(panel.anim_cut_blend_handle()),
+                                "Cut blends: a diamond shows with no strip hovered or selected");
+                    else
+                        require(panel.anim_cut_selected() == 0 &&
+                                    std::abs(center(panel.anim_cut_blend_handle()).x -
+                                             (cut_x(0.0) + 10.0f * s)) <= 2.0f * s,
+                                "Cut blends: a hard cut's diamond is not at rest");
+                    const float lane_y = center(panel.anim_rect(27)).y;
+                    click(ImVec2(cut_x(2.2), lane_y));
+                    require(panel.anim_cut_selected() == 1,
+                            "Cut blends: a click did not select Cam B's strip");
+                    settle(20);
+                    move(ImVec2(-100, -100));
+                    settle(2);
+                    const ImVec4 diamond = panel.anim_cut_blend_handle();
+                    require(!empty(diamond) && std::abs(center(diamond).x - cut_x(1.7)) <= 2.0f * s,
+                            "Cut blends: the selected strip's diamond is not at its blend end");
+                    capture("b10_real_kara_cut_blend");
+                    // A mismatched cut count hides every wedge (DLYCUT01 and
+                    // DLYTME01 are published one after the other).
+                    {
+                        auto stale = std::make_shared<shot_timing::Config>(*timing);
+                        stale->cut_count = 2;
+                        dolly::editor_set_shot_timing_snapshot_for_test(stale);
+                        settle(2);
+                        require(panel.anim_cut_blend_wedges_drawn() == 0 &&
+                                    empty(panel.anim_cut_blend_handle()),
+                                "Cut blends: wedges drawn from a stale DLYTME01");
+                        dolly::editor_set_shot_timing_snapshot_for_test(timing);
+                        settle(2);
+                    }
+                    // Dragging the diamond sends one blend edit on release.
+                    const ImVec2 hold = center(panel.anim_cut_blend_handle());
+                    move(hold);
+                    button(0, true);
+                    move(ImVec2(hold.x + (cut_x(2.0) - cut_x(1.7)) * .5f, hold.y));
+                    move(ImVec2(cut_x(2.0), hold.y));
+                    require(panel.anim_cut_blend_wedges_drawn() == 2,
+                            "Cut blends: the dragged wedge is not drawn");
+                    observed_actions.clear();
+                    button(0, false);
+                    require(observed_actions.size() == 1 &&
+                                observed_actions[0].action == dolly::EditorAction::SceneAnimCut &&
+                                observed_actions[0].value == 1 &&
+                                observed_actions[0].pose[0] == dolly::camera_cuts::kCutBlend &&
+                                std::abs(observed_actions[0].pose[1] - 0.8) <= 0.02 &&
+                                observed_actions[0].pose[2] == 1.0,
+                            "Cut blends: dragging the diamond did not send one blend edit");
+                    settle(20);
+                    // Dragged back to the strip's start: a hard cut.
+                    const ImVec2 again = center(panel.anim_cut_blend_handle());
+                    move(again);
+                    button(0, true);
+                    move(ImVec2(again.x - 10.0f * s, again.y));
+                    move(ImVec2(cut_x(1.0), again.y));
+                    observed_actions.clear();
+                    button(0, false);
+                    require(observed_actions.size() == 1 &&
+                                observed_actions[0].pose[0] == dolly::camera_cuts::kCutBlend &&
+                                observed_actions[0].pose[1] == 0.0,
+                            "Cut blends: dragging the diamond to the start did not hard cut");
+                    settle(20);
+                    // The right-click menu offers the Blend submenu.
+                    move(ImVec2(cut_x(2.2), lane_y));
+                    button(1, true);
+                    button(1, false);
+                    settle(3);
+                    // Hover its Blend row (the third under the header) so the
+                    // capture shows the submenu.
+                    move(ImVec2(cut_x(2.2) + 40.0f * s, lane_y + 56.0f * s));
+                    settle(8);
+                    capture("b10_real_kara_cut_blend_menu");
+                    press(ImGuiKey_Escape);
+                    move(ImVec2(-100, -100));
+                    settle(20);
+                    // B-10 Speed group: the Curves dock's speed curve (the first
+                    // golden curve over a 10 s shot), key 2 selected.
+                    {
+                        auto speed = std::make_shared<shot_timing::Config>(*timing);
+                        speed->keys = {{0, 1, 1u}, {3, 0.1, 1u}, {6, 2.5, 0u}, {9, 1, 1u}};
+                        speed->shot_duration = 10.0;
+                        speed->out_duration = 17.818311486793093;
+                        dolly::editor_set_shot_timing_snapshot_for_test(speed);
+                        sr::anim_clock_stub.time = 4.2;
+                        activate("Curves");
+                        require(panel.timeline_mode() == 2, "Speed curve: Curves did not open");
+                        settle(2);
+                        click(center(panel.curve_group_rect(3)));
+                        settle(3);
+                        require(panel.curve_group() == 3, "Speed curve: the Speed tab did not open");
+                        const ImVec4 plot = panel.curve_speed_rect(5);
+                        require(!empty(plot) && !empty(panel.curve_speed_rect(3)) &&
+                                    !empty(panel.curve_speed_rect(4)) &&
+                                    panel.curve_speed_rect(3).z <= panel.curve_fullscreen_rect().x &&
+                                    panel.curve_speed_rect(4).z <= plot.z,
+                                "Speed curve: the plot or its readouts are missing or overlap");
+                        for (unsigned i = 0; i < 3; ++i)
+                            require(!empty(panel.curve_speed_rect(i)) &&
+                                        !overlap(panel.curve_speed_rect(i),
+                                                 panel.curve_speed_rect(i + 1 < 3 ? i + 1 : 4)),
+                                    "Speed curve: a row 2 button is missing or overlaps");
+                        // Clicking a key selects it and sends nothing.
+                        observed_actions.clear();
+                        click(panel.curve_speed_key_point(1));
+                        require(panel.curve_speed_selected() == 1 && observed_actions.empty(),
+                                "Speed curve: a click did not select key 2");
+                        settle(20);
+                        move(ImVec2(plot.x + 4.0f * s, plot.y + 4.0f * s));
+                        settle(2);
+                        capture("b10_real_kara_speed_curve");
+                        // Dragging key 3 up sends one op 1 edit on release.
+                        const ImVec2 key3 = panel.curve_speed_key_point(2);
+                        move(key3);
+                        button(0, true);
+                        move(ImVec2(key3.x, key3.y - 10.0f * s));
+                        move(ImVec2(key3.x, key3.y - 20.0f * s));
+                        require(panel.curve_speed_dragging(),
+                                "Speed curve: the key drag did not start");
+                        observed_actions.clear();
+                        button(0, false);
+                        require(observed_actions.size() == 1 &&
+                                    observed_actions[0].action ==
+                                        dolly::EditorAction::SceneAnimSpeed &&
+                                    observed_actions[0].value == 2 &&
+                                    observed_actions[0].pose[0] == dolly::speed_curve::kOpEdit &&
+                                    std::abs(observed_actions[0].pose[1] - 6.0) <= 1e-4 &&
+                                    observed_actions[0].pose[2] > 2.5 &&
+                                    observed_actions[0].pose[2] <= 4.0,
+                                "Speed curve: a key drag did not send one edit");
+                        settle(20);
+                        // + Key adds a key at the playhead; Delete removes the
+                        // selected one.
+                        observed_actions.clear();
+                        click(center(panel.curve_speed_rect(0)));
+                        require(observed_actions.size() == 1 &&
+                                    observed_actions[0].action ==
+                                        dolly::EditorAction::SceneAnimSpeed &&
+                                    observed_actions[0].pose[0] == dolly::speed_curve::kOpAdd &&
+                                    std::abs(observed_actions[0].pose[1] - 4.2) <= 1e-3 &&
+                                    observed_actions[0].pose[2] == 0.0,
+                                "Speed curve: + Key did not add a key at the playhead");
+                        settle(20);
+                        click(panel.curve_speed_key_point(1));
+                        settle(20);
+                        observed_actions.clear();
+                        click(center(panel.curve_speed_rect(1)));
+                        require(observed_actions.size() == 1 &&
+                                    observed_actions[0].pose[0] == dolly::speed_curve::kOpDelete &&
+                                    observed_actions[0].value == 1,
+                                "Speed curve: Delete did not delete the selected key");
+                        settle(20);
+                        // No keys: the constant 1.0x line and its hint.
+                        auto flat = std::make_shared<shot_timing::Config>(*speed);
+                        flat->keys.clear();
+                        flat->out_duration = 10.0;
+                        dolly::editor_set_shot_timing_snapshot_for_test(flat);
+                        move(ImVec2(-100, -100));
+                        settle(3);
+                        require(panel.curve_speed_selected() == -1,
+                                "Speed curve: the selection outlived its key");
+                        capture("b10_real_kara_speed_curve_empty");
+                        // Back to Position, then the Anim dock.
+                        click(center(panel.curve_group_rect(0)));
+                        settle(2);
+                        require(panel.curve_group() == 0, "Speed curve: Position did not reopen");
+                        activate("Anim");
+                        require(panel.timeline_mode() == 3, "Speed curve: Anim did not reopen");
+                        settle(4);
+                    }
+                    dolly::editor_set_shot_timing_snapshot_for_test(nullptr);
+                    dolly::camera_cuts_stub = cuts;
+                    sr::anim_clock_stub.time = clock_saved;
+                    observed_actions.clear();
+                    move(ImVec2(-100, -100));
+                    settle(20);
+                }
                 dolly::camera_cuts_stub.reset();
                 observed_actions.clear();
                 move(ImVec2(-100, -100));

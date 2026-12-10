@@ -26,17 +26,18 @@ import math
 import tkinter as tk
 from tkinter import ttk
 
-from . import anim_timeline, rig_pose, ui_theme
-from .curve import POSITION_LIMIT, PositionBounds, TimelineView, hit_key, sample_channel
-from .path import (ASPECT_MAX, ASPECT_MIN, CAMERA_EASE_PRESETS, CURVE_CHANNELS, TANGENT_MODES, Project,
+from . import anim_timeline, rig_pose, speed_curve, ui_theme
+from .curve import POSITION_LIMIT, PlotBounds, PositionBounds, TimelineView, hit_key, sample_channel
+from .path import (ASPECT_MAX, ASPECT_MIN, CAMERA_EASE_PRESETS, CURVE_CHANNELS, MAX_SPEED_KEYS,
+                   SPEED_EASES, SPEED_KEY_GAP, SPEED_MAX, SPEED_MIN, TANGENT_MODES, Project,
                    branch_values, camera_ease_handles, camera_key_ease, camera_plays_linear,
                    channel_value)
 from .ui import art, fonts, kit_styles
 from .ui.kit_controls import KitButton
 from .ui.scale import chars, even_px, px, scaler, ui_scale
 
-GROUPS = ("Position", "Rotation", "Framing")
-CHANNELS = (("x", "y", "z"), ("pitch", "yaw", "roll"), ("aspect_ratio",))
+GROUPS = ("Position", "Rotation", "Framing", "Speed")
+CHANNELS = (("x", "y", "z"), ("pitch", "yaw", "roll"), ("aspect_ratio",), ("speed",))
 LABELS = {"x": "X", "y": "Y", "z": "Z", "pitch": "Pitch", "yaw": "Yaw",
           "roll": "Roll", "aspect_ratio": "Aspect ratio"}
 TAB_STYLES = ("Kit.Tab.TButton", "Kit.Tab.Selected.TButton")
@@ -680,8 +681,8 @@ def camera_ease_choice(key):
     return None
 
 
-def _ease_bar(parent, command):
-    """The Ease bar: Linear | Easy Ease | Step kit tabs side by side."""
+def _ease_bar(parent, command, labels=EASE_LABELS):
+    """The Ease bar: Linear | Easy Ease | Step kit tabs side by side (or ``labels``)."""
     frame = _frame(parent)
     scale = ui_scale(parent)
     # A hairline sets the Ease bar apart from the controls before it.
@@ -689,7 +690,7 @@ def _ease_bar(parent, command):
              borderwidth=0, highlightthickness=0).grid(row=0, column=0, padx=(0, px(scale, 10)))
     _label(frame, "Ease").grid(row=0, column=1, sticky="w", padx=(0, px(scale, 8)))
     buttons = []
-    for number, label in enumerate(EASE_LABELS):
+    for number, label in enumerate(labels):
         button = ttk.Button(frame, text=label, style=TAB_STYLES[0], command=lambda number=number: command(number))
         button.grid(row=0, column=number+2)
         buttons.append(button)
@@ -818,6 +819,9 @@ class CameraCurveLane(tk.Frame):
     def set_current_time(self, current_time):
         self.state.current_time = max(0.0, float(current_time))
         self._draw_playhead()
+        speed = getattr(self.workspace, "speed_lane", None)
+        if speed is not None and self.workspace.group == 3 and self.workspace.source == "Camera":
+            speed.set_current_time(current_time)
 
     def _responsive(self, _event=None):
         width=self.winfo_width()
@@ -1949,8 +1953,477 @@ class AnimCurveLane(tk.Frame):
         return not self._editing_value
 
 
+SPEED_EASE_LABELS = ("Linear", "Smooth", "Step")
+SPEED_GRID = (0.05, 0.1, 0.25, 0.5, 2.0, 4.0)
+SPEED_SNAP = 0.03       # a dragged speed within this of 1.00x snaps to it
+SPEED_EMPTY_HINT = "Constant 1.0x. Double-click the graph or press + Key to add a speed key."
+SPEED_LEGEND = ("Drag keys: speed / time | Double-click: add a key | Delete removes the selected key"
+                " | Wheel zoom | Right-drag pan")
+
+
+def speed_axis_label(speed):
+    """A speed grid label: ``0.25x``, ``2x``."""
+    return f"{speed:g}x"
+
+
+def snap_speed(speed):
+    """A dragged speed: clamped to the editing range, 0.01 steps, 1.00x within ``SPEED_SNAP``."""
+    speed = round(min(SPEED_MAX, max(SPEED_MIN, float(speed))), 2)
+    return 1.0 if abs(speed-1.0) <= SPEED_SNAP else speed
+
+
+class SpeedCurveLane(tk.Frame):
+    """The shot's speed curve (``Project.speed_keys``) on a log2 value axis.
+
+    A drag is a local draft (the graph and readouts follow it); the release sends one
+    ``on_speed_edit(op, index, time_s, speed, ease)`` (``speed_curve`` ops 0 add, 1 edit,
+    2 ease, 3 delete, 4 reset), one Undo step. There is no live preview.
+    """
+    def __init__(self, parent, workspace):
+        super().__init__(parent, background=ui_theme.TOKENS["panel"], borderwidth=0, highlightthickness=0,
+                         takefocus=0)
+        self.scale = ui_scale(self)
+        self._px = scaler(self)
+        self.workspace = workspace
+        self.selected = None
+        self._bounds, self._points = None, []
+        self._drag = None          # {"index", "keys", "moved"} while a key is dragged
+        self._draft = None         # the dragged keys (a list of SpeedKey) or None
+        self._pan_x = None
+        self._editing_value = False
+        self._value_error = ""
+        self._context_text = ""
+        self._map_cache = None
+        fixed = workspace.fixed_lane_height
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=0 if fixed and not workspace.fill_lanes else 1)
+        header = self.header = _frame(self)
+        header.grid(row=0, column=0, sticky="ew", pady=self._px((0, 15)))
+        header.columnconfigure(3, weight=1)
+        self.add_button = KitButton(header, text="+ Key", kind="quiet", command=self.add_key)
+        self.add_button.grid(row=0, column=0, sticky="w")
+        self.delete_button = KitButton(header, text="Delete", kind="quiet", command=self.delete_key)
+        self.delete_button.grid(row=0, column=1, sticky="w", padx=self._px((10, 0)))
+        self.reset_button = KitButton(header, text="Reset 1.0x", kind="quiet", command=self.reset)
+        self.reset_button.grid(row=0, column=2, sticky="w", padx=self._px((10, 0)))
+        self.context_label = _label(header, "", tone="dim")
+        self.context_label.grid(row=0, column=3, sticky="w", padx=self._px((10, 10)))
+        self.ease_frame, self.ease_buttons = _ease_bar(header, self.set_ease, SPEED_EASE_LABELS)
+        self.ease_frame.grid(row=0, column=4, sticky="e", padx=self._px((0, 10)))
+        self.value_text = tk.StringVar(self, "")
+        self.value_entry = ttk.Entry(header, textvariable=self.value_text, width=1, style="Kit.TEntry")
+        self.value_entry.grid(row=0, column=5, sticky="e", ipadx=_field_pad(self.value_entry, self.scale))
+        self.units_label = _label(header, "x")
+        self.units_label.grid(row=0, column=6, padx=self._px((10, 0)))
+        self.value_entry.bind("<FocusIn>", self._begin_value)
+        self.value_entry.bind("<Return>", self._apply_value)
+        self.value_entry.bind("<Escape>", self._cancel_value)
+        self.value_entry.bind("<FocusOut>", self._leave_value)
+        self.value_entry.bind("<KeyPress>", self._value_key)
+        # Readouts: the output length of the shot and the speed under the playhead.
+        readouts = self.readouts = _frame(header)
+        readouts.grid(row=1, column=0, columnspan=7, sticky="w", pady=self._px((10, 0)))
+        self.output_label = _label(readouts, "")
+        self.output_label.grid(row=0, column=0, sticky="w")
+        self.playhead_label = _label(readouts, "", tone="dim")
+        self.playhead_label.grid(row=0, column=1, sticky="w", padx=self._px((20, 0)))
+        self.canvas = tk.Canvas(self, background=ui_theme.TOKENS["panel"], highlightthickness=0,
+                                borderwidth=0, height=px(self.scale, fixed) if fixed else self._px(145),
+                                width=self._px(300), takefocus=True)
+        self.canvas.grid(row=1, column=0, sticky="nsew")
+        self.hint = _label(self, tone="dim")
+        self.hint.grid(row=3, column=0, sticky="w", pady=self._px((15, 0)))
+        self.canvas.bind("<Configure>", lambda _event: self.workspace.schedule_redraw())
+        for event, handler in (("<ButtonPress-1>", self._press), ("<B1-Motion>", self._motion),
+                               ("<ButtonRelease-1>", self._release), ("<Double-Button-1>", self._double_press),
+                               ("<KeyPress-Delete>", self._delete_key_event),
+                               ("<KeyPress-BackSpace>", self._delete_key_event),
+                               ("<KeyPress-Escape>", self.cancel), ("<FocusOut>", self.cancel),
+                               ("<MouseWheel>", self._wheel), ("<ButtonPress-3>", self._pan_press),
+                               ("<B3-Motion>", self._pan_motion)):
+            self.canvas.bind(event, handler)
+        self.canvas.bind("<ButtonRelease-3>", lambda _event: setattr(self, "_pan_x", None))
+        self.bind("<Unmap>", self.cancel)
+        self._sync_value()
+
+    # -- model ------------------------------------------------------------------------------
+    @property
+    def state(self):
+        return self.workspace.state
+
+    @property
+    def project(self):
+        return self.state.project
+
+    @property
+    def view(self):
+        return self.state.view
+
+    def duration(self):
+        duration = float(self.project.duration or 0.0)
+        return duration if duration > 0 else 1.0
+
+    def keys(self):
+        """The keys shown: the drag's draft, else the shot's."""
+        return self._draft if self._draft is not None else list(self.project.speed_keys)
+
+    def editable(self):
+        return self.state.enabled and callable(self.workspace.on_speed_edit)
+
+    def _selected(self):
+        keys = self.keys()
+        index = self.selected
+        return index if isinstance(index, int) and 0 <= index < len(keys) else None
+
+    def speed_map(self, keys=None):
+        """The keys' map at gain 1 (cached per keys and duration)."""
+        keys = self.keys() if keys is None else keys
+        signature = (tuple((key.time_s, key.speed, key.ease) for key in keys), float(self.project.duration or 0.0))
+        if self._map_cache is None or self._map_cache[0] != signature:
+            self._map_cache = signature, speed_curve.compile_map(keys, self.duration()) if keys else None
+        return self._map_cache[1]
+
+    def output_text(self):
+        """"Output: 12.4 s (shot 10.0 s)"."""
+        shot = float(self.project.duration or 0.0)
+        speed_map = self.speed_map()
+        out = speed_map.out_duration if speed_map is not None else shot
+        return f"Output: {speed_curve.format_seconds(out)} (shot {speed_curve.format_seconds(shot)})"
+
+    def playhead_text(self):
+        """"0.35x at playhead"."""
+        speed_map = self.speed_map()
+        time = min(max(0.0, self.state.current_time), self.duration())
+        speed = speed_map.speed_at(time) if speed_map is not None else 1.0
+        return f"{speed:.2f}x at playhead"
+
+    def _context(self):
+        keys, index = self.keys(), self._selected()
+        if not keys:
+            return "No speed keys"
+        if index is None:
+            return f"{len(keys)} speed key{'s' if len(keys) != 1 else ''}"
+        return f"Key {index+1} of {len(keys)} | {keys[index].time_s:.2f} s"
+
+    # -- header -----------------------------------------------------------------------------
+    def _sync_value(self):
+        keys, index = self.keys(), self._selected()
+        if self.selected is not None and index is None:
+            self.selected = None
+        editable = self.editable()
+        if not self._editing_value:
+            _set_text(self.value_text, f"{keys[index].speed:.2f}" if index is not None else "")
+        _configure_changed(self.value_entry, state="normal" if editable and index is not None else "disabled")
+        _configure_changed(self.add_button, state="normal" if editable and len(keys) < MAX_SPEED_KEYS
+                           else "disabled")
+        _configure_changed(self.delete_button, state="normal" if editable and index is not None else "disabled")
+        _configure_changed(self.reset_button, state="normal" if editable and keys else "disabled")
+        current = SPEED_EASES.index(keys[index].ease) if index is not None else None
+        for number, button in enumerate(self.ease_buttons):
+            _configure_changed(button, style=TAB_STYLES[1 if number == current else 0],
+                               state="normal" if editable and index is not None else "disabled")
+        self._context_text = self._context()
+        _configure_changed(self.context_label, text=self._context_text)
+        self._sync_readouts()
+        hint, color = ("Pause playback or finish recording to edit" if not self.state.enabled else
+                       self._value_error if self._value_error else
+                       "Enter applies; Escape cancels" if self._editing_value else
+                       SPEED_EMPTY_HINT if not keys else ""), ui_theme.TOKENS["dim"]
+        if self._value_error:
+            color = ui_theme.TOKENS["warn"]
+        _configure_changed(self.hint, text=hint, foreground=color)
+        shown = bool(hint)
+        if shown != (self.hint.winfo_manager() == "grid"):
+            if shown:
+                self.hint.grid()
+            else:
+                self.hint.grid_remove()
+            self.workspace._schedule_measure()
+
+    def _sync_readouts(self):
+        _configure_changed(self.output_label, text=self.output_text())
+        _configure_changed(self.playhead_label, text=self.playhead_text())
+
+    def set_current_time(self, current_time):
+        self.state.current_time = max(0.0, float(current_time))
+        self._sync_readouts()
+        self._draw_playhead()
+
+    # -- edits ------------------------------------------------------------------------------
+    def _send(self, op, index=None, time_s=None, speed=None, ease=None):
+        """One speed edit through the app (one Undo step); returns its result."""
+        if not self.editable():
+            return False
+        try:
+            result = self.workspace.on_speed_edit(op, index, time_s, speed, ease)
+        finally:
+            self._draft = self._drag = None
+        if op == speed_curve.SPEED_ADD and isinstance(result, int) and not isinstance(result, bool):
+            self.selected = result
+        elif op in (speed_curve.SPEED_DELETE, speed_curve.SPEED_RESET) and result:
+            self.selected = None
+        self.workspace.redraw()
+        return result
+
+    def _ready(self):
+        if not self.editable() or not self.workspace.settle_numeric():
+            return False
+        self.workspace.cancel_edits()
+        return True
+
+    def add_key(self):
+        """+ Key: a key at the playhead keeping the curve's value there (Smooth)."""
+        if self._ready() and len(self.project.speed_keys) < MAX_SPEED_KEYS:
+            time = round(min(max(0.0, self.state.current_time), self.duration()), 4)
+            self._send(speed_curve.SPEED_ADD, None, time, None, "smooth")
+
+    def delete_key(self):
+        index = self.selected
+        if self._ready() and isinstance(index, int) and 0 <= index < len(self.project.speed_keys):
+            self._send(speed_curve.SPEED_DELETE, index)
+
+    def reset(self):
+        if self._ready() and self.project.speed_keys:
+            self._send(speed_curve.SPEED_RESET)
+
+    def set_ease(self, number):
+        """Linear | Smooth | Step on the selected key's outgoing segment."""
+        index = self.selected
+        if (number not in range(len(SPEED_EASES)) or not isinstance(index, int)
+                or not 0 <= index < len(self.project.speed_keys)
+                or self.project.speed_keys[index].ease == SPEED_EASES[number] or not self._ready()):
+            return "break"
+        self._send(speed_curve.SPEED_EASE, index, None, None, SPEED_EASES[number])
+        return "break"
+
+    def _delete_key_event(self, _event=None):
+        self.delete_key()
+        return "break"
+
+    # -- typed speed --------------------------------------------------------------------------
+    def _begin_value(self, _event=None):
+        if self._editing_value or self._selected() is None or not self.editable():
+            return
+        self._editing_value, self._value_error = True, ""
+        self._sync_value()
+
+    def _value_key(self, _event=None):
+        if not self._editing_value:
+            self._begin_value()
+        self._value_error = ""
+
+    def _leave_value(self, _event=None):
+        if self._editing_value:
+            return self._apply_value()
+        return "break"
+
+    def _apply_value(self, _event=None):
+        index = self._selected()
+        if not self._editing_value or index is None or not self.editable():
+            self._cancel_value()
+            return "break"
+        try:
+            speed = float(self.value_text.get().strip().rstrip("xX").strip())
+            if not math.isfinite(speed) or not SPEED_MIN <= speed <= SPEED_MAX:
+                raise ValueError
+        except ValueError:
+            self._value_error = f"Speed must be {SPEED_MIN:g}x to {SPEED_MAX:g}x"
+            self._sync_value()
+            return "break"
+        self._editing_value, self._value_error = False, ""
+        key = self.project.speed_keys[index]
+        speed = round(speed, 4)
+        if speed != key.speed:
+            self._send(speed_curve.SPEED_EDIT, index, key.time_s, speed, key.ease)
+        else:
+            self._sync_value()
+        return "break"
+
+    def _cancel_value(self, _event=None):
+        self._editing_value, self._value_error = False, ""
+        self._sync_value()
+        return "break"
+
+    def settle(self):
+        """Apply a typed speed before another action; False while it is invalid."""
+        if self._editing_value:
+            self._apply_value()
+        return not self._editing_value
+
+    # -- graph --------------------------------------------------------------------------------
+    def bounds(self, width, height):
+        start, end = self.view.window(self.duration())
+        dp = lambda value: even_px(self.scale, value)  # noqa: E731
+        return PlotBounds(dp(52), dp(16), max(dp(76), width-dp(14)), max(dp(47), height-dp(40)),
+                          start, end, math.log2(SPEED_MIN), math.log2(SPEED_MAX))
+
+    def point(self, time, speed):
+        return self._bounds.point(time, math.log2(min(SPEED_MAX, max(SPEED_MIN, speed))))
+
+    def _redraw(self, _event=None):
+        self._sync_value()
+        canvas = self.canvas
+        canvas.delete("all")
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        dp = self._px
+        if width < dp(110) or height < dp(65):
+            self._bounds, self._points = None, []
+            return
+        bounds = self._bounds = self.bounds(width, height)
+        colors, font = ui_theme.TOKENS, fonts.font(canvas, "small")
+        _draw_plate(canvas, self.scale, width, height)
+        for speed in SPEED_GRID:
+            y = self.point(bounds.start, speed)[1]
+            canvas.create_line(bounds.left, y, bounds.right, y, fill=colors["edge"], tags="grid")
+        y = self.point(bounds.start, 1.0)[1]
+        canvas.create_line(bounds.left, y, bounds.right, y, fill=colors["edge"], dash=dp((6, 4)),
+                           tags=("grid", "unity"))
+        for index in range(5):
+            x = bounds.point(bounds.start+bounds.duration*index/4, bounds.low)[0]
+            canvas.create_line(x, bounds.top, x, bounds.bottom, fill=colors["edge"], tags="grid")
+        keys, duration = self.keys(), self.duration()
+        pairs = [(time, math.log2(min(SPEED_MAX, max(SPEED_MIN, speed))))
+                 for time, speed in speed_curve.curve_points(keys, duration)]
+        for path in clipped_paths(bounds, pairs):
+            canvas.create_line(*(coordinate for point in path for coordinate in point),
+                               fill=colors["curve_rotation"], width=max(1, round(1.5*self.scale)), tags="curve")
+        self._points = []
+        if not keys:
+            canvas.create_text((bounds.left+bounds.right)/2, bounds.top+dp(14), text="Constant 1.0x",
+                               fill=colors["muted"], font=font, tags="empty")
+        selected = self._selected()
+        for index, key in enumerate(keys):
+            x, y = self.point(key.time_s, key.speed)
+            self._points.append((x, y))
+            if not bounds.left-1 <= x <= bounds.right+1:
+                continue
+            if index == selected:
+                radius, fill, outline, stroke = dp(5), colors["text"], colors["curve_key"], 1.2*self.scale
+            else:
+                radius, fill, outline, stroke = 4.5*self.scale, colors["field"], colors["curve_key"], 1.2*self.scale
+            canvas.create_polygon(x, y-radius, x+radius, y, x, y+radius, x-radius, y,
+                                  fill=fill, outline=outline, width=stroke, tags="keys")
+        canvas.create_rectangle(0, 0, bounds.left-1, height, fill=colors["field"], outline="", tags="mask")
+        for speed in (*SPEED_GRID, 1.0):
+            canvas.create_text(bounds.left-dp(8), self.point(bounds.start, speed)[1], text=speed_axis_label(speed),
+                               anchor="e", fill=colors["dim"], font=font, tags="value-label")
+        _draw_time_labels(canvas, bounds, dp)
+        canvas.tag_raise("plate-corner")
+        self._draw_playhead()
+
+    def _draw_playhead(self):
+        self.canvas.delete("playhead")
+        if self._bounds is not None and self._bounds.start <= self.state.current_time <= self._bounds.end:
+            x = self._bounds.point(self.state.current_time, self._bounds.low)[0]
+            self.canvas.create_line(x, self._bounds.top, x, self._bounds.bottom,
+                                    fill=ui_theme.TOKENS["accent"], dash=self._px((3, 3)), tags="playhead")
+
+    # -- pointer ------------------------------------------------------------------------------
+    def _press(self, event):
+        if not self.editable() or not self.workspace.settle_numeric():
+            return "break"
+        self.canvas.focus_set()
+        self.workspace.cancel_edits()
+        if self._bounds is None:
+            return "break"
+        index = hit_key(self._points, event.x, event.y, self._px(12))
+        if index is None:
+            if self._bounds.top <= event.y <= self._bounds.bottom and self.selected is not None:
+                self.selected = None
+                self._redraw()
+            return "break"
+        self.selected = index
+        self._drag = {"index": index, "keys": list(self.project.speed_keys), "moved": False}
+        self._redraw()
+        return "break"
+
+    def drafted(self, x, y):
+        """The drag's (time_s, speed) for the pointer at ``x``, ``y``."""
+        drag, bounds = self._drag, self._bounds
+        keys, index = drag["keys"], drag["index"]
+        limit = max(self.duration(), keys[-1].time_s)
+        low = keys[index-1].time_s+SPEED_KEY_GAP if index > 0 else 0.0
+        high = keys[index+1].time_s-SPEED_KEY_GAP if index+1 < len(keys) else limit
+        time = round(min(max(bounds.time_at(x), min(low, high), 0.0), max(low, high), limit), 4)
+        return time, snap_speed(2.0**bounds.value_at(y))
+
+    def _motion(self, event):
+        drag = self._drag
+        if drag is None or self._bounds is None:
+            return "break"
+        if not self.editable() or list(self.project.speed_keys) != drag["keys"]:
+            return self.cancel()
+        time, speed = self.drafted(event.x, event.y)
+        keys = list(drag["keys"])
+        keys[drag["index"]] = replace(keys[drag["index"]], time_s=time, speed=speed)
+        drag["moved"] = True
+        self._draft = keys
+        self._redraw()
+        return "break"
+
+    def _release(self, _event=None):
+        drag, draft = self._drag, self._draft
+        self._drag = self._draft = None
+        if drag is None:
+            return "break"
+        if (draft is not None and drag["moved"] and self.editable()
+                and list(self.project.speed_keys) == drag["keys"]):
+            key, original = draft[drag["index"]], drag["keys"][drag["index"]]
+            if (key.time_s, key.speed) != (original.time_s, original.speed):
+                self._send(speed_curve.SPEED_EDIT, drag["index"], key.time_s, key.speed, key.ease)
+                return "break"
+        self._redraw()
+        return "break"
+
+    def _double_press(self, event):
+        if not self.editable() or self._bounds is None or not self.workspace.settle_numeric():
+            return "break"
+        bounds = self._bounds
+        if (hit_key(self._points, event.x, event.y, self._px(12)) is not None
+                or not bounds.left <= event.x <= bounds.right or not bounds.top <= event.y <= bounds.bottom
+                or len(self.project.speed_keys) >= MAX_SPEED_KEYS):
+            return "break"
+        self.workspace.cancel_edits()
+        time = round(min(max(0.0, bounds.time_at(event.x)), self.duration()), 4)
+        self._send(speed_curve.SPEED_ADD, None, time, None, "smooth")
+        return "break"
+
+    def cancel_drag(self):
+        self._drag = self._draft = None
+
+    def cancel(self, _event=None):
+        if self._drag is not None or self._draft is not None:
+            self.cancel_drag()
+            self._redraw()
+        return "break"
+
+    def _wheel(self, event):
+        if self._bounds is None or self._drag is not None or not self.workspace.settle_numeric():
+            return "break"
+        bounds = self._bounds
+        fraction = (min(max(event.x, bounds.left), bounds.right)-bounds.left)/max(1, bounds.right-bounds.left)
+        start, end = self.view.window(self.duration())
+        self.view.zoom(.85**(event.delta/120), start+(end-start)*fraction, self.duration())
+        self.workspace.schedule_redraw()
+        return "break"
+
+    def _pan_press(self, event):
+        if self._drag is not None:
+            return self.cancel()
+        self._pan_x = event.x
+        return "break"
+
+    def _pan_motion(self, event):
+        if self._pan_x is None or self._bounds is None:
+            return
+        self.view.pan(-(event.x-self._pan_x)/max(1, self._bounds.right-self._bounds.left)*self._bounds.duration,
+                      self.duration())
+        self._pan_x = event.x
+        self.workspace.schedule_redraw()
+
+
 class CameraCurveWorkspace(tk.Frame):
-    """The unified Curves editor: Camera (Position/Rotation/Framing), Move and Face.
+    """The unified Curves editor: Camera (Position/Rotation/Framing/Speed), Move and Face.
 
     Optional (the Camera page, PLAN-5 3.1): ``fixed_lane_height`` (design px) gives
     the graph that height and drops the inner scroll area (the page scrolls);
@@ -1961,11 +2434,13 @@ class CameraCurveWorkspace(tk.Frame):
     instead of the legend line under the graph. ``anim_context()`` returns
     ``(anim timeline, objects, selected object index)`` and ``on_anim_edit(list name,
     key index, pose)`` sends one Move / Face keyframe action; without them only the
-    Camera source is offered.
+    Camera source is offered. ``on_speed_edit(op, index, time_s, speed, ease)`` commits
+    one Speed lane edit (``speed_curve`` ops; an add returns the new key's index).
     """
     def __init__(self,parent,*,on_change,on_select,on_reset,context,view=None,on_tangent_change=None,
                  on_preview=None,fixed_lane_height=None,tool_parent=None,modes=(),on_legend=None,
-                 fill_lanes=False,anim_context=None,on_anim_edit=None,on_ease_change=None):
+                 fill_lanes=False,anim_context=None,on_anim_edit=None,on_ease_change=None,
+                 on_speed_edit=None):
         t = ui_theme.TOKENS
         super().__init__(parent,background=t["panel"],borderwidth=0,highlightthickness=0,takefocus=0)
         kit_styles.install(self)
@@ -1976,6 +2451,7 @@ class CameraCurveWorkspace(tk.Frame):
         self.anim_context, self.on_anim_edit = anim_context, on_anim_edit
         # on_ease_change(key index, ease, bezier): one camera segment ease (one Undo step).
         self.on_ease_change = on_ease_change
+        self.on_speed_edit = on_speed_edit
         self.fixed_lane_height = fixed_lane_height
         self.fill_lanes = bool(fill_lanes)
         self.on_legend = on_legend
@@ -2056,6 +2532,8 @@ class CameraCurveWorkspace(tk.Frame):
             self.scroll_canvas.bind("<Configure>",self._size_body)
         self.body.columnconfigure(0,weight=1)
         self.lanes=tuple(CameraCurveLane(self.body,self,group) for group in range(3))
+        # The Speed group: the shot's speed curve, kept apart from the camera channel lanes.
+        self.speed_lane = SpeedCurveLane(self.body, self)
         self.anim_lane = AnimCurveLane(self.body, self)
         # Created after the lanes, so it stacks above the lane it is gridded into.
         self.modes_row = None
@@ -2085,7 +2563,9 @@ class CameraCurveWorkspace(tk.Frame):
         return (self.group,)
 
     def visible_lane(self):
-        return self.lanes[self.group] if self.source == "Camera" else self.anim_lane
+        if self.source != "Camera":
+            return self.anim_lane
+        return self.speed_lane if self.group == 3 else self.lanes[self.group]
 
     def last_visible_lane(self):
         return self.visible_lane()
@@ -2100,10 +2580,11 @@ class CameraCurveWorkspace(tk.Frame):
         return self.top.winfo_reqheight()+dp(10)+body_height+modes+footer
 
     def _lane_minimums(self,minimum_graph):
+        """Camera groups 0..3 (Position, Rotation, Framing, Speed), then Move / Face."""
         dp = self._px
         return [lane.header.winfo_reqheight()+dp(15)+
                 (lane.hint.winfo_reqheight()+dp(15) if lane.hint.winfo_manager() else 0)+minimum_graph+dp(15)
-                for lane in (*self.lanes, self.anim_lane)]
+                for lane in (*self.lanes, self.speed_lane, self.anim_lane)]
 
     def _responsive(self,_event=None):
         tabs = self.tabs if self.source == "Camera" else self.anim_tabs
@@ -2126,7 +2607,7 @@ class CameraCurveWorkspace(tk.Frame):
         available=max(1,self.scroll_canvas.winfo_height())
         minimum_graph=5*self.graph_font.metrics("linespace")+self._px(40)
         minimums=self._lane_minimums(minimum_graph)
-        minimum=minimums[self.group if self.source == "Camera" else 3]
+        minimum=minimums[self.group if self.source == "Camera" else 4]
         height=max(available,minimum)
         width=max(1,self.scroll_canvas.winfo_width())
         if self._body_size != (width,height):
@@ -2190,14 +2671,18 @@ class CameraCurveWorkspace(tk.Frame):
                     button.pack_forget()
         for group,button in enumerate(self.tab_buttons):
             button.configure(style=TAB_STYLES[1 if group==self.group else 0])
-        for lane in (*self.lanes, self.anim_lane):
+        for lane in (*self.lanes, self.speed_lane, self.anim_lane):
             lane.grid_remove()
+        # Normalize and Fit work on camera channels: off while the Speed graph shows.
+        speed = camera and self.group == 3
+        _configure_changed(self.normalize_check, state="disabled" if speed else "normal")
+        _configure_changed(self.frame_all_button, state="disabled" if speed else "normal")
         self.body.rowconfigure(0,weight=0 if bool(self.fixed_lane_height) and not self.fill_lanes else 1)
         self.visible_lane().grid(row=0,column=0,sticky="nsew")
         if self.modes_row is not None:
             # Between the camera graph and its hint (Move and Face keys carry their own ease).
             self.modes_row.grid_forget()
-            if camera:
+            if camera and self.group < 3:
                 self.modes_row.grid(in_=self.lanes[self.group],row=2,column=0,sticky="w",pady=self._px((15,0)))
         self._responsive_mode = None
         self._size_body()
@@ -2213,7 +2698,8 @@ class CameraCurveWorkspace(tk.Frame):
             self._layout()
 
     def select_group(self,group):
-        if group in range(3):
+        if group in range(len(GROUPS)):
+            self.speed_lane.cancel()
             self.group=group
             self._layout()
 
@@ -2244,6 +2730,7 @@ class CameraCurveWorkspace(tk.Frame):
             self.cancel_edits()
         for lane in self.lanes:
             lane._sync_value()
+        self.speed_lane._sync_value()
         if changed:
             if self.source != "Camera":
                 self.anim_lane._redraw()
@@ -2260,7 +2747,7 @@ class CameraCurveWorkspace(tk.Frame):
         if self._redraw_after is not None:
             self.after_cancel(self._redraw_after)
             self._redraw_after=None
-        legend = LEGEND
+        legend = SPEED_LEGEND if self.source == "Camera" and self.group == 3 else LEGEND
         if self.source == "Camera" and self.group == 1:
             legend += " | Dotted: captured rotation; Reset restores this channel"
         if self.source == "Camera" and self.group == 0 and self.state.project.interpolation != "smooth":
@@ -2275,6 +2762,10 @@ class CameraCurveWorkspace(tk.Frame):
                 lane._redraw()
             else:
                 lane._sync_value()
+        if self.source == "Camera" and self.group == 3 and mapped:
+            self.speed_lane._redraw()
+        else:
+            self.speed_lane._sync_value()
         if self.source != "Camera" and mapped:
             self.anim_lane._redraw()
         self._schedule_measure()
@@ -2288,6 +2779,8 @@ class CameraCurveWorkspace(tk.Frame):
             lane._drag_bounds=lane._drag_press_y=lane._preview=lane._drag_value=None
             lane._tangent_error=""
             lane._ease_drag=None
+        if hasattr(self, "speed_lane"):
+            self.speed_lane.cancel_drag()
         if hasattr(self, "anim_lane"):
             self.anim_lane.cancel_drag()
 
@@ -2312,6 +2805,8 @@ class CameraCurveWorkspace(tk.Frame):
                 lane._apply_value()
                 if lane._editing_value:
                     return False
+        if hasattr(self, "speed_lane") and not self.speed_lane.settle():
+            return False
         return self.anim_lane.settle() if hasattr(self, "anim_lane") else True
 
     def _settle_view_press(self,_event=None):

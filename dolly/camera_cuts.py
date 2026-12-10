@@ -29,7 +29,9 @@ the name ``encode_name`` packs into ``pose[1..6]``) and 196
 ``pose[1]`` for ``pose[2]`` s; 1 move / trim cut ``value`` to ``pose[1]``,
 ``pose[2]``, ``pose[6]`` = 1 merges a drag; 2 switch cut ``value`` to camera
 ``pose[1]``; 3 split cut ``value`` at ``pose[1]``, ``pose[2]`` = 1 + the camera
-of the second half or 0 to keep it; 4 delete cut ``value``).
+of the second half or 0 to keep it; 4 delete cut ``value``; 5 blend cut
+``value`` in over ``pose[1]`` s with ease id ``pose[2]`` (``BLEND_EASES``),
+``pose[6]`` = 1 merges a drag).
 """
 from __future__ import annotations
 
@@ -37,8 +39,9 @@ import math
 import struct
 from dataclasses import replace
 
-from .path import (CAMERA_NAME_BYTES, CUT_MIN, CUT_TIME_LIMIT, MAX_CAMERA_CUTS, MAX_CAMERAS,
-                   CameraCut, Project, ShotCamera, default_camera_name, validate_camera_name)
+from .path import (BLEND_EASES, BLEND_MAX, CAMERA_NAME_BYTES, CUT_MIN, CUT_TIME_LIMIT,
+                   MAX_CAMERA_CUTS, MAX_CAMERAS, CameraCut, Project, ShotCamera,
+                   default_camera_name, validate_camera_name)
 
 MAGIC = b"DLYCUT01"
 ABI = 1
@@ -57,13 +60,13 @@ assert HEADER.size == 32 and CUT.size == 12 and BLOCK_BYTES == 640
 assert 56624 <= PAGE_OFFSET and PAGE_OFFSET + BLOCK_BYTES <= 57344
 
 CAMERA_SELECT, CAMERA_ADD, CAMERA_DELETE, CAMERA_RENAME = 0, 1, 2, 3
-CUT_ADD, CUT_EDIT, CUT_SWITCH, CUT_SPLIT, CUT_DELETE = 0, 1, 2, 3, 4
+CUT_ADD, CUT_EDIT, CUT_SWITCH, CUT_SPLIT, CUT_DELETE, CUT_BLEND = 0, 1, 2, 3, 4, 5
 CAMERA_OPS = 4
 # A rename's name rides in pose[1..6]: at most NAME_MAX_BYTES UTF-8 bytes,
 # zero padded to 24 and read as six little-endian uint32 words (exact doubles).
 NAME_WORDS = 6
 NAME_MAX_BYTES = CAMERA_NAME_BYTES - 1
-CUT_OPS = 5
+CUT_OPS = 6
 
 
 def _round(value: float) -> float:
@@ -162,8 +165,17 @@ def _sorted(cuts: list[CameraCut]) -> list[CameraCut]:
     return sorted(cuts, key=lambda cut: cut.start_s)
 
 
+def _blend(blend_s: float, ease: str, length: float) -> tuple[float, str]:
+    """A blend clamped to ``[0, min(BLEND_MAX, length)]``; 0 resets the ease."""
+    blend = _round(min(max(0.0, _number(blend_s, "Cut blend")), BLEND_MAX, length))
+    if ease not in BLEND_EASES:
+        raise ValueError("Choose a blend ease: " + ", ".join(BLEND_EASES))
+    return (blend, ease) if blend > 0 else (0.0, "smooth")
+
+
 def add_cut(project: Project, cam_id: int, start_s: float,
-            duration_s: float) -> tuple[Project, int]:
+            duration_s: float, blend_s: float = 0.0,
+            blend_ease: str = "smooth") -> tuple[Project, int]:
     """Add a cut strip of ``cam_id``; it is shortened to the free gap it starts in."""
     _known(project, cam_id)
     if len(project.camera_cuts) >= MAX_CAMERA_CUTS:
@@ -174,7 +186,7 @@ def add_cut(project: Project, cam_id: int, start_s: float,
     length = _round(min(length, high - start))
     if length < CUT_MIN - 1e-9:
         raise ValueError("There is no room for a cut strip there")
-    cut = CameraCut(cam_id, start, length)
+    cut = CameraCut(cam_id, start, length, *_blend(blend_s, blend_ease, length))
     cuts = _sorted([*project.camera_cuts, cut])
     candidate = replace(project, cameras=_cameras(project), camera_cuts=cuts)
     return _normalized(candidate), cuts.index(cut)
@@ -186,7 +198,7 @@ def paste_cuts(project: Project, cuts, offset: float) -> Project:
     no room or names a camera the shot no longer holds)."""
     for cut in cuts:
         project, _index = add_cut(project, cut.cam_id, max(0.0, cut.start_s + offset),
-                                  cut.duration_s)
+                                  cut.duration_s, cut.blend_s, cut.blend_ease)
     return project
 
 
@@ -209,10 +221,11 @@ def edit_cut(project: Project, index: int, start_s: float, duration_s: float) ->
     length = _round(min(length, next_start - start))
     if length < CUT_MIN - 1e-9:
         raise ValueError(f"A cut strip lasts at least {CUT_MIN:g} s")
-    if start == cut.start_s and length == cut.duration_s:
+    blend, ease = _blend(cut.blend_s, cut.blend_ease, length)
+    if start == cut.start_s and length == cut.duration_s and blend == cut.blend_s:
         return project
     cuts = list(project.camera_cuts)
-    cuts[index] = CameraCut(cut.cam_id, start, length)
+    cuts[index] = CameraCut(cut.cam_id, start, length, blend, ease)
     return _normalized(replace(project, camera_cuts=cuts))
 
 
@@ -240,10 +253,26 @@ def split_cut(project: Project, index: int, time_s: float,
         raise ValueError("Split a cut strip inside it, at least "
                          f"{CUT_MIN:g} s from either end")
     cuts = list(project.camera_cuts)
-    cuts[index] = CameraCut(cut.cam_id, cut.start_s, _round(at - cut.start_s))
+    first = _round(at - cut.start_s)
+    cuts[index] = CameraCut(cut.cam_id, cut.start_s, first,
+                            *_blend(cut.blend_s, cut.blend_ease, first))
     second = cut.cam_id if cam_id is None else cam_id
     cuts.insert(index + 1, CameraCut(second, at, _round(cut.end_s - at)))
     return _normalized(replace(project, camera_cuts=cuts)), index + 1
+
+
+def set_cut_blend(project: Project, index: int, blend_s: float,
+                  ease: str | None = None) -> Project:
+    """Blend cut ``index`` in from the outgoing camera over ``blend_s`` seconds
+    (clamped to ``[0, min(BLEND_MAX, strip length)]``; 0 is a hard cut and
+    resets the ease). Returns ``project`` itself when nothing changes."""
+    cut = _cut(project, index)
+    blend, ease = _blend(blend_s, cut.blend_ease if ease is None else ease, cut.duration_s)
+    if blend == cut.blend_s and ease == cut.blend_ease:
+        return project
+    cuts = list(project.camera_cuts)
+    cuts[index] = replace(cut, blend_s=blend, blend_ease=ease)
+    return _normalized(replace(project, camera_cuts=cuts))
 
 
 def delete_cut(project: Project, index: int) -> Project:
@@ -362,6 +391,10 @@ def valid_action(kind: int, value, pose) -> bool:
     if op == CUT_SWITCH:
         return (pose[1] == int(pose[1]) and 0 <= pose[1] < MAX_CAMERAS
                 and all(v == 0 for v in pose[2:]))
+    if op == CUT_BLEND:
+        return (0 <= pose[1] <= BLEND_MAX and pose[2] == math.floor(pose[2])
+                and 0 <= pose[2] <= len(BLEND_EASES) - 1 and all(v == 0 for v in pose[3:6])
+                and pose[6] in (0, 1))
     if op == CUT_SPLIT:
         # pose[2] = 1 + the camera of the second half (0 keeps the cut's).
         return (0 <= pose[1] <= CUT_TIME_LIMIT and pose[2] == math.floor(pose[2])
@@ -372,7 +405,7 @@ def valid_action(kind: int, value, pose) -> bool:
 __all__ = [
     "ABI", "BLOCK_BYTES", "CAMERA_ADD", "CAMERA_DELETE", "CAMERA_RENAME", "CAMERA_SELECT",
     "CUTS_OFFSET", "NAME_MAX_BYTES", "NAME_WORDS", "decode_name", "encode_name",
-    "CUT_ADD", "CUT_DELETE", "CUT_EDIT", "CUT_SPLIT", "CUT_SWITCH", "MAGIC", "PAGE_OFFSET",
+    "CUT_ADD", "CUT_BLEND", "CUT_DELETE", "CUT_EDIT", "CUT_SPLIT", "CUT_SWITCH", "MAGIC", "PAGE_OFFSET",
     "add_camera", "add_cut", "delete_camera", "delete_cut", "edit_cut", "pack",
-    "rename_camera", "select_camera", "split_cut", "switch_cut", "unpack", "valid_action",
+    "rename_camera", "select_camera", "set_cut_blend", "split_cut", "switch_cut", "unpack", "valid_action",
 ]

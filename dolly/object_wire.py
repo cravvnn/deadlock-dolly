@@ -86,7 +86,8 @@ never accepted.
 The animation timeline (``dolly.anim_timeline``) appends one more seqlocked
 block, DLYANM01, in its own 64 KiB Anim page right after the rig page
 (``SCENE_ANIM_OFFSET`` = 2 MiB + 106,496). The 8 KiB waveform
-page (DLYWAV01) and the 4 KiB Stage Collab page (DLYPER01,
+page (DLYWAV01, whose unused tail holds the Post-FX block DLYPFX01 and the
+cut blend / speed curve block DLYTME01, ``dolly.shot_timing``) and the 4 KiB Stage Collab page (DLYPER01,
 ``SCENE_COLLAB_OFFSET``) follow it, then the 16 KiB live FX filter page
 (DLYFXF01, ``SCENE_FX_FILTER_OFFSET``), whose unused tail holds the replay
 loop / bookmark block (DLYDWS01, ``SCENE_DEMO_WORKSPACE_OFFSET``).
