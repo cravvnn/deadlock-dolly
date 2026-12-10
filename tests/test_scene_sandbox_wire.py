@@ -421,14 +421,15 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-27], "scene_anim_cut")
-        self.assertEqual(names[-26], "set_stage_map_events")
-        self.assertEqual(names[-25], "set_video_sfx_ref")
-        # Stage Collab (218) and Exposure / Plate (219..222) are appended last.
+        self.assertEqual(names[-33], "scene_anim_cut")
+        self.assertEqual(names[-32], "set_stage_map_events")
+        self.assertEqual(names[-31], "set_video_sfx_ref")
+        # Stage Collab (218), Exposure / Plate (219..222) and Post-FX (223..228) are appended last.
         self.assertEqual(names[218:219], editor_wire.COLLAB_ACTIONS)
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[219:223], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
-        self.assertEqual(len(names), 223)
+        self.assertEqual(names[223:229], editor_wire.POST_FX_ACTIONS)
+        self.assertEqual(len(names), 229)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],

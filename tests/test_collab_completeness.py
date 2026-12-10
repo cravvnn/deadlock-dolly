@@ -54,6 +54,7 @@ COLLAB_TIMELINE_PROJECT_FIELDS = frozenset(cs.TIMELINE_FIELDS)
 COLLAB_SHARED_PROJECT_FIELDS = frozenset({
     "objects",
     "weather",
+    "post_fx",
 })
 
 # Editor actions explicitly allowed for local navigation / viewing (including Viewers).

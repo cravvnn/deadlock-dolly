@@ -228,6 +228,7 @@ if(WIN32)
     # online dependency fetches or third-party installer are needed to build.
     add_library(dolly_overlay STATIC
         src/dolly_overlay_win.cpp src/dolly_weather_runtime_win.cpp src/dolly_lens_rain_runtime_win.cpp
+        src/dolly_post_fx_runtime_win.cpp
         src/dolly_rail_panel.cpp src/dolly_studio_panel.cpp src/dolly_rail_icons.cpp src/dolly_overlay_assets.cpp
         src/dolly_rail_kit.cpp src/dolly_rail_fields.cpp src/dolly_rail_drawers.cpp src/dolly_rail_transport.cpp
         src/dolly_overlay_panel.cpp src/dolly_lite_panel.cpp src/dolly_curve_panel.cpp src/dolly_ui_layout.cpp src/dolly_ui_storage.cpp
@@ -254,7 +255,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp src/dolly_prop_runtime.cpp
@@ -463,6 +464,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_lens_rain_tests COMMAND lens_rain_tests)
     set_tests_properties(native_lens_rain_tests PROPERTIES TIMEOUT 30)
+endif()
+
+# Post-FX (B-14) .cube parser, built-in LUT presets and the DLYPFX01 block;
+# engine-free, so it builds and tests anywhere.
+add_library(dolly_post_fx STATIC src/dolly_cube_lut.cpp)
+target_include_directories(dolly_post_fx PUBLIC include src)
+if(MSVC)
+    target_compile_options(dolly_post_fx PRIVATE /W4 /EHsc /permissive-)
 endif()
 
 # Scene sandbox core: DLYSCN01 wire decode, model path normalization, transform
@@ -771,6 +780,23 @@ if(WIN32)
         endif()
         add_test(NAME native_lens_rain_warp_tests COMMAND lens_rain_warp_tests)
         set_tests_properties(native_lens_rain_warp_tests PROPERTIES TIMEOUT 60)
+    endif()
+
+    # Post-FX renderer; the test compiles and runs the real shaders on WARP.
+    add_library(dolly_post_fx_dx11 STATIC src/dolly_post_fx_dx11.cpp)
+    target_include_directories(dolly_post_fx_dx11 PUBLIC include src)
+    target_link_libraries(dolly_post_fx_dx11 PUBLIC dolly_post_fx d3d11 d3dcompiler)
+    if(MSVC)
+        target_compile_options(dolly_post_fx_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(post_fx_tests tests/post_fx_tests.cpp)
+        target_link_libraries(post_fx_tests PRIVATE dolly_post_fx_dx11 windowscodecs ole32)
+        if(MSVC)
+            target_compile_options(post_fx_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_post_fx_tests COMMAND post_fx_tests)
+        set_tests_properties(native_post_fx_tests PROPERTIES TIMEOUT 120)
     endif()
 
     add_library(dolly_atmosphere_dx11 STATIC src/dolly_atmosphere_dx11.cpp)

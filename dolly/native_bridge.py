@@ -298,6 +298,7 @@ class NativeBridge(MediaTransport):
         self._editor_camera_cuts_sequence = 0
         self._editor_anim_audio_sequence = 0
         self._editor_anim_wave_sequence = 0
+        self._post_fx_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -1227,6 +1228,23 @@ class NativeBridge(MediaTransport):
                     wire.ANIM_WAVE_OFFSET, "_editor_anim_wave_sequence",
                     lambda odd: wire.pack_anim_wave(odd, values.get("wave_peaks"), values.get("wave_rms")))
             return seq
+
+    def configure_post_fx(self, settings, *, warp_hold=False):
+        """Optional Post-FX block (DLYPFX01) in the Anim waveform page's tail:
+        the shot's LUT, halation, flare, warp, grain and vignette. ``warp_hold``
+        keeps the lens warp off while a layered export or still records."""
+        from . import post_fx
+        if not isinstance(settings, post_fx.PostFx):
+            raise ValueError("Post-FX settings are invalid")
+        settings.validate()
+        hold = bool(warp_hold)
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < post_fx.WIRE_OFFSET + post_fx.WIRE.size:
+                return 0
+            return self._publish_block(
+                post_fx.WIRE_OFFSET, "_post_fx_sequence",
+                lambda odd: settings.pack_wire(odd, warp_hold=hold))
 
     def publish_collab_state(self, payload: bytes):
         """Stage Collab room and peer presence block (DLYPER01) in its own

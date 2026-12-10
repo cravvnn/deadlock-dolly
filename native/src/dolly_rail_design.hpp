@@ -784,6 +784,8 @@ struct RailDesignState {
     bool viewport_guides = false, cinematography = false;
     std::uint32_t guide_opacity = 75;
     bool weather_timing = false, weather_haze = false, lens_detail = false; // Scene drawer disclosures
+    // Look: Replay's closed Post-processing section and the Post-FX secondary disclosures.
+    bool post_fx = false, post_fx_halation_more = false, post_fx_flare_more = false;
     // Weather drawer accordion (-1 all collapsed, 0 Wind, 1 Precipitation, 2 Ground and haze,
     // 3 Sky and fog, 4 Lens), matching the Rig drawer's SectionDisclosure rhythm.
     int weather_section = -1;
@@ -835,7 +837,7 @@ struct RailDesignState {
             phase = snap ? (forward ? 1.f : 0.f)
                          : std::clamp(phase + (forward ? dt : -dt) / duration, 0.f, 1.f);
         }
-    } open[8], hover[8];
+    } open[9], hover[9];
     // The left-edge pills slide out of the way while a top rail drawer (or
     // Campaths, or the other left drawer) is open, so they never overlap;
     // `gutter` widens a left drawer by its scrollbar lane while it scrolls.
@@ -844,12 +846,12 @@ struct RailDesignState {
     // moves the Scene pill up so the two are centred together.
     Motion recede[2]{{0.f, false}, {1.f, true}}, gutter[2];
     Motion pair;
-    float alpha[8]{};
-    bool measured[8]{};
+    float alpha[9]{};
+    bool measured[9]{};
     struct Height {
         float from = 0, to = 0;
         double started = 0;
-    } heights[8];
+    } heights[9];
     bool send(EditorAction action, double value = 0, const CameraPose* pose = nullptr) {
         if (measuring || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
             return false;

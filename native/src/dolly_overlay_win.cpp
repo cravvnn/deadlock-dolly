@@ -17,6 +17,7 @@
 #include "dolly_reshade.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
+#include "dolly_post_fx_runtime.hpp"
 #include "dolly_retry_backoff.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_cut_thumbs.hpp"
@@ -336,6 +337,7 @@ void release_device() noexcept {
     reshade_release_device();
     weather_runtime::release();
     lens_rain_runtime::release();
+    post_fx_runtime::release();
     if (device || imgui)
         diagnostic_releases.fetch_add(1, std::memory_order_relaxed);
     editor_overlay_available(false);
@@ -1047,6 +1049,21 @@ void render_overlay(IDXGISwapChain* chain) {
     if (lens_rain_runtime::wants_render()) {
         DeviceStateScope lens_scope;
         lens_rain_runtime::render(device, immediate, target);
+    }
+    // The Post-FX grade (B-14) after lens rain, so drops flare and take the grade;
+    // before ReShade (a preset still stacks on top), capture (Color records it)
+    // and the Kara overlay (drawers and guides are never graded or warped).
+    if (post_fx_runtime::wants_render()) {
+        const auto ed = editor_snapshot();
+        const auto recording = video::status().state;
+        // Warp moves pixels: while an export also records layers or depth, the
+        // Color take stays unwarped so every layer lines up with it.
+        const bool layered_export =
+            (recording == video::State::starting || recording == video::State::recording) &&
+            (ed.video_layer_world || ed.video_layer_players || ed.video_layer_effects ||
+             ed.video_layer_sky || ed.video_depth || video::wants_depth());
+        DeviceStateScope post_fx_scope;
+        post_fx_runtime::render(device, immediate, target, layered_export);
     }
     auto* frame_user = const_cast<depth::SceneFrame*>(scene_sample);
     bool effects_handled = false;

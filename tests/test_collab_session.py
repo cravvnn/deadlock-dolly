@@ -242,12 +242,13 @@ class CollabWireTests(unittest.TestCase):
     def test_action_218_is_collab_command(self):
         from dolly.editor_actions import ACTION_ORDER
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 222)
-        self.assertEqual(len(names), 223)
+        self.assertEqual(editor_wire.LAST_ACTION, 228)
+        self.assertEqual(len(names), 229)
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[217], "set_sky_tint")
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-5:-4], editor_wire.COLLAB_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-4:], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-11:-10], editor_wire.COLLAB_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-10:-6], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-6:], editor_wire.POST_FX_ACTIONS)
         self.assertEqual(len(editor_wire.COLLAB_OPS), 18)
         self.assertEqual(editor_wire.COLLAB_OPS[11:], (
             "drag_lock", "copy_peer_timeline", "push_timeline_all", "set_display_name", "set_passcode",

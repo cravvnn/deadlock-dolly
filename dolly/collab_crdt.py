@@ -142,7 +142,7 @@ NAMESPACE_DOMAINS = {
     "scene": "scene", "rig": "rigs",
     "anim_strip": "anim_strips", "anim_pose": "anim_poses", "anim_move": "anim_moves",
     "anim_fx": "anim_fx", "anim_cut": "anim_cuts", "anim_marker": "anim_markers",
-    "cam": "cameras", "weather": "weather", "atmo": "atmosphere",
+    "cam": "cameras", "weather": "weather", "atmo": "atmosphere", "post_fx": "post_fx",
     "tl": "timelines",   # per-player timelines: ident "<owner>:<kind>[:<id>]"
 }
 EXACT_DOMAINS = {"anim_meta": "anim_meta", "stage:meta": "stage", "stage:timeline_push": "timeline_push"}

@@ -113,8 +113,9 @@ public:
     // overlay treats it as chrome: no pick, drag, orbit or wheel dolly under it.
     ImVec4 clip_popup_rect() const noexcept { return clip_popup_rect_; }
     // Tabs 0..5 are the top rail and Campaths, 6 the left Weather / Scene
-    // drawer and 7 the left Rig drawer (shown while the scene holds a character).
-    static constexpr unsigned kRailTabs = 8;
+    // drawer, 7 the left Rig drawer (shown while the scene holds a character)
+    // and 8 the top rail's FX drawer (drawn between Look and Export).
+    static constexpr unsigned kRailTabs = 9;
     ImVec4 rail_tab_rect(unsigned tab) const noexcept {
         return tab < kRailTabs ? rail_tab_rects_[tab] : ImVec4();
     }
@@ -147,7 +148,8 @@ public:
     }
     // True while a top rail drawer or Campaths owns the top edge.
     bool rail_other_drawer_open() const noexcept {
-        return (rail_selected_ >= 0 && rail_selected_ < 6) || rail_paths_open_ ||
+        return (rail_selected_ >= 0 && rail_selected_ < 6) || rail_selected_ == 8 ||
+               rail_paths_open_ ||
                studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_collab_open_;
     }
     // Unified Studio overlay layout (UX1-UX4): default ON in live Stage mode,
@@ -240,6 +242,9 @@ public:
     // Stage Export's "Camera & audio files" disclosure (tests and preview captures).
     bool export_files_open() const noexcept;
     void set_export_files_open(bool open);
+    // The Replay Look "Post-processing" disclosure and the Post-FX "Threshold &
+    // tint" / "Threshold, tint & dirt" disclosures (tests and preview captures).
+    void set_post_fx_open(bool open, bool more = false);
     // A Studio window as drawn this frame (screen px; empty when hidden):
     // 0 + Library, 1 Scene Outliner, 2 inspector, 3 tool strip, 4 upward
     // drawer, 5 Quick Search card.
@@ -490,6 +495,9 @@ public:
     ImVec4 stage_map_events_rect() const noexcept { return stage_map_events_rect_; }
     // Look > Scene & FX Exposure pin slider, last drawn (screen px).
     ImVec4 exposure_pin_rect() const noexcept { return exposure_pin_rect_; }
+    // The Ambient particles "Enable particles" row drawn last frame (empty when
+    // no drawer showed it): Replay's FX drawer or Stage Look > Scene & FX.
+    ImVec4 ambient_particles_rect() const noexcept { return ambient_particles_rect_; }
     std::size_t guide_lines() const noexcept { return guide_geometry.line_count; }
     std::size_t guide_labels() const noexcept { return guide_geometry.label_count; }
     // Last drawn Shot-timeline rect (screen coordinates) and committed tick
@@ -658,6 +666,10 @@ public:
     float anim_dock_height() const noexcept;
     // The bottom dock's rect the scene viewport refuses input over, at `scale`.
     ImVec4 scene_transport_guard(const EditorSnapshot& state, ImVec2 display, float scale) const;
+    // Screen y of the bottom dock's top edge this frame (the transport, the
+    // curve view, the Anim dock or the Whisper Bar, with its drag offset); the
+    // display height when the dock fills the screen (full-screen curves).
+    float rail_bottom_dock_top(const EditorSnapshot& state, ImVec2 display, float scale) const;
     void set_anim_dock_height(float height) noexcept { anim_.height = height; }
     void cancel_anim_interaction() noexcept;
     void stop_anim_transport() noexcept;
@@ -699,7 +711,7 @@ public:
 private:
     bool rail_drawing_ = false, rail_paths_open_ = false, rail_picker_mode_ = false;
     int rail_selected_ = -1;
-    float rail_body_height_[kRailTabs]{654,390,314,536,399,480,520,560};
+    float rail_body_height_[kRailTabs]{654,390,314,536,399,480,520,560,444};
     ImVec4 rail_tab_rects_[kRailTabs]{};
     ImVec4 rail_drawer_rects_[kRailTabs]{};
     float rail_chrome_alpha_ = 1.f;
@@ -1142,6 +1154,7 @@ private:
     double stage_map_events_pending_until_ = 0, stage_map_events_retry_ = 0;
     ImVec4 stage_map_events_rect_{};
     ImVec4 exposure_pin_rect_{};
+    ImVec4 ambient_particles_rect_{};
     // Curves dock sources (Camera | Move | Face), Normalize and the anim
     // key drag (value + time, one op 4 action on release).
     int curve_source_ = 0;

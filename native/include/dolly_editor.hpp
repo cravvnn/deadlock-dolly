@@ -397,7 +397,23 @@ enum class EditorAction : std::uint32_t {
     ToggleAutoExposureLock,
     SetExposurePin,
     SetVideoCleanWorldPlate,
-    SetVideoLayerSky
+    SetVideoLayerSky,
+    // Post-FX (B-14, the Look drawer), appended strictly after 222
+    // (editor_wire.POST_FX_ACTIONS); each edit is one Undo step:
+    //   223 SetPostFxToggle: value effect (0 LUT, 1 halation, 2 flare, 3 grain,
+    //       4 vignette, 5 warp auto-zoom), pose[0] 0 | 1.
+    //   224 SetPostFxScalar: value parameter 0..14 (post_fx::Param), pose[0]
+    //       the value inside post_fx::kRanges.
+    //   225 SetPostFxWarpMode: value 0 off | 1 fisheye | 2 panini, no pose.
+    //   226 SetPostFxLutPreset: value 0..4 built-in | 5 custom, no pose.
+    //   227 BrowsePostFxLut: value 0, no pose; the desktop opens a .cube picker.
+    //   228 ResetPostFx: value 0, no pose; every Post-FX setting to its default.
+    SetPostFxToggle,
+    SetPostFxScalar,
+    SetPostFxWarpMode,
+    SetPostFxLutPreset,
+    BrowsePostFxLut,
+    ResetPostFx
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -533,8 +549,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimAudio) == 213 &&
               "Stable Anim audio, Face Capture, no-pop-in and atmosphere extra action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::CollabCommand) == 218,
               "Stable Stage Collab command action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SetVideoLayerSky;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 222, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SetPostFxToggle) == 223 &&
+                  static_cast<std::uint32_t>(EditorAction::ResetPostFx) == 228,
+              "Stable Post-FX action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::ResetPostFx;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 228, "Last editor action ID");
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
 //   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor

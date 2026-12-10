@@ -1854,6 +1854,7 @@ int main(int argc, char** argv) {
             studio_ui_regressions(nullptr, ImVec2(1920, 1080), 1.0f, "1080p");
             studio_ui_regressions(nullptr, ImVec2(2560, 1440), 1.0f, "1440p");
             studio_ui_regressions(nullptr, ImVec2(3840, 2160), 1.5f, "2160p");
+            replay_fx_rail_regressions();
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-stage") == 0) {

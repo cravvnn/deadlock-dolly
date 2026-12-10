@@ -470,9 +470,25 @@ EXPOSURE_AND_PLATE_ACTIONS = (
     "set_video_layer_sky",
 )
 EXTRA_ACTIONS += EXPOSURE_AND_PLATE_ACTIONS
+# B-14 Post-FX drawer (dolly.post_fx), appended strictly after 222:
+#   223 set_post_fx_toggle:     value effect (post_fx.TOGGLES index), pose[0] 0|1.
+#   224 set_post_fx_scalar:     value control (post_fx.PARAMS index), pose[0] the new value.
+#   225 set_post_fx_warp_mode:  value 0 off | 1 fisheye | 2 panini.
+#   226 set_post_fx_lut_preset: value preset (post_fx.PRESETS index; 5 custom).
+#   227 browse_post_fx_lut:     value 0: pick a .cube on the desktop and import it.
+#   228 reset_post_fx:          value 0: every effect back to the defaults (off).
+POST_FX_ACTIONS = (
+    "set_post_fx_toggle",
+    "set_post_fx_scalar",
+    "set_post_fx_warp_mode",
+    "set_post_fx_lut_preset",
+    "browse_post_fx_lut",
+    "reset_post_fx",
+)
+EXTRA_ACTIONS += POST_FX_ACTIONS
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 222
+LAST_ACTION = 228
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

@@ -1497,7 +1497,8 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             {3, {"Shot##studio-sub", "Guides##studio-sub", "Fly##studio-sub"}, 272.0f},
             {},
             {},
-            {2, {"Depth of Field##studio-sub", "Scene & FX##studio-sub"}, 294.0f},
+            {3, {"Depth of Field##studio-sub", "Scene & FX##studio-sub", "Post-FX##studio-sub"},
+             294.0f},
             {2, {"Capture##studio-sub", "Camera & Layers##studio-sub"}, 264.0f},
             {},
             {3, {"Conditions##studio-sub", "Sky & Fog##studio-sub", "Ground & Lens##studio-sub"},
@@ -1882,7 +1883,13 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     scene_key_text(SceneKey::StudioLayout, layout_key, sizeof(layout_key));
     scene_key_text(SceneKey::Settings, settings_key, sizeof(settings_key));
     push(Ico::Camera, "Camera", "Stage and shot, cinematography, free camera", 0, 0);
-    push(Ico::Look, "Look", "Depth of field, particles, scene appearance", 0, 3);
+    push(Ico::Look, "Look",
+         studio ? "Depth of field, particles, scene appearance, post-processing"
+                : "Depth of field, scene appearance, post-processing",
+         0, 3);
+    // The classic rail's FX drawer (tab 8); Studio keeps it under Look.
+    if (!studio)
+        push(Ico::Plume, "FX", "Ambient particles, Stage FX", 0, 8);
     push(Ico::Weather, "Weather", "Wind, precipitation, ground and haze, sky, lens", 0, 6);
     push(Ico::Export, "Export", "Video, capture layers, stills, camera files", 0, 4);
     if (!state.stage) {

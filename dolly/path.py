@@ -24,6 +24,7 @@ from . import anim_audio, anim_timeline
 from .track_path import build_track
 from .weather import WEATHER_OFF, WeatherSettings
 from .cinema import CINEMA_DEFAULT, CinemaSettings
+from .post_fx import POST_FX_DEFAULT, PostFx
 from .file_ops import replace_retrying
 
 
@@ -75,7 +76,11 @@ ANIM_AUDIO_FORMAT_VERSION = 22
 # Configurable per-shot replay pre-roll (warmup_seconds, 0..600 s, default 2 s).
 # Written only when non-default so existing shots keep their older version and bytes.
 WARMUP_FORMAT_VERSION = 23
-LATEST_FORMAT_VERSION = WARMUP_FORMAT_VERSION
+# Shot Post-FX (dolly.post_fx: LUT, halation, flare, warp, grain, vignette).
+# Written only while it differs from all-off, so every other shot keeps its
+# older version and its exact bytes.
+POST_FX_FORMAT_VERSION = 24
+LATEST_FORMAT_VERSION = POST_FX_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -983,6 +988,8 @@ class Project:
     anim_audio: dict | None = None
     # dolly.cinema settings; CINEMA_DEFAULT keeps the saved file unchanged.
     cinema: CinemaSettings = CINEMA_DEFAULT
+    # dolly.post_fx settings; POST_FX_DEFAULT (all off) keeps the saved file unchanged.
+    post_fx: PostFx = POST_FX_DEFAULT
     # Multi-camera cut switcher (see ShotCamera). Empty for a single-camera
     # shot; otherwise one entry per camera, Cam A (id 0) first.
     cameras: list[ShotCamera] = field(default_factory=list)
@@ -1068,6 +1075,9 @@ class Project:
         # A target uid whose object is gone simply resolves to nothing; deleting
         # an object clears it in the same Undo step (object_picker.remove).
         self.cinema.validate()
+        if not isinstance(self.post_fx, PostFx):
+            raise ValueError("Post-FX settings are invalid")
+        self.post_fx.validate()
         self._validate_cameras()
 
     def _validate_keyframes(self) -> None:
@@ -1693,6 +1703,10 @@ class Project:
         if warmup_custom:
             version = WARMUP_FORMAT_VERSION
             particles_used = True
+        post_fx_used = self.post_fx != POST_FX_DEFAULT
+        if post_fx_used:
+            version = POST_FX_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1712,6 +1726,7 @@ class Project:
             **({"anim_timeline": anim} if anim else {}),
             **({"anim_audio": audio} if audio else {}),
             **({"cinema": self.cinema.to_dict()} if cinema_used else {}),
+            **({"post_fx": self.post_fx.to_dict()} if post_fx_used else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -1777,6 +1792,8 @@ class Project:
             allowed += ("anim_audio",)
         if version >= WARMUP_FORMAT_VERSION:
             allowed += ("warmup_seconds",)
+        if version >= POST_FX_FORMAT_VERSION:
+            allowed += ("post_fx",)
         _members(obj, allowed, "project")
         keyframes = _parse_keyframes(obj.get("keyframes", []), version)
         tracks: list[CvarTrack] = []
@@ -1824,7 +1841,9 @@ class Project:
                       anim_timeline=anim_timeline.validate(obj.get("anim_timeline")),
                       anim_audio=anim_audio.validate(obj.get("anim_audio")),
                       cinema=(CinemaSettings.from_dict(obj["cinema"])
-                              if "cinema" in obj else CINEMA_DEFAULT))
+                              if "cinema" in obj else CINEMA_DEFAULT),
+                      post_fx=(PostFx.from_dict(obj["post_fx"])
+                               if "post_fx" in obj else POST_FX_DEFAULT))
         cameras = _parse_cameras(obj.get("cameras", []), version)
         cuts = _parse_cuts(obj.get("camera_cuts", []))
         active = obj.get("active_camera", 0)

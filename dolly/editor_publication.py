@@ -198,6 +198,43 @@ def _anim_audio_signature(values):
             values.get("_wave_token"))
 
 
+def post_fx_warp_hold(app) -> bool:
+    """Whether a layered export or a still is recording: the lens warp holds off
+    so the Color take stays aligned with its extra layers."""
+    return bool(getattr(app, "_base_capture", None) is not None
+                or getattr(app, "_layer_queue", None)
+                or getattr(app, "_active_layer_take", None)
+                or getattr(app, "_still_run", None) is not None)
+
+
+def publish_post_fx(app, bridge=None, *, force=False):
+    """Publish the shot's Post-FX (DLYPFX01) when it, the warp hold or the
+    bridge changed since the last publish."""
+    from . import post_fx
+    if bridge is None:
+        try:
+            bridge = _bridge(app)
+        except Exception:  # noqa: BLE001 - no game, no block
+            return False
+    publish = getattr(bridge, "configure_post_fx", None)
+    if not callable(publish):
+        return False
+    settings = getattr(getattr(app, "project", None), "post_fx", post_fx.POST_FX_DEFAULT)
+    if not isinstance(settings, post_fx.PostFx):
+        settings = post_fx.POST_FX_DEFAULT
+    state = (settings, post_fx_warp_hold(app))
+    if (not force and getattr(app, "_native_post_fx_bridge", None) is bridge
+            and getattr(app, "_native_post_fx_cache", None) == state):
+        return False
+    try:
+        publish(settings, warp_hold=state[1])
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("Post-FX publish deferred", exc_info=True)
+        return False
+    app._native_post_fx_bridge, app._native_post_fx_cache = bridge, state
+    return True
+
+
 def configure(app):
     # After close() the controller still reports the editor active until its
     # disconnect finishes; never re-enable it while that close runs.
@@ -206,6 +243,8 @@ def configure(app):
     bridge = _bridge(app)
     if bridge is None or getattr(app, "closed", False):
         return
+    # The shot's grade shows whether or not the in-game editor is open.
+    publish_post_fx(app, bridge)
     status = app.controller.status()
     was_active = bool(getattr(app, "native_editor_active", False))
     active = bool(was_active or status.get("native_editor_active"))

@@ -1,4 +1,6 @@
 #pragma once
+#include "dolly_post_fx_runtime.hpp"
+#include "dolly_post_fx_wire.hpp"
 // The Unified Studio overlay at one resolution (WARP proof captures when
 // `output` is set): every card is a Kara surface that hugs its content.
 //  - + Library: Kara's asset browser at its real 378 px column, no second
@@ -9,6 +11,27 @@
 //  - tool strip: docked flush on the dock's top edge, following a dragged
 //    dock; Kara's drawers open upward from it and hug their bodies;
 //  - Whisper Bar and Quick Search stay on screen.
+// Publish a Post-FX block the way the editor does (a fresh even sequence each
+// time) and let the runtime accept it, so the Look drawer draws those settings.
+static void publish_test_post_fx(const ::post_fx::Settings& settings) {
+    static std::uint32_t sequence = 0;
+    static std::vector<unsigned char> memory(dolly::kMappingBytes);
+    sequence += 2;
+    const auto wire = ::post_fx::encode(settings, sequence);
+    std::memcpy(memory.data() + ::post_fx::kWireOffset, &wire, sizeof(wire));
+    dolly::post_fx_runtime::poll_editor_block(memory.data());
+}
+
+// The B-14 preview look: Print Film Warm LUT, halation, Panini warp and grain.
+static ::post_fx::Settings test_post_fx_active() {
+    ::post_fx::Settings p;
+    p.flags = ::post_fx::kFlagLut | ::post_fx::kFlagHalation | ::post_fx::kFlagGrain |
+              ::post_fx::kFlagWarpAutoZoom;
+    p.warp = ::post_fx::kWarpPanini;
+    p.values[::post_fx::kWarpStrength] = 0.55f;
+    return p;
+}
+
 static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920, 1080),
                                   float dpi = 1.0f, const char* tag = "1080p") {
     namespace ss = dolly::scene_sandbox;
@@ -307,7 +330,8 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
     //    and hold one fixed height across their handle-bar sub-tabs.
     select(0);
     // A live stage's Export is one card with no sub-tabs.
-    static constexpr int kSubCounts[7]{3, 0, 0, 2, 0, 0, 3};
+    static constexpr int kSubCounts[7]{3, 0, 0, 3, 0, 0, 3};
+    publish_test_post_fx(::post_fx::Settings{});
     for (int tab : {0, 3, 6, 4}) {
         panel.set_studio_drawer_tab(tab);
         panel.set_studio_deck_page(tab, 0);
@@ -406,6 +430,46 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
         snapshot = saved_stage;
         panel.set_studio_deck_page(4, 0);
         panel.set_studio_drawer_tab(-1);
+        settle(4);
+    }
+
+    // 5c. Look > Post-FX: the calm default (every effect one row, off) fits the
+    //     294 px Look deck with no scroll lane; turning effects on reveals their
+    //     sliders and the disclosures open without leaving the 400 px cap.
+    {
+        const auto saved_stage = snapshot;
+        snapshot.video_layer_world = snapshot.video_layer_players = false;
+        snapshot.video_layer_effects = snapshot.video_layer_sky = snapshot.video_depth = false;
+        publish_test_post_fx(::post_fx::Settings{});
+        panel.set_post_fx_open(false, false);
+        panel.set_studio_drawer_tab(3);
+        panel.set_studio_deck_page(3, 0);
+        settle(30);
+        const ImVec4 look = panel.studio_rect(4);
+        panel.set_studio_deck_page(3, 2);
+        settle(30);
+        const ImVec4 page = panel.studio_rect(4);
+        require(!empty(page), "Studio: the Look Post-FX page did not render");
+        require(std::abs((page.w - page.y) - (look.w - look.y)) <= 1.5f,
+                "Studio: the Post-FX page moved the Look handle bar height");
+        auto* scroller = find("##studio-up-scroll3");
+        require(scroller == nullptr || (!scroller->ScrollbarY && scroller->ScrollMax.y <= 1.5f),
+                "Studio: the default Post-FX page scrolls");
+        capture("studio_look_post_fx_default");
+        publish_test_post_fx(test_post_fx_active());
+        panel.set_post_fx_open(true, true);
+        settle(30);
+        const ImVec4 active = panel.studio_rect(4);
+        require(!empty(active) && active.w - active.y <= 401.0f * s,
+                "Studio: the active Post-FX page rose past the 400 px cap");
+        require(active.w <= panel.studio_rect(3).y + .5f && active.y >= 0,
+                "Studio: the active Post-FX page left valid bounds");
+        capture("studio_look_post_fx_active");
+        publish_test_post_fx(::post_fx::Settings{});
+        panel.set_post_fx_open(false, false);
+        panel.set_studio_deck_page(3, 0);
+        panel.set_studio_drawer_tab(-1);
+        snapshot = saved_stage;
         settle(4);
     }
 
@@ -590,6 +654,164 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
                 tag);
 }
 
+// Replay's classic rail: the FX pill (tab 8) sits between Look and Export and
+// owns Ambient particles, Stage FX and Clear stuck effects; Look no longer
+// repeats them, and Look with Post-processing open (LUT + Halation + Panini +
+// Grain) stops above the bottom dock, the default transport and the Anim dock.
+static void replay_fx_rail_regressions() {
+    auto* previous = ImGui::GetCurrentContext();
+    const auto saved_snapshot = snapshot;
+    const auto saved_actions = observed_actions;
+    const auto empty = [](ImVec4 r) { return r.z <= r.x || r.w <= r.y; };
+    for (const auto size :
+         {ImVec2(1280, 720), ImVec2(1920, 1080), ImVec2(2560, 1440), ImVec2(3840, 2160)}) {
+        auto* ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = size;
+        io.DeltaTime = 1.f / 60;
+        io.IniFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        {
+            dolly::OverlayPanel panel;
+            panel.set_studio_layout(false);
+            panel.style_panel();
+            panel.load_panel_fonts(1.5f);
+            io.Fonts->Build();
+            const float s = dolly::rail_layout_scale(io.DisplaySize);
+            snapshot = {};
+            snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused =
+                snapshot.manual_active = true;
+            snapshot.owner = dolly::EditorOwner::Panel;
+            snapshot.camera_count = 2;
+            snapshot.selected_camera = 0;
+            snapshot.horizontal_fov = 90;
+            snapshot.duration = 3;
+            snapshot.dof_available = snapshot.citadel_dof_available = true;
+            snapshot.debug_view_available = true;
+            snapshot.confetti_preset = 0;
+            snapshot.confetti_spawn_height = 600;
+            snapshot.confetti_intensity = 1;
+            auto frame = [&] {
+                ImGui::NewFrame();
+                panel.draw_rail(snapshot);
+                ImGui::Render();
+            };
+            auto settle = [&] {
+                for (int n = 0; n < 55; ++n)
+                    frame();
+            };
+            auto find = [&](const char* name) -> ImGuiWindow* {
+                for (auto* w : ctx->Windows)
+                    if (w->Active && std::strcmp(w->Name, name) == 0)
+                        return w;
+                return nullptr;
+            };
+            auto activate_tab = [&](unsigned tab) {
+                panel.close_rail_drawers();
+                settle();
+                char name[32];
+                std::snprintf(name, sizeof(name), "##rail-tab%u", tab);
+                auto* button = find(name);
+                require(button != nullptr, "Replay FX: a rail tab is missing");
+                ctx->NavNextActivateId = button->GetID("##rail-button");
+                frame();
+                settle();
+            };
+            frame();
+            settle();
+            // 1. FX sits between Look and Export as one more 65 px pill.
+            const ImVec4 look = panel.rail_tab_rect(3), fx = panel.rail_tab_rect(8),
+                         export_pill = panel.rail_tab_rect(4);
+            require(!empty(look) && !empty(fx) && !empty(export_pill),
+                    "Replay FX: the Look, FX or Export pill did not draw");
+            require(look.z < fx.x && fx.z < export_pill.x,
+                    "Replay FX: the FX pill does not sit between Look and Export");
+            require(std::abs((fx.z - fx.x) - 65 * s) <= 1.5f,
+                    "Replay FX: the closed FX pill is not 65 px wide");
+            require(empty(panel.ambient_particles_rect()),
+                    "Replay FX: Ambient particles drew with every drawer closed");
+            // 2. FX opens a compact 444 px card holding Ambient particles.
+            observed_actions.clear();
+            activate_tab(8);
+            require(panel.rail_drawers_open() && panel.rail_other_drawer_open(),
+                    "Replay FX: the FX drawer did not open as a top drawer");
+            require(observed_actions.empty(), "Replay FX: opening FX emitted an editor action");
+            auto* fx_card = find("##rail-tab8");
+            require(fx_card && std::abs(fx_card->Size.x - 444 * s) < 1,
+                    "Replay FX: the FX drawer is not the 444 px card");
+            const ImVec4 particles = panel.ambient_particles_rect();
+            require(!empty(particles) && particles.x >= fx_card->Pos.x &&
+                        particles.z <= fx_card->Pos.x + fx_card->Size.x &&
+                        particles.w <= fx_card->Pos.y + fx_card->Size.y,
+                    "Replay FX: Ambient particles did not draw inside the FX drawer");
+            ctx->NavNextActivateId = fx_card->GetID("Enable particles");
+            frame();
+            bool enabled = false;
+            for (const auto& event : observed_actions)
+                enabled |= event.action == dolly::EditorAction::SetConfettiEnabled &&
+                           event.value == 1;
+            require(enabled, "Replay FX: Enable particles did not send SetConfettiEnabled 1");
+            // 3. Look no longer repeats Ambient particles or Stage FX, and holds
+            //    Clear stuck effects under Scene appearance (with Debug view on
+            //    the left under Citadel DOF).
+            activate_tab(3);
+            require(empty(panel.ambient_particles_rect()),
+                    "Replay FX: Look still draws Ambient particles");
+            auto* look_card = find("##rail-tab3");
+            require(look_card != nullptr, "Replay FX: Look card did not open");
+            observed_actions.clear();
+            ctx->NavNextActivateId = look_card->GetID("Clear stuck effects");
+            frame();
+            bool cleared = false;
+            for (const auto& event : observed_actions)
+                cleared |= event.action == dolly::EditorAction::DestroyRagdolls;
+            require(cleared, "Replay Look: Clear stuck effects did not send DestroyRagdolls");
+            // Playback keeps Clear stuck effects inert.
+            observed_actions.clear();
+            snapshot.playing = true;
+            frame();
+            ctx->NavNextActivateId = look_card->GetID("Clear stuck effects");
+            frame();
+            for (const auto& event : observed_actions)
+                require(event.action != dolly::EditorAction::DestroyRagdolls,
+                        "Replay Look: Clear stuck effects fired during playback");
+            snapshot.playing = false;
+            // 4. Look with Post-processing open and active stops 12 px above
+            //    the bottom dock: the default transport and the Anim dock.
+            publish_test_post_fx(test_post_fx_active());
+            panel.set_post_fx_open(true, false);
+            for (const unsigned mode : {0u, 3u}) {
+                panel.set_dock_mode(mode);
+                activate_tab(3);
+                auto* card = find("##rail-tab3");
+                auto* bar = find("##lite-timeline");
+                require(card && bar, "Replay FX: Look or the bottom dock did not draw");
+                require(card->Pos.y + card->Size.y <= bar->Pos.y - 12 * s + 1,
+                        mode ? "Replay FX: Look + Post-processing overlaps the Anim dock"
+                             : "Replay FX: Look + Post-processing overlaps the transport");
+                const ImVec4 rect = panel.rail_drawer_rect(3);
+                require(rect.w <= bar->Pos.y, "Replay FX: Look's rect reaches the bottom dock");
+                activate_tab(8);
+                auto* fx_open = find("##rail-tab8");
+                require(fx_open && fx_open->Pos.y + fx_open->Size.y <= bar->Pos.y - 12 * s + 1,
+                        "Replay FX: the FX drawer overlaps the bottom dock");
+            }
+            panel.set_dock_mode(0);
+            panel.set_post_fx_open(false, false);
+            publish_test_post_fx(::post_fx::Settings{});
+        }
+        ImGui::DestroyContext(ctx);
+    }
+    ImGui::SetCurrentContext(previous);
+    snapshot = saved_snapshot;
+    observed_actions = saved_actions;
+    std::printf("Replay FX: the FX pill between Look and Export, its 444 px Ambient particles "
+                "drawer (Enable particles, Clear stuck effects, playback guard), Look without "
+                "particles and Look + Post-processing clear of the transport and the Anim dock "
+                "passed.\n");
+}
+
 static void wave1_ui_previews(const char* output) {
     // 1. Unit-verify B-04 Live Dolly Zoom invariant: d * pose[6] == const and round-trip inverse.
     {
@@ -765,6 +987,22 @@ static void wave1_ui_previews(const char* output) {
     render_and_save("wave1_camera_guides_shorts", true);
     dolly::framing_grid_flags_stub = saved_grid;
 
+    // 4b. B-14 Look > Post-FX: the calm default and LUT + Halation + Panini + Grain.
+    {
+        const auto saved_look = snapshot;
+        snapshot.video_layer_world = snapshot.video_clean_world_plate = false;
+        snapshot.video_layer_sky = snapshot.video_depth = false;
+        publish_test_post_fx(::post_fx::Settings{});
+        panel.set_post_fx_open(false, false);
+        panel.set_studio_drawer_tab(3);
+        panel.set_studio_deck_page(3, 2);
+        render_and_save("b14_real_kara_stage_postfx_default", false);
+        publish_test_post_fx(test_post_fx_active());
+        render_and_save("b14_real_kara_stage_postfx_active", false);
+        snapshot = saved_look;
+        panel.set_studio_deck_page(3, 0);
+    }
+
     // 5. Real Replay UI (classic top-left dropdowns, studio layout OFF):
     //    Export with F9 / POV clip vs Camera path, plus Camera dropdown.
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -799,6 +1037,19 @@ static void wave1_ui_previews(const char* output) {
     render_and_save("replay_export_camera_path", false);
     open_replay_tab(0);
     render_and_save("replay_camera_dropdown", false);
+    // B-14: Replay Look with its Post-processing section open (one column).
+    publish_test_post_fx(test_post_fx_active());
+    panel.set_post_fx_open(true, false);
+    open_replay_tab(3);
+    render_and_save("b14_real_kara_replay_look_postfx", false);
+    panel.set_post_fx_open(false, false);
+    publish_test_post_fx(::post_fx::Settings{});
+    // The FX pill (between Look and Export) open: Ambient particles, Stage FX
+    // and Clear stuck effects.
+    snapshot.confetti_enabled = true;
+    open_replay_tab(8);
+    render_and_save("b14_real_kara_replay_fx_pill", false);
+    snapshot.confetti_enabled = false;
 
     ImGui_ImplDX11_Shutdown();
     view->Release();

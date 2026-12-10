@@ -178,7 +178,7 @@ class NativeSync(unittest.TestCase):
         self.assertIn("EditorAction::ResetAtmosphere) == 206", header)
         self.assertIn("EditorAction::SetFogClearIndoors) == 216", header)
         self.assertIn("EditorAction::SetSkyTint) == 217", header)
-        self.assertIn("kEditorActionLast) == 222", header)
+        self.assertIn("kEditorActionLast) == 228", header)
         drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
         for action in ("SetFogColor", "SetFogOpacity", "SetFogStart", "SetFogEnd", "SetSky",
                        "SetSkyYaw", "SetSkyExposure", "ResetAtmosphere", "SetFogClearIndoors",

@@ -149,6 +149,34 @@ def _weather_items(weather) -> dict:
     return out
 
 
+def _post_fx_items(project) -> dict:
+    """The shot's Post-FX as ``post_fx:<group>`` keys (the saved form's groups)."""
+    from . import post_fx
+    settings = getattr(project, "post_fx", None)
+    if not isinstance(settings, post_fx.PostFx):
+        settings = post_fx.POST_FX_DEFAULT
+    return {f"post_fx:{group}": _plain(value) for group, value in settings.to_dict().items()}
+
+
+def _patch_post_fx(project, changes: Mapping):
+    """The room's Post-FX groups over this shot's; a deleted group returns to its defaults."""
+    from . import post_fx
+    current = getattr(project, "post_fx", None)
+    if not isinstance(current, post_fx.PostFx):
+        current = post_fx.POST_FX_DEFAULT
+    data = current.to_dict()
+    defaults = post_fx.POST_FX_DEFAULT.to_dict()
+    for key, value in changes.items():
+        namespace, _, group = key.partition(":")
+        if namespace != "post_fx" or group not in data:
+            continue
+        if value is DELETE or value is None:
+            data[group] = defaults[group]
+        elif isinstance(value, dict):
+            data[group] = {**data[group], **value}
+    return post_fx.PostFx.from_dict(data)
+
+
 def sky_share_name(path: Any) -> str:
     """What the room sees of a custom sky image: its file name, never this machine's folders."""
     text = str(path or "").replace("\\", "/").rstrip("/")
@@ -361,6 +389,7 @@ def project_to_flat(project, *, map_name: str = "", map_events_paused: bool = Fa
     flat.update(_anim_items(getattr(project, "anim_timeline", None)))
     flat.update(_camera_items(project))
     flat.update(_cinema_items(project))
+    flat.update(_post_fx_items(project))
     flat["stage:meta"] = {"map_name": str(map_name or ""), "map_events_paused": bool(map_events_paused),
                           "warmup_seconds": float(getattr(project, "warmup_seconds", 0.0) or 0.0)}
     return {key: value for key, value in flat.items() if cp.is_valid_key(key)}
@@ -399,6 +428,8 @@ def _domain_of(key: str) -> str:
         return "scene"
     if namespace in ("weather", "atmo"):
         return "weather"
+    if namespace == "post_fx":
+        return "post_fx"
     if namespace in _ANIM_NAMESPACES:
         return "anim"
     if namespace in _CAMERA_NAMESPACES:
@@ -564,6 +595,13 @@ def apply_flat_changes(project, changes: Mapping, context: Mapping | None = None
                 updates["weather"] = weather
         except (ValueError, TypeError) as exc:
             LOG.warning("collab: ignored remote weather: %s", exc)
+    if "post_fx" in domains:
+        try:
+            settings = _patch_post_fx(project, changes)
+            if settings != getattr(project, "post_fx", None):
+                updates["post_fx"] = settings
+        except (ValueError, TypeError) as exc:
+            LOG.warning("collab: ignored remote Post-FX: %s", exc)
     if "anim" in domains:
         items = _anim_items(getattr(project, "anim_timeline", None))
         _merge(items, changes, lambda key: _domain_of(key) == "anim")
@@ -601,8 +639,8 @@ def apply_flat_changes(project, changes: Mapping, context: Mapping | None = None
 # Per-player timelines ---------------------------------------------------------------
 
 def is_shared_key(key: str) -> bool:
-    """A key of the room's one shared set (scene, rigs, weather, sky & fog, stage:meta)."""
-    return cp.is_valid_key(key) and _domain_of(key) in ("scene", "weather", "stage")
+    """A key of the room's one shared set (scene, rigs, weather, sky & fog, Post-FX, stage:meta)."""
+    return cp.is_valid_key(key) and _domain_of(key) in ("scene", "weather", "post_fx", "stage")
 
 
 def shared_flat(flat: Mapping) -> dict:

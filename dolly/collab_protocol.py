@@ -170,12 +170,14 @@ CLOSE_RATE_LIMITED = 4008
 # CRDT key namespaces. A namespace takes an id after the colon; the exact keys
 # stand alone. The room accepts any key (1..256 chars); Dolly only writes these.
 ID_NAMESPACES = ("scene", "rig", "anim_strip", "anim_pose", "anim_move", "anim_fx",
-                 "anim_cut", "anim_marker", "cam", "weather", "atmo")
+                 "anim_cut", "anim_marker", "cam", "weather", "atmo", "post_fx")
 EXACT_KEYS = ("anim_meta", "anim_cinema", "stage:meta", "stage:timeline_push")
 WEATHER_FIELDS = ("preset", "quality", "intensity", "wind", "precip", "ground", "lens")
 ATMO_FIELDS = ("fog_color", "fog_opacity", "fog_start", "fog_end", "fog_clear_indoors",
                "sky_kind", "sky_index", "sky_path", "sky_yaw", "sky_exposure", "sky_tint")
 STAGE_META_FIELDS = ("map_name", "map_events_paused", "warmup_seconds")
+# ``post_fx:<group>``: the groups of a saved ``"post_fx"`` object (dolly.post_fx).
+POST_FX_FIELDS = ("lut", "halation", "flare", "warp", "grain", "vignette")
 # Per-player timelines: ``tl:<owner peer id>:<kind>[:<id>]``. Each kind maps to
 # the single-timeline key it namespaces (``tl:5:strip:x`` <-> ``anim_strip:x``).
 # Only the owner (or the host) may write a ``tl:<owner>:*`` key.
@@ -336,6 +338,8 @@ def is_valid_key(key: Any) -> bool:
         return ident in WEATHER_FIELDS
     if namespace == "atmo":
         return ident in ATMO_FIELDS
+    if namespace == "post_fx":
+        return ident in POST_FX_FIELDS
     return True
 
 

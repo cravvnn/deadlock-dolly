@@ -6424,9 +6424,9 @@ static void rail_regressions(const char* output, bool motion = false) {
         };
         constexpr const char* cards[] = {"##rail-tab0", "##rail-tab1", "##rail-tab2",
                                          "##rail-tab3", "##rail-tab4", "##rail-tab5",
-                                         "##rail-tab6"};
+                                         "##rail-tab6", "##rail-tab7", "##rail-tab8"};
         observed_actions.clear();
-        for (unsigned tab = 0; tab < 7; ++tab) {
+        for (unsigned tab : {0u, 1u, 2u, 3u, 8u, 4u, 5u, 6u}) {
             activate_tab(tab);
             require(panel.rail_drawers_open(), "Keyboard could not open a rail drawer");
             if (!find(cards[tab])) {
@@ -6443,7 +6443,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(observed_actions.empty(),
                     "Drawing or opening a rail drawer emitted an editor action");
             const float expected =
-                (tab == 0 || tab == 1 || tab == 5 ? 444.f : 897.f) * size.y / 1080;
+                (tab == 0 || tab == 1 || tab == 5 || tab == 8 ? 444.f : 897.f) * size.y / 1080;
             if (tab == 6) {
                 // Scene is the left-edge slide-out: 444 px flush at x = 0.
                 require(std::abs(find(cards[tab])->Size.x - 444.f * size.y / 1080) < 1,

@@ -13,6 +13,9 @@
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_lens_rain_wire.hpp"
+#include "dolly_cube_lut.hpp"
+#include "dolly_post_fx_runtime.hpp"
+#include "dolly_post_fx_wire.hpp"
 #include "dolly_capture_estimate.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -4614,6 +4617,227 @@ void shadow_budget_line(const SceneSandboxConfig& scene, unsigned scene_count, I
                                                          : "");
     k::ItemTooltip(tip);
 }
+
+// Look > Post-FX (Stage, two columns) and Replay's Post-processing section (one
+// column): one definition, the same EditorActions and the same published block.
+// An effect that is off is a single 18 px row (checkbox and a dim "Off");
+// turning it on reveals at most two sliders indented under it, with anything
+// secondary behind one closed disclosure. Lens warp is a three-way tab.
+constexpr float kPostFxIndent = 17.0f, kPostFxLabel = 84.0f, kPostFxGap = 8.0f;
+
+// "LUT · Halation" for the closed Replay section, "Off" when nothing is on.
+std::string post_fx_summary(const post_fx::Settings& p) {
+    std::string out;
+    auto add = [&](bool on, const char* name) {
+        if (!on)
+            return;
+        if (!out.empty())
+            out += " \xC2\xB7 ";
+        out += name;
+    };
+    add(p.on(post_fx::kToggleLut), "LUT");
+    add(p.on(post_fx::kToggleHalation), "Halation");
+    add(p.on(post_fx::kToggleFlare), "Flare");
+    add(p.warp == post_fx::kWarpFisheye, "Fisheye");
+    add(p.warp == post_fx::kWarpPanini, "Panini");
+    add(p.on(post_fx::kToggleGrain), "Grain");
+    add(p.on(post_fx::kToggleVignette), "Vignette");
+    return out.empty() ? std::string("Off") : out;
+}
+
+void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns, bool locked) {
+    post_fx::Settings p;
+    const bool published = post_fx_runtime::panel_settings(p);
+    f::Greyed off(!published || locked || s.playing);
+    auto toggle = [&](const char* label, unsigned index, const char* tip) {
+        const bool on = p.on(post_fx::Toggle(index));
+        bool value = on;
+        k::BeginRow(18, 8);
+        const bool changed = k::Checkbox(label, &value);
+        if (tip)
+            k::ItemTooltip(tip);
+        if (!on) {
+            const float w = std::ceil(k::TextWidth("Off"));
+            k::Spring(w);
+            k::Text("Off", t::text_dim, k::Role::Body, 18, w);
+        }
+        k::EndRow();
+        if (changed) {
+            CameraPose pose{};
+            pose[0] = value ? 1.0 : 0.0;
+            d.send(EditorAction::SetPostFxToggle, double(index), &pose);
+        }
+        return on;
+    };
+    auto slider = [&](const char* label, unsigned param, const char* fmt, const char* tip) {
+        k::VGap(kPostFxGap);
+        auto& n = d.number(label, p.values[param]);
+        float value = float(n.value);
+        const post_fx::Range r = post_fx::kRanges[param];
+        const auto e = f::SliderLine(label, &value, r.low, r.high, fmt, kPostFxLabel,
+                                     kPostFxIndent, f::Resets(post_fx::kDefaults[param]));
+        if (tip)
+            k::ItemTooltip(tip);
+        n.value = value;
+        n.active = e.active;
+        if (e.released) {
+            CameraPose pose{};
+            pose[0] = std::clamp(double(value), double(r.low), double(r.high));
+            if (d.send(EditorAction::SetPostFxScalar, double(param), &pose))
+                n.pending_until = ImGui::GetTime() + 1.0;
+        }
+    };
+    auto more = [&](const char* label, bool* open) {
+        k::VGap(kPostFxGap);
+        k::BeginRow(18, 0);
+        k::HGap(kPostFxIndent);
+        k::Disclosure(label, open);
+        k::EndRow();
+        return *open;
+    };
+
+    // ---- Color & film ----
+    if (two_columns)
+        k::BeginColumns(30);
+    k::SectionTitle("Color & film",
+                    "Graded into the Color video and screenshots. Clean plates, Players, "
+                    "Effects, Depth and the Sky layer stay ungraded.",
+                    "Color & stills");
+    k::VGap(15);
+    if (toggle("Color LUT##pfx-lut", post_fx::kToggleLut,
+               "A 3D colour look-up table: a built-in print look or your own .cube file.")) {
+        k::VGap(kPostFxGap);
+        char custom[72];
+        std::snprintf(custom, sizeof(custom), "%s",
+                      p.lut_file[0] ? p.lut_file : post_fx::preset_label(post_fx::kPresetCustom));
+        const char* items[post_fx::kPresetSlots]{
+            post_fx::preset_label(0), post_fx::preset_label(1), post_fx::preset_label(2),
+            post_fx::preset_label(3), post_fx::preset_label(4), custom};
+        int preset = int((std::min)(p.preset, post_fx::kPresetSlots - 1));
+        const float browse_w = std::ceil(k::TextWidth("Load .cube...") + 26.0f);
+        k::BeginRow(30, 8);
+        k::HGap(kPostFxIndent);
+        if (k::Dropdown("##pfx-lut-preset", &preset, items, int(post_fx::kPresetSlots),
+                        (std::max)(80.0f, k::Avail() - browse_w - 8))) {
+            // Always send SetPostFxLutPreset so Python can restore an already-imported
+            // custom LUT (whose filename is stripped from wire when another preset is active)
+            // or open the picker if none has been imported yet.
+            d.send(EditorAction::SetPostFxLutPreset, double(preset));
+        }
+        if (k::Button("Load .cube...##pfx-lut-browse", browse_w))
+            d.send(EditorAction::BrowsePostFxLut);
+        k::ItemTooltip("Copy a 3D .cube LUT (17, 33 or 65 points) into Dolly's LUT folder and use it.");
+        k::EndRow();
+        char error[96];
+        if (post_fx_runtime::lut_error(error, sizeof(error))) {
+            k::VGap(6);
+            k::BeginRow(18, 0);
+            k::HGap(kPostFxIndent);
+            k::Text(error, t::text_dim, k::Role::Small, 18, k::Avail());
+            k::EndRow();
+        }
+        slider("Intensity###pfx-lut-intensity", post_fx::kLutIntensity, "%.2f",
+               "Blend between the original picture (0) and the full LUT (1).");
+    }
+    k::VGap(kPostFxGap);
+    if (toggle("Film halation##pfx-halation", post_fx::kToggleHalation,
+               "A warm red glow scattered back around bright highlights, as on motion-picture film.")) {
+        slider("Amount###pfx-hal-amount", post_fx::kHalationAmount, "%.2f", nullptr);
+        slider("Spread###pfx-hal-spread", post_fx::kHalationSpread, "%.2fx", nullptr);
+        if (more("Threshold & tint##pfx-hal-more", &d.post_fx_halation_more)) {
+            slider("Threshold###pfx-hal-threshold", post_fx::kHalationThreshold, "%.2f",
+                   "How bright a highlight must be to glow.");
+            slider("Tint###pfx-hal-tint", post_fx::kHalationTint, "%.2f", "Red (0) to amber (1).");
+        }
+    }
+
+    // ---- Lens & grain ----
+    if (two_columns)
+        k::NextColumn();
+    else {
+        k::VGap(15);
+        k::Divider();
+        k::VGap(15);
+    }
+    k::SectionTitle("Lens & grain",
+                    "Drawn on the Color take and the live view; skipped on clean plates, "
+                    "Players, Effects, Depth and the Sky layer.",
+                    "Skipped on plates");
+    k::VGap(15);
+    if (toggle("Anamorphic flare##pfx-flare", post_fx::kToggleFlare,
+               "Horizontal streaks from the brightest lights, with optional lens dirt.")) {
+        slider("Intensity###pfx-flare-intensity", post_fx::kFlareIntensity, "%.2f", nullptr);
+        slider("Streak length###pfx-flare-length", post_fx::kFlareLength, "%.2fx", nullptr);
+        if (more("Threshold, tint & dirt##pfx-flare-more", &d.post_fx_flare_more)) {
+            slider("Threshold###pfx-flare-threshold", post_fx::kFlareThreshold, "%.2f",
+                   "Only light brighter than this streaks.");
+            slider("Tint###pfx-flare-tint", post_fx::kFlareTint, "%.2f", "Cyan (0) to gold (1).");
+            slider("Lens dirt###pfx-dirt", post_fx::kDirtAmount, "%.2f",
+                   "Dust on the glass, lit only near bright light. 0 is off.");
+        }
+    }
+    k::VGap(kPostFxGap);
+    {
+        static const char* const modes[post_fx::kWarpModeCount]{"Off##pfx-warp", "Fisheye##pfx-warp",
+                                                                "Panini##pfx-warp"};
+        k::BeginRow(30, 4);
+        k::Text("Lens warp", t::text_primary, k::Role::Body, 18, kPostFxLabel);
+        k::ItemTooltip("Fisheye bends lines around the centre (the skate / frag-edit look). Panini "
+                       "keeps verticals straight for ultra-wide shots. Kara's guides stay "
+                       "rectilinear.");
+        const float w = (k::Avail() - 2 * 4) / 3;
+        for (std::uint32_t mode = 0; mode < post_fx::kWarpModeCount; ++mode)
+            if (k::Tab(modes[mode], p.warp == mode, w) && p.warp != mode)
+                d.send(EditorAction::SetPostFxWarpMode, double(mode));
+        k::EndRow();
+    }
+    if (p.warp != post_fx::kWarpOff) {
+        slider("Strength###pfx-warp-strength", post_fx::kWarpStrength, "%.2f",
+               p.warp == post_fx::kWarpPanini ? "Panini distance: 0 is rectilinear, 1 is full Panini."
+                                              : "0 is rectilinear, 1 is a full equidistant fisheye.");
+        k::VGap(kPostFxGap);
+        k::BeginRow(18, 0);
+        k::HGap(kPostFxIndent);
+        bool zoom = p.on(post_fx::kToggleWarpAutoZoom);
+        if (k::Checkbox("Auto-zoom to hide edges##pfx-warp-zoom", &zoom)) {
+            CameraPose pose{};
+            pose[0] = zoom ? 1.0 : 0.0;
+            d.send(EditorAction::SetPostFxToggle, double(post_fx::kToggleWarpAutoZoom), &pose);
+        }
+        k::ItemTooltip("Zoom in just enough that no stretched edge pixel shows.");
+        k::EndRow();
+        if (s.video_layer_world || s.video_layer_players || s.video_layer_effects ||
+            s.video_layer_sky || s.video_depth) {
+            k::VGap(kPostFxGap);
+            k::Notice("Warp disabled while extra capture layers are on.");
+        }
+    }
+    k::VGap(kPostFxGap);
+    if (toggle("Film grain##pfx-grain", post_fx::kToggleGrain,
+               "Organic two-octave grain, strongest in the midtones. The same on every render "
+               "of a shot.")) {
+        slider("Amount###pfx-grain-amount", post_fx::kGrainAmount, "%.2f", nullptr);
+        slider("Grain size###pfx-grain-size", post_fx::kGrainSize, "%.2fx", nullptr);
+    }
+    k::VGap(kPostFxGap);
+    if (toggle("Vignette##pfx-vignette", post_fx::kToggleVignette,
+               "Darkens the corners, corrected for the frame's aspect.")) {
+        slider("Amount###pfx-vig-amount", post_fx::kVignetteAmount, "%.2f", nullptr);
+        slider("Softness###pfx-vig-softness", post_fx::kVignetteSoftness, "%.2f", nullptr);
+    }
+    if (p.any_active()) {
+        k::VGap(kPostFxGap);
+        k::BeginRow(30, 0);
+        const float w = std::ceil(k::TextWidth("Reset Post-FX") + 22.0f);
+        k::Spring(w);
+        if (k::Button("Reset Post-FX##pfx-reset", w, k::Btn::Quiet))
+            d.send(EditorAction::ResetPostFx);
+        k::ItemTooltip("Turn every Post-FX effect off and restore the default settings.");
+        k::EndRow();
+    }
+    if (two_columns)
+        k::EndColumns();
+}
 } // namespace
 bool OverlayPanel::export_files_open() const noexcept {
     return rail_design_ && rail_design_->export_files;
@@ -4622,6 +4846,12 @@ void OverlayPanel::set_export_files_open(bool open) {
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
     rail_design_->export_files = open;
+}
+void OverlayPanel::set_post_fx_open(bool open, bool more) {
+    if (!rail_design_)
+        rail_design_ = std::make_shared<RailDesignState>();
+    rail_design_->post_fx = open;
+    rail_design_->post_fx_halation_more = rail_design_->post_fx_flare_more = more;
 }
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
     auto& d = *rail_design_;
@@ -4672,6 +4902,82 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                      : f::SliderLine(label, &value, low, high, fmt, 64, 0, opt);
         n.value = value;
         d.finish(n, e, action);
+    };
+    // Ambient particles (Confetti / Frozen flakes / Crystals) and the Stage FX
+    // cue row. Replay's FX drawer (tab 8) leaves Clear stuck effects in Look
+    // under Scene appearance; Stage Look > Scene & FX keeps it here.
+    auto draw_ambient_particles = [&](const char* title, bool include_clear = true) {
+        // Classic particle presets (dolly/particles.py ids); snow and rain moved to
+        // Scene weather.
+        struct Classic {
+            const char* tab;
+            const char* name;
+            int id;
+        };
+        static const Classic classics[]{{"Confetti##particles", "Confetti", 0},
+                                        {"Frozen flakes##particles", "Frozen flakes", 5},
+                                        {"Crystals##particles", "Crystals", 7}};
+        const char* current = "Native effect";
+        for (const auto& c : classics)
+            if (c.id == s.confetti_preset)
+                current = c.name;
+        k::SectionTitle(title, "Follows the rendered camera and game time.", current);
+        k::VGap(15);
+        k::BeginRow(30, 4);
+        const float width = (k::Avail() - 2 * 4) / 3;
+        for (const auto& c : classics)
+            if (k::Tab(c.tab, c.id == s.confetti_preset, width) && c.id != s.confetti_preset)
+                d.send(EditorAction::SetParticlePreset, c.id);
+        k::EndRow();
+        k::VGap(10);
+        check("Enable particles", s.confetti_enabled, EditorAction::SetConfettiEnabled);
+        if (!measuring)
+            ambient_particles_rect_ = last_item_rect();
+        k::VGap(10);
+        {
+            f::Greyed off(!s.confetti_enabled);
+            scalar("Height###particle-height", s.confetti_spawn_height, 100, 1500, "%.0f u",
+                   EditorAction::SetConfettiSpawnHeight, false);
+            k::VGap(10);
+            scalar("Intensity###particle-intensity", s.confetti_intensity, .25f, 3.f, "%.2fx",
+                   EditorAction::SetParticleIntensity, false, f::Resets(1, f::Map::Log));
+            k::VGap(10);
+            check("Despawn on ground", s.confetti_despawn_on_ground,
+                  EditorAction::SetConfettiDespawnOnGround);
+        }
+        // Stage FX: stock effect cues on the Anim timeline (Browse FX adds one
+        // at the playhead).
+        k::VGap(14);
+        {
+            const auto fx = editor_stage_fx_snapshot();
+            const unsigned cues = fx ? fx->count : 0u;
+            char count[32];
+            if (cues)
+                std::snprintf(count, sizeof(count), "%u cue%s", cues, cues == 1 ? "" : "s");
+            else
+                std::snprintf(count, sizeof(count), "%s", "None");
+            k::BeginRow(30, 8);
+            k::Text("Stage FX", t::text_primary, k::Role::Body, 18);
+            k::Text(count, t::text_muted, k::Role::Small, 18);
+            k::Spring(112);
+            const bool fx_off = !s.ready || s.busy || !s.paused || s.playing ||
+                                s.attach_preview || s.renderlock_exporting || locked;
+            if (k::Button("Browse FX...##effects-browse-fx", 112, k::Btn::Secondary, fx_off) &&
+                !d.measuring) {
+                anim_.fx_add_override = false;
+                anim_.fx_add_time = -1.0;
+                open_fx_browser();
+            }
+            k::ItemTooltip("Add a stock particle effect to the Anim timeline at the "
+                           "playhead, on the selected object or in front of the camera.");
+            k::EndRow();
+        }
+        if (include_clear) {
+            k::VGap(10);
+            k::BeginRow(30, 0);
+            button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0, s.playing || locked);
+            k::EndRow();
+        }
     };
     if (tab == 0) {
         const int sub = studio_deck_sub_;
@@ -5137,6 +5443,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::VGap(15);
             draw_kara_footer(s);
         }
+    } else if (tab == 3 && studio_deck_sub_ == 2) {
+        // Stage Look > Post-FX: Color & film | Lens & grain.
+        f::Greyed dim(!live);
+        draw_post_fx(d, s, true, locked);
     } else if (tab == 3) {
         {
             f::Greyed dim(!live);
@@ -5216,9 +5526,40 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             }
             } // Depth of field
+            auto draw_debug_view = [&] {
+                k::SectionTitle(
+                    "Debug view",
+                    s.stage ? "Live rendering overlay for inspecting the stage; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow. Not saved in shots or settings, and resets to Normal when the session ends."
+                            : "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.",
+                    "Session only");
+                k::VGap(8);
+                // Same labels and order as dolly/debug_view.py DEBUG_VIEW_OPTIONS.
+                static const char* const debug_views[kEditorDebugViewCount]{
+                    "Normal",
+                    "Albedo",
+                    "Normals",
+                    "Roughness",
+                    "Lighting complexity",
+                    "Fullbright",
+                    "Wireframe",
+                    "Objects",
+                    "Materials",
+                    "Detail levels (LOD)",
+                    "Visibility grid",
+                    "Particle overlays",
+                };
+                int view = int(std::min<std::uint32_t>(s.debug_view, kEditorDebugViewCount - 1));
+                const bool debug_off =
+                    !live || !s.debug_view_available || s.playing || locked || s.renderlock_exporting;
+                if (k::Dropdown("##look-debug-view", &view, debug_views,
+                                int(kEditorDebugViewCount), 0, debug_off))
+                    d.send(EditorAction::SetDebugView, view);
+            };
             if (!d.overrides && sub < 0) {
                 split();
                 citadel();
+                split();
+                draw_debug_view();
                 if (!studio_hide_footer_) {
                     k::VGap(15);
                     k::Divider();
@@ -5232,88 +5573,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             if (d.overrides && sub < 0) {
                 citadel();
                 split();
+                draw_debug_view();
+                split();
             }
             if (sub != 0) {
-            {
-                // Classic particle presets (dolly/particles.py ids); snow and rain moved to
-                // Scene weather.
-                struct Classic {
-                    const char* tab;
-                    const char* name;
-                    int id;
-                };
-                static const Classic classics[]{{"Confetti##particles", "Confetti", 0},
-                                                {"Frozen flakes##particles", "Frozen flakes", 5},
-                                                {"Crystals##particles", "Crystals", 7}};
-                const char* current = "Native effect";
-                for (const auto& c : classics)
-                    if (c.id == s.confetti_preset)
-                        current = c.name;
-                k::SectionTitle("Particles", "Follows the rendered camera and game time.",
-                                current);
-                k::VGap(15);
-                k::BeginRow(30, 4);
-                const float width = (k::Avail() - 2 * 4) / 3;
-                for (const auto& c : classics)
-                    if (k::Tab(c.tab, c.id == s.confetti_preset, width) &&
-                        c.id != s.confetti_preset)
-                        d.send(EditorAction::SetParticlePreset, c.id);
-                k::EndRow();
-                k::VGap(10);
-                check("Enable particles", s.confetti_enabled, EditorAction::SetConfettiEnabled);
-                k::VGap(10);
-                {
-                    f::Greyed off(!s.confetti_enabled);
-                    scalar("Height###particle-height", s.confetti_spawn_height, 100, 1500,
-                           "%.0f u", EditorAction::SetConfettiSpawnHeight, false);
-                    k::VGap(10);
-                    scalar("Intensity###particle-intensity", s.confetti_intensity, .25f, 3.f,
-                           "%.2fx", EditorAction::SetParticleIntensity, false,
-                           f::Resets(1, f::Map::Log));
-                    k::VGap(10);
-                    check("Despawn on ground", s.confetti_despawn_on_ground,
-                          EditorAction::SetConfettiDespawnOnGround);
-                }
-                // Stage FX: stock effect cues on the Anim timeline (Browse FX
-                // adds one at the playhead).
-                k::VGap(14);
-                {
-                    const auto fx = editor_stage_fx_snapshot();
-                    const unsigned cues = fx ? fx->count : 0u;
-                    char count[32];
-                    if (cues)
-                        std::snprintf(count, sizeof(count), "%u cue%s", cues, cues == 1 ? "" : "s");
-                    else
-                        std::snprintf(count, sizeof(count), "%s", "None");
-                    k::BeginRow(30, 8);
-                    k::Text("Stage FX", t::text_primary, k::Role::Body, 18);
-                    k::Text(count, t::text_muted, k::Role::Small, 18);
-                    k::Spring(112);
-                    const bool fx_off = !s.ready || s.busy || !s.paused || s.playing ||
-                                        s.attach_preview || s.renderlock_exporting || locked;
-                    if (k::Button("Browse FX...##effects-browse-fx", 112, k::Btn::Secondary,
-                                  fx_off) &&
-                        !d.measuring) {
-                        anim_.fx_add_override = false;
-                        anim_.fx_add_time = -1.0;
-                        open_fx_browser();
-                    }
-                    k::ItemTooltip("Add a stock particle effect to the Anim timeline at the "
-                                   "playhead, on the selected object or in front of the camera.");
-                    k::EndRow();
-                }
-            }
+            // Stage Scene & FX keeps Ambient particles, Stage FX and Clear
+            // stuck effects in the left column; Replay draws them in its own
+            // FX drawer (tab 8), so Look never repeats them.
             if (sub == 1) {
-                // Clear stuck effects sits with the FX rows; Scene appearance
-                // and Debug view take the right column.
-                k::VGap(10);
-                k::BeginRow(30, 0);
-                button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0,
-                       s.playing || locked);
-                k::EndRow();
+                draw_ambient_particles("Particles");
                 k::NextColumn();
-            } else {
-                split();
             }
             k::SectionTitle("Scene appearance");
             k::VGap(15);
@@ -5392,43 +5661,38 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                "either way; uncheck to let the map's events run.");
             }
             if (sub < 0) {
-                k::VGap(15);
+                k::VGap(10);
                 k::BeginRow(30, 0);
                 button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0,
                        s.playing || locked);
                 k::EndRow();
-            }
-            k::VGap(10);
-            k::Divider();
-            k::VGap(10);
-            k::SectionTitle(
-                "Debug view",
-                s.stage ? "Live rendering overlay for inspecting the stage; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow. Not saved in shots or settings, and resets to Normal when the session ends."
-                        : "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.",
-                "Session only");
-            k::VGap(8);
-            {
-                // Same labels and order as dolly/debug_view.py DEBUG_VIEW_OPTIONS.
-                static const char* const debug_views[kEditorDebugViewCount]{
-                    "Normal",
-                    "Albedo",
-                    "Normals",
-                    "Roughness",
-                    "Lighting complexity",
-                    "Fullbright",
-                    "Wireframe",
-                    "Objects",
-                    "Materials",
-                    "Detail levels (LOD)",
-                    "Visibility grid",
-                    "Particle overlays",
-                };
-                int view = int(std::min<std::uint32_t>(s.debug_view, kEditorDebugViewCount - 1));
-                const bool debug_off =
-                    !live || !s.debug_view_available || s.playing || locked || s.renderlock_exporting;
-                if (k::Dropdown("##look-debug-view", &view, debug_views,
-                                int(kEditorDebugViewCount), 0, debug_off))
-                    d.send(EditorAction::SetDebugView, view);
+                // Replay: the Post-FX rows in one column behind one closed
+                // disclosure, its summary naming what is on.
+                k::VGap(10);
+                k::Divider();
+                k::VGap(10);
+                post_fx::Settings pfx;
+                post_fx_runtime::panel_settings(pfx);
+                k::BeginRow(18, 8);
+                k::Disclosure("Post-processing##replay-pfx", &d.post_fx);
+                k::ItemTooltip("Color LUT, film halation, anamorphic flare, lens warp, grain and "
+                               "vignette, graded into the Color video and screenshots.");
+                if (!d.post_fx) {
+                    const std::string summary = post_fx_summary(pfx);
+                    const float w = std::ceil(k::TextWidth(summary.c_str()));
+                    k::Spring(w);
+                    k::Text(summary.c_str(), t::text_dim, k::Role::Body, 18, w);
+                }
+                k::EndRow();
+                if (d.post_fx) {
+                    k::VGap(15);
+                    draw_post_fx(d, s, false, locked);
+                }
+            } else {
+                k::VGap(10);
+                k::Divider();
+                k::VGap(10);
+                draw_debug_view();
             }
             } // Scene & FX
             if (!d.overrides && !studio_hide_footer_) {
@@ -5443,6 +5707,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
         if (!studio_hide_footer_) {
             k::VGap(15);
+            draw_kara_footer(s);
+        }
+    } else if (tab == 8) {
+        // Replay's FX drawer (between Look and Export): Ambient particles and
+        // Stage FX, under the same live / recording / playback guards Look uses.
+        {
+            f::Greyed dim(!live);
+            draw_ambient_particles("Ambient particles", false);
+        }
+        if (!studio_hide_footer_) {
+            split();
             draw_kara_footer(s);
         }
     } else if (tab == 6) {

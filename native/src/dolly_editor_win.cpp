@@ -5,6 +5,8 @@
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_lens_rain_wire.hpp"
+#include "dolly_post_fx_runtime.hpp"
+#include "dolly_post_fx_wire.hpp"
 #include <windows.h>
 #include <atomic>
 #include <algorithm>
@@ -2154,6 +2156,21 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if ((action == EditorAction::SetLensMotionReaction || action == EditorAction::SetWetGround) &&
         (pose_override || !lens_rain::valid_extra_value(value)))
         return false;
+    // Post-FX (223..228): toggles and scalars carry their value in pose[0].
+    if (action == EditorAction::SetPostFxToggle &&
+        (!pose_override || !post_fx::valid_toggle(value, (*pose_override)[0])))
+        return false;
+    if (action == EditorAction::SetPostFxScalar &&
+        (!pose_override || !post_fx::valid_scalar(value, (*pose_override)[0])))
+        return false;
+    if (action == EditorAction::SetPostFxWarpMode &&
+        (pose_override || !post_fx::valid_warp_mode(value)))
+        return false;
+    if (action == EditorAction::SetPostFxLutPreset && (pose_override || !post_fx::valid_preset(value)))
+        return false;
+    if ((action == EditorAction::BrowsePostFxLut || action == EditorAction::ResetPostFx) &&
+        (pose_override || value != 0))
+        return false;
     // Browse FX star (211): a catalog row id, no pose; the desktop resolves it
     // against vpk_particles.idx.
     if (action == EditorAction::SceneAnimFxFavorite &&
@@ -2649,6 +2666,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     if (memory && connected) {
         weather_runtime::poll_editor_block(memory);
         lens_rain_runtime::poll_editor_block(memory);
+        post_fx_runtime::poll_editor_block(memory);
         accept_seqlocked(memory + kEditorDofOffset, gDofConfig, [](const EditorDofConfig& dof) {
             bool valid = std::memcmp(dof.magic, "DLYDOF01", 8) == 0 && dof.abi == 1 &&
                          dof.enabled <= 1 && dof.reserved == 0;

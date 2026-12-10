@@ -136,6 +136,9 @@ def start(app) -> None:
     app._base_capture = options
     app._layer_queue = [("players", "capture")]
     app._active_layer_take = None
+    publish_hold = getattr(app, "_publish_post_fx_hold", None)
+    if callable(publish_hold):
+        publish_hold()
     app._take_playing_seen = False
     app._take_audit_seen = set()
     app._take_audit_reported = False

@@ -29,7 +29,7 @@ import math
 import time
 from .editor_wire import (
     ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CINEMA_ACTIONS, DOF_ACTIONS,
-    EXPOSURE_AND_PLATE_ACTIONS, LENS_ACTIONS, SCENE_APPEARANCE_EXTRA_ACTIONS,
+    EXPOSURE_AND_PLATE_ACTIONS, LENS_ACTIONS, POST_FX_ACTIONS, SCENE_APPEARANCE_EXTRA_ACTIONS,
     STAGE_SETTING_ACTIONS, SURFACE_ACTIONS,
 )
 from .native_effects import model_token
@@ -3185,7 +3185,7 @@ _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "destroy_ragdolls", "reshade",
 }) | frozenset(DOF_ACTIONS) | frozenset(CINEMA_ACTIONS) | frozenset(LENS_ACTIONS) \
    | frozenset(STAGE_SETTING_ACTIONS) | frozenset(SCENE_APPEARANCE_EXTRA_ACTIONS) \
-   | frozenset(EXPOSURE_AND_PLATE_ACTIONS)
+   | frozenset(EXPOSURE_AND_PLATE_ACTIONS) | frozenset(POST_FX_ACTIONS)
 # Actions that change one placed object (``value`` is its index): refused while
 # another peer holds that object's lock. ``scene_sandbox_attach`` packs its
 # indices and is handled on its own; ``scene_sandbox_clear_all`` is refused while
@@ -3223,7 +3223,8 @@ def collab_stage_edit(action, event=None) -> bool:
         return _event_op(event) not in _COLLAB_LOCAL_OPS[action]
     return (action.startswith(("scene_sandbox_", "scene_anim_", "object_"))
             or action in WEATHER_FIELDS or action in SURFACE_ACTIONS
-            or action in ATMOSPHERE_ACTIONS or action in ATMOSPHERE_EXTRA_ACTIONS)
+            or action in ATMOSPHERE_ACTIONS or action in ATMOSPHERE_EXTRA_ACTIONS
+            or (action in POST_FX_ACTIONS and action != "browse_post_fx_lut"))
 
 
 def _collab_session(app):
@@ -3310,6 +3311,8 @@ def _collab_after(app, action, event):
         session.set_activity("Tweaking weather")
     elif action in ATMOSPHERE_ACTIONS or action in ATMOSPHERE_EXTRA_ACTIONS:
         session.set_activity("Tweaking sky & fog")
+    elif action in POST_FX_ACTIONS:
+        session.set_activity("Grading the look")
     elif action.startswith("scene_anim_"):
         session.set_activity("Animating")
     elif action.startswith(("scene_sandbox_set_", "scene_sandbox_place_light")):
@@ -3466,6 +3469,155 @@ def _collab_set_display_name(app, session, use_steam, pose):
     app.status_text.set(f"Stage Collab name: {name}" + (" (from Steam)" if use_steam else ""))
 
 
+def _post_fx_index(value, label):
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            or value != int(value)):
+        raise ValueError(f"{label} is invalid.")
+    return int(value)
+
+
+def _post_fx_recording(app):
+    video = getattr(app, "video_export", None)
+    state = video.status().get("state") if video is not None else None
+    from .video_export import ACTIVE_STATES
+    return (state in ACTIVE_STATES or getattr(app, "_layer_queue", None)
+            or getattr(app, "_active_layer_take", None)
+            or getattr(app, "_still_run", None) is not None)
+
+
+def _post_fx_commit(app, settings, publish, message):
+    from . import post_fx
+    app.project = replace(app.project, post_fx=settings.validate())
+    app._mark_dirty()
+    app.status_text.set(message)
+    refresh = getattr(app, "_refresh_post_fx", None)
+    if callable(refresh):
+        refresh()
+    publish()
+    return post_fx
+
+
+def _post_fx_action(app, event, publish):
+    """The Look drawer's Post-FX controls (EditorAction 223..228): each edit is
+    one Undo step on the shot's ``post_fx``."""
+    from . import post_fx
+    action = event["action"]
+    if getattr(app, "playing", False) or _post_fx_recording(app):
+        app.status_text.set("Stop playback or recording before changing Post-FX.")
+        publish()
+        return
+    current = getattr(app.project, "post_fx", post_fx.POST_FX_DEFAULT)
+    pose = event.get("pose") or ()
+    if action == "set_post_fx_toggle":
+        index = _post_fx_index(event.get("value"), "Post-FX switch")
+        on = pose[0] if len(pose) else None
+        if on not in (0, 1):
+            raise ValueError("Post-FX switches must be on or off.")
+        settings = current.with_toggle(index, bool(on))
+        label = post_fx.TOGGLE_LABELS[index]
+        _post_fx_commit(app, settings, publish, f"{label} {'on' if on else 'off'}.")
+    elif action == "set_post_fx_scalar":
+        index = _post_fx_index(event.get("value"), "Post-FX control")
+        if not len(pose):
+            raise ValueError("Post-FX value is missing.")
+        settings = current.with_scalar(index, pose[0])
+        _post_fx_commit(app, settings, publish, "Post-FX updated.")
+    elif action == "set_post_fx_warp_mode":
+        index = _post_fx_index(event.get("value"), "Lens warp mode")
+        settings = current.with_warp_mode(index)
+        _post_fx_commit(app, settings, publish,
+                        f"Lens warp: {post_fx.WARP_LABELS[settings.warp_mode]}.")
+    elif action == "set_post_fx_lut_preset":
+        index = _post_fx_index(event.get("value"), "LUT preset")
+        if index == post_fx.CUSTOM_PRESET and not current.lut_file:
+            # No .cube imported yet: pick one first; the choice applies once it loads.
+            _post_fx_browse(app, publish)
+            return
+        settings = current.with_preset(index)
+        label = post_fx.PRESET_LABELS[settings.lut_preset]
+        if settings.lut_preset == "custom":
+            label = settings.lut_file
+        _post_fx_commit(app, settings, publish, f"Color LUT: {label}.")
+    elif action == "browse_post_fx_lut":
+        if event.get("value") != 0:
+            raise ValueError("Load .cube takes no value.")
+        _post_fx_browse(app, publish)
+    elif action == "reset_post_fx":
+        if event.get("value") != 0:
+            raise ValueError("Reset Post-FX takes no value.")
+        if current == post_fx.POST_FX_DEFAULT:
+            app.status_text.set("Post-FX is already off.")
+            publish()
+            return
+        _post_fx_commit(app, post_fx.POST_FX_DEFAULT, publish, "Post-FX reset; every effect is off.")
+
+
+def _post_fx_browse(app, publish):
+    """Load .cube: the file dialog runs on Tk's main loop (never inside the
+    native event), then the file is validated and copied into the LUT folder."""
+    root = getattr(app, "root", None)
+    after = getattr(root, "after", None)
+    if not callable(after):
+        app.status_text.set("Load a .cube file from the desktop Look page.")
+        publish()
+        return
+    if getattr(app, "_post_fx_dialog_pending", False):
+        return
+    app._post_fx_dialog_pending = True
+    app.status_text.set("Choose a .cube LUT on the desktop.")
+    publish()
+
+    def browse():
+        try:
+            path = _post_fx_choose_file(app)
+        finally:
+            app._post_fx_dialog_pending = False
+        if not path:
+            app.status_text.set("No .cube chosen; the LUT is unchanged.")
+            publish()
+            return
+        if getattr(app, "playing", False) or _post_fx_recording(app):
+            app.status_text.set("Stop playback or recording before changing Post-FX.")
+            publish()
+            return
+        try:
+            _collab_guard(app, "browse_post_fx_lut", {"action": "browse_post_fx_lut", "value": 0})
+        except (ValueError, PermissionError, RuntimeError) as exc:
+            app.status_text.set(str(exc))
+            publish()
+            return
+        post_fx_import(app, path, publish)
+
+    after(0, browse)
+
+
+def _post_fx_choose_file(app):
+    from tkinter import filedialog
+    kwargs = dict(parent=getattr(app, "root", None), title="Load a .cube LUT",
+                  filetypes=(("3D LUT", "*.cube"), ("All files", "*.*")))
+    try:
+        from .gui import _run_file_dialog
+    except ImportError:
+        return filedialog.askopenfilename(**kwargs)
+    return _run_file_dialog(app, filedialog.askopenfilename, **kwargs)
+
+
+def post_fx_import(app, path, publish):
+    """Import ``path`` into the LUT folder and select it as the shot's custom LUT
+    (one Undo step). A rejected file leaves the shot unchanged."""
+    from . import post_fx
+    try:
+        name = post_fx.import_cube_file(path)
+    except ValueError as exc:
+        app.status_text.set(f"LUT not loaded: {exc}")
+        publish()
+        return None
+    current = getattr(app.project, "post_fx", post_fx.POST_FX_DEFAULT)
+    settings = current.with_preset(post_fx.CUSTOM_PRESET, lut_file=name)
+    _post_fx_commit(app, settings, publish, f"Color LUT: {name}.")
+    return name
+
+
 def dispatch(app, event, bridge, *, publish):
     action = event["action"]
     _collab_guard(app, action, event)
@@ -3480,6 +3632,11 @@ def dispatch(app, event, bridge, *, publish):
                                    if action.startswith("set_") and action not in (
                                        "set_camera_curve_value", "set_camera_position_tangents",
                                        "set_camera_ease", "set_debug_view") else None)
+    if action == "set_post_fx_scalar":
+        # One Undo step per slider drag, never merged across controls.
+        app._history_edit_group = (action, event.get("value"))
+    elif action in POST_FX_ACTIONS:
+        app._history_edit_group = None
     try:
         result = _dispatch(app, event, bridge, publish=publish)
     finally:
@@ -3770,6 +3927,8 @@ def _dispatch(app, event, bridge, *, publish):
             app.project.particles_intensity)
         app.status_text.set(f"Particles: {PARTICLE_LABELS[app.project.particles_preset]}.")
         publish()
+    elif action in POST_FX_ACTIONS:
+        _post_fx_action(app, event, publish)
     elif action in WEATHER_FIELDS:
         value = event["value"]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):

@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
+#include "dolly_post_fx_runtime.hpp"
 #include <windows.h>
 #include <shellapi.h>
 #include <bcrypt.h>
@@ -851,6 +852,8 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
     lens_rain_runtime::publish_view(clock.time, clock.seeking, origin, angles, shot_phase,
                                     motion ? motion->velocity : nullptr,
                                     motion ? motion->angular_velocity : nullptr);
+    // The Post-FX lens warp uses the rendered FOV; grain follows the same clock.
+    post_fx_runtime::publish_view(camera.fov, shot_phase, clock.paused, clock.time);
     float origins[kEditorRosterPlayers][3];
     std::uint32_t slots[kEditorRosterPlayers];
     std::uint32_t count = 0;

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 namespace dolly {
 float rail_layout_scale(ImVec2 display) noexcept {
@@ -89,6 +90,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     panel_scale = s;
     rail_drawing_ = true;
     rail_background_ = background;
+    ambient_particles_rect_ = ImVec4();
     if (rail_font_)
         panel_font = rail_font_;
     if (rail_heading_)
@@ -111,12 +113,18 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     style.Colors[ImGuiCol_PopupBg] = t::bg_surface;
     style.Colors[ImGuiCol_ModalWindowDimBg] =
         ImVec4(t::bg_window.x, t::bg_window.y, t::bg_window.z, .6f);
-    // Kara's top rail: five left pills and the Campaths drawer on the right.
-    // Scene (6) and Rig (7) are the dedicated left-edge slide-outs below.
-    constexpr float widths[]{444, 444, 897, 897, 897, 444, 897};
-    constexpr const char* names[]{"Camera", "Follow", "Bone Picker", "Look",
-                                  "Export", "Campaths", "Scene", "Rig"};
-    constexpr unsigned order[]{0, 1, 2, 3, 4, 5};
+    // Kara's top rail: six left pills (FX, tab 8, sits between Look and
+    // Export) and the Campaths drawer on the right. Scene (6) and Rig (7) are
+    // the dedicated left-edge slide-outs below. FX is a compact one-column
+    // card while it holds Ambient particles and Stage FX.
+    constexpr float widths[]{444, 444, 897, 897, 897, 444, 897, 444, 444};
+    constexpr const char* names[]{"Camera", "Follow", "Bone Picker", "Look", "Export",
+                                  "Campaths", "Scene", "Rig", "FX"};
+    constexpr unsigned order[]{0, 1, 2, 3, 8, 4, 5};
+    static_assert(std::size(widths) == kRailTabs && std::size(names) == kRailTabs,
+                  "every rail tab needs a width and a name");
+    // FX shares Look's legacy page (its footer offers the ReShade menu).
+    const auto legacy_page = [](unsigned tab) { return tab == 8 ? 3 : std::min(int(tab), 4); };
     const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
                        ImGuiWindowFlags_NoScrollWithMouse;
@@ -150,6 +158,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         for (auto& rect : studio_rects_)
             rect = ImVec4();
     }
+    // Top drawers stop 12 px above the bottom dock (computed after hotkeys and
+    // studio_strip_reserve_ update so Whisper toggles and drags clamp on frame 0).
+    const float dock_top = rail_bottom_dock_top(state, io.DisplaySize, s);
     float next_x = origin + 59 * s;
     for (unsigned tab : order) {
         if (studio_mode)
@@ -172,7 +183,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         const float x = tab == 5 ? origin + 1861 * s - width : next_x;
         next_x = x + width + 5 * s;
         const float closed_height = (65 + 25 * hover) * s;
-        const float pad = tab == 0 || tab == 1 || tab == 5 ? 21.f : 31.f;
+        const float pad = tab == 0 || tab == 1 || tab == 5 || tab == 8 ? 21.f : 31.f;
         // Measure once before opening, so the card does not reveal a stale height
         // and start a second resize as soon as its contents become visible.
         const float content_width = widths[tab] - 2 * pad + 1;
@@ -186,7 +197,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                              ImGuiWindowFlags_NoBringToFrontOnFocus);
             ImGui::SetWindowFontScale(font_scale);
             const int previous_page = lite_page_;
-            lite_page_ = std::min(int(tab), 4);
+            lite_page_ = legacy_page(tab);
             ImGui::BeginDisabled();
             k::BeginRegion(ImGui::GetWindowPos(), content_width);
             draw_kara_drawer(state, tab, true);
@@ -211,7 +222,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             tween.started = ImGui::GetTime();
         }
         const float target_height = (reduced_motion_ ? wanted_height : height_at()) * s;
-        const float max_height = io.DisplaySize.y - 210 * s;
+        const float max_height =
+            std::max(160 * s, std::min(io.DisplaySize.y - 210 * s, dock_top - 12 * s));
         const float height =
             closed_height + (std::min(target_height, max_height) - closed_height) * progress;
         char id[40];
@@ -241,7 +253,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             reduced_motion_ ? (selected ? 1.f : 0.f)
                             : std::max(fade_target, d.alpha[tab] - io.DeltaTime / (.32f * .4f));
         if (alpha > .001f) {
-            lite_page_ = std::min(int(tab), 4);
+            lite_page_ = legacy_page(tab);
             const float card_x = tab == 5 ? origin + 1861 * s - widths[tab] * s : a.x;
             ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * alpha);
             ImGui::PushClipRect(a, ImVec2(b.x, std::max(0.f, b.y - 64 * s)), true);
@@ -291,8 +303,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     rail_selected_ = -1;
             } else {
                 rail_selected_ = selected ? -1 : int(tab);
-                if (tab < 5) // the legacy pages stop at Export; Scene has none
-                    lite_page_ = int(tab);
+                if (tab < 5 || tab == 8) // the legacy pages stop at Export; Scene has none
+                    lite_page_ = legacy_page(tab);
             }
         }
         rail_tab_rects_[tab] = ImVec4(hit.Min.x, hit.Min.y, hit.Max.x, hit.Max.y);

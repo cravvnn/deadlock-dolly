@@ -606,7 +606,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 222` (218 before exposure pin and clean plate / sky layer actions, 217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 228` (222 before the Post-FX actions, 218 before exposure pin and clean plate / sky layer actions, 217 before Stage Collab, 214 before the no-pop-in and atmosphere extra actions, 212 before the Anim audio and Face Capture actions, 211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -685,6 +685,12 @@ preset action, 168 before the stage 3 rig actions).
 | 220 | `set_exposure_pin` | `0` (Auto) or `0.1..4.0` | no pose; pins journaled `mat_tonemap_force_scale`; published back as bit 6 (`64`) of `scene_appearance_flags` and centi-value in `DLYDBGV1` `flags` bits `8..19` |
 | 221 | `set_video_clean_world_plate` | `0` or `1` | no pose; excludes Lens Rain and ReShade on `Plate::World`; published back as bit 3 (`8`) of `camera_export_flags` |
 | 222 | `set_video_layer_sky` | `0` or `1` | no pose; adds isolated Skybox layer pass (`clean_world_plate=True`); published back as bit 4 (`16`) of `camera_export_flags` |
+| 223 | `set_post_fx_toggle` | effect index `0..5` (LUT, halation, flare, grain, vignette, warp auto-zoom) | `pose[0]` `0` or `1`; one Undo step on the shot's `post_fx`; published back in the DLYPFX01 block |
+| 224 | `set_post_fx_scalar` | control index `0..14` (`post_fx.PARAMS` order) | `pose[0]` the new value inside that control's range; one Undo step per drag |
+| 225 | `set_post_fx_warp_mode` | `0` off, `1` fisheye, `2` panini | no pose |
+| 226 | `set_post_fx_lut_preset` | preset `0..5` (`5` custom `.cube`) | no pose; custom without an imported file opens the desktop `.cube` dialog |
+| 227 | `browse_post_fx_lut` | `0` | no pose; the desktop picks a `.cube`, validates it and copies it into `%LOCALAPPDATA%\DeadlockDolly\luts` |
+| 228 | `reset_post_fx` | `0` | no pose; every effect back to the defaults (off) |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 

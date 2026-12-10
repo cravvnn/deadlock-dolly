@@ -2012,6 +2012,10 @@ bool clean_world_plate() noexcept {
     }
     return cached.clean_world_plate.load(std::memory_order_acquire);
 }
+bool post_fx_allowed() noexcept {
+    const Plate plate = current_plate();
+    return post_fx_allowed_on(plate, plate == Plate::World && clean_world_plate());
+}
 void publish_path_replay_time(bool playing, double phase, bool completed,
                               const CameraSample* camera) noexcept {
     gPathCompleted.store(completed, std::memory_order_relaxed);

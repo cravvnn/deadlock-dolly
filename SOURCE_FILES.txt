@@ -751,6 +751,7 @@ dolly/player_layer.py
 dolly/player_pixels.py
 dolly/player_scratch.py
 dolly/pose_library.py
+dolly/post_fx.py
 dolly/preload.py
 dolly/process_job.py
 dolly/release_launcher.py
@@ -934,6 +935,8 @@ native/include/dolly_player_scratch.hpp
 native/include/dolly_player_sequence_writer.hpp
 native/include/dolly_player_snapshot.hpp
 native/include/dolly_player_vertex_guard.hpp
+native/include/dolly_post_fx_runtime.hpp
+native/include/dolly_post_fx_wire.hpp
 native/include/dolly_precip_dx11.hpp
 native/include/dolly_prop_runtime.hpp
 native/include/dolly_protocol.hpp
@@ -1203,6 +1206,8 @@ native/src/dolly_collab_ui.cpp
 native/src/dolly_compat_generated.hpp
 native/src/dolly_compat_runtime.hpp
 native/src/dolly_confetti.cpp
+native/src/dolly_cube_lut.cpp
+native/src/dolly_cube_lut.hpp
 native/src/dolly_curve_panel.cpp
 native/src/dolly_cut_thumbs.cpp
 native/src/dolly_cut_thumbs.hpp
@@ -1234,6 +1239,9 @@ native/src/dolly_overlay_panel.hpp
 native/src/dolly_overlay_win.cpp
 native/src/dolly_path.cpp
 native/src/dolly_player_capture.cpp
+native/src/dolly_post_fx_dx11.cpp
+native/src/dolly_post_fx_dx11.hpp
+native/src/dolly_post_fx_runtime_win.cpp
 native/src/dolly_precip_dx11.cpp
 native/src/dolly_prop_runtime.cpp
 native/src/dolly_rail_design.hpp
@@ -1347,6 +1355,7 @@ native/tests/player_matte_pass_tests.cpp
 native/tests/player_producer_tests.cpp
 native/tests/player_scratch_tests.cpp
 native/tests/player_vertex_guard_tests.cpp
+native/tests/post_fx_tests.cpp
 native/tests/rail_regressions.hpp
 native/tests/relief_cvar_tests.cpp
 native/tests/replay_clock_tests.cpp
@@ -1506,6 +1515,7 @@ tests/test_numeric_boundaries.py
 tests/test_output_ownership.py
 tests/test_player_scratch.py
 tests/test_pose_library.py
+tests/test_post_fx.py
 tests/test_process_job.py
 tests/test_recorder_updater.py
 tests/test_recovery_updater_boundaries.py

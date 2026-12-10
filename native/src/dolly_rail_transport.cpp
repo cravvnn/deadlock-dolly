@@ -90,6 +90,17 @@ ImVec4 OverlayPanel::scene_transport_guard(const EditorSnapshot& state, ImVec2 d
     return ImVec4(x0 - 8 * scale, top - 8 * scale, x0 + width + 8 * scale,
                   top + height + 8 * scale);
 }
+float OverlayPanel::rail_bottom_dock_top(const EditorSnapshot& state, ImVec2 display,
+                                         float scale) const {
+    if (curve_view_ && curve_fullscreen_)
+        return display.y;
+    if (anim_whisper_)
+        return display.y - (40.0f + 10.0f) * scale;
+    const float docked_top = display.y - docked_transport_height(state, scale) - 8 * scale;
+    const float top_room = std::max(0.f, docked_top - studio_strip_reserve_);
+    const float clamped_offset = std::clamp(rail_bar_offset_.y, -top_room, 8 * scale);
+    return docked_top + clamped_offset;
+}
 void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     namespace k = rail_kit;
     namespace t = rail_theme;

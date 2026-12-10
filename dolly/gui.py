@@ -2175,6 +2175,7 @@ class DollyApp:
                 queue.append((name, "white"))
         self._layer_queue = queue
         self._active_layer_take = None
+        self._publish_post_fx_hold()
         # Layered runs are always fixed-step, so the offer never restarts half a run.
         self._lost_frames_offer = None if options.fixed_step else "ready"
         self._take_playing_seen = False
@@ -2394,6 +2395,14 @@ class DollyApp:
         self.layer_pipeline.clear()
         self._bone_take_project = None
         screenshot_ui.abandon(self)
+        self._publish_post_fx_hold()
+
+    def _publish_post_fx_hold(self):
+        """Republish the Post-FX block when a layered take starts or ends (its
+        warp hold keeps the Color take aligned with the extra layers)."""
+        from .editor_publication import publish_post_fx
+        if getattr(self, "controller", None) is not None:
+            publish_post_fx(self)
 
     def _recover_export_failure(self, *, cancel=False):
         stop_recording = (lambda: self.video_export.stop(cancel=True)) if cancel else self.video_export.stop

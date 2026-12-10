@@ -135,6 +135,17 @@ double learned_capture_rate(bool depth, bool depth_exr) noexcept;
 Plate current_plate() noexcept;
 // Whether the active World plate excludes Lens Rain and ReShade (B-03).
 bool clean_world_plate() noexcept;
+// Whether the Post-FX grade may draw on `plate`: the live view (Unspecified),
+// Color, and World without the clean plate. Every other pass stays ungraded:
+// the clean World plate and the Sky layer take (recorded as World with the
+// clean plate), Players, both Effects takes (grading them differently breaks
+// their alpha) and Depth.
+constexpr bool post_fx_allowed_on(Plate plate, bool clean_world) noexcept {
+    return plate == Plate::Unspecified || plate == Plate::Color ||
+           (plate == Plate::World && !clean_world);
+}
+// post_fx_allowed_on() for the active recording (the live view when idle).
+bool post_fx_allowed() noexcept;
 
 // Call once for the game swapchain before Dolly's UI/guide rendering, under
 // the same serialization as ResizeBuffers/reset_resources. Real-time capture
