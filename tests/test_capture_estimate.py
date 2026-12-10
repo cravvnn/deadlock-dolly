@@ -33,6 +33,9 @@ SHARED_LINES = (
     (ce.progress_line(15000, 15720, 5), "15,000 / 15,720 frames · about 5 s left"),
     (ce.estimate_line(15720, 26.2, 11.0, per_pass=True), "15,720 frames per pass · 26.2 s of video"),
     (ce.progress_line(1810, None, None), "1,810 frames"),
+    # SHARED_SCALED_RATE (B-18): 120 engine frames/s at 8x, 180 degrees (S = 16).
+    (ce.estimate_line(1572, 26.2, ce.scaled_rate(120, 16)),
+     "1,572 frames · 26.2 s of video · about 3 min to record"),
 )
 
 
@@ -48,6 +51,9 @@ class CaptureEstimate(unittest.TestCase):
             self.assertEqual(actual, expected)
         self.assertIsNone(ce.take_frames(float("nan"), 60, 1, True))
         self.assertIsNone(ce.take_frames("x", 60, 1, True))
+        self.assertEqual(ce.scaled_rate(120, 16), 7.5)
+        self.assertEqual(ce.scaled_rate(120, 1), 120)
+        self.assertIsNone(ce.scaled_rate(None, 16))
 
     def test_speed_curve_output_seconds_replace_duration_over_speed(self):
         # A speed-curve shot counts its frames from its output seconds

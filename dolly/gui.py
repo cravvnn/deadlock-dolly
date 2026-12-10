@@ -50,6 +50,7 @@ from dolly.curve import POSITION_CHANNELS, POSITION_LIMIT
 from dolly.display import focus_window
 from dolly import demo_workspace
 from dolly import skybox
+from dolly import shutter as shutter_module
 from dolly import weather as weather_model
 from dolly import encoder_select
 from dolly.ffmpeg_color import REC709_FRAME_TAGS, REC709_OUTPUT_ARGS, REC709_SCALE
@@ -201,6 +202,28 @@ def stage_take_speed(fixed_step, speed, stage):
     return float(speed) if fixed_step or stage else 1.0
 
 
+def export_shutter(app, fps, speed, *, pov=False):
+    """The motion-blur choice a take uses: ``(samples, angle, min_speed)``.
+
+    Off (1) without Fixed-step, with the Players layer or for a frozen replay
+    take; otherwise the desktop choice lowered to the largest preset whose
+    engine rate fits (a speed curve's slowest speed counts)."""
+    from . import shutter
+    requested = shutter.parse_samples(getattr(app, "video_shutter_samples", None).get()
+                                      if getattr(app, "video_shutter_samples", None) is not None else 1)
+    angle = shutter.parse_angle(getattr(app, "video_shutter_angle", None).get()
+                                if getattr(app, "video_shutter_angle", None) is not None else 180)
+    players = getattr(app, "video_layer_players", None)
+    frozen = getattr(app, "frozen", None)
+    if (requested == 1 or not bool(app.video_fixed_step.get())
+            or (players is not None and players.get())
+            or (not pov and frozen is not None and frozen.get())):
+        return 1, angle, 0.0
+    project = None if pov else getattr(app, "project", None)
+    slowest = shutter.min_speed(project, speed)
+    return shutter.limit_samples(fps, slowest, requested, angle), angle, slowest
+
+
 def take_estimate_text(app):
     """Size of the next take from the current Export settings, or None."""
     try:
@@ -237,7 +260,10 @@ def take_estimate_text(app):
         if frames is None:
             return None
         depth = bool(app.video_depth.get())
-        rate = app._take_rates.rate(depth, bool(app.video_depth_exr.get())) if fixed else None
+        from . import shutter
+        sub_steps = shutter.plan(*export_shutter(app, int(app.video_fps.get()), speed, pov=pov)[:2]).sub_steps
+        rate = (app._take_rates.rate(depth, bool(app.video_depth_exr.get()), sub_steps=sub_steps)
+                if fixed else None)
         layered = any(getattr(app, name, None) is not None and getattr(app, name).get()
                       for name in ("video_layer_world", "video_layer_players", "video_layer_effects", "video_layer_sky"))
         return capture_estimate.estimate_line(
@@ -731,6 +757,9 @@ class DollyApp:
         self._player_encode_cancel = None
         self._player_encode_progress = 0
         self.video_fixed_step = tk.BooleanVar(value=True)
+        # Sub-frame motion blur (B-18); dropdown labels, see dolly.shutter.
+        self.video_shutter_samples = tk.StringVar(value="Off")
+        self.video_shutter_angle = tk.StringVar(value="180°")
         self.video_depth = tk.BooleanVar(value=False)
         self.video_depth_exr = tk.BooleanVar(value=False)
         # The EXR sequence requires the depth master; follow the variable so
@@ -1618,13 +1647,15 @@ class DollyApp:
 
         def export_recorded_camera():
             messages = []
-            project, fps, speed, pov = jobs[0][0]
+            project, fps, speed, pov, *extra = jobs[0][0]
+            shutter_plan = extra[0] if extra else None
             camera_data = video.with_name(video.name + ".camera-track.json")
             try:
                 take = camera_export.load_take(project, fps,
                     camera_data=camera_data if camera_data.is_file() else None,
                     speed=speed, pov=pov, video_frames=recorded_status.get("frames_written"),
-                    expected_status=recorded_status, require_recorded=True)
+                    expected_status=recorded_status, require_recorded=True,
+                    shutter_plan=shutter_plan)
             except (OSError, ValueError) as exc:
                 return [f"{label} was not saved: {exc}" for _, _, _, label, _ in jobs]
             for pending, export, path, label, extra in jobs:
@@ -2181,6 +2212,8 @@ class DollyApp:
                                                   ("effects", self.video_layer_effects),
                                                   ("sky", self.video_layer_sky))
                            if var.get())
+            shutter_samples, shutter_angle, shutter_min_speed = export_shutter(
+                self, int(self.video_fps.get()), float(self.video_export_speed.get()), pov=pov)
             options = VideoOptions(Path(self.video_path.get().strip()), int(self.video_fps.get()),
                                    BITRATE_PRESETS[self.video_bitrate.get()], codec=codec_key,
                                    ffmpeg_path=self.ffmpeg_path.get().strip() or None,
@@ -2198,7 +2231,9 @@ class DollyApp:
                                        or self.video_reconstructed_audio.get()),
                                    container=container,
                                    clean_world_plate=bool(self.video_clean_world_plate.get()
-                                                          and self.video_layer_world.get())).validated()
+                                                          and self.video_layer_world.get()),
+                                   shutter_samples=shutter_samples, shutter_angle=shutter_angle,
+                                   shutter_min_speed=shutter_min_speed).validated()
             if "players" in options.layers:
                 self._player_layer_frames(options, project=bone_project)
             from .player_encode import resource_policy
@@ -2246,15 +2281,17 @@ class DollyApp:
                       else (0.0, project.duration))
             take_out = speed_curve.window_seconds(
                 project, *window, options.speed if options.fixed_step or stage else 1.0)
+        # A frozen replay take records sharp (VideoExport skips motion blur there).
+        shutter_plan = options.shutter_plan if not frozen else shutter_module.OFF
         if tracker is not None:
             tracker.begin(
                 capture_estimate.take_frames(take_seconds, options.fps, options.speed,
                                              options.fixed_step or stage, out_duration=take_out)
                 if project is not None else None,
                 depth=getattr(options, "depth", False), depth_exr=getattr(options, "depth_exr", False),
-                fixed_step=options.fixed_step)
+                fixed_step=options.fixed_step, sub_steps=shutter_plan.sub_steps)
         camera_project = project or Project.from_dict(self.project.to_dict())
-        camera_take = (camera_project, options.fps, speed, pov)
+        camera_take = (camera_project, options.fps, speed, pov, shutter_plan)
         for attribute, variable in (("_ae_camera_take", "video_ae_camera"),
                                     ("_usd_camera_take", "video_usd_camera")):
             ticked = getattr(self, variable, None)
@@ -2313,7 +2350,8 @@ class DollyApp:
                 audio = ClipAudioCapture(color, game_audio=game_audio, reconstructed=reconstructed,
                                          bridge=bridge, game=validate_game(game_executable).executable,
                                          game_pid=self.controller.game_pid(),
-                                         controller=self.controller, movie_fps=options.fps,
+                                         controller=self.controller,
+                                         movie_fps=options.fps * shutter_plan.sub_steps,
                                          fixed_step=options.fixed_step,
                                          speed=options.speed if options.fixed_step else 1.0,
                                          start_engine_seconds=start_engine_seconds)
@@ -2608,7 +2646,7 @@ class DollyApp:
         """Validate the finished layered take folder; never fatal."""
         try:
             from dolly.export_audit import audit_take
-            report = audit_take(base.path.with_suffix(""))
+            report = audit_take(base.path.with_suffix(""), speed=self._audit_speed(base))
         except Exception:  # noqa: BLE001 - diagnostics must never fail an export
             LOG.exception("Take audit could not run")
             return
@@ -2649,6 +2687,33 @@ class DollyApp:
                                          plate=layer_plate, clean_world_plate=clean_world)
         return self._start_pass(layer, pass_name, options, configure_layer)
 
+    def _motion_blur_limit_text(self):
+        """The Motion blur row's muted line when the engine cap lowers the choice."""
+        from . import shutter
+        try:
+            fps = int(self.video_fps.get())
+            speed = float(self.video_export_speed.get())
+            pov = getattr(self, "video_source", None) is not None and self.video_source.get() == "Player POV"
+            requested = shutter.parse_samples(self.video_shutter_samples.get())
+            angle = shutter.parse_angle(self.video_shutter_angle.get())
+            slowest = shutter.min_speed(None if pov else getattr(self, "project", None), speed)
+            return shutter.limit_text(fps, slowest, requested,
+                                      shutter.limit_samples(fps, slowest, requested, angle))
+        except (AttributeError, ValueError, TypeError, tk.TclError):
+            return ""
+
+    def _audit_speed(self, base):
+        """The constant take speed the audit checks a motion-blur step rate
+        against; None for other takes (a speed curve, POV or a frozen take)."""
+        if not getattr(base, "shutter_plan", None) or not base.shutter_plan.active:
+            return None
+        project = getattr(self, "project", None)
+        frozen = getattr(self, "frozen", None)
+        if (getattr(project, "speed_keys", None) or getattr(self, "_pov_project", None) is not None
+                or (frozen is not None and frozen.get())):
+            return None
+        return float(base.speed)
+
     @staticmethod
     def _pass_options(base, target, *, layers=(), white_clear=False, shot_only=False,
                       plate="color", clean_world_plate=False):
@@ -2659,7 +2724,9 @@ class DollyApp:
                             white_clear=white_clear, shot_only=shot_only,
                             full_resolution=base.full_resolution, container=base.container,
                             auto_codec=base.auto_codec, plate=plate,
-                            clean_world_plate=clean_world_plate).validated()
+                            clean_world_plate=clean_world_plate,
+                            shutter_samples=base.shutter_samples, shutter_angle=base.shutter_angle,
+                            shutter_min_speed=base.shutter_min_speed).validated()
 
     def _start_pass(self, layer, pass_name, options, before_record, **start_options):
         self._active_layer_take = (layer, pass_name)
@@ -3083,6 +3150,15 @@ class DollyApp:
                        getattr(self, "video_speed_combo", None)):
             if widget is not None:
                 _set_widget_state(widget, combo_state)
+        if active or self.busy:
+            for widget in (getattr(self, "video_blur_combo", None),
+                           getattr(self, "video_shutter_combo", None)):
+                if widget is not None:
+                    _set_widget_state(widget, "disabled")
+        else:
+            export_view = getattr(self, "export_view", None)
+            if export_view is not None and hasattr(export_view, "sync_motion_blur"):
+                export_view.sync_motion_blur()
         check_state = "disabled" if active or self.busy else "normal"
         for widget in (self.video_game_audio_check, self.video_reconstructed_audio_check, getattr(self, "video_ae_camera_check", None),
                        getattr(self, "video_usd_camera_check", None)):

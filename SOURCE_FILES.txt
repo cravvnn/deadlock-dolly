@@ -779,6 +779,7 @@ dolly/session_recovery.py
 dolly/settings.py
 dolly/shot_history.py
 dolly/shot_timing.py
+dolly/shutter.py
 dolly/skybox.py
 dolly/smoothing.py
 dolly/source2_assets.py
@@ -968,6 +969,7 @@ native/include/dolly_scene_sandbox.hpp
 native/include/dolly_scene_sandbox_runtime.hpp
 native/include/dolly_scrub_math.hpp
 native/include/dolly_shot_timing.hpp
+native/include/dolly_shutter.hpp
 native/include/dolly_sound_capture.hpp
 native/include/dolly_sound_compat.hpp
 native/include/dolly_source_axes.hpp
@@ -1230,6 +1232,7 @@ native/src/dolly_depth_hooks_win.cpp
 native/src/dolly_depth_readback_win.cpp
 native/src/dolly_depth_scene_win.cpp
 native/src/dolly_depth_sequence_win.cpp
+native/src/dolly_dx11_state_scope.hpp
 native/src/dolly_editor_win.cpp
 native/src/dolly_effects.cpp
 native/src/dolly_env_render_dx11.cpp
@@ -1293,6 +1296,8 @@ native/src/dolly_sandbox_scene_ui.cpp
 native/src/dolly_scene_sandbox.cpp
 native/src/dolly_scene_sandbox_runtime_win.cpp
 native/src/dolly_seqlock_win.hpp
+native/src/dolly_shutter_dx11.cpp
+native/src/dolly_shutter_dx11.hpp
 native/src/dolly_sound_capture_win.cpp
 native/src/dolly_sound_compat_generated.hpp
 native/src/dolly_source2_kv3.hpp
@@ -1361,6 +1366,7 @@ native/tests/map_grid_cli.cpp
 native/tests/media_disconnect_tests.cpp
 native/tests/module_residency_fixture.cpp
 native/tests/module_residency_tests.cpp
+native/tests/motion_blur_tests.cpp
 native/tests/object_picker_tests.cpp
 native/tests/object_runtime_tests.cpp
 native/tests/overlay_smoke.cpp
@@ -1531,6 +1537,7 @@ tests/test_layer_modes.py
 tests/test_lens_rain.py
 tests/test_light_softness.py
 tests/test_metadata_boundaries.py
+tests/test_motion_blur.py
 tests/test_native_dof_support.py
 tests/test_next_ten.py
 tests/test_numeric_boundaries.py

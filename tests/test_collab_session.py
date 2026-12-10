@@ -244,16 +244,17 @@ class CollabWireTests(unittest.TestCase):
     def test_action_218_is_collab_command(self):
         from dolly.editor_actions import ACTION_ORDER
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 242)
-        self.assertEqual(len(names), 243)
+        self.assertEqual(editor_wire.LAST_ACTION, 244)
+        self.assertEqual(len(names), 245)
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[217], "set_sky_tint")
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-25:-24], editor_wire.COLLAB_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-24:-20], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-20:-14], editor_wire.POST_FX_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-14:-10], editor_wire.FX_FILTER_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-10:-1], editor_wire.DEMO_WORKSPACE_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-1:], editor_wire.SPEED_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-27:-26], editor_wire.COLLAB_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-26:-22], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-22:-16], editor_wire.POST_FX_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-16:-12], editor_wire.FX_FILTER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-12:-3], editor_wire.DEMO_WORKSPACE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-3:-2], editor_wire.SPEED_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-2:], editor_wire.SHUTTER_ACTIONS)
         self.assertEqual(len(editor_wire.COLLAB_OPS), 18)
         self.assertEqual(editor_wire.COLLAB_OPS[11:], (
             "drag_lock", "copy_peer_timeline", "push_timeline_all", "set_display_name", "set_passcode",

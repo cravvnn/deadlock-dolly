@@ -112,8 +112,22 @@ def seconds_left(written: int, total: int, rate: float | None) -> float | None:
     return max(0, total - written) / rate
 
 
+def scaled_rate(engine_rate: float | None, sub_steps: int = 1) -> float | None:
+    """Output frames per second from a learned engine-frame rate (B-18): a
+    motion-blur take renders ``sub_steps`` engine frames per output frame.
+    Mirrors ``estimate::scaled_rate``."""
+    if not engine_rate or not math.isfinite(engine_rate) or engine_rate <= 0:
+        return None
+    return engine_rate / max(1, int(sub_steps or 1))
+
+
 class RateMemory:
-    """Capture rate of the last finished fixed-step take of each kind, this session."""
+    """Capture rate of the last finished fixed-step take of each kind, this session.
+
+    Stored in engine frames per second (B-18), so one number serves every
+    motion-blur setting: ``remember`` multiplies by the take's ``sub_steps``
+    and ``rate`` divides by the next take's.
+    """
 
     def __init__(self):
         self._rates: dict[tuple[bool, bool], float] = {}
@@ -122,12 +136,13 @@ class RateMemory:
     def key(depth: bool, depth_exr: bool) -> tuple[bool, bool]:
         return bool(depth), bool(depth and depth_exr)
 
-    def remember(self, depth: bool, depth_exr: bool, rate: float | None) -> None:
+    def remember(self, depth: bool, depth_exr: bool, rate: float | None,
+                 sub_steps: int = 1) -> None:
         if rate and math.isfinite(rate) and rate > 0:
-            self._rates[self.key(depth, depth_exr)] = float(rate)
+            self._rates[self.key(depth, depth_exr)] = float(rate) * max(1, int(sub_steps or 1))
 
-    def rate(self, depth: bool, depth_exr: bool) -> float | None:
-        return self._rates.get(self.key(depth, depth_exr))
+    def rate(self, depth: bool, depth_exr: bool, sub_steps: int = 1) -> float | None:
+        return scaled_rate(self._rates.get(self.key(depth, depth_exr)), sub_steps)
 
 
 class TakeProgress:
@@ -139,12 +154,15 @@ class TakeProgress:
         self.depth = self.depth_exr = self.fixed_step = False
         self.rate: float | None = None
         self.learn = False
+        self.sub_steps = 1
         self._recording = False
 
-    def begin(self, total: int | None, *, depth: bool, depth_exr: bool, fixed_step: bool) -> None:
+    def begin(self, total: int | None, *, depth: bool, depth_exr: bool, fixed_step: bool,
+              sub_steps: int = 1) -> None:
         """A new export's main color take; only it teaches the rate."""
         self.total, self.depth, self.depth_exr = total, bool(depth), bool(depth_exr)
         self.fixed_step, self.rate, self._recording = bool(fixed_step), None, False
+        self.sub_steps = max(1, int(sub_steps or 1))
         self.learn = True
 
     def layer_pass(self) -> None:
@@ -157,7 +175,7 @@ class TakeProgress:
         if state != "recording":
             if (self._recording and state in ("finalizing", "completed")
                     and self.fixed_step and self.learn):
-                self.memory.remember(self.depth, self.depth_exr, self.rate)
+                self.memory.remember(self.depth, self.depth_exr, self.rate, self.sub_steps)
             self._recording = False
             return None
         self._recording = True

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -44,7 +45,38 @@ def _load(path: Path):
         return None
 
 
-def _audit_sidecar(label: str, sidecar: Path, video_dir: Path, result: dict) -> None:
+# Motion blur (B-18): the replay time a fixed-step take covers per output frame
+# must stay within this fraction of speed / fps, over at least this many frames.
+STEP_RATE_TOLERANCE = 0.01
+STEP_RATE_MIN_FRAMES = 30
+
+
+def _number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _audit_step_rate(data: dict, frames: int | None, speed: float | None) -> str | None:
+    """A motion-blur take whose engine did not hold fps x S / speed covers the
+    wrong shot time per frame (a minimum frame-time clamp would speed it up)."""
+    if (speed is None or frames is None or frames < STEP_RATE_MIN_FRAMES
+            or not isinstance(data.get("shutter"), dict) or data.get("fixed_step") is not True):
+        return None
+    fps = data.get("fps")
+    first, last = _number(data.get("first_replay_time")), _number(data.get("last_replay_time"))
+    if type(fps) is not int or fps <= 0 or first is None or last is None:
+        return None
+    measured = (last - first) / (frames - 1)
+    expected = float(speed) / fps
+    if expected > 0 and abs(measured - expected) > STEP_RATE_TOLERANCE * expected:
+        return (f"The game did not hold the motion-blur step rate: {measured:.5f} s of shot "
+                f"per frame, expected {expected:.5f}.")
+    return None
+
+
+def _audit_sidecar(label: str, sidecar: Path, video_dir: Path, result: dict,
+                   speed: float | None = None) -> None:
     data = _load(sidecar)
     if not isinstance(data, dict):
         result["findings"].append(f"{label}: missing or unreadable shot.json")
@@ -67,6 +99,9 @@ def _audit_sidecar(label: str, sidecar: Path, video_dir: Path, result: dict) -> 
         problems.append(f"referenced video is missing: {video}")
     elif (video_dir / video).stat().st_size == 0:
         problems.append(f"referenced video is empty: {video}")
+    step = _audit_step_rate(data, frames, speed)
+    if step:
+        problems.append(step)
     take = result["takes"].setdefault(label, {})
     take["frames_written"] = frames
     take.setdefault("problems", []).extend(problems)
@@ -94,12 +129,12 @@ def _audit_camera(layer: str, folder: Path, manifest, result: dict) -> None:
         result["findings"].extend(f"{layer}: camera bundle: {problem}" for problem in problems)
 
 
-def _audit_layer(layer: str, folder: Path, result: dict) -> None:
+def _audit_layer(layer: str, folder: Path, result: dict, speed: float | None = None) -> None:
     sidecar = folder / "shot.json"
     manifest = folder / "manifest.json"
     manifest_data = None
     if sidecar.is_file():
-        _audit_sidecar(layer, sidecar, folder, result)
+        _audit_sidecar(layer, sidecar, folder, result, speed)
     if manifest.is_file():
         data = _load(manifest)
         if not isinstance(data, dict):
@@ -179,8 +214,12 @@ def _audit_frame_counts(result):
                     f"paired frame count mismatch: {reference}={expected}, {label}={count}")
 
 
-def audit_take(folder) -> dict:
-    """Return ``{folder, takes, findings, ok}`` for a take folder; file errors become findings."""
+def audit_take(folder, *, speed: float | None = None) -> dict:
+    """Return ``{folder, takes, findings, ok}`` for a take folder; file errors become findings.
+
+    ``speed``: the constant export speed of a fixed-step take, which lets a
+    motion-blur take's step rate be checked; None (or a speed curve) skips it.
+    """
     folder = Path(folder)
     result: dict = {"folder": str(folder), "takes": {}, "findings": [], "ok": False}
     try:
@@ -188,12 +227,12 @@ def audit_take(folder) -> dict:
             result["findings"].append("take folder does not exist")
             return result
         if (folder / "shot.json").is_file():
-            _audit_sidecar("color", folder / "shot.json", folder, result)
+            _audit_sidecar("color", folder / "shot.json", folder, result, speed)
         elif not any((folder / layer).is_dir() for layer in _LAYERS):
             result["findings"].append("no color shot.json and no layer folders")
         for layer in _LAYERS:
             if (folder / layer).is_dir():
-                _audit_layer(layer, folder / layer, result)
+                _audit_layer(layer, folder / layer, result, speed)
         _audit_decoded(folder, result)
         _audit_frame_counts(result)
     except OSError as exc:

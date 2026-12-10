@@ -17,6 +17,7 @@
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_post_fx_wire.hpp"
 #include "dolly_capture_estimate.hpp"
+#include "dolly_shutter.hpp"
 #include "dolly_lite.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -208,6 +209,36 @@ void two_line_text(const std::string& text, const ImVec4& color) {
 double export_take_seconds(const EditorSnapshot& s) noexcept {
     return estimate::video_seconds(export_source_seconds(s), s.video_speed,
                                    s.video_fixed_step || s.stage);
+}
+// The slowest speed the take runs at: a speed curve's minimum at Export speed
+// (B-10), else Export speed. The motion-blur engine-rate cap is checked here.
+double export_min_speed(const EditorSnapshot& s) noexcept {
+    const double speed = s.video_speed > 0 && std::isfinite(s.video_speed) ? s.video_speed : 1.0;
+    try {
+        if (const auto timing = editor_shot_timing_snapshot();
+            timing && !timing->keys.empty() && !s.video_pov) {
+            speed_curve::Map map;
+            if (map.compile(timing->keys.data(), timing->keys.size(),
+                            timing->shot_duration > 0 ? timing->shot_duration
+                                                      : speed_curve::kSpeedKeyGap,
+                            speed))
+                return map.min_speed();
+        }
+    } catch (...) {
+    }
+    return speed;
+}
+// Motion blur the take would record (B-18): the requested samples stepped down
+// to the engine-rate cap; 1 when fixed-step is off or the Players layer is on.
+// Mirrors dolly/gui.py effective_shutter_samples.
+std::uint32_t export_shutter_samples(const EditorSnapshot& s) noexcept {
+    if (!s.video_fixed_step || s.video_layer_players || s.video_shutter_samples <= 1)
+        return 1;
+    return shutter::limit_samples(s.video_fps, export_min_speed(s), s.video_shutter_samples,
+                                  s.video_shutter_angle);
+}
+std::uint32_t export_shutter_sub_steps(const EditorSnapshot& s) noexcept {
+    return shutter::plan(export_shutter_samples(s), s.video_shutter_angle).sub_steps;
 }
 constexpr double speeds[]{.05, .1, .25, .5, 1, 2, 4};
 const char* speed_labels[]{"0.05x", "0.1x", "0.25x", "0.5x", "1x", "2x", "4x"};
@@ -8575,6 +8606,76 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (row_dropdown("Export speed", "##speed", &speed, speed_labels, 7))
                     d.send(EditorAction::SetVideoSpeed, speeds[speed]);
             };
+            // Fixed-step export with Motion blur (B-18) flush right on the same
+            // row: Off / 4x..32x and, once on, the shutter angle. The blur is
+            // inert (showing Off, the choice kept) without Fixed-step export or
+            // with the Players layer; one muted line follows only when the
+            // engine-rate cap steps the samples down. Ends with its own 10 px gap.
+            auto fixed_step_row = [&] {
+                const char* blur_labels[]{"Off", "4\xC3\x97", "8\xC3\x97", "16\xC3\x97",
+                                          "32\xC3\x97"};
+                const std::uint32_t blur_values[]{1, 4, 8, 16, 32};
+                const char* angle_labels[]{"90\xC2\xB0", "180\xC2\xB0", "360\xC2\xB0"};
+                const std::uint32_t angle_values[]{90, 180, 360};
+                const bool off = !s.video_fixed_step || s.video_layer_players;
+                const char* why = !s.video_fixed_step ? "Requires Fixed-step export"
+                                  : s.video_layer_players ? "Not available with the Players layer"
+                                                          : nullptr;
+                int blur = 0;
+                for (int i = 0; i < 5; ++i)
+                    if (s.video_shutter_samples == blur_values[i])
+                        blur = i;
+                int angle = 1;
+                for (int i = 0; i < 3; ++i)
+                    if (s.video_shutter_angle == angle_values[i])
+                        angle = i;
+                int shown = off ? 0 : blur;
+                const bool angled = !off && blur > 0;
+                const auto tooltip = [](const char* text) {
+                    if (text && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        k::ShowTooltip(text);
+                };
+                constexpr float kBlurWidth = 64.0f, kAngleWidth = 74.0f;
+                k::BeginRow(30, 8);
+                bool fixed = s.video_fixed_step;
+                if (k::Checkbox("Fixed-step export", &fixed))
+                    d.send(EditorAction::SetVideoFixedStep, fixed ? 1 : 0);
+                k::Spring(k::TextWidth("Motion blur") + 8.0f + kBlurWidth +
+                          (angled ? 8.0f + kAngleWidth : 0.0f));
+                {
+                    f::Inert inert(off);
+                    k::Label("Motion blur");
+                    tooltip(off ? why : nullptr);
+                    if (k::Dropdown("##blur", &shown, blur_labels, 5, kBlurWidth, off) && !off)
+                        d.send(EditorAction::SetVideoShutterSamples, blur_values[shown]);
+                    tooltip(off ? why : "Blend sub-frames of each video frame into real motion blur.");
+                }
+                if (angled) {
+                    if (k::Dropdown("##shutter", &angle, angle_labels, 3, kAngleWidth))
+                        d.send(EditorAction::SetVideoShutterAngle, angle_values[angle]);
+                    tooltip("Shutter angle. 180\xC2\xB0 is the film standard; 360\xC2\xB0 "
+                            "blurs the most.");
+                }
+                k::EndRow();
+                k::VGap(10);
+                if (angled) {
+                    const auto effective = export_shutter_samples(s);
+                    if (effective != blur_values[blur]) {
+                        char line[96];
+                        const double speed = export_min_speed(s);
+                        if (effective > 1)
+                            std::snprintf(line, sizeof(line),
+                                          "Limited to %u\xC3\x97 at %u FPS, %g\xC3\x97 speed",
+                                          effective, s.video_fps, speed);
+                        else
+                            std::snprintf(line, sizeof(line),
+                                          "Not available at %u FPS, %g\xC3\x97 speed",
+                                          s.video_fps, speed);
+                        k::Text(line, t::text_muted);
+                        k::VGap(10);
+                    }
+                }
+            };
             // Encoder & quality: Bitrate and Encoder behind one disclosure.
             auto encoder_rows = [&] {
                 k::Disclosure("Encoder & quality", &d.encoder);
@@ -8602,11 +8703,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(10);
                     const bool layered = s.video_layer_world || s.video_layer_players ||
                                          s.video_layer_effects || s.video_layer_sky;
+                    // The learned rate is in engine frames per second: a motion
+                    // blur take renders sub_steps engine frames per output frame.
                     two_line_text(estimate::estimate_line(
                                       frames, export_take_seconds(s),
-                                      s.video_fixed_step ? video::learned_capture_rate(
-                                                               s.video_depth, s.video_depth_exr)
-                                                         : 0,
+                                      s.video_fixed_step
+                                          ? estimate::scaled_rate(
+                                                video::learned_capture_rate(s.video_depth,
+                                                                            s.video_depth_exr),
+                                                export_shutter_sub_steps(s))
+                                          : 0,
                                       layered),
                                   t::text_muted);
                 }
@@ -8678,9 +8784,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(10);
                     speed_row();
                     k::VGap(10);
-                    check("Fixed-step export", s.video_fixed_step,
-                          EditorAction::SetVideoFixedStep);
-                    k::VGap(10);
+                    fixed_step_row();
                     encoder_rows();
                     estimate_rows();
                 }
@@ -8761,8 +8865,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
                 encoder_rows();
                 k::VGap(10);
-                check("Fixed-step export", s.video_fixed_step, EditorAction::SetVideoFixedStep);
-                k::VGap(10);
+                fixed_step_row();
                 speed_row();
                 estimate_rows();
             }

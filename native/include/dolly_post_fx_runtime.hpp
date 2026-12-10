@@ -14,6 +14,7 @@
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
+struct ID3D11Texture2D;
 
 namespace post_fx {
 struct Settings;
@@ -45,6 +46,14 @@ bool wants_render() noexcept;
 // so the Color take stays aligned with them.
 void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
             bool layered_export = false) noexcept;
+
+// Present thread, the recorder's resolve hook (video::set_resolve_hook): draws
+// only the film grain once on a resolved motion-blur frame (B-18), seeded by
+// the take's output frame. While a take accumulates sub-frames, render() leaves
+// grain out so it is never averaged away. A no-op where Post-FX is not allowed
+// or grain is off.
+void render_resolved(ID3D11Device* device, ID3D11DeviceContext* context,
+                     ID3D11Texture2D* resolved, double phase, std::uint64_t output_frame) noexcept;
 
 // The shot's Post-FX as last published by the editor, for the in-game Look
 // drawer. False before the editor has published any.

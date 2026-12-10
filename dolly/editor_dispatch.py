@@ -3232,6 +3232,7 @@ _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "start_video", "take_screenshot", "export_renderlock",
     "set_video_fps", "set_video_bitrate", "set_video_encoder", "set_video_fixed_step",
     "set_video_speed", "set_video_depth", "set_video_depth_exr",
+    "set_video_shutter_samples", "set_video_shutter_angle",
     "set_video_layer_world", "set_video_layer_players", "set_video_layer_effects",
     "set_video_source", "set_pov_duration", "set_pause_after_capture",
     "set_video_ae_camera", "set_video_usd_camera", "set_video_sfx_ref",
@@ -4716,6 +4717,19 @@ def _dispatch(app, event, bridge, *, publish):
         publish()
     elif action == "set_video_fixed_step":
         app.video_fixed_step.set(bool(event["value"]))
+        publish()
+    elif action == "set_video_shutter_samples":
+        from . import shutter
+        if event["value"] not in shutter.SAMPLES:
+            raise ValueError("Motion blur samples must be Off, 4, 8, 16 or 32.")
+        # Fixed-step stays as it is: the row is inert without it.
+        app.video_shutter_samples.set(shutter.sample_label(int(event["value"])))
+        publish()
+    elif action == "set_video_shutter_angle":
+        from . import shutter
+        if event["value"] not in shutter.ANGLES:
+            raise ValueError("Shutter angle must be 90, 180 or 360 degrees.")
+        app.video_shutter_angle.set(shutter.angle_label(int(event["value"])))
         publish()
     elif action == "set_video_depth":
         if event["value"] not in (0, 1):

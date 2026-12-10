@@ -57,6 +57,14 @@ PROCESSING_MODES = ("Background", "Balanced", "Fast")
 FPS_CHOICES = ("30", "60", "120", "300", "600")
 SPEED_CHOICES = ("0.05", "0.1", "0.25", "0.5", "1", "2", "4")
 CLEAN_PLATE_INFO = "Records the World layer without Lens Rain or ReShade."
+# B-18 sub-frame motion blur (labels from dolly.shutter, kept local so the page
+# never imports the export backend).
+BLUR_CHOICES = ("Off", "4×", "8×", "16×", "32×")
+SHUTTER_CHOICES = ("90°", "180°", "360°")
+MOTION_BLUR_INFO = ("Blends several game frames into each video frame. The game renders more "
+                    "frames per video frame, so the take takes longer to record.")
+BLUR_NEEDS_FIXED = "Requires Fixed-step export"
+BLUR_NO_PLAYERS = "Not available with the Players layer"
 
 
 def speed_curve_hint(project, speed) -> str:
@@ -112,6 +120,11 @@ class ExportState:
     export_loop_range: "tk.Variable | None" = None
     # B-10: () -> the open shot (Project); the Speed row's hint reads its speed curve.
     speed_curve_project: "Callable[[], object] | None" = None
+    # B-18 Motion blur row: the samples / shutter-angle dropdown variables and
+    # () -> the muted limit line ("" when the choice fits).
+    video_shutter_samples: "tk.Variable | None" = None
+    video_shutter_angle: "tk.Variable | None" = None
+    motion_blur_limit: "Callable[[], str] | None" = None
 
 
 @dataclass(frozen=True)
@@ -238,6 +251,7 @@ class ExportPage:
             self.page.bind("<Map>", lambda _event: self.sync_speed_curve(), add="+")
         self.video_fixed_checkbox = _check(card.row(height=18), "Fixed-step export (frame-accurate)",
                                            state.video_fixed_step)
+        self._build_motion_blur(card, state)
 
         # Audio and the camera / reference files beside the video: folded shut by default.
         files = self.video_files_disclosure = card.disclosure("Audio & camera files", top=15)
@@ -257,6 +271,56 @@ class ExportPage:
         if state.video_sfx_ref is not None:
             self.video_sfx_ref_check = _check(section.row(height=18), "Export reference SFX (.wav)",
                                               state.video_sfx_ref)
+
+    def _build_motion_blur(self, card, state):
+        """Motion blur: samples, then the shutter angle while blur is on. Inert
+        (showing Off) without Fixed-step or with the Players layer."""
+        self.video_blur_combo = self.video_shutter_combo = None
+        self.video_blur_row = self.video_blur_limit = None
+        if state.video_shutter_samples is None or state.video_shutter_angle is None:
+            return
+        self._blur_state = state
+        row = self.video_blur_row = card.row(top=10)
+        row.label("Motion blur", width=LABEL_WIDTH, info=MOTION_BLUR_INFO)
+        row.gap(10)
+        self.video_blur_combo = _dropdown(row, state.video_shutter_samples, BLUR_CHOICES, width=90)
+        row.gap(10)
+        self.video_shutter_combo = _dropdown(row, state.video_shutter_angle, SHUTTER_CHOICES, width=90)
+        row.gap(10)
+        self.video_blur_note_text = tk.StringVar(master=self.page)
+        row.label(textvariable=self.video_blur_note_text)
+        self.video_blur_limit_text = tk.StringVar(master=self.page)
+        self.video_blur_limit = card.text(textvariable=self.video_blur_limit_text, top=6)
+        self.video_blur_limit.set_visible(False)
+        for variable in (state.video_shutter_samples, state.video_shutter_angle, state.video_fixed_step,
+                         state.video_layer_players, state.video_fps, state.video_export_speed,
+                         state.video_source):
+            if variable is not None:
+                self._trace(variable, lambda *_args: self.sync_motion_blur())
+        self.page.bind("<Map>", lambda _event: self.sync_motion_blur(), add="+")
+        self.sync_motion_blur()
+
+    def sync_motion_blur(self) -> None:
+        """Enable the Motion blur row only where it applies and show the limit line."""
+        state = getattr(self, "_blur_state", None)
+        if state is None or self.video_blur_combo is None:
+            return
+        try:
+            reason = ("" if state.video_fixed_step.get() else BLUR_NEEDS_FIXED) or (
+                BLUR_NO_PLAYERS if state.video_layer_players.get() else "")
+            on = state.video_shutter_samples.get() not in ("", "Off")
+            self.video_blur_combo.configure(state="disabled" if reason else "readonly")
+            self.video_shutter_combo.configure(
+                state="readonly" if on and not reason else "disabled")
+            self.video_blur_note_text.set(reason)
+            limit = ""
+            if not reason and on and callable(state.motion_blur_limit):
+                limit = state.motion_blur_limit() or ""
+            if self.video_blur_limit_text.get() != limit:
+                self.video_blur_limit_text.set(limit)
+            self.video_blur_limit.set_visible(bool(limit))
+        except tk.TclError:
+            pass   # the page is gone
 
     def _build_recording(self, main, state, commands):
         card = self.recording_card = main.add_card("Recording", info=RECORDING_INFO)

@@ -10,6 +10,7 @@ import logging
 import math
 import threading
 
+from . import shutter
 from .camera_commands import numeric
 from .convar_response import read_cvar_value
 
@@ -124,7 +125,7 @@ class ExportTimingMixin:
                 raise RuntimeError("Could not restore the game's render scale. Reconnect and finish the recording to retry.")
         self._export_resolution = None
 
-    def set_export_timing(self, fps, speed=1.0):
+    def set_export_timing(self, fps, speed=1.0, sub_steps=1, *, shutter_plan=None, rate_speed=None):
         """Enter deterministic fixed-step engine timing for an export.
 
         ``host_framerate`` makes each rendered frame advance a fixed slice of
@@ -132,6 +133,8 @@ class ExportTimingMixin:
         renderer from coalescing frames. The engine ignores ``demo_timescale``
         for this fixed step, so use fps / speed to advance speed / fps replay
         seconds per output frame. :meth:`play` preserves the selected speed.
+        Motion blur (B-18) renders ``sub_steps`` engine frames per output frame,
+        so the engine runs at fps x sub_steps / speed (``shutter.engine_fps``).
         Previous values are restored by :meth:`clear_export_timing`.
         """
         fps = int(fps)
@@ -143,6 +146,22 @@ class ExportTimingMixin:
             raise ValueError("Export speed must be a number between 0.05 and 4.") from exc
         if not math.isfinite(speed) or not .05 <= speed <= 4:
             raise ValueError("Export speed must be between 0.05 and 4.")
+        if type(sub_steps) is not int or not 1 <= sub_steps <= 128:
+            raise ValueError("Motion blur sub-steps must be an integer between 1 and 128.")
+        effective_speed = speed
+        if rate_speed is not None:
+            try:
+                effective_speed = float(rate_speed)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("The slowest export speed must be a number between 0.05 and 16.") from exc
+            if not math.isfinite(effective_speed) or not .05 <= effective_speed <= 16:
+                raise ValueError("The slowest export speed must be between 0.05 and 16.")
+        engine_fps = shutter.engine_fps(fps, effective_speed, sub_steps)
+        if sub_steps > 1 and engine_fps > shutter.MAX_ENGINE_FPS + 1e-6:
+            raise ValueError(shutter.RATE_MESSAGE % (round(engine_fps), shutter.MAX_ENGINE_FPS))
+        movie_fps = float(fps) * float(sub_steps)
+        if sub_steps > 1 and movie_fps > shutter.MAX_MOVIE_FPS + 1e-6:
+            raise ValueError(shutter.RATE_MESSAGE % (round(movie_fps), shutter.MAX_MOVIE_FPS))
         previous = getattr(self, "_export_timing", None)
         if previous is not None:
             if previous.get("restore_pending"):
@@ -153,9 +172,9 @@ class ExportTimingMixin:
         stage = _stage_session(self)
         names = ("host_framerate", "r_wait_on_present") + (("snd_mute_losefocus",) if stage else ())
         snapshot = {name: float(read_cvar_value(name, self._request(name))) for name in names}
-        engine_fps = fps / speed
         with timing_lock(self):
-            self._export_timing = {"fps": fps, "speed": speed, "restore": snapshot, "pending": True}
+            self._export_timing = {"fps": fps, "speed": speed, "sub_steps": sub_steps,
+                                   "restore": snapshot, "pending": True}
         try:
             # A live stage advances the whole world by speed / fps per frame;
             # there is no replay timescale, and its audio must keep playing
@@ -173,8 +192,14 @@ class ExportTimingMixin:
         except Exception:
             self.clear_export_timing()
             raise
-        self._message(
-            f"Fixed-step export at {fps} FPS, {numeric(speed)}x; each rendered frame is captured.")
+        if sub_steps > 1:
+            blur = (shutter.describe(shutter_plan)
+                    if isinstance(shutter_plan, shutter.Plan) and shutter_plan.sub_steps == sub_steps
+                    else f"motion blur ({sub_steps} engine frames per video frame)")
+            self._message(f"Fixed-step export at {fps} FPS, {numeric(speed)}x, {blur}.")
+        else:
+            self._message(
+                f"Fixed-step export at {fps} FPS, {numeric(speed)}x; each rendered frame is captured.")
 
     def clear_export_timing(self):
         with timing_lock(self):
@@ -261,7 +286,7 @@ class ExportTimingMixin:
             raise RuntimeError("Restore the previous export timing before continuing playback.")
         if not console_connected(self._console) or not self._alive():
             return
-        engine_fps = state["fps"] / state["speed"]
+        engine_fps = shutter.engine_fps(state["fps"], state["speed"], state.get("sub_steps", 1))
         self._request(f"host_framerate {numeric(engine_fps)}; r_wait_on_present 1"
                       + ("" if _stage_session(self) else f"; demo_timescale {numeric(state['speed'])}"))
         actual = read_cvar_value("host_framerate", self._request("host_framerate"))

@@ -30,6 +30,8 @@
 #include "dolly_depth_scene.hpp"
 #include "dolly_depth_sequence.hpp"
 #include "dolly_sound_capture.hpp"
+#include "dolly_shutter.hpp"
+#include "dolly_shutter_dx11.hpp"
 #include <cmath>
 
 namespace dolly::video {
@@ -138,6 +140,12 @@ struct Session {
     std::uint64_t camera_view_serial = 0; // Present owner only.
     const char* camera_partial = nullptr;
     std::uint32_t max_frames = 0;
+    // Motion blur (B-18). Inactive ({1, 1, 0}) unless the take asked for it.
+    shutter::Plan shutter;
+    std::uint32_t shutter_angle = 180;
+    // Whether the accumulator sums in float32 (false: the half-float
+    // fallback). Written once by the render callback before configured=true.
+    bool shutter_float32 = true;
     // Depth layer folder and its ProRes master, derived from the color path's
     // parent when depth is enabled: <color parent>\depth\depth.mov.
     std::wstring depth_directory, depth_video_path;
@@ -200,6 +208,13 @@ struct GpuSlot {
     depth::RawFrame depth;
     bool depth_ready = false;
 };
+// One open motion-blur output frame (B-18). Present/Resize lock only.
+struct SubFrame {
+    std::uint32_t index = 0, added = 0;
+    bool void_frame = false, sharp_taken = false, resolved = false;
+    MovieAudioSample audio_first{};
+    bool has_audio_first = false;
+};
 struct RenderResources {
     // These objects are touched only under the caller's Present/Resize lock.
     std::shared_ptr<Session> owner;
@@ -211,6 +226,8 @@ struct RenderResources {
     std::uint64_t submitted = 0, drained = 0;
     Cadence cadence;
     depth::Readback depth_queue;
+    shutter_dx11::Accumulator accumulator;
+    SubFrame sub;
     void clear() noexcept {
         for (auto& slot : slots) {
             slot.staging.reset();
@@ -219,6 +236,9 @@ struct RenderResources {
         }
         depth_queue.reset();
         resolved.reset();
+        // Drops any open motion-blur frame and every accumulator resource.
+        accumulator.release();
+        sub = {};
         if (owner)
             owner->gpu_pending.store(0, std::memory_order_release);
         owner.reset();
@@ -248,6 +268,8 @@ struct CachedStatus {
     std::atomic<bool> fixed_step{false};
     std::atomic<std::uint8_t> plate{0};
     std::atomic<bool> clean_world_plate{false};
+    // Motion blur of the cached take (B-18): sharp sub-frame, samples and sub_steps.
+    std::atomic<std::uint32_t> shutter_samples{1}, shutter_sub_steps{1}, shutter_sharp{0};
 } cached;
 // The take whose error text the cached snapshot reports. Holding it keeps a
 // composed error_buffer alive for lock-free readers after start() replaces it.
@@ -260,8 +282,13 @@ void clear_cached_plate(const Session* finished) noexcept {
         return;
     cached.plate.store(static_cast<std::uint8_t>(Plate::Unspecified), std::memory_order_release);
     cached.clean_world_plate.store(false, std::memory_order_release);
+    cached.shutter_samples.store(1, std::memory_order_release);
+    cached.shutter_sub_steps.store(1, std::memory_order_release);
+    cached.shutter_sharp.store(0, std::memory_order_release);
 }
 RenderResources gpu;
+// Post-FX grain on resolved motion-blur frames (set once by the overlay).
+std::atomic<ResolveHook> gResolveHook{nullptr};
 // Published by the bridge for every successful Mode::Play path evaluation.
 // The recorder pairs frames with the native authored path directly instead of
 // the editor config round trip, which keeps separate layer takes aligned.
@@ -300,9 +327,10 @@ void remember_capture_rate(const Session& s) noexcept {
         s.written.load(std::memory_order_acquire),
         estimate::elapsed(s.first_qpc.load(std::memory_order_acquire),
                           s.stop_qpc.load(std::memory_order_acquire), s.frequency));
+    // Stored in engine frames per second, so one number serves every motion-blur setting.
     if (rate > 0)
         learned_rates[estimate::rate_kind(s.depth_enabled, s.depth_exr)].store(
-            rate, std::memory_order_relaxed);
+            rate * double(s.shutter.sub_steps), std::memory_order_relaxed);
 }
 void request_stop(Session& s, bool cancel) noexcept {
     if (cancel) {
@@ -479,9 +507,25 @@ bool write_shot_sidecar(const Session& s) noexcept {
                              static_cast<unsigned long long>(t.end), t.phase, t.pending,
                              static_cast<unsigned>(t.outcome), static_cast<unsigned long long>(t.missed));
             }
-            std::fprintf(file,
-                         "\n  ],\n  \"movie_audio\": {\"version\": 1, \"complete\": %s, \"frames\": [",
-                         !s.audio_partial && s.audio_trace.size() == frames && frames ? "true" : "false");
+            // Motion blur only (B-18); without it no key is written and the
+            // sidecar keeps its exact bytes.
+            if (s.shutter.active())
+                std::fprintf(file,
+                             "\n  ],\n  \"shutter\": {\"samples\": %u, \"sub_steps\": %u, "
+                             "\"angle\": %u, \"sharp_sub_frame\": %u, \"accumulated\": %s, "
+                             "\"weight\": \"box\", \"space\": \"linear\", \"float32\": %s},\n"
+                             "  \"movie_audio\": {\"version\": 1, \"complete\": %s, "
+                             "\"movie_fps\": %u, \"frames_per_video_frame\": %u, \"frames\": [",
+                             s.shutter.samples, s.shutter.sub_steps, s.shutter_angle,
+                             s.shutter.sharp, shutter::accumulates(s.plate) ? "true" : "false",
+                             s.shutter_float32 ? "true" : "false",
+                             !s.audio_partial && s.audio_trace.size() == frames && frames ? "true"
+                                                                                           : "false",
+                             s.fps * s.shutter.sub_steps, s.shutter.sub_steps);
+            else
+                std::fprintf(file,
+                             "\n  ],\n  \"movie_audio\": {\"version\": 1, \"complete\": %s, \"frames\": [",
+                             !s.audio_partial && s.audio_trace.size() == frames && frames ? "true" : "false");
             for (std::size_t i = 0; i < s.audio_trace.size(); ++i) {
                 const auto& a = s.audio_trace[i];
                 std::fprintf(file, "%s\n    [%llu, %llu, %llu, %llu, %u]", i ? "," : "",
@@ -1705,6 +1749,21 @@ bool initialize_resources(Session& s, IDXGISwapChain* swapchain, ID3D11Device* d
              L"Recording requires an even-sized SDR BGRA/RGBA backbuffer, up to 8192 x 8192.");
         return false;
     }
+    // Motion blur (B-18) adds the accumulator to the same bound: float32 costs
+    // 6 x bytes (sum 4, source 1, resolved 1), the half-float fallback 4 x bytes.
+    bool shutter_float32 = false;
+    if (shutter::needs_accumulator(s.shutter, s.plate)) {
+        // The same bound as above (bytes x 8 with or without depth) plus the accumulator.
+        const bool fits32 = bytes * 8 + bytes * 6 <= kMemoryLimit;
+        const bool fits16 = bytes * 8 + bytes * 4 <= kMemoryLimit;
+        if (!fits16) {
+            fail(s, E_INVALIDARG,
+                 L"Motion blur needs more video memory at this resolution. Lower the resolution "
+                 L"or the motion blur samples.");
+            return false;
+        }
+        shutter_float32 = fits32;
+    }
     auto staging_desc = desc;
     staging_desc.SampleDesc = {1, 0};
     staging_desc.Usage = D3D11_USAGE_STAGING;
@@ -1732,6 +1791,19 @@ bool initialize_resources(Session& s, IDXGISwapChain* swapchain, ID3D11Device* d
         fail(s, hr, L"DirectX 11 could not allocate the bounded video readback buffers.");
         return false;
     }
+    // A shader or allocation failure fails the take before any output exists.
+    if (shutter::needs_accumulator(s.shutter, s.plate)) {
+        if (!gpu.accumulator.prepare(device, desc, s.shutter.samples, shutter_float32) &&
+            (!shutter_float32 || !gpu.accumulator.prepare(device, desc, s.shutter.samples, false))) {
+            wchar_t message[192]{};
+            std::swprintf(message, 192, L"Motion blur could not start: %hs.",
+                          gpu.accumulator.last_error());
+            fail(s, E_FAIL, message);
+            return false;
+        }
+        s.shutter_float32 = gpu.accumulator.float32();
+    }
+    gpu.sub = {};
     (void)backbuffer;
     gpu.swapchain = swapchain;
     gpu.device = device;
@@ -1761,6 +1833,12 @@ bool start(const Options& options) noexcept {
             (options.fps != 30 && options.fps != 60 && options.fps != 120 && options.fps != 300 &&
              options.fps != 600) ||
             options.bitrate < 1000000 || options.bitrate > 100000000 || options.max_frames > 65535)
+            return false;
+        // Motion blur: a preset, fixed-step only, never camera-only.
+        const auto angle = static_cast<std::uint32_t>(options.shutter_angle_deg);
+        if (!shutter::valid_samples(options.shutter_samples) ||
+            !(float(angle) == options.shutter_angle_deg) || !shutter::valid_angle(angle) ||
+            (options.shutter_samples > 1 && (!options.fixed_step || options.camera_only)))
             return false;
         // Refuse relative paths and URLs. The picker passes an absolute local
         // or UNC destination. FFmpeg lossless output uses Matroska (.mkv).
@@ -1829,6 +1907,8 @@ bool start(const Options& options) noexcept {
         next->camera_enabled = options.camera_track;
         next->camera_only = options.camera_only;
         next->max_frames = options.max_frames;
+        next->shutter = shutter::plan(options.shutter_samples, angle);
+        next->shutter_angle = angle;
         if (options.camera_only)
             next->camera_trace.reserve(options.max_frames);
         if (options.ffmpeg)
@@ -1863,6 +1943,9 @@ bool start(const Options& options) noexcept {
         cached.frequency.store(next->frequency);
         cached.plate.store(static_cast<std::uint8_t>(next->plate), std::memory_order_release);
         cached.clean_world_plate.store(next->clean_world_plate, std::memory_order_release);
+        cached.shutter_samples.store(next->shutter.samples, std::memory_order_release);
+        cached.shutter_sub_steps.store(next->shutter.sub_steps, std::memory_order_release);
+        cached.shutter_sharp.store(next->shutter.sharp, std::memory_order_release);
         std::atomic_store(&cached_owner, std::shared_ptr<const Session>(next));
         cached.state.store(State::starting, std::memory_order_release);
         current = std::move(next);
@@ -1986,7 +2069,41 @@ std::uint32_t fixed_step_fps() noexcept {
     if (!wants_fixed_step())
         return 0;
     const auto fps = cached.fps.load(std::memory_order_acquire);
-    return fps == 30 || fps == 60 || fps == 120 || fps == 300 || fps == 600 ? fps : 0;
+    if (fps != 30 && fps != 60 && fps != 120 && fps != 300 && fps != 600)
+        return 0;
+    // Motion blur (B-18): every engine frame is one step of fps x sub_steps.
+    const auto plan = shutter_plan();
+    return fps * plan.sub_steps;
+}
+ShutterPlan shutter_plan() noexcept {
+    std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
+    if (lock.owns_lock()) {
+        const bool active = current && !current->done.load(std::memory_order_acquire);
+        const auto plan = active ? current->shutter : shutter::Plan{};
+        cached.shutter_samples.store(plan.samples, std::memory_order_release);
+        cached.shutter_sub_steps.store(plan.sub_steps, std::memory_order_release);
+        cached.shutter_sharp.store(plan.sharp, std::memory_order_release);
+        return {plan.samples, plan.sub_steps, plan.sharp};
+    }
+    ShutterPlan plan;
+    plan.samples = cached.shutter_samples.load(std::memory_order_acquire);
+    plan.sub_steps = cached.shutter_sub_steps.load(std::memory_order_acquire);
+    plan.sharp = cached.shutter_sharp.load(std::memory_order_acquire);
+    // A torn read of the three values falls back to off.
+    const auto expected =
+        shutter::plan(plan.samples, plan.sub_steps == plan.samples        ? 360u
+                                    : plan.sub_steps == plan.samples * 2 ? 180u
+                                                                         : 90u);
+    if (expected.sub_steps != plan.sub_steps || expected.sharp != plan.sharp)
+        return {};
+    return plan;
+}
+bool shutter_accumulating() noexcept {
+    const auto plan = shutter_plan();
+    return plan.sub_steps > 1 && shutter::accumulates(current_plate());
+}
+void set_resolve_hook(ResolveHook hook) noexcept {
+    gResolveHook.store(hook, std::memory_order_release);
 }
 Plate current_plate() noexcept {
     std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
@@ -2050,6 +2167,222 @@ bool path_replay_time(double& seconds) noexcept {
 bool present_should_capture(State state, bool editor_focused) noexcept {
     return editor_focused || active(state);
 }
+namespace {
+enum class DepthStep { queued, skipped, failed };
+// Queues the paired depth sample for output frame gpu.submitted. `skipped`: the
+// first frame's scene is not ready yet (transition frames), nothing captured.
+DepthStep enqueue_depth(Session& s, ID3D11Device* device, ID3D11DeviceContext* context,
+                        const depth::SceneFrame* scene, double replay_time) noexcept {
+    depth::ProjectionBuffer calibration[14]{};
+    const auto count = scene ? scene->calibration(calibration, 14) : 0;
+    const bool scene_ready = scene && scene->result == depth::SceneResult::ready && count > 0 &&
+                             scene->width && scene->height;
+    const auto fail_scene = [&]() {
+        wchar_t detail[560]{};
+        if (MultiByteToWideChar(CP_UTF8, 0, depth::scene_diagnostic(), -1, detail, 559) <= 0)
+            detail[0] = 0;
+        std::wstring message =
+            L"A verified scene depth and replay time were not available for this color frame. (";
+        message += detail;
+        message += L")";
+        fail_text(s, E_FAIL, message);
+    };
+    if (!scene_ready) {
+        // A prepared take can present transition frames first: the scene
+        // target may be cleared or overwritten by an unsupported pass
+        // (for example a full-viewport ALWAYS write) before the world pass
+        // renders. Nothing has been captured yet, so skip the color+depth
+        // pair instead of failing; a bounded budget still ends a take that
+        // never produces a verified frame.
+        if (gpu.submitted == 0) {
+            const auto skips =
+                s.capture_scene_skips.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (skips == 1)
+                s.scene_skip_since.store(GetTickCount64(), std::memory_order_relaxed);
+            const auto since = s.scene_skip_since.load(std::memory_order_relaxed);
+            if (since && GetTickCount64() - since > 10000) {
+                wchar_t detail[560]{};
+                if (MultiByteToWideChar(CP_UTF8, 0, depth::scene_diagnostic(), -1, detail,
+                                        559) <= 0)
+                    detail[0] = 0;
+                wchar_t message[768]{};
+                std::swprintf(
+                    message, 768,
+                    L"The shot never produced a verified scene frame; %llu rendered frames were skipped. (%s)",
+                    static_cast<unsigned long long>(skips), detail);
+                fail_text(s, E_FAIL, message);
+                return DepthStep::failed;
+            }
+            return DepthStep::skipped;
+        }
+        fail_scene();
+        return DepthStep::failed;
+    }
+    if (!std::isfinite(replay_time) || replay_time < 0) {
+        // The pre-play skip above normally prevents this; keep the guard
+        // so an unpaired frame can never be captured.
+        fail_scene();
+        return DepthStep::failed;
+    }
+    // The depth data is captured at the scene target's own size. It can be
+    // below the color recording when the game renders the scene at an
+    // internal resolution with upscaling or resolution scaling.
+    const depth::Frame metadata{scene->width, scene->height, gpu.submitted, replay_time, {}};
+    if (gpu.depth_queue.enqueue(device, context, scene->texture(), metadata, calibration,
+                                count) != depth::ReadbackResult::ready) {
+        fail(s, E_FAIL, L"Could not queue depth with the current color frame.");
+        return DepthStep::failed;
+    }
+    return DepthStep::queued;
+}
+// The single-frame path's copy of the presented frame into its staging slot.
+void copy_backbuffer(ID3D11DeviceContext* context, GpuSlot& slot, ID3D11Texture2D* backbuffer,
+                     const D3D11_TEXTURE2D_DESC& desc) noexcept {
+    if (gpu.resolved.p) {
+        context->ResolveSubresource(gpu.resolved.p, 0, backbuffer, 0, desc.Format);
+        context->CopyResource(slot.staging.p, gpu.resolved.p);
+    } else {
+        context->CopyResource(slot.staging.p, backbuffer);
+    }
+}
+// Submits the frame in `slot` at the take's frame-index timestamp.
+void submit_frame(Session& s, GpuSlot& slot, std::uint64_t pts) noexcept {
+    slot.stamp.capture_time = double(pts) / 10000000.0;
+    slot.pts = pts;
+    ++gpu.submitted;
+    const auto admitted = s.capture_submitted.fetch_add(1, std::memory_order_relaxed) + 1;
+    s.gpu_pending.store(gpu.submitted - gpu.drained, std::memory_order_release);
+    // Publish the last pending copy BEFORE asking the encoder to finalize.
+    // Later Presents provide completion-only drain; no extra copy is admitted.
+    if (!frame_admission_open(admitted, s.max_frames))
+        request_stop(s, false);
+}
+
+// ---- Motion blur (B-18): one output frame from S admitted Presents ----
+// Sub-frame i of output frame k is the (k x S + i)-th admitted Present: a
+// counter, never floor(phase x rate), because replay sub-tick corrections make
+// single steps uneven. shutter::schedule says what each sub-frame does.
+
+// Resolves the blended sub-frames into the frame's staging slot; the Post-FX
+// hook draws grain once on the resolved frame first.
+bool resolve_sub_frames(Session& s, ID3D11Device* device, ID3D11DeviceContext* context,
+                        GpuSlot& slot) noexcept {
+    if (!gpu.accumulator.resolve(context, gpu.sub.added)) {
+        fail(s, E_FAIL, L"Motion blur accumulation failed; recording stopped.");
+        return false;
+    }
+    if (const auto hook = gResolveHook.load(std::memory_order_acquire))
+        hook(device, context, gpu.accumulator.resolved(), slot.stamp.phase, gpu.submitted);
+    context->CopyResource(slot.staging.p, gpu.accumulator.resolved());
+    gpu.sub.resolved = true;
+    return true;
+}
+// Closes the open output frame: its audio window spans all S engine frames
+// (the closed-shutter ones too; only the picture is gated), then the
+// single-frame path's tail.
+void close_sub_frame(Session& s, GpuSlot& slot, bool complete) noexcept {
+    auto& sub = gpu.sub;
+    const auto steps = s.shutter.sub_steps;
+    slot.stamp.audio = {};
+    if (sub.has_audio_first) {
+        const auto& first = sub.audio_first;
+        MovieAudioSample last{};
+        // A flushed final frame keeps the window of its full S frames: the
+        // movie recorder runs past the shot, so the WAV still covers it.
+        const bool locked = !complete || (movie_audio_sample(last) && last.take == first.take &&
+                                          last.movie_frame == first.movie_frame + steps - 1);
+        if (locked)
+            movie_audio_span(first.take, first.movie_frame, steps, first.movie_fps,
+                             slot.stamp.audio);
+    }
+    // Otherwise the stamp stays empty and observe_written_frame records the
+    // existing audio_partial reason.
+    submit_frame(s, slot,
+                 std::uint64_t(gpu.submitted) * 10000000ull / std::max<std::uint32_t>(1, s.fps));
+}
+// The path completed with an output frame open: keep it once its sharp
+// sub-frame was taken (resolving the samples it has), else drop it. The rule
+// does not depend on the plate, so every take of a layered run has the same length.
+void finish_open_sub_frame(Session& s, ID3D11Device* device,
+                           ID3D11DeviceContext* context) noexcept {
+    auto& sub = gpu.sub;
+    if (shutter::keep_open_frame(sub.index, sub.sharp_taken) && !sub.void_frame) {
+        auto& slot = gpu.slots[gpu.submitted % kSlots];
+        if (shutter::accumulates(s.plate) && !sub.resolved &&
+            !resolve_sub_frames(s, device, context, slot)) {
+            sub = {};
+            return;
+        }
+        close_sub_frame(s, slot, false);
+    }
+    sub = {};
+}
+void capture_sub_frame(Session& s, ID3D11Device* device, ID3D11DeviceContext* context,
+                       ID3D11Texture2D* backbuffer, const D3D11_TEXTURE2D_DESC& desc,
+                       const depth::SceneFrame* scene, double replay_time, bool native_clock,
+                       CaptureTrace::Sample* timing) noexcept {
+    auto& sub = gpu.sub;
+    const auto step = shutter::schedule(s.shutter, sub.index);
+    const bool blend = shutter::accumulates(s.plate);
+    auto& slot = gpu.slots[gpu.submitted % kSlots];
+    if (step.open) {
+        if (gpu.submitted - gpu.drained >= kSlots) {
+            if (timing)
+                timing->outcome = CaptureTrace::queue_full;
+            fail(s, HRESULT_FROM_WIN32(ERROR_TIMEOUT),
+                 L"Frame-accurate export could not capture every frame. Recording stopped.");
+            return;
+        }
+        sub = {};
+        sub.has_audio_first = movie_audio_sample(sub.audio_first);
+        std::uint64_t zero = 0;
+        s.first_qpc.compare_exchange_strong(zero, now_qpc(), std::memory_order_release);
+    }
+    if (step.blend && blend && !sub.void_frame) {
+        if (!gpu.accumulator.add(context, backbuffer, sub.added == 0)) {
+            fail(s, E_FAIL, L"Motion blur accumulation failed; recording stopped.");
+            return;
+        }
+        ++sub.added;
+    }
+    if (step.sharp && !sub.void_frame) {
+        if (s.depth_enabled) {
+            const auto queued = enqueue_depth(s, device, context, scene, replay_time);
+            if (queued == DepthStep::failed)
+                return;
+            // A first frame whose scene is not ready skips one whole output
+            // frame and keeps the grid, so every layer take stays aligned.
+            sub.void_frame = queued == DepthStep::skipped;
+        }
+        if (!sub.void_frame) {
+            // Phase, camera, shot range and depth replay_time name this instant.
+            slot.stamp = {replay_time, native_clock};
+            if (s.camera_enabled && native_clock) {
+                std::lock_guard<std::mutex> lock(gCameraMutex);
+                slot.stamp.has_camera =
+                    gCameraValid && std::abs(gCameraPhase - replay_time) < 1e-9;
+                slot.stamp.camera = gCamera;
+            }
+            // Sharp plates (Effects black / white, Depth): the centre sub-frame.
+            if (!blend)
+                copy_backbuffer(context, slot, backbuffer, desc);
+            sub.sharp_taken = true;
+        }
+    }
+    if (step.resolve && blend && !sub.void_frame && !resolve_sub_frames(s, device, context, slot))
+        return;
+    if (timing)
+        timing->outcome =
+            step.close && !sub.void_frame ? CaptureTrace::admitted : CaptureTrace::other;
+    if (step.close) {
+        if (!sub.void_frame)
+            close_sub_frame(s, slot, true);
+        sub = {};
+        return;
+    }
+    ++sub.index;
+}
+} // namespace
 void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContext* context,
              const depth::SceneFrame* scene, double replay_time, bool native_clock) noexcept {
     gCaptureAttempts.fetch_add(1, std::memory_order_relaxed);
@@ -2381,11 +2714,19 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
         // an otherwise correct export.
         if (completed ||
             !capture_video_phase(previous, replay_time, s.fixed_step, native_clock, completed)) {
+            // Motion blur: the path's end leaves the last output frame open.
+            if (completed && s.shutter.active() && gpu.sub.index > 0)
+                finish_open_sub_frame(s, device, context);
             if (timing)
                 timing->outcome = CaptureTrace::repeated_phase;
             return;
         }
         s.shot_last_replay.store(replay_time, std::memory_order_relaxed);
+    }
+    if (s.shutter.active()) {
+        capture_sub_frame(s, device, context, backbuffer.p, desc, scene, replay_time, native_clock,
+                          timing);
+        return;
     }
 
     const auto now = now_qpc();
@@ -2420,93 +2761,21 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
         return;
     }
     auto& slot = gpu.slots[gpu.submitted % kSlots];
-    if (s.depth_enabled) {
-        depth::ProjectionBuffer calibration[14]{};
-        const auto count = scene ? scene->calibration(calibration, 14) : 0;
-        const bool scene_ready = scene && scene->result == depth::SceneResult::ready && count > 0 &&
-                                 scene->width && scene->height;
-        const auto fail_scene = [&]() {
-            wchar_t detail[560]{};
-            if (MultiByteToWideChar(CP_UTF8, 0, depth::scene_diagnostic(), -1, detail, 559) <= 0)
-                detail[0] = 0;
-            std::wstring message =
-                L"A verified scene depth and replay time were not available for this color frame. (";
-            message += detail;
-            message += L")";
-            fail_text(s, E_FAIL, message);
-        };
-        if (!scene_ready) {
-            // A prepared take can present transition frames first: the scene
-            // target may be cleared or overwritten by an unsupported pass
-            // (for example a full-viewport ALWAYS write) before the world pass
-            // renders. Nothing has been captured yet, so skip the color+depth
-            // pair instead of failing; a bounded budget still ends a take that
-            // never produces a verified frame.
-            if (gpu.submitted == 0) {
-                const auto skips =
-                    s.capture_scene_skips.fetch_add(1, std::memory_order_relaxed) + 1;
-                if (skips == 1)
-                    s.scene_skip_since.store(GetTickCount64(), std::memory_order_relaxed);
-                const auto since = s.scene_skip_since.load(std::memory_order_relaxed);
-                if (since && GetTickCount64() - since > 10000) {
-                    wchar_t detail[560]{};
-                    if (MultiByteToWideChar(CP_UTF8, 0, depth::scene_diagnostic(), -1, detail,
-                                            559) <= 0)
-                        detail[0] = 0;
-                    wchar_t message[768]{};
-                    std::swprintf(
-                        message, 768,
-                        L"The shot never produced a verified scene frame; %llu rendered frames were skipped. (%s)",
-                        static_cast<unsigned long long>(skips), detail);
-                    fail_text(s, E_FAIL, message);
-                }
-                return;
-            }
-            fail_scene();
-            return;
-        }
-        if (!std::isfinite(replay_time) || replay_time < 0) {
-            // The pre-play skip above normally prevents this; keep the guard
-            // so an unpaired frame can never be captured.
-            fail_scene();
-            return;
-        }
-        // The depth data is captured at the scene target's own size. It can be
-        // below the color recording when the game renders the scene at an
-        // internal resolution with upscaling or resolution scaling.
-        const depth::Frame metadata{scene->width, scene->height, gpu.submitted, replay_time, {}};
-        if (gpu.depth_queue.enqueue(device, context, scene->texture(), metadata, calibration,
-                                    count) != depth::ReadbackResult::ready) {
-            fail(s, E_FAIL, L"Could not queue depth with the current color frame.");
-            return;
-        }
-    }
-    if (gpu.resolved.p) {
-        context->ResolveSubresource(gpu.resolved.p, 0, backbuffer.p, 0, desc.Format);
-        context->CopyResource(slot.staging.p, gpu.resolved.p);
-    } else {
-        context->CopyResource(slot.staging.p, backbuffer.p);
-    }
+    if (s.depth_enabled && enqueue_depth(s, device, context, scene, replay_time) != DepthStep::queued)
+        return;
+    copy_backbuffer(context, slot, backbuffer.p, desc);
     if (timing)
         timing->outcome = CaptureTrace::admitted;
     slot.stamp = {replay_time, native_clock};
     if (s.fixed_step)
         movie_audio_sample(slot.stamp.audio);
-    slot.stamp.capture_time = double(pts) / 10000000.0;
     if (s.camera_enabled && native_clock) {
         // The native clock and this camera come from the same view evaluation.
         std::lock_guard<std::mutex> lock(gCameraMutex);
         slot.stamp.has_camera = gCameraValid && std::abs(gCameraPhase - replay_time) < 1e-9;
         slot.stamp.camera = gCamera;
     }
-    slot.pts = pts;
-    ++gpu.submitted;
-    const auto admitted = s.capture_submitted.fetch_add(1, std::memory_order_relaxed) + 1;
-    s.gpu_pending.store(gpu.submitted - gpu.drained, std::memory_order_release);
-    // Publish the last pending copy BEFORE asking the encoder to finalize.
-    // Later Presents provide completion-only drain; no extra copy is admitted.
-    if (!frame_admission_open(admitted, s.max_frames))
-        request_stop(s, false);
+    submit_frame(s, slot, pts);
 }
 void reset_resources() noexcept {
     if (gpu.owner && !gpu.owner->done.load(std::memory_order_acquire) &&

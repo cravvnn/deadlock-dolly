@@ -1,8 +1,11 @@
 """Optional video/ReShade transport; camera and editor payloads stay independent."""
 from __future__ import annotations
 
+import math
 import ntpath
 import struct
+
+from . import shutter
 
 ABI = 3
 MAPPING_BYTES = 12288
@@ -43,7 +46,8 @@ PLATES = ("unspecified", "color", "world", "players", "effects_black", "effects_
 def pack_command(sequence, command, *, path="", config_path="", fps=60, bitrate=20000000,
                  encoder=0, codec=0, quality=0, preset=0, ffmpeg_path="", fixed_step=False,
                  depth=False, depth_exr=False, shot_only=False, white_clear=False, max_frames=0, camera_track=False,
-                 camera_only=False, plate="unspecified", clean_world_plate=False):
+                 camera_only=False, plate="unspecified", clean_world_plate=False,
+                 shutter_samples=1, shutter_angle_deg=180.0):
     if type(sequence) is not int or not 0 < sequence <= 0xfffffffe or sequence & 1:
         raise ValueError("Invalid media command sequence")
     if command not in COMMANDS:
@@ -98,12 +102,26 @@ def pack_command(sequence, command, *, path="", config_path="", fps=60, bitrate=
         raise ValueError("Unknown recording plate")
     if type(clean_world_plate) is not bool:
         raise ValueError("Clean World plate must be a boolean")
+    if type(shutter_samples) is not int or shutter_samples not in shutter.SAMPLES:
+        raise ValueError("Motion blur samples must be 1, 4, 8, 16 or 32")
+    if (isinstance(shutter_angle_deg, bool) or not isinstance(shutter_angle_deg, (int, float))
+            or not math.isfinite(shutter_angle_deg) or shutter_angle_deg not in shutter.ANGLES):
+        raise ValueError("Shutter angle must be 90, 180 or 360 degrees")
+    if shutter_samples > 1 and (command != "start_video" or not fixed_step or camera_only):
+        raise ValueError("Motion blur requires a fixed-step video recording")
+    # Bits 11..13: motion blur samples code; 14..15: shutter angle code (B-18).
+    # Without motion blur the angle code is forced to 0, so a remembered UI
+    # angle never changes the bytes of a no-blur command.
+    blur = 0
+    if shutter_samples > 1:
+        blur = (shutter.samples_code(shutter_samples) << 11
+                | shutter.angle_code(shutter_angle_deg) << 14)
     # Bits 7..9: the plate this pass records (PLATES index).
     # Bit 10: exclude lens rain and ReShade on the World plate.
     reserved = ((1 if fixed_step else 0) | (2 if depth else 0) | (4 if depth_exr else 0)
                 | (8 if shot_only else 0) | (16 if white_clear else 0) | (32 if camera_track else 0)
                 | (64 if camera_only else 0) | (PLATES.index(plate) << 7)
-                | (1024 if clean_world_plate else 0) | (max_frames << 16))
+                | (1024 if clean_world_plate else 0) | blur | (max_frames << 16))
     return COMMAND.pack(b"DLYMED01", sequence, ABI, COMMANDS[command], fps, bitrate,
                         reserved,
                         encoder, codec, quality, preset,

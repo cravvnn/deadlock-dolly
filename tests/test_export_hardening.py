@@ -501,6 +501,17 @@ class ExportHardeningTests(unittest.TestCase):
         parent = self.long_parent(150)
         VideoOptions(parent / 'clip.mp4', codec='builtin', bundle_audio=True).validated()
 
+    def test_motion_blur_timing_keeps_the_legacy_call_when_off(self):
+        # A controller without B-18 still receives set_export_timing(fps, speed);
+        # only a motion-blur take passes its sub-steps and plan.
+        from dolly import shutter
+        calls = []
+        owner = VideoExport(NS(set_export_timing=lambda *args, **kwargs: calls.append((args, kwargs))))
+        owner._set_export_timing(60, 0.5)
+        owner._set_export_timing(60, 0.5, shutter.plan(8, 180))
+        self.assertEqual(calls, [((60, 0.5), {}),
+                                 ((60, 0.5, 16), {'shutter_plan': shutter.plan(8, 180)})])
+
     def test_unreadable_recorder_status_leaves_no_timing_or_take_folder(self):
         events = []
         controller = NS(_session=object(), _demo='owned.dem', _export_timing=None,

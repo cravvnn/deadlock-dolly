@@ -4,6 +4,7 @@
 struct IDXGISwapChain;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct ID3D11Texture2D;
 namespace dolly::depth {
 struct SceneFrame;
 }
@@ -93,6 +94,11 @@ struct Options {
     // Hard cap on admitted GPU copies, including paired depth (0 unlimited).
     // Reaching it closes admission and finalizes through the normal drain.
     std::uint32_t max_frames = 0;
+    // Sub-frame motion blur (B-18, fixed-step only; see dolly_shutter.hpp).
+    // 1 = off: the capture path is unchanged. 4/8/16/32 blend that many of
+    // every fps x sub_steps engine frames; the angle (90/180/360) sets sub_steps.
+    std::uint32_t shutter_samples = 1;
+    float shutter_angle_deg = 180.0f;
 };
 struct Status {
     State state = State::idle;
@@ -124,9 +130,26 @@ bool wants_shot_only() noexcept;
 // Whether the active recording is a fixed-step export (one frame per rendered Present).
 // The weather pass renders at its highest quality for those takes.
 bool wants_fixed_step() noexcept;
-// The active fixed-step take's output rate (30/60/120/300/600), 0 otherwise.
-// Stage mode advances its shot clock by speed / fps per admitted main view.
+// Engine frames per second of the active fixed-step take: the output rate
+// (30/60/120/300/600) times the motion-blur sub_steps (B-18), 0 otherwise.
+// Stage mode advances its shot clock by speed / this rate per admitted main
+// view, and a speed-curve take drives host_framerate from it, so both follow
+// every engine frame of a motion-blur take.
 std::uint32_t fixed_step_fps() noexcept;
+// Sub-frame plan of the active take: samples, sub_steps and the sharp
+// sub-frame. {1, 1, 0} when idle or motion blur is off.
+struct ShutterPlan {
+    std::uint32_t samples = 1, sub_steps = 1, sharp = 0;
+};
+ShutterPlan shutter_plan() noexcept;
+// True while the active take blends sub-frames on its plate; Post-FX defers
+// its grain to the resolved frame then.
+bool shutter_accumulating() noexcept;
+// Called inside capture() with each resolved motion-blur frame before it is
+// copied to staging. `output_frame` is the take's output frame index.
+using ResolveHook = void (*)(ID3D11Device* device, ID3D11DeviceContext* context,
+                             ID3D11Texture2D* resolved, double phase, std::uint64_t output_frame);
+void set_resolve_hook(ResolveHook hook) noexcept;
 // Frames per wall-clock second of this game session's last completed
 // fixed-step take of the same kind (see dolly_capture_estimate.hpp); 0 when no
 // such take has finished. The Export drawer's estimate uses it for the time.

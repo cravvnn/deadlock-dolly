@@ -954,6 +954,8 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_sfx_ref = (c->camera_export_flags & 4) != 0;
         result.video_clean_world_plate = (c->camera_export_flags & 8) != 0;
         result.video_layer_sky = (c->camera_export_flags & 16) != 0;
+        result.video_shutter_samples = editor_shutter_samples(c->flags);
+        result.video_shutter_angle = editor_shutter_angle(c->flags);
         const auto confetti = c->reserved;
         result.stage = (confetti & kEditorConfigStage) != 0 && gConnected.load();
         const auto confetti_height = confetti & 0xffffu;
@@ -3366,7 +3368,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             bool okay =
                 before == after && !(after & 1) && std::memcmp(c.magic, "DLYEDIT1", 8) == 0 &&
                 c.abi == kEditorAbi && c.enabled <= 1 && (c.owner <= 4 || c.owner == 6) &&
-                c.flags <= 1 && std::isfinite(c.speed) && c.speed >= 1 && c.speed <= 10000 &&
+                editor_config_flags_valid(c.flags) && std::isfinite(c.speed) && c.speed >= 1 && c.speed <= 10000 &&
                 std::isfinite(c.sensitivity) && c.sensitivity >= .001 && c.sensitivity <= 10 &&
                 std::isfinite(c.duration) && c.duration >= 0 && std::isfinite(c.playhead) &&
                 c.playhead >= 0 && c.camera_count <= 4096 &&

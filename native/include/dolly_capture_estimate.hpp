@@ -116,5 +116,14 @@ inline constexpr int kRateKinds = 3;
 inline int rate_kind(bool depth, bool depth_exr) noexcept {
     return depth ? (depth_exr ? 2 : 1) : 0;
 }
+// The learned rate is in engine frames per second (B-18), so one number serves
+// every motion-blur setting: a take rendering `sub_steps` engine frames per
+// output frame records sub_steps times slower. Mirrors
+// capture_estimate.scaled_rate.
+inline double scaled_rate(double engine_rate, std::uint32_t sub_steps) noexcept {
+    if (!(engine_rate > 0) || !std::isfinite(engine_rate))
+        return 0;
+    return engine_rate / double(sub_steps ? sub_steps : 1);
+}
 
 } // namespace dolly::estimate

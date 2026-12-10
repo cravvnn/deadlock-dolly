@@ -3397,7 +3397,8 @@ void editor_framing_checks() {
             require(std::uint32_t(EditorAction::SceneAnimCamera) == 195 &&
                         std::uint32_t(EditorAction::SceneAnimCut) == 196 &&
                         std::uint32_t(EditorAction::SceneAnimSpeed) == 242 &&
-                        kEditorActionLast == EditorAction::SceneAnimSpeed,
+                        std::uint32_t(EditorAction::SetVideoShutterSamples) == 243 &&
+                        kEditorActionLast == EditorAction::SetVideoShutterAngle,
                     "Camera cut action ids moved");
             dolly::gAcknowledged = dolly::gLastEvent;
             CameraPose camera_junk{0, 1, 0, 0, 0, 0, 0};

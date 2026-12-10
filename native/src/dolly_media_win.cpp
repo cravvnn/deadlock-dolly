@@ -11,6 +11,7 @@
 #include "dolly_video.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_sound_capture.hpp"
+#include "dolly_shutter.hpp"
 
 namespace dolly {
 namespace {
@@ -86,12 +87,22 @@ void consume() noexcept {
     command_error = 0;
     command_message[0] = 0;
     if (std::memcmp(command.magic, "DLYMED01", 8) || command.abi != kMediaAbi ||
-        (command.reserved & ~0xffff07ffu) != 0 || ((command.reserved >> 7) & 7u) > 6u ||
+        ((command.reserved >> 7) & 7u) > 6u ||
         (command.command != 1 && (command.reserved >> 16) != 0) || !terminated(command.path) ||
         !terminated(command.config_path) || !terminated(command.ffmpeg_path) ||
         command.encoder > static_cast<std::uint32_t>(video::Encoder::ffmpeg) ||
         command.codec > static_cast<std::uint32_t>(video::Codec::lossless) ||
         command.quality > 63) {
+        reject(L"Media protocol differs from this Dolly build.");
+        return;
+    }
+    // Motion blur (B-18): reserved bits 11..13 samples code, 14..15 angle code.
+    // All zero is today's command; an older DLL rejects them as a protocol change.
+    const auto samples_code = (command.reserved >> 11) & 7u;
+    const auto angle_code = (command.reserved >> 14) & 3u;
+    if (samples_code > 4 || angle_code > 2 || (angle_code && !samples_code) ||
+        (samples_code && (command.command != 1 || !(command.reserved & 1u) ||
+                          (command.reserved & 64u)))) {
         reject(L"Media protocol differs from this Dolly build.");
         return;
     }
@@ -124,6 +135,8 @@ void consume() noexcept {
         options.plate = static_cast<video::Plate>((command.reserved >> 7) & 7u);
         options.clean_world_plate = (command.reserved & 1024u) != 0;
         options.max_frames = command.reserved >> 16;
+        options.shutter_samples = shutter::samples_from_code(samples_code);
+        options.shutter_angle_deg = float(shutter::angle_from_code(angle_code));
         if (!video::start(options)) {
             const auto state = video::status();
             reject(state.error[0] ? state.error

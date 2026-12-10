@@ -57,6 +57,10 @@ View gView;
 
 // ---- Present-thread state ----
 pfx::Renderer gRenderer;
+// Grain on resolved motion-blur frames (B-18). A separate renderer: the shared
+// one caches its scene copy by format and would re-create it every frame when
+// alternated between the back buffer and the typeless resolved texture.
+pfx::Renderer gResolveRenderer;
 std::uint32_t gLiveFrame = 0;
 
 std::string lut_key(const pfx::Settings& s) {
@@ -171,22 +175,31 @@ bool lut_error(char* out, std::size_t size) noexcept {
 
 bool wants_render() noexcept {
     const auto settings = current();
-    if (settings && settings->any_active())
+    if (settings && settings->any_active()) {
+        if (!video::shutter_accumulating())
+            gResolveRenderer.note_idle_frame();
         return true;
+    }
     // Every effect off: no device work, only the idle count that frees VRAM.
     gRenderer.note_idle_frame();
+    gResolveRenderer.note_idle_frame();
     return false;
 }
 
 void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
             bool layered_export) noexcept {
     try {
-        const auto settings = current();
+        auto settings = current();
         if (!settings || !settings->any_active() || !device || !context || !target)
             return;
         // Clean plates, Players, both Effects takes, Depth and the Sky take stay ungraded.
         if (!video::post_fx_allowed())
             return;
+        // A motion-blur take blends sub-frames: grain averaged over them would
+        // lose 1/sqrt(samples) of its strength, so it is drawn once on the
+        // resolved frame instead (render_resolved). Stages 1-5 stay per sub-frame.
+        if (video::shutter_accumulating())
+            settings->flags &= ~pfx::kFlagGrain;
         View view;
         {
             std::lock_guard<std::mutex> lock(gViewMutex);
@@ -212,8 +225,34 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
     }
 }
 
+void render_resolved(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* resolved,
+                     double phase, std::uint64_t output_frame) noexcept {
+    try {
+        (void)phase;
+        const auto settings = current();
+        if (!settings || !device || !context || !resolved || !settings->on(pfx::kToggleGrain) ||
+            !(settings->value(pfx::kGrainAmount) > 0.0f) || !video::post_fx_allowed())
+            return;
+        // Only the grain, at the shot's amount and size; every other stage ran
+        // per sub-frame before accumulation.
+        pfx::Settings grain;
+        grain.flags = pfx::kFlagGrain;
+        grain.warp = pfx::kWarpOff;
+        grain.values[pfx::kGrainAmount] = settings->value(pfx::kGrainAmount);
+        grain.values[pfx::kGrainSize] = settings->value(pfx::kGrainSize);
+        pfx::FrameInputs frame;
+        frame.allow_warp = false;
+        // Seeded by the output frame, so every recorded frame gets fresh grain
+        // at any fps, speed or angle, and every layer take of a run the same.
+        frame.grain_frame = std::uint32_t(output_frame % 4294967296ull);
+        gResolveRenderer.render(device, context, resolved, grain, frame, nullptr);
+    } catch (...) {
+    }
+}
+
 void release() noexcept {
     gRenderer.release();
+    gResolveRenderer.release();
 }
 
 } // namespace dolly::post_fx_runtime

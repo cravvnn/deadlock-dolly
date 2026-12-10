@@ -114,12 +114,32 @@ def _speed_map(project: Project, speed: float, speed_map):
     return speed_curve.project_map(project, speed)
 
 
+def _center_offset(shutter_plan, fps: float) -> float:
+    """Output seconds from a frame's start to its sharp sub-frame (B-18): a
+    motion-blur take records its camera, depth and phase there."""
+    if shutter_plan is None:
+        return 0.0
+    from . import shutter
+    return shutter.center_offset_frames(shutter_plan) / fps
+
+
+def _frame_phase(time: float, offset: float, speed: float, speed_map) -> float:
+    """Shot time frame ``time`` shows: the motion-blur centre offset is added
+    in output time, then mapped through the speed curve (B-10) or ``speed``."""
+    t_out = time + offset
+    return speed_map.shot_time(t_out) if speed_map is not None else t_out * speed
+
+
 def sample_camera(project: Project, fps: float, speed: float = 1.0,
-                  video_frames: int | None = None, speed_map=None) -> Take:
+                  video_frames: int | None = None, speed_map=None, *,
+                  shutter_plan=None) -> Take:
     """Sample the camera data once per video frame.
 
     With a speed curve (``speed_map``, built from the shot's keys at ``speed``
     when omitted) frame ``k`` shows shot time ``speed_map.shot_time(k / fps)``.
+    A motion-blur take (``shutter_plan``, B-18) records each frame at its sharp
+    sub-frame: ``t_out = k / fps + center_offset_frames(plan) / fps`` is mapped
+    the same way, so the camera matches the centre of the blur.
     """
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError(f"Invalid fps ({fps})")
@@ -131,7 +151,8 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
     project.validate()
     speed_map = _speed_map(project, speed, speed_map)
     if project.camera_cuts:
-        return _sample_master(project, fps, speed, video_frames, speed_map)
+        return _sample_master(project, fps, speed, video_frames, speed_map,
+                              shutter_plan=shutter_plan)
     if not project.keyframes:
         raise ValueError("Add a camera keyframe before exporting the camera.")
 
@@ -150,10 +171,11 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
     from . import cinema
     settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
     shaped = settings.look_at_enabled or settings.shake_enabled
+    offset = _center_offset(shutter_plan, fps)
 
     for index in range(count):
         time = index / fps
-        phase = speed_map.shot_time(time) if speed_map is not None else time * speed
+        phase = _frame_phase(time, offset, speed, speed_map)
         lens_scale = lens.evaluate(phase) if lens is not None else DEFAULT_LENS
         xyz = tuple(channel.evaluate(phase) for channel in position)
         pitch_yaw_roll = tuple(channel.evaluate(phase) for channel in angles)
@@ -173,7 +195,7 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
 
 
 def _sample_master(project: Project, fps: float, speed: float,
-                   video_frames: int | None, speed_map=None) -> Take:
+                   video_frames: int | None, speed_map=None, *, shutter_plan=None) -> Take:
     """Sample the cut-assembled camera once per video frame (cut strips).
 
     Each frame evaluates :meth:`Project.master_pose`: a hard cut lands on
@@ -191,9 +213,10 @@ def _sample_master(project: Project, fps: float, speed: float,
     shaped = settings.look_at_enabled or settings.shake_enabled
     cache: dict = {}
     frames = []
+    offset = _center_offset(shutter_plan, fps)
     for index in range(count):
         time = index / fps
-        phase = speed_map.shot_time(time) if speed_map is not None else time * speed
+        phase = _frame_phase(time, offset, speed, speed_map)
         pose = project.master_pose(phase, cache)
         lens_scale = pose["lens_scale"] if has_lens else DEFAULT_LENS
         xyz = tuple(pose[name] for name in POSITION_CHANNELS)
@@ -345,8 +368,12 @@ def _compare_camera_sources(track: Take, bundle: Take):
 def load_take(project: Project, fps: float, camera_data: str | Path | None = None,
               speed: float = 1.0, video_frames: int | None = None, pov: bool = False,
               *, expected_status=None, camera_bundle=None, require_recorded=False,
-              speed_map=None) -> Take:
-    """The shared input for both exporters. Auto-export never invents missing motion."""
+              speed_map=None, shutter_plan=None) -> Take:
+    """The shared input for both exporters. Auto-export never invents missing motion.
+
+    Recorded camera data already carries each frame's sharp-instant phase; an
+    authored sample of a motion-blur take (``shutter_plan``) is shifted to it.
+    """
     if camera_data is not None:
         take = sample_camera_data(camera_data, fps, expected_status=expected_status)
         if camera_bundle is None and take.depth and expected_status is not None:
@@ -362,7 +389,8 @@ def load_take(project: Project, fps: float, camera_data: str | Path | None = Non
     else:
         if any(key.source == "attach" for key in project.all_camera_keys()):
             raise ValueError("Attached camera export needs recorded camera data")
-        take = sample_camera(project, fps, speed, video_frames, speed_map)
+        take = sample_camera(project, fps, speed, video_frames, speed_map,
+                             shutter_plan=shutter_plan)
         take.warnings.append("Camera sampled from authored keys, not a recorded view.")
     if video_frames is not None and take.video_frames != video_frames:
         raise ValueError("Camera and video frame counts disagree")

@@ -25,6 +25,7 @@ APP_WIDGETS = (
     "video_ae_camera_check", "video_usd_camera_check", "video_sfx_ref_check", "video_source_combo",
     "video_speed_combo", "video_start_button", "video_stop_button", "renderlock_card",
     "renderlock_export_button", "renderlock_cancel_button", "renderlock_status_text",
+    "video_blur_combo", "video_shutter_combo",
 )
 
 
@@ -121,6 +122,36 @@ class ExportPageLayoutTests(unittest.TestCase):
         self.assertFalse(view.video_clean_world_row.visible)
         self.assertFalse(app.video_depth_exr.get())
         self.assertFalse(app.video_clean_world_plate.get())
+
+    def test_motion_blur_row_follows_fixed_step_players_and_the_cap(self):
+        view, app = self.view, self.app
+        self.assertEqual(tuple(view.video_blur_combo.cget("values")), export_page.BLUR_CHOICES)
+        self.assertEqual(tuple(view.video_shutter_combo.cget("values")), export_page.SHUTTER_CHOICES)
+        app.video_fixed_step.set(True)
+        app.video_layer_players.set(False)
+        app.video_shutter_samples.set("Off")
+        self.assertEqual(str(app.video_blur_combo.cget("state")), "readonly")
+        self.assertEqual(str(app.video_shutter_combo.cget("state")), "disabled")  # angle once on
+        app.video_shutter_samples.set("8×")
+        self.assertEqual(str(app.video_shutter_combo.cget("state")), "readonly")
+        self.assertFalse(view.video_blur_limit.visible)
+        # 120 FPS at 0.5x: 32x at 180 degrees asks for 15360, 8x fits (3840).
+        app.video_fps.set("120")
+        app.video_export_speed.set("0.5")
+        app.video_shutter_samples.set("32×")
+        self.assertTrue(view.video_blur_limit.visible)
+        self.assertEqual(view.video_blur_limit_text.get(), "Limited to 8× at 120 FPS, 0.5× speed")
+        # Inert without Fixed-step or with the Players layer, with the reason beside it.
+        app.video_fixed_step.set(False)
+        self.assertEqual(str(app.video_blur_combo.cget("state")), "disabled")
+        self.assertEqual(view.video_blur_note_text.get(), export_page.BLUR_NEEDS_FIXED)
+        self.assertFalse(view.video_blur_limit.visible)
+        app.video_fixed_step.set(True)
+        app.video_layer_players.set(True)
+        self.assertEqual(view.video_blur_note_text.get(), export_page.BLUR_NO_PLAYERS)
+        self.assertEqual(str(app.video_shutter_combo.cget("state")), "disabled")
+        app.video_layer_players.set(False)
+        self.assertEqual(view.video_blur_note_text.get(), "")
 
     def test_pov_rows_show_for_player_pov_only(self):
         app = self.app

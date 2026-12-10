@@ -53,6 +53,15 @@ def _movie_sample_windows(video: Path, status: dict, name: str) -> tuple[int, li
                 mapping.get('version') != 1 or mapping.get('complete') is not True or
                 not isinstance(rows, list) or len(rows) != frames):
             raise ValueError('incomplete or foreign sample map')
+        # Motion blur (B-18): the movie runs at fps x S and each video frame
+        # spans S movie frames; both keys are written only for such a take.
+        movie_fps = mapping.get('movie_fps', fps)
+        span = mapping.get('frames_per_video_frame', 1)
+        blur = 'movie_fps' in mapping or 'frames_per_video_frame' in mapping
+        if (type(movie_fps) is not int or type(span) is not int or not 1 <= span <= 128
+                or movie_fps != fps * span or movie_fps > 10000
+                or (blur and span < 2)):
+            raise ValueError('mismatched movie frame rate')
         take = int(name.removeprefix('dolly_audio_'), 16)
         windows = []
         previous = 0
@@ -64,14 +73,19 @@ def _movie_sample_windows(video: Path, status: dict, name: str) -> tuple[int, li
             identity, first, end, movie_frame, sample_rate = row
             if (identity != take or not 0 <= first < end or first < previous or
                     movie_frame <= previous_frame or sample_rate != 44100 or
-                    first != (movie_frame * sample_rate + fps // 2) // fps or
-                    end != ((movie_frame + 1) * sample_rate + fps // 2) // fps):
+                    first != (movie_frame * sample_rate + movie_fps // 2) // movie_fps or
+                    end != ((movie_frame + span) * sample_rate + movie_fps // 2) // movie_fps):
                 raise ValueError('changed movie or missing PCM interval')
+            if blur and previous_frame >= 0 and movie_frame != previous_frame + span:
+                # Every engine frame of a motion-blur take is one sub-frame:
+                # consecutive video frames cover contiguous movie frames.
+                raise ValueError('a gap between motion-blur audio windows')
             # Resample the continuous source first. 48k divides every supported
             # export FPS, so skipped odd/even 44.1k frames cannot accumulate a
             # half-sample rounding error into drift or a false coverage refusal.
-            windows.append(((movie_frame * rate + fps // 2) // fps,
-                            ((movie_frame + 1) * rate + fps // 2) // fps))
+            # Motion-blur windows share their endpoints, so rounding never drifts.
+            windows.append(((movie_frame * rate + movie_fps // 2) // movie_fps,
+                            ((movie_frame + span) * rate + movie_fps // 2) // movie_fps))
             previous, previous_frame = end, movie_frame
         if abs(sum(b-a for a,b in windows) - round(duration * rate)) > 1:
             raise ValueError('movie samples do not cover the video duration')

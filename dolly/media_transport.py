@@ -109,7 +109,12 @@ class MediaTransport:
     def start_video(self, path, *, fps=60, bitrate=20000000, encoder=0, codec=0,
                     quality=0, preset=0, ffmpeg_path="", fixed_step=False, depth=False,
                     depth_exr=False, shot_only=False, white_clear=False, max_frames=0, camera_track=False,
-                    camera_only=False, plate="unspecified", clean_world_plate=False):
+                    camera_only=False, plate="unspecified", clean_world_plate=False,
+                    shutter_samples=1, shutter_angle_deg=180.0):
+        # Motion blur keys are forwarded only when on, so a no-blur command is
+        # packed exactly as before (and older test fakes keep working).
+        blur = ({"shutter_samples": shutter_samples, "shutter_angle_deg": shutter_angle_deg}
+                if shutter_samples != 1 else {})
         return self._media_command("start_video", path=str(path), fps=fps, bitrate=bitrate,
                                    encoder=encoder, codec=codec, quality=quality,
                                    preset=preset, ffmpeg_path=str(ffmpeg_path) if ffmpeg_path else "",
@@ -117,7 +122,7 @@ class MediaTransport:
                                    depth_exr=bool(depth_exr), shot_only=bool(shot_only),
                                    white_clear=bool(white_clear), max_frames=max_frames, camera_track=camera_track,
                                    camera_only=camera_only, plate=plate,
-                                   clean_world_plate=bool(clean_world_plate))
+                                   clean_world_plate=bool(clean_world_plate), **blur)
 
     def stop_video(self, cancel=False):
         if type(cancel) is not bool:

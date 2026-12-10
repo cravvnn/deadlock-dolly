@@ -262,7 +262,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp src/dolly_prop_runtime.cpp
@@ -813,6 +813,24 @@ if(WIN32)
         endif()
         add_test(NAME native_post_fx_tests COMMAND post_fx_tests)
         set_tests_properties(native_post_fx_tests PROPERTIES TIMEOUT 120)
+    endif()
+
+    # Motion-blur sub-frame accumulation (B-18); the test runs the real shaders on WARP.
+    add_library(dolly_shutter_dx11 STATIC src/dolly_shutter_dx11.cpp)
+    target_include_directories(dolly_shutter_dx11 PUBLIC include src)
+    target_link_libraries(dolly_shutter_dx11 PUBLIC d3d11 d3dcompiler)
+    if(MSVC)
+        target_compile_options(dolly_shutter_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(motion_blur_tests tests/motion_blur_tests.cpp)
+        target_link_libraries(motion_blur_tests PRIVATE dolly_shutter_dx11 dolly_post_fx_dx11)
+        target_compile_definitions(motion_blur_tests PRIVATE NOMINMAX)
+        if(MSVC)
+            target_compile_options(motion_blur_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_motion_blur_tests COMMAND motion_blur_tests)
+        set_tests_properties(native_motion_blur_tests PROPERTIES TIMEOUT 120)
     endif()
 
     add_library(dolly_atmosphere_dx11 STATIC src/dolly_atmosphere_dx11.cpp)

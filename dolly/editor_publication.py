@@ -551,6 +551,11 @@ def configure(app):
         video_clean_world_plate=bool(_value(app, "video_clean_world_plate", False)),
         renderlock_exporting=bool(getattr(app, "_renderlock_cancel", None) is not None and app.busy),
     )
+    # Motion blur (B-18): the Export drawer mirrors the desktop row's choice;
+    # native shows it inert without Fixed-step or with the Players layer.
+    from . import shutter
+    values["video_shutter_samples"] = shutter.parse_samples(_value(app, "video_shutter_samples", "Off"))
+    values["video_shutter_angle"] = shutter.parse_angle(_value(app, "video_shutter_angle", "180°"))
     # A Stage session (no replay) hides the native Replay-only controls and
     # keeps the stage fixed-step rate in sync with controller export timing.
     values["stage"] = stage_active

@@ -1445,6 +1445,9 @@ bool discover_swapchain_methods(void*& present, void*& resize, void*& release_fn
 } // namespace
 
 bool install_overlay_hooks() noexcept {
+    // Post-FX grain is drawn once on each resolved motion-blur frame (B-18).
+    // A function pointer keeps the recorder free of any Post-FX include.
+    video::set_resolve_hook(&post_fx_runtime::render_resolved);
     if (installed.load(std::memory_order_acquire)) {
         enabled = true;
         return true;

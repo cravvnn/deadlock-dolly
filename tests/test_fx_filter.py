@@ -321,9 +321,10 @@ class ActionTests(unittest.TestCase):
 
     def test_action_ids_are_appended_after_post_fx(self):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        # B-12's loop actions follow at 233..241, the speed curve at 242.
-        self.assertEqual(editor_wire.LAST_ACTION, 242)
-        self.assertEqual(len(names), 243)
+        # B-12's loop actions follow at 233..241, the speed curve at 242 and
+        # motion blur at 243..244.
+        self.assertEqual(editor_wire.LAST_ACTION, 244)
+        self.assertEqual(len(names), 245)
         self.assertEqual(tuple(names[229:233]), tuple(editor_wire.FX_FILTER_ACTIONS))
         self.assertEqual(tuple(editor_wire.FX_FILTER_ACTIONS),
                          ("set_fx_hidden", "set_fx_solo", "set_fx_hide_all", "reset_fx_filter"))

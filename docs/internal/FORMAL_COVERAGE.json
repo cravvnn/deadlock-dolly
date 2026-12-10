@@ -1,24 +1,24 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 532,
+  "accounted_units": 537,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 5,
-    "no independent lifecycle": 72,
+    "no independent lifecycle": 73,
     "stateful partial/open": 136,
     "generated data/schema": 12,
     "pure/stateless atomic sidecar persistence": 2,
     "child-job contract open": 65,
-    "native owner/delegated contract open": 209,
+    "native owner/delegated contract open": 213,
     "offline-tool scope": 31
   },
   "families": {
     "L05": 88,
     "L03": 30,
-    "value": 70,
+    "value": 71,
     "generated": 12,
-    "L01": 145,
+    "L01": 149,
     "L02": 60,
     "L04": 82,
     "L06": 31
@@ -615,7 +615,7 @@
     },
     {
       "path": "dolly/camera_export.py",
-      "sha256": "e6ef5dc042362aadcd9bbec0b1bb266fb065f0b0b897cd9afe94c870313a73f8",
+      "sha256": "e4bd26df9aabc54b5d40c57430b26e7f6b4d673c7e0b98003a2882eb674cc4c4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -697,11 +697,12 @@
       "reconciliation_20261122": "2026-11-22: no-overwrite publish now calls file_ops.publish_new (same rename/link semantics, cleanup kept in the caller). ExportCleanup scope unchanged.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/capture_estimate.py",
-      "sha256": "f170a3c8ab4f60e6f8ab558704d28192abdac76bf45ec785e8ecae9e28e77cad",
+      "sha256": "366de170267d3677df11294b9cf87c1800ccc782c7e78d544f9737d9aa23297c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -736,7 +737,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123capwait": "2026-11-23: new; Export estimate (frames, video length, learned time) and recording progress text, shared cases mirrored in native capture_estimate_tests.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/cinema.py",
@@ -2367,7 +2369,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "fe5265e9bf03ac849fa5cb2c54fe3583fa79390ebcfbb74cc750a42f8d4945ea",
+      "sha256": "3e52643aa9aed9f8a2cf1b5b113dba09b4d126fd53504cb0fb414bfdb3c93790",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2542,7 +2544,8 @@
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
       "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/editor_dof.py",
@@ -2579,7 +2582,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "329b850606d4b8cf9d3e4d8a5b0ed76b46316122d37251828c995f810b1025e8",
+      "sha256": "8bd3d2fde241a5aa12ec859c3dfddfbbfed72ea90d6d5b2650e7b20b9b31d190",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2634,7 +2637,8 @@
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
       "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/editor_session.py",
@@ -2731,7 +2735,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "3f445ec63608cdf9067b6ee8cf76629c37739d229b1a8cc2487622bd12ee0de1",
+      "sha256": "9eeda676c3cfc05c5d668f3af11fe2b5983beb1381bc6d7d1a88312e1ca94ecd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2804,7 +2808,8 @@
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
       "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/encoder_select.py",
@@ -2845,7 +2850,7 @@
     },
     {
       "path": "dolly/export_audit.py",
-      "sha256": "06fbba9fd03b3be03f6362b9d7eb881dab7aaae5b95453f2d6727ef97b91ada4",
+      "sha256": "e7ead6b877cc3f6714c9f6a35feb631a8237b01ada59ac096931709484296728",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2881,11 +2886,12 @@
           "file/process"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/export_timing.py",
-      "sha256": "f396cba06d052b40f9e05c9c9b75adabdc933f5bbbae2385e152fb96abf73dff",
+      "sha256": "49cb340d892dfbf03073807e03a5948d7543186a17f36f5d4fc314aac1f41275",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2922,7 +2928,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261122": "2026-11-22: console_connected(console) reads the client once; used at every connection check.",
-      "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged)."
+      "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/face_capture.py",
@@ -3626,7 +3633,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4",
+      "sha256": "28d52e90b6e74b730b6cf42e3e0734516be853c36be97fe25c1103e167ca0257",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3798,11 +3805,12 @@
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/gui_layout.py",
-      "sha256": "c3dcf8a7fa304ffec68079ba0e7223b43716b5e3ef908a3fb289f793de013b2a",
+      "sha256": "a5af87cca65426565bb5454539b5787f74980f8c87f58bb52f3445aa29374780",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3849,7 +3857,8 @@
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
       "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/gui_theme.py",
@@ -4220,7 +4229,7 @@
     },
     {
       "path": "dolly/media_transport.py",
-      "sha256": "3a7a0a2f783ab5af992d955dfd0259359c99135c858667a5bfcf1d2f011f75b6",
+      "sha256": "c6b129a5d154ee58075588fd498fd87f84fd0ca32187ac036fb23ac1057cdce8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -4265,11 +4274,12 @@
       "full_formal_signoff": false,
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
       "reconciliation_20261118": "2026-11-18: Media command waits end when the game exits; finalize is skipped after exit and the mapping is still unmapped.",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: start_video forwards the plate."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: start_video forwards the plate.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/media_wire.py",
-      "sha256": "109b09337357b701ddc599ae3595c96eb235e7119843966c84e42f4eb5602c18",
+      "sha256": "60320b21185b10671839efd08ccca2d0aaa2c71f2882405a02e21c6e927f979c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4296,7 +4306,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: PLATES: start_video carries the recorded plate in reserved bits 7-9."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: PLATES: start_video carries the recorded plate in reserved bits 7-9.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/memory_watch.py",
@@ -4383,7 +4394,7 @@
     },
     {
       "path": "dolly/movie_audio.py",
-      "sha256": "91aa20cf455b5ea0af6b86362dc4b9d47e8baa4765921a2aaf8971e406859406",
+      "sha256": "d4e5cf2ea31b6da283beb084cc921108906fcf94c595c3f580500314eca4c143",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -4438,7 +4449,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261118": "2026-11-18: ffmpeg runs decode UTF-8, have a duration-scaled timeout and no stdin.",
       "reconciliation_20261118_ffmpeg_run": "2026-11-18: Movie audio conversions use the shared FFmpeg runner; same timeout and messages.",
-      "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged)."
+      "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/native_bridge.py",
@@ -6437,6 +6449,54 @@
       "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
+      "path": "dolly/shutter.py",
+      "sha256": "a093e3bf73cf6956940654dc1a87d0060fecf4da23054c47329c83065738e381",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Schema/value/compiler/parser/read-only or synchronous caller-owned transform; no independent pending worker/session/retry state. Validation and numerical/file-input behavior stay with owner tests.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/motion_blur_tests.cpp",
+        "tests/test_motion_blur.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Sub-frame motion blur for fixed-step exports (B-18): the plan math.",
+        "classes": [
+          "Plan"
+        ],
+        "functions": [
+          "valid_samples",
+          "valid_angle",
+          "plan",
+          "engine_fps",
+          "limit_samples",
+          "min_speed",
+          "center_offset_frames",
+          "samples_code",
+          "angle_code",
+          "samples_from_code",
+          "angle_from_code",
+          "sample_label",
+          "angle_label",
+          "parse_samples",
+          "parse_angle",
+          "_speed_text",
+          "limit_text",
+          "describe"
+        ],
+        "imports": [
+          "__future__",
+          "dataclasses",
+          "math"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "dolly/skybox.py",
       "sha256": "c0b2fb239dc155991ba4e91dd84907491d81cf5e3df945c1561a10785254b3e4",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -7388,7 +7448,7 @@
     },
     {
       "path": "dolly/ui/export_page.py",
-      "sha256": "bbaedf89201496f35ac78a81c7a214b76a9b085b02d71bea8e42c284f28a363f",
+      "sha256": "eee378b9d47f9d1779d4f2168d57e949a0ff7356fff67e3f42b7d5ee85c755b6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -7425,7 +7485,8 @@
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model.",
       "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/ui/fade.py",
@@ -8839,7 +8900,7 @@
     },
     {
       "path": "dolly/video_export.py",
-      "sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e",
+      "sha256": "f37613e37fbc41f39e5cf6da0edda9bd0749358584de0d0cfe82b6cb22f1dcd5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -8951,7 +9012,8 @@
       "reconciliation_20261123weather": "2026-11-23 weather branch: VideoOptions.plate (default color) is validated and sent with each recording pass.",
       "reconciliation_20261123capwait": "2026-11-23: a newly failed or cancelled recorder state is logged once with its reason",
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "dolly/visualization_preview_wire.py",
@@ -9493,7 +9555,7 @@
     },
     {
       "path": "native/include/dolly_capture_estimate.hpp",
-      "sha256": "26563427c50fdf86e00dabf1e2278851acc661119d96e4123a065eedaeea7a8d",
+      "sha256": "80df8a484f0185e6c3f5ad16f0447810267f6a8eca35e2d8906b01681a99aef0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -9513,7 +9575,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123capwait": "2026-11-23: new; pure estimate/progress text for the in-game Export drawer, mirroring dolly/capture_estimate.py."
+      "reconciliation_20261123capwait": "2026-11-23: new; pure estimate/progress text for the in-game Export drawer, mirroring dolly/capture_estimate.py.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_capture_timing.hpp",
@@ -9798,7 +9861,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "5edf136c0cd4496a94923a3785afa48ad051f802ee85743456d3a77505c5e794",
+      "sha256": "234bfd2944a5ec6315d66973d118e8962e5a61c8ef1276139bec9f7f41478ae7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -9859,7 +9922,8 @@
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
       "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -10691,7 +10755,7 @@
     },
     {
       "path": "native/include/dolly_post_fx_runtime.hpp",
-      "sha256": "b0f82cc9b70dd6ac78c5009cb9388578da08f30a407815dafd15fd9b6e866370",
+      "sha256": "f396088fe6e99ec3f05779f2a46b3c8b0873c487363e7495dea29e89b7827976",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10710,7 +10774,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_post_fx_wire.hpp",
@@ -11334,8 +11399,33 @@
       "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
+      "path": "native/include/dolly_shutter.hpp",
+      "sha256": "b1655a06111c688352ed8980ee9606e866fb7faf45bef56e2efaef9d543612e4",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/motion_blur_tests.cpp",
+        "tests/test_motion_blur.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "cmath",
+          "cstdint",
+          "initializer_list",
+          "dolly_video.hpp"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "native/include/dolly_sound_capture.hpp",
-      "sha256": "8b16ae2618a05731866c7751fa2663c3c227bedde33810c6d54e5b8005155cb0",
+      "sha256": "96103aa5210d2973dd1fe45ae6ff66ed6ee9d708867b73c7ba37bc82170405fb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -11355,7 +11445,8 @@
       "full_formal_signoff": false,
       "reconciliation": "MovieAudioLayout adds float_accessor and explicit6861layout; source installs/reads reviewed per-build pointers, no new audio worker lifetime guarantee.",
       "reconciliation_20261119v": "2026-11-19: declares sound_capture_open_outputs(), the CREATE_NEW CSV pair creation that leaves nothing behind on failure (V4).",
-      "reconciliation_20261124": "2026-11-24: reviewed Deadlock build 6866 compatibility data; see commit log"
+      "reconciliation_20261124": "2026-11-24: reviewed Deadlock build 6866 compatibility data; see commit log",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_sound_compat.hpp",
@@ -11505,7 +11596,7 @@
     },
     {
       "path": "native/include/dolly_video.hpp",
-      "sha256": "549cff2d1eef79f60419e8a1dde9f3f36952ecf82dbfd5ec6a7b33d5788f0db9",
+      "sha256": "be14a490500ce576dcc17c06691cbeb560a80f60a36450551aedc2e9df0d4340",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -11529,7 +11620,8 @@
       "reconciliation_20261123weather": "2026-11-23 weather branch: wants_fixed_step and current_plate (Plate) report the active recording to native passes such as weather.",
       "reconciliation_20261123capwait": "2026-11-23: adds learned_capture_rate for the Export drawer estimate",
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_video_math.hpp",
@@ -13885,8 +13977,30 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/src/dolly_dx11_state_scope.hpp",
+      "sha256": "5cde0f112bb69e7e7fa09efe2dfda2649f978ab2d36cb65f7b6a830fade252bb",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/motion_blur_tests.cpp",
+        "native/tests/post_fx_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "d3d11.h"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "1a014ced31409ba99cc274c772fb08989f9e4a62a47c89ad6cebaf0e251ffc8c",
+      "sha256": "9a28ce096f9a12fe81911eae599a9d528ffd56813577f914770fdc4c280b4635",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13962,7 +14076,8 @@
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
       "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+      "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -14280,7 +14395,7 @@
     },
     {
       "path": "native/src/dolly_media_win.cpp",
-      "sha256": "8f1d7482fcd88f8715e82b01be08dae587a035386d6f86b2e0f540f79caee496",
+      "sha256": "21ce165f991a61cb8b172091fa4f80f310ac41130c3c9b61660546aee85b5a94",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -14318,7 +14433,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: start_video accepts and decodes the plate (reserved bits 7-9)."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: start_video accepts and decodes the plate (reserved bits 7-9).",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_object_picker.cpp",
@@ -14556,7 +14672,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "dcd67cddf21f80d1bfd73baa22bc3fa43acac104b5da2be70150e012a204d9c2",
+      "sha256": "bebb65dc7447c09b13ab73deca3746267d0f4ed933e5a725aa389dbb6612e85a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14617,7 +14733,8 @@
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_path.cpp",
@@ -14717,7 +14834,7 @@
     },
     {
       "path": "native/src/dolly_post_fx_dx11.cpp",
-      "sha256": "e44bcfcf915e8630742264661b4c04e92e3c4af0e7855f4cd4159d0a0c8ee37e",
+      "sha256": "2e97e276c44a60c0f90903cabe1f61ac385cff2e9a4ef289aef6bba97c90dba8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14740,7 +14857,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_post_fx_dx11.hpp",
@@ -14773,7 +14891,7 @@
     },
     {
       "path": "native/src/dolly_post_fx_runtime_win.cpp",
-      "sha256": "730862813a9f8b486cec43d12dcb622115a3f1829cff61581fdf5784e58d5e94",
+      "sha256": "22f3c3e370ae2317f0a090a4ac8cf86b59bc56b092fcdea88c5df2b02fa7990c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14807,7 +14925,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_precip_dx11.cpp",
@@ -14915,7 +15034,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "74f10a1d0f5cfa851932e72980b3b80be4163b033cf018a639f2f3bcaa874d7c",
+      "sha256": "f4e503f11a620644f6de4a8ce3d90319760f4b16d5f7b70be7a8ea877f2d1c4e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14984,7 +15103,8 @@
       "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
       "reconciliation_20261209fxpill": "2026-12-09 B-11 FX rail pill: Rail::Fx (tab 8, Spark + motes icon) drawn between Look and Export in the classic top rail (kRailTabs 9, 444 px one-column card, Look's legacy page and footer); Ambient particles, Stage FX and Clear stuck effects move from Replay Look into it (Stage Look > Scene & FX keeps them), Replay Look's Post-processing closes its right column, and top drawers stop 12 px above the bottom dock (transport, curve view, Anim dock or Whisper Bar). Covered by overlay_smoke --rail-check (replay_fx_rail_regressions and the rail keyboard sweep); no new TLA model.",
       "reconciliation_20261209fxfilter": "2026-12-09 B-11 Live FX filter: particle systems named by resource id (MurmurHash64B over the effect path) in DollyReplayServer, set_fx_filter / fx_list on the stream session (mute destroys at once, suppression through play, scrubs, seeks and lock-step export), the DLYFXF01 block in a new 16 KiB page, editor actions 229..232, project format 25, Stage cue filtering in the native spawner and the Stage Collab fx_filter namespace. Go/native/Python tests only, no new TLA model.",
-      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model."
+      "reconciliation_20261209demoloop": "2026-12-09 B-12 In/Out demo loop region and per-demo workspace: DemoWorkspace JSON under %APPDATA%\\DeadlockDolly\\demo_workspaces keyed by a size + head/tail content fingerprint (strict schema, atomic save, .invalid backups, library index, legacy sidecar import), the DemoWorkspaceMixin loop routing (server loop on the stream, classic seek fallback, holds for shot playback / recording / lock-step export), DollyReplayServer position-armed loops that never wrap a stepped or export tick, the DLYDWS01 block in the FX filter page tail (2,294,784; mapping unchanged), editor actions 233..241, Kara loop bar, bookmarks, Resume chip and Use In/Out range export. Go/native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -15922,6 +16042,56 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/src/dolly_shutter_dx11.cpp",
+      "sha256": "93145612dfebfda09e48bfb8c94c7999da03e864e009919b2d8c3fc15f9270d7",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/motion_blur_tests.cpp",
+        "tests/test_motion_blur.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "d3dcompiler.h",
+          "cstring",
+          "dolly_shutter_dx11.hpp",
+          "dolly_dx11_state_scope.hpp"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/src/dolly_shutter_dx11.hpp",
+      "sha256": "499a282e48e14470bed9b7289e73dd627f0e4d6014bbf0d6f0c43b667e98746d",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/motion_blur_tests.cpp",
+        "tests/test_motion_blur.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "d3d11.h",
+          "wrl/client.h",
+          "cstddef",
+          "cstdint"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "native/src/dolly_sound_capture_win.cpp",
       "sha256": "2eb204266ae00f78981e4df8118b890d909650030692aeff3dc6f5d6d5e6cf3c",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -16270,7 +16440,7 @@
     },
     {
       "path": "native/src/dolly_video_win.cpp",
-      "sha256": "3a5a6a32aa3ec2eec5fbd3a0a307ff37fbab2c42a09f14d0d93f0c1b7c41e437",
+      "sha256": "341c503056af81999c19ef51198f7ad9060b5d778b06cbc1fe660ed22a2b464a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -16342,7 +16512,8 @@
       "reconciliation_20261123weather": "2026-11-23 weather branch: wants_fixed_step and current_plate (Plate) report the active recording to native passes such as weather.",
       "reconciliation_20261123capwait": "2026-11-23: fixed-step queue-room wait ends on 10 s without writer progress (QueueRoomWatch); completed color takes remember their capture rate",
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
-      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model."
+      "reconciliation_20261209postfx": "2026-12-09 B-14 Post-FX: the DLYPFX01 block (shot LUT, film halation, anamorphic flare and lens dirt, lens warp, grain, vignette) published by the editor, accepted on the bridge worker (LUT built there, never on Present) and drawn on Present after lens rain on the live view, Color and World without the clean plate; editor actions 223..228, project format 24, Stage Collab post_fx namespace. Native/Python tests only, no new TLA model.",
+      "reconciliation_20261210motionblur": "2026-12-10 B-18 shutter-angle sub-frame motion blur for fixed-step exports: dolly.shutter / dolly_shutter.hpp plan (A blended of S = A x 360/angle engine frames per output frame, sharp sub-frame A/2, engine rate fps x S / speed capped at 3840 with a speed curve's minimum), the linear-light DX11 accumulator (dolly_shutter_dx11), start_video reserved bits 11..15 and EditorConfig.flags bits 8..12 (no mapping growth), editor actions 243..244, movie audio spans of S frames, grain drawn once on the resolved frame and the Export drawer / desktop Motion blur row. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_visualization.cpp",
@@ -18234,7 +18405,7 @@
       "configs": [
         "dolly/CaptureRestoreJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
+      "owner_utf8_lf_sha256": "f37613e37fbc41f39e5cf6da0edda9bd0749358584de0d0cfe82b6cb22f1dcd5"
     },
     "dolly/CleanupMarker.tla": {
       "path": "dolly/session_cleanup.py",
@@ -18276,7 +18447,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4"
+      "owner_utf8_lf_sha256": "28d52e90b6e74b730b6cf42e3e0734516be853c36be97fe25c1103e167ca0257"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -18349,7 +18520,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4"
+      "owner_utf8_lf_sha256": "28d52e90b6e74b730b6cf42e3e0734516be853c36be97fe25c1103e167ca0257"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -18400,7 +18571,7 @@
       "instances": [
         "ExportCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "e6ef5dc042362aadcd9bbec0b1bb266fb065f0b0b897cd9afe94c870313a73f8"
+      "owner_utf8_lf_sha256": "e4bd26df9aabc54b5d40c57430b26e7f6b4d673c7e0b98003a2882eb674cc4c4"
     },
     "dolly/FollowLens.tla": {
       "path": "dolly/follow_camera.py",
@@ -18552,7 +18723,7 @@
       "instances": [
         "MediaAdmissionApi"
       ],
-      "owner_utf8_lf_sha256": "3a7a0a2f783ab5af992d955dfd0259359c99135c858667a5bfcf1d2f011f75b6"
+      "owner_utf8_lf_sha256": "c6b129a5d154ee58075588fd498fd87f84fd0ca32187ac036fb23ac1057cdce8"
     },
     "dolly/MediaFinalize.tla": {
       "path": "dolly/media_transport.py",
@@ -18564,7 +18735,7 @@
         "MediaFinalizeApi",
         "MediaCloseApi"
       ],
-      "owner_utf8_lf_sha256": "3a7a0a2f783ab5af992d955dfd0259359c99135c858667a5bfcf1d2f011f75b6"
+      "owner_utf8_lf_sha256": "c6b129a5d154ee58075588fd498fd87f84fd0ca32187ac036fb23ac1057cdce8"
     },
     "dolly/MemoryWatch.tla": {
       "path": "dolly/memory_watch.py",
@@ -18586,7 +18757,7 @@
       "instances": [
         "MovieCancelApi"
       ],
-      "owner_utf8_lf_sha256": "91aa20cf455b5ea0af6b86362dc4b9d47e8baa4765921a2aaf8971e406859406"
+      "owner_utf8_lf_sha256": "d4e5cf2ea31b6da283beb084cc921108906fcf94c595c3f580500314eca4c143"
     },
     "dolly/MovieEnvironment.tla": {
       "path": "dolly/movie_audio.py",
@@ -18597,7 +18768,7 @@
       "instances": [
         "MovieEnvironmentApi"
       ],
-      "owner_utf8_lf_sha256": "91aa20cf455b5ea0af6b86362dc4b9d47e8baa4765921a2aaf8971e406859406"
+      "owner_utf8_lf_sha256": "d4e5cf2ea31b6da283beb084cc921108906fcf94c595c3f580500314eca4c143"
     },
     "dolly/PlaybackIdentity.tla": {
       "path": "dolly/controller.py",
@@ -18626,7 +18797,7 @@
         "dolly/PlayerFailure.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
+      "owner_utf8_lf_sha256": "f37613e37fbc41f39e5cf6da0edda9bd0749358584de0d0cfe82b6cb22f1dcd5"
     },
     "dolly/PlayersRecovery.tla": {
       "path": "dolly/video_export.py",
@@ -18635,7 +18806,7 @@
         "dolly/PlayersRecovery.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
+      "owner_utf8_lf_sha256": "f37613e37fbc41f39e5cf6da0edda9bd0749358584de0d0cfe82b6cb22f1dcd5"
     },
     "dolly/PlayersRestoreRetry.tla": {
       "path": "dolly/video_export.py",
@@ -18644,7 +18815,7 @@
         "dolly/PlayersRestoreRetry.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
+      "owner_utf8_lf_sha256": "f37613e37fbc41f39e5cf6da0edda9bd0749358584de0d0cfe82b6cb22f1dcd5"
     },
     "dolly/PngStage.tla": {
       "path": "dolly/screenshot.py",
@@ -18689,7 +18860,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4"
+      "owner_utf8_lf_sha256": "28d52e90b6e74b730b6cf42e3e0734516be853c36be97fe25c1103e167ca0257"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -18734,7 +18905,7 @@
       "instances": [
         "RecorderReadUncertaintyApi"
       ],
-      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
+      "owner_utf8_lf_sha256": "f37613e37fbc41f39e5cf6da0edda9bd0749358584de0d0cfe82b6cb22f1dcd5"
     },
     "dolly/ReleaseJoin.tla": {
       "path": "dolly/native_bridge.py",
@@ -18887,7 +19058,7 @@
       "instances": [
         "TimingSwitchApi"
       ],
-      "owner_utf8_lf_sha256": "f396cba06d052b40f9e05c9c9b75adabdc933f5bbbae2385e152fb96abf73dff"
+      "owner_utf8_lf_sha256": "49cb340d892dfbf03073807e03a5948d7543186a17f36f5d4fc314aac1f41275"
     },
     "dolly/UpdateRollback.tla": {
       "path": "dolly/update_worker.py",
@@ -18923,7 +19094,7 @@
       "instances": [
         "VideoStopOwnershipApi"
       ],
-      "owner_utf8_lf_sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
+      "owner_utf8_lf_sha256": "f37613e37fbc41f39e5cf6da0edda9bd0749358584de0d0cfe82b6cb22f1dcd5"
     },
     "dolly/WorkspaceCleanup.tla": {
       "path": "dolly/update_worker.py",
@@ -19053,7 +19224,7 @@
       "instances": [
         "RecorderApi"
       ],
-      "owner_utf8_lf_sha256": "3a5a6a32aa3ec2eec5fbd3a0a307ff37fbab2c42a09f14d0d93f0c1b7c41e437"
+      "owner_utf8_lf_sha256": "341c503056af81999c19ef51198f7ad9060b5d778b06cbc1fe660ed22a2b464a"
     },
     "native/src/CaptureFailure.tla": {
       "path": "native/src/dolly_player_capture.cpp",
@@ -19082,7 +19253,7 @@
       "instances": [
         "MediaDetachApi"
       ],
-      "owner_utf8_lf_sha256": "8f1d7482fcd88f8715e82b01be08dae587a035386d6f86b2e0f540f79caee496"
+      "owner_utf8_lf_sha256": "21ce165f991a61cb8b172091fa4f80f310ac41130c3c9b61660546aee85b5a94"
     },
     "native/src/NativeSnapshotClose.tla": {
       "path": "native/src/bridge_win.cpp",
@@ -19110,7 +19281,7 @@
       "instances": [
         "RecorderApi"
       ],
-      "owner_utf8_lf_sha256": "3a5a6a32aa3ec2eec5fbd3a0a307ff37fbab2c42a09f14d0d93f0c1b7c41e437"
+      "owner_utf8_lf_sha256": "341c503056af81999c19ef51198f7ad9060b5d778b06cbc1fe660ed22a2b464a"
     },
     "tools/AssetEnvironment.tla": {
       "path": "tools/export_captured_audio.py",
@@ -21199,12 +21370,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "dolly/demo_loop.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f6948acc16318216c741fe17bc825b462dccf72cea15ebc4e879ea34d2b16633"
-    },
-    {
       "path": "dolly/DialogRule.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22410,13 +22575,13 @@
       "path": "dolly/camera_export.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e6ef5dc042362aadcd9bbec0b1bb266fb065f0b0b897cd9afe94c870313a73f8"
+      "sha256": "e4bd26df9aabc54b5d40c57430b26e7f6b4d673c7e0b98003a2882eb674cc4c4"
     },
     {
       "path": "dolly/capture_estimate.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f170a3c8ab4f60e6f8ab558704d28192abdac76bf45ec785e8ecae9e28e77cad"
+      "sha256": "366de170267d3677df11294b9cf87c1800ccc782c7e78d544f9737d9aa23297c"
     },
     {
       "path": "dolly/cinema.py",
@@ -22545,6 +22710,12 @@
       "sha256": "c3e0934afb4093cfc74a479545eacea2ce26515db73d2e8d726e552b574819bb"
     },
     {
+      "path": "dolly/demo_loop.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "f6948acc16318216c741fe17bc825b462dccf72cea15ebc4e879ea34d2b16633"
+    },
+    {
       "path": "dolly/demo_packets.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -22638,7 +22809,7 @@
       "path": "dolly/editor_dispatch.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "fe5265e9bf03ac849fa5cb2c54fe3583fa79390ebcfbb74cc750a42f8d4945ea"
+      "sha256": "3e52643aa9aed9f8a2cf1b5b113dba09b4d126fd53504cb0fb414bfdb3c93790"
     },
     {
       "path": "dolly/editor_dof.py",
@@ -22650,7 +22821,7 @@
       "path": "dolly/editor_publication.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "329b850606d4b8cf9d3e4d8a5b0ed76b46316122d37251828c995f810b1025e8"
+      "sha256": "8bd3d2fde241a5aa12ec859c3dfddfbbfed72ea90d6d5b2650e7b20b9b31d190"
     },
     {
       "path": "dolly/editor_session.py",
@@ -22668,7 +22839,7 @@
       "path": "dolly/editor_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3f445ec63608cdf9067b6ee8cf76629c37739d229b1a8cc2487622bd12ee0de1"
+      "sha256": "9eeda676c3cfc05c5d668f3af11fe2b5983beb1381bc6d7d1a88312e1ca94ecd"
     },
     {
       "path": "dolly/encoder_select.py",
@@ -22680,13 +22851,13 @@
       "path": "dolly/export_audit.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "06fbba9fd03b3be03f6362b9d7eb881dab7aaae5b95453f2d6727ef97b91ada4"
+      "sha256": "e7ead6b877cc3f6714c9f6a35feb631a8237b01ada59ac096931709484296728"
     },
     {
       "path": "dolly/export_timing.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f396cba06d052b40f9e05c9c9b75adabdc933f5bbbae2385e152fb96abf73dff"
+      "sha256": "49cb340d892dfbf03073807e03a5948d7543186a17f36f5d4fc314aac1f41275"
     },
     {
       "path": "dolly/face_capture.py",
@@ -22806,13 +22977,13 @@
       "path": "dolly/gui.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b3d86228fdd0b5481273648b225c78a657ee1294c671afac4e8796e5950435b4"
+      "sha256": "28d52e90b6e74b730b6cf42e3e0734516be853c36be97fe25c1103e167ca0257"
     },
     {
       "path": "dolly/gui_layout.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c3dcf8a7fa304ffec68079ba0e7223b43716b5e3ef908a3fb289f793de013b2a"
+      "sha256": "a5af87cca65426565bb5454539b5787f74980f8c87f58bb52f3445aa29374780"
     },
     {
       "path": "dolly/gui_theme.py",
@@ -22872,13 +23043,13 @@
       "path": "dolly/media_transport.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3a7a0a2f783ab5af992d955dfd0259359c99135c858667a5bfcf1d2f011f75b6"
+      "sha256": "c6b129a5d154ee58075588fd498fd87f84fd0ca32187ac036fb23ac1057cdce8"
     },
     {
       "path": "dolly/media_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "109b09337357b701ddc599ae3595c96eb235e7119843966c84e42f4eb5602c18"
+      "sha256": "60320b21185b10671839efd08ccca2d0aaa2c71f2882405a02e21c6e927f979c"
     },
     {
       "path": "dolly/memory_watch.py",
@@ -22896,7 +23067,7 @@
       "path": "dolly/movie_audio.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "91aa20cf455b5ea0af6b86362dc4b9d47e8baa4765921a2aaf8971e406859406"
+      "sha256": "d4e5cf2ea31b6da283beb084cc921108906fcf94c595c3f580500314eca4c143"
     },
     {
       "path": "dolly/native_bridge.py",
@@ -23167,6 +23338,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "58fb8a80092b470146189a728d01e5c1053ed1e014f76980fc2baa63e591f3a0"
+    },
+    {
+      "path": "dolly/shutter.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a093e3bf73cf6956940654dc1a87d0060fecf4da23054c47329c83065738e381"
     },
     {
       "path": "dolly/skybox.py",
@@ -23456,7 +23633,7 @@
       "path": "dolly/ui/export_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "bbaedf89201496f35ac78a81c7a214b76a9b085b02d71bea8e42c284f28a363f"
+      "sha256": "eee378b9d47f9d1779d4f2168d57e949a0ff7356fff67e3f42b7d5ee85c755b6"
     },
     {
       "path": "dolly/ui/fade.py",
@@ -23654,7 +23831,7 @@
       "path": "dolly/video_export.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "356574985558dc29ed4796cccee4d6a22cb4dcfb8738564348d4be16abc26f8e"
+      "sha256": "f37613e37fbc41f39e5cf6da0edda9bd0749358584de0d0cfe82b6cb22f1dcd5"
     },
     {
       "path": "dolly/visualization_preview_wire.py",
@@ -23826,7 +24003,7 @@
       "path": "native/include/dolly_capture_estimate.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "26563427c50fdf86e00dabf1e2278851acc661119d96e4123a065eedaeea7a8d"
+      "sha256": "80df8a484f0185e6c3f5ad16f0447810267f6a8eca35e2d8906b01681a99aef0"
     },
     {
       "path": "native/include/dolly_capture_timing.hpp",
@@ -23903,7 +24080,7 @@
       "path": "native/include/dolly_editor.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5edf136c0cd4496a94923a3785afa48ad051f802ee85743456d3a77505c5e794"
+      "sha256": "234bfd2944a5ec6315d66973d118e8962e5a61c8ef1276139bec9f7f41478ae7"
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -24113,7 +24290,7 @@
       "path": "native/include/dolly_post_fx_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b0f82cc9b70dd6ac78c5009cb9388578da08f30a407815dafd15fd9b6e866370"
+      "sha256": "f396088fe6e99ec3f05779f2a46b3c8b0873c487363e7495dea29e89b7827976"
     },
     {
       "path": "native/include/dolly_post_fx_wire.hpp",
@@ -24260,10 +24437,16 @@
       "sha256": "d70a388585ca3d73848c7eb432626266b141a2878dcbbfa4153982d2490dba91"
     },
     {
+      "path": "native/include/dolly_shutter.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b1655a06111c688352ed8980ee9606e866fb7faf45bef56e2efaef9d543612e4"
+    },
+    {
       "path": "native/include/dolly_sound_capture.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8b16ae2618a05731866c7751fa2663c3c227bedde33810c6d54e5b8005155cb0"
+      "sha256": "96103aa5210d2973dd1fe45ae6ff66ed6ee9d708867b73c7ba37bc82170405fb"
     },
     {
       "path": "native/include/dolly_sound_compat.hpp",
@@ -24305,7 +24488,7 @@
       "path": "native/include/dolly_video.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "549cff2d1eef79f60419e8a1dde9f3f36952ecf82dbfd5ec6a7b33d5788f0db9"
+      "sha256": "be14a490500ce576dcc17c06691cbeb560a80f60a36450551aedc2e9df0d4340"
     },
     {
       "path": "native/include/dolly_video_math.hpp",
@@ -25669,10 +25852,16 @@
       "sha256": "28c315473ae9aa044c0bfe9c5feef58d7c7f4111aeed28133f626f250154e6ea"
     },
     {
+      "path": "native/src/dolly_dx11_state_scope.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5cde0f112bb69e7e7fa09efe2dfda2649f978ab2d36cb65f7b6a830fade252bb"
+    },
+    {
       "path": "native/src/dolly_editor_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1a014ced31409ba99cc274c772fb08989f9e4a62a47c89ad6cebaf0e251ffc8c"
+      "sha256": "9a28ce096f9a12fe81911eae599a9d528ffd56813577f914770fdc4c280b4635"
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -25738,7 +25927,7 @@
       "path": "native/src/dolly_media_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8f1d7482fcd88f8715e82b01be08dae587a035386d6f86b2e0f540f79caee496"
+      "sha256": "21ce165f991a61cb8b172091fa4f80f310ac41130c3c9b61660546aee85b5a94"
     },
     {
       "path": "native/src/dolly_object_picker.cpp",
@@ -25791,7 +25980,7 @@
       "path": "native/src/dolly_overlay_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "dcd67cddf21f80d1bfd73baa22bc3fa43acac104b5da2be70150e012a204d9c2"
+      "sha256": "bebb65dc7447c09b13ab73deca3746267d0f4ed933e5a725aa389dbb6612e85a"
     },
     {
       "path": "native/src/dolly_path.cpp",
@@ -25809,7 +25998,7 @@
       "path": "native/src/dolly_post_fx_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e44bcfcf915e8630742264661b4c04e92e3c4af0e7855f4cd4159d0a0c8ee37e"
+      "sha256": "2e97e276c44a60c0f90903cabe1f61ac385cff2e9a4ef289aef6bba97c90dba8"
     },
     {
       "path": "native/src/dolly_post_fx_dx11.hpp",
@@ -25821,7 +26010,7 @@
       "path": "native/src/dolly_post_fx_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "730862813a9f8b486cec43d12dcb622115a3f1829cff61581fdf5784e58d5e94"
+      "sha256": "22f3c3e370ae2317f0a090a4ac8cf86b59bc56b092fcdea88c5df2b02fa7990c"
     },
     {
       "path": "native/src/dolly_precip_dx11.cpp",
@@ -25845,7 +26034,7 @@
       "path": "native/src/dolly_rail_drawers.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "74f10a1d0f5cfa851932e72980b3b80be4163b033cf018a639f2f3bcaa874d7c"
+      "sha256": "f4e503f11a620644f6de4a8ce3d90319760f4b16d5f7b70be7a8ea877f2d1c4e"
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -26046,6 +26235,18 @@
       "sha256": "280909055eadaa5d285b6eefb785c57e2a2415300deb670657582e61ce0c011a"
     },
     {
+      "path": "native/src/dolly_shutter_dx11.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "93145612dfebfda09e48bfb8c94c7999da03e864e009919b2d8c3fc15f9270d7"
+    },
+    {
+      "path": "native/src/dolly_shutter_dx11.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "499a282e48e14470bed9b7289e73dd627f0e4d6014bbf0d6f0c43b667e98746d"
+    },
+    {
       "path": "native/src/dolly_sound_capture_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -26120,7 +26321,7 @@
       "path": "native/src/dolly_video_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3a5a6a32aa3ec2eec5fbd3a0a307ff37fbab2c42a09f14d0d93f0c1b7c41e437"
+      "sha256": "341c503056af81999c19ef51198f7ad9060b5d778b06cbc1fe660ed22a2b464a"
     },
     {
       "path": "native/src/dolly_visualization.cpp",
@@ -26412,6 +26613,11 @@
     },
     {
       "path": "native/tests/module_residency_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/motion_blur_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -27261,6 +27467,11 @@
     },
     {
       "path": "tests/test_metadata_boundaries.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_motion_blur.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -28724,10 +28935,10 @@
   ],
   "export_categories": {
     "metadata/configuration/documentation input": 662,
-    "implementation/tool": 518,
+    "implementation/tool": 523,
     "asset/compiled helper input": 30,
     "formal spec/interface": 169,
-    "test/support input": 189,
+    "test/support input": 191,
     "external dependency/resource": 220,
     "documentation": 1,
     "formal model / mutant suite": 3,

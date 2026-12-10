@@ -242,7 +242,8 @@ class CaptureCompletionTests(unittest.TestCase):
     def test_layer_passes_inherit_the_color_take_settings(self):
         base = video_export.VideoOptions(self.root / 'shot.mp4', 30, 40_000_000, video_export.DEFAULT_CODEC_KEY,
                                          2, 1, None, True, 0.5, True, True, ('world',),
-                                         full_resolution=True, container='mp4', bundle_audio=True)
+                                         full_resolution=True, container='mp4', bundle_audio=True,
+                                         shutter_samples=8, shutter_angle=360, shutter_min_speed=0.25)
         started = []
         app = SimpleNamespace(_base_capture=base, _pov_project=None, _bone_take_project=None,
                               _snapshot=lambda: 'shot',
@@ -263,6 +264,9 @@ class CaptureCompletionTests(unittest.TestCase):
                              (30, 40_000_000, 2, 1, 0.5, True, base.container))
             self.assertTrue(options.fixed_step)
             self.assertFalse(options.depth or options.depth_exr or options.bundle_audio)
+            # Motion blur (B-18): every pass keeps the color take's sub-frame grid.
+            self.assertEqual((options.shutter_samples, options.shutter_angle, options.shutter_min_speed),
+                             (8, 360, 0.25))
         self.assertEqual(black.path, self.root / 'shot' / 'world.mp4')
         self.assertEqual((black.layers, black.white_clear), (('world',), False))
         self.assertEqual(white.path, self.root / 'shot' / 'world' / 'world_white.mp4')

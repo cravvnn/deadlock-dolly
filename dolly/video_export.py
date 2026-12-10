@@ -18,7 +18,7 @@ import subprocess
 import threading
 import time
 
-from . import encoder_select, player_layer
+from . import encoder_select, player_layer, shutter
 from .console import ConsoleTimeout
 from .ffmpeg_run import last_line, remove_partial, run_ffmpeg, scaled_timeout
 from .runtime import external_program_environment
@@ -349,8 +349,48 @@ class VideoOptions:
     plate: str = "color"
     # Exclude Lens Rain and ReShade on the World plate (B-03).
     clean_world_plate: bool = False
+    # Sub-frame motion blur (B-18, fixed-step only): 1 off, 4/8/16/32 sub-frames
+    # blended, the shutter angle 90/180/360 setting the engine frames per frame.
+    shutter_samples: int = 1
+    shutter_angle: int = 180
+    # The slowest speed of the take for the engine-rate cap: a speed curve's
+    # minimum (B-10, shutter.min_speed); 0 uses Export speed.
+    shutter_min_speed: float = 0.0
+
+    @property
+    def shutter_plan(self) -> shutter.Plan:
+        return shutter.plan(self.shutter_samples, self.shutter_angle)
+
+    def _validated_shutter(self, speed: float) -> None:
+        if type(self.shutter_samples) is not int or self.shutter_samples not in shutter.SAMPLES:
+            raise ValueError("Motion blur samples must be Off, 4, 8, 16 or 32.")
+        if type(self.shutter_angle) is not int or self.shutter_angle not in shutter.ANGLES:
+            raise ValueError("Shutter angle must be 90, 180 or 360 degrees.")
+        minimum = self.shutter_min_speed
+        if (isinstance(minimum, bool) or not isinstance(minimum, (int, float))
+                or not math.isfinite(minimum) or minimum < 0 or minimum > 16):
+            # A speed curve (keys up to 4x) at Export speed up to 4x: 16x at most.
+            raise ValueError("The slowest export speed must be a number between 0 and 16.")
+        if self.shutter_samples == 1:
+            return
+        if not self.fixed_step:
+            raise ValueError("Motion blur requires fixed-step export.")
+        if self.camera_only:
+            raise ValueError("Motion blur does not apply to a camera-only export.")
+        if "players" in self.layers:
+            raise ValueError("Motion blur cannot be combined with the Players layer. "
+                             "Turn one of them off.")
+        plan = self.shutter_plan
+        engine = shutter.engine_fps(self.fps, minimum or speed, plan.sub_steps)
+        if engine > shutter.MAX_ENGINE_FPS + 1e-6:
+            raise ValueError(shutter.RATE_MESSAGE % (round(engine), shutter.MAX_ENGINE_FPS))
+        movie_fps = float(self.fps) * float(plan.sub_steps)
+        if movie_fps > shutter.MAX_MOVIE_FPS + 1e-6:
+            raise ValueError(shutter.RATE_MESSAGE % (round(movie_fps), shutter.MAX_MOVIE_FPS))
 
     def validated(self) -> VideoOptions:
+        if self.camera_only and self.shutter_samples != 1:
+            raise ValueError("Motion blur does not apply to a camera-only export.")
         if self.plate not in ("color", "world", "players", "effects_black", "effects_white", "depth"):
             raise ValueError("Unknown recording plate.")
         if type(self.camera_only) is not bool:
@@ -436,6 +476,7 @@ class VideoOptions:
         speed = float(self.speed)
         if not 0.05 <= speed <= 4:
             raise ValueError("Export speed must be between 0.05 and 4.")
+        self._validated_shutter(speed)
         if needs_ffmpeg and not ffmpeg:
             raise ValueError("Select an ffmpeg.exe for the chosen encoder.")
         # The native writer also creates the file exclusively. This early
@@ -449,7 +490,10 @@ class VideoOptions:
                               self.layers, self.white_clear, self.shot_only,
                               self.full_resolution or self.depth, self.bundle_audio, self.max_frames, scratch, self.camera_track,
                               container=container, plate=self.plate,
-                              clean_world_plate=self.clean_world_plate)
+                              clean_world_plate=self.clean_world_plate,
+                              shutter_samples=self.shutter_samples,
+                              shutter_angle=self.shutter_angle,
+                              shutter_min_speed=float(self.shutter_min_speed))
         if ffmpeg is not None:
             # Reject an encoder the configured FFmpeg does not provide before
             # the replay is reloaded and the native recorder is armed. The
@@ -820,10 +864,16 @@ class VideoExport:
                 mark(False)
         return dict(current)
 
-    def _set_export_timing(self, fps, speed):
+    def _set_export_timing(self, fps, speed, plan: shutter.Plan = shutter.OFF, *, rate_speed=None):
         setter = getattr(self.controller, "set_export_timing", None)
         if callable(setter):
-            setter(fps, speed)
+            if plan.active:
+                kwargs = {"shutter_plan": plan}
+                if rate_speed is not None and rate_speed != speed:
+                    kwargs["rate_speed"] = rate_speed
+                setter(fps, speed, plan.sub_steps, **kwargs)
+            else:
+                setter(fps, speed)
 
     def _clear_export_timing(self, *, required=False):
         clear = getattr(self.controller, "clear_export_timing", None)
@@ -871,6 +921,20 @@ class VideoExport:
         if options.camera_only and (project is None or frozen or capture_only or pov
                                     or getattr(project, "speed_keys", None)):
             raise ValueError("Camera-only export requires a normal-speed native camera path.")
+        if options.shutter_samples > 1 and (frozen or capture_only):
+            # A frozen take plays on the wall clock, never host_framerate.
+            LOG.info("Motion blur is skipped for a frozen replay take.")
+            options = replace(options, shutter_samples=1)
+        timing_rate_speed = None
+        if options.shutter_samples > 1 and project is not None and not pov:
+            # The engine-rate cap holds at a speed curve's slowest trough (B-10).
+            slowest = shutter.min_speed(project, options.speed)
+            engine = shutter.engine_fps(options.fps, slowest, options.shutter_plan.sub_steps)
+            if engine > shutter.MAX_ENGINE_FPS + 1e-6:
+                raise ValueError(shutter.RATE_MESSAGE % (round(engine), shutter.MAX_ENGINE_FPS))
+            if getattr(project, "speed_keys", None):
+                timing_rate_speed = slowest
+        plan = options.shutter_plan
         if self.status().get("state") in ACTIVE_STATES or self.finish_pending:
             raise RuntimeError("Finish the current recording before starting another.")
         if not recording_ready(self.controller.status()):
@@ -924,7 +988,7 @@ class VideoExport:
                 raise RuntimeError("The recording folder could not be created: " + str(exc)) from exc
             color_path = folder / options.path.name
         if options.fixed_step:
-            self._set_export_timing(options.fps, options.speed)
+            self._set_export_timing(options.fps, options.speed, plan, rate_speed=timing_rate_speed)
         try:
             if before_record is not None:
                 before_record()
@@ -967,6 +1031,9 @@ class VideoExport:
             self._start_pending = True
             self._start_ack = initial_ack
             self._depth_options = options if options.depth else None
+            # A constant-speed fixed-step take lets the audit check the step rate.
+            self._audit_speed = (options.speed if options.fixed_step and not frozen and not pov
+                                 and not getattr(project, "speed_keys", None) else None)
             self._finish_pending = True
             self._finished_status = None
             self._anim_audio = _anim_audio_for_take(options, project)
@@ -985,6 +1052,11 @@ class VideoExport:
                 limited["plate"] = options.plate
             if options.clean_world_plate:
                 limited["clean_world_plate"] = True
+            if plan.active:
+                # Only with motion blur, so the colour take's command stays
+                # byte-identical otherwise and existing bridge fakes keep working.
+                limited["shutter_samples"] = plan.samples
+                limited["shutter_angle_deg"] = float(options.shutter_angle)
             bridge.start_video(str(color_path), fps=options.fps, bitrate=options.bitrate,
                                encoder=encoder, codec=codec_id, quality=options.quality,
                                preset=options.preset,
@@ -1276,7 +1348,7 @@ class VideoExport:
         try:
             if not folder.is_dir():
                 return status
-            report = audit_take(folder)
+            report = audit_take(folder, speed=getattr(self, "_audit_speed", None))
         except Exception:  # noqa: BLE001 - diagnostics must never fail an export
             LOG.exception("Take audit could not run")
             return status

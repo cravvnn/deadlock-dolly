@@ -67,6 +67,13 @@ int main() {
     require(elapsed(20000000, 125000000, 10000000) == 10.5, "elapsed");
     require(rate_kind(false, true) == 0 && rate_kind(true, false) == 1 && rate_kind(true, true) == 2,
             "rate kinds");
+    // SHARED_SCALED_RATE (B-18): the learned rate is in engine frames per second.
+    // 1,572 frames, 120 engine fps, 8x at 180 degrees (S = 16) -> 210 s -> "about 3 min".
+    require(scaled_rate(120, 16) == 7.5 && scaled_rate(120, 1) == 120 && scaled_rate(0, 16) == 0 &&
+                scaled_rate(-1, 16) == 0,
+            "scaled rate");
+    same(estimate_line(1572, 26.2, scaled_rate(120, 16)),
+         "1,572 frames \xC2\xB7 26.2 s of video \xC2\xB7 about 3 min to record");
     std::puts("Capture estimate and progress text passed.");
     return 0;
 }

@@ -1469,6 +1469,28 @@ static void wave1_ui_previews(const char* output) {
         snapshot = saved_layers;
     }
 
+    // 2c. B-18 Stage Export Motion blur row: active (Fixed-step, 8x at 180 degrees)
+    //     and inert (the Players layer on: Off, disabled, with its reason).
+    {
+        const auto saved_blur = snapshot;
+        snapshot.video_depth = snapshot.video_depth_exr = false;
+        snapshot.video_layer_world = snapshot.video_clean_world_plate = false;
+        snapshot.video_layer_players = snapshot.video_layer_effects = false;
+        snapshot.video_layer_sky = false;
+        snapshot.video_fixed_step = true;
+        snapshot.video_fps = 60;
+        snapshot.video_speed = 1;
+        snapshot.video_shutter_samples = 8;
+        snapshot.video_shutter_angle = 180;
+        panel.set_export_files_open(false);
+        panel.set_studio_drawer_tab(4);
+        panel.set_studio_deck_page(4, 0);
+        render_and_save("b18_real_kara_export_motion_blur", false);
+        snapshot.video_layer_players = true;
+        render_and_save("b18_real_kara_export_motion_blur_disabled", false);
+        snapshot = saved_blur;
+    }
+
     // 3. Camera -> Fly (B-04 Live Dolly Zoom toggle + Subject distance + Vertigo zoom slider)
     dolly::editor_set_dolly_zoom(true, 300.0);
     panel.set_studio_drawer_tab(0);

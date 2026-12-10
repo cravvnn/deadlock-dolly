@@ -407,6 +407,9 @@ def build_export(app):
         video_sfx_ref=app.video_sfx_ref,
         export_loop_range=getattr(app, "export_loop_range", None),
         speed_curve_project=lambda: getattr(app, "project", None),
+        video_shutter_samples=getattr(app, "video_shutter_samples", None),
+        video_shutter_angle=getattr(app, "video_shutter_angle", None),
+        motion_blur_limit=getattr(app, "_motion_blur_limit_text", None),
         codec_choices=tuple(c[1] for c in CODEC_CHOICES),
         format_choices=tuple(label for _key, label in CONTAINER_CHOICES),
         bitrate_choices=tuple(BITRATE_PRESETS),
@@ -457,6 +460,8 @@ def build_export(app):
     app.video_depth_checkbox = view.video_depth_checkbox
     app.video_depth_exr_checkbox = view.video_depth_exr_checkbox
     app.video_fixed_checkbox = view.video_fixed_checkbox
+    app.video_blur_combo = getattr(view, "video_blur_combo", None)
+    app.video_shutter_combo = getattr(view, "video_shutter_combo", None)
     app.video_fps_combo = view.video_fps_combo
     app.video_game_audio_check = view.video_game_audio_check
     app.video_audio_info = getattr(view, "video_audio_info", None)

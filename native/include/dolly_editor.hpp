@@ -462,7 +462,13 @@ enum class EditorAction : std::uint32_t {
     // linear / 1 smooth / 2 step); 1 move key `value` to pose[1] s, pose[2] x
     // (pose[6] = 1 merges a drag); 2 set key `value`'s ease to pose[1]; 3
     // delete key `value`; 4 reset to a constant 1.0x. Each one Undo step.
-    SceneAnimSpeed
+    SceneAnimSpeed,
+    // Export motion blur (B-18), appended strictly after 242
+    // (editor_wire.SHUTTER_ACTIONS). No pose; neither changes Fixed-step export.
+    //   243 SetVideoShutterSamples: value 1 (Off), 4, 8, 16 or 32.
+    //   244 SetVideoShutterAngle: value 90, 180 or 360.
+    SetVideoShutterSamples,
+    SetVideoShutterAngle
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -616,8 +622,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetLoopIn) == 233 &&
               "Stable demo loop action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimSpeed) == 242,
               "Speed curve action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimSpeed;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 242, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SetVideoShutterSamples) == 243 &&
+                  static_cast<std::uint32_t>(EditorAction::SetVideoShutterAngle) == 244,
+              "Stable motion blur action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SetVideoShutterAngle;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 244, "Last editor action ID");
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
 //   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
@@ -993,6 +1002,39 @@ constexpr std::uint32_t editor_stage_step_bits(std::uint32_t fps) noexcept {
                                             : 0;
     return code << kEditorConfigStageStepShift;
 }
+// EditorConfig.flags: bit 0 the flight mode; bits 8..10 the Export motion-blur
+// samples code and 11..12 its shutter angle code (B-18, dolly_shutter.hpp:
+// samples 0 Off, 1 4x, 2 8x, 3 16x, 4 32x; angle 0 180, 1 90, 2 360). Zero
+// bits are Off / 180, so an older desktop needs nothing; codes above the
+// presets decode to the defaults.
+constexpr unsigned kEditorConfigShutterSamplesShift = 8;
+constexpr unsigned kEditorConfigShutterAngleShift = 11;
+constexpr std::uint32_t kEditorConfigShutterMask = 31u << kEditorConfigShutterSamplesShift;
+constexpr bool editor_config_flags_valid(std::uint32_t flags) noexcept {
+    return (flags & ~(1u | kEditorConfigShutterMask)) == 0;
+}
+constexpr std::uint32_t editor_shutter_samples(std::uint32_t flags) noexcept {
+    switch ((flags >> kEditorConfigShutterSamplesShift) & 7u) {
+    case 1: return 4;
+    case 2: return 8;
+    case 3: return 16;
+    case 4: return 32;
+    default: return 1;
+    }
+}
+constexpr std::uint32_t editor_shutter_angle(std::uint32_t flags) noexcept {
+    switch ((flags >> kEditorConfigShutterAngleShift) & 3u) {
+    case 1: return 90;
+    case 2: return 360;
+    default: return 180;
+    }
+}
+static_assert(editor_shutter_samples(0) == 1 && editor_shutter_angle(0) == 180 &&
+                  editor_shutter_samples(2u << 8) == 8 && editor_shutter_angle(2u << 11) == 360 &&
+                  editor_shutter_samples(7u << 8) == 1 && editor_shutter_angle(3u << 11) == 180 &&
+                  editor_config_flags_valid(1u | kEditorConfigShutterMask) &&
+                  !editor_config_flags_valid(2u) && !editor_config_flags_valid(1u << 13),
+              "EditorConfig.flags motion-blur bits");
 // EditorStatus.flags bit 7: the native editor runs a Stage session.
 constexpr std::uint32_t kEditorStatusStage = 128u;
 struct EditorEvent {
@@ -1622,6 +1664,9 @@ struct EditorSnapshot {
     bool video_sfx_ref = false;           // camera_export_flags bit 2: reference SFX .wav
     bool video_clean_world_plate = false; // camera_export_flags bit 3: World plate skips Lens Rain & ReShade
     bool video_layer_sky = false;         // camera_export_flags bit 4: Skybox matte pass
+    // Export motion blur (B-18, EditorConfig.flags bits 8..12): 1 Off, 4..32.
+    std::uint32_t video_shutter_samples = 1;
+    std::uint32_t video_shutter_angle = 180;
     double video_speed = 1;
     double horizontal_fov = 0;
     std::uint32_t view_width = 0, view_height = 0;

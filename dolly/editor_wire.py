@@ -538,9 +538,21 @@ EXTRA_ACTIONS += DEMO_WORKSPACE_ACTIONS
 #                         Unused 0; each one Undo step.
 SPEED_ACTIONS = ("scene_anim_speed",)
 EXTRA_ACTIONS += SPEED_ACTIONS
+# Sub-frame motion blur (the Export drawer's Motion blur row, dolly.shutter),
+# appended strictly after 242:
+#   243 set_video_shutter_samples: value = 1 (Off) / 4 / 8 / 16 / 32
+#   244 set_video_shutter_angle:   value = 90 / 180 / 360
+# Neither one changes Fixed-step; the row is inert without it.
+SHUTTER_ACTIONS = ("set_video_shutter_samples", "set_video_shutter_angle")
+EXTRA_ACTIONS += SHUTTER_ACTIONS
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 242
+LAST_ACTION = 244
+# EditorConfig.flags: bit 0 invert Y, bits 8..10 the motion-blur samples code,
+# bits 11..12 the shutter angle code (dolly.shutter; dolly_editor.hpp
+# kEditorConfigShutterSamplesShift / kEditorConfigShutterAngleShift).
+CONFIG_SHUTTER_SAMPLES_SHIFT = 8
+CONFIG_SHUTTER_ANGLE_SHIFT = 11
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
@@ -1223,6 +1235,16 @@ def pack_config(sequence, owner_sequence, ack_event, values):
                    | (64 if values.get("video_pov") else 0)
                    | (128 if values.get("video_ae_camera") else 0))
     video_speed = _finite(values.get("video_speed", 1.0), .05, 4, "video export speed")
+    from . import shutter
+    shutter_samples = values.get("video_shutter_samples", 1)
+    if not shutter.valid_samples(shutter_samples):
+        raise ValueError("Motion blur samples must be 1, 4, 8, 16 or 32")
+    shutter_angle = values.get("video_shutter_angle", shutter.DEFAULT_ANGLE)
+    if not shutter.valid_angle(shutter_angle):
+        raise ValueError("Shutter angle must be 90, 180 or 360 degrees")
+    config_flags = (int(bool(values.get("invert_y", False)))
+                    | shutter.samples_code(shutter_samples) << CONFIG_SHUTTER_SAMPLES_SHIFT
+                    | shutter.angle_code(shutter_angle) << CONFIG_SHUTTER_ANGLE_SHIFT)
     confetti_enabled = values.get("confetti_enabled", False)
     confetti_despawn = values.get("confetti_despawn_on_ground", False)
     if type(confetti_enabled) is not bool or type(confetti_despawn) is not bool:
@@ -1246,7 +1268,7 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     return CONFIG.pack(
         CONFIG_MAGIC, _uint(sequence, "sequence"), EDITOR_ABI, int(enabled), OWNERS.index(owner),
         _uint(owner_sequence, "owner sequence"), selected, count, _uint(ack_event, "event acknowledgement"),
-        int(bool(values.get("invert_y", False))), confetti,
+        config_flags, confetti,
         _finite(values.get("speed", 320.0), 1, 10000, "movement speed"),
         _finite(values.get("sensitivity", .12), .001, 10, "mouse sensitivity"),
         *wire, _text(values.get("shot_name", "Untitled shot"), 96), _text(values.get("message", ""), 128),

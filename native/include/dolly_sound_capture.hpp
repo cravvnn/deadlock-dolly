@@ -48,16 +48,30 @@ bool movie_audio_available() noexcept;
 struct MovieAudioSample {
     std::uint64_t take = 0, first = 0, end = 0, movie_frame = 0;
     std::uint32_t rate = 0;
+    // Movie rate of the window and the movie frames it spans (motion blur, B-18:
+    // one output frame spans S movie frames at fps x S).
+    std::uint32_t movie_fps = 0, frames = 1;
 };
-inline bool movie_audio_frame(std::uint64_t take, std::uint64_t frame, unsigned fps,
-                              MovieAudioSample& sample) noexcept {
+// One output frame's window: movie frames [frame, frame + count) at movie rate `fps`.
+inline bool movie_audio_span(std::uint64_t take, std::uint64_t frame, unsigned count, unsigned fps,
+                             MovieAudioSample& sample) noexcept {
     sample = {};
     constexpr std::uint64_t rate = 44100;
-    if (!take || !fps || fps > 10000 || frame >= (UINT64_MAX - fps) / rate - 1)
+    if (!take || !fps || fps > 10000 || !count || count > 128 ||
+        frame >= (UINT64_MAX - fps) / rate - count)
         return false;
-    sample = {take, (frame * rate + fps / 2) / fps, ((frame + 1) * rate + fps / 2) / fps, frame,
-              static_cast<unsigned>(rate)};
+    sample = {take,
+              (frame * rate + fps / 2) / fps,
+              ((frame + count) * rate + fps / 2) / fps,
+              frame,
+              static_cast<unsigned>(rate),
+              fps,
+              count};
     return sample.end > sample.first;
+}
+inline bool movie_audio_frame(std::uint64_t take, std::uint64_t frame, unsigned fps,
+                              MovieAudioSample& sample) noexcept {
+    return movie_audio_span(take, frame, 1, fps, sample);
 }
 bool movie_audio_sample(MovieAudioSample& sample) noexcept;
 void sound_capture_clock(std::int32_t tick, double engine_seconds) noexcept;
