@@ -1,3 +1,15 @@
+### Deadlock Dolly v0.8.16-beta
+
+**0.8.16-beta**
+
+- **Native DX11 Post-FX Grading Suite & Live Particle/Ability Effects Filter.** *Before:* shots had no in-engine color grade or lens finishing, and replay particles and ability effects could only be shown or hidden all at once with `r_drawparticles`. *After:* a native DX11 Post-FX suite adds a `.cube` Color LUT, film halation, anamorphic flare, fisheye/Panini lens warp, film grain and vignette per shot, and the Live FX filter lists the effects showing around the current tick so individual particles and abilities can be hidden or soloed live in Replay and Stage, saved with the shot and honored by exports.
+
+- **Smooth Blended Camera Cuts, Keyframed Speed Curves & Shutter-Angle Motion Blur.** *Before:* multi-camera cuts always switched hard, a shot played at one constant speed, and fixed-step exports captured a single sharp frame per output frame. *After:* each cut can blend in from the outgoing camera with Linear, Smooth, Ease in or Ease out timing, a keyframed speed curve ramps shot time between 0.05x and 4x (with export estimates that follow it), and fixed-step exports can accumulate 4x-32x sub-frames at a 90°, 180° or 360° shutter angle for natural motion blur.
+
+- **In-Game In/Out Replay Loop Region & Per-Demo Sidecar Workspace.** *Before:* repeating a moment meant seeking back by hand, and bookmarks and range choices did not follow a replay between sessions. *After:* In and Out marks loop a replay region seamlessly on the Fast Replay Stream and classic playback, can be exported as a range, and each demo keeps its loop, bookmarks and last position in a per-demo workspace with an offer to resume where you left off.
+
+- **Camera Shake Shot Fix, Official Hero Library Names & Framing/Navigation Polish.** *Before:* a shot with camera shake keyframes could time out when selecting saved cameras or playing it, the Library and attach labels showed internal hero codenames such as `astro` or `priest`, the viewport cursor stayed visible during right-mouse fly, and framing guides stopped at 9:16. *After:* keyed-shake shots select, step and play normally, heroes appear under their official names across the Library, attach panel and outliner while codename searches still match, the cursor hides during right-mouse fly, and framing guides add `4:3` and `1:1 Square` mattes.
+
 ### Deadlock Dolly v0.8.15-beta
 
 **0.8.15-beta**

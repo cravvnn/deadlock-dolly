@@ -284,6 +284,7 @@ docs/RELEASE_NOTES_0.8.12-beta.md
 docs/RELEASE_NOTES_0.8.13-beta.md
 docs/RELEASE_NOTES_0.8.14-beta.md
 docs/RELEASE_NOTES_0.8.15-beta.md
+docs/RELEASE_NOTES_0.8.16-beta.md
 docs/RELEASE_NOTES_0.8.2-beta.md
 docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md

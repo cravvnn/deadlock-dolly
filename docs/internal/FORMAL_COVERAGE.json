@@ -106,7 +106,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "f5298398430af9273709e2409e762df20a72cff8ff8776934c12d2e938d12bfc",
+      "sha256": "fd2e84eb172f1cb84ba8a1b89e3aa4a3a12fd7694cdd7b7a4b716d3099c3596a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -20752,6 +20752,12 @@
       "sha256": "7dea7e0e1f5fd9c4a4115b74ab597cb5acab7ca93f07a9f56dedc61d97a07c95"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.8.16-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e1ed7f7ba0ad170f01b48e8af5a4ff8d172b93816bcabd67cfcf83c3af9f0577"
+    },
+    {
       "path": "docs/RELEASE_NOTES_0.8.2-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22485,7 +22491,7 @@
       "path": "dolly/__init__.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f5298398430af9273709e2409e762df20a72cff8ff8776934c12d2e938d12bfc"
+      "sha256": "fd2e84eb172f1cb84ba8a1b89e3aa4a3a12fd7694cdd7b7a4b716d3099c3596a"
     },
     {
       "path": "dolly/__main__.py",
@@ -23735,7 +23741,7 @@
       "path": "dolly/ui/scene_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d7af1e62a2f876684c95ca06b70578a2221263ddb64385a54b7fff563ee4438c"
+      "sha256": "05f78977826ed2e53ddcfcdb378eaee50a82b9e561d11f61ba277689a5ddd6b8"
     },
     {
       "path": "dolly/ui/settings_page.py",
@@ -25718,7 +25724,7 @@
       "path": "native/src/dolly_attach.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "060e35b5049b0b2604f28a745aa70439e9ad9b5985516d022cb1b235b409cb49"
+      "sha256": "1eef980da7bed3bc7267270bba432e7aa2c8198a215291603de2082903ea2382"
     },
     {
       "path": "native/src/dolly_attach_runtime.hpp",
