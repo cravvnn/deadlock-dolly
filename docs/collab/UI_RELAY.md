@@ -25,7 +25,8 @@ Kara (`kara-ux`) and Andrew (`cravvnn`) share the `collab/kara-ui` branch to han
 ### 2. Ending a session / hitting usage limits
 1. Run quick verification on what you touched (see Verification below).
 2. Commit your changes in a clean, descriptive commit on `collab/kara-ui`.
-   - If you added or removed any tracked file, update `SOURCE_FILES.txt` in ASCII-sorted order so CI passes.
+   - Do **not** edit `SOURCE_FILES.txt` or `docs/internal/FORMAL_COVERAGE.json` from Kara's sessions (keeps merges with `main` conflict-free; Andrew's agent reconciles both right before merging a checkpoint to `main`).
+   - Note any newly added tracked files in `docs/collab/HANDOFF_UI.md` so Andrew adds them to `SOURCE_FILES.txt` and `FORMAL_COVERAGE.json` at merge time.
 3. Update `docs/collab/HANDOFF_UI.md`:
    - Flip **`TURN:`** to `ANDREW` (when Kara hands off) or `KARA` (when Andrew hands back), or `READY_TO_MERGE` when a checkpoint is ready for Andrew to review and merge to `main`.
    - Record the commit SHA, `Needs Native DLL Rebuild: yes/no`, what was done, what was verified vs. not verified, and the exact next step.
@@ -68,9 +69,6 @@ Before handing off, run what is available on your machine and report exact pass/
   ```powershell
   python -m unittest discover -s tests -q
   ```
-- **Source export check (required if files were added/removed):**
-  ```powershell
-  python -c "import sys; sys.path.insert(0, 'tools'); from pathlib import Path; from release_files import source_files; print('OK:', len(source_files(Path('.'))))"
-  ```
+  *(Note: `test_camera_session_contracts.py` pins SHA-256 hashes of `.py`/`.cpp`/`.hpp` files in `docs/internal/FORMAL_COVERAGE.json`. After editing code files, that single ledger test is expected to fail until Andrew's agent reconciles `FORMAL_COVERAGE.json` before merging to `main` — mention it in `HANDOFF_UI.md` and make sure all other tests pass.)*
 - **Desktop app visual smoke:** `Launch_Dolly.bat` (or `python -m dolly`)
 - **Native C++ overlay changes:** Set `Needs Native DLL Rebuild: yes` in `docs/collab/HANDOFF_UI.md` so Andrew's side compiles `DollyNative.dll`, runs native overlay tests, and verifies in-game before merging to `main`.

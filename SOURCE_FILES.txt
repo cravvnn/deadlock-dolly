@@ -307,8 +307,6 @@ docs/UPDATING.md
 docs/USER_GUIDE.md
 docs/VIDEO_AND_RESHADE.md
 docs/VIDEO_SCRIPT_0.6.49-alpha.md
-docs/collab/HANDOFF_UI.md
-docs/collab/UI_RELAY.md
 docs/interchange/CRAV-CAPTURED-SCENE.md
 docs/interchange/CRAV.md
 docs/interchange/minimal.crav

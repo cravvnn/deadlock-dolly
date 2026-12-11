@@ -11,7 +11,7 @@
 ## Done This Session
 - Initialized the shared `collab/kara-ui` UI relay branch from `origin/main` (`dde0b4d8`).
 - Added `docs/collab/UI_RELAY.md` with shared UI scope, git safety rules, and relay instructions.
-- Registered `docs/collab/HANDOFF_UI.md` and `docs/collab/UI_RELAY.md` in `SOURCE_FILES.txt`.
+- Left `SOURCE_FILES.txt` and `docs/internal/FORMAL_COVERAGE.json` untouched so collaboration handoff docs stay out of release Source ZIPs and avoid merge conflicts with `main`.
 
 ## Verified / Not Yet Verified
 - `SOURCE_FILES.txt` validation: verified at branch creation.
@@ -24,7 +24,6 @@
 ## Files Touched & Notes for Next Agent
 - `docs/collab/HANDOFF_UI.md`
 - `docs/collab/UI_RELAY.md`
-- `SOURCE_FILES.txt`
 
 ## Open Design Questions
 - None yet.
