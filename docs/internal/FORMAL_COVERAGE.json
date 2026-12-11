@@ -912,7 +912,7 @@
     },
     {
       "path": "dolly/collab_session.py",
-      "sha256": "0ffa9be86634ff4b7b3db5daa0786fdf8eec85436e0a90fe44cd291a5e70e184",
+      "sha256": "cfd0496e7de006b2436d8e83478b142e2dab85aa20e023f1359b951aaa342cca",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
