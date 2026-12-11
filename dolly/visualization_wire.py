@@ -23,6 +23,18 @@ ABI = 4
 # without cut strips keep ABI 4 and their exact bytes.
 MASTER_ABI = 5
 FLAG_MASTER = 4
+# ABI 6 (only a multi-camera shot whose other cameras have keys) replaces the
+# trailing master path with a multi-camera tail so the camera-preview PiP can
+# show Cam A..H while another camera is edited: header flag bit 3 marks it and
+# the reserved last header word holds the whole tail's byte length. The tail is
+# MULTICAM_HEADER (master bytes, edited camera id, mask of cameras below, 0,
+# eight path byte lengths, eight key counts), the master path (flag bit 2),
+# then each masked camera's key times, one key-source byte per key (0 a
+# manual key, 1 an Attach key, so the PiP refuses Attach edits up front) and
+# its own compiled path. Every other shot keeps ABI 4 / 5 and its exact bytes.
+MULTICAM_ABI = 6
+FLAG_MULTICAM = 8
+MULTICAM_HEADER = struct.Struct("<4I8I8I")
 MAPPING_BYTES = 2 * 1024 * 1024
 HEADER = struct.Struct("<8s9IQ3I")
 # ABI 4 retains the authored values/source prefix and appends XYZ tangent
@@ -86,21 +98,59 @@ def build_visualization(project: Project | None, *, sequence=2, enabled=True,
     if selected_camera >= len(keys):
         raise ValueError("Selected camera is outside this shot")
     master = compile_master(project) if project.camera_cuts else b""
+    tail = _multicam_tail(project, master)
+    if tail:
+        packet = _packet(project, master, sequence=sequence, selected_camera=selected_camera,
+                         sample_budget=sample_budget, marker_budget=marker_budget,
+                         revision=revision, session_id=session_id, tail=tail)
+        if packet is not None:
+            return packet
     return _packet(project, master, sequence=sequence, selected_camera=selected_camera,
                    sample_budget=sample_budget, marker_budget=marker_budget,
                    revision=revision, session_id=session_id)
 
 
+def _multicam_tail(project: Project, master: bytes) -> bytes:
+    """The ABI 6 tail, or b"" when no other camera has keys."""
+    active = project.active_camera_id
+    others = [camera for camera in project.cameras
+              if camera.id != active and camera.keyframes]
+    if len(project.cameras) < 2 or not others:
+        return b""
+    sizes = [0] * 8
+    counts = [0] * 8
+    counts[active] = len(project.keyframes)
+    mask = 0
+    body = bytearray(master)
+    for camera in sorted(others, key=lambda item: item.id):
+        try:
+            path = compile_project(project.camera_view(camera.id))
+        except ValueError:
+            continue  # a camera that cannot compile is simply not previewable
+        keys = camera.keyframes
+        body += struct.pack(f"<{len(keys)}d", *(float(key.time) for key in keys))
+        body += bytes(int(key.source == "attach") for key in keys)
+        body += path
+        sizes[camera.id] = len(path)
+        counts[camera.id] = len(keys)
+        mask |= 1 << camera.id
+    if not mask:
+        return b""
+    return MULTICAM_HEADER.pack(len(master), active, mask, 0, *sizes, *counts) + bytes(body)
+
+
 def _packet(project: Project, master: bytes, *, sequence, selected_camera, sample_budget,
-            marker_budget, revision, session_id) -> bytes:
+            marker_budget, revision, session_id, tail: bytes = b"") -> bytes | None:
     keys = project.keyframes
     payload = compile_project(project)
     budget = max(sample_budget, len(keys))
     flags = int(project.rotation_mode == "unwrapped") | int(project.interpolation == "smooth") << 1
-    result = bytearray(HEADER.pack(MAGIC, sequence, MASTER_ABI if master else ABI, 1, selected_camera,
+    abi = MULTICAM_ABI if tail else MASTER_ABI if master else ABI
+    flags |= (FLAG_MASTER if master else 0) | (FLAG_MULTICAM if tail else 0)
+    result = bytearray(HEADER.pack(MAGIC, sequence, abi, 1, selected_camera,
                          len(keys), len(payload), budget, marker_budget, revision, session_id,
                          len(keys) * KEY_METADATA.size,
-                         flags | (FLAG_MASTER if master else 0), len(master)))
+                         flags, len(tail) if tail else len(master)))
     result += struct.pack(f"<{len(keys)}d", *(float(key.time) for key in keys))
     from .native_path import CHANNELS
     # Prepare each channel once rather than evaluating/validating a whole shot
@@ -135,7 +185,9 @@ def _packet(project: Project, master: bytes, *, sequence, selected_camera, sampl
             tangents.extend((TANGENT_MODES.index(tangent.mode), 0, incoming, outgoing))
         result += KEY_METADATA.pack(*(float(channel_value(key, name)) for name in CHANNELS),
                                     int(key.source == "attach"), camera_ease_word(key), *tangents)
-    result += payload + master
+    result += payload + (tail if tail else master)
     if len(result) > MAPPING_BYTES:
+        if tail:
+            return None  # too large for the other cameras: the ABI 5 packet instead
         raise ValueError("Viewer packet exceeds its fixed mapping size")
     return bytes(result)

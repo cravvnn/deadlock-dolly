@@ -53,6 +53,8 @@
 #include "dolly_pattern_scan.hpp"
 #include "dolly_sound_capture.hpp"
 #include "dolly_replay_stream.hpp"
+#include "dolly_camera_pip.hpp"
+#include "dolly_camera_pip_runtime.hpp"
 
 namespace {
 using namespace dolly;
@@ -506,6 +508,49 @@ struct HostFramerateStep {
     }
 };
 HostFramerateStep gHostFramerateStep;
+
+// Camera-preview PiP (B-16): Source 2 eye adaptation must not see the preview
+// camera's luminance during a capture burst, or the main viewport would pulse
+// brighter or darker afterwards. While the user's own Auto-Exposure Lock
+// (B-02, scene_appearance_flags bit 5) is off, a burst holds
+// mat_tonemap_force_rate at 0 and puts back its exact prior value as soon as
+// a view renders the main camera again (or anything ends the camera).
+// B-02 Auto-Exposure Lock (scene_appearance_flags bit 5).
+static bool user_exposure_lock() noexcept {
+    return (editor_snapshot().scene_appearance_flags & 32u) != 0;
+}
+struct PipExposureLock {
+    ReliefCvar cvar{};
+    bool tried = false, active = false;
+    double saved = 0.0;
+
+    void engage() noexcept {
+        if (active)
+            return;
+        if (!tried) {
+            tried = true;
+            cvar.bind("mat_tonemap_force_rate", 0.0);
+        }
+        double value = 0.0;
+        if (!cvar.bound || !cvar.read(value) || value == 0.0)
+            return;
+        if (cvar.write(0.0)) {
+            saved = value;
+            active = true;
+        }
+    }
+    // If the user turned B-02 Auto-Exposure Lock on mid-burst,
+    // mat_tonemap_force_rate = 0 is already the value they want: drop the
+    // temporary hold without writing the old rate back.
+    void restore() noexcept {
+        if (!active)
+            return;
+        active = false;
+        if (!user_exposure_lock())
+            cvar.write(saved);
+    }
+};
+PipExposureLock gPipExposureLock;
 
 // host_framerate for the next frame of a curved fixed-step take: one output
 // frame at `fps` advances the phase by map.advance(phase, 1 / fps) - phase.
@@ -1147,6 +1192,34 @@ static bool cinema_anchor(std::uint32_t uid, cinema::Anchor anchor, double phase
     return true;
 }
 
+// The shot's Look-At, procedural Shake and Rack Focus on an evaluated camera
+// at shot time `time` (Anim Camera Lock and the camera-preview PiP share it).
+static void shape_with_cinema(const cinema::Settings& cine, double time, CameraPose& pose,
+                              double& focus_override) noexcept {
+    double xyz_d[3]{pose[0], pose[1], pose[2]};
+    double pyr[3]{pose[3], pose[4], pose[5]};
+    double target[3]{};
+    if (cine.look_at_enabled() &&
+        cinema_anchor(cine.look_at_uid, cine.look_at_anchor, time, target)) {
+        for (int i = 0; i < 3; ++i)
+            target[i] += cine.look_at_offset[std::size_t(i)];
+        cinema::apply_look_at(xyz_d, pyr, target, cine.look_at_weight);
+    }
+    if (cine.shake_enabled())
+        cinema::apply_shake(xyz_d, pyr, cinema::evaluate_shake_at(cine, time));
+    CameraPose shaped = pose;
+    for (int i = 0; i < 3; ++i) {
+        shaped[std::size_t(i)] = xyz_d[i];
+        shaped[std::size_t(i) + 3] = pyr[i];
+    }
+    if (pose_valid(shaped))
+        pose = shaped;
+    if (cine.focus_enabled() && cinema_anchor(cine.focus_uid, cine.focus_anchor, time, target)) {
+        const double cam[3]{pose[0], pose[1], pose[2]};
+        focus_override = cinema::rack_focus_distance(cam, target, cine.focus_offset);
+    }
+}
+
 // Called only after the game's complete SetUpView and before its matrices.
 // No IPC reads, disk work, parser, sleeps or blocking request is allowed here.
 static void on_view(void* self, std::uintptr_t caller) noexcept {
@@ -1328,7 +1401,15 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                       command->wire.demo_name);
     status.ack_command = seen;
     status.phase = phase;
+    // Camera-preview PiP: whether this view rendered the preview camera. Any
+    // other view ends a capture burst's exposure hold.
+    bool pip_view_now = false;
     auto finish = [&](State state, unsigned error, const char* message) {
+        // An aborted burst always ends the hold (taken on every view so a
+        // stale abort never cuts a later burst's hold short).
+        const bool pip_aborted = camera_pip::take_abort();
+        if (!pip_view_now || pip_aborted)
+            gPipExposureLock.restore();
         if (state == State::Fault || state == State::Stopped || state == State::Unsupported) {
             lens_pinned = false;
             if (!keep_particles)
@@ -1444,7 +1525,9 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         // Without a Dolly camera (the game's own replay view, F9, or a camera still
         // starting), weather and lens rain follow the replay through the game's camera,
         // so they keep moving instead of holding the last published time.
-        if (!gWeatherClockPublished && demo_ok && demo.playing && view_ok) {
+        // A camera-preview PiP view keeps the clocks the main view published.
+        if (pip_view_now) {
+        } else if (!gWeatherClockPublished && demo_ok && demo.playing && view_ok) {
             const confetti::Camera game{{original_xyz[0], original_xyz[1], original_xyz[2]},
                                         {original_angles[0], original_angles[1],
                                          original_angles[2]},
@@ -1804,6 +1887,19 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             // F8 middle-mouse orbit / pan / dolly lands on the same live pose,
             // so releasing it leaves the camera exactly where it was dropped.
             editor_apply_orbit_view(manual_pose);
+            // Camera-preview PiP Jump / Swap lands on the same live pose. A
+            // captured preview lens is re-fit onto the pinned lens through the
+            // framing channel so the main view shows the PiP's exact FOV.
+            double jump_lens = 0.0;
+            if (editor_apply_pip_jump(manual_pose, jump_lens) && jump_lens > 0.0 && lens_pinned &&
+                (c.flags & kAspect)) {
+                const double framing = camera_pip::framing_for_fov(
+                    camera_pip::pip_horizontal_fov(manual_pose, jump_lens, pinned_fov,
+                                                   pinned_aspect, true),
+                    pinned_fov, pinned_aspect);
+                if (framing > 0.0)
+                    manual_pose[6] = framing;
+            }
             editor_integrate_flight(manual_pose, real_delta);
         }
         double lock_lens = 0.0;
@@ -1891,6 +1987,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         // the dock (including Look-At, shake and rack focus). Only this
         // rendered pose changes; no camera session, lease, recording or Replay
         // playback state is touched.
+        camera_pip::MainViewSource main_source{};
         if (panel_view && follow_fov <= 0.0 && editor_anim_camera_lock()) {
             const auto clock = scene_sandbox_runtime::anim_clock();
             const auto viz = visualization_snapshot();
@@ -1908,35 +2005,13 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             if (viz && viz->camera_count() &&
                 viz->evaluate_playback(time, evaluated, &lens, editor_anim_camera_solo()) &&
                 pose_valid(evaluated)) {
-                if (have_manual_cine) {
-                    double xyz_d[3]{evaluated[0], evaluated[1], evaluated[2]};
-                    double pyr[3]{evaluated[3], evaluated[4], evaluated[5]};
-                    double target[3]{};
-                    if (manual_cine.look_at_enabled() &&
-                        cinema_anchor(manual_cine.look_at_uid, manual_cine.look_at_anchor, time,
-                                      target)) {
-                        for (int i = 0; i < 3; ++i)
-                            target[i] += manual_cine.look_at_offset[std::size_t(i)];
-                        cinema::apply_look_at(xyz_d, pyr, target, manual_cine.look_at_weight);
-                    }
-                    if (manual_cine.shake_enabled())
-                        cinema::apply_shake(xyz_d, pyr,
-                                            cinema::evaluate_shake_at(manual_cine, time));
-                    CameraPose shaped = evaluated;
-                    for (int i = 0; i < 3; ++i) {
-                        shaped[std::size_t(i)] = xyz_d[i];
-                        shaped[std::size_t(i) + 3] = pyr[i];
-                    }
-                    if (pose_valid(shaped))
-                        evaluated = shaped;
-                    if (manual_cine.focus_enabled() &&
-                        cinema_anchor(manual_cine.focus_uid, manual_cine.focus_anchor, time,
-                                      target)) {
-                        const double cam[3]{evaluated[0], evaluated[1], evaluated[2]};
-                        manual_focus_override =
-                            cinema::rack_focus_distance(cam, target, manual_cine.focus_offset);
-                    }
-                }
+                main_source.locked = true;
+                main_source.pose = evaluated;
+                main_source.time = time;
+                main_source.shaped = have_manual_cine && (manual_cine.look_at_enabled() ||
+                                                          manual_cine.shake_enabled());
+                if (have_manual_cine)
+                    shape_with_cinema(manual_cine, time, evaluated, manual_focus_override);
                 manual_pose = evaluated;
                 lock_lens = lens;
             }
@@ -1979,9 +2054,36 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             finish(State::Fault, fault, "Native flight aspect is unsupported; camera released.");
             return;
         }
+        // Camera-preview PiP (B-16): while Present runs a capture burst, this
+        // view renders the preview camera into the engine's view setup only.
+        // manual_pose, the published status / applied pose, the editor view,
+        // the weather / lens clocks and confetti all stay on the main camera,
+        // so guides, gizmos, Capture and Collab never see the preview.
+        camera_pip::publish_lens_basis(pinned_fov, pinned_aspect, (c.flags & kAspect) != 0);
+        camera_pip::publish_main_source(main_source);
+        camera_pip::PipCameraTarget pip_target{};
+        const bool pip_frame = panel_view && follow_fov <= 0.0 &&
+                               camera_pip::override_target(pip_target) &&
+                               pose_valid(pip_target.pose);
+        // The preview camera's own Rack Focus only (never the main view's).
+        double pip_focus_override = -1.0;
+        double pip_fov = fov;
+        if (pip_frame) {
+            if (pip_target.apply_cinema && have_manual_cine)
+                shape_with_cinema(manual_cine, pip_target.time, pip_target.pose,
+                                  pip_focus_override);
+            pip_fov = camera_pip::pip_horizontal_fov(pip_target.pose, pip_target.lens_scale,
+                                                     pinned_fov, pinned_aspect,
+                                                     (c.flags & kAspect) != 0);
+            if (!user_exposure_lock())
+                gPipExposureLock.engage();
+            pip_view_now = true;
+        } else {
+            gPipExposureLock.restore();
+        }
         // Preserve the selected preview lens/effects while manually reframing.
         // Clear any playback rack-focus override unless Anim Camera Lock owns it.
-        gEffects.focus_override = manual_focus_override;
+        gEffects.focus_override = pip_frame ? pip_focus_override : manual_focus_override;
         if (!gEffects.apply(gEffects.shot, gEffects.phase)) {
             fault = 35;
             char effect_fault[192]{};
@@ -1995,23 +2097,42 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             xyz[i] = float(manual_pose[i]);
             angles[i] = float(std::remainder(manual_pose[i + 3], 360.0));
         }
-        camera_view::apply(gCameraCache, view, xyz, angles);
-        if (c.flags & kAspect) {
-            float value = float(fov), aspect = float(manual_pose[6]);
-            std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
-            std::memcpy(reinterpret_cast<void*>(view + gCameraCache.view_layout.aspect), &aspect,
-                        4);
+        if (pip_frame) {
+            float pip_xyz[3], pip_angles[3];
+            for (int i = 0; i < 3; ++i) {
+                pip_xyz[i] = float(pip_target.pose[std::size_t(i)]);
+                pip_angles[i] = float(std::remainder(pip_target.pose[std::size_t(i) + 3], 360.0));
+            }
+            camera_view::apply(gCameraCache, view, pip_xyz, pip_angles);
+            if (c.flags & kAspect) {
+                float value = float(pip_fov), aspect = float(pip_target.pose[6]);
+                std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
+                std::memcpy(reinterpret_cast<void*>(view + gCameraCache.view_layout.aspect),
+                            &aspect, 4);
+            }
+            camera_pip::publish_rendered_fov(pip_fov);
+        } else {
+            camera_view::apply(gCameraCache, view, xyz, angles);
+            if (c.flags & kAspect) {
+                float value = float(fov), aspect = float(manual_pose[6]);
+                std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
+                std::memcpy(reinterpret_cast<void*>(view + gCameraCache.view_layout.aspect),
+                            &aspect, 4);
+            }
         }
+        camera_pip::note_view(pip_frame, pip_target.burst_id);
         for (int i = 0; i < 7; ++i)
             status.applied_pose[i] = manual_pose[i];
         status.applied_fov = fov;
-        confetti::Camera confetti_camera{
-            {xyz[0], xyz[1], xyz[2]}, {angles[0], angles[1], angles[2]}, float(fov)};
-        publish_weather_clock(demo, confetti_camera, -1.0, stage_command);
-        const WeatherFrameClock particles = weather_frame_clock(demo, stage_command, -1.0);
-        confetti::on_frame(particles.time, particles.playing, particles.seeking, &confetti_camera,
-                           confetti_enabled, confetti_height, confetti_despawn, confetti_preset,
-                           confetti_intensity);
+        if (!pip_frame) {
+            confetti::Camera confetti_camera{
+                {xyz[0], xyz[1], xyz[2]}, {angles[0], angles[1], angles[2]}, float(fov)};
+            publish_weather_clock(demo, confetti_camera, -1.0, stage_command);
+            const WeatherFrameClock particles = weather_frame_clock(demo, stage_command, -1.0);
+            confetti::on_frame(particles.time, particles.playing, particles.seeking,
+                               &confetti_camera, confetti_enabled, confetti_height,
+                               confetti_despawn, confetti_preset, confetti_intensity);
+        }
         finish(State::Armed, 0,
                c.mode == std::uint32_t(Mode::Manual)
                    ? "Native free camera updates each rendered main view."

@@ -252,6 +252,8 @@ if(WIN32)
         src/dolly_media_win.cpp
         src/dolly_sound_capture_win.cpp
         src/dolly_visualization_runtime_win.cpp
+        src/dolly_camera_pip_runtime_win.cpp
+        src/dolly_camera_pip_ui.cpp
         vendor/imgui/imgui.cpp
         vendor/imgui/imgui_draw.cpp
         vendor/imgui/imgui_tables.cpp
@@ -262,7 +264,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp src/dolly_prop_runtime.cpp
@@ -879,6 +881,25 @@ if(WIN32)
         endif()
         add_test(NAME native_motion_blur_tests COMMAND motion_blur_tests)
         set_tests_properties(native_motion_blur_tests PROPERTIES TIMEOUT 120)
+    endif()
+
+    # Camera-preview PiP (B-16): the frozen-frame copy, restore and downsample
+    # passes. pip_tests runs the engine-free core plus the real passes on WARP.
+    add_library(dolly_camera_pip_dx11 STATIC src/dolly_camera_pip_dx11.cpp)
+    target_include_directories(dolly_camera_pip_dx11 PUBLIC include src)
+    target_link_libraries(dolly_camera_pip_dx11 PUBLIC d3d11 d3dcompiler)
+    if(MSVC)
+        target_compile_options(dolly_camera_pip_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(pip_tests tests/pip_tests.cpp src/dolly_camera_pip_runtime_win.cpp)
+        target_link_libraries(pip_tests PRIVATE dolly_camera_pip_dx11 dolly_path)
+        target_compile_definitions(pip_tests PRIVATE NOMINMAX)
+        if(MSVC)
+            target_compile_options(pip_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_pip_tests COMMAND pip_tests)
+        set_tests_properties(native_pip_tests PROPERTIES TIMEOUT 120)
     endif()
 
     add_library(dolly_atmosphere_dx11 STATIC src/dolly_atmosphere_dx11.cpp)

@@ -3381,6 +3381,8 @@ void editor_framing_checks() {
                 {EditorAction::SceneAnimSpeed, 2, {2, 2, 0, 0, 0, 0, 0}, "speed key ease"},
                 {EditorAction::SceneAnimSpeed, 2, {3, 0, 0, 0, 0, 0, 0}, "delete speed key"},
                 {EditorAction::SceneAnimSpeed, 0, {4, 0, 0, 0, 0, 0, 0}, "reset speed"},
+                {EditorAction::PipCameraEdit, 1, {0, 2, 3.5, -4, 0, 0, 2.0}, "PiP aim a key"},
+                {EditorAction::PipCameraEdit, 0, {1, 3.25, 0, 0, 0.8, 7, 0}, "PiP wheel insert"},
             };
             for (const auto& c : camera_cases) {
                 dolly::gAcknowledged = dolly::gLastEvent;
@@ -3398,8 +3400,26 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SceneAnimCut) == 196 &&
                         std::uint32_t(EditorAction::SceneAnimSpeed) == 242 &&
                         std::uint32_t(EditorAction::SetVideoShutterSamples) == 243 &&
-                        kEditorActionLast == EditorAction::SetVideoShutterAngle,
+                        std::uint32_t(EditorAction::SetVideoShutterAngle) == 244 &&
+                        std::uint32_t(EditorAction::PipCameraEdit) == 245 &&
+                        kEditorActionLast == EditorAction::PipCameraEdit,
                     "Camera cut action ids moved");
+            // Camera-preview PiP edits: malformed payloads never enter the ring.
+            dolly::gAcknowledged = dolly::gLastEvent;
+            const CameraPose pip_noop{0, 2, 0, 0, 0, 0, 2.0};
+            const CameraPose pip_zoom{0, 2, 0, 0, 9, 0, 2.0};
+            const CameraPose pip_op{2, 2, 1, 0, 0, 0, 2.0};
+            const CameraPose pip_insert{1, 3.0, 1, 0, 0, 0, 1.0};
+            const CameraPose pip_ok{0, 2, 1, 0, 0, 0, 2.0};
+            require(!editor_enqueue(EditorAction::PipCameraEdit, 0, &pip_noop) &&
+                        !editor_enqueue(EditorAction::PipCameraEdit, 0, &pip_zoom) &&
+                        !editor_enqueue(EditorAction::PipCameraEdit, 0, &pip_op) &&
+                        !editor_enqueue(EditorAction::PipCameraEdit, 0, &pip_insert) &&
+                        !editor_enqueue(EditorAction::PipCameraEdit, 8, &pip_ok) &&
+                        !editor_enqueue(EditorAction::PipCameraEdit, 0.5, &pip_ok) &&
+                        !editor_enqueue(EditorAction::PipCameraEdit, 0),
+                    "A malformed camera-preview edit entered the event ring");
+            dolly::gAcknowledged = dolly::gLastEvent;
             dolly::gAcknowledged = dolly::gLastEvent;
             CameraPose camera_junk{0, 1, 0, 0, 0, 0, 0};
             CameraPose cut_short{0, 1.0, 0.01, 0, 0, 0, 0};

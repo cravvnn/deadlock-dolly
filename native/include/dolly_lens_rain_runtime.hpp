@@ -6,6 +6,8 @@
 // the replay clock and the rendered camera, and the game's Present thread simulates
 // and draws. Every entry point is noexcept and does nothing while lens rain is off.
 
+#include <cstdint>
+
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
@@ -43,8 +45,15 @@ bool wants_render() noexcept;
 // Present thread, inside a device-state scope after the weather pass and before
 // ReShade and capture. Draws only for the Color and World plates (and outside a
 // recording), using the weather's rain, wind and cover at the camera.
+// `is_pip_capture`: a camera-preview PiP frame (B-16) composites the drops as
+// they are, without advancing the drop simulation or its shot-start memory,
+// so the preview camera never injects a fake camera jump into the lens.
 void render(ID3D11Device* device, ID3D11DeviceContext* context,
-            ID3D11RenderTargetView* target) noexcept;
+            ID3D11RenderTargetView* target, bool is_pip_capture = false) noexcept;
+
+// Present thread: changes whenever the editor publishes new lens rain settings
+// (the camera-preview PiP recaptures on a change).
+std::uint32_t settings_generation() noexcept;
 
 // The shot's lens rain as last published by the editor, for the in-game Scene drawer.
 // False before the editor has published any.

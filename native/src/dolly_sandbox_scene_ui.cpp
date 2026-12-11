@@ -1391,7 +1391,7 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
     const unsigned scene_count =
         std::min<unsigned>(scene_ptr ? scene.count : 0u, unsigned(ss::kMaxItems));
     const float scale = rail_layout_scale(io.DisplaySize);
-    const bool gesture = sandbox.busy();
+    const bool gesture = sandbox.busy() || pip_interaction_active();
     if (!ImGui::IsMouseDown(2) || gesture) {
         orbit.active = false;
         orbit.pending = false;
@@ -1511,7 +1511,8 @@ void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_ch
     };
     const bool other_gesture = sandbox.drag_active || sandbox.gizmo.active ||
                                sandbox.ring.active || sandbox.ik_drag.active ||
-                               sandbox.orbit.active || sandbox.orbit.pending;
+                               sandbox.orbit.active || sandbox.orbit.pending ||
+                               pip_interaction_active();
     if (!panel_view || cancel || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || other_gesture ||
         !ImGui::IsMouseDown(1) || ImGui::IsMouseDown(0) || ImGui::IsMouseDown(2) ||
         io.WantTextInput) {
@@ -1535,6 +1536,9 @@ void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_ch
         fly.handoff_sent = false;
         fly.active = true;
         fly.last = io.MousePos;
+        // Boundless look: motion from before the flight began is not a turn.
+        double stale_x = 0, stale_y = 0;
+        editor_consume_boundless_look_delta(stale_x, stale_y);
         // Flying away takes the camera back from the Anim lock.
         editor_set_anim_camera_lock(false);
     }
@@ -1552,11 +1556,19 @@ void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_ch
     if (state.busy) {
         // Keep the held flight across a brief busy tick without a jump.
         fly.last = io.MousePos;
+        double stale_x = 0, stale_y = 0;
+        editor_consume_boundless_look_delta(stale_x, stale_y);
         return;
     }
     const float scale = rail_layout_scale(io.DisplaySize);
-    const double dx = double(io.MousePos.x) - double(fly.last.x);
-    const double dy = double(io.MousePos.y) - double(fly.last.y);
+    // Boundless RMB look: while the window thread holds the cursor parked,
+    // the turn comes from raw mouse counts (no screen edge stops it); else
+    // (no raw input, headless tests) from the pointer's on-screen motion.
+    double dx = 0.0, dy = 0.0;
+    if (!editor_consume_boundless_look_delta(dx, dy)) {
+        dx = double(io.MousePos.x) - double(fly.last.x);
+        dy = double(io.MousePos.y) - double(fly.last.y);
+    }
     fly.last = io.MousePos;
     OrbitStep step{};
     CameraPose pose = state.pose;
@@ -1704,6 +1716,17 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     }
     if (io.MousePos.y < top)
         over_drawer = true;
+    // The camera-preview PiP window is chrome too: RMB over it aims the
+    // preview camera, the wheel zooms it, and neither reaches the viewport.
+    {
+        const ImVec4 pip_rect = pip_window_rect();
+        if (pip_rect.z > pip_rect.x && io.MousePos.x >= pip_rect.x - 4 * scale &&
+            io.MousePos.x <= pip_rect.z + 4 * scale && io.MousePos.y >= pip_rect.y - 4 * scale &&
+            io.MousePos.y <= pip_rect.w + 4 * scale)
+            over_drawer = true;
+        if (pip_interaction_active())
+            over_drawer = true;
+    }
     // The floating Browse clips popup is chrome too.
     {
         const ImVec4 popup = clip_popup_rect();

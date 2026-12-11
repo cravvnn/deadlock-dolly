@@ -86,6 +86,17 @@ void poll_editor_block(const unsigned char* memory) noexcept {
                      });
 }
 
+std::uint32_t settings_generation() noexcept {
+    static std::shared_ptr<const lens_rain::WireExtras> seen;
+    static std::uint32_t generation = 0;
+    auto now = std::atomic_load(&gBlock);
+    if (now != seen) {
+        seen = std::move(now);
+        ++generation;
+    }
+    return generation;
+}
+
 float wet_ground() noexcept {
     const auto block = std::atomic_load(&gBlock);
     const auto controls = block ? lens_rain::decode(*block) : std::nullopt;
@@ -145,13 +156,26 @@ bool wants_render() noexcept {
 }
 
 void render(ID3D11Device* device, ID3D11DeviceContext* context,
-            ID3D11RenderTargetView* target) noexcept {
+            ID3D11RenderTargetView* target, bool is_pip_capture) noexcept {
     try {
         const auto block = std::atomic_load(&gBlock);
         const auto controls = block ? lens_rain::decode(*block) : std::nullopt;
         if (!controls || !controls->enabled || !device || !context || !target) {
-            if (gSimulator.initialized())
+            if (gSimulator.initialized() && !is_pip_capture)
                 gSimulator.clear();
+            return;
+        }
+        if (is_pip_capture) {
+            // A camera-preview PiP frame: the glass shows the drops as the main
+            // view left them; nothing is simulated or remembered.
+            if (!gSimulator.initialized() || !draws_on_this_plate())
+                return;
+            Microsoft::WRL::ComPtr<ID3D11Resource> pip_resource;
+            target->GetResource(&pip_resource);
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> pip_back_buffer;
+            if (!pip_resource || FAILED(pip_resource.As(&pip_back_buffer)))
+                return;
+            gRenderer.render(device, context, pip_back_buffer.Get(), gSimulator, controls->look);
             return;
         }
         View view;

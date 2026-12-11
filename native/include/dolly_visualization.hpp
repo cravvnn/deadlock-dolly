@@ -14,7 +14,10 @@ constexpr std::size_t kVisualizationMappingBytes = 2 * 1024 * 1024;
 constexpr std::size_t kVisualizationHeaderBytes = 64;
 constexpr std::size_t kVisualizationMaxSamples = 4096;
 constexpr std::size_t kVisualizationMaxMarkers = 128;
-constexpr std::uint32_t kVisualizationAbi = 5;
+constexpr std::uint32_t kVisualizationAbi = 6;
+constexpr std::uint32_t kVisualizationFlagMaster = 4u;
+constexpr std::uint32_t kVisualizationFlagMultiCam = 8u;
+constexpr std::size_t kVisualizationMaxCameraTracks = 8;
 
 // Header offsets match dolly.visualization_wire. The caller checks its
 // seqlock, then passes precisely header + times + metadata + camera-path bytes.
@@ -23,6 +26,13 @@ constexpr std::uint32_t kVisualizationAbi = 5;
 // ABI5 (only a shot with camera cut strips) appends the cut-assembled camera
 // path after the edited camera's: flag bit 2 marks it, the last header word
 // holds its byte length.
+// ABI6 (only a multi-camera shot whose other cameras have keys) appends a
+// multi-camera tail instead: flag bit 3 marks it and the last header word
+// holds the whole tail's byte length. The tail is a VisualizationMultiCamHeader,
+// the master path (master_bytes, flag bit 2), then for every camera in
+// camera_mask its key times (cam_key_counts[id] doubles), its key sources
+// (cam_key_counts[id] bytes: 0 manual, 1 Attach) and its own compiled path
+// (cam_bytes[id]). Single-camera shots keep ABI 4 / 5 bytes exactly.
 #pragma pack(push, 1)
 struct VisualizationHeader {
     char magic[8];
@@ -34,6 +44,17 @@ struct VisualizationHeader {
 };
 #pragma pack(pop)
 static_assert(sizeof(VisualizationHeader) == kVisualizationHeaderBytes, "Viewer header layout");
+#pragma pack(push, 1)
+struct VisualizationMultiCamHeader {
+    std::uint32_t master_bytes;      // 0 without cut strips (matches flag bit 2)
+    std::uint32_t active_cam_id;     // the edited camera (its path is the main path)
+    std::uint32_t camera_mask;       // cameras with a compiled path below (never the active one)
+    std::uint32_t reserved;          // 0
+    std::uint32_t cam_bytes[8];      // each camera's path bytes (0 when absent / active)
+    std::uint32_t cam_key_counts[8]; // authored keys per camera (the active one's too)
+};
+#pragma pack(pop)
+static_assert(sizeof(VisualizationMultiCamHeader) == 80, "ABI 6 multicam header");
 
 // Validates a DLYVIS01 header (ABI 1..kVisualizationAbi) and computes the total
 // packet size in bytes (including ABI 5's trailing master camera path).
@@ -82,6 +103,22 @@ public:
         return has_master_ && !solo ? evaluate_master(time, out, lens_scale)
                                     : evaluate_pose(time, out, lens_scale);
     }
+    // ABI 6: another camera (Cam A..H) of a multi-camera shot, evaluated like
+    // evaluate_pose (clamped to its own key range). The edited camera is
+    // evaluate_pose; has_camera_track is false for it and for keyless cameras.
+    bool has_camera_track(std::uint32_t cam_id) const noexcept {
+        return cam_id < kVisualizationMaxCameraTracks && (track_mask_ >> cam_id & 1u);
+    }
+    bool evaluate_camera_track(std::uint32_t cam_id, double time, CameraPose& out,
+                               double* lens_scale = nullptr) const noexcept;
+    // That camera's authored key times (empty when it has no track).
+    const std::vector<double>& camera_track_key_times(std::uint32_t cam_id) const noexcept;
+    // That camera's per-key source (0 manual, 1 Attach), parallel to its key
+    // times (empty when it has no track).
+    const std::vector<std::uint32_t>& camera_track_key_sources(std::uint32_t cam_id) const noexcept;
+    // The edited camera's id (ABI 6; 0 for an older or single-camera packet).
+    std::uint32_t active_camera_id() const noexcept { return active_camera_id_; }
+    bool multicam() const noexcept { return track_mask_ != 0; }
     const std::vector<CameraPose>& points() const noexcept { return points_; }
     const std::vector<double>& point_times() const noexcept { return point_times_; }
     // Every authored key, independent of the world-guide marker budget.
@@ -111,6 +148,11 @@ private:
     NativePath path_;
     NativePath master_;
     bool has_master_ = false;
+    std::array<NativePath, kVisualizationMaxCameraTracks> tracks_{};
+    std::array<std::vector<double>, kVisualizationMaxCameraTracks> track_times_{};
+    std::array<std::vector<std::uint32_t>, kVisualizationMaxCameraTracks> track_sources_{};
+    std::uint32_t track_mask_ = 0;
+    std::uint32_t active_camera_id_ = 0;
 };
 
 // Full-shot graph actions use viewer metadata rather than weakening the

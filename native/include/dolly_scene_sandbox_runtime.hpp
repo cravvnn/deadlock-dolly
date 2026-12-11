@@ -229,6 +229,10 @@ void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[
 // override (one live IK gesture at a time); clear_ik_drag_override() ends it.
 void set_ik_pelvis_drag_override(std::uint32_t uid, float pelvis_z) noexcept;
 void clear_ik_drag_override() noexcept;
+// Overlay thread: a hash of every active live drag override above (prop and
+// light gizmo, bone ring, IK limb and pelvis). It changes on every frame a
+// dragged value moves, so a preview of the scene can recapture mid-drag.
+std::uint64_t live_drag_fingerprint() noexcept;
 
 // Overlay thread: the Scene drawer tile drag's live 3D preview. One model
 // (`model_path`, a stock "models/.../x.vmdl_c" path) follows the drop point

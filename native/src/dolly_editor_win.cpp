@@ -33,6 +33,8 @@
 #include "dolly_visualization_runtime.hpp"
 #include "dolly_prop_runtime.hpp"
 #include "dolly_seqlock_win.hpp"
+#include "dolly_boundless_look.hpp"
+#include "dolly_camera_pip.hpp"
 namespace dolly {
 // dolly_anim_panel.cpp (dolly_anim_keys.hpp): commit the Anim clock as the
 // editor playhead before a keyable edit or a Stage capture.
@@ -66,6 +68,14 @@ std::atomic<bool> gLevelViewRequest{false};
 std::mutex gOrbitMutex;
 OrbitStep gOrbitPending{};
 bool gOrbitHas = false;
+// Camera-preview PiP Jump / Swap: one pending live-pose jump (same frame
+// rules as the orbit step; the latest request wins).
+std::mutex gPipJumpMutex;
+CameraPose gPipJumpPose{};
+double gPipJumpLens = 0.0;
+bool gPipJumpHas = false;
+// Boundless RMB mouse-look; its OS work runs only on the game window thread.
+boundless_look::Controller gBoundlessLook;
 std::shared_ptr<const EditorObjectConfig> gObjectConfig;
 std::uint32_t gPropProbeSequence = 0;  // last consumed prop-probe request sequence
 std::shared_ptr<const EditorCameraList> gCameraList;
@@ -288,6 +298,9 @@ bool cursor_mode(EditorOwner owner) noexcept {
             }
             if (applied)
                 gCursorClipped = true;
+        } else if (gBoundlessLook.engaged() && owner == EditorOwner::Panel) {
+            // The window thread owns the clip while a boundless look is held.
+            applied = true;
         } else {
             applied = gClipCursor(nullptr) != FALSE;
             if (applied)
@@ -772,6 +785,24 @@ void framing_wheel(long units) noexcept {
         previous, std::clamp<long>(previous + units, -12000, 12000))) {
     }
 }
+bool on_game_window_thread() noexcept {
+    HWND window = gWindow.load();
+    return window && GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId();
+}
+// The screen point of a right-button press (client coordinates in lparam,
+// or the OS cursor for a raw-only press): the boundless look's anchor.
+void note_boundless_press(HWND window, LPARAM lparam, bool from_message) noexcept {
+    POINT at{};
+    if (from_message) {
+        at.x = static_cast<short>(LOWORD(lparam));
+        at.y = static_cast<short>(HIWORD(lparam));
+        if (!ClientToScreen(window, &at))
+            return;
+    } else if (!GetCursorPos(&at)) {
+        return;
+    }
+    gBoundlessLook.note_press({long(at.x), long(at.y)});
+}
 void process_raw(RAWINPUT* raw, bool suppress) noexcept {
     if (!raw)
         return;
@@ -790,6 +821,22 @@ void process_raw(RAWINPUT* raw, bool suppress) noexcept {
                 gMouseY.fetch_add(clamp(m.lLastY));
                 if (m.lLastX || m.lLastY)
                     ++gAcceptedMotionPackets;
+            }
+            // Panel: relative counts feed the boundless RMB look (ignored
+            // unless it is engaged); absolute pointers (tablets, remote
+            // desktop) never park the cursor.
+            if (gOwner.load() == EditorOwner::Panel && !gGameMenu.load() &&
+                !reshade_overlay_open() && !(m.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+                // A raw-only right press anchors at the cursor it happened on.
+                if ((m.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN) && !gBoundlessLook.engaged())
+                    note_boundless_press(gWindow.load(), 0, false);
+                if ((m.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP) && !gBoundlessLook.engaged())
+                    gBoundlessLook.note_button_up();
+                // Engage first, so the packet that arrives as the look is
+                // granted already turns the camera.
+                if (gBoundlessLook.wanted() && !gBoundlessLook.engaged() && on_game_window_thread())
+                    editor_boundless_look_window_tick(WM_INPUT);
+                gBoundlessLook.add_raw(m.lLastX, m.lLastY);
             }
             const USHORT downs[] = {RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN,
                                     RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_BUTTON_4_DOWN,
@@ -888,11 +935,40 @@ BOOL WINAPI set_cursor_pos_hook(int x, int y) {
     return gSetCursorPos(x, y);
 }
 BOOL WINAPI clip_cursor_hook(const RECT* rect) {
+    // The game must not unclip a held boundless look (its rect stays). The
+    // rect is read under the controller's lock and is never empty.
+    boundless_look::Rect held{};
+    if (gOwner.load() == EditorOwner::Panel && gBoundlessLook.active_clip(held)) {
+        const RECT keep{LONG(held.left), LONG(held.top), LONG(held.right), LONG(held.bottom)};
+        return gClipCursor(&keep);
+    }
     if (owns_input() && gOwner.load() == EditorOwner::Panel)
         return gClipCursor(nullptr);
     if (rect && gGameMenu.load())
         gGameMenuGameClip = true;  // diagnostic: the game recaptured the mouse
     return gClipCursor(rect);
+}
+// Window thread only: carry out one boundless-look decision.
+void apply_boundless_actions(const boundless_look::WindowActions& actions,
+                             bool warp = true) noexcept {
+    if (actions.clip && gClipCursor && !actions.clip_rect.empty()) {
+        const RECT clip{LONG(actions.clip_rect.left), LONG(actions.clip_rect.top),
+                        LONG(actions.clip_rect.right), LONG(actions.clip_rect.bottom)};
+        gClipCursor(&clip);
+        // Close the narrow window where another thread force-released between
+        // tick() and gClipCursor(&clip).
+        if (!gBoundlessLook.engaged())
+            gClipCursor(nullptr);
+    }
+    if (actions.unclip && gClipCursor)
+        gClipCursor(nullptr);
+    if (warp && actions.warp && gSetCursorPos)
+        gSetCursorPos(int(actions.warp_to.x), int(actions.warp_to.y));
+    if (actions.released_now)
+        ++gCursorRefresh; // the worker re-applies the owner's own clip (Flight)
+}
+void release_boundless_look() noexcept {
+    apply_boundless_actions(gBoundlessLook.release());
 }
 } // namespace
 bool editor_stage_mode() noexcept {
@@ -1185,6 +1261,93 @@ bool editor_apply_orbit_view(CameraPose& pose) noexcept {
         return false;
     return orbit_apply(pose, step);
 }
+bool editor_request_pip_jump(const CameraPose& pose, double lens_scale) noexcept {
+    for (double value : pose)
+        if (!std::isfinite(value))
+            return false;
+    if (std::abs(pose[0]) > 1e8 || std::abs(pose[1]) > 1e8 || std::abs(pose[2]) > 1e8 ||
+        pose[6] < camera_pip::kMinFraming || pose[6] > camera_pip::kMaxFraming ||
+        !std::isfinite(lens_scale) || lens_scale < 0 || lens_scale > 100)
+        return false;
+    const auto state = editor_snapshot();
+    if (!state.enabled || !state.ready || !state.manual_active || state.playing || state.busy ||
+        state.attach_preview || state.bone_picker || state.object_picker ||
+        state.owner != EditorOwner::Panel ||
+        editor_recording_locks_cameras(editor_recording_status().state))
+        return false;
+    // The main viewport takes the preview camera: it is no longer the Anim lock.
+    gAnimCameraLock.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(gPipJumpMutex);
+    gPipJumpPose = pose;
+    gPipJumpLens = lens_scale;
+    gPipJumpHas = true;
+    return true;
+}
+bool editor_apply_pip_jump(CameraPose& pose, double& lens_scale) noexcept {
+    CameraPose target{};
+    double lens = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(gPipJumpMutex);
+        if (!gPipJumpHas)
+            return false;
+        target = gPipJumpPose;
+        lens = gPipJumpLens;
+        gPipJumpHas = false;
+    }
+    // Only the live manual pose moves, exactly like an orbit step.
+    if (!gConnected.load() || gOwner.load() != EditorOwner::Panel)
+        return false;
+    pose = target;
+    lens_scale = lens;
+    return true;
+}
+void editor_set_boundless_rmb_look(bool on) noexcept {
+    // Withdrawn while held (Escape with RMB still down, a mode switch): wake
+    // the window thread so the cursor unclips now, not at the next mouse event.
+    if (gBoundlessLook.request(on)) {
+        HWND window = gWindow.load();
+        if (window)
+            PostMessageW(window, WM_NULL, 0, 0);
+    }
+}
+bool editor_force_release_boundless_rmb_look() noexcept {
+    const auto actions = gBoundlessLook.force_release();
+    // ClipCursor is process-wide: unclip from any thread. Only the window
+    // thread puts the cursor back at its anchor.
+    if (actions.unclip && gClipCursor)
+        gClipCursor(nullptr);
+    boundless_look::WindowActions rest = actions;
+    rest.unclip = false;
+    apply_boundless_actions(rest, on_game_window_thread());
+    return actions.released_now;
+}
+bool editor_consume_boundless_look_delta(double& dx, double& dy) noexcept {
+    return gBoundlessLook.consume(dx, dy);
+}
+bool editor_boundless_look_engaged() noexcept {
+    return gBoundlessLook.engaged();
+}
+bool editor_boundless_look_window_tick(unsigned message) noexcept {
+    HWND window = gWindow.load();
+    if (!window)
+        return false;
+    if (!gBoundlessLook.wanted() && !gBoundlessLook.engaged())
+        return false;
+    const bool allowed = configured() && focused() && gOwner.load() == EditorOwner::Panel &&
+                         !gGameMenu.load() && !reshade_overlay_open() && (gViewFlags.load() & 1);
+    POINT cursor{};
+    RECT client{};
+    POINT origin{};
+    boundless_look::Rect area{};
+    if (GetCursorPos(&cursor) && GetClientRect(window, &client) && ClientToScreen(window, &origin))
+        area = {long(client.left + origin.x), long(client.top + origin.y),
+                long(client.right + origin.x), long(client.bottom + origin.y)};
+    // The logical right button (swapped buttons included) as the window saw it.
+    const bool rmb = gKeys[VK_RBUTTON].load(std::memory_order_relaxed);
+    const auto actions = gBoundlessLook.tick(rmb, allowed, {long(cursor.x), long(cursor.y)}, area);
+    apply_boundless_actions(actions);
+    return message == WM_MOUSEMOVE && gBoundlessLook.drop_mouse_move();
+}
 void editor_set_anim_camera_lock(bool locked) noexcept {
     gAnimCameraLock.store(locked && gOwner.load() == EditorOwner::Panel,
                           std::memory_order_release);
@@ -1458,6 +1621,13 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::CollabCommand &&
         (!pose_override || !valid_collab_command(value, *pose_override)))
         return false;
+    // Camera-preview PiP aim / FOV edit: a well-formed payload on a ready,
+    // paused panel camera (never while playing, busy or in a picker).
+    if (action == EditorAction::PipCameraEdit &&
+        (!pose_override || !camera_pip::valid_pip_camera_edit(value, *pose_override) ||
+         !state.ready || state.playing || state.busy || state.bone_picker ||
+         state.object_picker || state.owner != EditorOwner::Panel))
+        return false;
     const bool camera_mutation =
         action == EditorAction::Capture || action == EditorAction::Replace ||
         action == EditorAction::ResetCameraPath || action == EditorAction::ClearCameraPath ||
@@ -1469,7 +1639,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SeekCamera ||
         (action >= EditorAction::SetAttachTarget && action <= EditorAction::AttachReset) ||
         action == EditorAction::AttachSnap || action == EditorAction::SetAttachBone ||
-        action == EditorAction::SetSourceBlend || action == EditorAction::SetAttachVerticalAimLock;
+        action == EditorAction::SetSourceBlend || action == EditorAction::SetAttachVerticalAimLock ||
+        action == EditorAction::PipCameraEdit;
     if ((camera_mutation || preview_action) && editor_recording_locks_cameras(editor_recording_status().state))
         return false;
     if(clear_preview && (!pose_override || (*pose_override)[1]!=0 || (*pose_override)[2]!=0 ||
@@ -2666,7 +2837,17 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     result = 0;
     if (window != gWindow.load())
         return false;
+    if ((message == WM_CAPTURECHANGED && lparam != 0 &&
+         reinterpret_cast<HWND>(lparam) != window) ||
+        message == WM_ENTERSIZEMOVE || message == WM_ENTERMENULOOP) {
+        // Another window or modal loop took the mouse: force-release so a held
+        // look never stays clipped behind it or re-engages on the same message.
+        key_event(VK_RBUTTON, false);
+        editor_force_release_boundless_rmb_look();
+        return false;
+    }
     if (message == WM_KILLFOCUS || (message == WM_ACTIVATEAPP && !wparam)) {
+        release_boundless_look();
         gFocused = false;
         ++gCursorRefresh;
         reset_keys(true);
@@ -2726,9 +2907,13 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     case WM_RBUTTONDOWN:
         mousekey = VK_RBUTTON;
         down = true;
+        if (!gBoundlessLook.engaged())
+            note_boundless_press(window, lparam, true);
         break;
     case WM_RBUTTONUP:
         mousekey = VK_RBUTTON;
+        if (!gBoundlessLook.engaged())
+            gBoundlessLook.note_button_up();
         break;
     case WM_MBUTTONDOWN:
         mousekey = VK_MBUTTON;
@@ -3448,6 +3633,12 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gOrbitPending = OrbitStep{};
             gOrbitHas = false;
         }
+        {
+            std::lock_guard<std::mutex> lock(gPipJumpMutex);
+            gPipJumpHas = false;
+        }
+        // A lost editor connection must never leave the cursor clipped.
+        editor_force_release_boundless_rmb_look();
         std::atomic_store(&gObjectConfig, std::shared_ptr<const EditorObjectConfig>{});
         std::atomic_store(&gCameraList, std::shared_ptr<const EditorCameraList>{});
         if (!gSceneSandboxCleared) {

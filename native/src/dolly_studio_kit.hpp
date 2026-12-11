@@ -164,6 +164,7 @@ enum class Ico {
     Close, Plus, ChevronUp, ChevronDown, Search, Eye, EyeOff,
     Prop, Light, Hero, Plume, Outliner, Play, Pause, Drop, Classic,
     Dock, Focus, Save, Library, Deselect, Settings, People, Copy, Jump, Leave,
+    Monitor, Refresh, Grid, Swap,
 };
 
 void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0f) {
@@ -284,6 +285,23 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
         break;
     case Ico::Leave:
         svg("M 9.8 2.8 L 3.2 2.8 L 3.2 13.2 L 9.8 13.2 M 7 8 L 14 8 M 11.4 5.4 L 14 8 L 11.4 10.6");
+        break;
+    case Ico::Monitor:
+        // A screen with an inset picture: the camera-preview PiP.
+        svg("M 1.8 3.2 L 14.2 3.2 L 14.2 12.2 L 1.8 12.2 Z M 6 14.2 L 10 14.2");
+        dl->AddRectFilled(at(8.6f, 7.2f), at(12.6f, 10.6f), col, .6f * u);
+        break;
+    case Ico::Refresh:
+        svg("M 12.9 6.2 C 12.2 4 10.3 2.7 8 2.7 C 5.1 2.7 2.7 5.1 2.7 8 C 2.7 10.9 5.1 13.3 8 13.3 "
+            "C 10.3 13.3 12.2 11.9 12.9 9.8 M 13.3 2.9 L 13.1 6.4 L 9.7 6.1");
+        break;
+    case Ico::Grid:
+        svg("M 2.4 2.4 L 13.6 2.4 L 13.6 13.6 L 2.4 13.6 Z M 6.13 2.4 L 6.13 13.6 "
+            "M 9.87 2.4 L 9.87 13.6 M 2.4 6.13 L 13.6 6.13 M 2.4 9.87 L 13.6 9.87");
+        break;
+    case Ico::Swap:
+        svg("M 2.6 5.4 L 13 5.4 M 10.4 2.8 L 13 5.4 L 10.4 8 M 13.4 10.6 L 3 10.6 "
+            "M 5.6 8 L 3 10.6 L 5.6 13.2");
         break;
     case Ico::Settings: {
         dl->AddCircle(at(8, 8), 2.1f * u, col, 20, th);

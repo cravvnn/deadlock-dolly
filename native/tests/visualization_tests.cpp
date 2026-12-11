@@ -610,7 +610,133 @@ void test_master_contract() {
     require(!header_ok(old, expected), "Runtime header check accepted ABI 4 reserved master bytes");
     require(!header_ok(old_flag, expected), "Runtime header check accepted ABI 4 master flag");
 }
+// ABI 6: a multi-camera shot appends a tail with the other cameras' own
+// compiled paths and key times (the camera-preview PiP's Cam A..H sources).
+void test_multicam_contract() {
+    const auto base = tangent_packet();
+    std::uint32_t count = 0, base_flags = 0;
+    std::memcpy(&count, base.data() + 24, 4);
+    std::memcpy(&base_flags, base.data() + 56, 4);
+    const auto five = packet(5);
+    const std::vector<unsigned char> track(five.begin() + 64 + 5 * 8, five.end());
+    // Key sources of the secondary camera's five keys (0 manual, 1 Attach).
+    const unsigned char manual_sources[5] = {0, 0, 0, 0, 0};
+    const auto build = [&](bool with_master, std::uint32_t active, std::uint32_t mask_cam,
+                           const unsigned char* sources = nullptr) {
+        if (!sources)
+            sources = manual_sources;
+        std::vector<unsigned char> tail;
+        u32(tail, with_master ? std::uint32_t(track.size()) : 0u); // master_bytes
+        u32(tail, active);
+        u32(tail, 1u << mask_cam);
+        u32(tail, 0);
+        for (std::uint32_t id = 0; id < 8; ++id)
+            u32(tail, id == mask_cam ? std::uint32_t(track.size()) : 0u);
+        for (std::uint32_t id = 0; id < 8; ++id)
+            u32(tail, id == active ? count : id == mask_cam ? 5u : 0u);
+        if (with_master)
+            tail.insert(tail.end(), track.begin(), track.end());
+        for (unsigned k = 0; k < 5; ++k)
+            number(tail, double(k));
+        tail.insert(tail.end(), sources, sources + 5);
+        tail.insert(tail.end(), track.begin(), track.end());
+        auto bytes = base;
+        change_u32(bytes, 12, 6);
+        change_u32(bytes, 56, base_flags | 8u | (with_master ? 4u : 0u));
+        change_u32(bytes, 60, std::uint32_t(tail.size()));
+        bytes.insert(bytes.end(), tail.begin(), tail.end());
+        return bytes;
+    };
+    std::string error;
+    dolly::VisualizationPath path;
+    const auto bytes = build(false, 0, 2);
+    require(path.load(bytes.data(), bytes.size(), error) && path.multicam() &&
+                !path.has_master() && path.active_camera_id() == 0,
+            "ABI6 multi-camera packet rejected");
+    dolly::CameraPose pose{}, edited{};
+    require(path.has_camera_track(2) && !path.has_camera_track(0) && !path.has_camera_track(1) &&
+                path.evaluate_camera_track(2, 3.5, pose) && close(pose[0], 135),
+            "A camera track evaluated off its own path");
+    require(path.evaluate_camera_track(2, 99.0, pose) && close(pose[0], 140),
+            "A camera track did not clamp to its own key range");
+    require(!path.evaluate_camera_track(1, 1.0, pose) && !path.evaluate_camera_track(9, 1.0, pose),
+            "A missing camera track evaluated");
+    require(path.camera_track_key_times(2).size() == 5 &&
+                close(path.camera_track_key_times(2).back(), 4.0) &&
+                path.camera_track_key_times(1).empty() && path.camera_track_key_times(42).empty(),
+            "Camera track key times are wrong");
+    require(path.evaluate_pose(1.0, edited) && path.graph_keys().size() == count,
+            "The multi-camera tail changed the edited camera");
+    // With the cut-assembled master inside the tail.
+    const auto mastered = build(true, 0, 2);
+    require(path.load(mastered.data(), mastered.size(), error) && path.has_master() &&
+                path.evaluate_master(3.5, pose) && close(pose[0], 135) && path.has_camera_track(2),
+            "ABI6 master camera rejected");
+    // The runtime header reader sizes ABI 6 packets from the tail length.
+    auto header_ok = [](const std::vector<unsigned char>& pkt, std::size_t& out) {
+        dolly::VisualizationHeader hdr{};
+        std::memcpy(&hdr, pkt.data(), sizeof(hdr));
+        return dolly::visualization_header_packet_bytes(hdr, out);
+    };
+    std::size_t expected = 0;
+    require(header_ok(bytes, expected) && expected == bytes.size() &&
+                header_ok(mastered, expected) && expected == mastered.size(),
+            "Runtime header check rejected a valid ABI 6 packet");
+    // Malformed tails fail closed.
+    const auto active_in_mask = build(false, 2, 2);
+    require(!path.load(active_in_mask.data(), active_in_mask.size(), error),
+            "The edited camera rode in the camera mask");
+    auto no_flag = bytes;
+    change_u32(no_flag, 56, base_flags);
+    require(!path.load(no_flag.data(), no_flag.size(), error), "Multi-camera tail without its flag accepted");
+    require(!header_ok(no_flag, expected), "Runtime header check accepted a flagless tail");
+    auto short_tail = bytes;
+    short_tail.resize(short_tail.size() - 8);
+    require(!path.load(short_tail.data(), short_tail.size(), error), "Truncated multi-camera tail accepted");
+    auto wrong_count = bytes;
+    const std::size_t tail_at = base.size();
+    change_u32(wrong_count, tail_at + 48, count + 1); // cam_key_counts[0]
+    require(!path.load(wrong_count.data(), wrong_count.size(), error),
+            "The edited camera's key count disagreed with the packet");
+    auto wrong_times = bytes;
+    change_number(wrong_times, tail_at + 80 + 4 * 8, 7.0); // last key time != path end
+    require(!path.load(wrong_times.data(), wrong_times.size(), error),
+            "Track key times that disagree with the path were accepted");
+    auto unsorted = bytes;
+    change_number(unsorted, tail_at + 80 + 1 * 8, 0.0);
+    require(!path.load(unsorted.data(), unsorted.size(), error), "Unsorted track key times accepted");
+    auto old = bytes;
+    change_u32(old, 12, 5);
+    require(!path.load(old.data(), old.size(), error), "ABI5 accepted the multi-camera flag");
+    // Secondary-camera key sources: Attach keys of Cam B..H are known up
+    // front (the PiP refuses their edits before sending anything).
+    require(path.load(bytes.data(), bytes.size(), error) &&
+                path.camera_track_key_sources(2).size() == 5 &&
+                path.camera_track_key_sources(2)[0] == 0 &&
+                path.camera_track_key_sources(1).empty() &&
+                path.camera_track_key_sources(42).empty(),
+            "Manual secondary key sources were not decoded");
+    const unsigned char attach_sources[5] = {0, 1, 1, 0, 0};
+    const auto attached = build(false, 0, 2, attach_sources);
+    require(path.load(attached.data(), attached.size(), error) &&
+                path.camera_track_key_sources(2).size() == 5 &&
+                path.camera_track_key_sources(2)[1] == 1 &&
+                path.camera_track_key_sources(2)[2] == 1 &&
+                path.camera_track_key_sources(2)[3] == 0,
+            "Attach secondary key sources were not decoded");
+    const unsigned char bad_sources[5] = {0, 2, 0, 0, 0};
+    const auto bad = build(false, 0, 2, bad_sources);
+    require(!path.load(bad.data(), bad.size(), error),
+            "An out-of-range secondary key source was accepted");
+    auto missing_sources = bytes;
+    missing_sources.erase(missing_sources.begin() + std::ptrdiff_t(tail_at + 80 + 5 * 8),
+                          missing_sources.begin() + std::ptrdiff_t(tail_at + 80 + 5 * 8 + 5));
+    change_u32(missing_sources, 60, std::uint32_t(missing_sources.size() - tail_at));
+    require(!path.load(missing_sources.data(), missing_sources.size(), error),
+            "A tail without its key sources was accepted");
+}
 void self_test() {
+    test_multicam_contract();
     test_master_contract();
     test_evaluate_pose();
     test_split_camera_intervals();

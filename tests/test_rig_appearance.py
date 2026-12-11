@@ -439,15 +439,15 @@ class AppearanceDispatchTests(unittest.TestCase):
     def test_actions_are_appended_after_limb_ik(self):
         self.assertEqual(editor_wire.SANDBOX_APPEARANCE_ACTIONS,
                          ("scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_prop"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-67:-65], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-68:-66], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigMeshGroups) == 178", header)
         self.assertIn("SceneSandboxRigProp) == 179", header)
         # The Anim timeline (180..183) follows the appearance actions.
-        self.assertIn("kEditorActionLast) == 244", header)
+        self.assertIn("kEditorActionLast) == 245", header)
         wire_doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(
             encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 244", wire_doc)
+        self.assertIn("kEditorActionLast) == 245", wire_doc)
 
     def test_bodygroups_set_and_reset_with_undo(self):
         app = self.make_app()
@@ -520,7 +520,7 @@ class AppearanceDispatchTests(unittest.TestCase):
 
     def test_attachment_action_is_appended_last(self):
         self.assertEqual(editor_wire.SANDBOX_ATTACH_ACTIONS, ("scene_sandbox_attach",))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-51], "scene_sandbox_attach")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-52], "scene_sandbox_attach")
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxAttach) == 194", header)
 

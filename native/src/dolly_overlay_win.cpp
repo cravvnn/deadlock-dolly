@@ -18,12 +18,16 @@
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_post_fx_runtime.hpp"
+#include "dolly_camera_pip.hpp"
+#include "dolly_camera_pip_runtime.hpp"
 #include "dolly_retry_backoff.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_cut_thumbs.hpp"
 #include "dolly_rail_kit.hpp"
 #include "MinHook.h"
 #include <d3d11_1.h>
+// After the rail kit: the D3D / WRL headers define Windows' `small` macro.
+#include "dolly_camera_pip_dx11.hpp"
 #include <dxgi.h>
 #include <algorithm>
 #include <atomic>
@@ -95,6 +99,56 @@ ID3D11DeviceContext* immediate = nullptr;
 ID3D11DeviceContext1* context1 = nullptr;
 ID3DDeviceContextState* overlay_state = nullptr;
 ID3D11RenderTargetView* target = nullptr;
+// ---- Camera-preview PiP (B-16): render-lock-owned ----
+// Present drives the burst state machine and the smart-live scheduler from
+// the request the panel drew on the previous frame; the view callback
+// (bridge_win.cpp) renders the preview camera for the hidden burst frames.
+camera_pip::PipScheduleConfig pip_schedule_config() noexcept {
+    char settle[16]{}, restore[16]{};
+    const DWORD settle_n = GetEnvironmentVariableA("DOLLY_PIP_SETTLE_FRAMES", settle, sizeof(settle));
+    const DWORD restore_n =
+        GetEnvironmentVariableA("DOLLY_PIP_RESTORE_FRAMES", restore, sizeof(restore));
+    return camera_pip::with_frame_overrides(camera_pip::PipScheduleConfig{},
+                                            settle_n && settle_n < sizeof(settle) ? settle : nullptr,
+                                            restore_n && restore_n < sizeof(restore) ? restore
+                                                                                    : nullptr);
+}
+::pip_dx11::Resources pip_resources;
+camera_pip::PipBurstMachine pip_machine;
+camera_pip::PipDirtyScheduler pip_scheduler{pip_schedule_config()};
+// The target a running burst renders, latched when it arms.
+camera_pip::BurstTargetLatch<camera_pip::PipCameraTarget> pip_latch;
+bool pip_texture_ready = false;
+// The panel drew the PiP window on the previous ImGui frame (its request is fresh).
+bool pip_drawn = false;
+double pip_now_ms() noexcept {
+    static const auto start = std::chrono::steady_clock::now();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+        .count();
+}
+// Drop any burst (the view callback returns to the main camera on its next
+// view) and, optionally, every PiP texture.
+void pip_abort_burst(bool release_textures) noexcept {
+    pip_latch.clear();
+    if (pip_machine.reset()) {
+        camera_pip::note_abort();
+        pip_scheduler.note_burst_end(pip_now_ms());
+    } else {
+        camera_pip::clear_target();
+    }
+    if (release_textures) {
+        pip_resources.release_textures();
+        pip_texture_ready = false;
+    }
+}
+// Drop the full-resolution PiP copies (the frozen main frame, the capture
+// source and the weather pass's own colour / depth); the output survives.
+void pip_reclaim_transient() noexcept {
+    if (pip_resources.transient_bytes())
+        pip_resources.release_transient();
+    if (weather_runtime::pip_surface_bytes())
+        weather_runtime::reclaim_pip_surfaces();
+}
 ID3D11Texture2D* picker_portrait_texture = nullptr;
 ID3D11ShaderResourceView* picker_portrait_view = nullptr;
 ID3D11ShaderResourceView* rail_background_view = nullptr;
@@ -338,6 +392,13 @@ void release_device() noexcept {
     weather_runtime::release();
     lens_rain_runtime::release();
     post_fx_runtime::release();
+    pip_abort_burst(true);
+    pip_resources.release();
+    pip_drawn = false;
+    panel_ui.cancel_pip_interaction();
+    panel_ui.set_pip_frame(0, 0, 0, false, 0);
+    // A held boundless look must never outlive the overlay: unclip now.
+    editor_force_release_boundless_rmb_look();
     if (device || imgui)
         diagnostic_releases.fetch_add(1, std::memory_order_relaxed);
     editor_overlay_available(false);
@@ -857,6 +918,8 @@ void suspend_media(IDXGISwapChain* chain) {
         return;
     reset_depth_lifecycle();
     video::reset_resources();
+    pip_abort_burst(true);
+    panel_ui.set_pip_frame(0, 0, 0, false, 0);
     reshade_set_enabled(false);
     if (context1 && overlay_state) {
         DeviceStateScope graphics_scope;
@@ -867,6 +930,23 @@ void suspend_media(IDXGISwapChain* chain) {
 }
 void render_overlay(IDXGISwapChain* chain) {
     const auto state = editor_snapshot();
+    // Boundless RMB look is wanted only while this frame's viewport fly or
+    // in-PiP aim holds RMB; every early return below drops it.
+    bool boundless_look = false;
+    struct LookRequest {
+        bool& on;
+        ~LookRequest() { editor_set_boundless_rmb_look(on); }
+    } look_request{boundless_look};
+    // A frame that returns before the PiP step below cannot restore the main
+    // frame: drop any burst so the view callback stops rendering the preview.
+    bool pip_stepped = false;
+    struct PipFrameGuard {
+        bool& stepped;
+        ~PipFrameGuard() {
+            if (!stepped && !pip_machine.idle())
+                pip_abort_burst(false);
+        }
+    } pip_guard{pip_stepped};
     // The scene overlay is the only owner of a sandbox gesture. Whenever it
     // will not be drawn this frame, release the gesture here so a drag
     // override and the chrome fade can never be stranded behind a skipped
@@ -879,6 +959,10 @@ void render_overlay(IDXGISwapChain* chain) {
         editor_panel_visible();
     if (!sandbox_drawn) {
         panel_ui.cancel_sandbox_interaction();
+        // The PiP's aim, wheel burst, window drag and menu end with it: a
+        // gesture stranded behind a picker, ReShade, playback or focus loss
+        // must never commit later.
+        panel_ui.cancel_pip_interaction();
         // Escape must keep its ordinary meaning while no gesture can exist.
         sandbox_interaction_active.store(false, std::memory_order_release);
         scene_transform_keys_mask.store(0, std::memory_order_release);
@@ -1014,14 +1098,39 @@ void render_overlay(IDXGISwapChain* chain) {
     }
     // Both optional effects and capture share this one real game Present.
     // Capture runs after effects but before either editor's UI or path guides.
+    // The clean frame also feeds the camera-preview PiP: a capture frame (the
+    // preview camera, effects and ReShade applied, no ReShade UI) or the
+    // same-view mirror is downsampled here.
+    struct CleanUser {
+        const depth::SceneFrame* sample = nullptr;
+        bool pip = false, pip_done = false, skip_video = false;
+        float pip_width = 0;
+    };
     const auto clean_frame = [](IDXGISwapChain* capture_chain, ID3D11Device* capture_device,
                                 ID3D11DeviceContext* capture_context, void* user) {
+        auto* clean = static_cast<CleanUser*>(user);
+        if (clean && clean->pip && !clean->pip_done && capture_chain) {
+            ID3D11Texture2D* buffer = nullptr;
+            if (SUCCEEDED(capture_chain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                                   reinterpret_cast<void**>(&buffer)))) {
+                D3D11_TEXTURE2D_DESC desc{};
+                buffer->GetDesc(&desc);
+                unsigned out_w = 0, out_h = 0;
+                camera_pip::pip_output_size(desc.Width, desc.Height, clean->pip_width, out_w,
+                                            out_h);
+                clean->pip_done =
+                    pip_resources.capture(capture_device, capture_context, buffer, out_w, out_h);
+                buffer->Release();
+            }
+        }
+        if (clean && clean->skip_video)
+            return;
         const auto editor = editor_snapshot();
         const auto snapshot = video::status();
         if (!media_session_active() ||
             !video::present_should_capture(snapshot.state, editor.focused))
             return;
-        const auto* sample = static_cast<const depth::SceneFrame*>(user);
+        const auto* sample = clean ? clean->sample : nullptr;
         // Prefer the native path clock this view just evaluated: it is the
         // authored frame time and not gated by the editor config round trip,
         // so separate layer takes start on the same frame.
@@ -1032,8 +1141,80 @@ void render_overlay(IDXGISwapChain* chain) {
         video::capture(capture_chain, capture_device, capture_context, sample, replay_time,
                        native_clock);
     };
+    // ---- Camera-preview PiP burst step (B-16) ----
+    const auto pip_req = panel_ui.pip_request();
+    const bool pip_fresh = pip_drawn;
+    pip_drawn = false;
+    const bool pip_open = panel_ui.pip_open();
+    const double pip_now = pip_now_ms();
+    // A recording (starting, recording or finalizing) owns the camera: no
+    // burst, and the full-size copies go at once.
+    const bool pip_recording = editor_recording_locks_cameras(video::status().state);
+    const bool pip_allowed = pip_open && pip_fresh && pip_req.visible && pip_req.capture_allowed &&
+                             pip_req.has_target && sandbox_drawn && !reshade_overlay_open() &&
+                             !reshade_overlay_pending() && !pip_recording;
+    auto pip_action = pip_machine.step(!pip_allowed, camera_pip::rendered_burst(),
+                                       camera_pip::rendered_frames(), camera_pip::main_frames());
+    pip_stepped = true;
+    bool pip_mirror = false;
+    if (pip_action.aborted || pip_action.finished) {
+        pip_scheduler.note_burst_end(pip_now);
+        pip_latch.clear();
+    }
+    const bool pip_playing_or_rec = pip_recording || state.playing;
+    if (pip_machine.idle() && !pip_action.restore_main) {
+        if (!pip_open) {
+            pip_texture_ready = false;
+            pip_scheduler.close();
+        } else {
+            if (panel_ui.take_pip_refresh())
+                pip_scheduler.request_manual_refresh();
+            camera_pip::SchedulerInput input{};
+            input.now_ms = pip_now;
+            input.open = true;
+            input.suspended = !pip_allowed;
+            input.main_fly_orbit = pip_req.main_fly_orbit;
+            input.main_drag = pip_req.main_drag;
+            input.pip_drag = pip_req.pip_drag;
+            // Effect settings recapture the preview too.
+            input.fingerprint = camera_pip::Fingerprint()
+                                    .add(pip_req.fingerprint)
+                                    .add(std::uint64_t(weather_runtime::settings_generation()))
+                                    .add(std::uint64_t(lens_rain_runtime::settings_generation()))
+                                    .add(std::uint64_t(post_fx_runtime::settings_generation()))
+                                    .add(std::uint64_t(reshade_enabled() ? 1 : 0))
+                                    .value();
+            bool start = false, reclaim = false;
+            const auto plan = pip_scheduler.update(input, start, reclaim);
+            if (reclaim)
+                pip_reclaim_transient();
+            if (start && pip_req.same_view) {
+                // The preview is the main view: downsample this frame directly.
+                pip_mirror = true;
+                pip_scheduler.note_burst_end(pip_now);
+            } else if (start && pip_machine.start(plan, camera_pip::rendered_frames(),
+                                                  camera_pip::main_frames())) {
+                // Every hidden frame of this burst renders this exact target.
+                pip_latch.arm(pip_machine.burst_id(), pip_req.target, pip_req.fingerprint);
+                // Arm now: this Present's finished main frame is the frozen copy.
+                const auto arm = pip_machine.step(false, camera_pip::rendered_burst(),
+                                                  camera_pip::rendered_frames(),
+                                                  camera_pip::main_frames());
+                pip_action.snapshot_main = arm.snapshot_main;
+            }
+        }
+    } else if (!pip_open) {
+        pip_texture_ready = false;
+        pip_scheduler.close();
+    }
+    if (!pip_action.restore_main)
+        pip_scheduler.note_live_main_frame();
+    // Hidden burst frames show the preview camera and are replaced by the
+    // frozen main frame below: their effects would be wasted work.
+    const bool pip_skip_effects = pip_action.skip_effects && !pip_action.capture;
+    const bool pip_capture = pip_action.capture;
     // Weather draws first so ReShade grades it and capture records it.
-    if (weather_runtime::wants_scene_depth()) {
+    if (!pip_skip_effects && weather_runtime::wants_scene_depth()) {
         const auto ed = editor_snapshot();
         if (ed.citadel_dof_available && ed.citadel_dof_enabled && ed.citadel_dof_focus > 10.0) {
             const float strength =
@@ -1043,17 +1224,20 @@ void render_overlay(IDXGISwapChain* chain) {
             weather_runtime::set_dof_optics(0.0f, 0.0f);
         }
         DeviceStateScope weather_scope;
-        weather_runtime::render(device, immediate, chain, target, scene_sample);
+        weather_runtime::RenderOptions weather_options{};
+        // A PiP frame never steps the wind or the main viewport's weather state.
+        weather_options.freeze_simulation = pip_capture;
+        weather_runtime::render(device, immediate, chain, target, scene_sample, weather_options);
     }
     // Lens rain sits on the glass, in front of the weather, before ReShade and capture.
-    if (lens_rain_runtime::wants_render()) {
+    if (!pip_skip_effects && lens_rain_runtime::wants_render()) {
         DeviceStateScope lens_scope;
-        lens_rain_runtime::render(device, immediate, target);
+        lens_rain_runtime::render(device, immediate, target, pip_capture);
     }
     // The Post-FX grade (B-14) after lens rain, so drops flare and take the grade;
     // before ReShade (a preset still stacks on top), capture (Color records it)
     // and the Kara overlay (drawers and guides are never graded or warped).
-    if (post_fx_runtime::wants_render()) {
+    if (!pip_skip_effects && post_fx_runtime::wants_render()) {
         const auto ed = editor_snapshot();
         const auto recording = video::status().state;
         // Warp moves pixels: while an export also records layers or depth, the
@@ -1063,9 +1247,18 @@ void render_overlay(IDXGISwapChain* chain) {
             (ed.video_layer_world || ed.video_layer_players || ed.video_layer_effects ||
              ed.video_layer_sky || ed.video_depth || video::wants_depth());
         DeviceStateScope post_fx_scope;
-        post_fx_runtime::render(device, immediate, target, layered_export);
+        // Lens warp uses the FOV the view callback really rendered.
+        const double rendered_fov = camera_pip::rendered_fov();
+        post_fx_runtime::render(device, immediate, target, layered_export, pip_capture,
+                                pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov)
+                                            : 0.0f);
     }
-    auto* frame_user = const_cast<depth::SceneFrame*>(scene_sample);
+    CleanUser clean_user{};
+    clean_user.sample = scene_sample;
+    clean_user.pip = pip_capture || pip_mirror;
+    clean_user.skip_video = pip_action.restore_main;
+    clean_user.pip_width = pip_req.image_width;
+    auto* frame_user = &clean_user;
     bool effects_handled = false;
     // The Effects layer's alpha comes from the difference between its black and white
     // takes. ReShade shaders such as grading curves, grain or sharpening change the two
@@ -1075,6 +1268,9 @@ void render_overlay(IDXGISwapChain* chain) {
     if (plate == video::Plate::EffectsBlack || plate == video::Plate::EffectsWhite ||
         (plate == video::Plate::World && video::clean_world_plate())) {
         // clean_frame below records the ungraded frame.
+    } else if (pip_skip_effects) {
+        // A hidden PiP burst frame: the frozen main frame replaces it below.
+        effects_handled = true;
     } else if (reshade_enabled() || reshade_overlay_pending()) {
         // The manual ReShade API changes graphics state. Restore the exact
         // engine context before Dolly draws or the real Present continues.
@@ -1087,6 +1283,57 @@ void render_overlay(IDXGISwapChain* chain) {
     }
     if (!effects_handled)
         clean_frame(chain, device, immediate, frame_user);
+    // ---- Camera-preview PiP: freeze / restore the main frame, hand off the target ----
+    {
+        ID3D11Texture2D* buffer = nullptr;
+        if ((pip_action.snapshot_main || pip_action.restore_main) &&
+            FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))))
+            buffer = nullptr;
+        if (pip_action.snapshot_main &&
+            (!buffer || !pip_resources.snapshot(device, immediate, buffer))) {
+            // Without a frozen copy no hidden frame may be shown: never arm.
+            pip_machine.reset();
+            pip_latch.clear();
+            pip_scheduler.note_burst_end(pip_now);
+        }
+        if (pip_action.restore_main && buffer)
+            pip_resources.restore(immediate, buffer, target);
+        if (buffer)
+            buffer->Release();
+        // Reclaim closed / playback / recording PiP surfaces strictly after any
+        // pending restore_main has put the frozen main frame back on screen.
+        if (pip_machine.idle()) {
+            if (!pip_open) {
+                if (pip_resources.vram_bytes())
+                    pip_resources.release_textures();
+                if (weather_runtime::pip_surface_bytes())
+                    weather_runtime::reclaim_pip_surfaces();
+            } else if (pip_playing_or_rec) {
+                pip_reclaim_transient();
+            }
+        }
+        if (pip_machine.override_active()) {
+            // Re-publish the latched target, never the live request: the
+            // settle frames converge on the pose this burst captures. A
+            // request that moved meanwhile gets its own follow-up burst.
+            bool moved = false;
+            const auto* held = pip_latch.held(pip_machine.burst_id(), pip_req.fingerprint, moved);
+            auto pip_target = held ? *held : pip_req.target;
+            if (moved)
+                pip_scheduler.mark_dirty();
+            pip_target.burst_id = pip_machine.burst_id();
+            camera_pip::publish_target(pip_target);
+        } else {
+            camera_pip::clear_target();
+        }
+        if (clean_user.pip_done)
+            pip_texture_ready = true;
+        panel_ui.set_pip_frame(pip_texture_ready && pip_resources.has_frame()
+                                   ? reinterpret_cast<ImTextureID>(pip_resources.output())
+                                   : ImTextureID(0),
+                               pip_resources.output_width(), pip_resources.output_height(),
+                               pip_req.same_view, int(pip_machine.state()));
+    }
     if (reshade_overlay_open() || reshade_overlay_pending()) {
         panel_ui.cancel_position_graph();
         clear_pending_input();
@@ -1194,6 +1441,9 @@ void render_overlay(IDXGISwapChain* chain) {
             if (!state.playing)
                 panel_ui.draw_sandbox_scene(state);
             panel_ui.draw_rail(state, reinterpret_cast<ImTextureID>(rail_background_view));
+            // The camera-preview PiP floats above the rail and the viewport.
+            panel_ui.draw_camera_pip(state);
+            pip_drawn = panel_ui.pip_open();
             rail_drawers_open.store(
                 panel_ui.rail_drawers_open() || panel_ui.curve_gesture_active(),
                 std::memory_order_release);
@@ -1202,8 +1452,13 @@ void render_overlay(IDXGISwapChain* chain) {
     // The Escape handoff reads the gesture state one frame later, so publish it
     // before Render: only a live, visible scene gesture claims Escape.
     sandbox_interaction_active.store(
-        panel && sandbox_drawn && panel_ui.sandbox_interaction_active(),
+        panel && sandbox_drawn &&
+            (panel_ui.sandbox_interaction_active() || panel_ui.pip_interaction_active()),
         std::memory_order_release);
+    // Boundless RMB look for the viewport fly and the in-PiP aim (published by
+    // look_request when this function returns).
+    boundless_look = panel && sandbox_drawn &&
+                     (panel_ui.viewport_fly_hides_cursor() || panel_ui.pip_aim_active());
     const std::uint32_t scene_keys =
         (panel && sandbox_drawn && !state.playing ? panel_ui.sandbox_transform_keys_mask() : 0u) |
         (panel && !state.bone_picker && !state.object_picker
@@ -1237,7 +1492,8 @@ void render_overlay(IDXGISwapChain* chain) {
     // arming. The flight state is final for this frame here (release, Escape,
     // focus loss and a skipped viewport all clear it first), and the next
     // frame starts again from io.MouseDrawCursor = panel.
-    if (!overlay_draws_cursor(panel, sandbox_drawn, panel_ui.viewport_fly_hides_cursor())) {
+    if (!overlay_draws_cursor(panel, sandbox_drawn,
+                              panel_ui.viewport_fly_hides_cursor() || panel_ui.pip_aim_active())) {
         io.MouseDrawCursor = false;
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
     }
@@ -1321,6 +1577,9 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
             video::reset_resources();
             reshade_release_device();
             release_cut_thumbnails();
+            // The frozen copy no longer matches the back buffer.
+            pip_abort_burst(true);
+            panel_ui.set_pip_frame(0, 0, 0, false, 0);
             release_target();
         }
     }
@@ -1357,7 +1616,15 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
                             (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) ||
                             message == WM_SETFOCUS || message == WM_KILLFOCUS ||
                             message == WM_SETCURSOR;
-    if (window == game_window && ui_message && editor_panel_visible()) {
+    // Boundless RMB look: the cursor warps back to its anchor while the look
+    // is engaged; those synthetic moves never reach ImGui.
+    // A look still engaged after the overlay was disabled keeps ticking so
+    // its pending release drains on this thread.
+    const bool look_live = window == game_window && (enabled.load(std::memory_order_acquire) ||
+                                                     editor_boundless_look_engaged());
+    const bool look_move =
+        look_live && message == WM_MOUSEMOVE && editor_boundless_look_window_tick(message);
+    if (window == game_window && ui_message && editor_panel_visible() && !look_move) {
         std::unique_lock<std::recursive_mutex> lock(render_mutex, std::try_to_lock);
         if (lock.owns_lock() && imgui) {
             GuiContextScope scope(imgui);
@@ -1374,7 +1641,18 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
     if (enabled.load(std::memory_order_acquire) && window == game_window)
         consumed = editor_window_message(window, message, wparam, lparam, result);
+    // Engage / park / release the look on the game window thread (raw input,
+    // RMB, keys, focus changes and the posted wake all arrive here). Never
+    // re-tick on messages that explicitly force-released the look above.
+    const bool release_message =
+        message == WM_CAPTURECHANGED || message == WM_ENTERSIZEMOVE ||
+        message == WM_ENTERMENULOOP || message == WM_KILLFOCUS ||
+        (message == WM_ACTIVATEAPP && !wparam);
+    if (look_live && message != WM_MOUSEMOVE && !release_message)
+        editor_boundless_look_window_tick(message);
     if (message == WM_NCDESTROY) {
+        if (window == game_window)
+            editor_force_release_boundless_rmb_look();
         std::lock_guard<std::recursive_mutex> lock(render_mutex);
         if (window == game_window)
             release_device();
@@ -1574,6 +1852,9 @@ bool overlay_take_sandbox_cancel() noexcept {
 }
 void shutdown_overlay() noexcept {
     enabled = false;
+    // Unclip before taking the render lock: a stalled Present must not keep
+    // the cursor locked to the window.
+    editor_force_release_boundless_rmb_look();
     last_error = "In-game editor stopped.";
     try {
         std::lock_guard<std::recursive_mutex> lock(render_mutex);

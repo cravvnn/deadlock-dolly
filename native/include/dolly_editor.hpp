@@ -468,7 +468,15 @@ enum class EditorAction : std::uint32_t {
     //   243 SetVideoShutterSamples: value 1 (Off), 4, 8, 16 or 32.
     //   244 SetVideoShutterAngle: value 90, 180 or 360.
     SetVideoShutterSamples,
-    SetVideoShutterAngle
+    SetVideoShutterAngle,
+    // Camera-preview PiP (B-16), appended strictly after 244
+    // (editor_wire.PIP_ACTIONS). One undoable in-PiP aim / FOV edit of camera
+    // `value` (0..7): pose[0] op 0 edit key pose[1] (pose[6] its time), op 1
+    // insert a key at pose[1] s first (pose[6] 0); pose[2] dpitch, pose[3]
+    // dyaw (degrees), pose[4] framing factor (0 unchanged, else 0.25..4),
+    // pose[5] merge token (0 one step; a wheel burst shares one token).
+    // camera_pip::valid_pip_camera_edit checks the payload.
+    PipCameraEdit
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -625,8 +633,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimSpeed) == 242,
 static_assert(static_cast<std::uint32_t>(EditorAction::SetVideoShutterSamples) == 243 &&
                   static_cast<std::uint32_t>(EditorAction::SetVideoShutterAngle) == 244,
               "Stable motion blur action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SetVideoShutterAngle;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 244, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::PipCameraEdit) == 245,
+              "Camera PiP edit action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::PipCameraEdit;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 245, "Last editor action ID");
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
 //   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
@@ -901,6 +911,7 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SetLoopRange:
     case A::SetDemoMarker:
     case A::SceneAnimSpeed:
+    case A::PipCameraEdit:
         return true;
     default:
         return false;
@@ -1741,6 +1752,31 @@ bool editor_request_orbit(const OrbitStep& step) noexcept;
 // Camera owner: apply and clear the pending orbit step on the live manual pose
 // in the frame that renders it; false when none was pending.
 bool editor_apply_orbit_view(CameraPose& pose) noexcept;
+// Camera-preview PiP Jump / Swap (overlay thread): move the live paused
+// manual camera to `pose` (a captured `lens_scale` > 0 is re-fit onto the
+// pinned lens by the camera owner). Only the live pose changes: no saved
+// camera, project state or Undo entry. Refused unless the panel owns that
+// camera, like editor_request_orbit.
+bool editor_request_pip_jump(const CameraPose& pose, double lens_scale) noexcept;
+// Camera owner: apply and clear a pending jump in the frame that renders it.
+bool editor_apply_pip_jump(CameraPose& pose, double& lens_scale) noexcept;
+// Boundless RMB mouse-look (dolly_boundless_look.hpp). The overlay asks for
+// the look while an RMB viewport fly or an in-PiP aim drag is held; the
+// game's window thread clips and parks the hidden cursor and restores it to
+// the press point on release. consume returns false (use io.MousePos deltas)
+// unless relative raw-mouse counts drive the look.
+void editor_set_boundless_rmb_look(bool on) noexcept;
+bool editor_consume_boundless_look_delta(double& dx, double& dy) noexcept;
+bool editor_boundless_look_engaged() noexcept;
+// Any thread: withdraw the look and end it now, unclipping the cursor at once
+// (overlay disable, device loss, shutdown, a lost editor connection and the
+// window's destruction). The cursor returns to its anchor when called on the
+// game window thread. True when a held look was released.
+bool editor_force_release_boundless_rmb_look() noexcept;
+// Window thread, once per game-window message (`message` a Win32 message
+// id): engage, park or release the look. True when the message is a pointer
+// move the overlay must not see (the parked cursor's warp or drift).
+bool editor_boundless_look_window_tick(unsigned message) noexcept;
 // Anim dock Camera Lock: while set, the camera owner replaces the live paused
 // manual pose with the camera path evaluated at the Anim clock. Lock-free and
 // default off. Flight, leaving the panel, an orbit/pan/dolly step, level view,

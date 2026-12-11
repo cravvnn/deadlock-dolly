@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "dolly_visualization_runtime.hpp"
+#include "dolly_camera_pip_runtime.hpp"
 
 namespace dolly {
 namespace {
@@ -219,7 +220,10 @@ void visualization_worker_tick(const wchar_t* main_mapping_name, bool connected)
             name = std::move(requested);
         }
         const auto now = GetTickCount64();
-        if (sampled && now - sampled_at < 100)
+        // An open camera-preview PiP reflects camera commits 3x sooner; an
+        // unchanged packet costs one sequence compare.
+        const ULONGLONG interval = camera_pip::is_open() ? 33 : 100;
+        if (sampled && now - sampled_at < interval)
             return;
         sampled_at = now;
         sampled = true;

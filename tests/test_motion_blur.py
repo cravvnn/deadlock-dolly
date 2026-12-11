@@ -207,12 +207,14 @@ class WireTests(unittest.TestCase):
         self.assertEqual(editor_wire.SHUTTER_ACTIONS,
                          ("set_video_shutter_samples", "set_video_shutter_angle"))
         self.assertEqual(names[243:245], editor_wire.SHUTTER_ACTIONS)
-        self.assertEqual(editor_wire.LAST_ACTION, 244)
-        self.assertEqual(len(names), 245)
+        self.assertEqual(editor_wire.LAST_ACTION, 245)
+        # The camera-preview PiP edit (245) follows them.
+        self.assertEqual(names[245], "pip_camera_edit")
+        self.assertEqual(len(names), 246)
         header = EDITOR_HEADER.read_text(encoding="utf-8")
         self.assertIn("SetVideoShutterSamples) == 243", header)
         self.assertIn("SetVideoShutterAngle) == 244", header)
-        self.assertIn("kEditorActionLast) == 244", header)
+        self.assertIn("kEditorActionLast) == 245", header)
         self.assertIn("kEditorConfigShutterSamplesShift = 8", header)
         self.assertIn("kEditorConfigShutterAngleShift = 11", header)
 

@@ -901,7 +901,10 @@ native/include/dolly_atmosphere_dx11.hpp
 native/include/dolly_attach.hpp
 native/include/dolly_blocking_overlay.hpp
 native/include/dolly_bone_picker.hpp
+native/include/dolly_boundless_look.hpp
 native/include/dolly_camera_cuts.hpp
+native/include/dolly_camera_pip.hpp
+native/include/dolly_camera_pip_runtime.hpp
 native/include/dolly_capabilities.hpp
 native/include/dolly_capture_estimate.hpp
 native/include/dolly_capture_timing.hpp
@@ -1231,6 +1234,10 @@ native/src/dolly_attach.cpp
 native/src/dolly_attach_runtime.hpp
 native/src/dolly_bone_picker.cpp
 native/src/dolly_bone_picker_ui.cpp
+native/src/dolly_camera_pip_dx11.cpp
+native/src/dolly_camera_pip_dx11.hpp
+native/src/dolly_camera_pip_runtime_win.cpp
+native/src/dolly_camera_pip_ui.cpp
 native/src/dolly_cinema.cpp
 native/src/dolly_clip_browse.cpp
 native/src/dolly_clip_popup.cpp
@@ -1391,6 +1398,7 @@ native/tests/object_runtime_tests.cpp
 native/tests/overlay_smoke.cpp
 native/tests/path_tests.cpp
 native/tests/pattern_tests.cpp
+native/tests/pip_tests.cpp
 native/tests/player_capture_lifecycle_tests.cpp
 native/tests/player_draw_slots_tests.cpp
 native/tests/player_matte_pass_tests.cpp
@@ -1521,6 +1529,7 @@ tests/test_build_tooling.py
 tests/test_camera_blends.py
 tests/test_camera_cuts.py
 tests/test_camera_ease.py
+tests/test_camera_pip.py
 tests/test_camera_session_contracts.py
 tests/test_capture_boundaries.py
 tests/test_capture_completion.py

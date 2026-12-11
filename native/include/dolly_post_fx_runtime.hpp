@@ -44,8 +44,15 @@ bool wants_render() noexcept;
 // view, Color, and World without the clean plate). `layered_export` is true
 // while an export also records extra layers or depth: the lens warp is skipped
 // so the Color take stays aligned with them.
+// `is_pip_capture`: a camera-preview PiP frame (B-16): the film grain holds its
+// live frame counter (no extra step) and a `fov_override` above 1 degree is
+// the preview camera's horizontal FOV for the lens warp.
 void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
-            bool layered_export = false) noexcept;
+            bool layered_export = false, bool is_pip_capture = false,
+            float fov_override = 0.0f) noexcept;
+
+// Present thread: changes whenever the editor publishes new Post-FX settings.
+std::uint32_t settings_generation() noexcept;
 
 // Present thread, the recorder's resolve hook (video::set_resolve_hook): draws
 // only the film grain once on a resolved motion-blur frame (B-18), seeded by

@@ -825,6 +825,15 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
     // Camera cut strips: the cut-assembled camera on screen at this time.
     if (!path.evaluate_playback(time, pose, &lens, editor_anim_camera_solo()))
         return;
+    // An in-PiP aim / wheel edit of this camera previews on the frustum too.
+    if (pip_.open && (pip_.aim_active || pip_.wheel_active || pip_.awaiting)) {
+        const auto cuts = editor_camera_cuts_snapshot();
+        const std::uint32_t shown =
+            cuts ? camera_cuts::playback_camera(*cuts, time, editor_anim_camera_solo())
+                 : path.active_camera_id();
+        if (shown == pip_.edit.cam_id)
+            pip_preview_offset(pose);
+    }
     double matte = 0.0;
     if (editor_framing_grid_enabled()) {
         const auto guide = cinema::decode_framing_flags(editor_framing_grid_flags());

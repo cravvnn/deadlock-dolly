@@ -5,6 +5,8 @@
 #include "dolly_rig_pose.hpp"
 #include "dolly_visualization.hpp"
 #include "dolly_retry_backoff.hpp"
+#include "dolly_camera_pip.hpp"
+#include "dolly_camera_pip_runtime.hpp"
 #include "imgui.h"
 #include <memory>
 #include <set>
@@ -368,6 +370,74 @@ public:
     // True while RMB flight is live or armed (waiting on the manual handoff):
     // the overlay hides its cursor for exactly that span.
     bool viewport_fly_hides_cursor() const noexcept;
+    // ---- Camera-preview PiP monitor (B-16, dolly_camera_pip_ui.cpp) ----
+    // What the last drawn frame asks the next Present to capture.
+    struct PipFrameRequest {
+        int frame = -1;               // ImGui frame that produced it
+        bool open = false;            // the PiP is open (its textures may live)
+        bool visible = false;         // drawn this frame (hidden => suspended)
+        bool capture_allowed = false; // no suspend condition holds
+        bool has_target = false;      // a preview camera was evaluated
+        bool same_view = false;       // it is the main view (mirror fast path)
+        bool main_drag = false, pip_drag = false, main_fly_orbit = false;
+        std::uint64_t fingerprint = 0;
+        float image_width = 0;        // on-screen image width (px)
+        double fov = 0;               // its horizontal FOV
+        camera_pip::PipCameraTarget target{};
+    };
+    void draw_camera_pip(const EditorSnapshot& state);
+    bool pip_open() const noexcept { return pip_.open; }
+    void set_pip_open(bool open) noexcept;
+    void toggle_pip() noexcept { set_pip_open(!pip_.open); }
+    // The PiP window's last drawn rect (screen px; empty while hidden).
+    ImVec4 pip_window_rect() const noexcept { return pip_.rect; }
+    ImVec4 pip_image_rect() const noexcept { return pip_.image_rect; }
+    // An aim drag, window move / resize or the source menu owns the pointer.
+    bool pip_interaction_active() const noexcept {
+        return pip_.aim_active || pip_.window_drag || pip_.resize_drag || pip_.menu_open;
+    }
+    bool pip_aim_active() const noexcept { return pip_.aim_active; }
+    const PipFrameRequest& pip_request() const noexcept { return pip_.request; }
+    // One-shot manual Refresh (consumed by the next Present).
+    bool take_pip_refresh() noexcept {
+        const bool refresh = pip_.refresh_requested;
+        pip_.refresh_requested = false;
+        return refresh;
+    }
+    // The Present thread's capture result for the next drawn frame.
+    void set_pip_frame(ImTextureID texture, unsigned width, unsigned height, bool same_view,
+                       int burst_state) noexcept {
+        pip_.texture = texture;
+        pip_.texture_w = width;
+        pip_.texture_h = height;
+        pip_.mirror = same_view;
+        pip_.burst_state = burst_state;
+    }
+    void cancel_pip_interaction() noexcept;
+    // The optimistic in-PiP aim / framing offset on top of `pose` while a
+    // gesture or its commit is in flight (the 3D frustum follows it).
+    bool pip_preview_offset(CameraPose& pose) const noexcept;
+    // Tests and preview captures.
+    void set_pip_source(camera_pip::PipSourceKind kind, std::uint32_t id) noexcept {
+        pip_.kind = kind;
+        pip_.source_id = id;
+    }
+    camera_pip::PipSourceKind pip_source_kind() const noexcept { return pip_.kind; }
+    std::uint32_t pip_source_id() const noexcept { return pip_.source_id; }
+    bool pip_guides() const noexcept { return pip_.guides; }
+    void set_pip_guides(bool on) noexcept { pip_.guides = on; }
+    double pip_live_dpitch() const noexcept { return pip_.live_dpitch + pip_.sent_dpitch; }
+    double pip_live_dyaw() const noexcept { return pip_.live_dyaw + pip_.sent_dyaw; }
+    double pip_live_zoom() const noexcept { return pip_.live_zoom * pip_.sent_zoom; }
+    int pip_edits_sent() const noexcept { return pip_.edits_sent; }
+    int pip_jumps_sent() const noexcept { return pip_.jumps_sent; }
+    bool pip_jumped() const noexcept { return pip_.jumped; }
+    int pip_status() const noexcept { return int(pip_.status); }
+    // 0 source menu, 1 Guides, 2 Jump / Swap, 3 Refresh, 4 Close, 5 resize grip,
+    // 6 header drag strip, 7 the empty state's Capture button.
+    ImVec4 pip_control_rect(unsigned which) const noexcept {
+        return which < 8 ? pip_.controls[which] : ImVec4();
+    }
     int sandbox_fly_steps() const noexcept;
     double sandbox_fly_speed() const noexcept;
     bool sandbox_gizmo_surface() const noexcept;
@@ -1464,6 +1534,53 @@ private:
     // Studio windows as drawn (screen px; empty when hidden): 0 + Library,
     // 1 Scene Outliner, 2 inspector, 3 tool strip, 4 upward drawer, 5 palette.
     ImVec4 studio_rects_[6]{};
+    // Camera-preview PiP session state (never saved: no project format change).
+    struct PipUiState {
+        bool open = false, guides = true;
+        camera_pip::PipSourceKind kind = camera_pip::PipSourceKind::Master;
+        std::uint32_t source_id = 0;
+        bool placed = false, user_placed = false;
+        float x = 0, y = 0, width = 0; // screen px
+        ImVec4 rect{}, image_rect{};
+        ImVec4 controls[8]{};
+        bool window_drag = false, resize_drag = false, menu_open = false;
+        ImVec2 grab{};
+        float grab_width = 0;
+        // In-PiP aim: the live gesture, then the sent edit until the viewer
+        // packet reflects it (or 0.5 s pass).
+        bool aim_active = false;
+        ImVec2 aim_last{};
+        double live_dpitch = 0, live_dyaw = 0, live_zoom = 1;
+        double sent_dpitch = 0, sent_dyaw = 0, sent_zoom = 1;
+        bool awaiting = false;
+        std::uint32_t await_revision = 0;
+        double await_until = 0;
+        bool wheel_active = false;
+        double wheel_last = -1;
+        std::uint32_t wheel_token = 0, next_token = 1;
+        // What a wheel burst was started on; any change discards it.
+        std::uint32_t wheel_revision = 0;
+        double wheel_clock = 0;
+        camera_pip::PipSourceKind wheel_kind = camera_pip::PipSourceKind::Master;
+        std::uint32_t wheel_source = 0;
+        camera_pip::PipEditResolution edit{};
+        camera_pip::PipEditStatus status = camera_pip::PipEditStatus::Unavailable;
+        double status_until = 0;
+        int edits_sent = 0, jumps_sent = 0;
+        // Jump / Swap: the main view to return to.
+        bool jumped = false;
+        CameraPose swap_pose{};
+        bool jump_pending = false;
+        CameraPose jump_pose{};
+        double jump_lens = 0, jump_until = 0;
+        std::uint64_t session = 0;
+        bool refresh_requested = false;
+        ImTextureID texture = 0;
+        unsigned texture_w = 0, texture_h = 0;
+        bool mirror = false;
+        int burst_state = 0;
+        PipFrameRequest request{};
+    } pip_;
     bool studio_palette_scroll_ = false;
     float studio_card_height(int slot, float target);
     template <class Draw>

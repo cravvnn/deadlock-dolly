@@ -5144,6 +5144,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
             k::Checkbox("Show path guides", &show_path_guides);
             k::VGap(10);
+            {
+                // Camera-preview PiP: a floating monitor of another camera.
+                bool pip = pip_.open;
+                if (k::Checkbox("Camera preview window", &pip))
+                    set_pip_open(pip);
+                k::ItemTooltip("A floating monitor of the Master Shot, any camera or key. "
+                               "RMB-drag in it aims that camera, the wheel zooms it.");
+            }
+            k::VGap(10);
             k::BeginRow(18, 12);
             k::Label("Framing guide", 81);
             bool grid = framing_grid_visible(s);

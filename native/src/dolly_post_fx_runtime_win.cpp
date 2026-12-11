@@ -107,7 +107,7 @@ void build_lut(const pfx::Settings& s) {
     std::atomic_store(&gLut, std::shared_ptr<const LutState>(std::move(next)));
 }
 
-std::uint32_t grain_frame(const View& view) noexcept {
+std::uint32_t grain_frame(const View& view, bool advance = true) noexcept {
     double t = -1.0;
     if (view.valid && view.shot_phase >= 0.0)
         t = view.shot_phase;
@@ -115,7 +115,7 @@ std::uint32_t grain_frame(const View& view) noexcept {
         t = view.time;
     if (t >= 0.0 && std::isfinite(t))
         return std::uint32_t(std::fmod(std::floor(t * kGrainRate), 4294967296.0));
-    if (!(view.valid && view.paused))
+    if (advance && !(view.valid && view.paused))
         ++gLiveFrame;
     return gLiveFrame;
 }
@@ -144,6 +144,17 @@ void publish_view(float horizontal_fov_deg, double shot_phase, bool paused,
     next.time = std::isfinite(replay_time) ? replay_time : -1.0;
     std::lock_guard<std::mutex> lock(gViewMutex);
     gView = next;
+}
+
+std::uint32_t settings_generation() noexcept {
+    static std::shared_ptr<const pfx::Wire> seen;
+    static std::uint32_t generation = 0;
+    auto now = std::atomic_load(&gBlock);
+    if (now != seen) {
+        seen = std::move(now);
+        ++generation;
+    }
+    return generation;
 }
 
 bool panel_settings(pfx::Settings& out) noexcept {
@@ -187,7 +198,7 @@ bool wants_render() noexcept {
 }
 
 void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
-            bool layered_export) noexcept {
+            bool layered_export, bool is_pip_capture, float fov_override) noexcept {
     try {
         auto settings = current();
         if (!settings || !settings->any_active() || !device || !context || !target)
@@ -212,7 +223,9 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
             return;
         pfx::FrameInputs frame;
         frame.horizontal_fov_deg = view.valid ? view.fov : 0.0f;
-        frame.grain_frame = grain_frame(view);
+        if (is_pip_capture && std::isfinite(fov_override) && fov_override > 1.0f)
+            frame.horizontal_fov_deg = fov_override;
+        frame.grain_frame = grain_frame(view, !is_pip_capture);
         frame.allow_warp = !layered_export && (settings->flags & pfx::kFlagWarpHold) == 0;
         std::shared_ptr<const pfx::LutTexels> lut;
         if (settings->on(pfx::kToggleLut)) {

@@ -186,8 +186,19 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain* 
             ID3D11RenderTargetView* target, const depth::SceneFrame* frame,
             const RenderOptions& options = {}) noexcept;
 
+// Present thread: changes whenever the editor publishes new weather, sky / fog
+// or trail settings (the camera-preview PiP recaptures on a change).
+std::uint32_t settings_generation() noexcept;
+
 // Present thread: drop every GPU resource (device loss, resize, shutdown).
 void release() noexcept;
+
+// Present thread: drop only the camera-preview PiP's full-resolution colour
+// and depth copies (the PiP closed, suspended for a recording or sat idle for
+// its reclaim window). They re-allocate lazily on the next PiP capture.
+void reclaim_pip_surfaces() noexcept;
+// Present thread: the bytes those PiP copies hold now (0 when reclaimed).
+std::size_t pip_surface_bytes() noexcept;
 
 // One-line status for diagnostics.
 const char* status() noexcept;

@@ -1145,6 +1145,35 @@ void editor_set_anim_camera_solo(bool solo) noexcept {
 bool editor_anim_camera_solo() noexcept {
     return anim_camera_solo_stub;
 }
+// Camera-preview PiP / boundless look stubs: no window thread, so the look
+// never engages and every gesture falls back to the pointer's motion.
+std::vector<CameraPose> pip_jump_requests;
+bool editor_request_pip_jump(const CameraPose& pose, double) noexcept {
+    try {
+        pip_jump_requests.push_back(pose);
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+bool boundless_look_wanted_stub = false;
+void editor_set_boundless_rmb_look(bool on) noexcept {
+    boundless_look_wanted_stub = on;
+}
+bool editor_consume_boundless_look_delta(double& dx, double& dy) noexcept {
+    dx = dy = 0;
+    return false;
+}
+bool editor_boundless_look_engaged() noexcept {
+    return false;
+}
+bool editor_force_release_boundless_rmb_look() noexcept {
+    boundless_look_wanted_stub = false;
+    return false;
+}
+bool editor_boundless_look_window_tick(unsigned) noexcept {
+    return false;
+}
 bool editor_request_orbit(const OrbitStep& step) noexcept {
     if (orbit_refused || step.empty())
         return false;
@@ -1223,6 +1252,9 @@ void set_drag_override(std::uint32_t uid, const float position[3], const float a
 void clear_drag_override() noexcept {
     drag_override_uid = 0;
     ++drag_override_clears;
+}
+std::uint64_t live_drag_fingerprint() noexcept {
+    return std::uint64_t(drag_override_sets) << 32 ^ drag_override_clears;
 }
 // Scene drawer tile drag preview: observable so the rail regression can check
 // the live 3D preview starts, follows the pointer, hands off on a drop and is

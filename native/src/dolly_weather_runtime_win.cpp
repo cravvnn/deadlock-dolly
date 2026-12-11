@@ -456,6 +456,19 @@ std::unique_ptr<Gpu> gGpu;
 constexpr uint32_t kIdleReclaimFrames = 120;
 uint32_t gIdleFrames = 0;
 
+// The camera-preview PiP's full-resolution input copies (its own colour and
+// depth, so a PiP capture never disturbs the main view's copies).
+void reclaim_pip_copies() noexcept {
+    if (!gGpu)
+        return;
+    gGpu->pip_color_srv.Reset();
+    gGpu->pip_color.Reset();
+    gGpu->pip_color_desc = {};
+    gGpu->pip_depth_srv.Reset();
+    gGpu->pip_depth.Reset();
+    gGpu->pip_depth_desc = {};
+}
+
 // Reclaim GPU render targets, fluid ping-pong textures, and sky textures after
 // sustained idle time when weather, atmosphere, wet ground and plumes are all
 // off. Keeps `grid_cpu` so Stage Mode ground height queries stay available;
@@ -477,12 +490,7 @@ void reclaim_gpu_surfaces() noexcept {
     gGpu->depth_srv.Reset();
     gGpu->depth.Reset();
     gGpu->depth_desc = {};
-    gGpu->pip_color_srv.Reset();
-    gGpu->pip_color.Reset();
-    gGpu->pip_color_desc = {};
-    gGpu->pip_depth_srv.Reset();
-    gGpu->pip_depth.Reset();
-    gGpu->pip_depth_desc = {};
+    reclaim_pip_copies();
     gGpu->trails_path.clear();
     gGpu->trails_generation = 0;
     gGpu->trails_start = -1.0;
@@ -2732,6 +2740,43 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
     } catch (...) {
         note("weather: render failed");
     }
+}
+
+std::uint32_t settings_generation() noexcept {
+    static std::shared_ptr<const weather::Wire> seen_weather;
+    static std::shared_ptr<const atmosphere::Wire> seen_atmo;
+    static std::shared_ptr<const atmosphere::WireExt> seen_atmo_ext;
+    static std::shared_ptr<const weather::trails::Wire> seen_trails;
+    static std::uint32_t generation = 0;
+    bool changed = false;
+    const auto note = [&changed](auto& seen, auto now) {
+        if (now != seen) {
+            seen = std::move(now);
+            changed = true;
+        }
+    };
+    note(seen_weather, std::atomic_load(&gBlock));
+    note(seen_atmo, std::atomic_load(&gAtmoBlock));
+    note(seen_atmo_ext, std::atomic_load(&gAtmoExtBlock));
+    note(seen_trails, std::atomic_load(&gTrailsBlock));
+    if (changed)
+        ++generation;
+    return generation;
+}
+
+void reclaim_pip_surfaces() noexcept {
+    reclaim_pip_copies();
+}
+
+std::size_t pip_surface_bytes() noexcept {
+    if (!gGpu)
+        return 0;
+    const auto bytes = [](const ComPtr<ID3D11Texture2D>& texture, const D3D11_TEXTURE2D_DESC& desc) {
+        // Every PiP copy is 4 bytes per texel (an 8-bit colour or a 32-bit depth).
+        return texture ? std::size_t(desc.Width) * desc.Height * 4u : std::size_t(0);
+    };
+    return bytes(gGpu->pip_color, gGpu->pip_color_desc) +
+           bytes(gGpu->pip_depth, gGpu->pip_depth_desc);
 }
 
 void release() noexcept {

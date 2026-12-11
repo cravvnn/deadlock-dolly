@@ -1415,6 +1415,10 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         collab_pill.label = "Collab";
         collab_pill.count = collab_count;
         collab_pill.on = studio_collab_open_;
+        // Camera-preview PiP: an icon-only toggle beside Search.
+        Pill pip_pill;
+        pip_pill.glyph = Ico::Monitor;
+        pip_pill.on = pip_.open;
         Pill classic_pill;
         classic_pill.glyph = Ico::Classic;
         classic_pill.label = "Classic";
@@ -1439,7 +1443,8 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         constexpr float kCollapseW = 26.0f;
         if (rec_active)
             width += kSep - kGap + pill_width(rec_pill) + kGap;
-        width += kSep - kGap + pill_width(outliner_pill) + kGap + pill_width(search_pill);
+        width += kSep - kGap + pill_width(outliner_pill) + kGap + pill_width(search_pill) + kGap +
+                 pill_width(pip_pill);
         if (!is_replay)
             width += kGap + pill_width(collab_pill);
         if (is_replay)
@@ -1506,6 +1511,11 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             studio_palette_query_[0] = '\0';
         }
         x += (pill_width(search_pill) + kGap) * s;
+        if (pill("##studio-tool-pip", pip_pill, ImVec2(x, pill_y), s,
+                 "Camera preview: a floating monitor of the Master Shot, any camera or key. "
+                 "RMB-drag aims it, the wheel zooms it."))
+            toggle_pip();
+        x += (pill_width(pip_pill) + kGap) * s;
         if (!is_replay) {
             if (pill("##studio-tool-collab", collab_pill, ImVec2(x, pill_y), s,
                      "Stage Collab: host or join a room, see who is here and who edits what."))
@@ -1995,6 +2005,8 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
              layout_key);
     push(Ico::Settings, "Settings",
          "Gizmo size, constant screen-space gizmos, viewport preferences", 1, 8, settings_key);
+    push(Ico::Monitor, pip_.open ? "Close camera preview" : "Camera preview",
+         "A floating monitor of the Master Shot, any camera or key", 1, 22);
     {
         // Live FX filter: the card (Studio) or the FX drawer (Classic), and its
         // two one-shot switches while the filter can change.
@@ -2191,6 +2203,8 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
                 d.send(EditorAction::SetFxHideAll, fx_now && fx_now->hide_all() ? 0.0 : 1.0);
             } else if (e.arg == 15) {
                 d.send(EditorAction::ResetFxFilter, 0.0);
+            } else if (e.arg == 22) {
+                toggle_pip();
             } else if (e.arg >= 16 && e.arg <= 21 && loop_pal_on) {
                 const double tick = double(replay_loop_cursor_tick(state));
                 if (e.arg == 16) {

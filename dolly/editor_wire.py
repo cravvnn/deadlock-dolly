@@ -545,9 +545,20 @@ EXTRA_ACTIONS += SPEED_ACTIONS
 # Neither one changes Fixed-step; the row is inert without it.
 SHUTTER_ACTIONS = ("set_video_shutter_samples", "set_video_shutter_angle")
 EXTRA_ACTIONS += SHUTTER_ACTIONS
+# The camera-preview PiP's in-PiP aim / FOV edit (B-16), appended strictly
+# after 244:
+#   245 pip_camera_edit: value = camera id 0..7; pose[0] op
+#       0 edit key pose[1] (pose[6] its expected time), 1 insert a key at
+#       pose[1] s (pose[6] 0) then nudge it; pose[2] dpitch, pose[3] dyaw
+#       (degrees), pose[4] framing factor (0 unchanged, else 0.25..4),
+#       pose[5] merge token (0 one Undo step; a wheel burst shares a token).
+PIP_ACTIONS = ("pip_camera_edit",)
+EXTRA_ACTIONS += PIP_ACTIONS
+PIP_OP_EDIT_KEY = 0
+PIP_OP_INSERT_AND_EDIT = 1
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 244
+LAST_ACTION = 245
 # EditorConfig.flags: bit 0 invert Y, bits 8..10 the motion-blur samples code,
 # bits 11..12 the shutter angle code (dolly.shutter; dolly_editor.hpp
 # kEditorConfigShutterSamplesShift / kEditorConfigShutterAngleShift).

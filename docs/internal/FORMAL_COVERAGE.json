@@ -1,16 +1,16 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 546,
+  "accounted_units": 555,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 5,
-    "no independent lifecycle": 79,
-    "stateful partial/open": 136,
+    "no independent lifecycle": 80,
+    "stateful partial/open": 137,
     "generated data/schema": 12,
     "pure/stateless atomic sidecar persistence": 2,
     "child-job contract open": 65,
-    "native owner/delegated contract open": 215,
+    "native owner/delegated contract open": 222,
     "offline-tool scope": 32
   },
   "families": {
@@ -2369,7 +2369,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "3e52643aa9aed9f8a2cf1b5b113dba09b4d126fd53504cb0fb414bfdb3c93790",
+      "sha256": "33c2480274960defe6993218841ca50339f54a274845a05bbff3f0698f535ac2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2735,7 +2735,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "e0b546d8d1d7b92af8cc952c6a3d672a7c148bb25c726f7e43571d26176757cc",
+      "sha256": "2dab6d1b17887eee046432b51aa182c6ce764aafd9a47aea2b02c2dc1146a3d8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -9073,7 +9073,7 @@
     },
     {
       "path": "dolly/visualization_wire.py",
-      "sha256": "5ff989a45e9f8d80971555e40a238bbd52ea1079b1968e6133669eb83e545060",
+      "sha256": "794451c2dabeac66445643f36dc3af37e10c1165929b57faecf951e37ef88428",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -9533,6 +9533,32 @@
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log"
     },
     {
+      "path": "native/include/dolly_boundless_look.hpp",
+      "sha256": "53a75effe1cec5b25531ae176fbf2a8afa71710f325c63f01eef5a418c374b59",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/pip_tests.cpp",
+        "tests/test_camera_pip.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "algorithm",
+          "atomic",
+          "cstdint"
+        ],
+        "persistent_state_signals": [
+          "thread/lock"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210camerapip": "2026-12-10 B-16 camera-preview PiP and boundless RMB look: an engine-free burst state machine (Idle/Arming/Settling/Capturing/Restoring, 8-frame watchdog), smart-live scheduler, filmmaker edit rule and PipCameraEdit (245) payload (dolly_camera_pip.hpp); a seqlocked Present <-> view-callback target handoff with a 16-view lease (dolly_camera_pip_runtime); frozen-frame snapshot / restore and a 16-tap downsample (dolly_camera_pip_dx11); the Kara floating PiP window (dolly_camera_pip_ui.cpp); the bridge substitutes only the view setup and focus override for burst frames with an exposure hold; DLYVIS01 ABI 6 multi-camera tail inside the 2 MiB viewer mapping; boundless RMB look anchors, clips and parks the cursor on the game window thread and feeds raw counts to the viewport fly and the PiP aim. No project format change. Added."
+    },
+    {
       "path": "native/include/dolly_camera_cuts.hpp",
       "sha256": "41a12b5a6a9d2050c8fa9388c48ace03fee27f49c314e1dbf70d4258b59d033e",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -9560,6 +9586,56 @@
       "full_formal_signoff": false,
       "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
       "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/include/dolly_camera_pip.hpp",
+      "sha256": "78e4fe7912285728ca75f4e7ea3c75969f4e236a7ab90b09056f831b580e0a07",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/pip_tests.cpp",
+        "tests/test_camera_pip.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_path.hpp",
+          "algorithm",
+          "cmath",
+          "cstddef",
+          "cstdint",
+          "cstdlib"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210camerapip": "2026-12-10 B-16 camera-preview PiP and boundless RMB look: an engine-free burst state machine (Idle/Arming/Settling/Capturing/Restoring, 8-frame watchdog), smart-live scheduler, filmmaker edit rule and PipCameraEdit (245) payload (dolly_camera_pip.hpp); a seqlocked Present <-> view-callback target handoff with a 16-view lease (dolly_camera_pip_runtime); frozen-frame snapshot / restore and a 16-tap downsample (dolly_camera_pip_dx11); the Kara floating PiP window (dolly_camera_pip_ui.cpp); the bridge substitutes only the view setup and focus override for burst frames with an exposure hold; DLYVIS01 ABI 6 multi-camera tail inside the 2 MiB viewer mapping; boundless RMB look anchors, clips and parks the cursor on the game window thread and feeds raw counts to the viewport fly and the PiP aim. No project format change. Added."
+    },
+    {
+      "path": "native/include/dolly_camera_pip_runtime.hpp",
+      "sha256": "b4b925409582bf301af5b46ecaeba4a0035732bbb12f466870189fb4f045a9e8",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/pip_tests.cpp",
+        "tests/test_camera_pip.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_path.hpp",
+          "cstdint"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210camerapip": "2026-12-10 B-16 camera-preview PiP and boundless RMB look: an engine-free burst state machine (Idle/Arming/Settling/Capturing/Restoring, 8-frame watchdog), smart-live scheduler, filmmaker edit rule and PipCameraEdit (245) payload (dolly_camera_pip.hpp); a seqlocked Present <-> view-callback target handoff with a 16-view lease (dolly_camera_pip_runtime); frozen-frame snapshot / restore and a 16-tap downsample (dolly_camera_pip_dx11); the Kara floating PiP window (dolly_camera_pip_ui.cpp); the bridge substitutes only the view setup and focus override for burst frames with an exposure hold; DLYVIS01 ABI 6 multi-camera tail inside the 2 MiB viewer mapping; boundless RMB look anchors, clips and parks the cursor on the game window thread and feeds raw counts to the viewport fly and the PiP aim. No project format change. Added."
     },
     {
       "path": "native/include/dolly_capabilities.hpp",
@@ -9891,7 +9967,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "221ad79ae2a5c56688d05ca086d489a265c9a6191fe4af89a89ab696ec2107f8",
+      "sha256": "7bc1362d4a8fb9b0f5557f1f9e11c194afa018b0d84fb643e724e76a88d0daa3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10201,7 +10277,7 @@
     },
     {
       "path": "native/include/dolly_lens_rain_runtime.hpp",
-      "sha256": "c8535ecfeaa92923b6b86227cacf6a60cbb8eaac992e7e5e7666ff519f29a4b5",
+      "sha256": "74fae6cc6d72c64863f346b200b2426e2fc231910de5205fab624d36e405e139",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10788,7 +10864,7 @@
     },
     {
       "path": "native/include/dolly_post_fx_runtime.hpp",
-      "sha256": "f396088fe6e99ec3f05779f2a46b3c8b0873c487363e7495dea29e89b7827976",
+      "sha256": "288b133ea414a847c5f90b9fb25ede81e0dcc9cad20883e57404168864d90e18",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11339,7 +11415,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
-      "sha256": "77bbf3a6e069c86dbfc5b9b234e5f65c55557d99b4eb02e6695ac5cf37a6ae39",
+      "sha256": "47a81c3ef6230ee2f363d68b418cb5ca7c7798f36d751e2cf8108b5dce001942",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11713,7 +11789,7 @@
     },
     {
       "path": "native/include/dolly_visualization.hpp",
-      "sha256": "635e7117d8c85d0906b19ed1aaa66a01b2ce2bf5e7946c521585c097b9bb012a",
+      "sha256": "786fca7f1f3232eef51367eef60c79554806c5b7a350a3f599e8dbf37eb155cc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11835,7 +11911,7 @@
     },
     {
       "path": "native/include/dolly_weather_runtime.hpp",
-      "sha256": "92ee570b884a25f083df7f4462856df22151ee1f59ab3f82f4c31aec21a86b99",
+      "sha256": "f11d153040d6468b17349e8196731755d22e8633f600500854f5d7365c383c96",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13294,7 +13370,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "789ad3597a124cf9f00976840f8c6de3afecaee327fb9cea15040911f33e9b78",
+      "sha256": "328cf8e931d06d7cd8d044a8086f434f218224bbec97b56c7ff3e6da4cbee100",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13654,6 +13730,118 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log; Escape handled by the key dispatcher only"
+    },
+    {
+      "path": "native/src/dolly_camera_pip_dx11.cpp",
+      "sha256": "f3d0182a6800de39fd33a8a5fef0d120959c652e9a5b13c238988d2344a4007c",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/pip_tests.cpp",
+        "tests/test_camera_pip.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_camera_pip_dx11.hpp",
+          "dolly_dx11_state_scope.hpp",
+          "d3dcompiler.h",
+          "algorithm"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210camerapip": "2026-12-10 B-16 camera-preview PiP and boundless RMB look: an engine-free burst state machine (Idle/Arming/Settling/Capturing/Restoring, 8-frame watchdog), smart-live scheduler, filmmaker edit rule and PipCameraEdit (245) payload (dolly_camera_pip.hpp); a seqlocked Present <-> view-callback target handoff with a 16-view lease (dolly_camera_pip_runtime); frozen-frame snapshot / restore and a 16-tap downsample (dolly_camera_pip_dx11); the Kara floating PiP window (dolly_camera_pip_ui.cpp); the bridge substitutes only the view setup and focus override for burst frames with an exposure hold; DLYVIS01 ABI 6 multi-camera tail inside the 2 MiB viewer mapping; boundless RMB look anchors, clips and parks the cursor on the game window thread and feeds raw counts to the viewport fly and the PiP aim. No project format change. Added."
+    },
+    {
+      "path": "native/src/dolly_camera_pip_dx11.hpp",
+      "sha256": "d3288d4ae94af252e5ff4778ef20285eeb4686f1f1395738dc63cd32cf9e989e",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/pip_tests.cpp",
+        "tests/test_camera_pip.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "d3d11.h",
+          "wrl/client.h",
+          "cstddef",
+          "cstdint"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210camerapip": "2026-12-10 B-16 camera-preview PiP and boundless RMB look: an engine-free burst state machine (Idle/Arming/Settling/Capturing/Restoring, 8-frame watchdog), smart-live scheduler, filmmaker edit rule and PipCameraEdit (245) payload (dolly_camera_pip.hpp); a seqlocked Present <-> view-callback target handoff with a 16-view lease (dolly_camera_pip_runtime); frozen-frame snapshot / restore and a 16-tap downsample (dolly_camera_pip_dx11); the Kara floating PiP window (dolly_camera_pip_ui.cpp); the bridge substitutes only the view setup and focus override for burst frames with an exposure hold; DLYVIS01 ABI 6 multi-camera tail inside the 2 MiB viewer mapping; boundless RMB look anchors, clips and parks the cursor on the game window thread and feeds raw counts to the viewport fly and the PiP aim. No project format change. Added."
+    },
+    {
+      "path": "native/src/dolly_camera_pip_runtime_win.cpp",
+      "sha256": "36c625b1adb5b52d0d9009655de6aee35567ac48ecab21a99ec1a49ceb6c349c",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/pip_tests.cpp",
+        "tests/test_camera_pip.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_camera_pip_runtime.hpp",
+          "atomic"
+        ],
+        "persistent_state_signals": [
+          "thread/lock"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210camerapip": "2026-12-10 B-16 camera-preview PiP and boundless RMB look: an engine-free burst state machine (Idle/Arming/Settling/Capturing/Restoring, 8-frame watchdog), smart-live scheduler, filmmaker edit rule and PipCameraEdit (245) payload (dolly_camera_pip.hpp); a seqlocked Present <-> view-callback target handoff with a 16-view lease (dolly_camera_pip_runtime); frozen-frame snapshot / restore and a 16-tap downsample (dolly_camera_pip_dx11); the Kara floating PiP window (dolly_camera_pip_ui.cpp); the bridge substitutes only the view setup and focus override for burst frames with an exposure hold; DLYVIS01 ABI 6 multi-camera tail inside the 2 MiB viewer mapping; boundless RMB look anchors, clips and parks the cursor on the game window thread and feeds raw counts to the viewport fly and the PiP aim. No project format change. Added."
+    },
+    {
+      "path": "native/src/dolly_camera_pip_ui.cpp",
+      "sha256": "6daee366c3b87d514fb1439f1f780160e6338beb6d46f5ef6dc0bef029b514c1",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/pip_tests.cpp",
+        "tests/test_camera_pip.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_overlay_panel.hpp",
+          "dolly_camera_cuts.hpp",
+          "dolly_camera_pip.hpp",
+          "dolly_camera_pip_runtime.hpp",
+          "dolly_cinema.hpp",
+          "dolly_collab_wire.hpp",
+          "dolly_scene_sandbox_runtime.hpp",
+          "dolly_shot_timing.hpp",
+          "dolly_studio_kit.hpp",
+          "dolly_video.hpp",
+          "dolly_visualization_runtime.hpp",
+          "imgui_internal.h",
+          "algorithm",
+          "cmath",
+          "cstdio",
+          "vector"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210camerapip": "2026-12-10 B-16 camera-preview PiP and boundless RMB look: an engine-free burst state machine (Idle/Arming/Settling/Capturing/Restoring, 8-frame watchdog), smart-live scheduler, filmmaker edit rule and PipCameraEdit (245) payload (dolly_camera_pip.hpp); a seqlocked Present <-> view-callback target handoff with a 16-view lease (dolly_camera_pip_runtime); frozen-frame snapshot / restore and a 16-tap downsample (dolly_camera_pip_dx11); the Kara floating PiP window (dolly_camera_pip_ui.cpp); the bridge substitutes only the view setup and focus override for burst frames with an exposure hold; DLYVIS01 ABI 6 multi-camera tail inside the 2 MiB viewer mapping; boundless RMB look anchors, clips and parks the cursor on the game window thread and feeds raw counts to the viewport fly and the PiP aim. No project format change. Added."
     },
     {
       "path": "native/src/dolly_cinema.cpp",
@@ -14213,7 +14401,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "9a28ce096f9a12fe81911eae599a9d528ffd56813577f914770fdc4c280b4635",
+      "sha256": "7a9ba8b4d5267f43aa2e4770bca9dcf1f533da8e0e89c746a29274d731f8542b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14501,7 +14689,7 @@
     },
     {
       "path": "native/src/dolly_lens_rain_runtime_win.cpp",
-      "sha256": "2a98ce4ff6c8a51e2ce8076fbeb8a7507731d4d63224129f0cf561ccf08033be",
+      "sha256": "2b3d4cfe79a70654f14c9c9be5d453f730f2ebd8eaf49007e57bd950eba09e70",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14789,7 +14977,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.cpp",
-      "sha256": "f900854cfe987c2a79cf30ba3c41c99fe9a0b0a548df9e6b517fbbbfec07e9e6",
+      "sha256": "ccebbbf2b628d84a15ce47d0e3641c281b3316ecdac7bfbd28ec1223f96a5f91",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14835,7 +15023,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "683ef885fad93e1797619a7eb4d83e03f2b85859bd8c216a9f55af2eaff4d235",
+      "sha256": "3dd091e455aa6b142f8e49eec474db24faba398fc47c0aa1d32ecd7d0c3a6e61",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -14889,7 +15077,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "f35cc42ba24095e886be9a5d727f873d1094c54618c650d11f5898af89334aa4",
+      "sha256": "d155d9fe8cdc29560b1d2e6702987b746a8221dfcd4f77a23db92feb85e5ffcf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15108,7 +15296,7 @@
     },
     {
       "path": "native/src/dolly_post_fx_runtime_win.cpp",
-      "sha256": "22f3c3e370ae2317f0a090a4ac8cf86b59bc56b092fcdea88c5df2b02fa7990c",
+      "sha256": "126173d529697605763c9bc46fa322b926b88730e6025eb08e6d5f8099169d19",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15253,7 +15441,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "16d33314ec531acff4deda2fcfedad994597dda55b8540c62aeb10a976f6b85a",
+      "sha256": "75d83ee67312254108007a57452bdbe89ea548cec9a01c328d6b3cc841605e47",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16092,7 +16280,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "32a456733cfa84cb1e113754b7610f3cb1ee460a4f6a0ba5b9c4ee96d75b681b",
+      "sha256": "7eca7ba546959e073a910306069f685f6f900878e60c515fef2fe8c1f785509d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16174,7 +16362,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "d0e20429039535d635fd6e959d7951e841e4709d95b9b2b96ac95413054d39e5",
+      "sha256": "251380659c7c078771842f735b45cc25b25ab366cbf432895016f7bb0785b42c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16531,7 +16719,7 @@
     },
     {
       "path": "native/src/dolly_studio_kit.hpp",
-      "sha256": "eaa634b08f185e1221781e03c6024a654b95658d13f1e400a277d26b224d249e",
+      "sha256": "d0f87cad94f779c174986e4a6c31f3531fc9ddf06e63ad9bc7a13c86348ab2ca",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16552,7 +16740,7 @@
     },
     {
       "path": "native/src/dolly_studio_panel.cpp",
-      "sha256": "eecc6e1842350f2a5f6a93109ce9ceb63faf8738357ec65016e3259c62ed1847",
+      "sha256": "33631ad8908ee79bf8ed5e7b1e98cfe7e688c2a2c2c1ad915ede7a9a92ad87b7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16776,7 +16964,7 @@
     },
     {
       "path": "native/src/dolly_visualization.cpp",
-      "sha256": "54473aabe899bc58c1c0f3a5826bbe07aba5b63c08e2964c1fcf61652743c7a6",
+      "sha256": "eab277b3f96a2d701743fc0665cbbbbadb74a0185ce17dca8e88e8a675066dcf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16806,7 +16994,7 @@
     },
     {
       "path": "native/src/dolly_visualization_runtime_win.cpp",
-      "sha256": "c4135826d5b6f9d8082392fb216692b053f2b9d0d9ab4357a0217ff2efd7ab18",
+      "sha256": "065d2fec77cf7116002c6305552244836bdc3345526db10acfd4f07ac6e9bce8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16926,7 +17114,7 @@
     },
     {
       "path": "native/src/dolly_weather_runtime_win.cpp",
-      "sha256": "254c6046c408595887430f01919349f7ea5ddda16e992a6b80818bed5ef96315",
+      "sha256": "7d1945591acce3c2360d01437bf601b29f74c4c06582cc02615763f4c4984b05",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -19540,7 +19728,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "789ad3597a124cf9f00976840f8c6de3afecaee327fb9cea15040911f33e9b78"
+      "owner_utf8_lf_sha256": "328cf8e931d06d7cd8d044a8086f434f218224bbec97b56c7ff3e6da4cbee100"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -19588,7 +19776,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "789ad3597a124cf9f00976840f8c6de3afecaee327fb9cea15040911f33e9b78"
+      "owner_utf8_lf_sha256": "328cf8e931d06d7cd8d044a8086f434f218224bbec97b56c7ff3e6da4cbee100"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -22835,7 +23023,7 @@
       "path": "dolly/__init__.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "66f873133871ca31b2d61e5eeb67da9bbf3785d9ef6d62eefb2e7f7972d9bdbc"
+      "sha256": "19bcef23483a6692dcdf1c530f87f0bc96df876a6ac3361ce0dff5e7f0bd6471"
     },
     {
       "path": "dolly/__main__.py",
@@ -22847,7 +23035,7 @@
       "path": "dolly/_runtime_generated.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d5cb562000c31c3f4b6abe91e99efa1cfa0704cb0dd54cd58ee7696604ec7976"
+      "sha256": "46e6ca50daa8470cc425efb031c43831dde7e589e1a4fe14b9b83d305d26b305"
     },
     {
       "path": "dolly/anim_audio.py",
@@ -23159,7 +23347,7 @@
       "path": "dolly/editor_dispatch.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3e52643aa9aed9f8a2cf1b5b113dba09b4d126fd53504cb0fb414bfdb3c93790"
+      "sha256": "33c2480274960defe6993218841ca50339f54a274845a05bbff3f0698f535ac2"
     },
     {
       "path": "dolly/editor_dof.py",
@@ -23189,7 +23377,7 @@
       "path": "dolly/editor_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e0b546d8d1d7b92af8cc952c6a3d672a7c148bb25c726f7e43571d26176757cc"
+      "sha256": "2dab6d1b17887eee046432b51aa182c6ce764aafd9a47aea2b02c2dc1146a3d8"
     },
     {
       "path": "dolly/encoder_select.py",
@@ -23267,7 +23455,7 @@
       "path": "dolly/follow_target.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "2824d2890c174b598edba0995510cf4c20e6c07f2da73c011e133cea2acaaf39"
+      "sha256": "b056d282bb24d86baff65d1de891f7040540da79d4ae3b0b0215aeb581f4c72b"
     },
     {
       "path": "dolly/fx_filter.py",
@@ -24205,7 +24393,7 @@
       "path": "dolly/visualization_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5ff989a45e9f8d80971555e40a238bbd52ea1079b1968e6133669eb83e545060"
+      "sha256": "794451c2dabeac66445643f36dc3af37e10c1165929b57faecf951e37ef88428"
     },
     {
       "path": "dolly/vpk_clip_events.py",
@@ -24350,10 +24538,28 @@
       "sha256": "e1a1570b7d5b540aa39d7a57dd5f3242d1fb752228739bb6e7243ee22cd12e0a"
     },
     {
+      "path": "native/include/dolly_boundless_look.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "c21c5a591a2a5f5ac067d7d297143f5811313f89846d247a67bd840d82756c30"
+    },
+    {
       "path": "native/include/dolly_camera_cuts.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "41a12b5a6a9d2050c8fa9388c48ace03fee27f49c314e1dbf70d4258b59d033e"
+    },
+    {
+      "path": "native/include/dolly_camera_pip.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "644ce0a6728527c7090ed68b2c3df99ea01def2fab24496f86e73b2f5836c3bb"
+    },
+    {
+      "path": "native/include/dolly_camera_pip_runtime.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b4b925409582bf301af5b46ecaeba4a0035732bbb12f466870189fb4f045a9e8"
     },
     {
       "path": "native/include/dolly_capabilities.hpp",
@@ -24442,7 +24648,7 @@
       "path": "native/include/dolly_editor.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "221ad79ae2a5c56688d05ca086d489a265c9a6191fe4af89a89ab696ec2107f8"
+      "sha256": "7bc1362d4a8fb9b0f5557f1f9e11c194afa018b0d84fb643e724e76a88d0daa3"
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -24508,7 +24714,7 @@
       "path": "native/include/dolly_lens_rain_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c8535ecfeaa92923b6b86227cacf6a60cbb8eaac992e7e5e7666ff519f29a4b5"
+      "sha256": "74fae6cc6d72c64863f346b200b2426e2fc231910de5205fab624d36e405e139"
     },
     {
       "path": "native/include/dolly_lens_rain_wire.hpp",
@@ -24652,7 +24858,7 @@
       "path": "native/include/dolly_post_fx_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f396088fe6e99ec3f05779f2a46b3c8b0873c487363e7495dea29e89b7827976"
+      "sha256": "288b133ea414a847c5f90b9fb25ede81e0dcc9cad20883e57404168864d90e18"
     },
     {
       "path": "native/include/dolly_post_fx_wire.hpp",
@@ -24712,7 +24918,7 @@
       "path": "native/include/dolly_replay_stream_generated.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "184f12a63497f31cbadaff6f8ec37b458623a57d21b9540300f4cffce6295638"
+      "sha256": "d5c63f1efb2118a58fb4819833a0419b2cd731e7cf177f8aa5581a5f0b65bb8f"
     },
     {
       "path": "native/include/dolly_reshade.hpp",
@@ -24766,7 +24972,7 @@
       "path": "native/include/dolly_runtime_generated.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f02a21604e593fe6186ecc7eab9d9f64dc2a2efe0333de37dfd09d2ccc6678d2"
+      "sha256": "7d84fd57d12e14964dde6468b32eb841776976b8deeb2e3ad5e6b2808f5d8060"
     },
     {
       "path": "native/include/dolly_sandbox_catalog.hpp",
@@ -24784,7 +24990,7 @@
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "77bbf3a6e069c86dbfc5b9b234e5f65c55557d99b4eb02e6695ac5cf37a6ae39"
+      "sha256": "47a81c3ef6230ee2f363d68b418cb5ca7c7798f36d751e2cf8108b5dce001942"
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
@@ -24868,7 +25074,7 @@
       "path": "native/include/dolly_visualization.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "635e7117d8c85d0906b19ed1aaa66a01b2ce2bf5e7946c521585c097b9bb012a"
+      "sha256": "786fca7f1f3232eef51367eef60c79554806c5b7a350a3f599e8dbf37eb155cc"
     },
     {
       "path": "native/include/dolly_visualization_runtime.hpp",
@@ -24898,7 +25104,7 @@
       "path": "native/include/dolly_weather_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "92ee570b884a25f083df7f4462856df22151ee1f59ab3f82f4c31aec21a86b99"
+      "sha256": "f11d153040d6468b17349e8196731755d22e8633f600500854f5d7365c383c96"
     },
     {
       "path": "native/include/dolly_weather_state.hpp",
@@ -25954,7 +26160,7 @@
       "path": "native/shaders/dolly_env_render.hlsl",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d0fdde0846d1e4a1a6e6fe81f4e87445e025347cb4c0a4df4429d833e7be37ce"
+      "sha256": "08364d8c24e321dfa6f0ab4fab013ccd9c13a843121e877871b3d5a6df2f5744"
     },
     {
       "path": "native/shaders/dolly_lens_rain.hlsl",
@@ -26106,7 +26312,7 @@
       "path": "native/src/bridge_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "789ad3597a124cf9f00976840f8c6de3afecaee327fb9cea15040911f33e9b78"
+      "sha256": "328cf8e931d06d7cd8d044a8086f434f218224bbec97b56c7ff3e6da4cbee100"
     },
     {
       "path": "native/src/dolly_anim_keys.hpp",
@@ -26163,6 +26369,30 @@
       "sha256": "9abb8fdabf0c232181d61a537b251fbdadaf90caba4bb389eac5e40a1dbef276"
     },
     {
+      "path": "native/src/dolly_camera_pip_dx11.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "f3d0182a6800de39fd33a8a5fef0d120959c652e9a5b13c238988d2344a4007c"
+    },
+    {
+      "path": "native/src/dolly_camera_pip_dx11.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d3288d4ae94af252e5ff4778ef20285eeb4686f1f1395738dc63cd32cf9e989e"
+    },
+    {
+      "path": "native/src/dolly_camera_pip_runtime_win.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "36c625b1adb5b52d0d9009655de6aee35567ac48ecab21a99ec1a49ceb6c349c"
+    },
+    {
+      "path": "native/src/dolly_camera_pip_ui.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5ed5275c6e297686464734cd3ae8fc173c49bf923b2e98658d15e30be7504281"
+    },
+    {
       "path": "native/src/dolly_cinema.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -26201,7 +26431,7 @@
       "path": "native/src/dolly_compat_generated.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ea597ca3ae6f0f5d2c0929caa8d1e13e51ac3a3d28bb24912567f626ae6d2bf9"
+      "sha256": "fd2ec08f7bd3a48f28dc5040c80afd9423371b4c3335f297019325fa56a361ba"
     },
     {
       "path": "native/src/dolly_compat_runtime.hpp",
@@ -26213,7 +26443,7 @@
       "path": "native/src/dolly_confetti.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "0631ae55e51787f2cafd02105505497b0805451c3ba371084b138321bf5ce878"
+      "sha256": "eb2c09ad60f0daf39f81acdc551df46988ad09525f224b05f2e1fdc63011e67d"
     },
     {
       "path": "native/src/dolly_cube_lut.cpp",
@@ -26285,7 +26515,7 @@
       "path": "native/src/dolly_editor_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "9a28ce096f9a12fe81911eae599a9d528ffd56813577f914770fdc4c280b4635"
+      "sha256": "7a9ba8b4d5267f43aa2e4770bca9dcf1f533da8e0e89c746a29274d731f8542b"
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -26303,7 +26533,7 @@
       "path": "native/src/dolly_follow_anchor_generated.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f151c407796eaef23bd57240a3923f33dc2921a9e200dcaa5dfef7b30e764db5"
+      "sha256": "428fc254714cd2ecaab7f740dd53938db72b6d63b760f23682f67c227bf4179b"
     },
     {
       "path": "native/src/dolly_game_audio.cpp",
@@ -26333,7 +26563,7 @@
       "path": "native/src/dolly_lens_rain_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "2a98ce4ff6c8a51e2ce8076fbeb8a7507731d4d63224129f0cf561ccf08033be"
+      "sha256": "2b3d4cfe79a70654f14c9c9be5d453f730f2ebd8eaf49007e57bd950eba09e70"
     },
     {
       "path": "native/src/dolly_lite_panel.cpp",
@@ -26345,7 +26575,7 @@
       "path": "native/src/dolly_map_grid.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7411545f6d43c846fbd428b31e492ba070161228586572b1ead796c36e9fe316"
+      "sha256": "7fbfcc238ee765ef7842aec0f7773bf0c4fd13ae17b3a941e46358b64cb02785"
     },
     {
       "path": "native/src/dolly_media_win.cpp",
@@ -26392,19 +26622,19 @@
       "path": "native/src/dolly_overlay_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f900854cfe987c2a79cf30ba3c41c99fe9a0b0a548df9e6b517fbbbfec07e9e6"
+      "sha256": "ccebbbf2b628d84a15ce47d0e3641c281b3316ecdac7bfbd28ec1223f96a5f91"
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "683ef885fad93e1797619a7eb4d83e03f2b85859bd8c216a9f55af2eaff4d235"
+      "sha256": "3dd091e455aa6b142f8e49eec474db24faba398fc47c0aa1d32ecd7d0c3a6e61"
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f35cc42ba24095e886be9a5d727f873d1094c54618c650d11f5898af89334aa4"
+      "sha256": "d155d9fe8cdc29560b1d2e6702987b746a8221dfcd4f77a23db92feb85e5ffcf"
     },
     {
       "path": "native/src/dolly_path.cpp",
@@ -26434,7 +26664,7 @@
       "path": "native/src/dolly_post_fx_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "22f3c3e370ae2317f0a090a4ac8cf86b59bc56b092fcdea88c5df2b02fa7990c"
+      "sha256": "126173d529697605763c9bc46fa322b926b88730e6025eb08e6d5f8099169d19"
     },
     {
       "path": "native/src/dolly_precip_dx11.cpp",
@@ -26458,7 +26688,7 @@
       "path": "native/src/dolly_rail_drawers.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "16d33314ec531acff4deda2fcfedad994597dda55b8540c62aeb10a976f6b85a"
+      "sha256": "75d83ee67312254108007a57452bdbe89ea548cec9a01c328d6b3cc841605e47"
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -26638,7 +26868,7 @@
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "32a456733cfa84cb1e113754b7610f3cb1ee460a4f6a0ba5b9c4ee96d75b681b"
+      "sha256": "7eca7ba546959e073a910306069f685f6f900878e60c515fef2fe8c1f785509d"
     },
     {
       "path": "native/src/dolly_scene_sandbox.cpp",
@@ -26650,7 +26880,7 @@
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "99f3106c9c148d0e82cf0fd9ce95fd0091d9132f7ebf16c401b75d21787a84db"
+      "sha256": "251380659c7c078771842f735b45cc25b25ab366cbf432895016f7bb0785b42c"
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -26662,7 +26892,7 @@
       "path": "native/src/dolly_shader_cache_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "0f30bfcc0d4ae77b1fe5c7b23324b0b1cb29f87ca9ea26358aa09d4dc9292c3a"
+      "sha256": "0af932708d14837fc798b85ac3bb37ca4a70eaccdc67d5913f2965f388297f1b"
     },
     {
       "path": "native/src/dolly_shutter_dx11.cpp",
@@ -26721,7 +26951,7 @@
       "path": "native/src/dolly_studio_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "eecc6e1842350f2a5f6a93109ce9ceb63faf8738357ec65016e3259c62ed1847"
+      "sha256": "33631ad8908ee79bf8ed5e7b1e98cfe7e688c2a2c2c1ad915ede7a9a92ad87b7"
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
@@ -26757,13 +26987,13 @@
       "path": "native/src/dolly_visualization.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "54473aabe899bc58c1c0f3a5826bbe07aba5b63c08e2964c1fcf61652743c7a6"
+      "sha256": "eab277b3f96a2d701743fc0665cbbbbadb74a0185ce17dca8e88e8a675066dcf"
     },
     {
       "path": "native/src/dolly_visualization_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c4135826d5b6f9d8082392fb216692b053f2b9d0d9ab4357a0217ff2efd7ab18"
+      "sha256": "065d2fec77cf7116002c6305552244836bdc3345526db10acfd4f07ac6e9bce8"
     },
     {
       "path": "native/src/dolly_vmdl_thumb.cpp",
@@ -26787,7 +27017,7 @@
       "path": "native/src/dolly_weather_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f338e4f7d84190d85bceafa67a77d269e5a3fe1afecfd8d2055efc6053eaf7d2"
+      "sha256": "7d1945591acce3c2360d01437bf601b29f74c4c06582cc02615763f4c4984b05"
     },
     {
       "path": "native/src/dolly_weather_state.cpp",
@@ -26805,7 +27035,7 @@
       "path": "native/src/dolly_wind_fluid_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "94c8432ccc88d9ceea1f19a6dddba04e48ac4e8ae158a9fbfb3133fc3d6781fe"
+      "sha256": "f38e6d96f5d5b588b3a30dec320396e2d8050b099f360e9124493ff7dd5a48f6"
     },
     {
       "path": "native/src/dolly_zstd_lz4.hpp",
@@ -26847,7 +27077,7 @@
       "path": "native/src/native_gameplay_effects_win.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7ca9d5b0f84292f76a50deebf94047b9906bb3390a528b01c3508cb971cc2697"
+      "sha256": "f9421599455ade86c31a039c8a6b801af34c79582736ac58f5638182d68ba511"
     },
     {
       "path": "native/src/native_minimap_win.hpp",
@@ -27073,6 +27303,11 @@
     },
     {
       "path": "native/tests/pattern_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/pip_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -27724,6 +27959,11 @@
     },
     {
       "path": "tests/test_camera_ease.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_camera_pip.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -29254,7 +29494,7 @@
       "path": "tools/compile_weather_shaders.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "679118eac779f1baf1a8a590bedfb56cedd130df37025d4458ce030d960dda5d"
+      "sha256": "48993e08e3c7364007d5771ac5259706db32c4631f257d19b1008f2df7911217"
     },
     {
       "path": "tools/confetti_offsets.py",
@@ -29391,12 +29631,12 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 663,
-    "implementation/tool": 532,
+    "metadata/configuration/documentation input": 670,
+    "implementation/tool": 539,
     "asset/compiled helper input": 30,
     "formal spec/interface": 169,
-    "test/support input": 192,
-    "external dependency/resource": 220,
+    "test/support input": 194,
+    "external dependency/resource": 222,
     "documentation": 1,
     "formal model / mutant suite": 3,
     "first-party implementation unit": 13,

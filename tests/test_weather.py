@@ -343,7 +343,7 @@ class SceneDrawerActions(unittest.TestCase):
         # Scene sandbox v2, the Anim timeline, the filmmaker, cinematography and
         # Stage FX packs, prop attachment, the camera cut switcher and the Stage
         # settings appended 149..198.
-        self.assertIn("kEditorActionLast) == 244", header)
+        self.assertIn("kEditorActionLast) == 245", header)
         # Weather surface extras: lens Motion reaction and Wet ground, 209 and 210.
         self.assertEqual(names.index("set_lens_motion_reaction"), 209)
         self.assertEqual(names.index("set_wet_ground"), 210)

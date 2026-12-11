@@ -152,14 +152,18 @@ bool visualization_header_packet_bytes(const VisualizationHeader& h,
         return false;
     const std::size_t times = std::size_t(h.camera_count) * sizeof(double);
     const std::size_t metadata = h.abi >= 3 ? h.key_metadata_bytes : 0;
-    const std::uint32_t master_bytes = h.abi == 5 ? h.reserved : 0;
+    // ABI 5: the master path's bytes; ABI 6: the whole multi-camera tail's.
+    const std::uint32_t master_bytes = h.abi >= 5 ? h.reserved : 0;
     if (h.abi >= 3) {
         const std::size_t key_bytes = h.abi >= 4 ? 136 : 64;
-        const std::uint32_t allowed = h.abi == 5 ? 7u : h.abi == 4 ? 3u : 1u;
+        const std::uint32_t allowed = h.abi == 6 ? 15u : h.abi == 5 ? 7u : h.abi == 4 ? 3u : 1u;
         if (metadata != std::size_t(h.camera_count) * key_bytes || (h.flags & ~allowed) ||
             (h.abi < 5 && h.reserved) ||
             (h.abi == 5 &&
-             (!(h.flags & 4u) != !master_bytes || master_bytes > NativePath::max_bytes)))
+             (!(h.flags & 4u) != !master_bytes || master_bytes > NativePath::max_bytes)) ||
+            (h.abi == 6 && (!(h.flags & kVisualizationFlagMultiCam) ||
+                            master_bytes < sizeof(VisualizationMultiCamHeader) ||
+                            master_bytes > kVisualizationMappingBytes)))
             return false;
     }
     bytes = kVisualizationHeaderBytes + times + metadata + std::size_t(h.path_bytes) +
@@ -191,18 +195,23 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
     const std::uint32_t flags = abi >= 3 ? u32(raw + 56) : 0;
     const std::size_t key_bytes = abi >= 4 ? 136 : 64;
     // ABI 5: the cut-assembled camera's byte length in the last header word.
-    const std::uint32_t master_bytes = abi == 5 ? u32(raw + 60) : 0;
+    // ABI 6: the multi-camera tail's byte length there (the master path is
+    // inside the tail).
+    const std::uint32_t tail_bytes = abi >= 5 ? u32(raw + 60) : 0;
+    const std::uint32_t master_bytes = abi == 5 ? tail_bytes : 0;
     if (abi >= 3) {
-        const std::uint32_t allowed = abi == 5 ? 7u : abi == 4 ? 3u : 1u;
+        const std::uint32_t allowed = abi == 6 ? 15u : abi == 5 ? 7u : abi == 4 ? 3u : 1u;
         if ((abi < 5 && u32(raw + 60)) || (flags & ~allowed) ||
             metadata_bytes != count * key_bytes ||
-            (abi == 5 && (!(flags & 4u) != !master_bytes || master_bytes > NativePath::max_bytes)))
+            (abi == 5 && (!(flags & 4u) != !master_bytes || master_bytes > NativePath::max_bytes)) ||
+            (abi == 6 && (!(flags & kVisualizationFlagMultiCam) ||
+                          tail_bytes < sizeof(VisualizationMultiCamHeader))))
             return fail("Viewer packet has invalid curve metadata fields");
     } else for (std::size_t i = abi == 1 ? 40 : 44; i < kVisualizationHeaderBytes; ++i)
         if (raw[i])
             return fail("Viewer packet has unknown reserved fields");
     if (!enabled) {
-        if (count || path_bytes || selected || flags || metadata_bytes || master_bytes ||
+        if (count || path_bytes || selected || flags || metadata_bytes || tail_bytes ||
             bytes != kVisualizationHeaderBytes)
             return fail("A cleared viewer packet must not contain a camera path");
         *this = VisualizationPath{};
@@ -210,7 +219,7 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
     }
     if (!count || selected >= count || samples < count || path_bytes > NativePath::max_bytes ||
         bytes != kVisualizationHeaderBytes + std::size_t(count) * 8 + metadata_bytes + path_bytes +
-                     master_bytes)
+                     tail_bytes)
         return fail("Viewer packet lengths or selected camera do not match");
     const auto* times = raw + kVisualizationHeaderBytes;
     const auto* metadata = times + std::size_t(count) * 8;
@@ -221,6 +230,77 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
     NativePath master;
     if (master_bytes && !master.load(blob + path_bytes, master_bytes, error))
         return false;
+    // ABI 6 multi-camera tail.
+    std::array<NativePath, kVisualizationMaxCameraTracks> tracks{};
+    std::array<std::vector<double>, kVisualizationMaxCameraTracks> track_times{};
+    std::array<std::vector<std::uint32_t>, kVisualizationMaxCameraTracks> track_sources{};
+    std::uint32_t track_mask = 0, active_cam = 0;
+    bool tail_master = false;
+    if (abi == 6) {
+        const auto* tail = blob + path_bytes;
+        VisualizationMultiCamHeader mc{};
+        std::memcpy(&mc, tail, sizeof(mc));
+        if (mc.reserved || mc.active_cam_id >= kVisualizationMaxCameraTracks ||
+            (mc.camera_mask >> kVisualizationMaxCameraTracks) ||
+            (mc.camera_mask >> mc.active_cam_id & 1u) || !mc.camera_mask ||
+            !(flags & 4u) != !mc.master_bytes || mc.master_bytes > NativePath::max_bytes ||
+            mc.cam_key_counts[mc.active_cam_id] != count)
+            return fail("Viewer multi-camera header is invalid");
+        std::size_t total = sizeof(mc) + std::size_t(mc.master_bytes);
+        for (std::uint32_t id = 0; id < kVisualizationMaxCameraTracks; ++id) {
+            const bool present = (mc.camera_mask >> id & 1u) != 0;
+            if (present != (mc.cam_bytes[id] != 0) ||
+                (present && (!mc.cam_key_counts[id] ||
+                             mc.cam_key_counts[id] > NativePath::max_camera_keys ||
+                             mc.cam_bytes[id] > NativePath::max_bytes)) ||
+                (!present && id != mc.active_cam_id && mc.cam_key_counts[id] > NativePath::max_camera_keys))
+                return fail("Viewer multi-camera header is invalid");
+            if (present)
+                total += std::size_t(mc.cam_key_counts[id]) * 9 + mc.cam_bytes[id];
+        }
+        if (total != tail_bytes)
+            return fail("Viewer multi-camera tail length does not match");
+        const auto* cursor = tail + sizeof(mc);
+        if (mc.master_bytes && !master.load(cursor, mc.master_bytes, error))
+            return false;
+        tail_master = mc.master_bytes != 0;
+        cursor += mc.master_bytes;
+        try {
+            for (std::uint32_t id = 0; id < kVisualizationMaxCameraTracks; ++id) {
+                if (!(mc.camera_mask >> id & 1u))
+                    continue;
+                auto& times_out = track_times[id];
+                times_out.reserve(mc.cam_key_counts[id]);
+                for (std::uint32_t k = 0; k < mc.cam_key_counts[id]; ++k) {
+                    const double time = number(cursor + std::size_t(k) * 8);
+                    if (!std::isfinite(time) || time < 0 || (k && time <= times_out.back()))
+                        return fail("Viewer multi-camera key times are invalid");
+                    times_out.push_back(time);
+                }
+                cursor += std::size_t(mc.cam_key_counts[id]) * 8;
+                auto& sources_out = track_sources[id];
+                sources_out.reserve(mc.cam_key_counts[id]);
+                for (std::uint32_t k = 0; k < mc.cam_key_counts[id]; ++k) {
+                    if (cursor[k] > 1)
+                        return fail("Viewer multi-camera key sources are invalid");
+                    sources_out.push_back(cursor[k]);
+                }
+                cursor += mc.cam_key_counts[id];
+                if (!tracks[id].load(cursor, mc.cam_bytes[id], error))
+                    return false;
+                if (mc.cam_bytes[id] < 48 || number(cursor + 40) != times_out.back())
+                    return fail("Viewer multi-camera key times do not match the camera path");
+                CameraPose probe{};
+                if (!tracks[id].evaluate(times_out.front(), probe) || !valid_pose(probe))
+                    return fail("Viewer multi-camera path produced an unsupported pose");
+                cursor += mc.cam_bytes[id];
+            }
+        } catch (const std::exception&) {
+            return fail("Could not allocate bounded viewer geometry");
+        }
+        track_mask = mc.camera_mask;
+        active_cam = mc.active_cam_id;
+    }
     const bool captured_lens = u32(blob + 8) == 2;
     const auto header_bytes =
         captured_lens ? NativePath::lens_header_bytes : NativePath::header_bytes;
@@ -369,9 +449,45 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
     }
     candidate.path_ = std::move(path);
     candidate.master_ = std::move(master);
-    candidate.has_master_ = master_bytes != 0;
+    candidate.has_master_ = master_bytes != 0 || tail_master;
+    candidate.tracks_ = std::move(tracks);
+    candidate.track_times_ = std::move(track_times);
+    candidate.track_sources_ = std::move(track_sources);
+    candidate.track_mask_ = track_mask;
+    candidate.active_camera_id_ = active_cam;
     *this = std::move(candidate);
     return true;
+}
+
+bool VisualizationPath::evaluate_camera_track(std::uint32_t cam_id, double time, CameraPose& out,
+                                              double* lens_scale) const noexcept {
+    if (!enabled_ || !has_camera_track(cam_id) || !std::isfinite(time))
+        return false;
+    const auto& times = track_times_[cam_id];
+    if (times.empty())
+        return false;
+    const double at = times.size() == 1 ? times.front()
+                                        : std::clamp(time, times.front(), times.back());
+    CameraPose pose{};
+    double lens = 0.0;
+    if (!tracks_[cam_id].evaluate(at, pose, &lens) || !valid_pose(pose))
+        return false;
+    out = pose;
+    if (lens_scale)
+        *lens_scale = lens;
+    return true;
+}
+
+const std::vector<double>& VisualizationPath::camera_track_key_times(
+    std::uint32_t cam_id) const noexcept {
+    static const std::vector<double> kNone;
+    return has_camera_track(cam_id) ? track_times_[cam_id] : kNone;
+}
+
+const std::vector<std::uint32_t>& VisualizationPath::camera_track_key_sources(
+    std::uint32_t cam_id) const noexcept {
+    static const std::vector<std::uint32_t> kNone;
+    return has_camera_track(cam_id) ? track_sources_[cam_id] : kNone;
 }
 
 bool VisualizationPath::evaluate_master(double time, CameraPose& out,

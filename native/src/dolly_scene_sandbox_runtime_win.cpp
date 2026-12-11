@@ -5027,6 +5027,51 @@ void clear_ik_drag_override() noexcept {
     ++gIkDragRevision;
 }
 
+std::uint64_t live_drag_fingerprint() noexcept {
+    // FNV-1a over every active live override, so the camera-preview PiP
+    // recaptures exactly when a dragged prop, light, bone or limb moves.
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto mix = [&hash](const void* data, std::size_t size) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < size; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+    };
+    const auto mix_bool = [&mix](bool value) {
+        const unsigned char byte = value ? 1 : 0;
+        mix(&byte, 1);
+    };
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    mix_bool(gDrag.active);
+    if (gDrag.active) {
+        mix(&gDrag.uid, sizeof(gDrag.uid));
+        mix(gDrag.position, sizeof(gDrag.position));
+        mix(gDrag.angles, sizeof(gDrag.angles));
+        mix(&gDrag.scale, sizeof(gDrag.scale));
+    }
+    mix_bool(gBoneDrag.active);
+    if (gBoneDrag.active) {
+        mix(&gBoneDrag.uid, sizeof(gBoneDrag.uid));
+        mix(&gBoneDrag.key, sizeof(gBoneDrag.key));
+        mix(gBoneDrag.angles, sizeof(gBoneDrag.angles));
+    }
+    mix_bool(gIkDrag.active);
+    if (gIkDrag.active) {
+        const auto limb = std::uint32_t(gIkDrag.limb);
+        mix(&gIkDrag.uid, sizeof(gIkDrag.uid));
+        mix(&limb, sizeof(limb));
+        mix_bool(gIkDrag.pelvis);
+        if (gIkDrag.pelvis) {
+            mix(&gIkDrag.pelvis_z, sizeof(gIkDrag.pelvis_z));
+        } else {
+            mix(gIkDrag.target, sizeof(gIkDrag.target));
+            mix(&gIkDrag.roll, sizeof(gIkDrag.roll));
+        }
+    }
+    return hash;
+}
+
 void set_drag_preview(const char* model_path, bool is_character, const float position[3],
                       const float angles[3], float scale) noexcept {
     if (!model_path || !position || !angles) {

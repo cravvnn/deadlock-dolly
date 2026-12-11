@@ -2162,6 +2162,142 @@ def _scene_anim_camera(app, event, publish):
         _camera_commit(app, publish, candidate, f"Deleted {name} and its cut strips.")
 
 
+# In-PiP aim / FOV edits (pip_camera_edit, 245): payload bounds shared with
+# dolly_camera_pip.hpp valid_pip_camera_edit.
+PIP_KEY_SNAP_S = 0.05
+PIP_KEY_TIME_TOLERANCE_S = 1e-2
+PIP_MAX_TIME_S = 86400.0
+PIP_MAX_TOKEN = 1 << 31
+
+
+def _pip_payload(event):
+    """The validated ``(cam_id, op, target, dpitch, dyaw, zoom, token, key_time)``."""
+    from .editor_wire import PIP_OP_EDIT_KEY, PIP_OP_INSERT_AND_EDIT
+    from .path import MAX_CAMERAS
+    pose, raw = event.get("pose"), event.get("value")
+    if (not isinstance(pose, (tuple, list)) or len(pose) != 7
+            or any(isinstance(item, bool) or not isinstance(item, (int, float))
+                   or not math.isfinite(item) for item in pose)
+            or isinstance(raw, bool) or not isinstance(raw, (int, float))
+            or not math.isfinite(raw) or raw != int(raw) or not 0 <= raw < MAX_CAMERAS):
+        raise ValueError("Invalid camera preview edit")
+    op, target, dpitch, dyaw, zoom, token, key_time = (float(item) for item in pose)
+    if (op not in (PIP_OP_EDIT_KEY, PIP_OP_INSERT_AND_EDIT)
+            or abs(dpitch) > 180 or abs(dyaw) > 360
+            or (zoom != 0 and not .25 <= zoom <= 4)
+            or token != int(token) or not 0 <= token <= PIP_MAX_TOKEN):
+        raise ValueError("Invalid camera preview edit")
+    if dpitch == 0 and dyaw == 0 and zoom in (0, 1):
+        raise ValueError("Invalid camera preview edit")
+    if op == PIP_OP_EDIT_KEY:
+        if target != int(target) or target < 0 or not 0 <= key_time <= PIP_MAX_TIME_S:
+            raise ValueError("Invalid camera preview edit")
+    elif not 0 <= target <= PIP_MAX_TIME_S or key_time != 0:
+        raise ValueError("Invalid camera preview edit")
+    return int(raw), int(op), target, dpitch, dyaw, zoom, int(token), key_time
+
+
+def _pip_snap_tick(app, time_s):
+    """A Replay key lands on a whole replay tick (a Stage keeps its time)."""
+    controller = getattr(app, "controller", None)
+    if getattr(controller, "_stage_map", None):
+        return time_s
+    rate = getattr(app.project, "tick_rate", None)
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate <= 0:
+        return time_s
+    return max(0.0, round(time_s * rate) / rate)
+
+
+def _pip_camera_edit(app, event, publish):
+    """Nudge one camera's aim / framing from the camera-preview PiP (245).
+
+    Op 0 edits an existing key of any camera (Cam A..H) without changing the
+    edited camera; op 1 first inserts a key at the playhead, sampled from that
+    camera's own path, and nudges it, all in one Undo step. A positive merge
+    token coalesces a wheel burst into one step. Attach keys are refused (their
+    offsets live in the Camera drawer), as is a stale key that moved after an
+    Undo / Delete.
+    """
+    from .editor_wire import PIP_OP_EDIT_KEY
+    from .path import Keyframe
+    cam_id, op, target, dpitch, dyaw, zoom, token, key_time = _pip_payload(event)
+    if getattr(app, "playing", False):
+        raise ValueError("Stop path playback before editing the preview camera.")
+    ready = getattr(app, "_shot_edit_ready", None)
+    if callable(ready) and not ready():
+        publish()
+        return
+    project = app.project
+    if cam_id not in project.camera_ids():
+        raise ValueError("That camera is not in the shot anymore.")
+    keys = copy.deepcopy(project.camera_keys(cam_id))
+    if not keys:
+        raise ValueError("No keys yet: capture the camera first.")
+    name = project.camera_name(cam_id)
+    inserted = False
+    if op == PIP_OP_EDIT_KEY:
+        index = int(target)
+        if index >= len(keys) or abs(keys[index].time - key_time) > PIP_KEY_TIME_TOLERANCE_S:
+            raise ValueError("The camera changed. Aim again in the preview.")
+    else:
+        time_s = _pip_snap_tick(app, float(target))
+        near = min(range(len(keys)), key=lambda i: abs(keys[i].time - time_s))
+        if len(keys) == 1 or abs(keys[near].time - time_s) <= PIP_KEY_SNAP_S:
+            # A static camera stays static, and a key the same gesture already
+            # inserted (or one right at the playhead) is edited in place.
+            index = 0 if len(keys) == 1 else near
+        else:
+            owner = max((i for i, key in enumerate(keys) if key.time <= time_s), default=0)
+            if keys[owner].source != "free":
+                raise ValueError("Attach camera: edit its offsets in the Camera drawer.")
+            sample = project.camera_view(cam_id).evaluate(time_s)
+            lens = sample.get("lens_scale")
+            keys.append(Keyframe(time=time_s, x=float(sample["x"]), y=float(sample["y"]),
+                                 z=float(sample["z"]), pitch=float(sample["pitch"]),
+                                 yaw=float(sample["yaw"]), roll=float(sample["roll"]),
+                                 fov=float(sample["fov"]),
+                                 aspect_ratio=float(sample["aspect_ratio"]),
+                                 lens_scale=float(lens) if lens is not None else None))
+            keys.sort(key=lambda key: key.time)
+            index = next(i for i, key in enumerate(keys) if key.time == time_s)
+            inserted = True
+    key = keys[index]
+    if key.source != "free":
+        raise ValueError("Attach camera: edit its offsets in the Camera drawer.")
+    # A rotation-curve override drives the angle, so the nudge moves it.
+    if dpitch:
+        field = "pitch" if key.curve_pitch is None else "curve_pitch"
+        setattr(key, field, min(89.0, max(-89.0, getattr(key, field) + dpitch)))
+    if dyaw:
+        field = "yaw" if key.curve_yaw is None else "curve_yaw"
+        setattr(key, field, getattr(key, field) + dyaw)
+    if zoom:
+        key.aspect_ratio = min(4.0, max(.5, key.aspect_ratio * zoom))
+    candidate = copy.deepcopy(project)
+    if cam_id == project.active_camera_id:
+        candidate.keyframes = keys
+    else:
+        candidate.camera_entry(cam_id).keyframes = keys
+    candidate.validate()
+    if candidate == project:
+        publish()
+        return
+    merge_key = (f"pip_insert:{cam_id}:{token}" if inserted else f"pip_fov:{cam_id}:{token}") \
+        if token else None
+    if token and getattr(app, "_pip_merge_token", None) == (cam_id, token):
+        # The burst's later ticks edit the key its first tick inserted.
+        merge_key = getattr(app, "_pip_merge_key", merge_key)
+    app._pip_merge_token, app._pip_merge_key = ((cam_id, token), merge_key) if token else (None, None)
+    message = (f"{name}: new key {index + 1} at {key.time:.2f} s from the preview." if inserted
+               else f"{name} key {index + 1} reframed from the preview.")
+    _camera_commit(app, publish, candidate, message, merge_key=merge_key)
+    if cam_id == candidate.active_camera_id:
+        # The edited camera's list shows the new / reframed key.
+        refresh = getattr(app, "_refresh_keys", None)
+        if callable(refresh):
+            refresh(key.time)
+
+
 def _scene_anim_cut(app, event, publish):
     """Add / move / trim / switch / split / delete a cut strip (scene_anim_cut, 196)."""
     from . import camera_cuts
@@ -3225,6 +3361,7 @@ _COLLAB_CAMERA_ACTIONS = frozenset({
     "set_attach_hide", "attach_cycle_target", "attach_cycle_point", "attach_reset",
     "attach_snap", "set_attach_bone", "set_source_blend", "set_attach_vertical_aim_lock",
     "set_camera_look_at", "set_camera_focus_target", "set_camera_shake",
+    "pip_camera_edit",
 })
 # Upward-drawer controls (Export, Look, Camera guides/targets) refused for a
 # read-only Viewer so a guest cannot start an export or mutate look settings.
@@ -4340,6 +4477,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_rename(app, event, publish)
     elif action == "scene_anim_camera":
         _scene_anim_camera(app, event, publish)
+    elif action == "pip_camera_edit":
+        _pip_camera_edit(app, event, publish)
     elif action == "scene_anim_cut":
         _scene_anim_cut(app, event, publish)
     elif action == "scene_anim_speed":
