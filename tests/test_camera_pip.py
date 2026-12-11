@@ -456,6 +456,14 @@ class ReviewFixContractTests(unittest.TestCase):
         self.assertIn("guide.opacity", ui)
         self.assertIn("cinema::kGuideSafe", ui)
 
+    def test_source_menu_uses_kara_dropdown_styling(self):
+        ui = source("native", "src", "dolly_camera_pip_ui.cpp")
+        self.assertIn("k::DropdownListLook()", ui)
+        self.assertIn("k::DropShadow(", ui)
+        self.assertIn("k::PaintText(list, L.role, entry.label", ui)
+        self.assertNotIn("ImGui::Selectable(", ui)
+        self.assertNotIn("ImGui::Separator(", ui)
+
 
 if __name__ == "__main__":
     unittest.main()

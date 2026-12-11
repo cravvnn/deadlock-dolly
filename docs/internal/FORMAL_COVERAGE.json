@@ -13808,7 +13808,7 @@
     },
     {
       "path": "native/src/dolly_camera_pip_ui.cpp",
-      "sha256": "6daee366c3b87d514fb1439f1f780160e6338beb6d46f5ef6dc0bef029b514c1",
+      "sha256": "bec07b06e8f5bf326581ef868a514bd3422cd9c3d833195b147cc131e8ad44f1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13816,6 +13816,7 @@
       "bounded_models": [],
       "test_reference_leads": [
         "native/tests/pip_tests.cpp",
+        "native/tests/overlay_smoke.cpp",
         "tests/test_camera_pip.py"
       ],
       "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
@@ -13827,6 +13828,7 @@
           "dolly_camera_pip_runtime.hpp",
           "dolly_cinema.hpp",
           "dolly_collab_wire.hpp",
+          "dolly_rail_design.hpp",
           "dolly_scene_sandbox_runtime.hpp",
           "dolly_shot_timing.hpp",
           "dolly_studio_kit.hpp",
@@ -13841,7 +13843,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261210camerapip": "2026-12-10 B-16 camera-preview PiP and boundless RMB look: an engine-free burst state machine (Idle/Arming/Settling/Capturing/Restoring, 8-frame watchdog), smart-live scheduler, filmmaker edit rule and PipCameraEdit (245) payload (dolly_camera_pip.hpp); a seqlocked Present <-> view-callback target handoff with a 16-view lease (dolly_camera_pip_runtime); frozen-frame snapshot / restore and a 16-tap downsample (dolly_camera_pip_dx11); the Kara floating PiP window (dolly_camera_pip_ui.cpp); the bridge substitutes only the view setup and focus override for burst frames with an exposure hold; DLYVIS01 ABI 6 multi-camera tail inside the 2 MiB viewer mapping; boundless RMB look anchors, clips and parks the cursor on the game window thread and feeds raw counts to the viewport fly and the PiP aim. No project format change. Added."
+      "reconciliation_20261210camerapip": "2026-12-10 B-16 camera-preview PiP and boundless RMB look: an engine-free burst state machine (Idle/Arming/Settling/Capturing/Restoring, 8-frame watchdog), smart-live scheduler, filmmaker edit rule and PipCameraEdit (245) payload (dolly_camera_pip.hpp); a seqlocked Present <-> view-callback target handoff with a 16-view lease (dolly_camera_pip_runtime); frozen-frame snapshot / restore and a 16-tap downsample (dolly_camera_pip_dx11); the Kara floating PiP window (dolly_camera_pip_ui.cpp); the bridge substitutes only the view setup and focus override for burst frames with an exposure hold; DLYVIS01 ABI 6 multi-camera tail inside the 2 MiB viewer mapping; boundless RMB look anchors, clips and parks the cursor on the game window thread and feeds raw counts to the viewport fly and the PiP aim. No project format change. Added.",
+      "reconciliation_20261210camerapipkitscope": "2026-12-10 B-16 live fix: the Kara PiP window draws after draw_rail has returned, so draw_camera_pip now opens its own rail_kit scope (fonts, rail layout scale) before any k::TextWidth / k::PaintText call and restores panel_scale on every return; without it the first PiP frame dereferenced the null active kit (live Deadlock 6909 access violation on opening the preview). overlay_smoke draws the open PiP outside any kit scope at 1920x1080 and 2560x1440. No project format change."
     },
     {
       "path": "native/src/dolly_cinema.cpp",

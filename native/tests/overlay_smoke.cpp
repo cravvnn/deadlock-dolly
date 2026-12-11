@@ -1634,6 +1634,75 @@ static void object_picker_session_regressions() {
     std::puts("Object Picker gizmo session and target guards passed.");
 }
 
+// The live overlay draws the camera-preview PiP after draw_rail has returned,
+// so no Kara kit scope is active then. Opening the PiP must not need one: its
+// k::TextWidth / k::PaintText calls read the kit's fonts and scale, and a
+// missing scope dereferenced a null kit on the first frame (live crash).
+static void camera_pip_kit_scope_regressions() {
+    auto* previous_context = ImGui::GetCurrentContext();
+    const auto previous_snapshot = snapshot;
+    for (const auto viewport : {ImVec2(1920, 1080), ImVec2(2560, 1440)}) {
+        auto* ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = viewport;
+        io.DeltaTime = 1.f / 60;
+        io.IniFilename = nullptr;
+        dolly::OverlayPanel panel;
+        panel.style_panel();
+        panel.load_panel_fonts(1);
+        io.Fonts->Build();
+        snapshot = dolly::EditorSnapshot{};
+        snapshot.ready = snapshot.focused = snapshot.stage = snapshot.manual_active = true;
+        snapshot.owner = dolly::EditorOwner::Panel;
+        snapshot.pose = {0, 0, 0, 0, 0, 0, 16.0 / 9.0};
+        snapshot.horizontal_fov = 90;
+        snapshot.view_width = unsigned(viewport.x);
+        snapshot.view_height = unsigned(viewport.y);
+        panel.set_pip_open(true);
+        for (int i = 0; i < 4; ++i) {
+            ImGui::NewFrame();
+            panel.draw_camera_pip(snapshot);
+            ImGui::Render();
+        }
+        const ImVec4 rect = panel.pip_window_rect();
+        auto* window = ImGui::FindWindowByName("##dolly_camera_pip");
+        require(panel.pip_open() && rect.z - rect.x > 64 && rect.w - rect.y > 64 && window &&
+                    window->DrawList->VtxBuffer.Size > 0,
+                "Camera-preview PiP did not draw outside the rail's kit scope");
+        require(rect.x >= 0 && rect.y >= 0 && rect.z <= viewport.x + 1 && rect.w <= viewport.y + 1,
+                "Camera-preview PiP window left the display");
+        // Click the source selector to open the Kara-styled ##pip_source_menu popup
+        // and confirm it renders cleanly inside the display.
+        io.AddMousePosEvent(rect.x + 56.0f, rect.y + 16.0f);
+        io.AddMouseButtonEvent(0, true);
+        ImGui::NewFrame();
+        panel.draw_camera_pip(snapshot);
+        ImGui::Render();
+        io.AddMouseButtonEvent(0, false);
+        ImGui::NewFrame();
+        panel.draw_camera_pip(snapshot);
+        ImGui::Render();
+        ImGui::NewFrame();
+        panel.draw_camera_pip(snapshot);
+        const bool menu_open =
+            ImGui::IsPopupOpen("##pip_source_menu", ImGuiPopupFlags_AnyPopupId);
+        ImGui::Render();
+        require(menu_open, "Camera-preview PiP source menu popup did not open");
+        panel.set_pip_open(false);
+        ImGui::NewFrame();
+        panel.draw_camera_pip(snapshot);
+        ImGui::Render();
+        require(!panel.pip_open() && panel.pip_window_rect().z == 0,
+                "Closing the camera-preview PiP left a window rect");
+        ImGui::DestroyContext(ctx);
+    }
+    ImGui::SetCurrentContext(previous_context);
+    snapshot = previous_snapshot;
+    observed_actions.clear();
+    std::puts("Camera-preview PiP kit-scope regression passed.");
+}
+
 static void shader_notice_regressions(float scale) {
     auto* previous = ImGui::GetCurrentContext();
     const auto original = snapshot;
@@ -2253,6 +2322,7 @@ int main(int argc, char** argv) {
         shader_notice_regressions(1.f);
         shader_notice_regressions(1.5f);
         object_picker_session_regressions();
+        camera_pip_kit_scope_regressions();
         preview_runtime_regressions(viewer);
         check_guide_visibility(chain, device, context, target, backbuffer);
         stress_game_buffer_lifetimes(chain, device, context, target);
