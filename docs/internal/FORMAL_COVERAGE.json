@@ -106,7 +106,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "19bcef23483a6692dcdf1c530f87f0bc96df876a6ac3361ce0dff5e7f0bd6471",
+      "sha256": "0ae2be873a2d5ecffcf1bcb56c6a9e7b5e9bcb00a21d994256507598a8e6fc74",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -21293,6 +21293,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.8.20-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "docs/RELEASE_NOTES_0.8.2-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -29634,7 +29639,7 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 670,
+    "metadata/configuration/documentation input": 671,
     "implementation/tool": 539,
     "asset/compiled helper input": 30,
     "formal spec/interface": 169,

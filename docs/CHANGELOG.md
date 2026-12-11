@@ -1,3 +1,13 @@
+### Deadlock Dolly v0.8.20-beta
+
+**0.8.20-beta**
+
+- **Interactive Camera-Preview PiP Monitor.** *Before:* adjusting a shot's framing, lighting, or scene layout from another viewpoint meant jumping back and forth between the main camera and your shot keys to check how the final frame looked. *After:* a floating, draggable, resizable Kara camera-preview window (from the Studio toolbar monitor button, command palette, or Camera drawer) live-previews the cut-assembled Master Shot, any camera track (`Cam A`–`Cam H`), or any saved key with full Weather, Post-FX, aspect matte, and framing guides — supporting Smart Live updates with zero main-viewport flicker, one-click Jump/Swap, and direct right-mouse aim plus scroll-wheel FOV reframing inside the preview with single-step Undo.
+
+- **Instant Weather Startup, Specialized Shaders & Color-Guided Anti-Halo.** *Before:* turning on Weather for the first time in a session could stall while compiling HLSL shaders at runtime, switch presets with visible hitches, and leave soft bright halos where heroes stood in front of dense fog or snow. *After:* all weather shaders precompile at build time into LZ4-compressed DXBC permutations embedded directly in `DollyNative.dll` (zero runtime shader compiles), map-grid and gust-noise prep run asynchronously with a persistent disk cache for ~1.8 s first-frame weather startup and hitch-free preset switching, and color-guided silhouette refinement sharpens hero edges against fog and sky.
+
+- **Boundless Right-Mouse Viewport & PiP Camera Look.** *Before:* orbiting or flying the camera with right-mouse drag hit the edge of the monitor and stopped turning before completing a full rotation. *After:* holding right-mouse in the main viewport or inside the Camera-Preview PiP captures raw mouse deltas for unlimited 360°+ turning while hiding and parking the cursor at the click anchor, then cleanly restoring and unclipping it on release or `Escape`.
+
 ### Deadlock Dolly v0.8.19-beta
 
 **0.8.19-beta**

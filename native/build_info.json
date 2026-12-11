@@ -1,6 +1,6 @@
 {
   "abi": 4,
-  "version": "0.8.19-beta",
+  "version": "0.8.20-beta",
   "sha256": "fc575774db9ff2435e93cb04e0cd565b71bbf356204f7b730bc913e885f98a91",
   "game_audio_sha256": "80f32c5c212461af37da7670ce0142797d4cfedffb3ad2f352db0981a98de7b8",
   "built_utc": "2026-12-11T07:22:10.514575+00:00",
