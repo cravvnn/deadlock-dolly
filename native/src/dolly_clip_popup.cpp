@@ -486,6 +486,9 @@ bool OverlayPanel::studio_swap_open() const noexcept {
 }
 
 void OverlayPanel::escape_rail_drawers() noexcept {
+    // Escape cancels an active rail button drag first, restoring original order.
+    if (cancel_rail_drag())
+        return;
     // Escape first cancels a Curves key, handle, scrub or transport bar drag;
     // the drawers stay open for that press.
     if (timeline_ruler_scrubbing_ || timeline_bar_drag_ != 0) {

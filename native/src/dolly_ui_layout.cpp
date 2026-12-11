@@ -42,6 +42,87 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
     if (std::sscanf(line, "CurveAxes=%d,%d,%d", &axes[0], &axes[1], &axes[2]) == 3 &&
         axes[0] >= 0 && axes[0] <= 2 && axes[1] >= 3 && axes[1] <= 5 && axes[2] == 6)
         std::copy(std::begin(axes), std::end(axes), panel.curve_axes_);
+    // Per-mode Kara rail arrangements (Replay top rail and Stage side edges).
+    auto parse_list = [](const char* text, std::vector<unsigned>& out) -> bool {
+        std::vector<unsigned> parsed;
+        const char* p = text;
+        while (*p) {
+            while (*p == ' ' || *p == ',')
+                ++p;
+            if (!*p || *p == '\r' || *p == '\n')
+                break;
+            char* end = nullptr;
+            const long v = std::strtol(p, &end, 10);
+            if (end == p || v < 0 || v >= long(OverlayPanel::kRailTabs))
+                return false;
+            parsed.push_back(unsigned(v));
+            p = end;
+        }
+        out = std::move(parsed);
+        return true;
+    };
+    auto valid_partition = [](const std::vector<unsigned>& a, const std::vector<unsigned>& b,
+                              std::initializer_list<unsigned> expected) -> bool {
+        if (a.size() + b.size() != expected.size())
+            return false;
+        unsigned seen[OverlayPanel::kRailTabs]{};
+        for (unsigned v : a) {
+            if (v >= OverlayPanel::kRailTabs || ++seen[v] > 1)
+                return false;
+        }
+        for (unsigned v : b) {
+            if (v >= OverlayPanel::kRailTabs || ++seen[v] > 1)
+                return false;
+        }
+        for (unsigned e : expected) {
+            if (seen[e] != 1)
+                return false;
+        }
+        return true;
+    };
+    auto valid_exact = [](const std::vector<unsigned>& list,
+                          std::initializer_list<unsigned> expected) -> bool {
+        if (list.size() != expected.size())
+            return false;
+        unsigned seen[OverlayPanel::kRailTabs]{};
+        for (unsigned v : list) {
+            if (v >= OverlayPanel::kRailTabs || ++seen[v] > 1)
+                return false;
+        }
+        for (unsigned e : expected) {
+            if (seen[e] != 1)
+                return false;
+        }
+        return true;
+    };
+    if (std::strncmp(line, "ReplayLeft=", 11) == 0) {
+        std::vector<unsigned> tmp;
+        if (parse_list(line + 11, tmp)) {
+            panel.rail_replay_left_ = std::move(tmp);
+            if (!valid_partition(panel.rail_replay_left_, panel.rail_replay_right_,
+                                 {0, 1, 2, 3, 5, 12, 9, 4})) {
+                // Keep temporarily until ReplayRight is read on the next line.
+            }
+        }
+    } else if (std::strncmp(line, "ReplayRight=", 12) == 0) {
+        std::vector<unsigned> tmp;
+        if (parse_list(line + 12, tmp)) {
+            if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 5, 12, 9, 4})) {
+                panel.rail_replay_right_ = std::move(tmp);
+            } else {
+                panel.rail_replay_left_ = {0, 1, 2, 3, 5};
+                panel.rail_replay_right_ = {12, 9, 4};
+            }
+        }
+    } else if (std::strncmp(line, "StageLeft=", 10) == 0) {
+        std::vector<unsigned> tmp;
+        if (parse_list(line + 10, tmp) && valid_exact(tmp, {6, 10, 11, 7}))
+            panel.rail_stage_left_ = std::move(tmp);
+    } else if (std::strncmp(line, "StageRight=", 11) == 0) {
+        std::vector<unsigned> tmp;
+        if (parse_list(line + 11, tmp) && valid_exact(tmp, {13, 9, 4}))
+            panel.rail_stage_right_ = std::move(tmp);
+    }
 }
 void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffer* out) {
     const auto& panel = *static_cast<OverlayPanel*>(handler->UserData);
@@ -56,6 +137,18 @@ void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, Im
                  int(panel.collab_show_cameras_), int(panel.collab_show_tags_),
                  int(panel.collab_show_locks_),
                  int(std::lround(double(collab_follow_tau()) * 1000.0)));
+    auto append_list = [&](const char* key, const std::vector<unsigned>& list) {
+        out->appendf("%s=", key);
+        for (std::size_t i = 0; i < list.size(); ++i)
+            out->appendf("%s%u", i ? "," : "", list[i]);
+        out->append("\n");
+    };
+    out->append("[DollyUI][RailLayout]\n");
+    append_list("ReplayLeft", panel.rail_replay_left_);
+    append_list("ReplayRight", panel.rail_replay_right_);
+    append_list("StageLeft", panel.rail_stage_left_);
+    append_list("StageRight", panel.rail_stage_right_);
+    out->append("\n");
 }
 void OverlayPanel::initialize_layout() {
     curve_view_ = false;

@@ -1835,7 +1835,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // rail, its drawers and the transport stay on top for input and pixels.
     // Drops and gizmos are refused geometrically over any of that chrome.
     const float scale = rail_layout_scale(io.DisplaySize);
-    const float top = studio_mode ? 0.0f : 74 * scale;
+    const float top = (studio_mode || rail_stage_layout()) ? 0.0f : 74 * scale;
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
     bool over_drawer = false;
     // Closed left-edge pills included: rail_drawer_rect(6) / (7) is the pill

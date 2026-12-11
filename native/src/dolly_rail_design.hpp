@@ -844,8 +844,64 @@ struct RailDesignState {
     float ui_fade_alpha = 1.f;
     float used_height = 0;
     float object_height = 920;
-    // Kara's reversible cubic phase: a direction change preserves the eased
-    // value and consumes only the remaining time, rather than restarting 320ms.
+    // Analytical critically-damped harmonic spring (zeta = 1.0) with strict
+    // zero-overshoot velocity clamp. Framerate-independent across 30-240+ Hz.
+    struct Spring {
+        float value = 0.f;
+        float velocity = 0.f;
+        float target = 0.f;
+        bool initialized = false;
+        void snap(float v) noexcept {
+            value = target = v;
+            velocity = 0.f;
+            initialized = true;
+        }
+        void set(float t) noexcept {
+            if (!initialized) {
+                snap(t);
+                return;
+            }
+            if (t != target) {
+                if ((t - value) * velocity < 0.f)
+                    velocity = 0.f;
+                target = t;
+            }
+        }
+        void step(float dt, float omega, bool snap_immediate) noexcept {
+            if (!initialized) {
+                snap(target);
+                return;
+            }
+            if (snap_immediate || dt <= 0.f) {
+                value = target;
+                velocity = 0.f;
+                return;
+            }
+            dt = std::min(dt, 0.05f);
+            const float x0 = value - target;
+            // Strict zero-overshoot guard: x(t) = e^(-w*t)*(x0 + (v0 + w*x0)*t)
+            // never changes sign iff v0 + w*x0 has the same sign as x0.
+            if (x0 > 0.f && velocity < -omega * x0)
+                velocity = -omega * x0;
+            else if (x0 < 0.f && velocity > -omega * x0)
+                velocity = -omega * x0;
+            const float e = std::exp(-omega * dt);
+            const float c2 = velocity + omega * x0;
+            const float x1 = e * (x0 + c2 * dt);
+            const float v1 = e * (velocity - omega * c2 * dt);
+            value = target + x1;
+            velocity = v1;
+            if (std::abs(value - target) < 0.0005f && std::abs(velocity) < 0.005f) {
+                value = target;
+                velocity = 0.f;
+            }
+        }
+        bool settled() const noexcept {
+            return !initialized || (std::abs(value - target) < 0.001f && std::abs(velocity) < 0.01f);
+        }
+    };
+    static constexpr unsigned kTabs = 14;
+    // Kara's reversible cubic phase (kept for compatibility helpers).
     struct Motion {
         float phase = 0;
         bool forward = false;
@@ -863,21 +919,48 @@ struct RailDesignState {
             phase = snap ? (forward ? 1.f : 0.f)
                          : std::clamp(phase + (forward ? dt : -dt) / duration, 0.f, 1.f);
         }
-    } open[9], hover[9];
-    // The left-edge pills slide out of the way while a top rail drawer (or
-    // Campaths, or the other left drawer) is open, so they never overlap;
-    // `gutter` widens a left drawer by its scrollbar lane while it scrolls.
-    // [0] is Weather / Scene (tab 6), [1] Rig (tab 7). The Rig pill starts
-    // receded: it only slides in once the scene holds a character, and `pair`
-    // moves the Scene pill up so the two are centred together.
+    } open[kTabs], hover[kTabs];
+    // Critically-damped springs for Replay/Stage drawers, hover, scrollbar gutter,
+    // short-window overflow slide-out, and drag-reorder slot glides.
+    Spring open_spring[kTabs];
+    Spring hover_spring[kTabs];
+    Spring gutter_spring[kTabs];
+    Spring off_edge_spring[kTabs];
+    Spring slot_spring[kTabs];
+    // Replay <-> Stage layout switch state machine:
+    // 0 Idle, 1 ClosingDrawers, 2 SlidingOut, 3 SlidingIn.
+    struct ModeSwitch {
+        int phase = 0;
+        int target_mode = 0;
+        Spring slide; // 0 = on screen, 1 = slid past edge
+    } mode_switch;
+    // Drag-to-reorder state shared by Replay top rail (horizontal) and Stage
+    // side edges (vertical). Held button follows 1:1 with no carrier/shadow.
+    struct RailDrag {
+        bool pending = false;
+        bool active = false;
+        bool suppress_click = false;
+        unsigned tab = ~0u;
+        int mode = 0;         // 0 = Replay top rail, 1 = Stage side edge
+        int origin_group = 0; // 0 = left, 1 = right
+        int current_group = 0;
+        ImVec2 press_mouse{};
+        float grab_offset = 0.f;
+        float current_pos = 0.f;
+        float last_mouse_axis = 0.f;
+        float velocity = 0.f;
+        std::vector<unsigned> saved_left;
+        std::vector<unsigned> saved_right;
+    } drag;
+    // Kept for legacy compatibility.
     Motion recede[2]{{0.f, false}, {1.f, true}}, gutter[2];
     Motion pair;
-    float alpha[9]{};
-    bool measured[9]{};
+    float alpha[kTabs]{};
+    bool measured[kTabs]{};
     struct Height {
         float from = 0, to = 0;
         double started = 0;
-    } heights[9];
+    } heights[kTabs];
     bool send(EditorAction action, double value = 0, const CameraPose* pose = nullptr) {
         if (measuring || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
             return false;
