@@ -50,6 +50,8 @@ unsigned camera_first_stub = 0;
 HWND attached = nullptr;
 dolly::EditorSnapshot snapshot;
 bool observed_mouse_down[5]{};
+bool observed_key_w = false, observed_key_s = false, observed_left_alt = false;
+bool observed_focus_lost = false;
 bool present_keeps_os_cursor = false;
 struct ObservedAction {
     dolly::EditorAction action;
@@ -942,6 +944,20 @@ void editor_request_dolly_zoom_factor(double factor) noexcept {
     if (std::isfinite(factor) && factor > 0.0)
         dolly_zoom_factor_stub *= factor;
 }
+// Shift + Scroll flight steps (factor, locked distance), and a refusal switch.
+std::vector<std::pair<double, double>> dolly_zoom_steps_stub;
+bool dolly_zoom_step_refused = false;
+bool editor_request_dolly_zoom_step(double factor, double distance) noexcept {
+    if (dolly_zoom_step_refused || !std::isfinite(factor) || factor <= 0.0 ||
+        !std::isfinite(distance))
+        return false;
+    try {
+        dolly_zoom_steps_stub.emplace_back(factor, distance);
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
 double dolly_zoom_target_stub = 0.0;
 void editor_request_dolly_zoom_target(double target_zoom) noexcept {
     if (std::isfinite(target_zoom) && target_zoom > 0.0)
@@ -1476,6 +1492,10 @@ stage_fx::SpecState size_spec(const char*, stage_fx::SizeSpec& out) noexcept {
 } // namespace dolly::stage_fx_runtime
 
 namespace dolly {
+std::size_t event_ring_free_stub = kEditorEventCount;
+std::size_t editor_event_ring_free() noexcept {
+    return event_ring_free_stub;
+}
 bool editor_enqueue(EditorAction action, double value, const CameraPose* pose) noexcept {
     // The real enqueue drops a pose on any action outside the shared list;
     // mirror it so a rail gesture the bridge would discard fails here too.
@@ -1500,8 +1520,14 @@ bool editor_bones_snapshot(EditorBones& out) noexcept {
     std::snprintf(out.names[2], 64, "weapon_bone_R");
     return snapshot.attach_available;
 }
+// The real editor_panel_visible() also needs the game window in the
+// foreground; Windows moves it away before dispatching a focus loss.
+bool editor_foreground_stub = true;
 bool editor_panel_visible() noexcept {
-    return snapshot.owner == EditorOwner::Panel;
+    return snapshot.owner == EditorOwner::Panel && editor_foreground_stub;
+}
+EditorOwner editor_owner() noexcept {
+    return snapshot.owner;
 }
 void editor_set_owner(EditorOwner value) noexcept {
     snapshot.owner = value;
@@ -1515,6 +1541,10 @@ void editor_text_input_active(bool) noexcept {
         const auto& io = ImGui::GetIO();
         for (int i = 0; i < 5; ++i)
             observed_mouse_down[i] = io.MouseDown[i];
+        observed_key_w = ImGui::IsKeyDown(ImGuiKey_W);
+        observed_key_s = ImGui::IsKeyDown(ImGuiKey_S);
+        observed_left_alt = ImGui::IsKeyDown(ImGuiKey_LeftAlt) || io.KeyAlt;
+        observed_focus_lost = io.AppFocusLost;
         present_keeps_os_cursor = (io.ConfigFlags & ImGuiConfigFlags_NoMouseCursorChange) != 0;
         if (framebuffer_scale_probe && ImGui::GetCurrentContext()->WithinFrameScope) {
             // Use client-coordinate geometry and a tight clip near the bottom
@@ -2007,6 +2037,7 @@ int main(int argc, char** argv) {
             scene_gizmo_regressions(nullptr);
             stage_dock_regressions();
             stage_ui_captures(nullptr);
+            shift_scroll_dolly_zoom_checks();
             studio_ui_regressions(nullptr, ImVec2(1280, 720), 1.0f, "720p");
             studio_ui_regressions(nullptr, ImVec2(1920, 1080), 1.0f, "1080p");
             studio_ui_regressions(nullptr, ImVec2(2560, 1440), 1.0f, "1440p");
@@ -2353,6 +2384,84 @@ int main(int argc, char** argv) {
         require(SUCCEEDED(chain->Present(0, 0)) && !observed_mouse_down[0],
                 "Raw-only mouse-up did not reach the panel");
         require(GetCapture() == window, "Raw-only input changed game mouse capture");
+        // Alt+Tab: W / S / Alt held in the panel are released on every focus
+        // loss message, the regain resets once (a W pressed between the
+        // regain messages stays down), and a lost regain never leaves ImGui
+        // believing the app is unfocused (which wiped keys every frame).
+        {
+            SendMessageW(window, WM_KEYDOWN, 'W', 0);
+            SendMessageW(window, WM_KEYDOWN, 'S', 0);
+            SendMessageW(window, WM_SYSKEYDOWN, VK_MENU, LPARAM(1) << 29);
+            require(SUCCEEDED(chain->Present(0, 0)), "Alt+Tab hold Present failed");
+            require(observed_key_w && observed_key_s && observed_left_alt,
+                    "Alt+Tab fixture keys did not reach the panel");
+            SendMessageW(window, WM_ACTIVATE, WA_INACTIVE, 0);
+            SendMessageW(window, WM_ACTIVATEAPP, FALSE, 0);
+            require(SUCCEEDED(chain->Present(0, 0)), "Alt+Tab loss Present failed");
+            require(!observed_key_w && !observed_key_s && !observed_left_alt,
+                    "W / S / Alt stuck in the panel across Alt+Tab focus loss");
+            // DefWindowProc's WA_ACTIVATE handling re-focuses the window
+            // itself; the W press follows it, ahead of the last WM_SETFOCUS.
+            SendMessageW(window, WM_ACTIVATEAPP, TRUE, 0);
+            SendMessageW(window, WM_ACTIVATE, WA_ACTIVE, 0);
+            SendMessageW(window, WM_KEYDOWN, 'W', 0);
+            SendMessageW(window, WM_SETFOCUS, 0, 0);
+            for (int n = 0; n < 3; ++n)
+                require(SUCCEEDED(chain->Present(0, 0)), "Alt+Tab regain Present failed");
+            require(!observed_focus_lost, "ImGui stayed unfocused after Alt+Tab regain");
+            require(!observed_left_alt, "Alt stuck in the panel after Alt+Tab regain");
+            require(observed_key_w, "W pressed right after Alt+Tab was dropped by a repeated focus reset");
+            SendMessageW(window, WM_KEYUP, 'W', 0);
+            require(SUCCEEDED(chain->Present(0, 0)) && !observed_key_w,
+                    "W release after Alt+Tab did not reach the panel");
+            // A lost regain (only the loss reached ImGui).
+            SendMessageW(window, WM_KILLFOCUS, 0, 0);
+            require(SUCCEEDED(chain->Present(0, 0)), "Lost-regain Present failed");
+            SendMessageW(window, WM_KEYDOWN, 'S', 0);
+            for (int n = 0; n < 3; ++n)
+                require(SUCCEEDED(chain->Present(0, 0)), "Lost-regain heal Present failed");
+            require(!observed_focus_lost && observed_key_s,
+                    "A lost focus-regain message left the panel ignoring keys");
+            SendMessageW(window, WM_KEYUP, 'S', 0);
+            SendMessageW(window, WM_KEYUP, VK_MENU, 0);
+            require(SUCCEEDED(chain->Present(0, 0)), "Alt+Tab cleanup Present failed");
+            // A real Alt+Tab moves the foreground first: focused() (and with it
+            // editor_panel_visible()) is already false when WM_ACTIVATE
+            // (WA_INACTIVE), WM_ACTIVATEAPP(0) and WM_KILLFOCUS arrive. The
+            // loss must still reach ImGui and release the held keys.
+            SendMessageW(window, WM_KEYDOWN, 'W', 0);
+            SendMessageW(window, WM_SYSKEYDOWN, VK_MENU, LPARAM(1) << 29);
+            require(SUCCEEDED(chain->Present(0, 0)) && observed_key_w && observed_left_alt,
+                    "Foreground-first fixture keys did not reach the panel");
+            dolly::editor_foreground_stub = false;
+            SendMessageW(window, WM_ACTIVATE, WA_INACTIVE, 0);
+            SendMessageW(window, WM_ACTIVATEAPP, FALSE, 0);
+            SendMessageW(window, WM_KILLFOCUS, 0, 0);
+            require(SUCCEEDED(chain->Present(0, 0)), "Foreground-first loss Present failed");
+            // Back (the regain message itself lost): the healed panel shows
+            // nothing still held from before the switch.
+            dolly::editor_foreground_stub = true;
+            for (int n = 0; n < 3; ++n)
+                require(SUCCEEDED(chain->Present(0, 0)), "Foreground-first heal Present failed");
+            require(!observed_key_w && !observed_left_alt && !observed_focus_lost,
+                    "A focus loss dispatched after the foreground moved left W / Alt stuck");
+            // Minimizing sends WM_ACTIVATE with WA_ACTIVE / WA_CLICKACTIVE in
+            // the low word and a non-zero high word: that is a loss too.
+            SendMessageW(window, WM_KEYDOWN, 'S', 0);
+            require(SUCCEEDED(chain->Present(0, 0)) && observed_key_s,
+                    "Minimize fixture key did not reach the panel");
+            SendMessageW(window, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, TRUE), 0);
+            require(SUCCEEDED(chain->Present(0, 0)), "Minimized WM_ACTIVATE Present failed");
+            require(!observed_key_s, "A minimized WM_ACTIVATE did not release S");
+            SendMessageW(window, WM_SETFOCUS, 0, 0);
+            for (int n = 0; n < 3; ++n)
+                require(SUCCEEDED(chain->Present(0, 0)), "Minimize regain Present failed");
+            require(!observed_focus_lost, "ImGui stayed unfocused after the minimize regain");
+            SendMessageW(window, WM_KEYUP, 'W', 0);
+            SendMessageW(window, WM_KEYUP, 'S', 0);
+            SendMessageW(window, WM_KEYUP, VK_MENU, 0);
+            require(SUCCEEDED(chain->Present(0, 0)), "Foreground-first cleanup Present failed");
+        }
         require(present_keeps_os_cursor, "Present is allowed to change the OS mouse cursor");
         ReleaseCapture();
         // Exercise the real transparent picker canvas, not merely the pure

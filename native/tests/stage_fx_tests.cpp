@@ -317,6 +317,40 @@ void test_body_anchor_rotation() {
                           bone_position, bad, base, rotation),
             "a non-finite bone rotation is refused");
     require(base[0] == 7, "a refusal leaves the outputs untouched");
+
+    // The animator's Root (offset 30 u along +X, turned 90 degrees of yaw)
+    // moves the solved hand. Rebased on the object's own frame (RigInfo
+    // object_position / object_rotation) the hand keeps the Root's offset
+    // and turn on the shown object; rebased on the rig's world root (object
+    // * Root) both would cancel and the effect would sit on the bare object.
+    {
+        const float object_position[3]{0, 0, 0};
+        float object_rotation[4]{};
+        angles_rotation(flat, object_rotation);
+        // Hand at the Root: object + (30, 0, 0), then the Root's yaw 90 turns
+        // its rig-local (0, -5, 42) onto (5, 0, 42).
+        const float hand_position[3]{35, 0, 42};
+        const float hand_facing[3]{0, 90, 0};
+        float hand_rotation[4]{};
+        angles_rotation(hand_facing, hand_rotation);
+        const float moved_position[3]{100, 0, 0};
+        require(rebase_frame(object_position, object_rotation, moved_position, object_rotation,
+                             hand_position, hand_rotation, base, rotation),
+                "rebases a Root-moved hand on the object frame");
+        require(near(base[0], 135) && near(base[1], 0) && near(base[2], 42),
+                "the object-frame rebase lost the Root's offset");
+        Cue at_hand = cue(1, "particles/a/one.vpcf", 0, 1, 7, Anchor::HandR);
+        require(place_on_frame(base, rotation, at_hand, origin, turned) && near(turned[1], 90),
+                "the object-frame rebase lost the Root's turn");
+        // The old rebase against the rig's world root cancels the Root.
+        const float world_root_position[3]{30, 0, 0};
+        float world_root_rotation[4]{};
+        angles_rotation(hand_facing, world_root_rotation);
+        require(rebase_frame(world_root_position, world_root_rotation, moved_position,
+                             object_rotation, hand_position, hand_rotation, base, rotation) &&
+                    near(base[0], 100) && near(base[1], -5),
+                "the world-root rebase is expected to cancel the Root (regression guard)");
+    }
 }
 
 struct Recorder final : Backend {

@@ -120,6 +120,14 @@ bool sandbox_object_world_frame(const SceneSandboxConfig& scene, unsigned scene_
 }
 
 namespace {
+// Whether a clip that owns the legs also drops the pelvis offset: the
+// runtime lifts the leg pins (rig::without_leg_pins), and with no arm IK
+// holding it the pelvis goes back to 0, so a pelvis edit would be dead.
+bool ik_pelvis_by_clip(const rig::LimbIk& ik) {
+    const auto on = [&](rig::Limb limb) { return ik.limbs[std::size_t(limb)].enabled; };
+    return (on(rig::Limb::LegL) || on(rig::Limb::LegR)) &&
+           !(on(rig::Limb::ArmL) || on(rig::Limb::ArmR));
+}
 bool held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
                 const rig::PoseConfig* poses, std::uint32_t uid, rig::BoneTransform& frame) {
     return sandbox_held_frame(scene, scene_count, poses, uid, frame);
@@ -952,6 +960,12 @@ bool OverlayPanel::sandbox_interaction_active() const noexcept {
 bool OverlayPanel::sandbox_drag_active() const noexcept {
     return rail_design_ && rail_design_->sandbox.drag_active;
 }
+int OverlayPanel::sandbox_drop_pill_frame() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.drop_pill_frame : -1;
+}
+bool OverlayPanel::sandbox_drop_pill_foreground() const noexcept {
+    return rail_design_ && rail_design_->sandbox.drop_pill_foreground;
+}
 bool OverlayPanel::sandbox_override_active() const noexcept {
     return rail_design_ && rail_design_->sandbox.gizmo.override_active;
 }
@@ -1044,6 +1058,8 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.fly.active = false;
     sandbox.fly.pending = false;
     sandbox.fly.handoff_sent = false;
+    sandbox.fly.dz_locked = sandbox.fly.dz_probe = sandbox.fly.dz_refine = false;
+    sandbox.fly.dz_probe_since = 0;
     sandbox.gizmo.trackball = false;
     sandbox.gizmo.surface_snap = sandbox.gizmo.surface_hit = false;
     sandbox.fx_browser.open = false;
@@ -1144,6 +1160,14 @@ int OverlayPanel::sandbox_fly_steps() const noexcept {
 double OverlayPanel::sandbox_fly_speed() const noexcept {
     return rail_design_ ? rail_design_->sandbox.fly.speed : 1.0;
 }
+double OverlayPanel::sandbox_fly_dolly_distance() const noexcept {
+    return rail_design_ && rail_design_->sandbox.fly.dz_locked
+               ? rail_design_->sandbox.fly.dz_distance
+               : 0.0;
+}
+int OverlayPanel::sandbox_fly_dolly_steps() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.fly.dz_steps : 0;
+}
 bool OverlayPanel::sandbox_gizmo_trackball() const noexcept {
     return rail_design_ && rail_design_->sandbox.gizmo.active &&
            rail_design_->sandbox.gizmo.trackball;
@@ -1191,7 +1215,7 @@ ImVec4 OverlayPanel::sandbox_ring_angles() const noexcept {
     return ImVec4(ring.live[0], ring.live[1], ring.live[2], float(ring.ring));
 }
 bool OverlayPanel::sandbox_quick_group(unsigned group) const noexcept {
-    return rail_design_ && group < 3 && rail_design_->sandbox.quick_open[group];
+    return rail_design_ && group < 4 && rail_design_->sandbox.quick_open[group];
 }
 ImVec4 OverlayPanel::sandbox_clip_rect(unsigned which) const noexcept {
     if (!rail_design_)
@@ -1374,10 +1398,11 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
     auto& orbit = sandbox.orbit;
     auto& io = ImGui::GetIO();
     // Only the F8 editor drives the live paused manual camera this way.
+    // Focus loss (Alt+Tab) ends the orbit like the right-mouse flight.
     const bool panel_view = state.enabled && state.ready && state.paused && !state.playing &&
-                            !state.attach_preview && !state.bone_picker && !state.object_picker &&
-                            state.owner == EditorOwner::Panel && state.horizontal_fov > 1 &&
-                            !rail_picker_mode_;
+                            state.focused && !state.attach_preview && !state.bone_picker &&
+                            !state.object_picker && state.owner == EditorOwner::Panel &&
+                            state.horizontal_fov > 1 && !rail_picker_mode_;
     if (!panel_view) {
         orbit.active = false;
         orbit.pending = false;
@@ -1504,10 +1529,19 @@ void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_ch
                             !state.object_picker && state.owner == EditorOwner::Panel &&
                             state.horizontal_fov > 1 && !rail_picker_mode_ &&
                             !editor_recording_locks_cameras(editor_recording_status().state);
+    const auto release_probe = [&] {
+        if (fly.dz_probe)
+            weather_runtime::clear_surface_probe();
+        fly.dz_probe = false;
+        fly.dz_probe_since = 0;
+        fly.dz_refine = false;
+    };
     const auto stop = [&] {
         fly.active = false;
         fly.pending = false;
         fly.handoff_sent = false;
+        fly.dz_locked = false;
+        release_probe();
     };
     const bool other_gesture = sandbox.drag_active || sandbox.gizmo.active ||
                                sandbox.ring.active || sandbox.ik_drag.active ||
@@ -1548,9 +1582,92 @@ void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_ch
         stop();
         return;
     }
-    // The wheel sets the pace while flying (never dollies or zooms a dock).
+    // No subject locked yet (or one locked before its center sample came):
+    // keep the center-screen depth probe warm for the whole flight, so the
+    // very first Shift + Scroll notch finds the depth under the crosshair
+    // ready. No other gesture runs during a flight (any of them stops it), so
+    // the probe is this flight's alone; `dz_probe_since` still marks its first
+    // center request so a sample another feature left is never taken.
+    if ((!fly.dz_locked || fly.dz_refine) && !state.busy && io.DisplaySize.x > 0 &&
+        io.DisplaySize.y > 0) {
+        weather_runtime::request_surface_probe(io.DisplaySize.x * .5f, io.DisplaySize.y * .5f,
+                                               io.DisplaySize.x, io.DisplaySize.y);
+        if (!fly.dz_probe) {
+            fly.dz_probe = true;
+            fly.dz_probe_since = weather_runtime::surface_probe_serial();
+        }
+    }
+    // A subject locked on the selection or the fallback before the center
+    // sample arrived re-projects once when it lands, so a fast first notch
+    // never stays on 300 u or a pixel another feature probed.
+    if (fly.dz_locked && fly.dz_refine) {
+        const auto probe = weather_runtime::surface_probe_result();
+        const std::uint64_t serial = weather_runtime::surface_probe_serial();
+        double hit[3]{};
+        for (int axis = 0; axis < 3; ++axis)
+            hit[axis] = double(probe.world_pos[axis]);
+        if (dolly_zoom_probe_fresh(probe.valid, probe.frame,
+                                   std::max(fly.dz_probe_since, fly.dz_refine_after + 1),
+                                   serial)) {
+            dolly_zoom_refine(state.pose, hit, fly.dz_distance);
+            release_probe();
+        } else if (++fly.dz_refine_frames > kDollyZoomRefineFrames) {
+            release_probe();
+        }
+    }
     if (io.MouseWheel != 0.0f) {
-        fly.speed = std::clamp(fly.speed * std::pow(1.25, double(io.MouseWheel)), 0.1, 10.0);
+        if (io.KeyShift) {
+            // Shift + Scroll: live Dolly Zoom about the locked subject; the
+            // pace stays as it was. Scroll up narrows the lens and pulls back.
+            if (!fly.dz_locked) {
+                const auto probe = weather_runtime::surface_probe_result();
+                const std::uint64_t serial = weather_runtime::surface_probe_serial();
+                double hit[3]{};
+                const bool fresh = fly.dz_probe && dolly_zoom_probe_fresh(probe.valid, probe.frame,
+                                                                          fly.dz_probe_since, serial);
+                for (int axis = 0; axis < 3; ++axis)
+                    hit[axis] = double(probe.world_pos[axis]);
+                // The selection's own pivot (a character's torso, a prop or
+                // light) when something is selected.
+                const auto scene_ptr = editor_scene_sandbox_snapshot();
+                const unsigned scene_count = std::min<unsigned>(
+                    scene_ptr ? scene_ptr->count : 0u, unsigned(ss::kMaxItems));
+                const bool has_selection = scene_ptr && sandbox.selected < scene_count;
+                double picked[3]{};
+                if (has_selection)
+                    orbit_pivot(state, sandbox, *scene_ptr, scene_count, picked);
+                fly.dz_distance = dolly_zoom_focus_distance(
+                    state.pose, fresh ? hit : nullptr, has_selection ? picked : nullptr,
+                    editor_dolly_zoom_distance());
+                fly.dz_zoom = std::isfinite(state.pose[6]) && state.pose[6] > 0
+                                  ? std::clamp(state.pose[6], 0.5, 4.0)
+                                  : 1.0;
+                fly.dz_locked = true;
+                if (fresh) {
+                    release_probe();
+                } else {
+                    // Keep probing: the center sample re-projects the subject
+                    // once it answers a request made after this lock.
+                    fly.dz_refine = fly.dz_probe;
+                    fly.dz_refine_after = serial;
+                    fly.dz_refine_frames = 0;
+                }
+            }
+            const double factor = std::pow(.9, double(io.MouseWheel));
+            double next_zoom = 0.0, next_distance = 0.0;
+            if (dolly_zoom_plan(fly.dz_zoom, factor, fly.dz_distance, next_zoom,
+                                next_distance) &&
+                editor_request_dolly_zoom_step(factor, fly.dz_distance)) {
+                fly.dz_zoom = next_zoom;
+                fly.dz_distance = next_distance;
+                ++fly.dz_steps;
+            }
+        } else {
+            // The plain wheel sets the pace while flying (never dollies or
+            // zooms a dock).
+            fly.speed =
+                std::clamp(fly.speed * std::pow(1.25, double(io.MouseWheel)), 0.1, 10.0);
+        }
         io.MouseWheel = 0.0f;
     }
     if (state.busy) {
@@ -1590,6 +1707,12 @@ void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_ch
         ((ImGui::IsKeyDown(ImGuiKey_E) || ImGui::IsKeyDown(ImGuiKey_Space)) ? 1.0 : 0.0) -
         ((ImGui::IsKeyDown(ImGuiKey_Q) || io.KeyCtrl) ? 1.0 : 0.0);
     const double dt = std::clamp(double(io.DeltaTime), 0.0, .1);
+    // Flying somewhere else picks a new subject: the next Shift + Scroll
+    // notch locks again from the new spot.
+    if (forward != 0.0 || right != 0.0 || up != 0.0) {
+        fly.dz_locked = false;
+        fly.dz_refine = false;
+    }
     if ((forward != 0.0 || right != 0.0 || up != 0.0) && dt > 0.0) {
         const double base = std::isfinite(state.speed) && state.speed > 0 ? state.speed : 400.0;
         const double travel = base * fly.speed * (io.KeyShift ? 3.0 : 1.0) * dt;
@@ -1608,7 +1731,7 @@ void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_ch
         ++fly.steps;
 }
 
-void OverlayPanel::abandon_sandbox_gestures() {
+void OverlayPanel::abandon_sandbox_gestures(bool camera) {
     if (!rail_design_)
         return;
     auto& sandbox = rail_design_->sandbox;
@@ -1656,8 +1779,19 @@ void OverlayPanel::abandon_sandbox_gestures() {
         scene_sandbox_runtime::clear_ik_drag_override();
     bone_modal.active = false;
     bone_modal.pelvis_hold = false;
-    weather_runtime::clear_surface_probe();
+    // A surviving flight keeps its own center-screen Dolly Zoom probe.
+    if (camera || !sandbox.fly.dz_probe)
+        weather_runtime::clear_surface_probe();
     weather_runtime::clear_surface_snapshot();
+    if (!camera)
+        return;
+    // The flight and the orbit lose the probe just cleared (and their button
+    // state with the focus): a later frame starts them afresh instead of
+    // resuming a half-locked Dolly Zoom on a probe nobody requests.
+    sandbox.fly.active = sandbox.fly.pending = sandbox.fly.handoff_sent = false;
+    sandbox.fly.dz_locked = sandbox.fly.dz_probe = sandbox.fly.dz_refine = false;
+    sandbox.fly.dz_probe_since = 0;
+    sandbox.orbit.active = sandbox.orbit.pending = sandbox.orbit.handoff_sent = false;
 }
 
 void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
@@ -1760,6 +1894,17 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         over_drawer = true;
     const bool in_scene = io.MousePos.x >= 0 && io.MousePos.x <= display_w &&
                           io.MousePos.y >= top && io.MousePos.y <= display_h && !over_drawer;
+    // A held Library tile sees through every other UI panel (drawers, the
+    // dock, the rail, the PiP): its surface hit, preview, reticle and drop
+    // work behind them. Only the Library panel itself cancels the drag.
+    const ImVec4 library = library_rect_;
+    const bool over_library = library.z > library.x && library.w > library.y &&
+                              io.MousePos.x >= library.x - 8 * scale &&
+                              io.MousePos.x <= library.z + 8 * scale &&
+                              io.MousePos.y >= library.y - 8 * scale &&
+                              io.MousePos.y <= library.w + 8 * scale;
+    const bool drag_scene = io.MousePos.x >= 0 && io.MousePos.x <= display_w &&
+                            io.MousePos.y >= 0 && io.MousePos.y <= display_h && !over_library;
 
     // RMB-hold flight, then the F8 middle-mouse orbit, pan and wheel dolly:
     // any view, empty scene included.
@@ -1858,7 +2003,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (sandbox.gizmo.active || sandbox.gizmo.modal || sandbox.ring.active ||
                 sandbox.ik_drag.active || sandbox.bone_modal.active || sandbox.drag_active ||
                 sandbox.drop_to_surface_req || sandbox.drop_hide_active)
-                abandon();
+                abandon_sandbox_gestures(false);  // a Viewer may still fly
         }
     }
     if (cancel_requested) {
@@ -1876,7 +2021,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // The soft lock follows the gestures: acquired on a drag start, released
     // the same frame an Esc, a modal, focus loss or a Viewer role ends it.
     if (!allowed || camera_preview_clean()) {
-        abandon();
+        // Camera navigation keeps its own gate (update_viewport_fly /
+        // _orbit above): a clean Camera Preview is unlocked by the orbit,
+        // and an empty or covered viewport still flies.
+        abandon_sandbox_gestures(false);
         update_collab_drag_lock(state);
         return;
     }
@@ -2464,7 +2612,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             for (int axis = 0; axis < 3; ++axis)
                 ring.live[axis] = ring.start[axis];
         };
-        if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape) || index >= scene_count) {
+        // Bind previews the rest rig: a ring drag would edit a pose nobody
+        // sees, so switching to Bind mid-drag cancels it.
+        const auto ring_info = scene_sandbox_runtime::rig_info(ring.uid);
+        const bool ring_bind = ring_info && ring_info->preset == rig::Preset::Bind;
+        if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape) || index >= scene_count ||
+            ring_bind) {
             cancel();
         } else if (ImGui::IsMouseDown(0)) {
             const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
@@ -2549,8 +2702,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 index = i;
         const auto info = scene_sandbox_runtime::rig_info(ik_drag.uid);
         const auto limb = std::size_t(std::clamp(ik_drag.limb, 0, int(rig::kLimbCount) - 1));
+        // A clip that starts playing and owns the legs mid-drag makes a leg
+        // target dead: the drag cancels like Esc.
+        const bool leg_drag =
+            ik_drag.limb == int(rig::Limb::LegL) || ik_drag.limb == int(rig::Limb::LegR);
         if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape) || index >= scene_count ||
-            !info) {
+            !info || info->preset == rig::Preset::Bind || (leg_drag && info->clip_driving_legs)) {
             clear_ik_drag();
             for (int axis = 0; axis < 3; ++axis)
                 ik_drag.live[axis] = ik_drag.start[axis];
@@ -2602,6 +2759,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             }
         } else {
+            // The commit is quantized as the wire carries it, so the drawer,
+            // the held override and the published value all match.
+            for (int axis = 0; axis < 3; ++axis)
+                ik_drag.live[axis] = rig::quantize_ik_target(ik_drag.live[axis]);
             bool changed = false;
             for (int axis = 0; axis < 3; ++axis)
                 changed |= std::abs(ik_drag.live[axis] - ik_drag.start[axis]) > 1e-3f;
@@ -2686,7 +2847,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     bool drop_handoff = false;
     Vec3 drop_point{};
     if (sandbox.drag_active) {
+        // Esc, a right click (pressed or held) or a lost button cancels the
+        // held tile cleanly: nothing is placed.
         if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+            ImGui::IsMouseClicked(1) || ImGui::IsMouseDown(1) ||
             (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0))) {
             end_drag_preview(sandbox, false);
             sandbox.drag_active = false;
@@ -2701,7 +2865,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 weather_runtime::begin_surface_snapshot(view.pose.data());
             // R turns the held object 15 degrees left, Shift+R right (Q / E
             // too); the drop carries the yaw.
-            if (in_scene && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt) {
+            if (drag_scene && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt) {
                 float turn = 0.0f;
                 if (ImGui::IsKeyPressed(ImGuiKey_R))
                     turn = io.KeyShift ? -kDragYawStep : kDragYawStep;
@@ -2713,8 +2877,13 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     sandbox.drag_yaw =
                         float(std::remainder(double(sandbox.drag_yaw) + double(turn), 360.0));
             }
-            drop_ready = in_scene && sandbox_place_at(sandbox, view, io.MousePos, drop_point);
-            if (in_scene && io.MouseWheel != 0.0f) {
+            drop_ready = drag_scene && sandbox_place_at(sandbox, view, io.MousePos, drop_point);
+            // The wheel sets the depth wherever the held tile sees through
+            // (the viewport and every non-Library panel: drawers, the dock,
+            // the rail, the PiP); the panel under it never scrolls meanwhile.
+            // Over the Library itself it does nothing (the wheel is still
+            // consumed below).
+            if (drag_scene && io.MouseWheel != 0.0f) {
                 // The first notch over a surface lifts this drag into Distance
                 // at the surface's own depth, so it leaves the roof smoothly.
                 if (sandbox.ground && !sandbox.drag_distance_override) {
@@ -2762,7 +2931,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             } else if (!drop_ready || snapshot_wait) {
                 end_drag_preview(sandbox, false);
             }
-            if (in_scene && ImGui::IsMouseReleased(0)) {
+            if (drag_scene && ImGui::IsMouseReleased(0)) {
                 if (drop_ready) {
                     CameraPose pose{};
                     pose[0] = drop_point[0];
@@ -2782,7 +2951,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 sandbox.drag_distance_override = false;
                 weather_runtime::clear_surface_probe();
                 weather_runtime::clear_surface_snapshot();
-            } else if (!in_scene && ImGui::IsMouseReleased(0)) {
+            } else if (!drag_scene && ImGui::IsMouseReleased(0)) {
                 end_drag_preview(sandbox, false);
                 sandbox.drag_active = false;
                 sandbox.drag_distance_override = false;
@@ -2872,6 +3041,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     if (sandbox.rig_show_bone && sandbox.selected < scene_count &&
         scene.items[sandbox.selected].rig())
         rig_live = scene_sandbox_runtime::rig_info(scene.items[sandbox.selected].uid);
+    // Bind previews the raw rest rig: no bone dots, shape controls, rotate
+    // rings or IK diamonds to grab (Posed brings them back).
+    if (rig_live && rig_live->preset == rig::Preset::Bind)
+        rig_live = nullptr;
     if (!rig_live)
         sandbox.rig_hover_bone = -1;
     std::size_t rig_bones = 0;
@@ -3365,6 +3538,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     if (!bone_info && rig_mode && sandbox.rig_bone_key && sandbox.selected < scene_count &&
         scene.items[sandbox.selected].rig()) {
         bone_info = scene_sandbox_runtime::rig_info(scene.items[sandbox.selected].uid);
+        if (bone_info && bone_info->preset == rig::Preset::Bind)
+            bone_info = nullptr;  // Bind: no modal bone G / R on the rest rig
         if (bone_info) {
             const std::size_t count =
                 std::min(bone_info->names.size(), bone_info->world_origins.size() / 3);
@@ -3431,11 +3606,29 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 bm.live[axis] = bm.start[axis];
             bm.active = false;
         };
+        // A clip that starts playing and owns the legs mid-move makes a leg
+        // target (or a pelvis the leg pins alone hold) dead: cancel like Esc.
+        bool clip_owned = false;
+        if (info && info->clip_driving_legs) {
+            if (bm.kind == 1) {
+                clip_owned = bm.limb == int(rig::Limb::LegL) || bm.limb == int(rig::Limb::LegR);
+            } else if (bm.kind == 2) {
+                rig::Pose keyed_pose;
+                const rig::Pose* shown =
+                    rig_shown_pose(sandbox, bm.uid, rig_poses.get(), now, keyed_pose);
+                clip_owned = ik_pelvis_by_clip(ik_shown(sandbox, bm.uid, shown, now));
+            }
+        }
         const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape);
-        if (escape || index >= scene_count || !info || bm.bone < 0 ||
-            std::size_t(bm.bone) >= bones) {
+        if (escape || index >= scene_count || !info || info->preset == rig::Preset::Bind ||
+            bm.bone < 0 || std::size_t(bm.bone) >= bones || clip_owned) {
             if (escape)
                 ImGui::SetKeyOwner(ImGuiKey_Escape, hit_id, ImGuiInputFlags_LockThisFrame);
+            if (clip_owned) {
+                std::snprintf(bm.hint, sizeof(bm.hint), "%s",
+                              "Playing clip owns the legs. Pause or stop it to move them.");
+                bm.hint_until = now + 2.5;
+            }
             cancel();
         } else {
             // Ctrl fine, Shift fast, Alt snap (as every viewport gesture); a
@@ -3616,6 +3809,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     } else if (bm.kind == 1) {
                         const std::size_t limb =
                             std::size_t(std::clamp(bm.limb, 0, int(rig::kLimbCount) - 1));
+                        // Quantized as the wire carries it, so the drawer, the
+                        // held override and the published value all match.
+                        for (int axis = 0; axis < 3; ++axis)
+                            bm.live[axis] = rig::quantize_ik_target(bm.live[axis]);
                         pose[0] = double(limb);
                         for (int axis = 0; axis < 3; ++axis)
                             pose[std::size_t(axis) + 1] = double(bm.live[axis]);
@@ -3880,6 +4077,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         scene.items[sandbox.selected].rig()) {
         const ss::Item& owner = scene.items[sandbox.selected];
         ik_info = rig_live ? rig_live : scene_sandbox_runtime::rig_info(owner.uid);
+        if (ik_info && ik_info->preset == rig::Preset::Bind)
+            ik_info = nullptr;  // Bind: no IK diamonds on the rest rig
         if (ik_info && ik_info->uid == owner.uid && ik_info->ik_mask) {
             rig::Pose keyed_pose;
             const rig::Pose* pose =
@@ -3891,6 +4090,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 const bool modal_held =
                     bm.active && bm.kind == 1 && bm.uid == owner.uid && bm.limb == int(limb);
                 const bool held = !modal_held && dragging_owner && ik_drag.limb == int(limb);
+                // A playing clip owns the legs: their IK is bypassed, so no
+                // dead leg diamond is drawn or catches a click.
+                const bool leg = limb == std::size_t(rig::Limb::LegL) ||
+                                 limb == std::size_t(rig::Limb::LegR);
+                if (leg && ik_info->clip_driving_legs)
+                    continue;
                 if (!(ik_info->ik_mask & (1u << limb)) ||
                     (!ik.limbs[limb].enabled && !held && !modal_held))
                     continue;
@@ -4521,7 +4726,15 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 int target = rig::bone_move_target(cls, info.names[std::size_t(bone)]);
                 if (target >= 0 && target < int(rig::kLimbCount) && !(info.ik_mask & (1u << target)))
                     target = rig::kBoneMoveNone;
-                if (target >= 0 && target < int(rig::kLimbCount)) {
+                const bool leg_target = target == int(rig::Limb::LegL) ||
+                                        target == int(rig::Limb::LegR);
+                if (leg_target && info.clip_driving_legs) {
+                    // The playing clip owns the legs: a leg IK drag would be
+                    // wiped out on the next solve.
+                    std::snprintf(bm.hint, sizeof(bm.hint), "%s",
+                                  "Playing clip owns the legs. Pause or stop it to move leg IK.");
+                    bm.hint_until = now + 2.5;
+                } else if (target >= 0 && target < int(rig::kLimbCount)) {
                     const std::size_t limb = std::size_t(target);
                     const rig::LimbTarget shown =
                         ik_shown(sandbox, owner.uid, shown_pose, now).limbs[limb];
@@ -4554,6 +4767,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     sandbox.ik_limb = int(limb);
                     scene_sandbox_runtime::set_ik_drag_override(bm.uid, rig::Limb(limb), bm.live,
                                                                 bm.roll);
+                } else if (target == rig::kBoneMovePelvis && info.clip_driving_legs &&
+                           ik_pelvis_by_clip(ik_shown(sandbox, owner.uid, shown_pose, now))) {
+                    // The playing clip lifts the leg pins and, with no arm IK
+                    // holding it, the pelvis offset too: a drag would be dead.
+                    std::snprintf(bm.hint, sizeof(bm.hint), "%s",
+                                  "Playing clip owns the legs. Pause or stop it to move pelvis "
+                                  "height.");
+                    bm.hint_until = now + 2.5;
                 } else if (target == rig::kBoneMovePelvis) {
                     float z = ik_shown(sandbox, owner.uid, shown_pose, now).pelvis_z;
                     if (bm.pelvis_hold && bm.pelvis_uid == owner.uid)
@@ -4878,23 +5099,26 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
 
-    // Live drop reticle: the resolved surface/ground point plus a Kara label pill.
-    if (sandbox.drag_active && in_scene) {
+    // Live drop reticle: the resolved surface/ground point plus a Kara label
+    // pill, on the foreground list so it reads above any panel it crosses.
+    if (sandbox.drag_active && drag_scene) {
+        ImDrawList* const fg = ImGui::GetForegroundDrawList();
+        const int fg_vertices = fg->VtxBuffer.Size;
         VisualizationPoint projected{};
         if (drop_ready && project_visualization_point(view, drop_point, projected)) {
             const ImVec2 point(projected.x, projected.y);
             const ImU32 ink = t::U32(t::camera_marker_selected);
-            dl->AddCircle(point, 9 * scale, ink, 20, 1.3f * scale);
-            dl->AddLine(ImVec2(point.x - 13 * scale, point.y),
+            fg->AddCircle(point, 9 * scale, ink, 20, 1.3f * scale);
+            fg->AddLine(ImVec2(point.x - 13 * scale, point.y),
                         ImVec2(point.x + 13 * scale, point.y), ink, scale);
-            dl->AddLine(ImVec2(point.x, point.y - 13 * scale),
+            fg->AddLine(ImVec2(point.x, point.y - 13 * scale),
                         ImVec2(point.x, point.y + 13 * scale), ink, scale);
-            dl->AddLine(io.MousePos, point, t::U32(t::text_dim), scale);
+            fg->AddLine(io.MousePos, point, t::U32(t::text_dim), scale);
         }
-        dl->AddLine(ImVec2(io.MousePos.x - 9 * scale, io.MousePos.y - 5 * scale),
+        fg->AddLine(ImVec2(io.MousePos.x - 9 * scale, io.MousePos.y - 5 * scale),
                     ImVec2(io.MousePos.x - 4 * scale, io.MousePos.y - 5 * scale),
                     t::U32(t::text_primary), scale);
-        dl->AddLine(ImVec2(io.MousePos.x + 4 * scale, io.MousePos.y - 5 * scale),
+        fg->AddLine(ImVec2(io.MousePos.x + 4 * scale, io.MousePos.y - 5 * scale),
                     ImVec2(io.MousePos.x + 9 * scale, io.MousePos.y - 5 * scale),
                     t::U32(t::text_primary), scale);
         char label[160];
@@ -4910,7 +5134,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             std::snprintf(label, sizeof(label), "Drop: %s (%s%s)",
                           sandbox.drag_name[0] ? sandbox.drag_name : "Object",
                           sandbox_drop_kind(sandbox), turn);
-        pill(dl, io.MousePos, label, io.DisplaySize, scale);
+        pill(fg, io.MousePos, label, io.DisplaySize, scale);
+        sandbox.drop_pill_frame = ImGui::GetFrameCount();
+        sandbox.drop_pill_foreground = fg->VtxBuffer.Size > fg_vertices;
     }
 
     // Left Alt surface snap during a Move: a small accent ring and crosshair

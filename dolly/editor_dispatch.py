@@ -898,6 +898,18 @@ def _scene_rig_key(value, *, allow_zero=False):
     return key
 
 
+def _preserve_bind_mode(previous, pose):
+    """Keep explicit ``preset: "bind"`` when an edit adds content onto a bare
+    Bind character (whose stored dict is ``{}``), so save/reload never
+    upgrades it as a legacy omitted-preset Posed shot."""
+    from . import rig_pose
+    validated = rig_pose.validate(pose)
+    if (validated and rig_pose.preset_of(previous) == "bind"
+            and rig_pose.preset_of(validated) == "bind"):
+        return rig_pose.with_preset(validated, "bind")
+    return validated
+
+
 def _scene_rig_control(app, event, publish):
     from . import object_picker as picks
     from . import rig_pose
@@ -910,7 +922,7 @@ def _scene_rig_control(app, event, publish):
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
     shown = _shown_rig_pose(app, current[index])
-    pose = rig_pose.with_control(shown, name, degrees)
+    pose = _preserve_bind_mode(shown, rig_pose.with_control(shown, name, degrees))
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{name}"))
 
@@ -925,7 +937,7 @@ def _scene_rig_bone(app, event, publish):
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
     shown = _shown_rig_pose(app, current[index])
-    pose = rig_pose.with_bone(shown, key, (pitch, yaw, roll))
+    pose = _preserve_bind_mode(shown, rig_pose.with_bone(shown, key, (pitch, yaw, roll)))
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{key:08x}"))
 
@@ -941,12 +953,12 @@ def _scene_rig_reset(app, event, publish):
     shown = _shown_rig_pose(app, current[index])
     label = current[index].name or "the character"
     if key:
-        pose = rig_pose.without_bone(shown, key)
+        pose = _preserve_bind_mode(shown, rig_pose.without_bone(shown, key))
         message = f"Reset one bone of {label}."
     else:
         # The quick controls and overrides go; the chosen base (idle) and
         # the cloth settings stay.
-        pose = rig_pose.reset_pose(shown)
+        pose = _preserve_bind_mode(shown, rig_pose.reset_pose(shown))
         message = f"Reset the pose of {label}."
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, message)
@@ -958,16 +970,19 @@ def _scene_rig_preset(app, event, publish):
     index = _scene_index(event)
     value = _scene_pose_values(event, 1)[0]
     if value != int(value) or not 0 <= int(value) < len(rig_pose.PRESETS):
-        raise ValueError("Choose Idle pose or Bind pose")
+        raise ValueError("Choose Posed or Bind")
     preset = rig_pose.PRESETS[int(value)]
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
+    # Posed | Bind only switches what the viewport shows: Bind previews the
+    # rest rig and every clip, pose edit, Root, IK and expression is kept.
     pose = rig_pose.with_preset(current[index].rig_pose, preset)
     app.project = picks.set_rig_pose(app.project, index, pose)
     label = current[index].name or "the character"
     _scene_changed(app, publish,
-                   f"{label} now stands in its {'idle' if preset == 'idle' else 'bind'} pose.")
+                   f"{label} shows its pose." if preset == rig_pose.POSED
+                   else f"{label} previews its bind pose; the pose is kept.")
 
 
 def _scene_clip_name(path):
@@ -1013,7 +1028,8 @@ def _scene_rig_clip(app, event, publish):
     if not identity:
         if not rig_pose.clip_of(pose):
             return
-        app.project = picks.set_rig_pose(app.project, index, rig_pose.with_clip(pose, None))
+        app.project = picks.set_rig_pose(
+            app.project, index, _preserve_bind_mode(pose, rig_pose.with_clip(pose, None)))
         _scene_changed(app, publish, f"{label} stopped its clip.")
         return
     previous = rig_pose.clip_of(pose)
@@ -1029,7 +1045,14 @@ def _scene_rig_clip(app, event, publish):
         clip["path"] = path
     else:
         clip["clip_id"] = identity
-    app.project = picks.set_rig_pose(app.project, index, rig_pose.with_clip(pose, clip))
+    # Applying or playing a clip turns Pin feet off (same Undo step), so the
+    # checkbox matches what shows and a walk or run is never pinned in place
+    # later. A paused clip (a held frame to pose on) keeps pinned feet.
+    base_pose = pose
+    if not clip["paused"]:
+        pose = rig_pose.without_leg_pins(pose)
+    app.project = picks.set_rig_pose(
+        app.project, index, _preserve_bind_mode(base_pose, rig_pose.with_clip(pose, clip)))
     message = None
     if previous.get("clip_id") != identity:
         message = f"{label} plays {_scene_clip_name(path)}."
@@ -1070,7 +1093,8 @@ def _scene_rig_freeze(app, event, publish):
         app._scene_rig_freeze_pending = pending
         return
     app._scene_rig_freeze_pending = None
-    pose = rig_pose.frozen(_shown_rig_pose(app, current[index]), pending["bones"])
+    shown = _shown_rig_pose(app, current[index])
+    pose = _preserve_bind_mode(shown, rig_pose.frozen(shown, pending["bones"]))
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     label = current[index].name or "the character"
     count = len(pending["bones"])
@@ -1103,7 +1127,7 @@ def _scene_rig_cloth(app, event, publish):
              "tails": bool(flags & rig_pose.CLOTH_FLAG_TAILS),
              "stiffness": stiffness, "damping": damping, "gravity": gravity, "wind": wind}
     previous = rig_pose.cloth_of(shown)
-    pose = rig_pose.with_cloth(shown, cloth)
+    pose = _preserve_bind_mode(shown, rig_pose.with_cloth(shown, cloth))
     if rig_pose.cloth_of(pose) == previous:
         return
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True,
@@ -1134,6 +1158,9 @@ def _scene_rig_detail(app, event, publish):
     if values[0] == SCENE_RIG_DETAIL_LOOK_TARGET:
         _scene_rig_look_target(app, index, values[1:], publish)
         return
+    if values[0] in (SCENE_RIG_DETAIL_ROOT, SCENE_RIG_DETAIL_ROOT_MERGE):
+        _scene_rig_root(app, index, values, publish)
+        return
     group, low, high, merge, *rest = values
     packed = (low, high)
     if group != int(group) or not 0 <= group < len(rig_pose.DETAIL_GROUPS) \
@@ -1148,7 +1175,7 @@ def _scene_rig_detail(app, event, publish):
         raise ValueError("Choose a placed object first")
     shown = _shown_rig_pose(app, current[index])
     previous = rig_pose.details_of(shown, name)
-    pose = rig_pose.with_details(shown, name, values)
+    pose = _preserve_bind_mode(shown, rig_pose.with_details(shown, name, values))
     updated = rig_pose.details_of(pose, name)
     if updated == previous:
         return
@@ -1181,6 +1208,40 @@ def _scene_rig_detail(app, event, publish):
 # mode (0 camera, 1 a placed object, 2 a world point), pose[2] the object uid
 # or x, pose[3] y, pose[4] z, pose[5] 1 merges a drag, pose[6] 0.
 SCENE_RIG_DETAIL_LOOK_TARGET = 4
+# scene_sandbox_rig_detail groups 5 / 6 (rig_pose.hpp kDetailRoot /
+# kDetailRootMerge): the animator's Root, pose[1..3] x, y, z and pose[4..6]
+# pitch, yaw, roll. Group 6 merges a drag with the previous Root step of the
+# same character (one Undo step per drag).
+SCENE_RIG_DETAIL_ROOT = 5
+SCENE_RIG_DETAIL_ROOT_MERGE = 6
+
+
+def _scene_rig_root(app, index, values, publish):
+    """The animator's Root of one character (Quick pose -> Root). Keyed on the
+    Anim timeline like every pose layer; game clips never touch it."""
+    from . import object_picker as picks
+    from . import rig_pose
+    kind, x, y, z, pitch, yaw, roll = values
+    if any(abs(v) > rig_pose.ROOT_POS_LIMIT for v in (x, y, z)) \
+            or any(abs(v) > rig_pose.ROOT_ROT_LIMIT for v in (pitch, yaw, roll)):
+        raise ValueError("The Root is out of range")
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    if not getattr(current[index], "is_character", False):
+        raise ValueError("Only a character has a Root")
+    shown = _shown_rig_pose(app, current[index])
+    pose = _preserve_bind_mode(shown, rig_pose.with_root(shown, (x, y, z), (pitch, yaw, roll)))
+    if rig_pose.root_of(pose) == rig_pose.root_of(shown):
+        return
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
+    label = current[index].name or "the character"
+    merge = kind == SCENE_RIG_DETAIL_ROOT_MERGE
+    message = None
+    if not merge and rig_pose.root_of(pose) == ([0.0] * 3, [0.0] * 3):
+        message = f"Reset the Root of {label}."
+    merge_key = _scene_merge_key(app, index, "rig:root") if merge else None
+    _scene_changed(app, publish, message, merge_key=merge_key)
 
 
 def _scene_rig_look_target(app, index, values, publish):
@@ -1212,7 +1273,7 @@ def _scene_rig_look_target(app, index, values, publish):
                                            round(z, 4) + 0.0]}
         message = None if merge else f"{label} looks at a world point."
     base = current[index].rig_pose
-    pose = rig_pose.with_look_target(base, target)
+    pose = _preserve_bind_mode(base, rig_pose.with_look_target(base, target))
     if rig_pose.look_target_of(pose) == rig_pose.look_target_of(base):
         publish()
         return
@@ -1222,15 +1283,18 @@ def _scene_rig_look_target(app, index, values, publish):
 
 
 def _scene_rig_ik(app, event, publish):
-    """Limb IK of one character (``editor_wire.SANDBOX_IK_ACTIONS``). A toggle,
-    Pin feet or a section Reset is its own undo step; ``pose[6] == 1`` merges
-    a drag, a slider, the second leg of Pin feet or a bake into the previous
-    step of the same character."""
+    """Limb IK of one character (``editor_wire.SANDBOX_IK_ACTIONS``).
+    ``pose[6]`` is the undo mode: 0 is its own step (a toggle, a section
+    Reset), 1 merges a drag or a slider into the previous drag step of the
+    same character, and a whole number from 2 is a batch token: every event of
+    one Pin feet or Off click carries the same token and so becomes exactly one
+    step that never merges with an earlier or later edit."""
     from . import object_picker as picks
     from . import rig_pose
     index = _scene_index(event)
     op, a, b, c, d, e, merge = _scene_pose_values(event, 7)
-    if op != int(op) or not 0 <= op <= 7 or merge not in (0, 1):
+    if op != int(op) or not 0 <= op <= 7 \
+            or merge != int(merge) or not 0 <= merge <= 0x7FFFFFFF:
         raise ValueError("The limb IK settings are invalid")
     op = int(op)
     current = picks.objects(app.project)
@@ -1241,7 +1305,8 @@ def _scene_rig_ik(app, event, publish):
     message = None
     if op < len(rig_pose.IK_LIMBS):
         limb = rig_pose.IK_LIMBS[op]
-        if e not in (0, 1) or abs(d) > rig_pose.IK_ROLL_LIMIT                 or any(abs(v) > rig_pose.IK_TARGET_LIMIT for v in (a, b, c)):
+        if e not in (0, 1) or abs(d) > rig_pose.IK_ROLL_LIMIT \
+                or any(abs(v) > rig_pose.IK_TARGET_LIMIT for v in (a, b, c)):
             raise ValueError("The limb IK settings are invalid")
         was = limb in rig_pose.ik_of(pose)
         pose = rig_pose.with_ik_limb(pose, limb, (a, b, c) if e else None, d)
@@ -1268,8 +1333,15 @@ def _scene_rig_ik(app, event, publish):
         pose = rig_pose.with_bone(pose, _scene_rig_key(a), (b, c, d))
     if rig_pose.validate(pose) == rig_pose.validate(shown):
         return
+    pose = _preserve_bind_mode(shown, pose)
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
-    merge_key = _scene_merge_key(app, index, "rig:ik") if merge else None
+    merge = int(merge)
+    if merge == 0:
+        merge_key = None
+    elif merge == 1:
+        merge_key = _scene_merge_key(app, index, "rig:ik")
+    else:
+        merge_key = _scene_merge_key(app, index, f"rig:ik:batch:{merge}")
     _scene_changed(app, publish, message, merge_key=merge_key)
 
 
@@ -1292,7 +1364,8 @@ def _scene_rig_mesh_groups(app, event, publish):
     mask = None if op == 1 else int(low) | int(high) << 32
     if rig_pose.mesh_mask_of(pose) == mask:
         return
-    app.project = picks.set_rig_pose(app.project, index, rig_pose.with_mesh_mask(pose, mask))
+    app.project = picks.set_rig_pose(
+        app.project, index, _preserve_bind_mode(pose, rig_pose.with_mesh_mask(pose, mask)))
     label = current[index].name or "the character"
     message = f"Reset the bodygroups of {label}." if mask is None else None
     _scene_changed(app, publish, message)
@@ -1411,6 +1484,7 @@ def _scene_rig_mirror(app, event, publish):
     mirrored = rig_pose.mirror_pose(shown)
     if mirrored == shown:
         return
+    mirrored = _preserve_bind_mode(shown, mirrored)
     _commit_edit(app, picks.set_rig_pose(app.project, index, mirrored), index, pose=True)
     _scene_changed(app, publish, f"Mirrored the pose of {character.name or 'the character'}.")
 
@@ -1431,7 +1505,7 @@ def _scene_rig_pose_lib(app, event, publish):
     if op == 0:
         entry = pose_library.get_pose(identity)
         shown = _shown_rig_pose(app, character)
-        pose = pose_library.apply_layers(shown, entry["pose"])
+        pose = _preserve_bind_mode(shown, pose_library.apply_layers(shown, entry["pose"]))
         _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
         _scene_changed(app, publish, f"Applied '{entry['name']}' to {label}.")
         return
@@ -1726,7 +1800,7 @@ def _shown_rig_pose(app, obj, time_s=None):
         shown.update(layers)
     if cloth is not None:
         shown = rig_pose.with_cloth(shown, cloth)
-    return rig_pose.validate(shown)
+    return _preserve_bind_mode(stored, shown)
 
 
 def _autokeyed(app, project, index, *, move=False, pose=False, cloth=False):
@@ -1891,9 +1965,11 @@ def _anim_chain(app, event, publish, values):
             timeline, obj.uid, identity, length, blend, path=path, speed=speed,
             loop=bool(flags & anim_timeline.STRIP_LOOP),
             in_place=bool(flags & anim_timeline.STRIP_IN_PLACE), at_time=playhead)
+    stored = rig_pose.without_leg_pins(obj.rig_pose)
     if active:
-        app.project = picks.set_rig_pose(app.project, index,
-                                         rig_pose.with_clip(obj.rig_pose, None))
+        stored = rig_pose.with_clip(stored, None)
+    if stored != rig_pose.validate(obj.rig_pose):
+        app.project = picks.set_rig_pose(app.project, index, stored)
     _anim_set(app, timeline)
     count = anim_timeline.chain_count(timeline, obj.uid)
     _scene_changed(app, publish, f"{label} chains {_scene_clip_name(path)} "
@@ -1949,10 +2025,16 @@ def _scene_anim_clip(app, event, publish):
             mask=sflags["mask"], additive=sflags["additive"], weight=sflags["weight"])
         # The timeline now drives the character: a single looping clip it
         # was playing stops in the same Undo step (as + Chain does), so the
-        # strip is what shows.
-        if rig_pose.clip_of(obj.rig_pose):
-            app.project = picks.set_rig_pose(app.project, index,
-                                             rig_pose.with_clip(obj.rig_pose, None))
+        # strip is what shows. Pin feet turns off with it only when the strip
+        # moves the legs (full body or lower body); an upper body, arms or
+        # head strip keeps the feet pinned.
+        stored = (rig_pose.without_leg_pins(obj.rig_pose)
+                  if anim_timeline.strip_drives_legs(sflags["mask"])
+                  else rig_pose.validate(obj.rig_pose))
+        if rig_pose.clip_of(stored):
+            stored = rig_pose.with_clip(stored, None)
+        if stored != rig_pose.validate(obj.rig_pose):
+            app.project = picks.set_rig_pose(app.project, index, stored)
         _anim_set(app, timeline)
         _scene_changed(app, publish, f"{obj.name or 'The character'} plays "
                                      f"{_scene_clip_name(path)} at {b:.2f} s.")

@@ -115,6 +115,19 @@ class SeasonalMapTests(unittest.TestCase):
             self.assertTrue(raw_library["classic_map_no_snow"])
 
 
+class ClassicMapCopyTests(unittest.TestCase):
+    def test_classic_map_tooltip_is_condensed_one_liner(self):
+        from dolly.ui import library_page
+
+        self.assertEqual(
+            library_page.CLASSIC_MAP_INFO,
+            "Removes Deadlock's seasonal snow and restores the dusk skybox (0 MB). Full map also "
+            "downloads the pre-winter Midtown and Hideout maps (~1.5 GB), cached in Dolly and "
+            "leaving your Deadlock install untouched.")
+        self.assertNotIn("\u2014", library_page.CLASSIC_MAP_INFO)
+        self.assertNotIn("\n", library_page.CLASSIC_MAP_INFO)
+
+
 class HomeHeaderAndToggleUiTests(unittest.TestCase):
     def test_home_header_switches_title_and_toggle_updates_row(self):
         import tkinter as tk

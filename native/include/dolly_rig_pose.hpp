@@ -25,7 +25,9 @@
 // yaw) around the bone's own pivot. The axes are the bind-pose model axes as
 // carried by the bone's posed parent, so an elbow bend follows a raised arm.
 // Positive pitch leans forward, positive yaw turns left.
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -218,8 +220,22 @@ struct BoneOverride {
     BoneAngles angles{};
 };
 
-// Base layer under the quick controls and bone overrides.
+// The Rig drawer's Posed | Bind mode. Posed (wire id 1, saved "idle") shows
+// the character's active pose: the bundled stand idle base (the bind skeleton
+// on a model without one), any clip, the quick controls, bone overrides,
+// Root, limb IK, hands / face / extras and cloth. Bind (wire id 0, saved
+// "bind" or nothing) previews the raw rest rig with none of those applied,
+// without touching them: switching back to Posed shows everything again.
 enum class Preset : std::uint8_t { Bind = 0, Idle = 1, Count };
+using PoseMode = Preset;
+inline constexpr Preset kPosed = Preset::Idle;
+
+// The animator-owned Root: a rig-local offset of the whole skeleton on top of
+// the object's world transform (translation in model units at scale 1, then
+// Pitch / Yaw / Roll degrees about the character origin). Game clips never
+// drive it; it is keyed on the Anim timeline with the other pose layers.
+inline constexpr float kRootPositionLimit = 2048.0f;  // |x|, |y|, |z|
+inline constexpr float kRootAngleLimit = 180.0f;      // |pitch|, |yaw|, |roll|
 
 // The animation clip a character plays (dolly_vnmclip.hpp) under its quick
 // controls and bone overrides. `id` is vnmclip::clip_id of the lowercase clip
@@ -414,13 +430,34 @@ inline constexpr float kIkTargetLimit = 4096.0f;  // |model coordinate|
 // together, up to kIkStretchMax, to stay locked on a distant target.
 inline constexpr float kIkSoftReach = 0.996f;
 inline constexpr float kIkStretchMax = 1.35f;
+// How closely two IK values must agree to count as the same edit: the wire
+// carries targets at 1e-4 and roll / pelvis at 0.1, so a float round trip
+// through Python never drifts past this.
+inline constexpr float kIkSameTolerance = 1e-3f;
+// A target coordinate as the wire carries it: clamped to kIkTargetLimit and
+// rounded to 4 decimals, exactly as rig_pose._ik_target (round(v, 4)) does,
+// so the drawer's pending edit matches what Python publishes back.
+inline float quantize_ik_target(float units) noexcept {
+    if (!std::isfinite(units))
+        return 0.0f;
+    const float clamped = std::clamp(units, -kIkTargetLimit, kIkTargetLimit);
+    const float rounded = float(double(std::llround(double(clamped) * 10000.0)) / 10000.0);
+    return rounded + 0.0f;  // -0.0 -> +0.0
+}
 struct LimbTarget {
     bool enabled = false;
     float target[3]{};
     float roll = 0.0f;
+    // Two disabled limbs are the same whatever stale values they keep.
     bool same(const LimbTarget& other) const noexcept {
-        return enabled == other.enabled && roll == other.roll && target[0] == other.target[0] &&
-               target[1] == other.target[1] && target[2] == other.target[2];
+        if (enabled != other.enabled)
+            return false;
+        if (!enabled)
+            return true;
+        return std::abs(roll - other.roll) <= kIkSameTolerance &&
+               std::abs(target[0] - other.target[0]) <= kIkSameTolerance &&
+               std::abs(target[1] - other.target[1]) <= kIkSameTolerance &&
+               std::abs(target[2] - other.target[2]) <= kIkSameTolerance;
     }
 };
 struct LimbIk {
@@ -503,12 +540,20 @@ struct Pose {
     PropAttach attach{};
     // Look at target (the camera unless the character picked another).
     LookAim look_aim{};
+    // The animator's Root (rig_pose.hpp kRootPositionLimit / kRootAngleLimit).
+    std::array<float, 3> root_pos{};  // x, y, z model units
+    std::array<float, 3> root_rot{};  // pitch, yaw, roll degrees
+
+    // A non-zero Root offset or turn.
+    bool root_active() const noexcept;
+    // Bind mode: the raw rest rig is previewed (nothing below is applied).
+    bool bind_preview() const noexcept { return preset == Preset::Bind; }
 
     // No controls, no overrides, no details, no IK, no clip, default cloth, the
     // default bodygroups, no attachment, the camera look target and the bind
     // base.
     bool empty() const noexcept;
-    // Any quick control, detail or bone override (the base preset is not an edit).
+    // Any quick control, detail, bone override or Root (the mode is not an edit).
     bool edited() const noexcept;
     bool details_default() const noexcept;
     bool group_default(DetailGroup group) const noexcept;
@@ -893,12 +938,24 @@ inline constexpr std::uint32_t kAttachBonePoint = 5;
 // point target without its row) rejects the rows: the eyes keep the camera.
 inline constexpr std::uint32_t kLookTargetKey = 0x107;
 inline constexpr std::uint32_t kLookPointKey = 0x108;
+// key == kRootPositionKey: the character's Root offset x, y, z (model units,
+// |v| <= kRootPositionLimit); key == kRootRotationKey: its Root pitch, yaw,
+// roll (degrees, |v| <= kRootAngleLimit). One row each, only while non-zero;
+// a repeated or all-zero row rejects. Older readers skip both as unknown.
+inline constexpr std::uint32_t kRootPositionKey = 0x109;
+inline constexpr std::uint32_t kRootRotationKey = 0x10A;
 inline constexpr float kLookPointLimit = 1.0e6f;
 // SceneSandboxRigDetail pose[0] for a Look at target edit (dolly/editor_dispatch.py
 // SCENE_RIG_DETAIL_LOOK_TARGET): pose[1] LookMode, pose[2] the uid or x,
 // pose[3] y, pose[4] z, pose[5] 1 merges a drag, pose[6] 0. It follows the
 // four detail groups, so no new editor action is needed.
 inline constexpr std::uint32_t kDetailLookTarget = 4;
+// SceneSandboxRigDetail pose[0] for a Root edit (dolly/editor_dispatch.py
+// SCENE_RIG_DETAIL_ROOT / SCENE_RIG_DETAIL_ROOT_MERGE): pose[1..3] x, y, z,
+// pose[4..6] pitch, yaw, roll. kDetailRootMerge merges a drag with the
+// previous Root step of the same character (one Undo step per drag).
+inline constexpr std::uint32_t kDetailRoot = 5;
+inline constexpr std::uint32_t kDetailRootMerge = 6;
 static_assert(kAttachBonePoint == kAttachPointCount, "the any-bone point follows the sockets");
 constexpr bool is_attach_key(std::uint32_t key) noexcept {
     return (key & kBoneKeyBit) == 0 && (key & 0xFFFFu) == kAttachKey;
@@ -923,6 +980,24 @@ bool decode_detail_row(const float value[3], Pose& out, DetailGroup* group = nul
 bool encode_ik_row(const LimbIk& ik, std::uint32_t part, std::uint32_t& key,
                    float out[3]) noexcept;
 bool decode_ik_row(std::uint32_t key, const float value[3], LimbIk& out) noexcept;
+// The Root rows: false for an all-zero (or out-of-range) vector.
+bool encode_root_row(const std::array<float, 3>& value, float limit, float out[3]) noexcept;
+bool decode_root_row(const float value[3], float limit, std::array<float, 3>& out) noexcept;
+// The Root's rig-local transform (identity for a zero Root): the skeleton is
+// turned about the character origin, then offset. `world_root * root` places it.
+BoneTransform root_transform(const Pose& pose) noexcept;
+// Bind (Posed | Bind) previews the raw rest rig: true for a Bind pose and for
+// a character with no pose at all (an unedited character in Bind sends no
+// DLYRIG01 row). Clips, hover previews, cloth, ghosts and every pose layer
+// stay off while it holds.
+bool shows_bind(const Pose* pose) noexcept;
+// The rig's world root: `object` (the placed object's transform) with the
+// animator's Root on top, unless `pose` previews Bind or has no Root.
+BoneTransform posed_root(const BoneTransform& object, const Pose* pose) noexcept;
+// A playing clip owns the legs: `pose` without Pin feet (both leg IK limbs, and
+// the pelvis lock that comes with them when no arm is pinned). False, `out`
+// untouched, when no leg is pinned. Arm IK and everything else are kept.
+bool without_leg_pins(const Pose& pose, Pose& out);
 // The bodygroups row; false for a mask that is not active.
 bool encode_mesh_row(const MeshGroupMask& mesh, float out[3]) noexcept;
 bool decode_mesh_row(const float value[3], MeshGroupMask& out) noexcept;

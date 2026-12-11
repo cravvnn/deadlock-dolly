@@ -68,6 +68,11 @@ std::atomic<bool> gLevelViewRequest{false};
 std::mutex gOrbitMutex;
 OrbitStep gOrbitPending{};
 bool gOrbitHas = false;
+// Shift + Scroll Dolly Zoom from viewport flight: compounded factor and the
+// subject distance before the first queued notch, consumed with the orbit step.
+double gPanelDollyFactor = 1.0;
+double gPanelDollyDistance = 300.0;
+bool gPanelDollyHas = false;
 // Camera-preview PiP Jump / Swap: one pending live-pose jump (same frame
 // rules as the orbit step; the latest request wins).
 std::mutex gPipJumpMutex;
@@ -169,6 +174,40 @@ std::atomic<std::uint64_t> gGameMenuAutoReturns{0};
 bool gRawRegistrationKnown = false, gRawMouseRegistered = false;
 DWORD gRawRegistrationFlags = 0;
 HWND gRawRegistrationTarget = nullptr;
+// Until this tick the worker re-reads the raw mouse registration every pass.
+// SDL / Source 2 re-register Raw Input (with or without RIDEV_NOLEGACY) from
+// their own focus handlers, which run after Dolly's hook; a slow periodic poll
+// left wheel routing on the stale mode for up to a second after Alt+Tab.
+std::atomic<std::uint64_t> gRawRegistrationRecheckUntil{0};
+constexpr std::uint64_t kRawRegistrationRecheckMs = 3000;
+struct RawMouseRegistration {
+    bool known = false, registered = false, no_legacy = false;
+    DWORD flags = 0;
+    HWND target = nullptr;
+};
+RawMouseRegistration query_raw_mouse_registration() noexcept {
+    RawMouseRegistration out;
+    RAWINPUTDEVICE devices[64]{};
+    UINT count = 64;
+    const UINT found = GetRegisteredRawInputDevices(devices, &count, sizeof(RAWINPUTDEVICE));
+    out.known = found != UINT(-1);
+    if (out.known)
+        for (UINT i = 0; i < found; ++i)
+            if (devices[i].usUsagePage == 1 && devices[i].usUsage == 2) {
+                out.registered = true;
+                out.flags = devices[i].dwFlags;
+                out.target = devices[i].hwndTarget;
+                out.no_legacy = (devices[i].dwFlags & RIDEV_NOLEGACY) == RIDEV_NOLEGACY;
+                break;
+            }
+    return out;
+}
+// Re-read only the wheel-routing mode (safe from the window thread).
+bool refresh_no_legacy_mouse() noexcept {
+    const bool no_legacy = query_raw_mouse_registration().no_legacy;
+    gNoLegacyMouse = no_legacy;
+    return no_legacy;
+}
 std::atomic_flag gEventLock = ATOMIC_FLAG_INIT;
 EditorEvent gEvents[kEditorEventCount]{};
 std::uint32_t gLastEvent = 0, gAcknowledged = 0;
@@ -758,6 +797,27 @@ void key_event(unsigned vk, bool down) noexcept {
         gKeys[VK_MENU] = down || gKeys[vk == VK_LMENU ? VK_RMENU : VK_LMENU].load();
     if (vk == VK_LSHIFT || vk == VK_RSHIFT)
         gKeys[VK_SHIFT] = down || gKeys[vk == VK_LSHIFT ? VK_RSHIFT : VK_LSHIFT].load();
+    // A release seen through one channel (raw VK_LMENU, legacy VK_MENU) also
+    // lifts the focus-regain block on its twin, so returning with Alt / Shift /
+    // Ctrl still held never leaves the modifier blocked after it is let go.
+    if (!down) {
+        const unsigned pairs[][3] = {{VK_MENU, VK_LMENU, VK_RMENU},
+                                     {VK_CONTROL, VK_LCONTROL, VK_RCONTROL},
+                                     {VK_SHIFT, VK_LSHIFT, VK_RSHIFT}};
+        for (const auto& pair : pairs) {
+            if (vk == pair[0]) {
+                for (unsigned side : {pair[1], pair[2]}) {
+                    gKeys[side] = false;
+                    gBlocked[side] = false;
+                    gFocusBlocked[side] = false;
+                }
+            } else if ((vk == pair[1] || vk == pair[2]) &&
+                       !gKeys[vk == pair[1] ? pair[2] : pair[1]].load()) {
+                gBlocked[pair[0]] = false;
+                gFocusBlocked[pair[0]] = false;
+            }
+        }
+    }
     if (vk == VK_ESCAPE && down && !was_down)
         gEscapePass = false;
     if (down && !was_down && !gBlocked[vk].load()) {
@@ -863,9 +923,16 @@ void process_raw(RAWINPUT* raw, bool suppress) noexcept {
                         m.usButtonFlags &= ~ups[i];
                 }
             }
-            if (gNoLegacyMouse.load() && (m.usButtonFlags & RI_MOUSE_WHEEL))
+            // Every raw wheel re-reads the registration: a NOLEGACY
+            // re-registration after Alt+Tab makes legacy WM_MOUSEWHEEL vanish
+            // (the notch must come from here), and a later legacy
+            // re-registration brings it back (the notch must then come only
+            // from WM_MOUSEWHEEL, or it would count twice).
+            const bool any_wheel = (m.usButtonFlags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) != 0;
+            const bool raw_wheel = any_wheel && refresh_no_legacy_mouse();
+            if (raw_wheel && (m.usButtonFlags & RI_MOUSE_WHEEL))
                 framing_wheel(static_cast<SHORT>(m.usButtonData));
-            if (gOwner.load() == EditorOwner::Panel && gNoLegacyMouse.load()) {
+            if (gOwner.load() == EditorOwner::Panel && raw_wheel) {
                 float wheel = float(static_cast<SHORT>(m.usButtonData)) / WHEEL_DELTA;
                 if (m.usButtonFlags & RI_MOUSE_WHEEL)
                     overlay_raw_mouse_wheel(wheel, 0);
@@ -1245,21 +1312,55 @@ bool editor_request_orbit(const OrbitStep& step) noexcept {
     gOrbitHas = true;
     return true;
 }
+bool editor_request_dolly_zoom_step(double factor, double distance) noexcept {
+    if (!std::isfinite(factor) || factor <= 0.0 || factor == 1.0 || !std::isfinite(distance))
+        return false;
+    const auto state = editor_snapshot();
+    if (!state.enabled || !state.ready || !state.paused || !state.manual_active ||
+        state.playing || state.busy || state.attach_preview || state.bone_picker ||
+        state.object_picker || state.owner != EditorOwner::Panel ||
+        editor_recording_locks_cameras(editor_recording_status().state))
+        return false;
+    gAnimCameraLock.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(gOrbitMutex);
+    if (!gPanelDollyHas) {
+        gPanelDollyFactor = 1.0;
+        gPanelDollyDistance = std::clamp(distance, 20.0, 20000.0);
+    }
+    gPanelDollyFactor = std::clamp(gPanelDollyFactor * factor, 0.1, 10.0);
+    gPanelDollyHas = true;
+    return true;
+}
 bool editor_apply_orbit_view(CameraPose& pose) noexcept {
     OrbitStep step{};
+    bool orbit = false, dolly = false;
+    double dolly_factor = 1.0, dolly_distance = 300.0;
     {
         std::lock_guard<std::mutex> lock(gOrbitMutex);
-        if (!gOrbitHas)
+        if (!gOrbitHas && !gPanelDollyHas)
             return false;
+        orbit = gOrbitHas;
         step = gOrbitPending;
         gOrbitPending = OrbitStep{};
         gOrbitHas = false;
+        dolly = gPanelDollyHas;
+        dolly_factor = gPanelDollyFactor;
+        dolly_distance = gPanelDollyDistance;
+        gPanelDollyHas = false;
+        gPanelDollyFactor = 1.0;
     }
     // Only the live manual pose moves: no saved camera, project state or Undo
     // entry, exactly like level view. Flight resumes from wherever it lands.
     if (!gConnected.load() || gOwner.load() != EditorOwner::Panel)
         return false;
-    return orbit_apply(pose, step);
+    bool moved = orbit && orbit_apply(pose, step);
+    if (dolly) {
+        // Shift + Scroll: the live Vertigo step after the flight's own move.
+        const CameraPose before = pose;
+        editor_apply_dolly_zoom_step(pose, dolly_factor, dolly_distance);
+        moved |= before != pose;
+    }
+    return moved;
 }
 bool editor_request_pip_jump(const CameraPose& pose, double lens_scale) noexcept {
     for (double value : pose)
@@ -2139,10 +2240,12 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             // target, [4] roll degrees, [5] 1 on / 0 off; 4 the pelvis offset
             // in [1]; 5 every limb off and the pelvis back to 0; 6 one baked
             // bone override ([1] bone key, [2..4] pitch, yaw, roll); 7 legs
-            // Limit (0) / Stretch (1) in [1]. [6] 1 merges with the previous
-            // step of the same character.
+            // Limit (0) / Stretch (1) in [1]. [6] the undo mode, a whole
+            // number: 0 its own step, 1 a drag / slider merge, 2..0x7FFFFFFF a
+            // batch token every event of one Pin feet or Off click shares.
             const auto& p = *pose_override;
-            if (p[0] < 0 || p[0] > 7 || p[0] != std::floor(p[0]) || (p[6] != 0 && p[6] != 1))
+            if (p[0] < 0 || p[0] > 7 || p[0] != std::floor(p[0]) || !(p[6] >= 0) ||
+                p[6] > double(0x7FFFFFFFu) || p[6] != std::floor(p[6]))
                 return false;
             const int op = int(p[0]);
             if (op < int(rig::kLimbCount)) {
@@ -2198,6 +2301,18 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             // [5] 1 merges a drag, [6] zero.
             if (!rig::valid_look_target_request(pose_override->data()))
                 return false;
+        } else if (action == EditorAction::SceneSandboxRigDetail &&
+                   ((*pose_override)[0] == double(rig::kDetailRoot) ||
+                    (*pose_override)[0] == double(rig::kDetailRootMerge))) {
+            // The animator's Root: pose[1..3] x, y, z (model units), [4..6]
+            // pitch, yaw, roll (degrees); kDetailRootMerge merges a drag.
+            const auto& p = *pose_override;
+            for (unsigned i = 1; i < 7; ++i) {
+                const double limit =
+                    i < 4 ? double(rig::kRootPositionLimit) : double(rig::kRootAngleLimit);
+                if (!std::isfinite(p[i]) || std::abs(p[i]) > limit)
+                    return false;
+            }
         } else if (action == EditorAction::SceneSandboxRigDetail) {
             // pose[0] group (rig::DetailGroup), [1] controls 0..3 and [2]
             // controls 4..7 of the group as biased bytes (value + 128, low
@@ -2576,6 +2691,19 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     gEventLock.clear(std::memory_order_release);
     return true;
 }
+std::size_t editor_event_ring_free() noexcept {
+    // Same short wait as editor_enqueue; a ring that stays held reads as full
+    // so a multi-event gesture never starts half way.
+    const auto lock_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
+    while (gEventLock.test_and_set(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() >= lock_deadline)
+            return 0;
+        std::this_thread::yield();
+    }
+    const std::uint32_t used = gLastEvent - gAcknowledged;
+    gEventLock.clear(std::memory_order_release);
+    return used >= kEditorEventCount ? 0 : kEditorEventCount - used;
+}
 bool editor_panel_visible() noexcept {
     return configured() && focused() && gOwner.load() == EditorOwner::Panel;
 }
@@ -2832,6 +2960,23 @@ void editor_integrate_flight(CameraPose& pose, double dt) noexcept {
     const auto wheel = gFramingWheel.exchange(0);
     apply_framing_wheel(pose, *c, wheel);
 }
+// 0: the game window lost focus, 1: it regained focus, -1: not a focus message.
+// A WM_ACTIVATE with a non-zero high word (the window is minimized) is a loss
+// whatever its activation state says.
+int focus_message_state(UINT message, WPARAM wparam) noexcept {
+    switch (message) {
+    case WM_KILLFOCUS:
+        return 0;
+    case WM_SETFOCUS:
+        return 1;
+    case WM_ACTIVATEAPP:
+        return wparam ? 1 : 0;
+    case WM_ACTIVATE:
+        return LOWORD(wparam) == WA_INACTIVE || HIWORD(wparam) != 0 ? 0 : 1;
+    default:
+        return -1;
+    }
+}
 bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
                            LRESULT& result) noexcept {
     result = 0;
@@ -2846,7 +2991,10 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         editor_force_release_boundless_rmb_look();
         return false;
     }
-    if (message == WM_KILLFOCUS || (message == WM_ACTIVATEAPP && !wparam)) {
+    const int focus = focus_message_state(message, wparam);
+    if (focus == 0) {
+        // Every loss message clears (WM_ACTIVATE, WM_ACTIVATEAPP, WM_KILLFOCUS
+        // can arrive in any order); nothing is accepted while unfocused.
         release_boundless_look();
         gFocused = false;
         ++gCursorRefresh;
@@ -2854,11 +3002,18 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         cursor_mode(EditorOwner::Unfocused);
         return false;
     }
-    if (message == WM_SETFOCUS || (message == WM_ACTIVATEAPP && wparam)) {
-        gFocused = true;
-        ++gCursorRefresh;
-        reset_keys(true);
-        cursor_mode(gOwner.load());
+    if (focus == 1) {
+        // Regain arrives as WM_ACTIVATEAPP, WM_ACTIVATE and WM_SETFOCUS (and
+        // the worker's foreground poll). Only the first resets: a second
+        // reset_keys(true) blocked a W / S pressed right after returning,
+        // leaving movement dead until the key was released and pressed again.
+        if (!gFocused.exchange(true)) {
+            ++gCursorRefresh;
+            reset_keys(true);
+            cursor_mode(gOwner.load());
+        }
+        refresh_no_legacy_mouse();
+        gRawRegistrationRecheckUntil = GetTickCount64() + kRawRegistrationRecheckMs;
         return false;
     }
     if (!configured() || !focused())
@@ -2866,8 +3021,14 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     if (message == WM_MOUSEMOVE)
         ++gLegacyMouseMoves;
     bool before = owns_input();
-    if (message == WM_MOUSEWHEEL && !gNoLegacyMouse.load())
+    if (message == WM_MOUSEWHEEL) {
+        // A legacy wheel message proves legacy delivery is on: RIDEV_NOLEGACY
+        // suppresses it. A stale NOLEGACY flag (Raw Input re-registered on
+        // Alt+Tab) used to drop every notch until the next poll.
+        if (gNoLegacyMouse.load())
+            gNoLegacyMouse = false;
         framing_wheel(static_cast<SHORT>(HIWORD(wparam)));
+    }
     if (message == WM_INPUT && before) {
         RAWINPUT raw{};
         UINT bytes = sizeof(raw);
@@ -3615,6 +3776,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         ++gCursorRefresh;
         reset_keys(true);
         cursor_mode(current_focus ? gOwner.load() : EditorOwner::Unfocused);
+        gRawRegistrationRecheckUntil = GetTickCount64() + kRawRegistrationRecheckMs;
     }
     if (!connected) {
         gStageStepFps.store(0, std::memory_order_release);
@@ -3632,6 +3794,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::lock_guard<std::mutex> lock(gOrbitMutex);
             gOrbitPending = OrbitStep{};
             gOrbitHas = false;
+            gPanelDollyHas = false;
+            gPanelDollyFactor = 1.0;
         }
         {
             std::lock_guard<std::mutex> lock(gPipJumpMutex);
@@ -3743,25 +3907,16 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     unblock_released();
     static ULONGLONG last_registration_check = 0;
     auto tick_now = GetTickCount64();
-    if (!last_registration_check || tick_now - last_registration_check > 1000) {
-        RAWINPUTDEVICE devices[64]{};
-        UINT count = 64;
-        UINT found = GetRegisteredRawInputDevices(devices, &count, sizeof(RAWINPUTDEVICE));
-        bool no_legacy = false;
-        gRawRegistrationKnown = found != UINT(-1);
-        gRawMouseRegistered = false;
-        gRawRegistrationFlags = 0;
-        gRawRegistrationTarget = nullptr;
-        if (found != UINT(-1))
-            for (UINT i = 0; i < found; ++i)
-                if (devices[i].usUsagePage == 1 && devices[i].usUsage == 2) {
-                    gRawMouseRegistered = true;
-                    gRawRegistrationFlags = devices[i].dwFlags;
-                    gRawRegistrationTarget = devices[i].hwndTarget;
-                    no_legacy = (devices[i].dwFlags & RIDEV_NOLEGACY) == RIDEV_NOLEGACY;
-                    break;
-                }
-        gNoLegacyMouse = no_legacy;
+    // Right after a focus change the game re-registers Raw Input; poll every
+    // pass for a few seconds so wheel routing follows it at once.
+    const bool recheck = tick_now < gRawRegistrationRecheckUntil.load();
+    if (!last_registration_check || recheck || tick_now - last_registration_check > 1000) {
+        const auto registration = query_raw_mouse_registration();
+        gRawRegistrationKnown = registration.known;
+        gRawMouseRegistered = registration.registered;
+        gRawRegistrationFlags = registration.flags;
+        gRawRegistrationTarget = registration.target;
+        gNoLegacyMouse = registration.no_legacy;
         last_registration_check = tick_now;
     }
     if (!memory)

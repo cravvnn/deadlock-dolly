@@ -951,8 +951,11 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         pip_.live_zoom = std::clamp(pip_.live_zoom * pip::wheel_zoom_factor(io.MouseWheel, io.KeyCtrl),
                                     pip::kMinZoomFactor, pip::kMaxZoomFactor);
         pip_.wheel_last = now;
+        // The PiP owns this notch: no other overlay handler may read it.
+        io.MouseWheel = 0.0f;
     } else if (image_hovered && io.MouseWheel != 0.0f) {
         pip_.status_until = now + 2.0;
+        io.MouseWheel = 0.0f;
     }
     if (pip_.wheel_active && (now - pip_.wheel_last > kWheelCommitSeconds || !can_edit)) {
         const double zoom = pip_.live_zoom;

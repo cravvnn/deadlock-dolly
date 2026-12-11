@@ -6,7 +6,7 @@ namespace dolly { namespace reviewed {
 struct CodeSpan { std::uintptr_t rva; std::size_t size; };
 struct NamedRva { const char* name; std::uintptr_t rva; };
 namespace Preload {
-inline constexpr char CLIENT_SHA256[] = "9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355";
+inline constexpr char CLIENT_SHA256[] = "2b603027b603aabf052072979b9a0ce7b37c43967c9816e021619f59ec5c6b24";
 inline constexpr char RESOURCE_SHA256[] = "e9ba18021de47e3ffba3f9a7b050a82d00d19409861ca1a5e74746c292ea75dd";
 inline constexpr std::uintptr_t MANAGER = 0x33c6530;
 inline constexpr std::uintptr_t MANAGER_VTABLE = 0x27f4ff8;
@@ -15,7 +15,7 @@ inline constexpr std::uintptr_t RESOURCE_VTABLE = 0x3f8b18;
 inline constexpr std::uintptr_t RESOURCE_QUERY = 0x5bc10;
 inline constexpr std::uintptr_t INTRO_GLOBAL = 0x3f33718;
 inline constexpr std::uintptr_t INTRO_VTABLE = 0x2cf9b40;
-inline constexpr CodeSpan CLIENT_CODE_SPANS[] = {{0x5dbca0, 8}, {0x5e2ab0, 126}, {0x1e7d460, 266}, {0x5d0a8e, 51}, {0x5e7e10, 10}, {0x5c67e0, 75}, {0x1c364a5, 101}, {0x1c537c0, 230}, {0x1c7a06e, 465}, {0x1c62440, 66}, {0x1c3e960, 554}, {0x1c732e2, 12}};
+inline constexpr CodeSpan CLIENT_CODE_SPANS[] = {{0x5dbca0, 8}, {0x5e2ab0, 126}, {0x1e7d490, 266}, {0x5d0a8e, 51}, {0x5e7e10, 10}, {0x5c67e0, 75}, {0x1c364d5, 101}, {0x1c537f0, 230}, {0x1c7a09e, 465}, {0x1c62470, 66}, {0x1c3e990, 554}, {0x1c73312, 12}};
 inline constexpr std::uintptr_t MANAGER_SIZE = 0x40;
 inline constexpr std::uintptr_t COMPLETED = 0x24;
 inline constexpr std::uintptr_t RESOURCE = 0x30;
@@ -29,13 +29,13 @@ inline constexpr std::uintptr_t INTRO_PHASE = 0x80;
 inline constexpr char RESOURCE_RENDERER_SHA256[] = "4be9f8cc87c3215b65497bd086a68dc40741dfdd999e742cae746d26398ca008";
 }
 namespace ReplayCamera {
-inline constexpr char CLIENT_SHA256[] = "9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355";
+inline constexpr char CLIENT_SHA256[] = "2b603027b603aabf052072979b9a0ce7b37c43967c9816e021619f59ec5c6b24";
 inline constexpr std::uintptr_t MANAGER = 0x38a4310;
 inline constexpr std::uintptr_t MANAGER_VTABLE = 0x27f7180;
 inline constexpr std::uintptr_t GAMEPLAY_CAMERA_VTABLE = 0x27feb18;
 inline constexpr std::uintptr_t RULES_GLOBAL = 0x3f16940;
 inline constexpr std::uintptr_t RULES_VTABLE = 0x28321c0;
-inline constexpr CodeSpan CODE_SPANS[] = {{0x5f81b0, 685}, {0x5d1310, 181}, {0x1989bd0, 261}, {0x199ebf0, 5}, {0x19a2d10, 6}, {0x1c93990, 1642}, {0x1a2df80, 88}, {0x1c40660, 17}, {0x1c73bc7, 112}, {0x1c3d070, 91}, {0x1c4e3f0, 118}};
+inline constexpr CodeSpan CODE_SPANS[] = {{0x5f81b0, 685}, {0x5d1310, 181}, {0x1989c00, 261}, {0x199ec20, 5}, {0x19a2d40, 6}, {0x1c939c0, 1642}, {0x1a2dfb0, 88}, {0x1c40690, 17}, {0x1c73bf7, 112}, {0x1c3d0a0, 91}, {0x1c4e420, 118}};
 inline constexpr std::uintptr_t RULES_STATE = 0x74;
 inline constexpr std::uintptr_t MANAGER_SIZE = 0x48;
 inline constexpr std::uintptr_t CURRENT_CAMERA = 0x28;
@@ -45,22 +45,22 @@ inline constexpr std::uintptr_t HUD_ROOT = 0x3f32ae8;
 inline constexpr std::uintptr_t HUD_ROOT_VTABLE = 0x2cf5d40;
 inline constexpr std::uintptr_t HUD_TAKEOVER_COUNT = 0x284;
 inline constexpr std::uintptr_t MINIMAP_CLIENT_IMAGE_SIZE = 0x447f000;
-inline constexpr std::uintptr_t MINIMAP_UPDATE = 0x1ecfa70;
-inline constexpr std::uintptr_t MINIMAP_CALLERS[] = {0x1eb69b0, 0x1eb6a58, 0x1eb7054};
+inline constexpr std::uintptr_t MINIMAP_UPDATE = 0x1ecfae0;
+inline constexpr std::uintptr_t MINIMAP_CALLERS[] = {0x1eb69e0, 0x1eb6a88, 0x1eb70c4};
 inline constexpr std::uintptr_t MINIMAP_VTABLE = 0x2d6ad20;
 inline constexpr std::uintptr_t MINIMAP_ICON_TYPE = 0x4;
 inline constexpr std::uintptr_t MINIMAP_ICON_CAST_RANGE = 0x80;
-inline constexpr unsigned char MINIMAP_UPDATE_PREFIX[] = {0x48, 0x8b, 0xc4, 0x55, 0x53, 0x56, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0x68, 0xa8, 0x48, 0x81, 0xec, 0x20, 0x1, 0x0, 0x0, 0x44, 0x8b, 0x5, 0xe0, 0x83, 0x20, 0x2};
-inline constexpr std::uintptr_t MINIMAP_RANGE_READ = 0x1ecfce3;
+inline constexpr unsigned char MINIMAP_UPDATE_PREFIX[] = {0x48, 0x8b, 0xc4, 0x55, 0x53, 0x56, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0x68, 0xa8, 0x48, 0x81, 0xec, 0x20, 0x1, 0x0, 0x0, 0x44, 0x8b, 0x5, 0x70, 0x83, 0x20, 0x2};
+inline constexpr std::uintptr_t MINIMAP_RANGE_READ = 0x1ecfd53;
 inline constexpr unsigned char MINIMAP_RANGE_READ_BYTES[] = {0x48, 0x8b, 0x86, 0x80, 0x0, 0x0, 0x0, 0xf3, 0xf, 0x5e, 0xf0, 0x48, 0x8b, 0x48, 0x8};
-inline constexpr CodeSpan MINIMAP_CODE_SPANS[] = {{0x1ecfa70, 6303}, {0x1eb9bb0, 6381}, {0x1eb6920, 312}, {0x1eb6fa0, 227}};
+inline constexpr CodeSpan MINIMAP_CODE_SPANS[] = {{0x1ecfae0, 6303}, {0x1eb9c20, 6381}, {0x1eb6950, 312}, {0x1eb7010, 227}};
 }
 namespace FollowCapabilities {
 inline constexpr char TIER0_SHA256[] = "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e";
-inline constexpr CodeSpan CLIENT_SPANS[] = {{0x8fff0, 3430}, {0x918c0, 166}, {0x248870, 115}, {0x256a240, 129}, {0x266fe0, 10}, {0x632a26, 11}};
+inline constexpr CodeSpan CLIENT_SPANS[] = {{0x8fff0, 3430}, {0x918c0, 166}, {0x248870, 115}, {0x256a2b0, 129}, {0x266fe0, 10}, {0x632a56, 11}};
 inline constexpr CodeSpan TIER0_SPANS[] = {{0x20fd10, 633}};
 inline constexpr NamedRva REFS[] = {{"pivot_x_offset", 0x38a5d10}, {"pivot_y_offset", 0x38a5d20}, {"pivot_z_offset", 0x38a5d30}, {"pivot_x_offset_crouching", 0x38a5d40}, {"pivot_y_offset_crouching", 0x38a5d50}, {"pivot_z_offset_crouching", 0x38a5d60}, {"x_offset", 0x38a5d70}, {"y_offset", 0x38a5d80}, {"z_offset", 0x38a5d90}, {"x_worst_case_offset", 0x38a5da0}, {"y_worst_case_offset", 0x38a5db0}, {"z_worst_case_offset", 0x38a5dc0}, {"ads_x_offset", 0x38a5dd0}, {"ads_y_offset", 0x38a5de0}, {"ads_z_offset", 0x38a5df0}, {"fov", 0x38a5e00}, {"ads_fov", 0x38a5e10}};
-inline constexpr CodeSpan OWN_HEALTH_SPANS[] = {{0x1bde90, 174}, {0x1c7e970, 803}, {0x1c5ffc0, 47}};
+inline constexpr CodeSpan OWN_HEALTH_SPANS[] = {{0x1bde90, 174}, {0x1c7e9a0, 803}, {0x1c5fff0, 47}};
 inline constexpr std::uintptr_t ENABLED_REF = 0x38a5d00;
 inline constexpr std::uintptr_t FOLLOW_AIM_REF = 0x38a5a48;
 inline constexpr std::uintptr_t OWN_HEALTH_REF = 0x3f33468;
@@ -73,8 +73,8 @@ inline constexpr std::uintptr_t CVAR_VALUE = 0x58;
 inline constexpr std::uintptr_t FLOAT_TYPE = 0x9;
 }
 namespace FollowTarget {
-inline constexpr CodeSpan TARGET_SPANS[] = {{0x1798390, 121}, {0x87a230, 5}, {0x87a240, 92}, {0x84ba00, 193}, {0x82b310, 17}, {0x82b330, 17}};
-inline constexpr CodeSpan HEALTH_CONTEXT_SPANS[] = {{0x989940, 33}, {0x1798370, 23}, {0x59e200, 252}, {0x82b310, 17}, {0x82b330, 17}, {0x8ba950, 137}, {0x1cc8710, 297}, {0x1cc8d60, 65}, {0x829c60, 55}, {0x4c5b30, 5}, {0x7374b0, 3}, {0x16e3446, 3}, {0x551b60, 3}, {0x5ac560, 3}, {0x869640, 381}};
+inline constexpr CodeSpan TARGET_SPANS[] = {{0x17983c0, 121}, {0x87a260, 5}, {0x87a270, 92}, {0x84ba30, 193}, {0x82b340, 17}, {0x82b360, 17}};
+inline constexpr CodeSpan HEALTH_CONTEXT_SPANS[] = {{0x989970, 33}, {0x17983a0, 23}, {0x59e200, 252}, {0x82b340, 17}, {0x82b360, 17}, {0x8ba980, 137}, {0x1cc8740, 297}, {0x1cc8d90, 65}, {0x829c90, 55}, {0x4c5b30, 5}, {0x7374e0, 3}, {0x16e3476, 3}, {0x551b60, 3}, {0x5ac560, 3}, {0x869670, 381}};
 inline constexpr std::uintptr_t CONTROLLER_VTABLE = 0x285cf08;
 inline constexpr std::uintptr_t OBSERVER_PAWN_VTABLE = 0x27da640;
 inline constexpr std::uintptr_t PLAYER_PAWN_VTABLE = 0x27e7290;
@@ -85,11 +85,11 @@ inline constexpr std::uintptr_t OBSERVER_SERVICES_OFFSET = 0xe98;
 inline constexpr std::uintptr_t ENTITY_LIST = 0x368f9e8;
 inline constexpr std::uintptr_t CONTROLLER = 0x3ecbdf0;
 inline constexpr std::uintptr_t OBSERVER_PREDICATE = 0x5519d0;
-inline constexpr std::uintptr_t GET_OBSERVER_MODE = 0x87a230;
-inline constexpr std::uintptr_t GET_OBSERVER_TARGET = 0x87a240;
-inline constexpr std::uintptr_t PLAYER_PREDICATE = 0x1771cc0;
+inline constexpr std::uintptr_t GET_OBSERVER_MODE = 0x87a260;
+inline constexpr std::uintptr_t GET_OBSERVER_TARGET = 0x87a270;
+inline constexpr std::uintptr_t PLAYER_PREDICATE = 0x1771cf0;
 inline constexpr std::uintptr_t PLAYER_DATA_PREDICATE = 0x5ac550;
-inline constexpr std::uintptr_t CONTROLLER_PREDICATE = 0x7374b0;
+inline constexpr std::uintptr_t CONTROLLER_PREDICATE = 0x7374e0;
 inline constexpr std::uintptr_t IDENTITY_STRIDE = 0x70;
 inline constexpr std::uintptr_t IDENTITY_HANDLE = 0x10;
 inline constexpr std::uintptr_t ENTITY_IDENTITY = 0x10;
@@ -107,17 +107,17 @@ inline constexpr std::uintptr_t CONTROLLER_PREDICATE_SLOT = 0x4e8;
 inline constexpr std::uintptr_t CONTROLLER_FINAL_DATA = 0x908;
 }
 namespace AttachRuntime {
-inline constexpr char CLIENT_SHA256[] = "9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355";
+inline constexpr char CLIENT_SHA256[] = "2b603027b603aabf052072979b9a0ce7b37c43967c9816e021619f59ec5c6b24";
 inline constexpr std::uintptr_t CLIENT_IMAGE_SIZE = 0x447f000;
-inline constexpr std::uintptr_t INITIALIZER = 0x21ca540;
+inline constexpr std::uintptr_t INITIALIZER = 0x21ca5b0;
 inline constexpr std::uintptr_t ENTITY_VTABLE = 0x2c57290;
 inline constexpr std::uintptr_t ENTITY_GLOBAL = 0x4052d60;
 inline constexpr unsigned char INITIALIZER_BYTES[] = {0x83, 0xec, 0x20, 0x48, 0x83, 0x3a, 0x0, 0x48, 0x8b, 0xda, 0x48, 0x8b, 0xf9, 0x75, 0x23, 0x33, 0xd2, 0x48, 0x8b, 0xcb, 0xe8};
 }
 namespace Unlocker {
-inline constexpr char SHA256[] = "7e11c9fc7aef833e259b0526e82ea3e2f5e4cf45f84b77faf3e2ac23771067ff";
+inline constexpr char SHA256[] = "9fde122b48f12b67ef4b8108d2a7e0224695bde4507318a396399fa43f2c26ce";
 inline constexpr std::uintptr_t SIZE = 0x4d800;
-inline constexpr char VERSION[] = "v0.5.2-dolly-build-6909";
+inline constexpr char VERSION[] = "v0.5.2-dolly-build-6911";
 }
 enum class AttachFieldIndex : unsigned { scene_node, owner, player_origin, player_angles, eye_offset, eye_angles, scene_child, scene_sibling };
 inline constexpr std::size_t kViewOffsetComponents[] = {16, 24, 32};

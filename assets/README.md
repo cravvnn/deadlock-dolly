@@ -75,12 +75,6 @@ Building needs numpy (tooling only); verification and Dolly itself do not.
 The build checks the result against Figma's own renders (mean difference at most
 1/255) before it writes anything.
 
-The images include game-derived artwork (the hero photo, the statue, the sigil
-and the ink-wash texture). As with the program icon above, the artwork is
-separate from the source-code license, and no ownership or additional
-redistribution rights are asserted here. Kara should confirm the rights to
-these images before a release ships them.
-
 ## UI typeface (assets/fonts/inter)
 
 Kara's design sets the desktop UI in Inter (Regular for text, Medium for values

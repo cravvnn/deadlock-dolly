@@ -317,6 +317,12 @@ public:
     void clear_sandbox_override() noexcept;
     bool sandbox_interaction_active() const noexcept;
     bool sandbox_drag_active() const noexcept;
+    // The Library panel as last drawn (screen px; empty when not shown): the
+    // one UI panel a held tile cancels over. Every other panel lets the drag,
+    // its preview, reticle and drop through to the world behind it.
+    ImVec4 sandbox_library_rect() const noexcept { return library_rect_; }
+    int sandbox_drop_pill_frame() const noexcept;
+    bool sandbox_drop_pill_foreground() const noexcept;
     bool sandbox_override_active() const noexcept;
     unsigned sandbox_page() const noexcept;
     // Asset browser category (sandbox_catalog::Filter) and the number of
@@ -440,6 +446,10 @@ public:
     }
     int sandbox_fly_steps() const noexcept;
     double sandbox_fly_speed() const noexcept;
+    // Shift + Scroll Dolly Zoom during RMB flight: the locked subject distance
+    // (0 while unlocked) and the number of live steps sent.
+    double sandbox_fly_dolly_distance() const noexcept;
+    int sandbox_fly_dolly_steps() const noexcept;
     bool sandbox_gizmo_surface() const noexcept;
     // The Left Alt snap target's source (0 depth surface, 1 map ground, -1
     // none) and the frame its viewport ring and badge were last drawn (tests).
@@ -916,6 +926,9 @@ private:
     // Browse FX, drawn right after the Browse clips popup.
     void draw_fx_browser(const EditorSnapshot& state);
     ImVec4 clip_popup_rect_{};
+    // The Library panel's root window as drawn by the last rail frame (the
+    // scene overlay runs before the rail, so it reads the previous frame).
+    ImVec4 library_rect_{};
     // The docked transport height (screen px), whatever its drag offset.
     float docked_transport_height(const EditorSnapshot& state) const;
     float docked_transport_height(const EditorSnapshot& state, float scale) const;
@@ -1665,7 +1678,10 @@ private:
     void draw_studio_collab_settings(const EditorSnapshot& state);
     // Drops every live viewport gesture (drop preview, gizmo, rings, IK
     // diamonds, bone modal) without committing (dolly_sandbox_scene_ui.cpp).
-    void abandon_sandbox_gestures();
+    // `camera` also ends the RMB flight and the F8 orbit (and their Dolly
+    // Zoom probe); false keeps camera navigation alive (a clean Camera
+    // Preview, where the orbit is what unlocks the shot).
+    void abandon_sandbox_gestures(bool camera = true);
     // Sends the release for a held soft lock (when still connected) and
     // forgets it. ImGui-free, so cancel_sandbox_interaction() can call it on
     // frames the viewport never draws.

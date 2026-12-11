@@ -2646,6 +2646,201 @@ void editor_function_key_lockup_checks() {
     dolly::gAcknowledged = dolly::gLastEvent;
 }
 
+// Alt+Tab away and back while Alt / Tab / W / S are held: every focus message
+// (WM_ACTIVATE, WM_ACTIVATEAPP, WM_KILLFOCUS / WM_SETFOCUS) clears input, the
+// regain resets only once (a W pressed between the regain messages stays
+// live), a released Alt never stays blocked, and wheel notches survive a
+// stale Raw Input NOLEGACY flag in both directions.
+void editor_alt_tab_focus_checks() {
+    const auto saved = std::atomic_load(&dolly::gConfig);
+    const auto saved_view = editor_snapshot();
+    const auto saved_window = dolly::gWindow.load();
+    const auto saved_owner = dolly::gOwner.load();
+    const auto saved_no_legacy = dolly::gNoLegacyMouse.load();
+    auto configured = std::make_shared<EditorConfig>(*saved);
+    configured->enabled = 1;
+    configured->playback_flags = 0;
+    std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(configured));
+    const HWND game = reinterpret_cast<HWND>(std::uintptr_t(0x51));
+    const HWND other = reinterpret_cast<HWND>(std::uintptr_t(0x52));
+    struct Restore {
+        std::shared_ptr<const EditorConfig> config;
+        HWND window;
+        EditorOwner owner;
+        bool no_legacy;
+        ~Restore() {
+            editor_foreground_window_stub = nullptr;
+            dolly::gWindow = window;
+            dolly::gNoLegacyMouse = no_legacy;
+            dolly::gFramingWheel = 0;
+            for (unsigned i = 0; i < 256; ++i) {
+                dolly::gKeys[i] = false;
+                dolly::gBlocked[i] = false;
+                dolly::gFocusBlocked[i] = false;
+                dolly::gKeyReleasedSince[i] = 0;
+            }
+            std::atomic_store(&dolly::gConfig, config);
+            editor_set_owner(owner);
+        }
+    } restore{saved, saved_window, saved_owner, saved_no_legacy};
+    for (unsigned i = 0; i < 256; ++i) {
+        dolly::gKeys[i] = false;
+        dolly::gBlocked[i] = false;
+        dolly::gFocusBlocked[i] = false;
+        dolly::gKeyReleasedSince[i] = 0;
+    }
+    const bool saved_connected = dolly::gConnected.load(), saved_overlay = dolly::gOverlay.load(),
+               saved_input = dolly::gInput.load();
+    dolly::gConnected = true;
+    dolly::gOverlay = true;
+    dolly::gInput = true;
+    dolly::gWindow = game;
+    editor_foreground_window_stub = game;
+    dolly::gFocused = true;
+    editor_update_view(true, true, true, saved_view.pose);
+    editor_set_owner(EditorOwner::Flight);
+    dolly::gAcknowledged = dolly::gLastEvent;
+    require(dolly::configured() && dolly::focused() && dolly::owns_input(),
+            "Alt+Tab fixture did not own editor input");
+    LRESULT result = 0;
+    auto send = [&](UINT message, WPARAM wparam) {
+        dolly::editor_window_message(game, message, wparam, 0, result);
+    };
+
+    // 1. Flying forward with W and S, Alt held, Tab pressed: focus leaves.
+    dolly::key_event('W', true);
+    dolly::key_event('S', true);
+    dolly::key_event(VK_LMENU, true);
+    require(dolly::key_down('W') && dolly::modifiers() == 2u, "Alt+Tab fixture keys did not register");
+    dolly::gFramingWheel = 360;
+    editor_foreground_window_stub = other;
+    send(WM_ACTIVATE, WA_INACTIVE);
+    send(WM_ACTIVATEAPP, FALSE);
+    send(WM_KILLFOCUS, 0);
+    require(!dolly::gFocused.load() && !dolly::gKeys['W'] && !dolly::gKeys['S'] &&
+                !dolly::gKeys[VK_MENU] && !dolly::gKeys[VK_LMENU] && dolly::modifiers() == 0u,
+            "Alt+Tab focus loss left W / S / Alt recorded down");
+    require(dolly::gFramingWheel == 0, "Alt+Tab focus loss kept a wheel backlog");
+    // Input arriving for the unfocused game is never accepted.
+    send(WM_KEYDOWN, 'W');
+    require(!dolly::gKeys['W'], "A key message while unfocused moved the camera");
+
+    // 2. Return: WM_ACTIVATEAPP, then a quick W press, then WM_ACTIVATE and
+    // WM_SETFOCUS. The later regain messages must not block the live W.
+    editor_foreground_window_stub = game;
+    send(WM_ACTIVATEAPP, TRUE);
+    require(dolly::gFocused.load(), "WM_ACTIVATEAPP regain did not restore focus");
+    require(dolly::gRawRegistrationRecheckUntil.load() > GetTickCount64(),
+            "Focus regain did not schedule a prompt Raw Input re-check");
+    send(WM_KEYDOWN, 'W');
+    send(WM_ACTIVATE, WA_ACTIVE);
+    send(WM_SETFOCUS, 0);
+    editor_worker_tick(nullptr, true);
+    require(dolly::key_down('W'), "W pressed right after Alt+Tab was blocked by a repeated focus reset");
+    send(WM_KEYUP, 'W');
+    require(!dolly::key_down('W'), "W release after Alt+Tab did not stop movement");
+    send(WM_KEYDOWN, 'S');
+    require(dolly::key_down('S'), "S stayed dead after Alt+Tab");
+    send(WM_KEYUP, 'S');
+
+    // 3. Alt still held during the return is blocked on both channels; its
+    // raw (sided) release lifts the generic block too, and the next Alt press
+    // is a normal modifier again.
+    for (unsigned vk : {unsigned(VK_MENU), unsigned(VK_LMENU)}) {
+        dolly::gBlocked[vk] = true;
+        dolly::gFocusBlocked[vk] = true;
+    }
+    dolly::key_event(VK_LMENU, false);
+    require(!dolly::gBlocked[VK_MENU] && !dolly::gFocusBlocked[VK_MENU] &&
+                !dolly::gBlocked[VK_LMENU] && dolly::modifiers() == 0u,
+            "Releasing Alt after Alt+Tab left the generic Alt blocked");
+    dolly::key_event(VK_LMENU, true);
+    require(dolly::modifiers() == 2u, "Alt pressed after Alt+Tab was not a modifier");
+    dolly::key_event(VK_LMENU, false);
+    // A legacy (generic) Alt release clears the sided copies as well.
+    dolly::key_event(VK_LMENU, true);
+    dolly::gBlocked[VK_LMENU] = true;
+    dolly::key_event(VK_MENU, false);
+    require(!dolly::gKeys[VK_LMENU] && !dolly::gBlocked[VK_LMENU] && dolly::modifiers() == 0u,
+            "A legacy Alt release left the raw Alt recorded down");
+    // Tab while Alt is held stays the system's Alt+Tab.
+    dolly::gKeys[VK_MENU] = true;
+    send(WM_SYSKEYDOWN, VK_TAB);
+    require(!dolly::gKeys[VK_TAB], "Alt+Tab's Tab was taken as an editor key");
+    dolly::gKeys[VK_MENU] = false;
+
+    // 4. Wheel after Alt+Tab. A stale NOLEGACY flag dropped every legacy
+    // WM_MOUSEWHEEL; a legacy notch now proves legacy delivery and counts.
+    dolly::gFramingWheel = 0;
+    dolly::gNoLegacyMouse = true;
+    send(WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA));
+    require(dolly::gFramingWheel == WHEEL_DELTA && !dolly::gNoLegacyMouse.load(),
+            "A legacy wheel notch was dropped behind a stale Raw Input NOLEGACY flag");
+    // The opposite stale state: Source 2 re-registered the raw mouse with
+    // NOLEGACY, so no legacy notch will come. The raw notch re-reads the
+    // registration and counts instead of vanishing.
+    RAWINPUTDEVICE nolegacy{1, 2, RIDEV_NOLEGACY, nullptr};
+    if (RegisterRawInputDevices(&nolegacy, 1, sizeof(nolegacy))) {
+        struct Unregister {
+            ~Unregister() {
+                RAWINPUTDEVICE remove{1, 2, RIDEV_REMOVE, nullptr};
+                RegisterRawInputDevices(&remove, 1, sizeof(remove));
+            }
+        } unregister;
+        dolly::gFramingWheel = 0;
+        dolly::gNoLegacyMouse = false;
+        RAWINPUT raw{};
+        raw.header.dwType = RIM_TYPEMOUSE;
+        raw.header.dwSize = sizeof(RAWINPUT);
+        raw.data.mouse.usButtonFlags = RI_MOUSE_WHEEL;
+        raw.data.mouse.usButtonData = USHORT(WHEEL_DELTA);
+        dolly::process_raw(&raw, false);
+        require(dolly::gFramingWheel == WHEEL_DELTA && dolly::gNoLegacyMouse.load(),
+                "A raw wheel notch was dropped behind a stale legacy-routing flag");
+        // Focus regain refreshes the routing immediately, not on a slow poll.
+        editor_foreground_window_stub = other;
+        send(WM_KILLFOCUS, 0);
+        dolly::gNoLegacyMouse = false;
+        editor_foreground_window_stub = game;
+        send(WM_SETFOCUS, 0);
+        require(dolly::gNoLegacyMouse.load(), "Focus regain did not refresh Raw Input wheel routing");
+    }
+    // And back: legacy routing returned (the NOLEGACY registration is gone)
+    // while the flag still says NOLEGACY. The raw notch re-reads it and leaves
+    // the count to the legacy WM_MOUSEWHEEL, so one notch never counts twice.
+    {
+        dolly::gFramingWheel = 0;
+        dolly::gNoLegacyMouse = true;
+        RAWINPUT raw{};
+        raw.header.dwType = RIM_TYPEMOUSE;
+        raw.header.dwSize = sizeof(RAWINPUT);
+        raw.data.mouse.usButtonFlags = RI_MOUSE_WHEEL;
+        raw.data.mouse.usButtonData = USHORT(WHEEL_DELTA);
+        dolly::process_raw(&raw, false);
+        send(WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA));
+        require(!dolly::gNoLegacyMouse.load() && dolly::gFramingWheel == WHEEL_DELTA,
+                "A stale NOLEGACY flag counted one wheel notch twice (raw and legacy)");
+    }
+    // Minimizing: WM_ACTIVATE with a non-zero high word is a focus loss even
+    // when its low word reads WA_ACTIVE.
+    {
+        dolly::key_event('W', true);
+        send(WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, TRUE));
+        require(!dolly::gFocused.load() && !dolly::gKeys['W'],
+                "A minimized WM_ACTIVATE kept the game focused or W held");
+        send(WM_ACTIVATE, WA_ACTIVE);
+        require(dolly::gFocused.load(), "WM_ACTIVATE after the minimize did not regain focus");
+    }
+    dolly::gFramingWheel = 0;
+    dolly::gConnected = saved_connected;
+    dolly::gOverlay = saved_overlay;
+    dolly::gInput = saved_input;
+    editor_update_view(saved_view.ready, saved_view.paused, saved_view.manual_active,
+                       saved_view.pose, saved_view.phase, saved_view.tick,
+                       saved_view.horizontal_fov, saved_view.view_width, saved_view.view_height);
+    dolly::gAcknowledged = dolly::gLastEvent;
+}
+
 void editor_framing_checks() {
     const auto saved = std::atomic_load(&dolly::gConfig);
     const auto view = editor_snapshot();
@@ -3042,6 +3237,44 @@ void editor_framing_checks() {
         dolly::key_event('R', false);
         require(!editor_apply_level_view(live),
                 "Level view armed without the live manual camera");
+        editor_update_view(true, true, true, live);
+    }
+    // Shift + Scroll Dolly Zoom from viewport flight: notches queued before a
+    // game frame compound from the first locked distance, land once on the
+    // live manual pose (no project edit) and never outside Panel ownership.
+    {
+        CameraPose live{100, 200, 50, 0, 0, 0, 1.0};
+        editor_set_owner(EditorOwner::Panel);
+        editor_update_view(true, true, true, live);
+        dolly::gAcknowledged = dolly::gLastEvent;
+        const auto idle_serial = dolly::gLastEvent;
+        require(!editor_request_dolly_zoom_step(1.0, 300.0) &&
+                    !editor_request_dolly_zoom_step(0.0, 300.0) &&
+                    !editor_request_dolly_zoom_step(.9, std::nan("")),
+                "Dolly Zoom flight step accepted a no-op or invalid step");
+        require(editor_request_dolly_zoom_step(.9, 300.0) &&
+                    editor_request_dolly_zoom_step(.9, 333.0),
+                "Dolly Zoom flight step was refused for the live Panel camera");
+        CameraPose expected = live;
+        double distance = 300.0;
+        editor_apply_dolly_zoom_step(expected, .9 * .9, distance);
+        require(editor_apply_orbit_view(live), "Dolly Zoom flight step did not land");
+        for (std::size_t i = 0; i < live.size(); ++i)
+            close_to(live[i], expected[i], "Dolly Zoom flight step missed the compounded pose");
+        close_to(live[6], .81, "Dolly Zoom flight step did not narrow the lens");
+        require(live[0] < 100.0, "Dolly Zoom flight step did not pull the camera back");
+        require(!editor_apply_orbit_view(live), "A Dolly Zoom flight step applied twice");
+        require(dolly::gLastEvent == idle_serial, "Dolly Zoom flight step enqueued a project edit");
+        // Another owner drops a queued step.
+        require(editor_request_dolly_zoom_step(.9, 300.0), "Dolly Zoom step refused before handoff");
+        editor_set_owner(EditorOwner::Flight);
+        const CameraPose before = live;
+        require(!editor_apply_orbit_view(live) && live == before,
+                "Dolly Zoom flight step moved a camera the Panel no longer owns");
+        require(!editor_request_dolly_zoom_step(.9, 300.0),
+                "Dolly Zoom flight step queued without Panel ownership");
+        editor_set_owner(EditorOwner::Panel);
+        live = CameraPose{1, 2, 3, 4, 5, 6, 1.8};
         editor_update_view(true, true, true, live);
     }
     config->camera_count = 2;
@@ -5040,6 +5273,7 @@ void run() {
     editor_cursor_startup_checks();
     editor_input_checks();
     editor_function_key_lockup_checks();
+    editor_alt_tab_focus_checks();
     editor_framing_checks();
     editor_object_checks();
     // The depth master uses video_flags bit 1. The worker must accept the whole

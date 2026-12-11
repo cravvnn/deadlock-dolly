@@ -1856,6 +1856,10 @@ bool editor_bones_snapshot(EditorBones& out) noexcept;
 bool editor_roster_snapshot(EditorRoster& out) noexcept;
 bool editor_enqueue(EditorAction action, double value = 0,
                     const CameraPose* pose_override = nullptr) noexcept;
+// Free slots in the event ring right now (0 when it is full or busy). A
+// gesture that queues several events checks this first so it is sent whole
+// or not at all.
+std::size_t editor_event_ring_free() noexcept;
 bool editor_panel_visible() noexcept;
 void editor_set_owner(EditorOwner owner) noexcept;
 // Who owns input and the camera now (F7 flight, panel, F9 game UI, console...).
@@ -1879,20 +1883,93 @@ void editor_request_dolly_zoom_factor(double factor) noexcept;
 // resolves it once against the live pose, so repeated requests before a game
 // tick replace each other instead of compounding.
 void editor_request_dolly_zoom_target(double target_zoom) noexcept;
-inline void editor_apply_dolly_zoom_step(CameraPose& pose, double factor,
-                                         double& distance) noexcept {
-    if (!std::isfinite(factor) || factor <= 0.0 || factor == 1.0 ||
-        !std::isfinite(pose[6]) || pose[6] <= 0.0 || !std::isfinite(distance))
-        return;
-    constexpr double kRad = 3.14159265358979323846 / 180.0;
+// One Vertigo step planned without a pose: the lens zoom (pose[6]) and the
+// subject distance after scaling the zoom by `factor` from `distance`. False
+// (outputs untouched) for an invalid or no-op step. Shared by the live step
+// below and the viewport's Shift + Scroll tracking, so repeated notches stay
+// locked on the same subject plane.
+inline bool dolly_zoom_plan(double zoom, double factor, double distance, double& next_zoom,
+                            double& next_distance) noexcept {
+    if (!std::isfinite(factor) || factor <= 0.0 || factor == 1.0 || !std::isfinite(zoom) ||
+        zoom <= 0.0 || !std::isfinite(distance))
+        return false;
     const double d0 = std::clamp(distance, 20.0, 20000.0);
-    const double base = std::clamp(pose[6], 0.5, 4.0);
+    const double base = std::clamp(zoom, 0.5, 4.0);
     const double want = std::clamp(base * factor, 0.5, 4.0);
     if (std::abs(want - base) <= 1e-12)
-        return;
+        return false;
     // Exact Vertigo invariant: d * tan(FOV/2) == const, and tan(FOV/2) scales linearly with pose[6].
-    const double d1 = std::clamp(d0 * (base / want), 20.0, 20000.0);
-    const double next = std::clamp(base * (d0 / d1), 0.5, 4.0);
+    next_distance = std::clamp(d0 * (base / want), 20.0, 20000.0);
+    next_zoom = std::clamp(base * (d0 / next_distance), 0.5, 4.0);
+    return true;
+}
+// Shift + Scroll subject distance along the camera's forward axis: a valid
+// center-screen depth hit first, then the selected object, then `fallback`
+// (the Camera drawer's Dolly Zoom distance, 300 u by default). A point behind
+// or nearer than 20 u is no subject; the result is clamped to 20..20000.
+inline double dolly_zoom_focus_distance(const CameraPose& pose, const double* hit,
+                                        const double* selected, double fallback) noexcept {
+    constexpr double kRad = 3.14159265358979323846 / 180.0;
+    const double pitch = pose[3] * kRad, yaw = pose[4] * kRad;
+    const double forward[3]{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw),
+                            -std::sin(pitch)};
+    for (const double* point : {hit, selected}) {
+        if (!point)
+            continue;
+        double along = 0.0;
+        for (int axis = 0; axis < 3; ++axis)
+            along += (point[axis] - pose[std::size_t(axis)]) * forward[axis];
+        if (std::isfinite(along) && along >= 20.0)
+            return std::min(along, 20000.0);
+    }
+    return std::isfinite(fallback) ? std::clamp(fallback, 20.0, 20000.0) : 300.0;
+}
+// Shift + Scroll's center depth sample: usable only when it answers a
+// center-screen request this flight made. `since` is the probe serial of the
+// flight's first center request (0: none yet), `serial` the current request
+// serial, `frame` the serial the sample answers. A sample left by any earlier
+// request (a placement drag's pointer probe, a Left Alt surface move, an older
+// flight) is never used however recent it is, and a stale one (more than 3
+// requests old) neither.
+inline bool dolly_zoom_probe_fresh(bool valid, std::uint64_t frame, std::uint64_t since,
+                                   std::uint64_t serial) noexcept {
+    return valid && since != 0 && frame >= since && frame <= serial && frame + 3 >= serial;
+}
+// A center depth sample that lands after the first notch already locked on the
+// selection or the fallback distance re-projects the tracked subject once: the
+// hit's distance along the current forward axis. False (distance untouched) for
+// a hit behind the camera, nearer than 20 u, or not finite.
+inline bool dolly_zoom_refine(const CameraPose& pose, const double hit[3],
+                              double& distance) noexcept {
+    if (!hit)
+        return false;
+    constexpr double kRad = 3.14159265358979323846 / 180.0;
+    const double pitch = pose[3] * kRad, yaw = pose[4] * kRad;
+    const double forward[3]{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw),
+                            -std::sin(pitch)};
+    double along = 0.0;
+    for (int axis = 0; axis < 3; ++axis)
+        along += (hit[axis] - pose[std::size_t(axis)]) * forward[axis];
+    if (!std::isfinite(along) || along < 20.0)
+        return false;
+    distance = std::min(along, 20000.0);
+    return true;
+}
+// Frames a locked-on-fallback subject keeps waiting for its center sample
+// before the flight stops probing (a view with no readable depth).
+inline constexpr int kDollyZoomRefineFrames = 30;
+// Shift + Scroll during right-mouse viewport flight: one live Dolly Zoom step
+// of the Panel's manual pose (no keyframes, no Undo entry, fly speed kept),
+// queued like an orbit step. `distance` is the locked subject distance before
+// this step; notches queued before a game frame compound from the first.
+bool editor_request_dolly_zoom_step(double factor, double distance) noexcept;
+inline void editor_apply_dolly_zoom_step(CameraPose& pose, double factor,
+                                         double& distance) noexcept {
+    constexpr double kRad = 3.14159265358979323846 / 180.0;
+    double next = 0.0, d1 = 0.0;
+    if (!dolly_zoom_plan(pose[6], factor, distance, next, d1))
+        return;
+    const double d0 = std::clamp(distance, 20.0, 20000.0);
     const double pitch = pose[3] * kRad;
     const double yaw = pose[4] * kRad;
     const double cp = std::cos(pitch);

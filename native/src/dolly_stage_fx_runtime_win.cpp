@@ -134,15 +134,17 @@ bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
     if (cue.anchor != stage_fx::Anchor::Origin && item->rig()) {
         bool placed = false;
         if (const auto info = scene_sandbox_runtime::rig_info(cue.uid)) {
-            // The bone relative to the solved root, on the shown root: exact
-            // while the clock matches, and it follows move keys.
-            const float root_rotation[4]{info->root_rotation.x, info->root_rotation.y,
-                                         info->root_rotation.z, info->root_rotation.w};
+            // The bone relative to the solved object, on the shown object:
+            // exact while the clock matches, and it follows move keys. The
+            // object frame excludes the animator's Root, so the Root's offset
+            // and turn carry through instead of cancelling out.
+            const float root_rotation[4]{info->object_rotation.x, info->object_rotation.y,
+                                         info->object_rotation.z, info->object_rotation.w};
             const float shown_rotation[4]{rotation[0], rotation[1], rotation[2], rotation[3]};
             auto on_root = [&](const rig::BoneTransform& frame) {
                 const float bone_rotation[4]{frame.rotation.x, frame.rotation.y, frame.rotation.z,
                                              frame.rotation.w};
-                return stage_fx::rebase_frame(info->root_position, root_rotation, position,
+                return stage_fx::rebase_frame(info->object_position, root_rotation, position,
                                               shown_rotation, frame.position, bone_rotation, base,
                                               rotation);
             };

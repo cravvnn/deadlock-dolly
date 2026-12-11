@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from dolly import player_layer
 from dolly.console import ConsoleTimeout
@@ -649,6 +649,188 @@ class NativeWorkflows(unittest.TestCase):
                 self.assertFalse(case.controller._native_active)
                 self.assertFalse(case.controller._native_manual)
                 restore.assert_called_once_with(enabled=True, _stream_handoff=False)
+
+    def _live_replay(self):
+        # The replay-memory monitor lets a real (non-frozen) Play prepare.
+        self.console.complete_replay_on_send = True
+        self.controller._replay_camera_monitor = SimpleNamespace(
+            memory=object(), identity={'fixture': True},
+            sample_startup=lambda: {'coherent': True, 'ready': True}, close=lambda: None)
+        self.controller._replay_camera_session = self.session
+
+    def _panel_calls(self, case=None):
+        bridge = (case or self).bridge
+        return [c for c in bridge.configure_editor.call_args_list if c == call(owner='panel')]
+
+    def test_play_shot_started_from_dolly_ui_returns_to_panel_when_finished(self):
+        self.bridge.editor_status = Mock(return_value={'owner': 'panel'})
+        self.start()
+        self.assertTrue(self.controller._playback_details['return_to_panel'])
+        self.bridge.configure_editor.reset_mock()
+        self.run_shot()
+        self.assertTrue(self._panel_calls(), 'A finished Play shot did not reopen the Dolly UI')
+        status = self.controller.status()
+        self.assertTrue(status['shot_finished'])
+        self.assertIn('Back in the Dolly UI', status['message'])
+        self.assertIsNone(status['playback_error'])
+
+    def test_play_shot_from_dolly_ui_with_live_manual_camera_rearms_it_in_the_panel(self):
+        self._live_replay()
+        self.bridge.editor_status = Mock(return_value={'owner': 'panel'})
+        self.controller._native_manual = True
+        start_flight = self.bridge.start_flight
+        owners = []
+        def arm(demo_name, pose=None, **kwargs):
+            owners.append(kwargs.get('owner'))
+            return start_flight(demo_name, pose, **kwargs)
+        self.bridge.start_flight = arm
+        self.start(frozen=False)
+        self.assertTrue(self.controller._playback_details['resume_free_camera'])
+        # The finish reads the owner after bridge.play() handed input to flight.
+        self.bridge.editor_status.return_value = {'owner': 'flight'}
+        owners.clear()
+        self.run_shot(frozen=False)
+        self.assertEqual(owners, ['panel'])
+        self.assertIn('Back in the Dolly UI', self.controller.status()['message'])
+
+    def test_play_shot_from_free_flight_returns_to_flight_not_the_panel(self):
+        self._live_replay()
+        self.bridge.editor_status = Mock(return_value={'owner': 'flight'})
+        self.controller._native_manual = True
+        start_flight = self.bridge.start_flight
+        owners = []
+        def arm(demo_name, pose=None, **kwargs):
+            owners.append(kwargs.get('owner'))
+            return start_flight(demo_name, pose, **kwargs)
+        self.bridge.start_flight = arm
+        self.start(frozen=False)
+        details = self.controller._playback_details
+        self.assertTrue(details['resume_free_camera'])
+        self.assertFalse(details['return_to_panel'])
+        self.bridge.configure_editor.reset_mock()
+        owners.clear()
+        self.run_shot(frozen=False)
+        self.assertEqual(owners, ['flight'])
+        self.assertFalse(self._panel_calls())
+        self.assertIn('Free camera controls are ready', self.controller.status()['message'])
+
+    def test_recorded_take_never_shows_the_dolly_ui_on_completion(self):
+        self.prepared_recording()
+        self.bridge.editor_status = Mock(return_value={'owner': 'panel'})
+        self.start(frozen=False)
+        self.assertFalse(self.controller._playback_details['return_to_panel'])
+        self.bridge.configure_editor.reset_mock()
+        self.run_shot(frozen=False)
+        self.assertFalse(self._panel_calls(), 'A recorded take flashed the Dolly UI')
+        self.assertNotIn('Back in the Dolly UI', self.controller.status()['message'])
+
+    def test_take_that_starts_recording_after_play_still_never_returns_to_panel(self):
+        # Multipass layers / Video Export start the recorder around the take:
+        # the finish re-checks, so a layer boundary never shows the UI.
+        self.bridge.editor_status = Mock(return_value={'owner': 'panel'})
+        self.start()
+        self.assertTrue(self.controller._playback_details['return_to_panel'])
+        self.controller.mark_recording_pending(True)
+        self.bridge.video_status.return_value = {'state': 'recording'}
+        self.bridge.configure_editor.reset_mock()
+        self.run_shot()
+        self.assertFalse(self._panel_calls())
+        self.controller.mark_recording_pending(False)
+        self.bridge.video_status.return_value = {'state': 'idle'}
+        for exporting in ({'_export_timing': {'fps': 60}}, {'_pov_active': True}):
+            with self.subTest(exporting=exporting):
+                case = self.fresh()
+                for name, value in exporting.items():
+                    setattr(case.controller, name, value)
+                self.assertFalse(case.controller._playback_return_to_panel({'return_to_panel': True}))
+        self.assertTrue(self.controller._playback_return_to_panel({'return_to_panel': True}))
+        self.assertFalse(self.controller._playback_return_to_panel({'return_to_panel': False}))
+        self.assertFalse(self.controller._playback_return_to_panel(None))
+
+    def test_unreadable_editor_owner_never_returns_to_panel(self):
+        self.bridge.editor_status = Mock(side_effect=OSError('closed'))
+        self.assertFalse(self.controller._note_playback_origin())
+        self.bridge.editor_status = Mock(return_value={'input_mode': 'panel'})
+        self.assertTrue(self.controller._note_playback_origin())
+        self.bridge.video_status.return_value = {'state': 'recording'}
+        self.assertFalse(self.controller._note_playback_origin())
+
+    def test_stage_play_shot_returns_to_panel_unless_recording_or_free_flight(self):
+        project = Project(start_tick=0, tick_rate=64, interpolation='linear', keyframes=[
+            Keyframe(0, 0, 0, 100, 0, 350, 0), Keyframe(1, 80, 40, 120, 25, 380, 10)])
+        for name, details, recording, expected in (
+                ('panel', {'return_to_panel': True, 'resume_free_camera': False}, False, True),
+                ('recording', {'return_to_panel': True, 'resume_free_camera': False}, True, False),
+                ('free flight', {'return_to_panel': False, 'resume_free_camera': True}, False, False)):
+            with self.subTest(name):
+                case = self.fresh()
+                controller = case.controller
+                controller._playback_details = dict(details)
+                case.bridge.video_status.return_value = {'state': 'recording' if recording else 'idle'}
+                finish = Mock(return_value=None)
+                completed = {'state': 'completed', 'phase': project.duration, 'frame_count': 3,
+                             'effect_count': 0}
+                with patch.object(case.bridge, 'status', return_value=completed), \
+                     patch.object(Controller, '_require_native_demo', lambda *a, **k: None), \
+                     patch.object(Controller, '_require_connection', lambda *a, **k: None), \
+                     patch.object(Controller, '_require_stage', lambda *a, **k: None), \
+                     patch.object(Controller, '_native_pose', lambda *a, **k: {}), \
+                     patch.object(Controller, '_finish_native_playback', finish):
+                    controller._run_stage_native(project, 0, 1, 60)
+                kwargs = finish.call_args.kwargs
+                self.assertEqual(kwargs['return_to_panel'], expected)
+                self.assertEqual(kwargs['return_to_flight'], name == 'free flight')
+                message = controller.status()['message']
+                self.assertEqual('Back in the Dolly UI' in message, expected)
+
+    def test_mid_playback_error_from_dolly_ui_returns_to_panel_with_its_error(self):
+        # A Play shot from the Dolly UI that fails part-way comes back to the
+        # panel (owner="panel") so its error banner shows; a recorded take
+        # still never shows the UI.
+        project = Project(start_tick=0, tick_rate=64, interpolation='linear', keyframes=[
+            Keyframe(0, 0, 0, 100, 0, 350, 0), Keyframe(1, 80, 40, 120, 25, 380, 10)])
+        for recording, expected in ((False, True), (True, False)):
+            with self.subTest(recording=recording):
+                case = self.fresh()
+                controller = case.controller
+                controller._playback_details = {'return_to_panel': True,
+                                                'resume_free_camera': False}
+                case.bridge.video_status.return_value = {
+                    'state': 'recording' if recording else 'idle'}
+                finish = Mock(return_value=None)
+                with patch.object(case.bridge, 'status',
+                                  side_effect=RuntimeError('native camera lost')), \
+                     patch.object(Controller, '_require_native_demo', lambda *a, **k: None), \
+                     patch.object(Controller, '_require_connection', lambda *a, **k: None), \
+                     patch.object(Controller, '_require_stage', lambda *a, **k: None), \
+                     patch.object(Controller, '_native_pose', lambda *a, **k: {}), \
+                     patch.object(Controller, '_finish_native_playback', finish), \
+                     self.assertLogs('dolly', level='ERROR'):
+                    controller._run_stage_native(project, 0, 1, 60)
+                kwargs = finish.call_args.kwargs
+                self.assertEqual(kwargs['return_to_panel'], expected)
+                self.assertFalse(kwargs['return_to_flight'])
+                status = controller.status()
+                self.assertIn('native camera lost', status['playback_error'] or '')
+        # The finish itself reopens the panel for a failed shot.
+        self.controller._native_active = True
+        self.bridge.configure_editor.reset_mock()
+        self.controller._finish_native_playback(return_to_panel=True)
+        self.assertTrue(self._panel_calls(), 'A failed Play shot did not reopen the Dolly UI')
+
+    def test_play_shot_from_dolly_ui_failing_mid_playback_returns_to_panel(self):
+        self.bridge.editor_status = Mock(return_value={'owner': 'panel'})
+        self.start()
+        self.assertTrue(self.controller._playback_details['return_to_panel'])
+        self.bridge.configure_editor.reset_mock()
+        finish = Mock(return_value=None)
+        with patch.object(self.bridge, 'status', side_effect=RuntimeError('native camera lost')), \
+             patch.object(Controller, '_finish_native_playback', finish), \
+             self.assertLogs('dolly', level='ERROR'):
+            self.run_shot()
+        self.assertTrue(finish.call_args.kwargs['return_to_panel'],
+                        'A mid-playback error left the Dolly UI hidden (owner stayed flight)')
+        self.assertIn('native camera lost', self.controller.status()['playback_error'] or '')
 
     def test_failed_return_to_free_camera_keeps_its_error_when_the_panel_cannot_reopen(self):
         self.controller._native_active = True

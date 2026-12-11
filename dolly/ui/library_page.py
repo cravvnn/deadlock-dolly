@@ -53,11 +53,9 @@ REPLAY_CONTROLS_INFO = ("Live replay controls: loop region, tick stepping, and h
 SKIP_MODS_INFO = ("Launch Deadlock with stock assets only, ignoring installed mods and addons. "
                   "Helpful when a map or skin mod crashes replay loading.")
 CLASSIC_MAP_LABEL = "Classic map (no snow)"
-CLASSIC_MAP_INFO = ("Turns off Deadlock's seasonal snow and restores the dusk skybox right away "
-                    "(0 MB). Click Full map to download the pre-winter Midtown & Hideout maps "
-                    "once (~1.5 GB via Steam QR) so holiday props and winter lighting are removed "
-                    "too — saved permanently in Dolly's local cache (never re-downloaded) while "
-                    "leaving your real Deadlock install untouched for normal play.")
+CLASSIC_MAP_INFO = ("Removes Deadlock's seasonal snow and restores the dusk skybox (0 MB). "
+                    "Full map also downloads the pre-winter Midtown and Hideout maps (~1.5 GB), "
+                    "cached in Dolly and leaving your Deadlock install untouched.")
 # (id, switch label, START sticker title)
 MODES = (("replay", "Replay", "Open replay in Dolly"), ("stage", "Stage", "Open stage in Dolly"))
 # The live maps verified on the current game build: (id, label, description).

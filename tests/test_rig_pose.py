@@ -15,6 +15,7 @@ import test_scene_sandbox_wire as sandbox_cases
 
 ROOT = Path(__file__).resolve().parents[1]
 HAZE = "models/heroes_staging/haze/haze.vmdl_c"
+NAN_VALUE = float("nan")
 
 
 def hero_project():
@@ -100,7 +101,8 @@ class CharacterModelTests(unittest.TestCase):
     def test_changing_the_model_clears_the_pose(self):
         project = picks.set_rig_pose(hero_project(), 0, {"controls": {"knee_l": 40.0}})
         changed = picks.set_model(project, 0, "models/heroes/abrams/abrams.vmdl_c")
-        self.assertEqual(changed.objects[0].rig_pose, {})
+        # The edits go; the new model starts Posed like any new character.
+        self.assertEqual(changed.objects[0].rig_pose, {"preset": "idle"})
 
     def test_project_round_trip_and_back_compat(self):
         key = f"{rig_pose.bone_key('head'):08x}"
@@ -110,9 +112,13 @@ class CharacterModelTests(unittest.TestCase):
         self.assertEqual(data["objects"][0]["rig_pose"], pose)
         # An unposed object writes no rig_pose key, so older builds still load it.
         self.assertNotIn("rig_pose", data["objects"][1])
+        # Saved without a preset (the pre-Posed | Bind format) but posed: it
+        # loads as Posed, never as a raw T-pose, and saves that way after.
         loaded = Project.from_dict(data)
-        self.assertEqual(loaded.objects[0].rig_pose, pose)
-        self.assertEqual(loaded.to_dict(), data)
+        self.assertEqual(loaded.objects[0].rig_pose, {"preset": "idle", **pose})
+        resaved = loaded.to_dict()
+        self.assertEqual(resaved["objects"][0]["rig_pose"], {"preset": "idle", **pose})
+        self.assertEqual(Project.from_dict(resaved).to_dict(), resaved)
         legacy = dict(data["objects"][0])
         legacy.pop("rig_pose")
         self.assertEqual(PlacedObject.from_dict(legacy).rig_pose, {})
@@ -649,20 +655,24 @@ class IdlePresetTests(unittest.TestCase):
         project = picks.place_stock_prop(project, HAZE, [1.0, 0.0, 0.0])
         self.assertEqual([obj.rig_pose for obj in project.objects],
                          [{"preset": "idle"}, {"preset": "idle"}])
-        # A prop, or a character model without a bundled preset, stays at rest.
+        # A prop has no pose; a character model without a bundled idle still
+        # starts Posed (its bind skeleton carries every edit), never in the
+        # Bind preview.
         project = picks.place_stock_prop(project, "models/props_street/citi_crate_01.vmdl_c",
                                          [2.0, 0.0, 0.0])
         project = picks.place_stock_prop(project, "models/heroes_wip/abrams/abrams_alt.vmdl_c",
                                          [3.0, 0.0, 0.0])
         self.assertEqual(project.objects[2].rig_pose, {})
-        self.assertEqual(project.objects[3].rig_pose, {})
+        self.assertEqual(project.objects[3].rig_pose, {"preset": "idle"})
         self.assertTrue(project.objects[3].is_character)
         # Swapping a character's model starts the new one in its own spawn pose.
         posed = picks.set_rig_pose(project, 0, {"preset": "idle", "controls": {"elbow_l": 33.0}})
         swapped = picks.set_model(posed, 0, HAZE)
         self.assertEqual(swapped.objects[0].rig_pose, {"preset": "idle"})
         swapped = picks.set_model(posed, 0, "models/heroes_wip/abrams/abrams_alt.vmdl_c")
-        self.assertEqual(swapped.objects[0].rig_pose, {})
+        self.assertEqual(swapped.objects[0].rig_pose, {"preset": "idle"})
+        self.assertEqual(rig_pose.default_pose("models/heroes_wip/abrams/abrams_alt.vmdl_c"),
+                         {"preset": "idle"})
         # Path matching follows the native table: either slash, any case.
         self.assertTrue(rig_pose.has_idle_preset("MODELS\\Heroes_WIP\\Abrams\\abrams.vmdl"))
         self.assertFalse(rig_pose.has_idle_preset(None))
@@ -715,7 +725,10 @@ class IdlePresetTests(unittest.TestCase):
         self.assertEqual(rig_pose.preset_of({"preset": "idle"}), "idle")
         kept = rig_pose.with_preset({"controls": {"knee_l": 20.0}}, "idle")
         self.assertEqual(kept, {"preset": "idle", "controls": {"knee_l": 20.0}})
-        self.assertEqual(rig_pose.with_preset(kept, "bind"), {"controls": {"knee_l": 20.0}})
+        # Bind is stated explicitly once the pose holds anything else.
+        self.assertEqual(rig_pose.with_preset(kept, "bind"),
+                         {"preset": "bind", "controls": {"knee_l": 20.0}})
+        self.assertEqual(rig_pose.with_preset({}, "bind"), {})
         with self.assertRaises(ValueError):
             rig_pose.with_preset({}, "tpose")
 
@@ -806,7 +819,7 @@ class IdlePresetTests(unittest.TestCase):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigPreset) == 172", header)
         drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
-        self.assertIn("Idle##sandbox-rig-idle", drawer)
+        self.assertIn("Posed##sandbox-rig-posed", drawer)
         self.assertIn("Bind##sandbox-rig-bind", drawer)
         self.assertIn("Open Rig##sandbox-open-rig", drawer)
         self.assertIn("EditorAction::SceneSandboxRigPreset", drawer)
@@ -1508,13 +1521,16 @@ class LimbIkTests(unittest.TestCase):
         # The same event again records nothing.
         self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, -10.8061, 8.61, 8.7787, -3.7, 1, 0])
         self.assertEqual(len(app.history_keys), before + 1)
-        # Pin feet adds the right ankle as a merged step; a pelvis drag streams
-        # merged updates. Together: one undo step after the toggle.
+        # Pin feet adds the right ankle under its own batch token: one step.
+        # A pelvis drag then streams merged updates as one more step.
         toggled = len(app.history_keys)
-        self.dispatch(app, "scene_sandbox_rig_ik", 0, [3, -0.8558, -10.9472, 8.7774, 10.1, 1, 1])
+        index = app.shot_history._index
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [3, -0.8558, -10.9472, 8.7774, 10.1, 1, 2])
+        self.assertEqual(app.shot_history._index, index + 1)
         for z in (-2, -6.5, -11, -16):
             self.dispatch(app, "scene_sandbox_rig_ik", 0, [4, z, 0, 0, 0, 0, 1])
-        self.assertEqual(len(set(app.history_keys[toggled:])), 1)
+        self.assertEqual(len(set(app.history_keys[toggled + 1:])), 1)
+        self.assertEqual(app.shot_history._index, index + 2)
         self.assertEqual(rig_pose.ik_of(app.project.objects[0].rig_pose)["pelvis_z"], -16.0)
         # A diamond drag release: its own unmerged step.
         self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, -4, 8.61, 20.5, -3.7, 1, 0])
@@ -1530,8 +1546,8 @@ class LimbIkTests(unittest.TestCase):
         steps = len(app.history_keys)
         keys = [rig_pose.bone_key(name) for name in ("leg_upper_L", "leg_lower_L", "ankle_L")]
         for key, angles in zip(keys, ((5, -2, 0.5), (-12, 0, 0), (7, 2, 0))):
-            self.dispatch(app, "scene_sandbox_rig_ik", 0, [6, key, *angles, 0, 1])
-        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, 0, 0, 0, 0, 0, 1])
+            self.dispatch(app, "scene_sandbox_rig_ik", 0, [6, key, *angles, 0, 3])
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, 0, 0, 0, 0, 0, 3])
         pose = app.project.objects[0].rig_pose
         self.assertNotIn("leg_l", rig_pose.ik_of(pose))
         self.assertEqual(pose["bones"][f"{keys[1]:08x}"], [-12.0, 0.0, 0.0])
@@ -1557,7 +1573,8 @@ class LimbIkTests(unittest.TestCase):
         self.dispatch(app, "scene_sandbox_rig_ik", 0, [1, 12, -25, 52, 34, 1, 0])
         self.dispatch(app, "scene_sandbox_rig_reset", 0, [0, 0, 0, 0, 0, 0, 0])
         self.assertEqual(app.project.objects[0].rig_pose, base)
-        for bad in ([8, 0, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 1, 0], [0, 0, 0, 0, 0, 1, 2],
+        for bad in ([8, 0, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 1, 0], [0, 0, 0, 0, 0, 1, 2.5],
+                    [0, 0, 0, 0, 0, 1, -1], [0, 0, 0, 0, 0, 1, 0x80000000],
                     [0, 4097, 0, 0, 0, 1, 0], [0, 0, 0, 0, 121, 1, 0], [0, 0, 0, 0, 0, 2, 0],
                     [4, 41, 0, 0, 0, 0, 0], [4, 4, 1, 0, 0, 0, 0], [5, 1, 0, 0, 0, 0, 0],
                     [6, key, 0, 0, 0, 1, 0], [7, 2, 0, 0, 0, 0, 0], [7, 1, 1, 0, 0, 0, 0]):
@@ -1565,6 +1582,70 @@ class LimbIkTests(unittest.TestCase):
                 self.dispatch(app, "scene_sandbox_rig_ik", 0, bad)
         with self.assertRaises(ValueError):
             self.dispatch(app, "scene_sandbox_rig_ik", 5, [0, 0, 0, 0, 0, 1, 0])
+
+    def test_pin_feet_and_off_batches_are_one_undo_step_each(self):
+        # Every event of one Pin feet or Off click carries the same batch token
+        # (pose[6] >= 2): exactly one undo step that neither merges into the
+        # step before it nor absorbs the drag after it.
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        history = app.shot_history
+        left = [-10.8061, 8.61, 8.7787, -3.7]
+        right = [-0.8558, -10.9472, 8.7774, 10.1]
+        bones = [rig_pose.bone_key(name) for name in ("leg_upper_L", "leg_lower_L", "ankle_L")]
+        rbones = [rig_pose.bone_key(name) for name in ("leg_upper_R", "leg_lower_R", "ankle_R")]
+        # A pelvis drag first, so a merge into it would show.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [4, -2, 0, 0, 0, 0, 1])
+        start = history._index
+        # Pin feet ON: both legs under token 2, then a pelvis drag.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, *left, 1, 2])
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [3, *right, 1, 2])
+        self.assertEqual(history._index, start + 1)
+        self.assertEqual(set(rig_pose.ik_of(app.project.objects[0].rig_pose)),
+                         {"leg_l", "leg_r", "pelvis_z"})
+        for z in (-4, -8):
+            self.dispatch(app, "scene_sandbox_rig_ik", 0, [4, z, 0, 0, 0, 0, 1])
+        self.assertEqual(history._index, start + 2)
+        # Pin feet OFF: both legs bake and go off under token 3.
+        for keys, limb in ((bones, 2), (rbones, 3)):
+            for key, angles in zip(keys, ((5, -2, 0.5), (-12, 0, 0), (7, 2, 0))):
+                self.dispatch(app, "scene_sandbox_rig_ik", 0, [6, key, *angles, 0, 3])
+            self.dispatch(app, "scene_sandbox_rig_ik", 0, [limb, 0, 0, 0, 0, 0, 3])
+        self.assertEqual(history._index, start + 3)
+        ik = rig_pose.ik_of(app.project.objects[0].rig_pose)
+        self.assertNotIn("leg_l", ik)
+        self.assertNotIn("leg_r", ik)
+        # A drag after it is its own step.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [4, -10, 0, 0, 0, 0, 1])
+        self.assertEqual(history._index, start + 4)
+        # A single limb on (standalone), then Off with bakes under token 4.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, *left, 1, 0])
+        self.assertEqual(history._index, start + 5)
+        for key, angles in zip(bones, ((9, -1, 0.5), (-20, 0, 0), (3, 1, 0))):
+            self.dispatch(app, "scene_sandbox_rig_ik", 0, [6, key, *angles, 0, 4])
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, 0, 0, 0, 0, 0, 4])
+        self.assertEqual(history._index, start + 6)
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [4, -12, 0, 0, 0, 0, 1])
+        self.assertEqual(history._index, start + 7)
+        # Undo walks back one whole click at a time.
+        state = history.move()  # the drag
+        state = history.move()  # Off: the leg comes back, its bakes go
+        self.assertIn("leg_l", rig_pose.ik_of(state.project.objects[0].rig_pose))
+        self.assertEqual(state.project.objects[0].rig_pose["bones"][f"{bones[1]:08x}"],
+                         [-12.0, 0.0, 0.0])
+        history.move()  # the single limb on
+        history.move()  # the drag after Pin feet OFF
+        state = history.move()  # Pin feet OFF: both legs come back at once
+        self.assertTrue({"leg_l", "leg_r"} <= set(
+            rig_pose.ik_of(state.project.objects[0].rig_pose)))
+        self.assertNotIn("bones", state.project.objects[0].rig_pose)
+        history.move()  # the drag after Pin feet ON
+        state = history.move()  # Pin feet ON: both legs go at once
+        ik = rig_pose.ik_of(state.project.objects[0].rig_pose)
+        self.assertNotIn("leg_l", ik)
+        self.assertNotIn("leg_r", ik)
+        self.assertEqual(ik.get("pelvis_z"), -2.0)
+        self.assertEqual(history._index, start)
 
     def test_leg_stretch_flag(self):
         # Omitted while false (Lock to limit); "stretch": true otherwise.
@@ -1647,9 +1728,13 @@ class LimbIkTests(unittest.TestCase):
                       "Pelvis height###rig-ik-pelvis", "Snap to pose##rig-ik-snap",
                       "Off##rig-ik-off", "Reset##rig-ik-reset", "Knee roll", "Elbow roll"):
             self.assertIn(label, drawer)
-        self.assertIn('"Enable a limb to drag its diamond handle in 3D. Pin feet "\n'
-                      '                                   "locks both ankles while crouching."',
+        self.assertIn('"Enable a limb to drag its diamond handle in 3D. Pin feet locks both ankles "\n'
+                      '                  "while lowering Pelvis height (switch Legs to Stretch to lift past natural "\n'
+                      '                  "reach)."',
                       drawer)
+        # A playing clip that owns the legs disables Pin feet with a calm note.
+        self.assertIn('"Playing clip owns the legs. Pause or stop it to pin feet."', drawer)
+        self.assertIn('"Bind pose preview is active. Switch to Posed to see IK."', drawer)
 
 
 class LookTargetTests(unittest.TestCase):
@@ -1777,3 +1862,298 @@ class LookTargetTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PosedBindAndRootTests(unittest.TestCase):
+    """Posed | Bind (a non-destructive mode), the animator-only Root and Pin
+    feet giving way to a playing clip."""
+
+    def make_app(self):
+        return RigDispatchTests.make_app(self)
+
+    def dispatch(self, app, action, value, pose=None):
+        sandbox_cases.DispatchTests.dispatch(self, app, action, value, pose)
+
+    event = staticmethod(sandbox_cases.DispatchTests.event)
+
+    def test_mode_labels_and_defaults(self):
+        self.assertEqual(rig_pose.PRESET_LABELS, {"bind": "Bind", "idle": "Posed"})
+        self.assertEqual(rig_pose.POSED, "idle")
+        self.assertEqual(rig_pose.mode_label({"preset": "idle"}), "Posed")
+        self.assertEqual(rig_pose.mode_label({}), "Bind")
+        # Every new character starts Posed; a prop has no pose at all.
+        self.assertEqual(rig_pose.default_pose(HAZE), {"preset": "idle"})
+        self.assertEqual(rig_pose.default_pose("models/props_street/citi_crate_01.vmdl"), {})
+        # The saved names never move: "idle" / 1 is Posed, "bind" / 0 is Bind.
+        rows = rig_pose.wire_rows({"preset": "idle"})
+        self.assertIn((rig_pose.PRESET_KEY, 1.0, 0.0, 0.0), rows)
+        self.assertEqual(rig_pose.wire_rows({}), [])
+
+    def test_root_record_wire_rows_and_limits(self):
+        pose = rig_pose.with_root({"preset": "idle"}, [12.5, -3, 0], [0, 90, -15])
+        self.assertEqual(pose, {"preset": "idle", "root_pos": [12.5, -3.0, 0.0],
+                                "root_rot": [0.0, 90.0, -15.0]})
+        self.assertEqual(rig_pose.root_of(pose), ([12.5, -3.0, 0.0], [0.0, 90.0, -15.0]))
+        rows = rig_pose.wire_rows(pose)
+        self.assertIn((rig_pose.ROOT_POS_KEY, 12.5, -3.0, 0.0), rows)
+        self.assertIn((rig_pose.ROOT_ROT_KEY, 0.0, 90.0, -15.0), rows)
+        self.assertEqual(rig_pose.row_count(pose), len(rows))
+        self.assertEqual((rig_pose.ROOT_POS_KEY, rig_pose.ROOT_ROT_KEY), (0x109, 0x10A))
+        # Only the moved part writes a row; an unmoved Root writes none.
+        turned = rig_pose.with_root({}, None, [0, 30, 0])
+        self.assertNotIn("root_pos", turned)
+        self.assertEqual([row[0] for row in rig_pose.wire_rows(turned)],
+                         [rig_pose.ROOT_ROT_KEY])
+        self.assertEqual(rig_pose.without_root(pose), {"preset": "idle"})
+        self.assertEqual(rig_pose.validate({"root_pos": [0, 0, 0]}), {})
+        # with_root clamps; validate rejects what a hand-edited file overflows.
+        clamped = rig_pose.with_root({}, [5000, 0, 0], [0, -400, 0])
+        self.assertEqual(rig_pose.root_of(clamped),
+                         ([rig_pose.ROOT_POS_LIMIT, 0.0, 0.0], [0.0, -rig_pose.ROOT_ROT_LIMIT, 0.0]))
+        for bad in ({"root_pos": [3000, 0, 0]}, {"root_rot": [0, 181, 0]},
+                    {"root_pos": [1, 2]}, {"root_rot": [0, NAN_VALUE, 0]},
+                    {"root_pos": "up"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.validate(bad)
+        with self.assertRaises(ValueError):
+            rig_pose.with_root({}, [1, 2])
+
+    def test_bind_keeps_the_pose_reset_clears_root_and_freeze_keeps_it(self):
+        pose = rig_pose.with_control({"preset": "idle"}, "head_yaw", 20)
+        pose = rig_pose.with_root(pose, [10, 0, 0], [0, 45, 0])
+        bind = rig_pose.with_preset(pose, "bind")
+        self.assertEqual(bind["controls"], {"head_yaw": 20.0})
+        self.assertEqual(rig_pose.root_of(bind), ([10.0, 0.0, 0.0], [0.0, 45.0, 0.0]))
+        self.assertEqual(rig_pose.with_preset(bind, "idle"), pose)
+        # Reset pose clears the Root and keeps the mode.
+        self.assertEqual(rig_pose.reset_pose(pose), {"preset": "idle"})
+        self.assertEqual(rig_pose.reset_pose(bind), {})
+        # Freeze to pose bakes bones and keeps the animator's Root.
+        key = f"{rig_pose.bone_key('head'):08x}"
+        frozen = rig_pose.frozen(pose, {key: [1, 2, 3]})
+        self.assertEqual(rig_pose.root_of(frozen), ([10.0, 0.0, 0.0], [0.0, 45.0, 0.0]))
+
+    def test_without_leg_pins_keeps_arms_and_their_pelvis_lock(self):
+        legs = {"preset": "idle", "ik": {"leg_l": {"target": [1, 2, 3]},
+                                          "leg_r": {"target": [4, 5, 6]}, "pelvis_z": -8}}
+        self.assertEqual(rig_pose.without_leg_pins(legs), {"preset": "idle"})
+        armed = {"ik": {"leg_l": {"target": [1, 2, 3]}, "arm_r": {"target": [7, 8, 9]},
+                        "pelvis_z": -8}}
+        self.assertEqual(rig_pose.ik_of(rig_pose.without_leg_pins(armed)),
+                         rig_pose.ik_of({"ik": {"arm_r": {"target": [7, 8, 9]},
+                                                "pelvis_z": -8}}))
+        plain = {"preset": "idle", "controls": {"head_yaw": 5.0}}
+        self.assertEqual(rig_pose.without_leg_pins(plain), plain)
+
+    def test_root_dispatch_merges_a_drag_and_reset_is_one_step(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        before = len(app.history_keys)
+        for yaw in (5, 15, 30):
+            self.dispatch(app, "scene_sandbox_rig_detail", 0, [6, 4, 0, 0, 0, yaw, 0])
+        self.assertEqual(app.project.objects[0].rig_pose,
+                         {"preset": "idle", "root_pos": [4.0, 0.0, 0.0],
+                          "root_rot": [0.0, 30.0, 0.0]})
+        self.assertEqual(len(set(app.history_keys[before:])), 1)
+        self.assertIsNotNone(app.history_keys[-1])
+        # The same values again record nothing.
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [6, 4, 0, 0, 0, 30, 0])
+        self.assertEqual(len(app.history_keys), steps)
+        # Reset Root: its own unmerged step with a status line.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [5, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {"preset": "idle"})
+        self.assertIsNone(app.history_keys[-1])
+        self.assertIn("Reset the Root", app.status)
+        state = app.shot_history.move()
+        self.assertEqual(rig_pose.root_of(state.project.objects[0].rig_pose),
+                         ([4.0, 0.0, 0.0], [0.0, 30.0, 0.0]))
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose, {"preset": "idle"})
+        app.project = app.shot_history.move(redo=True).project
+        # Out of range, or a prop: refused.
+        for bad in ([5, 3000, 0, 0, 0, 0, 0], [5, 0, 0, 0, 0, 200, 0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_detail", 0, bad)
+        self.dispatch(app, "scene_sandbox_place_prop", 0, [0, 0, 0, 0, 0, 0, 1])
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_rig_detail", 1, [5, 1, 0, 0, 0, 0, 0])
+
+    def test_bind_toggle_is_non_destructive_with_status(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_rig_control", 0, [1, 35, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [5, 0, 0, 0, 0, 90, 0])
+        self.dispatch(app, "scene_sandbox_rig_preset", 0, [0, 0, 0, 0, 0, 0, 0])
+        pose = app.project.objects[0].rig_pose
+        # Bind is stored explicitly so it survives save and reload.
+        self.assertEqual(pose["preset"], "bind")
+        self.assertEqual(rig_pose.mode_label(pose), "Bind")
+        self.assertEqual(pose["controls"], {"head_yaw": 35.0})
+        self.assertEqual(pose["root_rot"], [0.0, 90.0, 0.0])
+        self.assertIn("previews its bind pose; the pose is kept.", app.status)
+        reloaded = Project.from_dict(app.project.to_dict()).objects[0].rig_pose
+        self.assertEqual(reloaded, pose)
+        self.assertEqual(rig_pose.wire_rows(reloaded)[0][0], rig_pose.ROOT_ROT_KEY)
+        self.dispatch(app, "scene_sandbox_rig_preset", 0, [1, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose["preset"], "idle")
+        self.assertEqual(app.project.objects[0].rig_pose["controls"], {"head_yaw": 35.0})
+        self.assertIn("shows its pose.", app.status)
+
+    def test_legacy_posed_shots_load_posed_and_explicit_bind_round_trips(self):
+        key = f"{rig_pose.bone_key('head'):08x}"
+        clip = rig_pose.validate_clip({"clip_id": 77, "time": 0.5, "speed": 1.0})
+        # (a) A pre-Posed | Bind shot: authored layers, no "preset" key.
+        for legacy in ({"controls": {"head_yaw": 20.0}, "clip": clip},
+                       {"bones": {key: [0.0, 25.0, 0.0]}},
+                       {"ik": {"leg_l": {"target": [1.0, 2.0, 3.0]}}},
+                       {"hands": {"preset_r": "fist"}},
+                       {"cloth": {"enabled": False}},
+                       {"root_pos": [4.0, 0.0, 0.0]}):
+            with self.subTest(legacy=legacy):
+                upgraded = rig_pose.upgrade_legacy(legacy)
+                self.assertEqual(upgraded["preset"], "idle")
+                self.assertEqual(rig_pose.mode_label(upgraded), "Posed")
+                self.assertEqual({k: v for k, v in upgraded.items() if k != "preset"},
+                                 rig_pose.validate(legacy))
+                data = hero_project().to_dict()
+                data["objects"][0]["rig_pose"] = legacy
+                self.assertEqual(Project.from_dict(data).objects[0].rig_pose, upgraded)
+        # Nothing authored, or an explicit preset: kept as stated.
+        self.assertEqual(rig_pose.upgrade_legacy({}), {})
+        self.assertEqual(rig_pose.upgrade_legacy({"mesh_group_mask": 1}),
+                         {"mesh_group_mask": 1})
+        explicit = {"preset": "bind", "controls": {"head_yaw": 20.0}}
+        self.assertEqual(rig_pose.upgrade_legacy(explicit), explicit)
+        self.assertEqual(rig_pose.upgrade_legacy(rig_pose.upgrade_legacy(explicit)), explicit)
+        # (b) A newly placed hero starts Posed.
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.assertEqual(rig_pose.mode_label(app.project.objects[0].rig_pose), "Posed")
+        # (c) Bind on a posed hero keeps every edit, saves and reloads as
+        # Bind, and Posed brings everything back.
+        self.dispatch(app, "scene_sandbox_rig_control", 0, [1, 35, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [5, 4, 0, 0, 0, 30, 0])
+        posed = app.project.objects[0].rig_pose
+        self.dispatch(app, "scene_sandbox_rig_preset", 0, [0, 0, 0, 0, 0, 0, 0])
+        bind = app.project.objects[0].rig_pose
+        self.assertEqual(rig_pose.mode_label(bind), "Bind")
+        self.assertEqual({k: v for k, v in bind.items() if k != "preset"},
+                         {k: v for k, v in posed.items() if k != "preset"})
+        reloaded = Project.from_dict(app.project.to_dict())
+        self.assertEqual(reloaded.objects[0].rig_pose, bind)
+        self.assertEqual(rig_pose.with_preset(reloaded.objects[0].rig_pose, "idle"), posed)
+        app.project = reloaded
+        self.dispatch(app, "scene_sandbox_rig_preset", 0, [1, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, posed)
+        # Reset keeps the stated mode, and a legacy implicit Bind stays implicit.
+        self.assertEqual(rig_pose.reset_pose(bind), {})
+        self.assertEqual(rig_pose.reset_pose({"controls": {"knee_l": 20.0}}), {})
+        self.assertEqual(rig_pose.reset_pose({"preset": "bind", "cloth": {"wind": 1.5}}),
+                         rig_pose.validate({"preset": "bind", "cloth": {"wind": 1.5}}))
+
+    def test_mirror_flips_the_root_sideways(self):
+        pose = rig_pose.with_root({"preset": "idle"}, [12.0, 5.0, -3.0], [10.0, 30.0, -15.0])
+        mirrored = rig_pose.mirror_pose(pose)
+        # +Y is the character's left (as for IK targets): the sideways
+        # offset, yaw and roll flip; forward, height and pitch stay.
+        self.assertEqual(rig_pose.root_of(mirrored), ([12.0, -5.0, -3.0], [10.0, -30.0, 15.0]))
+        self.assertEqual(rig_pose.mirror_pose(mirrored), pose)
+        root_only = rig_pose.with_root({}, [0.0, 7.0, 0.0], None)
+        self.assertEqual(rig_pose.root_of(rig_pose.mirror_pose(root_only))[0], [0.0, -7.0, 0.0])
+
+    def test_public_exports_cover_posed_bind_and_root(self):
+        for name in ("PRESET_LABELS", "POSED", "ROOT_POS_KEY", "ROOT_ROT_KEY", "ROOT_POS_LIMIT",
+                     "ROOT_ROT_LIMIT", "ROOT_FIELDS", "root_of", "with_root", "without_root",
+                     "mode_label", "without_leg_pins", "upgrade_legacy"):
+            with self.subTest(name=name):
+                self.assertIn(name, rig_pose.__all__)
+                self.assertTrue(hasattr(rig_pose, name))
+        self.assertEqual(len(rig_pose.__all__), len(set(rig_pose.__all__)))
+        self.assertFalse([name for name in rig_pose.__all__ if not hasattr(rig_pose, name)])
+
+    def test_playing_clip_turns_pin_feet_off_and_a_paused_one_keeps_them(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        pin = [2, -10.8061, 8.61, 8.7787, -3.7, 1, 0]
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, pin)
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [4, -6, 0, 0, 0, 0, 0])
+        self.assertIn("leg_l", rig_pose.ik_of(app.project.objects[0].rig_pose))
+        # A paused clip (a held frame to pose on) keeps the pinned feet.
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [77, 0.5, 1, 7, 0, 0, 0])
+        self.assertIn("leg_l", rig_pose.ik_of(app.project.objects[0].rig_pose))
+        # Playing it turns Pin feet (and the pelvis lock) off in the same step.
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [77, 0.5, 1, 3, 0, 0, 0])
+        pose = app.project.objects[0].rig_pose
+        self.assertEqual(rig_pose.ik_of(pose), {})
+        self.assertFalse(rig_pose.clip_of(pose)["paused"])
+        self.assertEqual(len(app.history_keys), steps + 1)
+        state = app.shot_history.move()
+        self.assertIn("leg_l", rig_pose.ik_of(state.project.objects[0].rig_pose))
+
+    def test_native_root_and_mode_wiring(self):
+        header = (ROOT / "native/include/dolly_rig_pose.hpp").read_text(encoding="utf-8")
+        self.assertIn("kRootPositionKey = 0x109", header)
+        self.assertIn("kRootRotationKey = 0x10A", header)
+        self.assertIn("kPosed = Preset::Idle", header)
+        drawers = (ROOT / "native/src/dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        self.assertIn('"Root##rig-quick-root"', drawers)
+        self.assertIn('"Bind##sandbox-rig-bind"', drawers)
+        self.assertNotIn("Idle##sandbox-rig", drawers)
+        runtime = (ROOT / "native/src/dolly_scene_sandbox_runtime_win.cpp").read_text(
+            encoding="utf-8")
+        self.assertIn("clipped && clip->playing && clip->drives_legs;", runtime)
+        self.assertIn("if (clip_driving_legs && pose && rig::without_leg_pins", runtime)
+        self.assertIn("info->clip_driving_legs = clip_driving_legs;", runtime)
+        self.assertIn("rig::without_leg_pins(*pose, unpinned)", runtime)
+        # Bind with no pose at all (an unedited character sends no row) still
+        # previews the rest rig: solve, apply and ghosts all use shows_bind.
+        self.assertNotIn("pose && pose->bind_preview()", runtime)
+        self.assertGreaterEqual(runtime.count("rig::shows_bind("), 4)
+        self.assertIn("info->preset = bind_preview ? rig::Preset::Bind : rig::kPosed;", runtime)
+        self.assertIn("root = rig::posed_root(root, &pose);", runtime)
+        # Cinema and Stage FX rebase on the object frame, keeping the Root.
+        bridge = (ROOT / "native/src/bridge_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("info->object_position[i]", bridge)
+        fx = (ROOT / "native/src/dolly_stage_fx_runtime_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("rebase_frame(info->object_position, root_rotation", fx)
+        self.assertIn("info->object_rotation.x", fx)
+        # Freeze to pose is refused in Bind (button and runtime).
+        self.assertIn("!active || freezing || bind", drawers)
+        self.assertIn("== item.uid && bind_preview)", runtime)
+        scene_ui = (ROOT / "native/src/dolly_sandbox_scene_ui.cpp").read_text(encoding="utf-8")
+        self.assertIn("if (escape || index >= scene_count || !info || info->preset == rig::Preset::Bind ||",
+                      scene_ui)
+
+    def test_live_edit_on_unedited_or_reset_bind_hero_stays_bind_after_reload(self):
+        from dolly import anim_timeline, editor_dispatch
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        # Switch unedited character to Bind (stored dict collapses to {}).
+        self.dispatch(app, "scene_sandbox_rig_preset", 0, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {})
+        # Editing while in Bind keeps explicit preset="bind" so reload stays Bind.
+        ctrl_name = rig_pose.CONTROL_IDS[0]
+        self.dispatch(app, "scene_sandbox_rig_control", 0, [0, 25.0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose.get("preset"), "bind")
+        reloaded = Project.from_dict(app.project.to_dict())
+        self.assertEqual(reloaded.objects[0].rig_pose.get("preset"), "bind")
+        self.assertEqual(reloaded.objects[0].rig_pose["controls"][ctrl_name], 25.0)
+        # Reset in Bind and edit Root: still stays Bind across reload.
+        self.dispatch(app, "scene_sandbox_rig_reset", 0, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {})
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [5, 12.0, 0.0, 0.0, 0.0, 15.0, 0.0])
+        self.assertEqual(app.project.objects[0].rig_pose.get("preset"), "bind")
+        reloaded2 = Project.from_dict(app.project.to_dict())
+        self.assertEqual(reloaded2.objects[0].rig_pose.get("preset"), "bind")
+        # _shown_rig_pose with empty rest pose key + non-default cloth keeps Bind.
+        uid = app.project.objects[0].uid
+        tl = editor_dispatch.anim_idle(app)
+        tl, _ = anim_timeline.capture_pose(tl, uid, 0.0, {})
+        cloth = rig_pose.with_cloth({}, {"enabled": False})
+        tl, _ = anim_timeline.capture_pose(tl, uid, 0.0, cloth, cloth=True)
+        app.project.anim_timeline = tl
+        shown = editor_dispatch._shown_rig_pose(app, app.project.objects[0], time_s=0.0)
+        self.assertEqual(shown.get("preset"), "bind")
+        self.assertFalse(rig_pose.cloth_of(shown)["enabled"])

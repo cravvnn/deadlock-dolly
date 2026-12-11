@@ -1061,6 +1061,179 @@ void preset_wire() {
     require(!pose.empty() && !pose.edited(), "preset-only pose classified wrongly");
 }
 
+// The animator-only Root (rig-local offset and turn): its two DLYRIG01 rows
+// (0x109 position, 0x10A rotation), encode / decode parity, the limits, one
+// row each, the all-zero omission, root_transform, and the Posed | Bind mode.
+void root_and_mode() {
+    static_assert(kRootPositionKey == 0x109 && kRootRotationKey == 0x10A,
+                  "Root wire keys moved");
+    static_assert(kPosed == Preset::Idle && std::uint32_t(Preset::Bind) == 0,
+                  "Posed is the idle preset id 1, Bind id 0");
+    float out[3]{};
+    require(encode_root_row({12.5f, -40.0f, 3.0f}, kRootPositionLimit, out) && out[0] == 12.5f &&
+                out[1] == -40.0f && out[2] == 3.0f,
+            "Root position row did not encode");
+    std::array<float, 3> back{};
+    require(decode_root_row(out, kRootPositionLimit, back) && back[0] == 12.5f &&
+                back[1] == -40.0f && back[2] == 3.0f,
+            "Root position row did not round-trip");
+    require(!encode_root_row({0, 0, 0}, kRootPositionLimit, out),
+            "An unmoved Root wrote a row");
+    require(!encode_root_row({kRootPositionLimit + 1, 0, 0}, kRootPositionLimit, out) &&
+                !encode_root_row({0, 181.0f, 0}, kRootAngleLimit, out) &&
+                !encode_root_row({std::numeric_limits<float>::quiet_NaN(), 0, 0},
+                                 kRootAngleLimit, out),
+            "An out-of-range or NaN Root encoded");
+
+    RigWireBlock block = block_with(4);
+    block.rows[0] = {7, kPresetKey, {1, 0, 0}};
+    block.rows[1] = {7, kRootPositionKey, {10, 20, -5}};
+    block.rows[2] = {7, kRootRotationKey, {0, 90, 0}};
+    block.rows[3] = {8, kRootRotationKey, {0, -45, 15}};
+    PoseConfig config;
+    require(decode(block, config) && config.rejected == 0, "Root rows rejected");
+    const Pose* seven = config.find(7);
+    require(seven && seven->preset == kPosed && !seven->bind_preview() &&
+                seven->root_active() && seven->edited() && near(seven->root_pos[0], 10) &&
+                near(seven->root_pos[1], 20) && near(seven->root_pos[2], -5) &&
+                near(seven->root_rot[1], 90),
+            "Root rows did not decode onto the Posed character");
+    const Pose* eight = config.find(8);
+    require(eight && eight->bind_preview() && eight->root_active() && !eight->empty() &&
+                near(eight->root_rot[1], -45) && near(eight->root_rot[2], 15) &&
+                eight->root_pos == std::array<float, 3>{},
+            "A Root-only Bind character lost its entry");
+
+    RigWireBlock bad = block_with(5);
+    bad.rows[0] = {3, kRootPositionKey, {kRootPositionLimit * 2, 0, 0}};
+    bad.rows[1] = {3, kRootRotationKey, {0, 0, -181}};
+    bad.rows[2] = {3, kRootRotationKey, {0, std::numeric_limits<float>::infinity(), 0}};
+    bad.rows[3] = {3, kRootPositionKey, {0, 0, 0}};
+    bad.rows[4] = {4, kRootPositionKey, {1, 0, 0}};
+    require(decode(bad, config) && config.rejected == 4 && config.entries.size() == 1 &&
+                config.find(4) && near(config.find(4)->root_pos[0], 1),
+            "invalid Root rows not rejected individually");
+    RigWireBlock dup = block_with(2);
+    dup.rows[0] = {3, kRootPositionKey, {1, 0, 0}};
+    dup.rows[1] = {3, kRootPositionKey, {2, 0, 0}};
+    require(decode(dup, config) && config.rejected == 1 && near(config.find(3)->root_pos[0], 1),
+            "a repeated Root row was accepted");
+
+    // root_transform: offset, then a turn about the character origin.
+    Pose pose;
+    BoneTransform identity = root_transform(pose);
+    require(identity.position[0] == 0 && identity.position[1] == 0 &&
+                identity.position[2] == 0 && near(identity.rotation.w, 1) &&
+                near(identity.scale, 1),
+            "an unmoved Root is not the identity");
+    pose.root_pos = {5, 3, 1};
+    pose.root_rot = {0, 90, 0};
+    const BoneTransform root = root_transform(pose);
+    BoneTransform child{};
+    child.rotation = {0, 0, 0, 1};
+    child.scale = 1;
+    child.position[0] = 10;
+    const BoneTransform placed = concat(root, child);
+    require(near(placed.position[0], 5) && near(placed.position[1], 13) &&
+                near(placed.position[2], 1),
+            "Root yaw 90 did not turn +X onto +Y about the origin before the offset");
+    pose.root_rot = {};
+    require(pose.root_active(), "a position-only Root reads as unmoved");
+    pose.root_pos = {};
+    require(!pose.root_active() && !pose.edited() && pose.empty(),
+            "a cleared Root still reads as an edit");
+    // Bind is non-destructive: the pose and its Root stay on the entry.
+    Pose kept;
+    kept.preset = Preset::Bind;
+    kept.controls[std::size_t(Control::HeadYaw)] = 20;
+    kept.root_rot = {0, 30, 0};
+    require(kept.bind_preview() && kept.edited() && !kept.empty() &&
+                kept.controls[std::size_t(Control::HeadYaw)] == 20,
+            "Bind dropped the kept pose");
+    kept.preset = kPosed;
+    require(!kept.bind_preview() && kept.edited() && near(kept.root_rot[1], 30),
+            "Posed did not bring the kept pose back");
+
+    // A playing clip bypasses Pin feet; arm IK stays, and the pelvis lock
+    // goes only when no arm is pinned.
+    Pose pinned;
+    Pose unpinned;
+    require(!without_leg_pins(pinned, unpinned), "an unpinned pose reported leg pins");
+    pinned.ik.limbs[std::size_t(Limb::LegL)].enabled = true;
+    pinned.ik.limbs[std::size_t(Limb::LegR)].enabled = true;
+    pinned.ik.pelvis_z = -6.0f;
+    pinned.root_pos = {4, 0, 0};
+    require(without_leg_pins(pinned, unpinned) &&
+                !unpinned.ik.limbs[std::size_t(Limb::LegL)].enabled &&
+                !unpinned.ik.limbs[std::size_t(Limb::LegR)].enabled &&
+                unpinned.ik.pelvis_z == 0.0f && near(unpinned.root_pos[0], 4),
+            "a playing clip kept Pin feet or the pelvis lock");
+    require(pinned.ik.limbs[std::size_t(Limb::LegL)].enabled && pinned.ik.pelvis_z == -6.0f,
+            "the leg-pin bypass changed the stored pose");
+    pinned.ik.limbs[std::size_t(Limb::ArmR)].enabled = true;
+    require(without_leg_pins(pinned, unpinned) &&
+                unpinned.ik.limbs[std::size_t(Limb::ArmR)].enabled &&
+                unpinned.ik.pelvis_z == -6.0f &&
+                !unpinned.ik.limbs[std::size_t(Limb::LegR)].enabled,
+            "the leg-pin bypass dropped arm IK or its pelvis lock");
+
+    // Bind with no pose at all: an unedited character switched to Bind sends
+    // no DLYRIG01 row, and still previews the rest rig (no clip, cloth,
+    // hover preview or onion-skin ghost), exactly like an edited Bind pose.
+    require(shows_bind(nullptr), "a character with no pose did not preview Bind");
+    require(shows_bind(&kept) == false && shows_bind(&pinned) && [] {
+        Pose bind;
+        bind.preset = Preset::Bind;
+        return shows_bind(&bind);
+    }(), "shows_bind disagreed with the pose's mode");
+
+    // posed_root: the object's transform with the Root on top in Posed; the
+    // bare object in Bind, with no pose, or with no Root.
+    BoneTransform object{};
+    object.position[0] = 100;
+    object.position[1] = -50;
+    object.position[2] = 8;
+    object.rotation = quat_normalize(angles_quat({0, 90, 0}));  // facing +Y
+    object.scale = 1;
+    Pose rooted;
+    rooted.preset = kPosed;
+    rooted.root_pos = {10, 0, 2};
+    rooted.root_rot = {0, 45, 0};
+    const BoneTransform posed = posed_root(object, &rooted);
+    // +10 along the object's forward (+Y in the world), +2 up; yaw 90 + 45.
+    require(near(posed.position[0], 100) && near(posed.position[1], -40) &&
+                near(posed.position[2], 10),
+            "posed_root did not offset the rig along the object's frame");
+    float forward[3]{};
+    const float unit_x[3]{1, 0, 0};
+    quat_rotate(posed.rotation, unit_x, forward);
+    require(near(forward[0], -std::sqrt(0.5f)) && near(forward[1], std::sqrt(0.5f)),
+            "posed_root did not turn the rig by the Root's yaw");
+    const Pose* const bares[]{nullptr, &pinned};
+    for (const Pose* bare : bares) {
+        const BoneTransform same = posed_root(object, bare);
+        require(near(same.position[0], 100) && near(same.position[1], -50) &&
+                    near(same.position[2], 8),
+                "posed_root moved a Bind or pose-less rig");
+    }
+    Pose bind_rooted = rooted;
+    bind_rooted.preset = Preset::Bind;
+    const BoneTransform rest = posed_root(object, &bind_rooted);
+    require(near(rest.position[1], -50) && near(rest.position[2], 8),
+            "Bind applied the Root it keeps for Posed");
+    // A consumer that re-seats a bone on the object's shown transform must
+    // rebase against the object frame: (bone - object) keeps the Root's
+    // offset, (bone - world root) would cancel it.
+    BoneTransform tip{};
+    tip.rotation = {0, 0, 0, 1};
+    tip.scale = 1;
+    tip.position[2] = 60;  // a head 60 u above the rig origin
+    const BoneTransform head = concat(posed, tip);
+    require(near(head.position[1] - object.position[1], 10) &&
+                near(head.position[1] - posed.position[1], 0),
+            "the head did not carry the Root offset relative to the object frame");
+}
+
 // The clip row: NaN-proof packing of any 32-bit id (including the ids whose
 // raw bits would be a NaN or an infinity), the ranges, and one row per uid.
 void clip_wire() {
@@ -1553,6 +1726,7 @@ int main() {
         wire();
         look_targets();
         preset_wire();
+        root_and_mode();
         clip_wire();
         freeze();
         presets();

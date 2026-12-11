@@ -526,6 +526,66 @@ void test_bake() {
             "bad limb bakes nothing");
 }
 
+// The drawer's pending IK edit against what Python publishes back: targets
+// travel at 4 decimals (rig_pose._ik_target), so quantize_ik_target and the
+// tolerant same() keep a fresh Pin feet from reading as stale.
+void test_ik_same() {
+    require(quantize_ik_target(-4.1234567f) == -4.1235f, "targets round to 4 decimals");
+    require(quantize_ik_target(12.34564f) == 12.3456f, "targets round down below the half");
+    require(quantize_ik_target(0.0f) == 0.0f, "zero stays zero");
+    const float negative_zero = quantize_ik_target(-0.00004f);
+    require(negative_zero == 0.0f && !std::signbit(negative_zero), "-0 normalizes to +0");
+    require(!std::signbit(quantize_ik_target(-0.0f)), "a literal -0 normalizes to +0");
+    require(quantize_ik_target(kIkTargetLimit + 50.0f) == kIkTargetLimit &&
+                quantize_ik_target(-kIkTargetLimit - 50.0f) == -kIkTargetLimit,
+            "targets clamp to the limit");
+    require(quantize_ik_target(kIkTargetLimit) == kIkTargetLimit &&
+                quantize_ik_target(-kIkTargetLimit) == -kIkTargetLimit,
+            "the limit itself survives");
+    require(quantize_ik_target(std::numeric_limits<float>::quiet_NaN()) == 0.0f,
+            "a non-finite target falls back to zero");
+    require(quantize_ik_target(quantize_ik_target(-37.98765f)) == quantize_ik_target(-37.98765f),
+            "quantizing is idempotent");
+
+    // A raw FK end against its 4-decimal wire round trip.
+    LimbTarget raw = target({-4.1234567f, 18.00004f, 2.99996f}, -37.4f);
+    LimbTarget wire = raw;
+    for (float& axis : wire.target)
+        axis = float(std::round(double(axis) * 10000.0) / 10000.0);
+    require(raw.same(wire) && wire.same(raw), "a 4-decimal wire round trip is the same target");
+    LimbTarget moved = wire;
+    moved.target[2] += 0.01f;
+    require(!moved.same(wire), "a real move is not the same target");
+    LimbTarget turned = wire;
+    turned.roll += 0.1f;
+    require(!turned.same(wire), "a roll step is not the same target");
+    LimbTarget off_a{}, off_b{};
+    off_b.target[0] = 99.0f;
+    off_b.roll = 45.0f;
+    require(off_a.same(off_b), "disabled limbs are the same whatever stale values they keep");
+    require(!off_a.same(wire) && !wire.same(off_a), "enabled differs from disabled");
+
+    LimbIk a, b;
+    a.limbs[2] = raw;
+    b.limbs[2] = wire;
+    a.pelvis_z = -12.0f;
+    b.pelvis_z = -12.0f + 1e-5f;
+    require(a.same(b), "the IK state compares with a tolerance");
+    b.pelvis_z = -12.1f;
+    require(!a.same(b), "a pelvis step differs");
+    b.pelvis_z = a.pelvis_z;
+    b.limbs[1].target[0] = 7.0f;  // stale value on a disabled limb
+    require(a.same(b), "stale disabled limbs do not break the IK state");
+    b.stretch = true;
+    require(!a.same(b), "stretch still differs");
+    b.stretch = a.stretch;
+    // A NaN pelvis never reads as the same (either side, or both).
+    LimbIk nan_pelvis = a;
+    nan_pelvis.pelvis_z = std::nanf("");
+    require(!nan_pelvis.same(a) && !a.same(nan_pelvis) && !nan_pelvis.same(nan_pelvis),
+            "a NaN pelvis is never the same IK state");
+}
+
 void test_wire() {
     LimbIk ik;
     ik.limbs[1] = target({12.5f, -20.25f, 61.0f}, -37.4f);
@@ -809,6 +869,7 @@ int main(int argc, char** argv) {
         test_zero_pop();
         test_bake();
         test_wire();
+        test_ik_same();
         test_installed();
     } catch (const std::exception& e) {
         std::cerr << "rig_ik_tests FAILED: " << e.what() << "\n";
