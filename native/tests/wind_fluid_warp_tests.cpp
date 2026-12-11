@@ -2801,7 +2801,10 @@ int main(int argc, char** argv) {
         //     the rim. Colour-guided, a rim pixel that shows the box takes the box's depth:
         //     its air must come much closer to the native-depth frame.
         for (const float bg_dist : {1600.0f, 0.0f}) {
-            const uint32_t x0 = 101, x1 = 301, y0 = 61, y1 = 241;
+            // Keep the test box across the open central street corridor (both real dl_midtown
+            // and the synthetic fallback grid) so the background ray marches through open haze
+            // rather than the flanking west building or high sky above the sandstorm band.
+            const uint32_t x0 = 221, x1 = 421, y0 = 131, y1 = 291;
             const uint32_t dw = vw / 2, dh = vh / 2;
             std::vector<uint8_t> rgba(frame_px * 4);
             std::vector<float> depth(frame_px), half_depth(size_t(dw) * dh);
