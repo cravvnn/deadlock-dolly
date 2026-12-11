@@ -4,7 +4,7 @@ This repository (`cravvnn/deadlock-dolly`) is **public**. Never commit secrets, 
 
 ## Shared UI Relay Protocol (`collab/kara-ui`)
 
-Kara (`kara-ux`) and Andrew (`cravvnn`) share the `collab/kara-ui` branch to hand UI work back and forth between Claude Code and Andrew's agents (Claude / Gemini Neon) when hitting usage limits or handing off builds.
+Kara (`ux-kara`) and Andrew (`cravvnn`) share the `collab/kara-ui` branch to hand UI work back and forth between Claude Code and Andrew's agents (Claude / Gemini Neon) when hitting usage limits or handing off builds.
 
 ### 1. Starting a session (always do this first)
 1. Check you are on `collab/kara-ui`:
