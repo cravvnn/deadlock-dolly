@@ -29,6 +29,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -712,9 +713,41 @@ void rasterize_wall_triangle(const Vec3& a, const Vec3& b, const Vec3& c, float 
     }
 }
 
-void refine_floors_with_nav(std::vector<std::array<float, kFloorLayers>>& floors,
-                            const std::vector<std::array<float, kFloorLayers>>& nav_floors,
-                            uint32_t width, uint32_t height, float cell) {
+// Runs fn(y0, y1) over [0, rows) split into contiguous row ranges on up to `threads` threads
+// (0: the hardware's, at most 8). Each range writes only its own rows, so the result is the
+// same for any thread count.
+template <typename Fn> void for_row_ranges(uint32_t rows, unsigned threads, Fn&& fn) {
+    unsigned workers = threads ? threads : std::min(8u, std::max(1u, std::thread::hardware_concurrency()));
+    workers = std::max(1u, std::min<unsigned>(workers, std::max(1u, rows / 16u)));
+    if (workers <= 1) {
+        fn(0u, rows);
+        return;
+    }
+    std::vector<std::thread> pool;
+    std::vector<std::pair<uint32_t, uint32_t>> inline_ranges;
+    const auto range = [&](unsigned i) {
+        return std::make_pair(uint32_t(uint64_t(rows) * i / workers),
+                              uint32_t(uint64_t(rows) * (i + 1) / workers));
+    };
+    for (unsigned i = 1; i < workers; ++i) {
+        const auto r = range(i);
+        try {
+            pool.emplace_back([&fn, r] { fn(r.first, r.second); });
+        } catch (...) {
+            inline_ranges.push_back(r); // no thread: run it here
+        }
+    }
+    const auto first = range(0);
+    fn(first.first, first.second);
+    for (const auto& r : inline_ranges)
+        fn(r.first, r.second);
+    for (auto& t : pool)
+        t.join();
+}
+
+void refine_floors_with_nav_impl(std::vector<std::array<float, kFloorLayers>>& floors,
+                                 const std::vector<std::array<float, kFloorLayers>>& nav_floors,
+                                 uint32_t width, uint32_t height, float cell, unsigned threads) {
     constexpr float kNavReach = 48.0f;
     constexpr float kNavHeight = 24.0f;
     const auto is_floor = [](float h) { return h > kNoFloorZ * 0.5f; };
@@ -736,7 +769,10 @@ void refine_floors_with_nav(std::vector<std::array<float, kFloorLayers>>& floors
               [](const Offset& a, const Offset& b) { return a.dist < b.dist; });
 
     std::vector<std::array<float, kFloorLayers>> out(floors.size());
-    for (uint32_t y = 0; y < height; ++y) {
+    // Each cell reads only its own floors and the (read-only) nav floors around it, and
+    // writes only its own output: rows split over threads give identical results.
+    for_row_ranges(height, threads, [&](uint32_t y_begin, uint32_t y_end) {
+    for (uint32_t y = y_begin; y < y_end; ++y) {
         for (uint32_t x = 0; x < width; ++x) {
             const size_t idx = static_cast<size_t>(y) * width + x;
             ColumnFloors col;
@@ -778,6 +814,7 @@ void refine_floors_with_nav(std::vector<std::array<float, kFloorLayers>>& floors
             out[idx] = col.finalize(24.0f);
         }
     }
+    });
     floors.swap(out);
 }
 
@@ -849,6 +886,14 @@ void quantize_like_cache(MapGrid& grid) noexcept {
 }
 
 } // namespace
+
+void refine_floors_with_nav(std::vector<std::array<float, kFloorLayers>>& floors,
+                            const std::vector<std::array<float, kFloorLayers>>& nav_floors,
+                            uint32_t width, uint32_t height, float cell, unsigned threads) {
+    if (floors.size() != size_t(width) * height || nav_floors.size() != floors.size())
+        return;
+    refine_floors_with_nav_impl(floors, nav_floors, width, height, cell, threads);
+}
 
 uint64_t compute_vpk_fingerprint(const std::filesystem::path& vpk_path) {
     std::ifstream in(vpk_path, std::ios::binary | std::ios::ate);
@@ -1192,7 +1237,7 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
             std::vector<std::array<float, kFloorLayers>> nav_floors(total_cells);
             for (size_t i = 0; i < total_cells; ++i)
                 nav_floors[i] = nav_cols[i].finalize(24.0f);
-            refine_floors_with_nav(floor_z, nav_floors, grid_n, grid_n, cell);
+            refine_floors_with_nav_impl(floor_z, nav_floors, grid_n, grid_n, cell, 0);
         }
 
         // Building cores, roof cover, and summed-area table openness
@@ -1349,10 +1394,19 @@ bool save_map_grid_cache(const std::filesystem::path& cache_path, const MapGrid&
     hdr.world_z_p95 = grid.world_z_p95;
     hdr.street_z_median = grid.street_z_median;
 
-    std::ofstream out(cache_path, std::ios::binary | std::ios::trunc);
+    // Written to a temporary file beside it and moved into place, so a crash mid-write
+    // never leaves a truncated cache that forces a rebake.
+    std::filesystem::path tmp_path = cache_path;
+#ifdef _WIN32
+    tmp_path += "." + std::to_string(static_cast<unsigned long>(GetCurrentProcessId())) + "." +
+                std::to_string(static_cast<unsigned long>(GetCurrentThreadId())) + ".tmp";
+#else
+    tmp_path += ".0.0.tmp";
+#endif
+    std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
     if (!out) {
         if (out_error)
-            *out_error = "cannot write cache file: " + cache_path.string();
+            *out_error = "cannot write cache file: " + tmp_path.string();
         return false;
     }
 
@@ -1385,9 +1439,26 @@ bool save_map_grid_cache(const std::filesystem::path& cache_path, const MapGrid&
                   static_cast<std::streamsize>(q.size() * sizeof(int16_t)));
     }
 
-    if (!out) {
+    out.flush();
+    const bool written = static_cast<bool>(out);
+    out.close();
+    if (!written || out.fail()) {
+        std::filesystem::remove(tmp_path, ec);
         if (out_error)
             *out_error = "write error saving cache file: " + cache_path.string();
+        return false;
+    }
+#ifdef _WIN32
+    const bool moved = MoveFileExW(tmp_path.c_str(), cache_path.c_str(),
+                                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    std::filesystem::rename(tmp_path, cache_path, ec);
+    const bool moved = !ec;
+#endif
+    if (!moved) {
+        std::filesystem::remove(tmp_path, ec);
+        if (out_error)
+            *out_error = "cannot replace cache file: " + cache_path.string();
         return false;
     }
     return true;
@@ -1586,7 +1657,7 @@ std::vector<uint8_t> wall_reach_mask(const MapGrid& g, float reach_units) {
 }
 
 std::vector<float> bake_drift_potential(const MapGrid& g, float wind_x, float wind_y,
-                                        float wind_strength, uint32_t out_n) {
+                                        float wind_strength, uint32_t out_n, unsigned threads) {
     std::vector<float> out;
     if (!g.valid() || out_n < 8 || out_n > 4096)
         return out;
@@ -1622,7 +1693,10 @@ std::vector<float> bake_drift_potential(const MapGrid& g, float wind_x, float wi
     const float step = std::max(cell, 24.0f);
     constexpr int kBankReach = 2; // output cells
     std::vector<float> raw(std::size_t(n) * n, 1.0f);
-    for (uint32_t y = 0; y < n; ++y) {
+    // Each cell writes only its own value from the read-only grid and solid mask, so rows
+    // split over threads give identical results.
+    for_row_ranges(n, threads, [&](uint32_t y_begin, uint32_t y_end) {
+    for (uint32_t y = y_begin; y < y_end; ++y) {
         for (uint32_t x = 0; x < n; ++x) {
             const std::size_t oi = std::size_t(y) * n + x;
             if (solid[oi])
@@ -1661,6 +1735,7 @@ std::vector<float> bake_drift_potential(const MapGrid& g, float wind_x, float wi
             raw[oi] = std::clamp(1.0f + strength * shaped + 0.35f * bank, 0.0f, 2.0f);
         }
     }
+    });
 
     // A 3 x 3 box blur so cell steps never read as edges (the shader adds the detail).
     out.assign(std::size_t(n) * n, 1.0f);

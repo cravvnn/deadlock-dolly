@@ -1867,6 +1867,24 @@ static void surface_snapshot_regressions() {
             ++fresh;
         }
         require(fresh == 4, "Snapshot: a fresh drag did not give up after exactly four Presents");
+        // A frozen secondary view (preview picture-in-picture) services nothing: a pending
+        // snapshot stays pending however often it draws, the status line stays as it was,
+        // and the main viewport's next four Presents still give up exactly as before.
+        wr::clear_surface_snapshot();
+        wr::begin_surface_snapshot(moved);
+        const std::string status_before = wr::status();
+        wr::RenderOptions frozen;
+        frozen.freeze_simulation = true;
+        for (int i = 0; i < 12; ++i)
+            wr::render(nullptr, nullptr, nullptr, nullptr, nullptr, frozen);
+        require(wr::surface_snapshot_pending() && status_before == wr::status(),
+                "Snapshot: a frozen view serviced the main viewport's snapshot");
+        int main_presents = 0;
+        while (wr::surface_snapshot_pending() && main_presents < 12) {
+            wr::render(nullptr, nullptr, nullptr, nullptr, nullptr);
+            ++main_presents;
+        }
+        require(main_presents == 4, "Snapshot: frozen views changed the main viewport's give-up");
         wr::clear_surface_snapshot();
         require(!sd::surface_snapshot_resident() && !wr::surface_snapshot_pending() &&
                     !wr::sample_surface_snapshot(50, 50, 100, 100, world) &&
@@ -1876,7 +1894,8 @@ static void surface_snapshot_regressions() {
     require(!dolly::overlay_anim_dock_open(),
             "Overlay: the Anim dock reads open with no drawn panel");
     std::printf("Surface snapshot: R24G8 / R32 / R32G8X24 pitch and stride decode, Ready "
-                "lookups, pose re-capture, four-Present give-up and release passed.\n");
+                "lookups, pose re-capture, four-Present give-up, frozen-view isolation and "
+                "release passed.\n");
 }
 int main(int argc, char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);

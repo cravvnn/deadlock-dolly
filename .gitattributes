@@ -4,6 +4,7 @@
 *.yml text eol=lf
 *.spec text eol=lf
 *.tla text eol=lf
+*.hlsl text eol=lf
 *.bat text eol=crlf
 *.png binary
 *.ico binary

@@ -65,6 +65,9 @@ class RendererDX11 {
 public:
     bool initialize(ID3D11Device* device, std::string* error = nullptr);
     void shutdown();
+    // Brings the shaders' bytecode into the process cache (embedded at build time). Safe on
+    // any thread.
+    static void precompile() noexcept;
     bool ready() const noexcept { return static_cast<bool>(sky_ps_); }
 
     // The sky image: an equirectangular panorama (procedural, .png / .jpg / .hdr) or the

@@ -141,11 +141,40 @@ struct EnvRenderParams {
     // hero footsteps on the trails (set_hero_trails) leave expanding ripple rings and
     // small water splashes. 0 (the default) skips all of it: the legacy pass, bit for bit.
     float wet_ground = 0.0f;
+    // Colour-guided anti-halo edge splitting: on depth silhouettes the half-resolution air is
+    // rebuilt only from neighbours of the pixel's own colour, and with depth coarser than the
+    // picture a foreground rim pixel whose depth texel landed on the background takes the
+    // foreground's depth. Off for the Effects plates, whose black / white difference must
+    // not depend on the scene's colour. Steep outlines (over 8%) march at full resolution
+    // either way.
+    bool allow_color_guided_edge = true;
 };
 
 // The wet ground the pass draws: `wet_ground`, boosted smoothly by the rain's settled
 // cover while the Rain preset falls; 0 whenever `wet_ground` is 0.
 float effective_wet_ground(const EnvRenderParams& params) noexcept;
+
+// The compile-time specialization a frame uses (see native/shaders/dolly_env_render.hlsl).
+// composite_index: EnvCompositePS permutation 0..8 by (solid cover, wet surfaces, air march,
+// plumes): 0 = wet only (no air); otherwise 1 + solid + 2 * wet + 4 * plumes. 8 is the full
+// superset. kEnvPassthrough when nothing changes the frame.
+// half_index: EnvHalfPS (plumes ? 2 : 0) | (kick-up ? 1 : 0). sun_bake_index: plumes ? 1 : 0.
+constexpr uint8_t kEnvPassthrough = 0xFF;
+constexpr uint32_t kEnvCompositePermutations = 9;
+constexpr uint32_t kEnvHalfPermutations = 4;
+constexpr uint32_t kEnvSunBakePermutations = 2;
+struct EnvShaderSelection {
+    uint8_t composite_index = 8;
+    uint8_t half_index = 3;
+    uint8_t sun_bake_index = 1;
+    bool needs_sun_bake = true;
+};
+// Mirrors EnvRendererDX11::render's own conditions exactly. `emitter_count` counts emitters
+// actually passed (0 with a null array); `has_trails_gpu`: hero trail segments are resident.
+EnvShaderSelection select_env_shaders(const EnvRenderParams& params, uint32_t emitter_count,
+                                      bool has_trails_gpu) noexcept;
+// The superset (composite 8, half 3, bake 1): every permutation must draw what it draws.
+constexpr EnvShaderSelection kEnvSupersetSelection{8, 3, 1, true};
 
 class EnvRendererDX11 {
 public:
@@ -157,8 +186,11 @@ public:
     bool initialize(ID3D11Device* device, std::string* out_error = nullptr);
     void shutdown();
 
-    // Compiles the shaders (once per process; several seconds). Safe on any thread: call it
-    // on a worker before the first initialize so the render thread never waits for it.
+    // Brings the shaders' bytecode into the process cache: embedded at build time, so
+    // normally instant; otherwise from the disk cache or compiled in parallel. Safe on any
+    // thread: call it on a worker before the first initialize so the render thread never
+    // waits for a compile. initialize() creates all 9 + 4 + 2 specialized shaders, so
+    // switching weather never compiles.
     static void precompile() noexcept;
     static bool precompiled() noexcept;
 
@@ -169,6 +201,14 @@ public:
                 uint32_t emitter_count);
 
     bool ready() const noexcept;
+
+    // Tests: draw with this selection instead of select_env_shaders (nullptr: the normal
+    // choice). An index out of range falls back to the superset.
+    void force_shader_selection(const EnvShaderSelection* selection) noexcept;
+    // The selection the last render() used.
+    EnvShaderSelection last_shader_selection() const noexcept;
+    // Whether trail segments are resident (select_env_shaders' has_trails_gpu).
+    bool has_trails_gpu() const noexcept;
 
     // The drift potential over the map window (see map_grid::bake_drift_potential), n x n
     // values in 0..2. Until one is set (or after an empty one) the coating is even.

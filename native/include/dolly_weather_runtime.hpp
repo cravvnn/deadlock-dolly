@@ -9,6 +9,7 @@
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
+struct ID3D11Texture2D;
 struct IDXGISwapChain;
 namespace dolly::depth {
 struct SceneFrame;
@@ -163,11 +164,27 @@ bool surface_snapshot_resident() noexcept;
 // active editor state so precipitation bokeh matches Citadel DOF.
 void set_dof_optics(float focus_distance, float dof_strength) noexcept;
 
+// How render() draws a frame. The defaults are the main viewport.
+struct RenderOptions {
+    // A secondary view (a camera preview picture-in-picture): draw the weather for this
+    // frame's camera and depth exactly as the main viewport last left it, without stepping
+    // the wind, servicing surface probes or snapshots, updating idle reclaim or the
+    // profiler, uploading hero tracks or drift maps, logging status, or touching the main
+    // viewport's colour / depth copies (it has its own). Draws nothing until the main
+    // viewport has prepared the weather; marches at full size with a short step budget.
+    bool freeze_simulation = false;
+    // The colour `target` shows, when `target` is not `chain`'s back buffer (an offscreen
+    // preview target). nullptr: `target`'s own texture for a frozen view, else the back
+    // buffer. `chain` may be nullptr when this is set.
+    ID3D11Texture2D* source_color = nullptr;
+};
+
 // Present thread, inside a dedicated device-state scope before ReShade and capture.
 // Composites the weather into `target` (the back buffer) using the frame's verified
 // scene depth and the game's per-view constants captured with it.
 void render(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain* chain,
-            ID3D11RenderTargetView* target, const depth::SceneFrame* frame) noexcept;
+            ID3D11RenderTargetView* target, const depth::SceneFrame* frame,
+            const RenderOptions& options = {}) noexcept;
 
 // Present thread: drop every GPU resource (device loss, resize, shutdown).
 void release() noexcept;

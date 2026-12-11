@@ -3,6 +3,7 @@
 #include "dolly_atmosphere_dx11.hpp"
 #include "dolly_depth_scene.hpp"
 #include "dolly_env_render_dx11.hpp"
+#include "dolly_lens_rain_dx11.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_map_grid.hpp"
 #include "dolly_precip_dx11.hpp"
@@ -427,6 +428,14 @@ struct Gpu {
     ComPtr<ID3D11Texture2D> depth;
     ComPtr<ID3D11ShaderResourceView> depth_srv;
     D3D11_TEXTURE2D_DESC depth_desc{};
+    // A frozen secondary view's own copies (RenderOptions::freeze_simulation), so a preview
+    // at another size never reallocates the main viewport's.
+    ComPtr<ID3D11Texture2D> pip_color;
+    ComPtr<ID3D11ShaderResourceView> pip_color_srv;
+    D3D11_TEXTURE2D_DESC pip_color_desc{};
+    ComPtr<ID3D11Texture2D> pip_depth;
+    ComPtr<ID3D11ShaderResourceView> pip_depth_srv;
+    D3D11_TEXTURE2D_DESC pip_depth_desc{};
     // The track store, its generation and window whose segments are uploaded, and how much
     // of the store's journal of new cells has been added since.
     std::string trails_path;
@@ -468,6 +477,12 @@ void reclaim_gpu_surfaces() noexcept {
     gGpu->depth_srv.Reset();
     gGpu->depth.Reset();
     gGpu->depth_desc = {};
+    gGpu->pip_color_srv.Reset();
+    gGpu->pip_color.Reset();
+    gGpu->pip_color_desc = {};
+    gGpu->pip_depth_srv.Reset();
+    gGpu->pip_depth.Reset();
+    gGpu->pip_depth_desc = {};
     gGpu->trails_path.clear();
     gGpu->trails_generation = 0;
     gGpu->trails_start = -1.0;
@@ -520,8 +535,18 @@ struct Bake {
     std::string map;
     std::future<std::shared_ptr<map_grid::MapGrid>> result;
 };
+// gBake, gFailedMap and gGridCache are shared by the Present thread (ensure_grid) and the
+// editor poll thread (start_map_grid_prep, which starts the bake as soon as weather arrives).
+std::mutex gBakeMutex;
 std::unique_ptr<Bake> gBake;
 std::string gFailedMap; // a map whose bake failed; not retried until it changes
+// The last grid baked or loaded, kept for the process so a reclaim or a new device uploads
+// it again without another load.
+struct GridCache {
+    std::string map;
+    std::shared_ptr<map_grid::MapGrid> grid;
+};
+GridCache gGridCache;
 std::string gBakedFrom; // VPK stem the last successful bake used (may be the fallback)
 std::mutex gBakedFromMutex;
 
@@ -602,19 +627,31 @@ std::shared_ptr<map_grid::MapGrid> bake_grid(std::string map) {
     throw std::runtime_error(error.empty() ? "no map VPK found" : error);
 }
 
-// The weather shaders take several seconds to compile. They are compiled once, on a worker
-// thread started as soon as the editor sends weather, so the game's render thread never
-// stalls for them (a stall there ran past the replay warm-up's time limit on the first Play).
+// Weather preparation that is not per device: every weather-stack shader's bytecode
+// (embedded at build time, so normally only unpacked; compiled in parallel and disk-cached
+// when not) and the wind's 64^3 noise volume (disk-cached, else built in parallel). Done
+// once per process on a worker started as soon as the editor sends weather, so the game's
+// render thread never waits for it (a stall there ran past the replay warm-up's time
+// limit on the first Play), and a reclaim or a new device only creates the shader objects.
 std::once_flag gShaderPrep;
 std::thread gShaderThread;
+std::atomic<bool> gPrepDone{false};
+
+void prepare_weather_now() noexcept {
+    env::EnvRendererDX11::precompile();
+    env::WindFluidSolverDX11::precompile();
+    env::PrecipitationRendererDX11::precompile();
+    env::GpuViewBuilderDX11::precompile();
+    atmosphere::RendererDX11::precompile();
+    lens_rain::Renderer::precompile();
+    env::WindFluidSolverDX11::precompute_gust_noise();
+    gPrepDone.store(true);
+}
 
 void start_shader_prep() noexcept {
     try {
         std::call_once(gShaderPrep, [] {
-            gShaderThread = std::thread([] {
-                env::EnvRendererDX11::precompile();
-                env::WindFluidSolverDX11::precompile();
-            });
+            gShaderThread = std::thread(prepare_weather_now);
             gShaderThread.detach();
         });
     } catch (...) {
@@ -622,7 +659,7 @@ void start_shader_prep() noexcept {
 }
 
 bool shaders_ready() noexcept {
-    return env::EnvRendererDX11::precompiled() && env::WindFluidSolverDX11::precompiled();
+    return gPrepDone.load();
 }
 
 // The view builder, the atmosphere passes and the profiler: everything the fog layer and
@@ -786,46 +823,87 @@ bool ensure_sky(Gpu& gpu, ID3D11DeviceContext* ctx, const atmosphere::Settings& 
     return true;
 }
 
+// Starts loading (or baking) `map`'s grid on a worker unless it is loaded, in flight or
+// failed. Any thread: the editor poll thread calls it as soon as weather arrives, so the
+// grid loads alongside the shader prep instead of after it. Caller holds gBakeMutex.
+bool start_bake_locked(const std::string& map) {
+    if (map.empty() || map == gFailedMap || gBake || (gGridCache.grid && gGridCache.map == map))
+        return false;
+    auto bake = std::make_unique<Bake>();
+    bake->map = map;
+    bake->result = std::async(std::launch::async, bake_grid, map);
+    gBake = std::move(bake);
+    return true;
+}
+
+void start_map_grid_prep(const std::string& map) noexcept {
+    try {
+        bool started = false;
+        {
+            std::lock_guard<std::mutex> lock(gBakeMutex);
+            started = start_bake_locked(map);
+        }
+        if (started)
+            set_status("weather: preparing the map grid");
+    } catch (...) {
+    }
+}
+
 // The grid for `map` is uploaded once its background bake finishes.
 bool ensure_grid(const std::string& map) {
     Gpu& gpu = *gGpu;
     if (gpu.grid_map == map && gpu.solver.has_grid())
         return true;
-    if (map.empty() || map == gFailedMap)
-        return false;
-    // Never drop an unfinished future: its destructor would block this frame until the
-    // old bake ends. A different map waits for the bake in flight to finish first.
-    if (gBake && gBake->map != map) {
-        if (gBake->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-            return false;
-        gBake.reset();
-    }
-    if (!gBake) {
-        auto bake = std::make_unique<Bake>();
-        bake->map = map;
-        try {
-            bake->result = std::async(std::launch::async, bake_grid, map);
-        } catch (...) {
-            return false;
-        }
-        gBake = std::move(bake);
-        set_status("weather: preparing the map grid");
-        return false;
-    }
-    if (gBake->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-        return false;
     std::shared_ptr<map_grid::MapGrid> grid;
     std::string error;
-    try {
-        grid = gBake->result.get();
-    } catch (const std::exception& e) {
-        error = e.what();
-    } catch (...) {
-        error = "unknown failure";
+    {
+        std::lock_guard<std::mutex> lock(gBakeMutex);
+        if (map.empty() || map == gFailedMap)
+            return false;
+        if (gGridCache.grid && gGridCache.map == map) {
+            grid = gGridCache.grid; // loaded before (a reclaim or a new device): upload again
+        } else {
+            // Never drop an unfinished future: its destructor would block this frame until
+            // the old bake ends. A different map waits for the bake in flight to finish first.
+            if (gBake && gBake->map != map) {
+                if (gBake->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                    return false;
+                gBake.reset();
+            }
+            if (!gBake) {
+                bool started = false;
+                try {
+                    started = start_bake_locked(map);
+                } catch (...) {
+                    return false;
+                }
+                if (started)
+                    set_status("weather: preparing the map grid");
+                return false;
+            }
+            if (gBake->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return false;
+            try {
+                grid = gBake->result.get();
+            } catch (const std::exception& e) {
+                error = e.what();
+            } catch (...) {
+                error = "unknown failure";
+            }
+            gBake.reset();
+            if (grid) {
+                gGridCache.map = map;
+                gGridCache.grid = grid;
+            } else {
+                gFailedMap = map;
+            }
+        }
     }
-    gBake.reset();
     if (!grid || !gpu.solver.upload_map_grid(*grid, 256, &error)) {
-        gFailedMap = map;
+        {
+            std::lock_guard<std::mutex> lock(gBakeMutex);
+            gFailedMap = map;
+        }
         char text[480];
         std::snprintf(text, sizeof(text), "weather: the map grid could not be prepared: %.440s",
                       error.c_str());
@@ -862,10 +940,20 @@ DXGI_FORMAT typeless_depth(DXGI_FORMAT format, DXGI_FORMAT& srv_format) {
     }
 }
 
+// The textures one view's inputs are copied into (the main viewport's, or a frozen
+// secondary view's).
+struct InputCopies {
+    ComPtr<ID3D11Texture2D>& color;
+    ComPtr<ID3D11ShaderResourceView>& color_srv;
+    D3D11_TEXTURE2D_DESC& color_desc;
+    ComPtr<ID3D11Texture2D>& depth;
+    ComPtr<ID3D11ShaderResourceView>& depth_srv;
+    D3D11_TEXTURE2D_DESC& depth_desc;
+};
+
 // Copies the back buffer and the scene depth into textures the passes can sample.
 bool copy_inputs(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* back_buffer,
-                 ID3D11Texture2D* scene_depth) {
-    Gpu& gpu = *gGpu;
+                 ID3D11Texture2D* scene_depth, InputCopies gpu, bool quiet = false) {
     D3D11_TEXTURE2D_DESC cd{};
     back_buffer->GetDesc(&cd);
     if (cd.SampleDesc.Count != 1 || cd.ArraySize != 1)
@@ -899,7 +987,8 @@ bool copy_inputs(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D
         std::snprintf(text, sizeof(text), "weather: scene depth %ux%u (format %d) for a %ux%u frame",
                       dd.Width, dd.Height, int(dd.Format), gpu.color_desc.Width,
                       gpu.color_desc.Height);
-        set_status(text);
+        if (!quiet)
+            set_status(text);
         gpu.depth.Reset();
         gpu.depth_srv.Reset();
         D3D11_TEXTURE2D_DESC d = dd;
@@ -1071,6 +1160,16 @@ void poll_editor_block(const unsigned char* memory) noexcept {
             memory + weather::kWireOffset, gBlock,
             [](const weather::Wire& w) { return weather::decode(w).has_value(); }, wire)) {
         start_shader_prep(); // compile ahead of the first weather frame
+        // Load (or bake) the map grid alongside, rather than after the shaders and the first
+        // weather frame: anything that draws with the grid starts it.
+        const auto settings = weather::decode(wire);
+        const auto atmo_block = std::atomic_load(&gAtmoBlock);
+        const auto atmo = atmo_block ? atmosphere::decode(*atmo_block) : std::nullopt;
+        const bool wants_grid = (settings && settings->enabled()) || emitter_count() > 0 ||
+                                lens_rain_runtime::wet_ground() > 0.0f ||
+                                (atmo && atmo->fog_on() && atmo->fog_clear_indoors);
+        if (wants_grid)
+            start_map_grid_prep(weather::map_name(wire));
         char text[96];
         std::snprintf(text, sizeof(text), "weather: block %u received (preset %u, map '%s')",
                       wire.sequence, wire.preset, weather::map_name(wire).c_str());
@@ -2158,12 +2257,23 @@ void ensure_trails(Gpu& gpu, ID3D11DeviceContext* ctx, double time, double reach
 } // namespace
 
 void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chain,
-            ID3D11RenderTargetView* target, const depth::SceneFrame* frame) noexcept {
+            ID3D11RenderTargetView* target, const depth::SceneFrame* frame,
+            const RenderOptions& options) noexcept {
+    // A frozen secondary view (a preview picture-in-picture) reads the weather the main
+    // viewport prepared and changes none of it: no probes, idle reclaim, profiler, status,
+    // fluid steps, track or drift uploads, and its own input copies.
+    const bool pip = options.freeze_simulation;
+    const auto note = [pip](const char* text) {
+        if (!pip)
+            set_status(text);
+    };
     try {
         // The depth surface probe is independent of the weather pass: it runs
         // before the weather gate so Surface placement works with weather off.
-        surface_probe_present(device, ctx, frame);
-        surface_snapshot_present(device, ctx, frame);
+        if (!pip) {
+            surface_probe_present(device, ctx, frame);
+            surface_snapshot_present(device, ctx, frame);
+        }
         const auto block = std::atomic_load(&gBlock);
         const auto settings = block ? weather::decode(*block) : std::nullopt;
         const auto atmo_block = std::atomic_load(&gAtmoBlock);
@@ -2175,11 +2285,13 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         const bool weather_on = settings && settings->enabled();
         const bool atmo_on = atmo && atmo->active();
         const bool plumes_on = emitter_count() > 0;
-        if (gGpu && !gGpu->sky_key.empty() && (!atmo || !atmo->sky_on())) {
+        if (!pip && gGpu && !gGpu->sky_key.empty() && (!atmo || !atmo->sky_on())) {
             gGpu->atmo.clear_sky();
             gGpu->sky_key.clear();
         }
         if (!weather_on && !atmo_on && !wet_on && !plumes_on) {
+            if (pip)
+                return;
             const auto rec = video::status().state;
             const bool rec_active =
                 rec == video::State::starting || rec == video::State::recording;
@@ -2190,11 +2302,12 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                     gIdleFrames = 0;
                 }
             }
-            set_status("weather off");
+            note("weather off");
             return;
         }
-        gIdleFrames = 0;
-        if (!device || !ctx || !chain || !target)
+        if (!pip)
+            gIdleFrames = 0;
+        if (!device || !ctx || !target || (!chain && !options.source_color && !pip))
             return;
         // Layered takes: weather belongs in Color and World, in the Effects passes only when
         // the shot includes it, and never in Players (or the depth master, which it never
@@ -2217,27 +2330,42 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                                recorder_state == video::State::recording;
         const double time = gReplayTime.load(std::memory_order_relaxed);
         if (draw_weather && time < 0.0) {
-            set_status("weather: waiting for the replay clock");
+            note("weather: waiting for the replay clock");
             draw_weather = false;
         }
-        if ((draw_weather || draw_wet || draw_plumes) && !shaders_ready()) {
+        // With no map named yet, plumes keep the grid already uploaded.
+        std::string grid_name = block ? weather::map_name(*block) : std::string();
+        if (grid_name.empty() && gGpu)
+            grid_name = gGpu->grid_map;
+        if (pip) {
+            // Draw only what the main viewport has fully prepared.
+            if (!gGpu || !gGpu->base_ready)
+                return;
+            const bool prepared = shaders_ready() && gGpu->weather_ready &&
+                                  gGpu->solver.has_grid() && gGpu->solver.fluid_srv();
+            if (!prepared) {
+                draw_weather = false;
+                draw_wet = false;
+                draw_plumes = false;
+            }
+        } else if ((draw_weather || draw_wet || draw_plumes) && !shaders_ready()) {
+            // The grid loads alongside the shader prep, never after it.
+            start_map_grid_prep(grid_name);
             // An export never skips a frame's weather: it waits for the shaders instead.
             if (recording) {
-                env::EnvRendererDX11::precompile();
-                env::WindFluidSolverDX11::precompile();
+                prepare_weather_now();
             } else {
                 start_shader_prep();
-                set_status("weather: preparing shaders");
+                note("weather: preparing shaders");
                 draw_weather = false;
                 draw_wet = false;
                 draw_plumes = false;
             }
         }
-        if (draw_weather || draw_wet || draw_plumes) {
-            // With no map named yet, plumes keep the grid already uploaded.
-            std::string map = block ? weather::map_name(*block) : std::string();
-            if (map.empty() && gGpu)
-                map = gGpu->grid_map;
+        if (pip) {
+            // Nothing to prepare: checked above.
+        } else if (draw_weather || draw_wet || draw_plumes) {
+            const std::string& map = grid_name;
             if (!ensure_gpu(device) || !ensure_grid(map)) {
                 draw_weather = false;
                 draw_wet = false;
@@ -2253,7 +2381,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         }
         if (!draw_weather && !draw_wet && !draw_atmo && !draw_plumes)
             return;
-        if (!ensure_base(device))
+        if (pip ? !(gGpu && gGpu->device == device && gGpu->base_ready) : !ensure_base(device))
             return;
         if (!frame || frame->result != depth::SceneResult::ready || !frame->texture()) {
             char text[96];
@@ -2261,26 +2389,45 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                           !frame             ? "no depth sample"
                           : frame->texture() ? "result not ready"
                                              : "no texture");
-            set_status(text);
+            note(text);
             return;
         }
 
+        // The colour `target` shows: an explicit source, a frozen view's own target texture,
+        // or the swap chain's back buffer.
         ComPtr<ID3D11Texture2D> back_buffer;
-        if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D),
-                                    reinterpret_cast<void**>(back_buffer.GetAddressOf()))))
+        if (options.source_color) {
+            back_buffer = options.source_color;
+        } else if (pip) {
+            ComPtr<ID3D11Resource> resource;
+            target->GetResource(&resource);
+            if (!resource || FAILED(resource.As(&back_buffer)))
+                back_buffer.Reset();
+        }
+        if (!back_buffer &&
+            (!chain || FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                               reinterpret_cast<void**>(back_buffer.GetAddressOf())))))
             return;
-        GpuProfiler& profiler = gGpu->profiler;
+        GpuProfiler* profiler = pip ? nullptr : &gGpu->profiler;
         {
             D3D11_TEXTURE2D_DESC bd{};
             back_buffer->GetDesc(&bd);
-            profiler.begin(ctx, bd.Width, bd.Height);
+            if (profiler)
+                profiler->begin(ctx, bd.Width, bd.Height);
         }
-        if (!copy_inputs(device, ctx, back_buffer.Get(), frame->texture())) {
-            profiler.end(ctx);
-            set_status("weather: unsupported back buffer or depth format");
+        const InputCopies copies =
+            pip ? InputCopies{gGpu->pip_color, gGpu->pip_color_srv, gGpu->pip_color_desc,
+                              gGpu->pip_depth, gGpu->pip_depth_srv, gGpu->pip_depth_desc}
+                : InputCopies{gGpu->color, gGpu->color_srv, gGpu->color_desc, gGpu->depth,
+                              gGpu->depth_srv, gGpu->depth_desc};
+        if (!copy_inputs(device, ctx, back_buffer.Get(), frame->texture(), copies, pip)) {
+            if (profiler)
+                profiler->end(ctx);
+            note("weather: unsupported back buffer or depth format");
             return;
         }
-        profiler.mark(ctx);
+        if (profiler)
+            profiler->mark(ctx);
 
         std::array<depth::ProjectionBuffer, env::GpuViewBuilderDX11::kMaxCandidates> buffers{};
         const std::size_t count = frame->calibration(buffers.data(), buffers.size());
@@ -2304,26 +2451,36 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         }
 
         Gpu& gpu = *gGpu;
+        // This view's input copies.
+        ID3D11Texture2D* const color_tex = copies.color.Get();
+        ID3D11ShaderResourceView* const color_srv = copies.color_srv.Get();
+        ID3D11ShaderResourceView* const depth_srv = copies.depth_srv.Get();
         std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> plumes{};
         const env::FluidGridInfo plume_mg = gpu.solver.map_grid_info();
         const uint32_t plume_count =
             draw_plumes ? take_emitters(plumes, gpu.solver.has_grid() ? &plume_mg : nullptr) : 0u;
         env::EnvCamera camera{};
-        camera.width = gpu.color_desc.Width;
-        camera.height = gpu.color_desc.Height;
+        camera.width = copies.color_desc.Width;
+        camera.height = copies.color_desc.Height;
         camera.reversed_z = true;
         camera.gpu_view =
             gpu.view.build(ctx, candidates.data(), sizes.data(), used, frame->width, frame->height);
-        profiler.mark(ctx);
+        if (profiler)
+            profiler->mark(ctx);
         if (!camera.gpu_view) {
-            profiler.end(ctx);
+            if (profiler)
+                profiler->end(ctx);
             return;
         }
 
         // The sky swap goes first: the weather's haze, flakes and the fog layer then draw over
         // the new sky, and puddles reflect it.
         bool sky_drawn = false;
-        if (draw_atmo && ensure_sky(gpu, ctx, *atmo, recording)) {
+        // A frozen view draws the sky the main viewport has uploaded, never loads one.
+        const bool sky_ready =
+            draw_atmo && (pip ? (atmo->sky_on() && !gpu.sky_key.empty() && gpu.atmo.has_sky())
+                              : ensure_sky(gpu, ctx, *atmo, recording));
+        if (sky_ready) {
             D3D11_RENDER_TARGET_VIEW_DESC rd{};
             target->GetDesc(&rd);
             atmosphere::SkyParams sky;
@@ -2331,16 +2488,23 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             sky.exposure = atmo->sky_exposure;
             std::memcpy(sky.tint, atmo->sky_tint, sizeof(sky.tint));
             sky.encode_srgb = atmosphere::format_needs_encode(rd.Format);
-            sky_drawn = gpu.atmo.render_sky(ctx, gpu.depth_srv.Get(), target, camera, sky);
+            sky_drawn = gpu.atmo.render_sky(ctx, depth_srv, target, camera, sky);
         }
+        const auto refresh_color_after_sky = [&] {
+            if (!sky_drawn)
+                return;
+            ComPtr<ID3D11Resource> target_res;
+            if (target)
+                target->GetResource(&target_res);
+            ctx->CopyResource(color_tex, target_res ? target_res.Get() : back_buffer.Get());
+        };
         if (!draw_weather) {
             if (draw_wet || plume_count) {
                 // Wet ground or Stage plumes with Weather Off: draw puddles, ripples,
                 // splashes and plumes in calm air, without stepping the fluid or drawing
                 // precipitation.
-                if (sky_drawn)
-                    ctx->CopyResource(gpu.color.Get(), back_buffer.Get());
-                const bool exporting = recording && video::wants_fixed_step();
+                refresh_color_after_sky();
+                const bool exporting = !pip && recording && video::wants_fixed_step();
                 env::EnvRenderParams wet_render{};
                 wet_render.preset = env::AtmospherePreset::Off;
                 wet_render.intensity = 0.0f;
@@ -2350,7 +2514,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 wet_render.enable_emitter_plumes = plume_count > 0;
                 wet_render.standalone_plumes = plume_count > 0;
                 wet_render.wet_ground = draw_wet ? wet_amount : 0.0f;
-                wet_render.march_steps = exporting ? 128 : 64;
+                wet_render.march_steps = pip ? 32 : (exporting ? 128 : 64);
                 // Plumes drift on the replay clock, or on the wall clock with no replay.
                 double drift_time = std::max(0.0, time);
                 if (plume_count && time < 0.0)
@@ -2363,9 +2527,11 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 wet_render.hero_kickup = true;
                 wet_render.high_quality = !settings || settings->quality == weather::Quality::High;
                 // Wet ground alone keeps its full-size pass; plumes march like the weather.
-                wet_render.allow_half_res = plume_count > 0 && !exporting;
+                wet_render.allow_half_res = plume_count > 0 && !exporting && !pip;
                 wet_render.puddle_reflections =
                     plate == video::Plate::Unspecified || plate == video::Plate::Color;
+                // The Effects plates' black / white difference must not see the scene colour.
+                wet_render.allow_color_guided_edge = !effects_plate;
                 {
                     std::lock_guard<std::mutex> lock(gHeroesMutex);
                     if (time >= 0.0 && gHeroes.time == time) {
@@ -2378,11 +2544,12 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                     }
                 }
                 if (time >= 0.0) {
-                    ensure_trails(gpu, ctx, time, 6.0 * 60.0 + 1.0);
+                    if (!pip)
+                        ensure_trails(gpu, ctx, time, 6.0 * 60.0 + 1.0);
                     wet_render.trails_through = static_cast<float>(
                         std::floor(time / weather::trails::kStep) * weather::trails::kStep);
                 }
-                gpu.env.render(ctx, gpu.color_srv.Get(), gpu.depth_srv.Get(), target, camera,
+                gpu.env.render(ctx, color_srv, depth_srv, target, camera,
                                wet_render, gpu.solver, plume_count ? plumes.data() : nullptr,
                                plume_count);
             }
@@ -2403,9 +2570,10 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                     fog.grid_inv_span[1] =
                         mg.height && mg.cell_units > 0.0f ? 1.0f / (float(mg.height) * mg.cell_units) : 0.0f;
                 }
-                gpu.atmo.render_fog(ctx, gpu.depth_srv.Get(), target, camera, fog);
+                gpu.atmo.render_fog(ctx, depth_srv, target, camera, fog);
             }
-            profiler.end(ctx);
+            if (profiler)
+                profiler->end(ctx);
             char text[160];
             if (draw_wet)
                 std::snprintf(text, sizeof(text), "wet ground on: %.0f%%, output %ux%u",
@@ -2417,11 +2585,10 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 std::snprintf(text, sizeof(text), "atmosphere on: sky %s, fog %.0f%%, output %ux%u",
                               sky_drawn ? "swapped" : (atmo->sky_on() ? "loading" : "map"),
                               atmo->fog_alpha * 100.0f, camera.width, camera.height);
-            set_status(text);
+            note(text);
             return;
         }
-        if (sky_drawn)
-            ctx->CopyResource(gpu.color.Get(), back_buffer.Get()); // the weather reads the new sky
+        refresh_color_after_sky(); // the weather reads the new sky
         weather::Resolved resolved = weather::resolve(*settings);
         if (draw_atmo && atmo->fog_on()) {
             std::memcpy(resolved.render.fog_tint, atmo->fog_color, sizeof(resolved.render.fog_tint));
@@ -2462,7 +2629,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 resolved.render.hero_count = n;
             }
         }
-        if (resolved.render.enable_coating) {
+        if (resolved.render.enable_coating && !pip) {
             ensure_drift(gpu, *settings);
             if (gpu.reach_grid != gpu.grid_cpu.get() && gpu.grid_cpu) {
                 // The enclosure's farthest tap is 60 u out (EnclosureDir).
@@ -2474,17 +2641,21 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             }
         }
         // A track is filled in six fill-in times after it was walked (kTrailFade).
-        ensure_trails(gpu, ctx, time, 6.0 * resolved.render.trail_fill_seconds + 1.0);
+        if (!pip)
+            ensure_trails(gpu, ctx, time, 6.0 * resolved.render.trail_fill_seconds + 1.0);
         static uint32_t logged_heroes = ~0u;
-        if (body_count != logged_heroes) {
+        if (!pip && body_count != logged_heroes) {
             logged_heroes = body_count;
             char text[64];
             std::snprintf(text, sizeof(text), "weather: hero wakes from %u heroes", body_count);
-            set_status(text);
+            note(text);
         }
-        gpu.solver.step_replay_time(ctx, time, resolved.fluid, bodies.data(), body_count,
-                                    plume_count ? plumes.data() : nullptr, plume_count, start);
-        profiler.mark(ctx);
+        // A frozen view reads the wind as the main viewport last stepped it.
+        if (!pip)
+            gpu.solver.step_replay_time(ctx, time, resolved.fluid, bodies.data(), body_count,
+                                        plume_count ? plumes.data() : nullptr, plume_count, start);
+        if (profiler)
+            profiler->mark(ctx);
         resolved.render.sim_time = static_cast<float>(time);
         resolved.render.shot_start_time = static_cast<float>(start);
         resolved.render.trails_through = static_cast<float>(
@@ -2503,25 +2674,30 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         // Fixed-step exports are not real time: march with twice the step budget.
         const auto recorder = video::status().state;
         const bool exporting =
-            (recorder == video::State::starting || recorder == video::State::recording) &&
+            !pip && (recorder == video::State::starting || recorder == video::State::recording) &&
             video::wants_fixed_step();
         const bool high_quality = settings->quality == weather::Quality::High;
-        resolved.render.march_steps = exporting ? 128 : 64;
-        resolved.render.allow_half_res = !exporting; // exports always march at full size
+        resolved.render.march_steps = pip ? 32 : (exporting ? 128 : 64);
+        // Exports always march at full size; so does a small frozen preview (its own size
+        // never reallocates the main viewport's half-resolution target).
+        resolved.render.allow_half_res = !exporting && !pip;
         resolved.render.high_quality = high_quality;
         resolved.precipitation.high_quality = high_quality;
         // Puddles mirror the frame only in the full-colour picture; the World and Effects
         // plates keep the sky's sheen, so no plate carries another plate's content.
         resolved.render.puddle_reflections =
             plate == video::Plate::Unspecified || plate == video::Plate::Color;
+        // The Effects plates' black / white difference must not see the scene colour.
+        resolved.render.allow_color_guided_edge = !effects_plate;
         resolved.render.enable_emitter_plumes = plume_count > 0;
         resolved.render.standalone_plumes = plume_count > 0;
-        gpu.env.render(ctx, gpu.color_srv.Get(), gpu.depth_srv.Get(), target, camera,
+        gpu.env.render(ctx, color_srv, depth_srv, target, camera,
                        resolved.render, gpu.solver, plume_count ? plumes.data() : nullptr,
                        plume_count);
-        profiler.mark(ctx);
-        gpu.precip.render(ctx, gpu.depth_srv.Get(), target, camera, resolved.precipitation,
-                          gpu.solver, gpu.color_srv.Get());
+        if (profiler)
+            profiler->mark(ctx);
+        gpu.precip.render(ctx, depth_srv, target, camera, resolved.precipitation,
+                          gpu.solver, color_srv);
         if (draw_atmo && atmo->fog_on()) {
             atmosphere::FogParams fog;
             std::memcpy(fog.color, atmo->fog_color, sizeof(fog.color));
@@ -2539,19 +2715,22 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 fog.grid_inv_span[1] =
                     mg.height && mg.cell_units > 0.0f ? 1.0f / (float(mg.height) * mg.cell_units) : 0.0f;
             }
-            gpu.atmo.render_fog(ctx, gpu.depth_srv.Get(), target, camera, fog);
+            gpu.atmo.render_fog(ctx, depth_srv, target, camera, fog);
         }
-        profiler.mark(ctx);
-        profiler.end(ctx);
-        maybe_snapshot(device, ctx, back_buffer.Get(), block->sequence);
+        if (profiler)
+            profiler->mark(ctx);
+        if (profiler)
+            profiler->end(ctx);
+        if (!pip)
+            maybe_snapshot(device, ctx, back_buffer.Get(), block->sequence);
         char text[160];
         std::snprintf(text, sizeof(text),
                       "weather on: %u view candidates of %zu, scene %ux%u, output %ux%u, map %s",
                       used, count, frame->width, frame->height, camera.width, camera.height,
                       gpu.grid_map.c_str());
-        set_status(text);
+        note(text);
     } catch (...) {
-        set_status("weather: render failed");
+        note("weather: render failed");
     }
 }
 

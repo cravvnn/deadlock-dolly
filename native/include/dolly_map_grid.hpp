@@ -109,7 +109,8 @@ bool bake_map_grid_from_vpk(const std::filesystem::path& vpk_path, const BakeOpt
                             MapGrid& out_grid, BakeStats* out_stats = nullptr,
                             std::string* out_error = nullptr);
 
-// Saves/loads compact `.dmapgrid` binary cache files.
+// Saves/loads compact `.dmapgrid` binary cache files. A save writes `<path>.<pid>.tmp` and
+// moves it over `path`, so a reader never sees a partly written file.
 bool save_map_grid_cache(const std::filesystem::path& cache_path, const MapGrid& grid,
                          uint64_t source_fingerprint, std::string* out_error = nullptr);
 
@@ -133,8 +134,18 @@ float cover_above(const MapGrid& grid, float x, float y, float z) noexcept;
 // beside a wall bank up. `wind_x, wind_y` is the direction the wind blows toward (any
 // length); `wind_strength` 0..1 fades the wind's shaping in (0 = no lee or scour, only the
 // wall banks). Returns `out_n` x `out_n` values in 0..2, row-major like the grid.
+// Rows are baked on up to `threads` threads (0: the hardware's, at most 8); the values do not
+// depend on how many.
 std::vector<float> bake_drift_potential(const MapGrid& grid, float wind_x, float wind_y,
-                                        float wind_strength, uint32_t out_n);
+                                        float wind_strength, uint32_t out_n,
+                                        unsigned threads = 0);
+
+// Keeps the floors of `floors` (width x height columns) that a nav-mesh floor in
+// `nav_floors` lies near, and adds nav floors no floor covers (the bake's last pass). Rows
+// run on up to `threads` threads (0: the hardware's, at most 8) with identical results.
+void refine_floors_with_nav(std::vector<std::array<float, kFloorLayers>>& floors,
+                            const std::vector<std::array<float, kFloorLayers>>& nav_floors,
+                            uint32_t width, uint32_t height, float cell, unsigned threads = 0);
 
 // 1 for every cell with a wall (solid cell) within `reach_units` of it, with a margin of a
 // few cells for bilinear lookups and the point's place inside its cell; 0 elsewhere.

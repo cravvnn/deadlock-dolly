@@ -270,7 +270,9 @@ def build_native(root: Path = ROOT) -> dict:
         ctest += ["-E", "^(" + "|".join(skipped_tests) + ")$"]
     commands = [
         ["cmake", "-S", str(native), "-B", str(build), "-G", "Visual Studio 17 2022",
-         "-A", "x64", "-DBUILD_TESTING=ON"],
+         "-A", "x64", "-DBUILD_TESTING=ON",
+         # The weather shader generator runs on this interpreter, not whatever is on PATH.
+         f"-DPython3_EXECUTABLE={sys.executable}"],
         ["cmake", "--build", str(build), "--config", "Release", "--parallel", str(jobs),
          "--", "/nodeReuse:false"],
     ]

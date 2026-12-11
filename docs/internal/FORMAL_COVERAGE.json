@@ -1,27 +1,27 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 537,
+  "accounted_units": 546,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 5,
-    "no independent lifecycle": 73,
+    "no independent lifecycle": 79,
     "stateful partial/open": 136,
     "generated data/schema": 12,
     "pure/stateless atomic sidecar persistence": 2,
     "child-job contract open": 65,
-    "native owner/delegated contract open": 213,
-    "offline-tool scope": 31
+    "native owner/delegated contract open": 215,
+    "offline-tool scope": 32
   },
   "families": {
     "L05": 88,
     "L03": 30,
-    "value": 71,
+    "value": 77,
     "generated": 12,
-    "L01": 149,
+    "L01": 151,
     "L02": 60,
     "L04": 82,
-    "L06": 31
+    "L06": 32
   },
   "backlog": {
     "L01": {
@@ -9427,7 +9427,7 @@
     },
     {
       "path": "native/include/dolly_atmosphere_dx11.hpp",
-      "sha256": "32ff5325f7349bae6028e63b7f410ba73577a6e6e3f9e6ba446ce306a50ad122",
+      "sha256": "ee9986497d6725c632577d8eeea41819a8196cd65f2e693e007971846c73dae7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9440,7 +9440,9 @@
       ],
       "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
       "full_formal_signoff": false,
-      "reconciliation_20261204atmosphere": "added. 2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model."
+      "reconciliation_20261204atmosphere": "added. 2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model.",
+      "source_structure": {}
     },
     {
       "path": "native/include/dolly_attach.hpp",
@@ -10008,7 +10010,7 @@
     },
     {
       "path": "native/include/dolly_env_render_dx11.hpp",
-      "sha256": "db569d774d70c64ae676035327084aec391bc15123cb63bcd194c8fcb824f96f",
+      "sha256": "f6c5b934d77222359742b8a237e8cac13850daa476a36061654489c0c144c044",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10027,7 +10029,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123weather": "2026-11-23 weather branch: added. DX11 volumetric atmosphere raymarch and surface coating.",
-      "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model."
+      "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_flight.hpp",
@@ -10171,7 +10174,7 @@
     },
     {
       "path": "native/include/dolly_lens_rain_dx11.hpp",
-      "sha256": "d9558990e1805d36125f3ff41375ea12e8f2962b5771de1e3b957530be70571c",
+      "sha256": "cb9d123606771f1945963519934b5cb29b375d77d0537d57660c26abe9bba870",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10193,7 +10196,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261124lensrain": "2026-11-24 lens rain: added. Lens rain owner: editor block (worker), rendered camera and replay clock (view thread), Present-thread simulation and pass after the weather; GPU resources released with the overlay device. Draws on the Color and World plates only."
+      "reconciliation_20261124lensrain": "2026-11-24 lens rain: added. Lens rain owner: editor block (worker), rendered camera and replay clock (view thread), Present-thread simulation and pass after the weather; GPU resources released with the overlay device. Draws on the Color and World plates only.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_lens_rain_runtime.hpp",
@@ -10269,7 +10273,7 @@
     },
     {
       "path": "native/include/dolly_map_grid.hpp",
-      "sha256": "757465518031fcb367191b9484f1f637fd4adfee7355fbaa1afd348633db6e43",
+      "sha256": "88055646c43424d9f6b49889080f28dcc00659f7b72a3b8a2cd64b75691e0464",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10288,7 +10292,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Map collision baker (VPK, KV3 physics, nav) and .dmapgrid cache; the weather runtime bakes the replay's map on a background thread."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Map collision baker (VPK, KV3 physics, nav) and .dmapgrid cache; the weather runtime bakes the replay's map on a background thread.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_media.hpp",
@@ -10834,7 +10839,7 @@
     },
     {
       "path": "native/include/dolly_precip_dx11.hpp",
-      "sha256": "c72cc579ce51b31d03cfa80322bcb3413fbcb354eaa02c5e5442097ae76e33d0",
+      "sha256": "d8fcee83d13bcd5ec2aa5fb0a6ef416f834374eaabeb3ac1df92099f3e5181be",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10853,7 +10858,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Wind-driven DX11 precipitation; stateless per frame."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Wind-driven DX11 precipitation; stateless per frame.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_prop_runtime.hpp",
@@ -11397,6 +11403,33 @@
       "reconciliation_20261130scrub": "2026-11-30: added. Pure scrub math (value mapping, modifier rates, snap steps, click-vs-drag, re-anchoring); no lifecycle state."
     },
     {
+      "path": "native/include/dolly_shader_cache.hpp",
+      "sha256": "dba86859d30da17f8b9ea7f4d4fedfb9f1a378cae98c9ee16390c4ed76456f2a",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/weather_shader_cache_tests.cpp",
+        "native/tests/wind_fluid_warp_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "cstddef",
+          "cstdint",
+          "filesystem",
+          "memory",
+          "string",
+          "vector"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "native/include/dolly_shot_timing.hpp",
       "sha256": "d70a388585ca3d73848c7eb432626266b141a2878dcbbfa4153982d2490dba91",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -11802,7 +11835,7 @@
     },
     {
       "path": "native/include/dolly_weather_runtime.hpp",
-      "sha256": "bf0786ce7a604275c69a3ea5dd45fcae03adf38dd70996ef183702341de57c65",
+      "sha256": "92ee570b884a25f083df7f4462856df22151ee1f59ab3f82f4c31aec21a86b99",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11814,6 +11847,7 @@
       "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
       "source_structure": {
         "includes": [
+          "dolly_atmosphere.hpp",
           "dolly_weather_state.hpp",
           "cstddef",
           "cstdint",
@@ -11824,7 +11858,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261123weather": "2026-11-23 weather branch: added. Live weather owner: editor block (worker), replay clock (view thread), background map bake, Present-thread pass; GPU resources released with the overlay device.",
       "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock).",
-      "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model."
+      "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_weather_state.hpp",
@@ -11858,7 +11893,7 @@
     },
     {
       "path": "native/include/dolly_weather_view_dx11.hpp",
-      "sha256": "5d2436a364ba3cb871bee4207002d5b11be6efbc7b15bf02ae74478cee0f182e",
+      "sha256": "98ddba78e638321e437c04419fbefe3eb5e1b2683b6e745b2322d70980dc85a5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11877,11 +11912,12 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. GPU selection of the frame's per-view constants into a camera for the weather passes."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. GPU selection of the frame's per-view constants into a camera for the weather passes.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/include/dolly_wind_fluid_dx11.hpp",
-      "sha256": "2f5dbd2a9c570342f0d134b5ec6c5d9ef9e5be1f330b01c1167da281056ac579",
+      "sha256": "9624b5efe6737a45e5de88904b881ae72483bac019441bc10a8d9febba7e84cd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11901,7 +11937,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. DX11 compute wind-fluid solver, stepped from the replay clock."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. DX11 compute wind-fluid solver, stepped from the replay clock.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/replay_index/Program.cs",
@@ -13110,6 +13147,152 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/shaders/dolly_atmosphere.hlsl",
+      "sha256": "e25eef49f860fb4d40147a507a627bb95e2c8a5991ef30999dde8531385b57cb",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "GPU shader source compiled at build time into embedded DXBC (and at run time only for requests not embedded); no host-side state or lifecycle of its own. Pixel output is checked by the owning renderer's WARP tests, not by TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/atmosphere_warp_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "entry_points": [
+          "FogPS",
+          "FullscreenVS",
+          "SkyPS"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/shaders/dolly_env_render.hlsl",
+      "sha256": "08364d8c24e321dfa6f0ab4fab013ccd9c13a843121e877871b3d5a6df2f5744",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "GPU shader source compiled at build time into embedded DXBC (and at run time only for requests not embedded); no host-side state or lifecycle of its own. Pixel output is checked by the owning renderer's WARP tests, not by TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/wind_fluid_warp_tests.cpp",
+        "native/tests/weather_shader_cache_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "entry_points": [
+          "BakeSunCS",
+          "EnvCompositePS",
+          "EnvHalfPS",
+          "FullscreenVS",
+          "KickFarPS",
+          "KickPoolPS",
+          "TrailStampPS",
+          "TrailStampVS"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/shaders/dolly_lens_rain.hlsl",
+      "sha256": "9475bce39d25e95bf99a1e99face66fd5e9ea89591064663a1b24de7857cc263",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "GPU shader source compiled at build time into embedded DXBC (and at run time only for requests not embedded); no host-side state or lifecycle of its own. Pixel output is checked by the owning renderer's WARP tests, not by TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/lens_rain_warp_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "entry_points": [
+          "CompositePS",
+          "CompositeVS",
+          "WaterPS",
+          "WaterVS"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/shaders/dolly_precip.hlsl",
+      "sha256": "8a1c1131fb9c6fc2b9c214502e0ea2d96e41aed11ea9696dc9adef743cbd01a3",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "GPU shader source compiled at build time into embedded DXBC (and at run time only for requests not embedded); no host-side state or lifecycle of its own. Pixel output is checked by the owning renderer's WARP tests, not by TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/wind_fluid_warp_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "entry_points": [
+          "PrecipPS",
+          "PrecipVS"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/shaders/dolly_weather_view.hlsl",
+      "sha256": "8f700814bf29dc486d5440ed1adcd2ec5b9fdcc8a5621cbaf31edd29a8e13274",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "GPU shader source compiled at build time into embedded DXBC (and at run time only for requests not embedded); no host-side state or lifecycle of its own. Pixel output is checked by the owning renderer's WARP tests, not by TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/wind_fluid_warp_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "entry_points": [
+          "BuildViewCS"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
+    },
+    {
+      "path": "native/shaders/dolly_wind_fluid.hlsl",
+      "sha256": "376c5cbcc176015c048050d2a8e4fcaf4d2f99f079fa3caefaa5a9e2dedd0a07",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "GPU shader source compiled at build time into embedded DXBC (and at run time only for requests not embedded); no host-side state or lifecycle of its own. Pixel output is checked by the owning renderer's WARP tests, not by TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/wind_fluid_warp_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "entry_points": [
+          "Advect",
+          "Blend",
+          "Curl",
+          "Divergence",
+          "Force",
+          "Jacobi",
+          "Project"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "native/src/bridge_win.cpp",
       "sha256": "789ad3597a124cf9f00976840f8c6de3afecaee327fb9cea15040911f33e9b78",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -13338,7 +13521,7 @@
     },
     {
       "path": "native/src/dolly_atmosphere_dx11.cpp",
-      "sha256": "5feb5b484644291e94abfaf2a0792c5d7a570fc3225ec82d2a74c44c245fe06e",
+      "sha256": "8e1cf59b7d0a96e1e880e8760ca1af292cf679cb46de74f0f0064a1f2efb2a56",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13351,7 +13534,9 @@
       ],
       "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
       "full_formal_signoff": false,
-      "reconciliation_20261204atmosphere": "added. 2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model."
+      "reconciliation_20261204atmosphere": "added. 2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model.",
+      "source_structure": {}
     },
     {
       "path": "native/src/dolly_attach.cpp",
@@ -14137,7 +14322,7 @@
     },
     {
       "path": "native/src/dolly_env_render_dx11.cpp",
-      "sha256": "ffd14fc01d0006dbebe541db0eb1637f78da16b1c92153d1ccbc51835a80c6b9",
+      "sha256": "43941b059216f822bcacc01433f135ad31837ee68ac94374cf3fd5e280a0be83",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14148,9 +14333,9 @@
       "source_structure": {
         "includes": [
           "dolly_env_render_dx11.hpp",
+          "dolly_shader_cache.hpp",
           "windows.h",
           "d3d11.h",
-          "d3dcompiler.h",
           "wrl/client.h",
           "algorithm",
           "atomic",
@@ -14165,7 +14350,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123weather": "2026-11-23 weather branch: added. DX11 volumetric atmosphere raymarch and surface coating.",
-      "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model."
+      "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
@@ -14286,7 +14472,7 @@
     },
     {
       "path": "native/src/dolly_lens_rain_dx11.cpp",
-      "sha256": "fcd70cce2ed9de99d157d472abfff168fc07011baa0a8d06c6935bb6d7702b5c",
+      "sha256": "3854b45318f13d59dd177cdfb1aebcac9bd1d799f0872d915752c443f38c264c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14301,7 +14487,7 @@
       "source_structure": {
         "includes": [
           "dolly_lens_rain_dx11.hpp",
-          "d3dcompiler.h",
+          "dolly_shader_cache.hpp",
           "algorithm",
           "cmath",
           "cstring",
@@ -14310,7 +14496,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261124lensrain": "2026-11-24 lens rain: added. Lens rain owner: editor block (worker), rendered camera and replay clock (view thread), Present-thread simulation and pass after the weather; GPU resources released with the overlay device. Draws on the Color and World plates only."
+      "reconciliation_20261124lensrain": "2026-11-24 lens rain: added. Lens rain owner: editor block (worker), rendered camera and replay clock (view thread), Present-thread simulation and pass after the weather; GPU resources released with the overlay device. Draws on the Color and World plates only.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_lens_rain_runtime_win.cpp",
@@ -14385,7 +14572,7 @@
     },
     {
       "path": "native/src/dolly_map_grid.cpp",
-      "sha256": "79e58abe6a27ae68bd52bca89c0ef8df21e2f06326c48b314b7a2e2471b42a3b",
+      "sha256": "7fbfcc238ee765ef7842aec0f7773bf0c4fd13ae17b3a941e46358b64cb02785",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14409,6 +14596,7 @@
           "numeric",
           "stdexcept",
           "string",
+          "thread",
           "unordered_map",
           "utility",
           "vector",
@@ -14419,7 +14607,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123weather": "2026-11-23 weather branch: added. Map collision baker (VPK, KV3 physics, nav) and .dmapgrid cache; the weather runtime bakes the replay's map on a background thread.",
-      "reconciliation_20261130clips": "2026-11-30: the VPK / KV3 / resource decoders moved to dolly_source2_kv3.hpp, shared with the clip decoder; behaviour unchanged."
+      "reconciliation_20261130clips": "2026-11-30: the VPK / KV3 / resource decoders moved to dolly_source2_kv3.hpp, shared with the clip decoder; behaviour unchanged.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_media_win.cpp",
@@ -14958,7 +15147,7 @@
     },
     {
       "path": "native/src/dolly_precip_dx11.cpp",
-      "sha256": "b64a936be4f9488c1cefa937a87488ffa3ca6e13a3be90bba70eabae633d3b52",
+      "sha256": "e2df9d6930d6bdd563e41888a988f9f984a4e733677a203649cbfe993843a23f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14969,18 +15158,20 @@
       "source_structure": {
         "includes": [
           "dolly_precip_dx11.hpp",
+          "dolly_shader_cache.hpp",
           "windows.h",
           "d3d11.h",
-          "d3dcompiler.h",
           "wrl/client.h",
           "algorithm",
           "cmath",
-          "cstring"
+          "cstring",
+          "string"
         ],
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Wind-driven DX11 precipitation; stateless per frame."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Wind-driven DX11 precipitation; stateless per frame.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_prop_runtime.cpp",
@@ -16070,6 +16261,46 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/src/dolly_shader_cache_win.cpp",
+      "sha256": "0af932708d14837fc798b85ac3bb37ca4a70eaccdc67d5913f2965f388297f1b",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/weather_shader_cache_tests.cpp",
+        "native/tests/wind_fluid_warp_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_shader_cache.hpp",
+          "dolly_zstd_lz4.hpp",
+          "windows.h",
+          "bcrypt.h",
+          "d3d11.h",
+          "d3dcompiler.h",
+          "wrl/client.h",
+          "algorithm",
+          "array",
+          "atomic",
+          "condition_variable",
+          "cstring",
+          "map",
+          "mutex",
+          "set",
+          "thread",
+          "utility"
+        ],
+        "persistent_state_signals": [
+          "thread/lock"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
+    },
+    {
       "path": "native/src/dolly_shutter_dx11.cpp",
       "sha256": "93145612dfebfda09e48bfb8c94c7999da03e864e009919b2d8c3fc15f9270d7",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -16695,7 +16926,7 @@
     },
     {
       "path": "native/src/dolly_weather_runtime_win.cpp",
-      "sha256": "8df63b2af72cc08179b3cfce4e5974604fce26bf91f0685dfbdd85b0b05ab334",
+      "sha256": "254c6046c408595887430f01919349f7ea5ddda16e992a6b80818bed5ef96315",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16708,8 +16939,11 @@
       "source_structure": {
         "includes": [
           "dolly_weather_runtime.hpp",
+          "dolly_atmosphere_dx11.hpp",
           "dolly_depth_scene.hpp",
           "dolly_env_render_dx11.hpp",
+          "dolly_lens_rain_dx11.hpp",
+          "dolly_lens_rain_runtime.hpp",
           "dolly_map_grid.hpp",
           "dolly_precip_dx11.hpp",
           "dolly_seqlock_win.hpp",
@@ -16729,7 +16963,9 @@
           "cstdio",
           "cstring",
           "filesystem",
+          "fstream",
           "future",
+          "iterator",
           "limits",
           "memory",
           "mutex",
@@ -16745,7 +16981,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261123weather": "2026-11-23 weather branch: added. Live weather owner: editor block (worker), replay clock (view thread), background map bake, Present-thread pass; GPU resources released with the overlay device.",
       "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock).",
-      "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model."
+      "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_weather_state.cpp",
@@ -16775,7 +17012,7 @@
     },
     {
       "path": "native/src/dolly_weather_view_dx11.cpp",
-      "sha256": "e04c5ebf776e58237b798e01b530a649d4fbdf73296829f42be759bf5961c4a7",
+      "sha256": "b218ecee10912af2b6d47d28bf404406dd4e1f2705e7050f02a239e2e512a470",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16788,20 +17025,22 @@
       "source_structure": {
         "includes": [
           "dolly_weather_view_dx11.hpp",
+          "dolly_shader_cache.hpp",
           "windows.h",
           "d3d11.h",
-          "d3dcompiler.h",
           "wrl/client.h",
-          "algorithm"
+          "algorithm",
+          "string"
         ],
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. GPU selection of the frame's per-view constants into a camera for the weather passes."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. GPU selection of the frame's per-view constants into a camera for the weather passes.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_wind_fluid_dx11.cpp",
-      "sha256": "c183f82c650f97fdf9f7d3db678a40bbcf155d05fee3658ff64b64da92f59bfb",
+      "sha256": "f38e6d96f5d5b588b3a30dec320396e2d8050b099f360e9124493ff7dd5a48f6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16812,14 +17051,16 @@
       "source_structure": {
         "includes": [
           "dolly_wind_fluid_dx11.hpp",
+          "dolly_shader_cache.hpp",
           "windows.h",
           "d3d11.h",
-          "d3dcompiler.h",
           "wrl/client.h",
           "algorithm",
           "atomic",
           "cmath",
           "cstring",
+          "filesystem",
+          "thread",
           "memory",
           "mutex",
           "string",
@@ -16828,7 +17069,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. DX11 compute wind-fluid solver, stepped from the replay clock."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. DX11 compute wind-fluid solver, stepped from the replay clock.",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "native/src/dolly_zstd_lz4.hpp",
@@ -17237,7 +17479,7 @@
     },
     {
       "path": "tools/build_native.py",
-      "sha256": "4d0638e167877fc2305135d44e82ff89f83306e1a6945a4eb78e7f96b718ca5b",
+      "sha256": "01dacf58004d8308600fe2f21d4f54291cc94e9aa43ddf63f955d996b6b2c0c3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -17274,7 +17516,8 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123": "2026-11-23: build/release tooling hardening (2026-11-23 sweep, group b); see commit log"
+      "reconciliation_20261123": "2026-11-23: build/release tooling hardening (2026-11-23 sweep, group b); see commit log",
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "tools/build_replay_index.py",
@@ -17609,6 +17852,62 @@
       ],
       "test_reference_limits": "Unit tests covering golden manifest recording, ROI diff detection and geometry checks.",
       "full_formal_signoff": false
+    },
+    {
+      "path": "tools/compile_weather_shaders.py",
+      "sha256": "48993e08e3c7364007d5771ac5259706db32c4631f257d19b1008f2df7911217",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L06",
+      "disposition": "offline-tool scope",
+      "reason": "Invoked as a local tool/job; generated files/processes are checked by build/release owners. No claim of formal tool crash/network correctness.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/weather_shader_cache_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Build-time weather shader compiler.",
+        "classes": [
+          "Request",
+          "_D3DCompiler",
+          "Compiled"
+        ],
+        "functions": [
+          "shipped_requests",
+          "canonical_key",
+          "lz4_compress_block",
+          "_lz4_len",
+          "_lz4_emit_sequence",
+          "_lz4_emit_last",
+          "lz4_decompress_block",
+          "find_fxc",
+          "compile_fxc",
+          "c_bytes",
+          "write_if_changed",
+          "generate",
+          "main"
+        ],
+        "imports": [
+          "__future__",
+          "argparse",
+          "concurrent",
+          "ctypes",
+          "dataclasses",
+          "hashlib",
+          "os",
+          "pathlib",
+          "shutil",
+          "struct",
+          "subprocess",
+          "sys",
+          "tempfile"
+        ],
+        "persistent_state_signals": [
+          "file/process"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261210weathershaders": "2026-12-10 E-03 weather shader precompilation and colour-guided anti-halo: the weather HLSL moved out of the C++ raw strings into native/shaders/*.hlsl (LF, hashed into the cache key), compiled at build time by tools/compile_weather_shaders.py (fxc, D3DCompile fallback) into 37 stripped DXBC blobs embedded LZ4-packed in DollyNative.dll and served through dolly_shader_cache (SHA-256 canonical request keys, a %LOCALAPPDATA%\\DeadlockDolly\\cache\\shaders DXBC disk cache with atomic writes, header and payload validation and corrupt-entry recompiles, parallel precompile batches); EnvCompositePS (9), EnvHalfPS (4) and BakeSunCS (2) permutations selected per frame by select_env_shaders; colour-guided half-resolution rebuild on depth silhouettes and upscaled-depth rim correction, off on the Effects plates; weather_runtime::RenderOptions (freeze_simulation, source_color); map grid prep started with the editor block, gust noise cached and generated in parallel, atomic grid cache saves and row-parallel nav refine / drift bake. Native/Python tests only, no new TLA model."
     },
     {
       "path": "tools/confetti_offsets.py",
@@ -24030,7 +24329,7 @@
       "path": "native/include/dolly_atmosphere_dx11.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "32ff5325f7349bae6028e63b7f410ba73577a6e6e3f9e6ba446ce306a50ad122"
+      "sha256": "ee9986497d6725c632577d8eeea41819a8196cd65f2e693e007971846c73dae7"
     },
     {
       "path": "native/include/dolly_attach.hpp",
@@ -24161,7 +24460,7 @@
       "path": "native/include/dolly_env_render_dx11.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "db569d774d70c64ae676035327084aec391bc15123cb63bcd194c8fcb824f96f"
+      "sha256": "f6c5b934d77222359742b8a237e8cac13850daa476a36061654489c0c144c044"
     },
     {
       "path": "native/include/dolly_flight.hpp",
@@ -24203,7 +24502,7 @@
       "path": "native/include/dolly_lens_rain_dx11.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d9558990e1805d36125f3ff41375ea12e8f2962b5771de1e3b957530be70571c"
+      "sha256": "cb9d123606771f1945963519934b5cb29b375d77d0537d57660c26abe9bba870"
     },
     {
       "path": "native/include/dolly_lens_rain_runtime.hpp",
@@ -24227,7 +24526,7 @@
       "path": "native/include/dolly_map_grid.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "757465518031fcb367191b9484f1f637fd4adfee7355fbaa1afd348633db6e43"
+      "sha256": "88055646c43424d9f6b49889080f28dcc00659f7b72a3b8a2cd64b75691e0464"
     },
     {
       "path": "native/include/dolly_media.hpp",
@@ -24365,7 +24664,7 @@
       "path": "native/include/dolly_precip_dx11.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c72cc579ce51b31d03cfa80322bcb3413fbcb354eaa02c5e5442097ae76e33d0"
+      "sha256": "d8fcee83d13bcd5ec2aa5fb0a6ef416f834374eaabeb3ac1df92099f3e5181be"
     },
     {
       "path": "native/include/dolly_prop_runtime.hpp",
@@ -24494,6 +24793,12 @@
       "sha256": "89c07fa40f7a8bc987f92aad842550007fee9c88392741281fc865c04f38585c"
     },
     {
+      "path": "native/include/dolly_shader_cache.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "dba86859d30da17f8b9ea7f4d4fedfb9f1a378cae98c9ee16390c4ed76456f2a"
+    },
+    {
       "path": "native/include/dolly_shot_timing.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -24593,7 +24898,7 @@
       "path": "native/include/dolly_weather_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "bf0786ce7a604275c69a3ea5dd45fcae03adf38dd70996ef183702341de57c65"
+      "sha256": "92ee570b884a25f083df7f4462856df22151ee1f59ab3f82f4c31aec21a86b99"
     },
     {
       "path": "native/include/dolly_weather_state.hpp",
@@ -24605,13 +24910,13 @@
       "path": "native/include/dolly_weather_view_dx11.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5d2436a364ba3cb871bee4207002d5b11be6efbc7b15bf02ae74478cee0f182e"
+      "sha256": "98ddba78e638321e437c04419fbefe3eb5e1b2683b6e745b2322d70980dc85a5"
     },
     {
       "path": "native/include/dolly_wind_fluid_dx11.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "2f5dbd2a9c570342f0d134b5ec6c5d9ef9e5be1f330b01c1167da281056ac579"
+      "sha256": "9624b5efe6737a45e5de88904b881ae72483bac019441bc10a8d9febba7e84cd"
     },
     {
       "path": "native/profiles/deadlock-2026-09-09-complete.json",
@@ -25640,6 +25945,42 @@
       "sha256": "471f4ab8007fa622cc29785fcebeec3aa515871330e96c57a9c3a0ba0013eed4"
     },
     {
+      "path": "native/shaders/dolly_atmosphere.hlsl",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e25eef49f860fb4d40147a507a627bb95e2c8a5991ef30999dde8531385b57cb"
+    },
+    {
+      "path": "native/shaders/dolly_env_render.hlsl",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d0fdde0846d1e4a1a6e6fe81f4e87445e025347cb4c0a4df4429d833e7be37ce"
+    },
+    {
+      "path": "native/shaders/dolly_lens_rain.hlsl",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "9475bce39d25e95bf99a1e99face66fd5e9ea89591064663a1b24de7857cc263"
+    },
+    {
+      "path": "native/shaders/dolly_precip.hlsl",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8a1c1131fb9c6fc2b9c214502e0ea2d96e41aed11ea9696dc9adef743cbd01a3"
+    },
+    {
+      "path": "native/shaders/dolly_weather_view.hlsl",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8f700814bf29dc486d5440ed1adcd2ec5b9fdcc8a5621cbaf31edd29a8e13274"
+    },
+    {
+      "path": "native/shaders/dolly_wind_fluid.hlsl",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "376c5cbcc176015c048050d2a8e4fcaf4d2f99f079fa3caefaa5a9e2dedd0a07"
+    },
+    {
       "path": "native/src/BridgeCommandAdmission.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -25795,7 +26136,7 @@
       "path": "native/src/dolly_atmosphere_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5feb5b484644291e94abfaf2a0792c5d7a570fc3225ec82d2a74c44c245fe06e"
+      "sha256": "8e1cf59b7d0a96e1e880e8760ca1af292cf679cb46de74f0f0064a1f2efb2a56"
     },
     {
       "path": "native/src/dolly_attach.cpp",
@@ -25956,7 +26297,7 @@
       "path": "native/src/dolly_env_render_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ffd14fc01d0006dbebe541db0eb1637f78da16b1c92153d1ccbc51835a80c6b9"
+      "sha256": "43941b059216f822bcacc01433f135ad31837ee68ac94374cf3fd5e280a0be83"
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
@@ -25986,7 +26327,7 @@
       "path": "native/src/dolly_lens_rain_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "fcd70cce2ed9de99d157d472abfff168fc07011baa0a8d06c6935bb6d7702b5c"
+      "sha256": "3854b45318f13d59dd177cdfb1aebcac9bd1d799f0872d915752c443f38c264c"
     },
     {
       "path": "native/src/dolly_lens_rain_runtime_win.cpp",
@@ -26004,7 +26345,7 @@
       "path": "native/src/dolly_map_grid.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "79e58abe6a27ae68bd52bca89c0ef8df21e2f06326c48b314b7a2e2471b42a3b"
+      "sha256": "7411545f6d43c846fbd428b31e492ba070161228586572b1ead796c36e9fe316"
     },
     {
       "path": "native/src/dolly_media_win.cpp",
@@ -26099,7 +26440,7 @@
       "path": "native/src/dolly_precip_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b64a936be4f9488c1cefa937a87488ffa3ca6e13a3be90bba70eabae633d3b52"
+      "sha256": "e2df9d6930d6bdd563e41888a988f9f984a4e733677a203649cbfe993843a23f"
     },
     {
       "path": "native/src/dolly_prop_runtime.cpp",
@@ -26318,6 +26659,12 @@
       "sha256": "280909055eadaa5d285b6eefb785c57e2a2415300deb670657582e61ce0c011a"
     },
     {
+      "path": "native/src/dolly_shader_cache_win.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "0f30bfcc0d4ae77b1fe5c7b23324b0b1cb29f87ca9ea26358aa09d4dc9292c3a"
+    },
+    {
       "path": "native/src/dolly_shutter_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -26440,7 +26787,7 @@
       "path": "native/src/dolly_weather_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8df63b2af72cc08179b3cfce4e5974604fce26bf91f0685dfbdd85b0b05ab334"
+      "sha256": "f338e4f7d84190d85bceafa67a77d269e5a3fe1afecfd8d2055efc6053eaf7d2"
     },
     {
       "path": "native/src/dolly_weather_state.cpp",
@@ -26452,13 +26799,13 @@
       "path": "native/src/dolly_weather_view_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e04c5ebf776e58237b798e01b530a649d4fbdf73296829f42be759bf5961c4a7"
+      "sha256": "b218ecee10912af2b6d47d28bf404406dd4e1f2705e7050f02a239e2e512a470"
     },
     {
       "path": "native/src/dolly_wind_fluid_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c183f82c650f97fdf9f7d3db678a40bbcf155d05fee3658ff64b64da92f59bfb"
+      "sha256": "94c8432ccc88d9ceea1f19a6dddba04e48ac4e8ae158a9fbfb3133fc3d6781fe"
     },
     {
       "path": "native/src/dolly_zstd_lz4.hpp",
@@ -26931,6 +27278,11 @@
     },
     {
       "path": "native/tests/vnmclip_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/weather_shader_cache_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -28836,7 +29188,7 @@
       "path": "tools/build_native.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4d0638e167877fc2305135d44e82ff89f83306e1a6945a4eb78e7f96b718ca5b"
+      "sha256": "01dacf58004d8308600fe2f21d4f54291cc94e9aa43ddf63f955d996b6b2c0c3"
     },
     {
       "path": "tools/build_replay_index.py",
@@ -28897,6 +29249,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "9d3573e10b4d87f2c238c552dc9bbac759c93234135378727a9db0633dc910ec"
+    },
+    {
+      "path": "tools/compile_weather_shaders.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "679118eac779f1baf1a8a590bedfb56cedd130df37025d4458ce030d960dda5d"
     },
     {
       "path": "tools/confetti_offsets.py",
@@ -29033,11 +29391,11 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 662,
-    "implementation/tool": 523,
+    "metadata/configuration/documentation input": 663,
+    "implementation/tool": 532,
     "asset/compiled helper input": 30,
     "formal spec/interface": 169,
-    "test/support input": 191,
+    "test/support input": 192,
     "external dependency/resource": 220,
     "documentation": 1,
     "formal model / mutant suite": 3,

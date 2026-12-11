@@ -765,10 +765,57 @@ if(BUILD_TESTING)
 endif()
 
 if(WIN32)
+    # Weather-stack shaders: native/shaders/*.hlsl are the single source. At build time
+    # tools/compile_weather_shaders.py compiles every shipped entry point to stripped DXBC
+    # (fxc.exe, or d3dcompiler_47.dll) and embeds it; the generated files stay in the build
+    # tree. With embedding off only the sources are generated and every shader compiles at
+    # run time through dolly_shader_cache (which keeps a disk cache).
+    option(DOLLY_EMBED_WEATHER_SHADERS "Precompile weather HLSL shaders at build time" ON)
+    find_package(Python3 3.8 COMPONENTS Interpreter REQUIRED)
+    set(DOLLY_WEATHER_SHADER_GEN "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    set(DOLLY_WEATHER_HLSL
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_env_render.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_wind_fluid.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_precip.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_weather_view.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_atmosphere.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_lens_rain.hlsl")
+    set(DOLLY_WEATHER_SHADER_TOOL "${CMAKE_CURRENT_SOURCE_DIR}/../tools/compile_weather_shaders.py")
+    set(DOLLY_WEATHER_SHADER_ARGS)
+    set(DOLLY_WEATHER_EMBED_STAMP "${DOLLY_WEATHER_SHADER_GEN}/embed_mode.stamp")
+    if(NOT DOLLY_EMBED_WEATHER_SHADERS)
+        list(APPEND DOLLY_WEATHER_SHADER_ARGS --no-embed)
+    endif()
+    file(GENERATE OUTPUT "${DOLLY_WEATHER_EMBED_STAMP}"
+         CONTENT "embed=${DOLLY_EMBED_WEATHER_SHADERS}\n")
+    add_custom_command(
+        OUTPUT "${DOLLY_WEATHER_SHADER_GEN}/dolly_weather_hlsl_sources_generated.hpp"
+               "${DOLLY_WEATHER_SHADER_GEN}/dolly_weather_dxbc_generated.hpp"
+               "${DOLLY_WEATHER_SHADER_GEN}/dolly_weather_dxbc_generated.cpp"
+        COMMAND "${Python3_EXECUTABLE}" "${DOLLY_WEATHER_SHADER_TOOL}"
+                --shaders "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+                --out "${DOLLY_WEATHER_SHADER_GEN}"
+                --obj "${CMAKE_CURRENT_BINARY_DIR}/shader_obj"
+                ${DOLLY_WEATHER_SHADER_ARGS}
+        DEPENDS ${DOLLY_WEATHER_HLSL} "${DOLLY_WEATHER_SHADER_TOOL}" "${DOLLY_WEATHER_EMBED_STAMP}"
+        COMMENT "Compiling the weather shaders"
+        VERBATIM)
+    add_library(dolly_weather_shaders STATIC
+                "${DOLLY_WEATHER_SHADER_GEN}/dolly_weather_dxbc_generated.cpp")
+    target_include_directories(dolly_weather_shaders PUBLIC include
+                               PRIVATE "${DOLLY_WEATHER_SHADER_GEN}")
+    add_library(dolly_shader_cache STATIC src/dolly_shader_cache_win.cpp)
+    target_include_directories(dolly_shader_cache PUBLIC include PRIVATE src)
+    target_link_libraries(dolly_shader_cache PUBLIC dolly_weather_shaders d3d11 d3dcompiler bcrypt)
+    if(MSVC)
+        target_compile_options(dolly_shader_cache PRIVATE /W4 /EHsc /permissive-)
+    endif()
+
     add_library(dolly_env_dx11 STATIC src/dolly_wind_fluid_dx11.cpp src/dolly_env_render_dx11.cpp
                                src/dolly_precip_dx11.cpp src/dolly_weather_view_dx11.cpp)
     target_include_directories(dolly_env_dx11 PUBLIC include)
-    target_link_libraries(dolly_env_dx11 PUBLIC dolly_map_grid d3d11 d3dcompiler)
+    target_link_libraries(dolly_env_dx11 PUBLIC dolly_map_grid dolly_shader_cache d3d11 d3dcompiler
+                          bcrypt)
     if(MSVC)
         target_compile_options(dolly_env_dx11 PRIVATE /W4 /EHsc /permissive-)
     endif()
@@ -784,7 +831,8 @@ if(WIN32)
 
     add_library(dolly_lens_rain_dx11 STATIC src/dolly_lens_rain_dx11.cpp)
     target_include_directories(dolly_lens_rain_dx11 PUBLIC include)
-    target_link_libraries(dolly_lens_rain_dx11 PUBLIC dolly_lens_rain d3d11 d3dcompiler)
+    target_link_libraries(dolly_lens_rain_dx11 PUBLIC dolly_lens_rain dolly_shader_cache d3d11
+                          d3dcompiler bcrypt)
     if(MSVC)
         target_compile_options(dolly_lens_rain_dx11 PRIVATE /W4 /EHsc /permissive-)
     endif()
@@ -835,8 +883,8 @@ if(WIN32)
 
     add_library(dolly_atmosphere_dx11 STATIC src/dolly_atmosphere_dx11.cpp)
     target_include_directories(dolly_atmosphere_dx11 PUBLIC include)
-    target_link_libraries(dolly_atmosphere_dx11 PUBLIC dolly_atmosphere d3d11 d3dcompiler
-        windowscodecs ole32)
+    target_link_libraries(dolly_atmosphere_dx11 PUBLIC dolly_atmosphere dolly_shader_cache d3d11
+        d3dcompiler bcrypt windowscodecs ole32)
     if(MSVC)
         target_compile_options(dolly_atmosphere_dx11 PRIVATE /W4 /EHsc /permissive-)
     endif()
@@ -848,5 +896,17 @@ if(WIN32)
         endif()
         add_test(NAME native_atmosphere_warp_tests COMMAND atmosphere_warp_tests)
         set_tests_properties(native_atmosphere_warp_tests PROPERTIES TIMEOUT 120)
+
+        # Shader cache keys, embedded blobs, the disk cache, permutation selection, the noise
+        # volume cache and the map grid's atomic save / parallel passes.
+        add_executable(weather_shader_cache_tests tests/weather_shader_cache_tests.cpp)
+        target_link_libraries(weather_shader_cache_tests PRIVATE dolly_env_dx11
+                              dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_map_grid
+                              dolly_shader_cache d3d11)
+        if(MSVC)
+            target_compile_options(weather_shader_cache_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_weather_shader_cache_tests COMMAND weather_shader_cache_tests)
+        set_tests_properties(native_weather_shader_cache_tests PROPERTIES TIMEOUT 60)
     endif()
 endif()

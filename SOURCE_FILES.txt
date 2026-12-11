@@ -3,6 +3,7 @@
 # Maintained source models and development-only checker.
 # Owned replay, helper and scratch publication models.
 # Stage Mode multi-user collaboration, native presence UI, TLA+ model, and Cloudflare DO relay.
+# Weather shaders: HLSL sources, build-time DXBC generator and the shader bytecode cache.
 .clang-format
 .gitattributes
 .github/CODEOWNERS
@@ -974,6 +975,7 @@ native/include/dolly_sandbox_catalog.hpp
 native/include/dolly_scene_sandbox.hpp
 native/include/dolly_scene_sandbox_runtime.hpp
 native/include/dolly_scrub_math.hpp
+native/include/dolly_shader_cache.hpp
 native/include/dolly_shot_timing.hpp
 native/include/dolly_shutter.hpp
 native/include/dolly_sound_capture.hpp
@@ -1188,6 +1190,12 @@ native/replay_tracks/go.mod
 native/replay_tracks/go.sum
 native/replay_tracks/main.go
 native/replay_tracks/main_test.go
+native/shaders/dolly_atmosphere.hlsl
+native/shaders/dolly_env_render.hlsl
+native/shaders/dolly_lens_rain.hlsl
+native/shaders/dolly_precip.hlsl
+native/shaders/dolly_weather_view.hlsl
+native/shaders/dolly_wind_fluid.hlsl
 native/src/BridgeCommandAdmission.cfg
 native/src/BridgeCommandAdmission.mutants.json
 native/src/BridgeCommandAdmission.tla
@@ -1306,6 +1314,7 @@ native/src/dolly_sandbox_scene_ui.cpp
 native/src/dolly_scene_sandbox.cpp
 native/src/dolly_scene_sandbox_runtime_win.cpp
 native/src/dolly_seqlock_win.hpp
+native/src/dolly_shader_cache_win.cpp
 native/src/dolly_shutter_dx11.cpp
 native/src/dolly_shutter_dx11.hpp
 native/src/dolly_sound_capture_win.cpp
@@ -1423,6 +1432,7 @@ native/tests/video_stalled_encoder_smoke.cpp
 native/tests/visualization_tests.cpp
 native/tests/vmdl_thumb_tests.cpp
 native/tests/vnmclip_tests.cpp
+native/tests/weather_shader_cache_tests.cpp
 native/tests/weather_state_tests.cpp
 native/tests/wind_fluid_warp_tests.cpp
 native/ui_override/panorama/README.md
@@ -1814,6 +1824,7 @@ tools/check_game_update.py
 tools/check_release_notes.py
 tools/check_tla.py
 tools/check_visual_regressions.py
+tools/compile_weather_shaders.py
 tools/confetti_offsets.py
 tools/derive_attach_fields.py
 tools/export_captured_audio.py

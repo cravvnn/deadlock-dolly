@@ -32,6 +32,9 @@ public:
                 const Simulator& simulator, const Settings& settings, PictureRect rect = {});
     void release();
     const char* last_error() const { return error_; }
+    // Brings the shaders' bytecode into the process cache (embedded at build time). Safe on
+    // any thread.
+    static void precompile() noexcept;
 
 private:
     template <typename T> using Ptr = Microsoft::WRL::ComPtr<T>;

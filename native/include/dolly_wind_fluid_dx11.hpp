@@ -106,7 +106,14 @@ struct ReplayFluidClock {
 };
 
 // Generates a seamless 3D Perlin-Worley noise volume (size^3, 0..255) for volumetric erosion.
+// The z slices are generated on a few threads; the bytes do not depend on how many.
 std::vector<uint8_t> generate_gust_noise_volume(int size = 64);
+// The 64^3 volume, once per process: from the disk cache
+// (dolly::shaders::disk_cache_directory()/gust_noise_64_v1.bin, accepted only when its
+// SHA-256 is gust_noise_64_sha256()) or generated (and then written there atomically).
+// nullptr only when out of memory.
+std::shared_ptr<const std::vector<uint8_t>> gust_noise_volume_64() noexcept;
+const uint8_t* gust_noise_64_sha256() noexcept;
 
 class WindFluidSolverDX11 {
 public:
@@ -118,9 +125,12 @@ public:
     bool initialize(ID3D11Device* device, std::string* out_error = nullptr);
     void shutdown();
 
-    // Compiles the shaders once per process; see EnvRendererDX11::precompile.
+    // Brings the shaders' bytecode into the process cache; see EnvRendererDX11::precompile.
     static void precompile() noexcept;
     static bool precompiled() noexcept;
+    // Builds the process's noise volume (gust_noise_volume_64) ahead of initialize(), so the
+    // render thread never generates it.
+    static void precompute_gust_noise() noexcept;
 
     // Uploads baked MapGrid textures (air_map, tops, street_z, floor_z[4]) and allocates
     // ping-pong fluid/pressure/scalar compute surfaces.

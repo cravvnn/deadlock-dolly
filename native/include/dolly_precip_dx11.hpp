@@ -67,8 +67,14 @@ public:
     PrecipitationRendererDX11(const PrecipitationRendererDX11&) = delete;
     PrecipitationRendererDX11& operator=(const PrecipitationRendererDX11&) = delete;
 
+    // Creates the shipped look's shaders (embedded at build time); the test looks 0..2 are
+    // created on the first render() that asks for one.
     bool initialize(ID3D11Device* device, std::string* out_error = nullptr);
     void shutdown();
+
+    // Brings the shipped look's bytecode into the process cache (see
+    // EnvRendererDX11::precompile). Safe on any thread.
+    static void precompile() noexcept;
 
     // Alpha-blends flakes over out_rtv (normally the atmosphere composite). Returns
     // false only for invalid input; an Off kind or zero rate draws nothing and
@@ -81,6 +87,7 @@ public:
     bool ready() const noexcept;
 
 private:
+    bool ensure_look(uint32_t look, std::string* out_error);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

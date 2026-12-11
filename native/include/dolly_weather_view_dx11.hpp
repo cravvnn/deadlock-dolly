@@ -32,6 +32,10 @@ public:
     bool initialize(ID3D11Device* device, std::string* out_error = nullptr);
     void shutdown();
 
+    // Brings the shader's bytecode into the process cache (embedded at build time). Safe on
+    // any thread.
+    static void precompile() noexcept;
+
     // Copies the candidates (each at least 464 bytes) and selects the view on the GPU.
     // Returns the StructuredBuffer SRV for EnvCamera::gpu_view, or null on bad input.
     // A frame with no valid candidate still returns the SRV; its view is marked

@@ -2601,6 +2601,335 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 7l) Compile-time specialization: each frame draws with the smallest EnvCompositePS /
+    //     EnvHalfPS / BakeSunCS permutation that covers it, and that frame must match the
+    //     superset shaders' (every feature compiled in) to within 1 / 255, at full and at
+    //     half resolution.
+    {
+        const auto max_diff = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+            int worst = 0;
+            for (size_t i = 0; i < a.size(); i += 4)
+                for (int c = 0; c < 3; ++c)
+                    worst = std::max(worst, std::abs(int(a[i + c]) - int(b[i + c])));
+            return worst;
+        };
+        struct PermCase {
+            const char* name;
+            dolly::weather::Preset preset;
+            bool off;
+            bool coating;
+            float wet;
+            uint32_t emitter_count;
+            bool standalone;
+        };
+        const PermCase perm_cases[] = {
+            {"wet ground only", dolly::weather::Preset::RainStorm, true, false, 0.6f, 0, false},
+            {"haze", dolly::weather::Preset::Sandstorm, false, false, 0.0f, 0, false},
+            {"haze + cover", dolly::weather::Preset::LightSnow, false, true, 0.0f, 0, false},
+            {"rain", dolly::weather::Preset::RainStorm, false, true, 0.0f, 0, false},
+            {"cover + wet", dolly::weather::Preset::LightSnow, false, true, 0.5f, 0, false},
+            {"scene plumes", dolly::weather::Preset::Sandstorm, true, false, 0.0f, 2, true},
+            {"haze + cover + plumes", dolly::weather::Preset::Sandstorm, false, true, 0.0f, 2, false},
+            {"rain + plumes", dolly::weather::Preset::RainStorm, false, true, 0.0f, 2, false},
+            {"everything", dolly::weather::Preset::LightSnow, false, true, 0.5f, 2, false},
+        };
+        bool covered[dolly::env::kEnvCompositePermutations] = {};
+        for (const PermCase& pc : perm_cases) {
+            dolly::weather::Resolved res =
+                dolly::weather::resolve(dolly::weather::preset_settings(pc.preset));
+            dolly::env::EnvRenderParams p = res.render;
+            p.sim_time = 10.6f;
+            if (pc.off) {
+                p.preset = dolly::env::AtmospherePreset::Off;
+                p.intensity = 0.0f;
+            }
+            p.enable_coating = pc.coating;
+            p.wet_ground = pc.wet;
+            p.standalone_plumes = pc.standalone;
+            p.enable_emitter_plumes = pc.emitter_count > 0;
+            p.density_scale = std::max(p.density_scale, 1.0f);
+            const dolly::env::EnvShaderSelection want =
+                dolly::env::select_env_shaders(p, pc.emitter_count, renderer.has_trails_gpu());
+            for (int half = 0; half < 2; ++half) {
+                p.half_res_above_pixels = half ? 0ull : dolly::env::EnvRenderParams{}.half_res_above_pixels;
+                CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam,
+                                      p, solver, emitters, pc.emitter_count));
+                const auto special = readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+                const dolly::env::EnvShaderSelection used = renderer.last_shader_selection();
+                CHECK(used.composite_index == want.composite_index &&
+                      used.half_index == want.half_index &&
+                      used.sun_bake_index == want.sun_bake_index &&
+                      used.needs_sun_bake == want.needs_sun_bake);
+                renderer.force_shader_selection(&dolly::env::kEnvSupersetSelection);
+                CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam,
+                                      p, solver, emitters, pc.emitter_count));
+                const auto superset = readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+                renderer.force_shader_selection(nullptr);
+                const int worst = max_diff(special, superset);
+                std::printf("WARP permutation %u/%u/%u (%s, %s resolution): max %d / 255 from the "
+                            "superset, %.2f / 255 from the clean scene\n",
+                            unsigned(used.composite_index), unsigned(used.half_index),
+                            unsigned(used.sun_bake_index), pc.name, half ? "half" : "full", worst,
+                            mean_abs_diff_rgb(scene_rgba, special));
+                CHECK(worst <= 1);
+                CHECK(mean_abs_diff_rgb(scene_rgba, special) > 0.2); // the feature really drew
+                if (used.composite_index < dolly::env::kEnvCompositePermutations)
+                    covered[used.composite_index] = true;
+            }
+        }
+        for (bool c : covered)
+            CHECK(c);
+        // Nothing to draw: the passthrough copies the scene.
+        rp.preset = dolly::env::AtmospherePreset::Off;
+        rp.standalone_plumes = false;
+        rp.wet_ground = 0.0f;
+        CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam, rp,
+                              solver, emitters, 2));
+        CHECK(renderer.last_shader_selection().composite_index == dolly::env::kEnvPassthrough);
+        CHECK(readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh) == scene_rgba);
+    }
+
+    // 7m) Colour-guided anti-halo edge splitting, on synthetic pictures with known edges.
+    {
+        const auto make_srv = [&](const void* data, uint32_t w, uint32_t h, DXGI_FORMAT format,
+                                  uint32_t pixel_bytes) {
+            D3D11_TEXTURE2D_DESC d = cdesc;
+            d.Width = w;
+            d.Height = h;
+            d.Format = format;
+            D3D11_SUBRESOURCE_DATA init{data, w * pixel_bytes, 0};
+            ComPtr<ID3D11Texture2D> tex;
+            ComPtr<ID3D11ShaderResourceView> srv;
+            CHECK(SUCCEEDED(device->CreateTexture2D(&d, &init, &tex)));
+            CHECK(SUCCEEDED(device->CreateShaderResourceView(tex.Get(), nullptr, &srv)));
+            return srv;
+        };
+        const auto colour_srv = [&](const std::vector<uint8_t>& rgba) {
+            return make_srv(rgba.data(), vw, vh, DXGI_FORMAT_R8G8B8A8_UNORM, 4);
+        };
+        const auto depth_srv_of = [&](const std::vector<float>& d, uint32_t w, uint32_t h) {
+            return make_srv(d.data(), w, h, DXGI_FORMAT_R32_FLOAT, 4);
+        };
+        // Sandstorm haze alone (no cover, no wet ground): the composite is then exactly
+        // scene * transmittance + in-scatter.
+        dolly::weather::Resolved res =
+            dolly::weather::resolve(dolly::weather::preset_settings(dolly::weather::Preset::Sandstorm));
+        dolly::env::EnvRenderParams hp = res.render;
+        hp.sim_time = 10.6f;
+        hp.enable_coating = false;
+        hp.wet_ground = 0.0f;
+        hp.hero_trails = false;
+        const uint64_t full_res_only = dolly::env::EnvRenderParams{}.half_res_above_pixels;
+        const auto draw = [&](ID3D11ShaderResourceView* colour, ID3D11ShaderResourceView* depth,
+                              bool guided, bool half) {
+            dolly::env::EnvRenderParams p = hp;
+            p.allow_color_guided_edge = guided;
+            p.half_res_above_pixels = half ? 0ull : full_res_only;
+            CHECK(renderer.render(ctx.Get(), colour, depth, out_rtv.Get(), cam, p, solver,
+                                  emitters, 0));
+            return readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+        };
+        const auto px_err = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, size_t i) {
+            int e = 0;
+            for (int c = 0; c < 3; ++c)
+                e += std::abs(int(a[i * 4 + c]) - int(b[i * 4 + c]));
+            return e / 3.0;
+        };
+        const auto set_rgba = [](std::vector<uint8_t>& img, size_t i, int r, int g, int b) {
+            img[i * 4 + 0] = uint8_t(r);
+            img[i * 4 + 1] = uint8_t(g);
+            img[i * 4 + 2] = uint8_t(b);
+            img[i * 4 + 3] = 255;
+        };
+        // Reversed-Z device depth for a distance along the view ray (near / distance).
+        const auto dev_depth = [&](float distance) { return cam.near_clip / distance; };
+
+        // 2b) A moderate depth step (6%, under the 8% that forces a full-resolution march)
+        //     between differently coloured halves, at half resolution: the colour guide may
+        //     only change pixels on the step, and there it must not be further from the
+        //     full-resolution frame than the depth-only rebuild.
+        {
+            const uint32_t edge_x = 321;
+            std::vector<uint8_t> rgba(frame_px * 4);
+            std::vector<float> depth(frame_px);
+            for (uint32_t y = 0; y < vh; ++y)
+                for (uint32_t x = 0; x < vw; ++x) {
+                    const size_t i = size_t(y) * vw + x;
+                    const bool fore = x < edge_x;
+                    const float dist = 900.0f + 0.4f * float(y);
+                    depth[i] = dev_depth(fore ? dist : dist * 1.06f);
+                    if (fore)
+                        set_rgba(rgba, i, 200, 60, 40);
+                    else
+                        set_rgba(rgba, i, 40, 90, 170);
+                }
+            const auto c = colour_srv(rgba);
+            const auto d = depth_srv_of(depth, vw, vh);
+            const auto ref = draw(c.Get(), d.Get(), true, false);
+            const auto guided = draw(c.Get(), d.Get(), true, true);
+            const auto legacy = draw(c.Get(), d.Get(), false, true);
+            double err_g = 0.0, err_l = 0.0;
+            size_t band = 0, off_band_changed = 0;
+            for (uint32_t y = 0; y < vh; ++y)
+                for (uint32_t x = 0; x < vw; ++x) {
+                    const size_t i = size_t(y) * vw + x;
+                    const bool on_step = x + 3 >= edge_x && x <= edge_x + 3;
+                    if (on_step) {
+                        err_g += px_err(guided, ref, i);
+                        err_l += px_err(legacy, ref, i);
+                        ++band;
+                    } else {
+                        off_band_changed += std::memcmp(&guided[i * 4], &legacy[i * 4], 4) != 0;
+                    }
+                }
+            err_g /= double(band);
+            err_l /= double(band);
+            std::printf("WARP anti-halo, 6%% depth step at half resolution: step error %.3f / 255 "
+                        "colour-guided, %.3f depth-only; %zu pixels off the step changed\n",
+                        err_g, err_l, off_band_changed);
+            CHECK(off_band_changed == 0);
+            CHECK(err_g <= err_l + 0.05);
+            CHECK(guided != ref || err_g == 0.0);
+            // No pixel lost its air to a degenerate rebuild (a NaN writes black).
+            for (size_t i = 0; i < frame_px; ++i)
+                CHECK(guided[i * 4] + guided[i * 4 + 1] + guided[i * 4 + 2] > 0);
+        }
+
+        // 2c) Half-size depth (upscaler): a crisp foreground box against a far wall or sky
+        //     whose odd edges miss the coarse depth grid, so half the box's silhouette gets
+        //     the background depth. Depth-only, the coarse depth paints a hazy halo around
+        //     the rim. Colour-guided, a rim pixel that shows the box takes the box's depth:
+        //     its air must come much closer to the native-depth frame.
+        for (const float bg_dist : {1600.0f, 0.0f}) {
+            const uint32_t x0 = 101, x1 = 301, y0 = 61, y1 = 241;
+            const uint32_t dw = vw / 2, dh = vh / 2;
+            std::vector<uint8_t> rgba(frame_px * 4);
+            std::vector<float> depth(frame_px), half_depth(size_t(dw) * dh);
+            const auto inside = [&](uint32_t x, uint32_t y) {
+                return x >= x0 && x < x1 && y >= y0 && y < y1;
+            };
+            for (uint32_t y = 0; y < vh; ++y)
+                for (uint32_t x = 0; x < vw; ++x) {
+                    const size_t i = size_t(y) * vw + x;
+                    const bool box = inside(x, y);
+                    depth[i] = box ? dev_depth(300.0f) : (bg_dist > 0.0f ? dev_depth(bg_dist) : 0.0f);
+                    if (box)
+                        set_rgba(rgba, i, 220, 40, 30);
+                    else
+                        set_rgba(rgba, i, 70, 90, 130);
+                }
+            for (uint32_t y = 0; y < dh; ++y)
+                for (uint32_t x = 0; x < dw; ++x)
+                    half_depth[size_t(y) * dw + x] = depth[size_t(y * 2) * vw + x * 2];
+            const auto c = colour_srv(rgba);
+            const auto d_full = depth_srv_of(depth, vw, vh);
+            const auto d_half = depth_srv_of(half_depth, dw, dh);
+            const auto ref = draw(c.Get(), d_full.Get(), true, false);
+            const auto guided = draw(c.Get(), d_half.Get(), true, false);
+            const auto legacy = draw(c.Get(), d_half.Get(), false, false);
+            double err_g = 0.0, err_l = 0.0;
+            size_t rim = 0, far_changed = 0;
+            for (uint32_t y = 0; y < vh; ++y)
+                for (uint32_t x = 0; x < vw; ++x) {
+                    const size_t i = size_t(y) * vw + x;
+                    const uint32_t hx = std::min(x / 2, dw - 1), hy = std::min(y / 2, dh - 1);
+                    const bool sampled_box = inside(hx * 2, hy * 2);
+                    if (inside(x, y) && !sampled_box) {
+                        err_g += px_err(guided, ref, i);
+                        err_l += px_err(legacy, ref, i);
+                        ++rim;
+                    }
+                    const bool near_edge = x + 4 >= x0 && x <= x1 + 4 && y + 4 >= y0 && y <= y1 + 4 &&
+                                           !(x >= x0 + 4 && x + 4 < x1 && y >= y0 + 4 && y + 4 < y1);
+                    if (!near_edge)
+                        far_changed += std::memcmp(&guided[i * 4], &legacy[i * 4], 4) != 0;
+                }
+            err_g /= double(std::max<size_t>(rim, 1));
+            err_l /= double(std::max<size_t>(rim, 1));
+            std::printf("WARP anti-halo, half-size depth (%s): %zu rim pixels, error %.2f / 255 "
+                        "colour-guided vs %.2f depth-only; %zu pixels away from the box changed\n",
+                        bg_dist > 0.0f ? "wall" : "sky", rim, err_g, err_l, far_changed);
+            CHECK(rim > 300);
+            CHECK(err_l > 4.0);
+            CHECK(err_g < 0.25 * err_l);
+            CHECK(far_changed == 0);
+        }
+
+        // 2d) A ramp (device depth affine across the screen, as on any plane) painted with
+        //     fine, high-contrast stripes: no silhouette anywhere, so the colour guide must
+        //     change nothing, at native or half-size depth and at either march resolution.
+        {
+            const uint32_t dw = vw / 2, dh = vh / 2;
+            std::vector<uint8_t> rgba(frame_px * 4);
+            std::vector<float> depth(frame_px), half_depth(size_t(dw) * dh);
+            const auto ramp = [&](float x, float y) {
+                return dev_depth(400.0f) * (1.0f - 0.0011f * y) + 2e-6f * x;
+            };
+            for (uint32_t y = 0; y < vh; ++y)
+                for (uint32_t x = 0; x < vw; ++x) {
+                    const size_t i = size_t(y) * vw + x;
+                    depth[i] = ramp(float(x), float(y));
+                    if (((x / 3) + (y / 5)) & 1)
+                        set_rgba(rgba, i, 235, 235, 225);
+                    else
+                        set_rgba(rgba, i, 25, 30, 35);
+                }
+            for (uint32_t y = 0; y < dh; ++y)
+                for (uint32_t x = 0; x < dw; ++x)
+                    half_depth[size_t(y) * dw + x] = ramp(float(x * 2), float(y * 2));
+            const auto c = colour_srv(rgba);
+            const auto d_full = depth_srv_of(depth, vw, vh);
+            const auto d_half = depth_srv_of(half_depth, dw, dh);
+            for (int k = 0; k < 4; ++k) {
+                ID3D11ShaderResourceView* d = (k & 1) ? d_half.Get() : d_full.Get();
+                const bool half = (k & 2) != 0;
+                CHECK(draw(c.Get(), d, true, half) == draw(c.Get(), d, false, half));
+            }
+            std::printf("WARP anti-halo, striped ramp: colour guide changes nothing\n");
+        }
+
+        // 2e) The Effects plates turn the guide off: their black / grey difference then gives
+        //     the same air for any picture, so a coloured frame is exactly
+        //     picture * transmittance + in-scatter, outlines included.
+        {
+            std::vector<uint8_t> black(frame_px * 4), grey(frame_px * 4), half_scene(frame_px * 4);
+            for (size_t i = 0; i < frame_px; ++i) {
+                set_rgba(black, i, 0, 0, 0);
+                set_rgba(grey, i, 128, 128, 128);
+                set_rgba(half_scene, i, scene_rgba[i * 4] / 2, scene_rgba[i * 4 + 1] / 2,
+                         scene_rgba[i * 4 + 2] / 2);
+            }
+            const auto b = colour_srv(black);
+            const auto g = colour_srv(grey);
+            const auto s = colour_srv(half_scene);
+            for (int half = 0; half < 2; ++half) {
+                const auto out_b = draw(b.Get(), depth_srv.Get(), false, half != 0);
+                const auto out_g = draw(g.Get(), depth_srv.Get(), false, half != 0);
+                const auto out_s = draw(s.Get(), depth_srv.Get(), false, half != 0);
+                double worst = 0.0;
+                size_t checked = 0;
+                for (size_t i = 0; i < frame_px; ++i) {
+                    bool clipped = false;
+                    for (int c = 0; c < 3; ++c)
+                        clipped |= out_g[i * 4 + c] == 255 || out_s[i * 4 + c] == 255;
+                    if (clipped)
+                        continue;
+                    ++checked;
+                    for (int c = 0; c < 3; ++c) {
+                        const double t = (out_g[i * 4 + c] - out_b[i * 4 + c]) / 128.0;
+                        const double want = half_scene[i * 4 + c] * t + out_b[i * 4 + c];
+                        worst = std::max(worst, std::abs(want - out_s[i * 4 + c]));
+                    }
+                }
+                std::printf("WARP Effects plates (%s resolution): air independent of the picture "
+                            "to %.2f / 255 over %zu pixels\n",
+                            half ? "half" : "full", worst, checked);
+                CHECK(checked > frame_px * 9 / 10);
+                CHECK(worst <= 2.6);
+            }
+        }
+    }
+
     // 8) Optionally export visual verification PNGs
     if (!out_dir.empty()) {
         std::error_code ec;

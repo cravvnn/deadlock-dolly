@@ -17,17 +17,20 @@
 
 #include "dolly_wind_fluid_dx11.hpp"
 
+#include "dolly_shader_cache.hpp"
+
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d11.h>
-#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <thread>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -102,394 +105,7 @@ inline float tiled_worley(float px, float py, float pz, int period, uint32_t see
 // Adapted from SourceMVM EnvironmentWindFluidShaders.h (MIT License) with
 // first-class support for up to 16 world-placed directional emitters.
 
-constexpr char kWindFluidHlsl[] = R"HLSL(
-#define BODIES 12
-#define EMITTERS 16
-
-struct EmitterGPU {
-    float4 posRadius;        // xyz world position, w core radius (u)
-    float4 dirSpeed;         // xyz normalized aim direction, w jet speed (u/s)
-    float4 colorDensity;     // rgb tint, w density injection rate
-    float4 coneHeightActive; // x coneCos, y heightMin, z heightMax, w activeWeight
-};
-
-cbuffer WindStep : register(b0) {
-    float4 stepInfo;       // x dt (s), y sim cell size (u), z sim time (s), w swirl strength
-    float4 windInfo;       // x steady windX (u/s), y steady windY (u/s), z front speed (u/s), w relax share
-    float4 gridInfo;       // xy sim grid min corner (world), zw sim grid cells (w, h)
-    float4 bodyInfo;       // x body count, y 1 = obstacle map bound, z carry decay, w emitter count
-    float4 styleInfo;      // x gust strength, y intensity, z map origin X, w map origin Y
-    float4 mapScaleInfo;   // x 1/mapSpanX, y 1/mapSpanY, z Blend fraction, w reserved
-    float4 bodies[BODIES];       // xy world pos, z radius, w active
-    float4 bodyVelocity[BODIES]; // xy velocity (u/s), zw unused
-    EmitterGPU emitters[EMITTERS];
-};
-
-Texture2D<float4> stateIn : register(t0);
-Texture2D<float> scalarIn : register(t1);
-Texture2D<float> pressureIn : register(t2);
-Texture2D<float> obstacleIn : register(t3); // R8_UNORM: >0.5 solid, 0..0.498 openness
-Texture2D<float4> stateNext : register(t4); // Blend only: the next tick's state
-RWTexture2D<float4> stateOut : register(u0);
-RWTexture2D<float> scalarOut : register(u1);
-SamplerState linearClamp : register(s0);
-
-int2 Cells() { return int2(gridInfo.zw); }
-bool Outside(int2 q) { return any(q < 0) || any(q >= Cells()); }
-int2 Inside(int2 q) { return clamp(q, int2(0, 0), Cells() - 1); }
-
-float2 CellWorld(int2 q) { return gridInfo.xy + (float2(q) + 0.5) * stepInfo.y; }
-
-float SampleAirMap(int2 q) {
-    float2 world = CellWorld(Inside(q));
-    float2 uv = (world - styleInfo.zw) * mapScaleInfo.xy;
-    if (any(uv < 0.0) || any(uv > 1.0)) return 127.0 / 255.0;
-    uint mw, mh;
-    obstacleIn.GetDimensions(mw, mh);
-    int2 mq = clamp(int2(floor(uv * float2(mw, mh))), int2(0, 0), int2(mw - 1, mh - 1));
-    return obstacleIn.Load(int3(mq, 0));
-}
-
-bool Solid(int2 q) {
-    return bodyInfo.y > 0.5 && SampleAirMap(q) > 0.5;
-}
-
-float Open(int2 q) {
-    if (bodyInfo.y <= 0.5) return 1.0;
-    float m = SampleAirMap(q);
-    return m > 0.5 ? 0.0 : saturate(m * 255.0 / 127.0);
-}
-
-float4 State(int2 q) { return stateIn.Load(int3(Inside(q), 0)); }
-float2 Velocity(int2 q) { return Solid(q) ? float2(0.0, 0.0) : State(q).xy; }
-float Scalar(int2 q) { return scalarIn.Load(int3(Inside(q), 0)); }
-
-float Hash(float2 p) {
-    p = frac(p * float2(0.1031, 0.1030));
-    p += dot(p, p.yx + 33.33);
-    return frac((p.x + p.y) * p.x);
-}
-
-float ValueNoise(float2 p) {
-    float2 a = floor(p), f = frac(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return lerp(lerp(Hash(a), Hash(a + float2(1.0, 0.0)), f.x),
-                lerp(Hash(a + float2(0.0, 1.0)), Hash(a + 1.0), f.x), f.y);
-}
-
-float2 CurlNoise(float2 p) {
-    float e = 0.5, n0 = ValueNoise(p);
-    return float2(ValueNoise(p + float2(0.0, e)) - n0, -(ValueNoise(p + float2(e, 0.0)) - n0)) / e;
-}
-
-float2 Hash2(float2 p) { return float2(Hash(p), Hash(p + 19.19)); }
-
-// Voronoi cell-edge FoamLace (F2 - F1 over two scales) for torn lifted sand/snow threads.
-float Lace(float2 p) {
-    float2 a = floor(p), f = p - a;
-    float f1 = 9.0, f2 = 9.0;
-    [unroll] for (int y = -1; y <= 1; ++y) {
-        [unroll] for (int x = -1; x <= 1; ++x) {
-            float2 o = float2(x, y);
-            float2 c = o + Hash2(a + o) * 0.85 + 0.075 - f;
-            float d = dot(c, c);
-            if (d < f1) { f2 = f1; f1 = d; }
-            else if (d < f2) { f2 = d; }
-        }
-    }
-    return 1.0 - smoothstep(0.02, 0.20, sqrt(f2) - sqrt(f1));
-}
-
-float FoamLace(float2 p) { return max(Lace(p), Lace(p * 2.3 + 5.1) * 0.7); }
-
-float Lifted(float2 world) {
-    float t = stepInfo.z;
-    float a = FoamLace(world / 100.0);
-    float b = FoamLace(world / 50.0 + t * float2(0.05, 0.10));
-    // The coarse lace torn by the drifting fine lace into threads.
-    float d = max(a - 0.5 * b, 0.0);
-    return d * d;
-}
-
-float2 Along() {
-    float s = length(windInfo.xy);
-    return s > 1.0 ? windInfo.xy / s : float2(1.0, 0.0);
-}
-
-float Front(float2 world) {
-    float2 d = Along();
-    float2 q = float2(dot(world, d) - stepInfo.z * windInfo.z, dot(world, float2(-d.y, d.x)));
-    float n = ValueNoise(q / float2(1100.0, 2800.0) + stepInfo.z * float2(0.0, 0.05)) * 0.65 +
-              ValueNoise(q / float2(380.0, 900.0) + 7.3 - stepInfo.z * float2(0.0, 0.09)) * 0.35;
-    return smoothstep(0.46, 0.76, n);
-}
-
-float Banks(float2 world) {
-    float2 d = Along(), n = float2(-d.y, d.x);
-    float2 q = float2(dot(world, d) - stepInfo.z * windInfo.z * 0.7, dot(world, n));
-    float b = ValueNoise(q / float2(620.0, 380.0) + float2(0.0, stepInfo.z * 0.03)) * 0.62 +
-              ValueNoise(q / float2(240.0, 150.0) + 5.3 - float2(0.0, stepInfo.z * 0.05)) * 0.38;
-    return smoothstep(0.40, 0.70, b);
-}
-
-float2 Target(float2 world) {
-    float baseSpeed = length(windInfo.xy);
-    float surge = (140.0 + baseSpeed) * 1.7 * styleInfo.x * (0.3 + 0.7 * Front(world));
-    return Along() * (baseSpeed + surge);
-}
-
-float Sheltered(int2 q) { return lerp(0.5, 1.0, Open(q)); }
-
-float EmitterWeight(EmitterGPU e, float2 world, out float2 jetDir) {
-    jetDir = float2(1.0, 0.0);
-    float aw = e.coneHeightActive.w;
-    if (aw <= 0.001) return 0.0;
-    float r = max(e.posRadius.w, 16.0);
-    float2 rel = world - e.posRadius.xy;
-    float d = length(rel);
-    if (d > r * 2.5) return 0.0;
-
-    float2 dxy = e.dirSpeed.xy;
-    float dlen = length(dxy);
-    if (dlen > 0.01) {
-        jetDir = dxy / dlen;
-    } else {
-        jetDir = d > 1.0 ? rel / d : float2(1.0, 0.0);
-    }
-
-    float radial = exp(-(d * d) / (r * r));
-    float core = 1.0 - smoothstep(r * 0.20, r * 0.60, d);
-    float coneCos = e.coneHeightActive.x;
-    float cone = 1.0;
-    if (coneCos > -0.95 && d > 1.0) {
-        float align = dot(rel / d, jetDir);
-        cone = smoothstep(coneCos - 0.18, coneCos + 0.18, align);
-    }
-    return max(core, radial * cone) * aw;
-}
-
-[numthreads(8, 8, 1)]
-void Curl(uint3 id : SV_DispatchThreadID) {
-    int2 q = int2(id.xy);
-    if (Outside(q)) return;
-    scalarOut[q] = (Velocity(q + int2(1, 0)).y - Velocity(q - int2(1, 0)).y -
-                    Velocity(q + int2(0, 1)).x + Velocity(q - int2(0, 1)).x) / (2.0 * stepInfo.y);
-}
-
-[numthreads(8, 8, 1)]
-void Force(uint3 id : SV_DispatchThreadID) {
-    int2 q = int2(id.xy);
-    if (Outside(q)) return;
-    if (Solid(q)) {
-        stateOut[q] = float4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
-
-    float dt = stepInfo.x;
-    float h = stepInfo.y;
-    float4 s = State(q);
-    float2 world = CellWorld(q);
-    float2 target = Target(world) * Sheltered(q);
-    float2 v = s.xy + (target - s.xy) * windInfo.w;
-
-    // Vorticity confinement
-    float2 slope = float2(abs(Scalar(q + int2(1, 0))) - abs(Scalar(q - int2(1, 0))),
-                          abs(Scalar(q + int2(0, 1))) - abs(Scalar(q - int2(0, 1))));
-    float steep = length(slope);
-    if (steep > 1e-5) {
-        v += float2(slope.y, -slope.x) / steep * Scalar(q) * h * stepInfo.w * dt;
-    }
-
-    // Multi-scale divergence-free turbulence scaled by air speed
-    float spd = length(v);
-    v += (CurlNoise(world * 0.0045 + stepInfo.z * float2(0.11, -0.08)) * 1.6 +
-          CurlNoise(world * 0.013 + 4.7 - stepInfo.z * float2(0.19, 0.15)) +
-          CurlNoise(world * 0.04 + 9.1 + stepInfo.z * float2(0.4, 0.3)) * 0.7) * spd * 0.9 * dt;
-    v += CurlNoise((world - Along() * stepInfo.z * windInfo.z * 0.25) / 490.0) * spd * 1.4 * dt;
-
-    // Ambient Voronoi FoamLace lifted sand/dust
-    float front = 0.3 + 0.7 * Front(world);
-    float lift = (0.35 + 0.65 * Banks(world)) * (0.55 + 0.45 * saturate(Lifted(world) * 3.0)) *
-                 front * Sheltered(q) * styleInfo.y;
-    float carried = s.z * bodyInfo.z + lift * 1.4 * dt;
-
-    // 12 Hero Wakes (BODIES)
-    int bCount = min(int(bodyInfo.x), BODIES);
-    [loop] for (int i = 0; i < bCount; ++i) {
-        if (bodies[i].w <= 0.001) continue;
-        float2 away = world - bodies[i].xy;
-        float r = max(bodies[i].z, h * 1.25);
-        float d = length(away);
-        if (d >= r * 3.0) continue;
-        float share = saturate(1.0 - d / r) * bodies[i].w;
-        float2 bv = bodyVelocity[i].xy;
-        float bspd = length(bv);
-        v = lerp(v, bv, share * share * 0.85);
-        // Bow-wave push + dust kickup proportional to hero running speed
-        if (d > 1.0) {
-            v += (away / d) * bspd * share * 0.35 * min(dt * 12.0, 1.0);
-        }
-        carried += share * saturate(bspd / 280.0) * 1.8 * dt;
-    }
-
-    // 16 World-Placed Directional Emitters (EMITTERS)
-    int eCount = min(int(bodyInfo.w), EMITTERS);
-    [loop] for (int ei = 0; ei < eCount; ++ei) {
-        float2 jetDir;
-        float w = EmitterWeight(emitters[ei], world, jetDir);
-        if (w <= 0.001) continue;
-        float jetSpd = emitters[ei].dirSpeed.w;
-        v += jetDir * jetSpd * w * min(dt * 6.0, 1.0);
-        carried += emitters[ei].colorDensity.w * w * 3.2 * dt;
-    }
-
-    // Open inflow boundary at map perimeter
-    if (any(q < 2) || any(q >= Cells() - 2)) {
-        v = target;
-    }
-    stateOut[q] = float4(v, clamp(carried, 0.0, 2.4), 0.0);
-}
-
-[numthreads(8, 8, 1)]
-void Advect(uint3 id : SV_DispatchThreadID) {
-    int2 q = int2(id.xy);
-    if (Outside(q)) return;
-    if (Solid(q)) {
-        stateOut[q] = float4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
-
-    float2 from = float2(q) + 0.5 - State(q).xy * stepInfo.x / stepInfo.y;
-    float4 s = stateIn.SampleLevel(linearClamp, from / gridInfo.zw, 0);
-
-    // Clamped 4x4 Catmull-Rom advection for carried density to preserve sharp wisps & threads
-    float2 f = from - 0.5;
-    int2 b = int2(floor(f));
-    float2 t = f - float2(b);
-    float2 w[4] = {
-        t * (-0.5 + t * (1.0 - 0.5 * t)),
-        1.0 + t * t * (-2.5 + 1.5 * t),
-        t * (0.5 + t * (2.0 - 1.5 * t)),
-        t * t * (-0.5 + 0.5 * t)
-    };
-    float sum = 0.0, lo = 1e9, hi = -1e9;
-    [unroll] for (int y = 0; y < 4; ++y) {
-        [unroll] for (int x = 0; x < 4; ++x) {
-            float c = State(b + int2(x - 1, y - 1)).z;
-            sum += c * w[x].x * w[y].y;
-            if ((x == 1 || x == 2) && (y == 1 || y == 2)) {
-                lo = min(lo, c);
-                hi = max(hi, c);
-            }
-        }
-    }
-    stateOut[q] = float4(s.xy, clamp(sum, lo, hi), 0.0);
-}
-
-[numthreads(8, 8, 1)]
-void Divergence(uint3 id : SV_DispatchThreadID) {
-    int2 q = int2(id.xy);
-    if (Outside(q)) return;
-    float open = Open(q);
-    scalarOut[q] = (Velocity(q + int2(1, 0)).x - Velocity(q - int2(1, 0)).x +
-                    Velocity(q + int2(0, 1)).y - Velocity(q - int2(0, 1)).y) /
-                   (2.0 * stepInfo.y) * open * open;
-}
-
-float Pressure(int2 q, float here) {
-    return Solid(q) ? here : pressureIn.Load(int3(Inside(q), 0));
-}
-
-[numthreads(8, 8, 1)]
-void Jacobi(uint3 id : SV_DispatchThreadID) {
-    int2 q = int2(id.xy);
-    if (Outside(q)) return;
-    float here = pressureIn.Load(int3(q, 0));
-    scalarOut[q] = (Pressure(q + int2(1, 0), here) + Pressure(q - int2(1, 0), here) +
-                    Pressure(q + int2(0, 1), here) + Pressure(q - int2(0, 1), here) -
-                    Scalar(q) * stepInfo.y * stepInfo.y) * 0.25;
-}
-
-[numthreads(8, 8, 1)]
-void Project(uint3 id : SV_DispatchThreadID) {
-    int2 q = int2(id.xy);
-    if (Outside(q)) return;
-    if (Solid(q)) {
-        stateOut[q] = float4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
-
-    float4 s = State(q);
-    float here = pressureIn.Load(int3(q, 0));
-    float2 v = s.xy - float2(Pressure(q + int2(1, 0), here) - Pressure(q - int2(1, 0), here),
-                             Pressure(q + int2(0, 1), here) - Pressure(q - int2(0, 1), here)) /
-                      (2.0 * stepInfo.y);
-
-    float2 world = CellWorld(q);
-    float most = length(Target(world)) * Sheltered(q) * 1.35 + 80.0;
-    int eCount = min(int(bodyInfo.w), EMITTERS);
-    [loop] for (int ei = 0; ei < eCount; ++ei) {
-        if (emitters[ei].coneHeightActive.w <= 0.001) continue;
-        float r = max(emitters[ei].posRadius.w, 16.0);
-        float d = length(world - emitters[ei].posRadius.xy);
-        if (d < r * 3.0) {
-            float boost = (1.0 - smoothstep(r * 0.5, r * 3.0, d)) * abs(emitters[ei].dirSpeed.w);
-            most = max(most, boost * 1.25 + 120.0);
-        }
-    }
-
-    float now = length(v);
-    if (now > most) v *= most / now;
-
-    // Zero-flux wall boundary condition
-    if (Solid(q + int2(1, 0))) v.x = min(v.x, 0.0);
-    if (Solid(q - int2(1, 0))) v.x = max(v.x, 0.0);
-    if (Solid(q + int2(0, 1))) v.y = min(v.y, 0.0);
-    if (Solid(q - int2(0, 1))) v.y = max(v.y, 0.0);
-
-    stateOut[q] = float4(clamp(v, -2000.0, 2000.0), s.z, 0.0);
-}
-
-// The state rendered between two fixed ticks: an exact blend by the fraction of the
-// tick elapsed (mapScaleInfo.z), so any frame rate sees smooth, reproducible motion.
-[numthreads(8, 8, 1)]
-void Blend(uint3 id : SV_DispatchThreadID) {
-    int2 q = int2(id.xy);
-    if (Outside(q)) return;
-    float4 st = lerp(stateIn.Load(int3(q, 0)), stateNext.Load(int3(q, 0)), mapScaleInfo.z);
-    // Hero wakes, a pure function of this frame's hero positions: air steers around each
-    // hero, goes calm behind them and stirs a little dust at their feet. Applied here
-    // rather than in the ticks, so the same replay time always gives the same state.
-    int bCount = min(int(bodyInfo.x), BODIES);
-    if (bCount > 0) {
-        float2 world = CellWorld(q);
-        float2 v = st.xy;
-        float ambient = length(st.xy);
-        [loop] for (int i = 0; i < bCount; ++i) {
-            float2 away = world - bodies[i].xy;
-            float r = max(bodies[i].z, stepInfo.y * 1.25);
-            float d = length(away);
-            if (d >= r * 3.0 || bodies[i].w <= 0.001) continue;
-            float2 n = d > 1e-3 ? away / d : float2(1.0, 0.0);
-            float near = saturate(1.0 - (d - r) / (2.0 * r)) * bodies[i].w;
-            // No flow into the hero: drop the inward part and send it round the sides.
-            float inward = min(dot(v, n), 0.0);
-            float2 side = float2(-n.y, n.x) * (dot(v, float2(-n.y, n.x)) >= 0.0 ? 1.0 : -1.0);
-            v += (-n * inward + side * -inward * 0.6) * near;
-            // Calm lee downwind.
-            float sp = length(v);
-            float lee = sp > 1e-3 ? saturate(dot(n, v / sp)) : 0.0;
-            v *= 1.0 - 0.55 * lee * saturate(1.0 - d / (3.0 * r)) * bodies[i].w;
-            // Still air at the hero, with dust kicked up by the wind hitting them.
-            float core = saturate(1.0 - d / r) * bodies[i].w;
-            v *= 1.0 - 0.8 * core;
-            st.z += core * saturate(ambient / 300.0) * 0.25;
-        }
-        st.xy = v;
-    }
-    stateOut[q] = st;
-}
-)HLSL";
+// The HLSL lives in native/shaders/dolly_wind_fluid.hlsl (embedded at build time).
 
 struct EmitterGPU {
     float pos_radius[4];
@@ -574,13 +190,11 @@ inline float half_to_float(uint16_t h) noexcept {
 
 } // namespace
 
-std::vector<uint8_t> generate_gust_noise_volume(int size) {
-    std::vector<uint8_t> out;
-    if (size < 4)
-        return out;
-    out.resize(static_cast<size_t>(size) * static_cast<size_t>(size) * static_cast<size_t>(size));
+namespace {
+// Fills z slices [z0, z1) of a size^3 volume. Each voxel depends only on its own position.
+void gust_noise_slices(int size, int z0, int z1, uint8_t* out) noexcept {
     const float inv_n = 1.0f / static_cast<float>(size);
-    for (int z = 0; z < size; ++z) {
+    for (int z = z0; z < z1; ++z) {
         const float pz = (static_cast<float>(z) + 0.5f) * inv_n;
         for (int y = 0; y < size; ++y) {
             const float py = (static_cast<float>(y) + 0.5f) * inv_n;
@@ -599,7 +213,133 @@ std::vector<uint8_t> generate_gust_noise_volume(int size) {
             }
         }
     }
+}
+
+// SHA-256 of generate_gust_noise_volume(64): the disk copy must match it exactly.
+constexpr uint8_t kGustNoise64Sha256[32] = {
+    0xf2, 0xea, 0x2a, 0x0c, 0x07, 0xc8, 0x29, 0xd0, 0xac, 0xd8, 0xd1, 0xba,
+    0x30, 0xe3, 0x56, 0xbc, 0xd7, 0x10, 0x89, 0x26, 0x51, 0xc0, 0x87, 0x18,
+    0x83, 0xa8, 0x4d, 0xe0, 0x96, 0x94, 0xae, 0x4a};
+constexpr int kGustNoiseSize = 64;
+constexpr wchar_t kGustNoiseFile[] = L"gust_noise_64_v1.bin";
+
+std::mutex gGustNoiseMutex;
+std::shared_ptr<const std::vector<uint8_t>> gGustNoise;
+
+bool gust_noise_matches(const std::vector<uint8_t>& voxels) noexcept {
+    uint8_t digest[32];
+    return voxels.size() == size_t(kGustNoiseSize) * kGustNoiseSize * kGustNoiseSize &&
+           shaders::sha256(voxels.data(), voxels.size(), digest) &&
+           std::memcmp(digest, kGustNoise64Sha256, 32) == 0;
+}
+
+std::filesystem::path gust_noise_path() {
+    const auto dir = shaders::disk_cache_directory();
+    return dir.empty() ? dir : dir / kGustNoiseFile;
+}
+
+bool read_gust_noise(std::vector<uint8_t>& out) {
+    const auto path = gust_noise_path();
+    if (path.empty())
+        return false;
+    struct ScopedHandle {
+        HANDLE h = INVALID_HANDLE_VALUE;
+        ~ScopedHandle() {
+            if (h != INVALID_HANDLE_VALUE)
+                CloseHandle(h);
+        }
+    };
+    ScopedHandle file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    if (file.h == INVALID_HANDLE_VALUE)
+        return false;
+    out.assign(size_t(kGustNoiseSize) * kGustNoiseSize * kGustNoiseSize, 0u);
+    DWORD got = 0;
+    LARGE_INTEGER size{};
+    const bool read = GetFileSizeEx(file.h, &size) && size.QuadPart == LONGLONG(out.size()) &&
+                      ReadFile(file.h, out.data(), DWORD(out.size()), &got, nullptr) &&
+                      got == out.size();
+    if (read && gust_noise_matches(out))
+        return true;
+    DeleteFileW(path.c_str()); // damaged or stale: rebuilt below
+    return false;
+}
+
+void write_gust_noise(const std::vector<uint8_t>& voxels) noexcept {
+    try {
+        const auto path = gust_noise_path();
+        if (path.empty())
+            return;
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        const std::wstring tmp = path.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) +
+                                 L"." + std::to_wstring(GetCurrentThreadId()) + L".tmp";
+        HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return;
+        DWORD wrote = 0;
+        const bool ok = WriteFile(file, voxels.data(), DWORD(voxels.size()), &wrote, nullptr) &&
+                        wrote == voxels.size() && FlushFileBuffers(file);
+        CloseHandle(file);
+        if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(),
+                                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            DeleteFileW(tmp.c_str());
+    } catch (...) {
+    }
+}
+} // namespace
+
+std::vector<uint8_t> generate_gust_noise_volume(int size) {
+    std::vector<uint8_t> out;
+    if (size < 4)
+        return out;
+    out.resize(static_cast<size_t>(size) * static_cast<size_t>(size) * static_cast<size_t>(size));
+    // Slices are independent: split z over a few threads (the same bytes as one thread).
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int workers = std::clamp(static_cast<int>(hw ? hw : 1u), 1, std::min(8, size));
+    std::vector<std::thread> threads;
+    const auto range = [&](int i) {
+        return std::make_pair(size * i / workers, size * (i + 1) / workers);
+    };
+    for (int i = 1; i < workers; ++i) {
+        try {
+            const auto r = range(i);
+            threads.emplace_back(gust_noise_slices, size, r.first, r.second, out.data());
+        } catch (...) {
+            // No thread: this one does that range itself after its own.
+            const auto r = range(i);
+            gust_noise_slices(size, r.first, r.second, out.data());
+        }
+    }
+    const auto first = range(0);
+    gust_noise_slices(size, first.first, first.second, out.data());
+    for (auto& t : threads)
+        t.join();
     return out;
+}
+
+const uint8_t* gust_noise_64_sha256() noexcept {
+    return kGustNoise64Sha256;
+}
+
+std::shared_ptr<const std::vector<uint8_t>> gust_noise_volume_64() noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(gGustNoiseMutex);
+        if (gGustNoise)
+            return gGustNoise;
+        auto voxels = std::make_shared<std::vector<uint8_t>>();
+        if (!read_gust_noise(*voxels)) {
+            *voxels = generate_gust_noise_volume(kGustNoiseSize);
+            // Only the exact expected volume is kept on disk.
+            if (gust_noise_matches(*voxels))
+                write_gust_noise(*voxels);
+        }
+        gGustNoise = voxels;
+        return gGustNoise;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 ReplayFluidClock::Advance ReplayFluidClock::tick(double replay_time) noexcept {
@@ -809,47 +549,32 @@ WindFluidSolverDX11::WindFluidSolverDX11() : impl_(std::make_unique<Impl>()) {}
 WindFluidSolverDX11::~WindFluidSolverDX11() = default;
 
 namespace {
-// Compiled once per process (see EnvRendererDX11::precompile).
-struct FluidBlobs {
-    ComPtr<ID3DBlob> code[kEntryCount];
-    std::string error;
-};
-std::mutex gFluidBlobsMutex;
-std::shared_ptr<const FluidBlobs> gFluidBlobs;
-std::atomic<bool> gFluidBlobsReady{false};
-
-std::shared_ptr<const FluidBlobs> fluid_blobs() {
-    std::lock_guard<std::mutex> lock(gFluidBlobsMutex);
-    if (gFluidBlobs)
-        return gFluidBlobs;
-    auto blobs = std::make_shared<FluidBlobs>();
-    const UINT compile_flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    for (int i = 0; i < kEntryCount; ++i) {
-        ComPtr<ID3DBlob> err;
-        const HRESULT hr =
-            D3DCompile(kWindFluidHlsl, sizeof(kWindFluidHlsl) - 1, "dolly_wind_fluid.hlsl", nullptr,
-                       nullptr, kEntryNames[i], "cs_5_0", compile_flags, 0, &blobs->code[i], &err);
-        if (FAILED(hr) || !blobs->code[i]) {
-            blobs->error = std::string("failed compiling CS ") + kEntryNames[i] + ": " +
-                           (err ? static_cast<const char*>(err->GetBufferPointer()) : "unknown");
-            break;
-        }
-    }
-    gFluidBlobs = blobs;
-    gFluidBlobsReady.store(true);
-    return blobs;
+// The compute shaders' requests (native/shaders/dolly_wind_fluid.hlsl), embedded at build
+// time; see EnvRendererDX11::precompile.
+shaders::ShaderRequest fluid_request(int entry) {
+    return shaders::make_request(shaders::Source::WindFluid, kEntryNames[entry], "cs_5_0",
+                                 shaders::kFlagsStrictO3);
 }
+std::atomic<bool> gFluidPrecompiled{false};
 } // namespace
 
 void WindFluidSolverDX11::precompile() noexcept {
     try {
-        fluid_blobs();
+        shaders::ShaderRequest requests[kEntryCount];
+        for (int i = 0; i < kEntryCount; ++i)
+            requests[i] = fluid_request(i);
+        shaders::precompile_batch(requests, kEntryCount);
     } catch (...) {
     }
+    gFluidPrecompiled.store(true);
 }
 
 bool WindFluidSolverDX11::precompiled() noexcept {
-    return gFluidBlobsReady.load();
+    return gFluidPrecompiled.load();
+}
+
+void WindFluidSolverDX11::precompute_gust_noise() noexcept {
+    gust_noise_volume_64();
 }
 
 bool WindFluidSolverDX11::initialize(ID3D11Device* device, std::string* out_error) {
@@ -861,19 +586,11 @@ bool WindFluidSolverDX11::initialize(ID3D11Device* device, std::string* out_erro
     }
     impl_->device = device;
 
-    const auto blobs = fluid_blobs();
-    if (!blobs->error.empty()) {
-        if (out_error)
-            *out_error = blobs->error;
-        shutdown();
-        return false;
-    }
     for (int i = 0; i < kEntryCount; ++i) {
-        ID3DBlob* code = blobs->code[i].Get();
-        if (FAILED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(),
-                                               nullptr, &impl_->shaders[i]))) {
+        std::string error;
+        if (!shaders::create_compute_shader(device, fluid_request(i), &impl_->shaders[i], &error)) {
             if (out_error)
-                *out_error = std::string("CreateComputeShader failed for ") + kEntryNames[i];
+                *out_error = std::string("compute shader ") + kEntryNames[i] + ": " + error;
             shutdown();
             return false;
         }
@@ -901,9 +618,17 @@ bool WindFluidSolverDX11::initialize(ID3D11Device* device, std::string* out_erro
         return false;
     }
 
-    // Generate & upload 64^3 seamless Perlin-Worley 3D noise volume
+    // Upload the 64^3 seamless Perlin-Worley noise volume: built once per process (from the
+    // disk cache, or in parallel; normally on the shader prep worker), never per device.
     constexpr int kNoiseSize = 64;
-    const std::vector<uint8_t> voxels = generate_gust_noise_volume(kNoiseSize);
+    const auto noise = gust_noise_volume_64();
+    if (!noise || noise->size() != size_t(kNoiseSize) * kNoiseSize * kNoiseSize) {
+        if (out_error)
+            *out_error = "the 64^3 Perlin-Worley noise volume could not be built";
+        shutdown();
+        return false;
+    }
+    const std::vector<uint8_t>& voxels = *noise;
     D3D11_TEXTURE3D_DESC td3{};
     td3.Width = td3.Height = td3.Depth = static_cast<UINT>(kNoiseSize);
     td3.MipLevels = 1;
