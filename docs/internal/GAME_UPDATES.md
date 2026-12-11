@@ -25,6 +25,36 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 11 build 6911 review
+
+Build 6911 (VersionDate Dec 11 2026 13:26:19, BuildID 27328434) changes only
+`client.dll` (`2b603027...`, `SizeOfImage` `0x447f000`), `server.dll`
+(`1aa13a6c...`), and Steam depot manifests (`1422451: 518281377341039658`,
+`1422452: 3317997350695604752`, `1422456: 8747552687363977775`). All other
+reviewed binaries (`engine2.dll`, `tier0.dll`, `scenesystem.dll`,
+`soundsystem.dll`, `resourcesystem.dll`, `rendersystemdx11.dll`,
+`meshsystem.dll`, `filesystem_stdio.dll`), stock `gameinfo.gi`,
+`cfg/video_defaults_0..3.txt`, and Stock Panorama UI (`pak01_dir.vpk`) are
+byte-identical to build 6909. The 6911 client keeps the 6909 section layout and
+`.pdata` function count; code moved by `0`/`+0x30`/`+0x70` while `.rdata`/`.data`
+layout (globals, named RTTI vtables, `m_pObserverServices` record `0x3428ca0`)
+is unchanged. All client camera/preload/follow/attach/minimap contracts and
+Follow anchor spans were relocated by `.pdata` function-index mapping with
+masked whole-span verification (minimap span `0x1eb9c20` additionally verified
+with 36 self-relative switch-table RVAs shifted by `+0x70`), and both
+`m_pObserverServices` getters (`0x82b340`/`0x82b360`, `0xe98`) are unchanged.
+Gameplay-effects filter (`0x33e5380`, `0x8b8d70`, `0x8c8115`, `0x5dde50`,
+`0x64584f`), confetti particle table (create `0xc498c0`), and Scene Builder
+light/shadow normalizers (`0x22FE6A0`, `0x65E6B0`, `0x65DED0`) were relocated
+and verified. The 6911 `server.dll` code/data/exception/relocation sections are
+byte-identical to 6909, so the `CCitadelGameConfiguration` secondary vtable
+(`0x2be7b20`; slots `0x9c3134`/`0x9c3140`/`0x9c7a70`) is unchanged; the unlocker
+was rebuilt for the new server hash (`1406` pair checks + 6909 predecessor
+mutant rejection). Verified offline (`tools/generate_compatibility.py
+--verify-game-dir`, `tools/check_game_update.py`, unlocker CTests, native
+CTests) and verified live in a headless Stage Midtown session on build 6911
+with clean `gameinfo.gi` and overlay restoration.
+
 ## December 10 build 6909 review
 
 Build 6909 (VersionDate Dec 10 2026 16:54:00, BuildID 27303976) changes only

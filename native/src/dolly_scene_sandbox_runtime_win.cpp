@@ -221,6 +221,11 @@ struct ClientNormalizer {
     std::uintptr_t drop_destroy;
 };
 constexpr ClientNormalizer kClientNormalizers[] = {
+    // Build 6911: CLightObjectDesc::Normalize (+0x70 from 6909, exact masked
+    // whole-function match) and drop-shadow pair (+0x30 from 6909, exact
+    // masked .pdata-function matches; prologues and offsets unchanged).
+    {"2b603027b603aabf052072979b9a0ce7b37c43967c9816e021619f59ec5c6b24", 0x0447F000, 0x22FE6A0,
+     0x65E6B0, 0x65DED0},
     // Build 6909: CLightObjectDesc::Normalize (+0x80 from 6905, exact masked
     // match) and drop-shadow pair (+0x60 from 6905, exact prologues and offsets).
     {"9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355", 0x0447F000, 0x22FE630,
@@ -427,6 +432,11 @@ struct RigState {
     double shown_time = -1.0;
     bool shown_in_place = false, shown_loop = false, shown_idle = false;
     bool animating = false;
+    // The last solve previewed the Bind rest rig (Posed | Bind on Bind).
+    bool bind_shown = false;
+    // The last solve let a playing clip own the legs (Pin feet bypassed), so
+    // a pause or stop re-solves and republishes RigInfo at once.
+    bool clip_driving_legs = false;
     std::uint32_t solved_tick = ~0u;
     double info_at = -1.0;
     // The model's bone constraints (twist and helper bones that follow their
@@ -767,6 +777,10 @@ std::atomic<std::uint32_t> gAnimRevision{0};
 std::uint32_t gAppliedAnimRevision = 0;
 std::shared_ptr<const anim::Timeline> gAnim;
 bool gAnimPlaying = false;     // the dock's Play (guarded)
+// Game thread: the Anim clock advances this tick (Play, a moving replay or a
+// running shot; never a scrub or a paused playhead). A timeline clip then
+// counts as playing for Pin feet.
+bool gAnimClockMoving = false;
 // Play just started (guarded): the game thread rewinds a timeline that does
 // not loop and rests at its end before its next step.
 bool gAnimRestart = false;
@@ -2264,6 +2278,8 @@ const rig::Pose* shown_pose(std::uint32_t uid, rig::Pose& keyed) noexcept {
         keyed.bones = std::move(sampled.bones);
         keyed.details = sampled.details;
         keyed.ik = sampled.ik;
+        keyed.root_pos = sampled.root_pos;
+        keyed.root_rot = sampled.root_rot;
         rig::ClothSettings cloth;
         if (anim::evaluate_cloth(*gAnim, uid, gAnimTime, cloth))
             keyed.cloth = cloth;
@@ -2286,6 +2302,14 @@ struct ClipFrame {
     // or a jump. Timeline crossfades stay continuous across dominant-strip flips.
     std::uint32_t id = 0;
     double time = 0.0;
+    // The shown frame moves on its own clock (an unpaused clip, a live hover
+    // preview, timeline strips under a moving Anim clock); false for a paused
+    // clip, a scrub or a held frame.
+    bool playing = false;
+    // The shown frame moves the legs: a committed clip or hover preview, or a
+    // timeline strip with a Full or Lower Body region. Upper Body, Arms and
+    // Head strips leave Pin feet in force (anim::strip_drives_legs).
+    bool drives_legs = true;
     bool from_timeline = false;
     double timeline_time = 0.0;
     std::uint32_t timeline_revision = 0;
@@ -2486,6 +2510,11 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.base = &state.clip_pose;
     frame.attach = &shown.attach;
     frame.id = strip.clip_id;
+    // Any sampled layer whose region reaches the legs owns the feet.
+    frame.drives_legs = false;
+    for (std::size_t i = 0; i < count; ++i)
+        if (ready[i] && (blend || i == dominant) && anim::strip_drives_legs(layers[i].strip->mask))
+            frame.drives_legs = true;
     frame.time = layers[dominant].clip_time;
     frame.from_timeline = true;
     frame.timeline_time = gAnimTime;
@@ -2532,6 +2561,7 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
         // Timeline clip strips own this character's clip (its committed clip
         // waits); no strip under the playhead shows the base.
         timeline_clip(state, item, pose, frame);
+        frame.playing = frame.active && gAnimClockMoving;
         return;
     } else if (committed) {
         id = committed->id;
@@ -2597,6 +2627,8 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.attach = &prepared->attach;
     frame.id = id;
     frame.time = time;
+    frame.playing = preview ? !(gClipPreviewLive.time >= 0.0f)
+                            : committed && !committed->paused;
 }
 
 // Detect the character's secondary chains (bind skeleton, its classes and,
@@ -3066,10 +3098,23 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
     rig::Pose keyed;
     const rig::Pose* pose = shown_pose(item.uid, keyed);
     try {
+        // Bind (Posed | Bind): preview the raw rest rig. No clip, quick
+        // control, override, Root, limb IK, hands / face / extras or cloth is
+        // applied, and none is cleared: Posed shows them all again. A
+        // character with no pose at all (an unedited one in Bind sends no
+        // row) previews Bind too. Decided before any live drag, so a stale
+        // ring or IK drag can never turn the rest rig back into a pose.
+        const bool bind_preview = rig::shows_bind(pose);
+        state.bind_shown = bind_preview;
+        if (bind_preview) {
+            pose = nullptr;
+            clip = nullptr;
+            state.clip_driving_legs = false;
+        }
         // A live rotate-ring drag replaces one bone's published angles for
         // this solve only; the published pose itself is never mutated.
         rig::Pose dragged;
-        if (gBoneDragLive.active && gBoneDragLive.uid == item.uid) {
+        if (!bind_preview && gBoneDragLive.active && gBoneDragLive.uid == item.uid) {
             if (pose)
                 dragged = *pose;
             dragged.set_bone(gBoneDragLive.key, {gBoneDragLive.angles[0], gBoneDragLive.angles[1],
@@ -3077,13 +3122,14 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             pose = &dragged;
         }
         // A live IK handle drag does the same for one limb's target.
-        if (gIkDragLive.active && gIkDragLive.uid == item.uid && gIkDragLive.pelvis) {
+        if (!bind_preview && gIkDragLive.active && gIkDragLive.uid == item.uid &&
+            gIkDragLive.pelvis) {
             if (pose && pose != &dragged)
                 dragged = *pose;
             dragged.ik.pelvis_z = rig::quantize_pelvis(gIkDragLive.pelvis_z);
             pose = &dragged;
-        } else if (gIkDragLive.active && gIkDragLive.uid == item.uid &&
-            std::size_t(gIkDragLive.limb) < rig::kLimbCount) {
+        } else if (!bind_preview && gIkDragLive.active && gIkDragLive.uid == item.uid &&
+                   std::size_t(gIkDragLive.limb) < rig::kLimbCount) {
             if (pose && pose != &dragged)
                 dragged = *pose;
             rig::LimbTarget& limb = dragged.ik.limbs[std::size_t(gIkDragLive.limb)];
@@ -3099,6 +3145,20 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         // hands in Idle, and under a clip whenever it does not move them.
         const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
         const bool clipped = clip && clip->active && clip->base && clip->attach;
+        // A playing clip owns the legs: Pin feet (leg IK, and the pelvis lock
+        // that comes with it when no arm is pinned) is bypassed while it runs,
+        // so a walk or run never drags its feet back to the pinned spot. Arm
+        // IK still applies; a paused, frozen or cleared clip pins as before.
+        rig::Pose unpinned;
+        const bool clip_driving_legs = clipped && clip->playing && clip->drives_legs;
+        state.clip_driving_legs = clip_driving_legs;
+        if (clip_driving_legs && pose && rig::without_leg_pins(*pose, unpinned))
+            pose = &unpinned;
+        // The animator's Root moves the whole rig (bones, attach points,
+        // muzzles, cloth, look and IK handles) on top of the object's world
+        // transform; the placed object itself never moves. Clips never drive it.
+        const rig::BoneTransform object_root = root;
+        root = rig::posed_root(root, pose);
         const rig::Skeleton& base = clipped ? *clip->base : idle ? state.idle : state.skeleton;
         // Under a clip the quick controls and the Krill, wing and tail axes
         // ride from the upright bind pose onto the clip's posed frame, so a
@@ -3170,8 +3230,14 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         // Secondary motion last: coat, hair and chains drape over whatever
         // the FK and constraint passes produced (idle, hand pose or clip);
         // a bone the user turned by hand keeps its pose.
-        solve_cloth(state, item.uid, pose, clipped ? clip : nullptr, idle, root,
-                    constrained.model);
+        if (bind_preview) {
+            // The rest rig hangs no drape; Posed re-snaps it from rest.
+            state.cloth_live = false;
+            state.cloth_state = rig::ClothState{};
+        } else {
+            solve_cloth(state, item.uid, pose, clipped ? clip : nullptr, idle, root,
+                        constrained.model);
+        }
         rig::BoneTransform world_root = root;
         world_root.rotation = rig::quat_normalize(world_root.rotation);
         state.world_frames.resize(constrained.model.size());
@@ -3219,7 +3285,12 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                     rig::quat_multiply(world_root.rotation, constrained.frames[bone]));
         }
         solved = true;
-        if (gFreezeUid.load(std::memory_order_acquire) == item.uid) {
+        if (gFreezeUid.load(std::memory_order_acquire) == item.uid && bind_preview) {
+            // Bind shows the rest rig, not the pose: freezing it would replace
+            // every saved edit and the clip with nothing. Refused (the drawer
+            // greys the button); Posed freezes as usual.
+            gFreezeUid.store(0, std::memory_order_release);
+        } else if (gFreezeUid.load(std::memory_order_acquire) == item.uid) {
             // The frozen rows hold the clip frame, quick pose and overrides;
             // hands, face and extras stay live controls on top of them.
             const auto plain = pose && pose->edited()
@@ -3232,7 +3303,10 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             return {};
         auto info = std::make_shared<RigInfo>();
         info->idle_available = state.has_idle();
-        info->preset = idle ? rig::Preset::Idle : rig::Preset::Bind;
+        // The drawer's mode (Posed | Bind) and whether the idle base shows.
+        // `idle_available` says separately whether Posed stands on the idle base.
+        info->preset = bind_preview ? rig::Preset::Bind : rig::kPosed;
+        info->clip_driving_legs = clip_driving_legs;
         info->uid = item.uid;
         info->names = state.skeleton.names;
         info->classes = state.classes;
@@ -3271,6 +3345,9 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             info->root_position[axis] = world_root.position[axis];
         info->root_rotation = world_root.rotation;
         info->root_scale = world_root.scale;
+        for (int axis = 0; axis < 3; ++axis)
+            info->object_position[axis] = object_root.position[axis];
+        info->object_rotation = rig::quat_normalize(object_root.rotation);
         if (clip && clip->active) {
             // The clip's ground travel in world space (the object's turn and
             // scale applied): where the mesh actually stands.
@@ -3367,7 +3444,20 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     rig::Pose keyed;
     const rig::Pose* pose = shown_pose(item.uid, keyed);
     ClipFrame clip;
-    evaluate_clip(state, item, pose, clip);
+    // No pose at all is Bind too (an unedited character in Bind sends no row).
+    const bool bind_preview = rig::shows_bind(pose);
+    if (bind_preview) {
+        // Bind previews the rest rig: the clip is left alone (its clock keeps
+        // running, so Posed resumes it in place) and a shown rest rig is not
+        // re-solved every tick.
+        if (!force && state.bind_shown && !state.animating && !state.cloth_live) {
+            state.anim_solved = gAnimTime;
+            state.anim_solved_revision = gAppliedAnimRevision;
+            return false;
+        }
+    } else {
+        evaluate_clip(state, item, pose, clip);
+    }
     state.anim_solved = gAnimTime;
     state.anim_solved_revision = gAppliedAnimRevision;
     state.anim_had_timeline = gAnim && (gAnim->has_strips(item.uid) || gAnim->has_poses(item.uid));
@@ -3375,8 +3465,15 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     const bool draping = cloth_ticking(state, pose) ||
                          gClothResetUid.load(std::memory_order_acquire) == item.uid ||
                          look_moved(state, pose, item.uid);
+    // A strip that pauses (or starts playing) hands the legs back (or takes
+    // them): re-solve now so Pin feet applies at once, and publish RigInfo
+    // without waiting for the ~15 Hz throttle so the drawer follows. Mirrors
+    // solve_rig's own test, so a steady clip never re-solves for it.
+    const bool leg_ownership_changed =
+        !bind_preview && ((clip.active && clip.base && clip.attach && clip.playing &&
+                           clip.drives_legs) != state.clip_driving_legs);
     if (!force && clip.active && !clip.changed && !restore && !draping &&
-        gFreezeUid.load(std::memory_order_acquire) != item.uid) {
+        !leg_ownership_changed && gFreezeUid.load(std::memory_order_acquire) != item.uid) {
         publish_clip_status(clip.status);
         return false;
     }
@@ -3387,7 +3484,8 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     const bool cinema_target = item.uid && (item.uid == gCinemaLookAtUid.load(std::memory_order_relaxed) ||
                                             item.uid == gCinemaFocusUid.load(std::memory_order_relaxed) ||
                                             fx_target(item.uid));
-    const bool want_info = !moving || force || cinema_target || now - state.info_at >= 0.066;
+    const bool want_info = !moving || force || cinema_target || leg_ownership_changed ||
+                           now - state.info_at >= 0.066;
     bool solved = false;
     auto info = solve_rig(state, item, &clip, want_info, solved);
     if (!solved)
@@ -3400,7 +3498,7 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     }
     state.animating = clip.active;
     state.solved_tick = gTicks.load(std::memory_order_relaxed);
-    write_morphs(owned.object, state, pose);
+    write_morphs(owned.object, state, bind_preview ? nullptr : pose);
     refresh_posed_bounds(owned.object, state, item);
     if (info) {
         if (!state.morph_rig.usable())
@@ -3510,6 +3608,7 @@ void advance_anim_clock(const StageStep& step) noexcept {
     // its clock over the whole duration: the playhead scrubs, plays and
     // loops, and the Anim camera lock previews the shot camera.
     if (!gAnim) {
+        gAnimClockMoving = false;
         gAnimTime = 0.0;
         gAnimAdopted = 0;
         gAnimAdoptedPlayhead = 0.0;
@@ -3586,6 +3685,7 @@ void advance_anim_clock(const StageStep& step) noexcept {
         // An explicit jump (End == duration) keeps its place with Loop on.
         gAnimTime = anim::seek_time(gAnimTime, duration, gAnim->loop);
     }
+    gAnimClockMoving = !scrubbing && (playing || shot_live || step.moving);
     publish_anim_clock(playing, scrubbing, scrub_fx, shot_live, step.moving);
 }
 
@@ -4037,7 +4137,10 @@ bool solve_ghost(const RigState& state, const Item& item, double time, const ani
     root.rotation = rig::quat_normalize(
         {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]});
     const rig::Pose* published = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
-    rig::Pose pose = published ? *published : rig::Pose{};
+    // Bind previews the rest rig: no ghost (no published pose is Bind too).
+    if (rig::shows_bind(published))
+        return false;
+    rig::Pose pose = *published;
     rig::Pose sampled;
     const rig::Pose* layers = key ? &key->pose : nullptr;
     if (!layers && gAnim && gAnim->has_poses(item.uid) &&
@@ -4048,6 +4151,8 @@ bool solve_ghost(const RigState& state, const Item& item, double time, const ani
         pose.bones = layers->bones;
         pose.details = layers->details;
         pose.ik = layers->ik;
+        pose.root_pos = layers->root_pos;
+        pose.root_rot = layers->root_rot;
     }
     const bool idle = pose.preset == rig::Preset::Idle && state.has_idle();
     rig::Skeleton clip_base;
@@ -4068,6 +4173,9 @@ bool solve_ghost(const RigState& state, const Item& item, double time, const ani
     std::vector<rig::BoneTransform> model;
     if (!rig::solve_model(*posed_on, deltas, attach, model))
         return false;
+    // The ghost stands where the pose would: the animator's Root (keyed or
+    // published) on top of the object, exactly as solve_rig places the rig.
+    root = rig::posed_root(root, &pose);
     origins.resize(model.size() * 3);
     for (std::size_t bone = 0; bone < model.size(); ++bone) {
         const rig::BoneTransform frame = rig::concat(root, model[bone]);
@@ -4085,7 +4193,9 @@ void update_onion_skin(const Config& config) noexcept {
         if (gLive[index].state.uid == uid && gLive[index].object && gLive[index].rig)
             owned = &gLive[index];
     blocking::GhostTarget previous, next;
-    if (owned && gAnim && blocking::ghost_track(*gAnim, uid))
+    // Bind previews the rest rig: no onion-skin ghosts until Posed returns.
+    const bool bind = rig::shows_bind(gAppliedPose ? gAppliedPose->find(uid) : nullptr);
+    if (owned && !bind && gAnim && blocking::ghost_track(*gAnim, uid))
         blocking::ghost_targets(*gAnim, uid, gAnimTime, previous, next);
     if (!owned || (!previous.valid() && !next.valid())) {
         if (gOnionCache.published) {
@@ -5203,7 +5313,7 @@ ClipPoseState sample_clip_pose(std::uint32_t uid, std::uint32_t id, double time,
         }
         if (!prepared || !prepared->clip)
             return ClipPoseState::Failed;
-        const bool idle = info->preset == rig::Preset::Idle && shape->idle &&
+        const bool idle = info->preset == rig::Preset::Idle && info->idle_available && shape->idle &&
                           shape->idle->size() == shape->bind->size();
         const rig::Skeleton& base = idle ? *shape->idle : *shape->bind;
         // Overlay thread only: the scratch transforms grow once.

@@ -551,10 +551,14 @@ def _patch_objects(objects: list, changes: Mapping, context: Mapping) -> list:
         else:
             pose = context.get(rig_key) or {}
         data = {**copy.deepcopy(value), "uid": uid}
-        if pose:
-            data["rig_pose"] = copy.deepcopy(pose)
         try:
             obj = PlacedObject.from_dict(data)
+            if pose:
+                # Live Collab state already carries validated poses; apply via
+                # rig_pose.validate (matching incremental rig:<uid> updates)
+                # rather than PlacedObject.from_dict's legacy shot upgrade.
+                obj = replace(obj, rig_pose=rig_pose.validate(copy.deepcopy(pose)))
+                obj.validate()
         except (ValueError, TypeError, KeyError) as exc:
             LOG.warning("collab: ignored a remote object %s: %s", uid, exc)
             continue

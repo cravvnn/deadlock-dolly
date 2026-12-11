@@ -56,9 +56,24 @@ void override_tests() {
                config.drag_settle_frames == 0 && config.drag_restore_frames == 0,
            "the drag budget never exceeds the crisp one");
     const auto defaults = pip::with_frame_overrides({}, nullptr, nullptr);
-    expect(defaults.final_settle_frames == 2 && defaults.final_restore_frames == 1 &&
-               defaults.drag_settle_frames == 1 && defaults.drag_restore_frames == 0,
+    expect(defaults.final_settle_frames == 2 && defaults.final_restore_frames == 2 &&
+               defaults.drag_settle_frames == 1 && defaults.drag_restore_frames == 2,
            "default K / R budgets");
+    const auto widest = pip::with_frame_overrides({}, nullptr, "4");
+    expect(widest.final_restore_frames == 4 && widest.drag_restore_frames == 4,
+           "a restore override of 4 sets both the crisp and the drag budget");
+    const auto three = pip::with_frame_overrides({}, nullptr, "3");
+    expect(three.final_restore_frames == 3 && three.drag_restore_frames == 3,
+           "a restore override of 3 also widens the drag budget");
+    const auto too_wide = pip::with_frame_overrides({}, nullptr, "5");
+    expect(too_wide.final_restore_frames == 2 && too_wide.drag_restore_frames == 2,
+           "a restore override above 4 is ignored");
+    const auto one = pip::with_frame_overrides({}, nullptr, "1");
+    expect(one.final_restore_frames == 1 && one.drag_restore_frames == 1,
+           "a lower restore override also caps the drag budget");
+    const auto bad = pip::with_frame_overrides({}, nullptr, "x");
+    expect(bad.final_restore_frames == 2 && bad.drag_restore_frames == 2,
+           "a malformed restore override keeps both defaults");
 }
 
 // ------------------------------------------------------------ burst machine
@@ -108,7 +123,42 @@ void burst_tests() {
         expect(m.aborts() == 0, "no aborts");
     }
     {
-        // K = 1, R = 0 (a drag burst): capture then straight to Idle.
+        // K = 1, R = 2 (the default drag burst): both confirmed main views
+        // after the capture stay frozen before the burst returns to Idle.
+        pip::PipBurstMachine m;
+        FakeView view;
+        m.start({1, 2, false}, 0, 0);
+        m.step(false, 0, 0, 0);
+        view.render(m);
+        auto a = m.step(false, view.burst, view.pip_frames, view.main_frames);
+        expect(a.restore_main && a.skip_effects && m.state() == pip::PipBurstState::Capturing,
+               "R = 2: the settle frame is hidden");
+        view.render(m);
+        a = m.step(false, view.burst, view.pip_frames, view.main_frames);
+        expect(a.capture && a.restore_main && !a.finished &&
+                   m.state() == pip::PipBurstState::Restoring && !m.override_active(),
+               "R = 2: the capture frame hands the view back to the main camera");
+        // An unconfirmed Present (no main view yet) does not count.
+        a = m.step(false, view.burst, view.pip_frames, view.main_frames);
+        expect(a.restore_main && !a.finished && m.restore_remaining() == 2,
+               "R = 2: an unconfirmed main view stays frozen and does not count");
+        view.render(m);
+        a = m.step(false, view.burst, view.pip_frames, view.main_frames);
+        expect(a.restore_main && !a.finished && m.state() == pip::PipBurstState::Restoring &&
+                   m.restore_remaining() == 1,
+               "R = 2: the first confirmed main view stays frozen");
+        view.render(m);
+        a = m.step(false, view.burst, view.pip_frames, view.main_frames);
+        expect(a.restore_main && a.finished && m.idle(),
+               "R = 2: the second confirmed main view stays frozen, then Idle");
+        view.render(m);
+        a = m.step(false, view.burst, view.pip_frames, view.main_frames);
+        expect(!a.restore_main && !a.capture, "R = 2: the live main frame shows after the burst");
+        expect(m.aborts() == 0, "R = 2: no aborts");
+    }
+    {
+        // K = 1, R = 0 (only via DOLLY_PIP_RESTORE_FRAMES=0): capture then
+        // straight to Idle.
         pip::PipBurstMachine m;
         FakeView view;
         m.start({1, 0, false}, 0, 0);
@@ -205,7 +255,7 @@ void scheduler_tests() {
     in.fingerprint = 1;
     // A fresh open captures once (crisp).
     auto plan = s.update(in, start, reclaim);
-    expect(start && plan.crisp && plan.settle == 2 && plan.restore == 1, "opening captures once");
+    expect(start && plan.crisp && plan.settle == 2 && plan.restore == 2, "opening captures once");
     s.note_burst_end(in.now_ms);
     // Nothing changes: no captures at all.
     int captures = 0;
@@ -234,7 +284,8 @@ void scheduler_tests() {
         s.note_live_main_frame();
         plan = s.update(in, start, reclaim);
         if (start) {
-            expect(!plan.crisp && plan.settle == 1 && plan.restore == 0, "drag bursts are cheap");
+            expect(!plan.crisp && plan.settle == 1 && plan.restore == 2,
+                   "drag bursts are cheap but still flush main-camera culling");
             if (last >= 0)
                 expect(in.now_ms - last >= 110 - 1e-6, "main-drag bursts respect 110 ms");
             if (first < 0)

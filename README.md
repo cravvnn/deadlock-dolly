@@ -26,7 +26,7 @@ physics, and VPK clip chaining, shape multi-camera cuts and After Effects-style
 2D Bezier curves, and export compositing-ready video, depth, and isolated layers
 — directly inside the game or from the desktop app.
 
-**Current source: 0.8.20-beta · Windows x64 · DirectX 11.**
+**Current source: 0.8.21-beta · Windows x64 · DirectX 11.**
 Native source changes need a matching rebuilt helper. The portable app includes
 Python and Tcl/Tk; no separate installation is needed.
 

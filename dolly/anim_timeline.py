@@ -99,6 +99,10 @@ HOLD_LEAD = 1e-4
 STRIP_LOOP = 1
 STRIP_IN_PLACE = 2
 STRIP_MASKS = ("full", "upper", "lower", "arms", "head")
+# The regions that move the legs (native anim::strip_drives_legs): only a strip
+# with one of these owns the feet, so adding it turns Pin feet off. An upper
+# body, arms or head strip (a wave, a face clip) keeps Pin feet.
+LEG_STRIP_MASKS = ("full", "lower")
 STRIP_MASK_SHIFT = 2
 STRIP_MASK_BITS = 0x7 << STRIP_MASK_SHIFT
 STRIP_ADDITIVE = 1 << 5
@@ -108,7 +112,7 @@ MOVE_LIGHT = 1
 MOVE_HIDDEN = 2
 
 # The pose layers a pose key keeps from a character's rig_pose.
-POSE_LAYERS = ("controls", "bones", "ik", *rig_pose.DETAIL_GROUPS)
+POSE_LAYERS = ("controls", "bones", "ik", *rig_pose.DETAIL_GROUPS, *rig_pose.ROOT_FIELDS)
 
 HEADER = struct.Struct("<8s8I2f")
 STRIP = struct.Struct("<3I4f")
@@ -299,7 +303,7 @@ def _pose_key(value, label):
         raise ValueError(f"{label} must hold only {', '.join(_POSE_FIELDS)}")
     pose = rig_pose.validate(value.get("pose") or {}, f"{label} pose")
     if set(pose) - set(POSE_LAYERS):
-        raise ValueError(f"{label} pose holds only controls, bones, hands, face, extras, face_expr, face_lr and ik")
+        raise ValueError(f"{label} pose holds only controls, bones, hands, face, extras, face_expr, face_lr, ik, root_pos and root_rot")
     if rig_pose.row_count(pose) + (value.get("cloth") is not None) > MAX_ROWS_PER_KEY:
         raise ValueError(f"{label} pose holds too many bones")
     result = {"uid": _uid(value.get("uid"), f"{label} uid"),
@@ -543,6 +547,11 @@ def set_fx(timeline, cues) -> dict:
 
 def set_loop(timeline, loop) -> dict:
     return _finish(_base(timeline, loop=bool(loop)))
+
+
+def strip_drives_legs(mask) -> bool:
+    """Whether a clip strip with body ``mask`` (``None`` is full) moves the legs."""
+    return (mask or "full") in LEG_STRIP_MASKS
 
 
 def decode_strip_flags(flags: int) -> dict:
@@ -1726,4 +1735,12 @@ def evaluate_pose(timeline, uid, t):
         ik["stretch"] = True
     if ik:
         result["ik"] = ik
+    # The animator's Root eases channel by channel (X / Y / Z, Pitch / Yaw /
+    # Roll), exactly like the native blend.
+    for name in rig_pose.ROOT_FIELDS:
+        va = a.get(name, [0.0, 0.0, 0.0])
+        vb = b.get(name, [0.0, 0.0, 0.0])
+        vector = [x + (y - x) * u for x, y in zip(va, vb)]
+        if any(abs(v) > 1e-9 for v in vector):
+            result[name] = vector
     return rig_pose.validate(result)

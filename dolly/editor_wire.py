@@ -161,14 +161,18 @@ SANDBOX_CLOTH_ACTIONS = ("scene_sandbox_rig_cloth",)
 #               2 extras), pose[1] / pose[2] = controls 0..3 / 4..7 of the
 #               group as bytes biased by 128, low byte first (exact
 #               integers), pose[3] = 1 merges a slider drag into the previous
-#               step of the same character and group, pose[4..6] = 0
+#               step of the same character and group, pose[4..6] = 0;
+#               pose[0] = 5 (6 merges a drag) is the animator's Root instead:
+#               pose[1..3] = x, y, z model units, pose[4..6] = pitch, yaw,
+#               roll degrees
 # Exact id: 176 rig_detail.
 SANDBOX_DETAIL_ACTIONS = ("scene_sandbox_rig_detail",)
 # Limb IK (Rig drawer Pose page and the viewport IK handles), appended strictly
 # after 176:
-#   rig_ik: value = placed index, pose[0] = op, pose[6] = 1 merges with the
-#           previous step of the same character (a drag, a slider, the second
-#           leg of Pin feet, a bake)
+#   rig_ik: value = placed index, pose[0] = op, pose[6] the undo mode: 0 its
+#           own step, 1 merges a drag or a slider with the previous drag step
+#           of the same character, a whole number 2..0x7FFFFFFF a batch token
+#           (every event of one Pin feet or Off click shares it: one step)
 #     op 0..3  one limb (arm_l, arm_r, leg_l, leg_r): pose[1..3] model-space
 #              target, pose[4] roll degrees, pose[5] 1 on / 0 off
 #     op 4     the pelvis offset in pose[1] (-40..40 u), pose[2..5] = 0

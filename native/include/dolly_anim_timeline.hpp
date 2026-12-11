@@ -72,6 +72,13 @@ inline constexpr std::uint32_t kStripWeightBits = 0xFFu << kStripWeightShift;
 inline constexpr std::uint32_t kStripFlags =
     kStripLoop | kStripInPlace | kStripMaskBits | kStripAdditive | kStripWeightBits;
 
+// A strip whose region moves the legs (Full or Lower Body): only such a strip
+// owns the feet while it plays, so Pin feet is bypassed. Upper Body, Arms and
+// Head strips leave Pin feet in force.
+inline constexpr bool strip_drives_legs(StripMask mask) noexcept {
+    return mask == StripMask::Full || mask == StripMask::LowerBody;
+}
+
 inline StripMask strip_mask_from_flags(std::uint32_t flags) noexcept {
     const std::uint32_t raw = (flags & kStripMaskBits) >> kStripMaskShift;
     return raw < std::uint32_t(StripMask::Count) ? StripMask(raw) : StripMask::Full;

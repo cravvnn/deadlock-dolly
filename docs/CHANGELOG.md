@@ -1,3 +1,15 @@
+### Deadlock Dolly v0.8.21-beta
+
+**0.8.21-beta**
+
+- **Support for Deadlock build 6911 (Dec 11 2026 hotfix).** *Before:* launching Replay or Stage mode after Deadlock's build 6911 update stopped with an unsupported game build message because `client.dll` and `server.dll` changed. *After:* Dolly updates its client profile, runtime contracts, gameplay-effects filter, particle table, Scene Builder light/shadow pins, cvar unlocker (`server.dll`), and stock provenance for build 6911 (live-verified on build 6911 Stage Midtown) while preserving support for earlier reviewed builds.
+
+- **Non-destructive Posed | Bind toggle & animator-only Root bone.** *Before:* switching a character to Bind replaced or hid how the base rig worked, and moving an entire posed character inside Quick Pose without shifting its placed object or clashing with game clips had no dedicated rig root. *After:* the Rig header now switches cleanly between **Posed** and **Bind** (previewing the rest rig without clearing clips, pose edits, IK, expressions, or cloth), and Quick Pose adds an animator-only **Root** bone (X/Y/Z up to ±2048 u, Pitch/Yaw/Roll ±180°, keyframeable on the Anim timeline and untouched by game clips).
+
+- **Limb IK & Pin feet reliability.** *Before:* playing a leg-driving clip silently fought or ignored pinned feet, toggling `Pin feet` could leave a stale UI state for a second or split into two Undo steps, and rapid unpinning blasted redundant bone-bake events. *After:* playing leg-driving clips cleanly own the legs and disable conflicting leg IK controls/diamonds with clear hints until paused or stopped, target quantization eliminates the 1-second UI round-trip hold, untouched unpins skip no-op bone bakes, and every `Pin feet` or `Off` click records as a single Undo step.
+
+- **Camera-Preview PiP zoom restore & viewport control fixes.** *Before:* scrolling to zoom inside the Camera-Preview PiP could briefly flash culled map geometry on the main screen, Alt+Tabbing could break free-camera scroll/movement controls, Play Shot stayed in game control instead of returning to Dolly UI, and placing objects through open non-Library panels could miss collision. *After:* PiP drag and crisp bursts hold the frozen main frame across two confirmed main-camera frames so Source 2 occlusion/PVS flushes cleanly, Alt+Tab cleanly recovers camera scroll and WASD input, holding `Shift + Scroll` during right-mouse viewport fly performs Dolly Zoom, Play Shot returns directly to the Dolly panel when done, placement collision works past non-Library panels, and the Classic map tooltip is tightened to a single line.
+
 ### Deadlock Dolly v0.8.20-beta
 
 **0.8.20-beta**

@@ -694,16 +694,88 @@ std::uint32_t bone_key(std::string_view name) noexcept {
     return hash | kBoneKeyBit;
 }
 
+bool Pose::root_active() const noexcept {
+    for (int axis = 0; axis < 3; ++axis)
+        if (root_pos[std::size_t(axis)] != 0.0f || root_rot[std::size_t(axis)] != 0.0f)
+            return true;
+    return false;
+}
+
 bool Pose::edited() const noexcept {
     for (float value : controls)
         if (value != 0.0f)
             return true;
-    return !bones.empty() || !details_default();
+    return !bones.empty() || !details_default() || root_active();
 }
 
 bool Pose::empty() const noexcept {
     return preset == Preset::Bind && !edited() && !clip.active() && cloth.is_default() &&
            !ik.active() && !ik.stretch && !mesh.active && !attach.active() && !look_aim.active();
+}
+
+bool encode_root_row(const std::array<float, 3>& value, float limit, float out[3]) noexcept {
+    bool any = false;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float v = value[std::size_t(axis)];
+        if (!finite(v) || std::abs(v) > limit)
+            return false;
+        any |= v != 0.0f;
+    }
+    if (!any)
+        return false;
+    for (int axis = 0; axis < 3; ++axis)
+        out[axis] = value[std::size_t(axis)];
+    return true;
+}
+
+bool decode_root_row(const float value[3], float limit, std::array<float, 3>& out) noexcept {
+    std::array<float, 3> decoded{};
+    bool any = false;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!finite(value[axis]) || std::abs(value[axis]) > limit)
+            return false;
+        decoded[std::size_t(axis)] = value[axis] + 0.0f;
+        any |= value[axis] != 0.0f;
+    }
+    if (!any)
+        return false;
+    out = decoded;
+    return true;
+}
+
+BoneTransform root_transform(const Pose& pose) noexcept {
+    BoneTransform out{};
+    out.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+    out.scale = 1.0f;
+    if (!pose.root_active())
+        return out;
+    for (int axis = 0; axis < 3; ++axis)
+        out.position[axis] = pose.root_pos[std::size_t(axis)];
+    out.rotation = quat_normalize(
+        angles_quat({pose.root_rot[0], pose.root_rot[1], pose.root_rot[2]}));
+    return out;
+}
+
+bool shows_bind(const Pose* pose) noexcept { return !pose || pose->bind_preview(); }
+
+BoneTransform posed_root(const BoneTransform& object, const Pose* pose) noexcept {
+    BoneTransform out = object;
+    if (!shows_bind(pose) && pose->root_active())
+        out = concat(object, root_transform(*pose));
+    out.rotation = quat_normalize(out.rotation);
+    return out;
+}
+
+bool without_leg_pins(const Pose& pose, Pose& out) {
+    const auto& limbs = pose.ik.limbs;
+    if (!limbs[std::size_t(Limb::LegL)].enabled && !limbs[std::size_t(Limb::LegR)].enabled)
+        return false;
+    out = pose;
+    out.ik.limbs[std::size_t(Limb::LegL)].enabled = false;
+    out.ik.limbs[std::size_t(Limb::LegR)].enabled = false;
+    if (!limbs[std::size_t(Limb::ArmL)].enabled && !limbs[std::size_t(Limb::ArmR)].enabled)
+        out.ik.pelvis_z = 0.0f;
+    return true;
 }
 
 bool LimbIk::any_limb() const noexcept {
@@ -716,7 +788,8 @@ bool LimbIk::any_limb() const noexcept {
 bool LimbIk::active() const noexcept { return pelvis_z != 0.0f || any_limb(); }
 
 bool LimbIk::same(const LimbIk& other) const noexcept {
-    if (pelvis_z != other.pelvis_z || stretch != other.stretch)
+    // Written so a NaN pelvis never compares the same.
+    if (!(std::abs(pelvis_z - other.pelvis_z) <= kIkSameTolerance) || stretch != other.stretch)
         return false;
     for (std::size_t i = 0; i < kLimbCount; ++i)
         if (!limbs[i].same(other.limbs[i]))
@@ -2474,6 +2547,16 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
                 continue;
             }
             pending_points.erase(std::find(pending_points.begin(), pending_points.end(), row.uid));
+        } else if (row.key == kRootPositionKey || row.key == kRootRotationKey) {
+            // One row each; a game clip never writes either.
+            const bool position = row.key == kRootPositionKey;
+            std::array<float, 3>& into = position ? entry->pose.root_pos : entry->pose.root_rot;
+            const bool taken = into[0] != 0.0f || into[1] != 0.0f || into[2] != 0.0f;
+            if (taken || !decode_root_row(row.value,
+                                          position ? kRootPositionLimit : kRootAngleLimit, into)) {
+                ++result.rejected;
+                continue;
+            }
         } else if (row.key < kControlCount) {
             const Control control = Control(row.key);
             const ControlInfo& info = control_info(control);

@@ -1454,6 +1454,17 @@ void test_strip_mask_and_light_channels() {
     require(s.loop && s.mask == anim::StripMask::UpperBody && s.additive &&
                 near(s.weight, 0.75, 0.015),
             "strip mask, additive flag, and weight round-trip through wire flags");
+    // Only a strip whose region reaches the legs owns the feet: Full and
+    // Lower Body bypass Pin feet while they play; Upper Body, Arms and Head
+    // (a wave or a face clip) leave Pin feet in force.
+    require(anim::strip_drives_legs(anim::StripMask::Full) &&
+                anim::strip_drives_legs(anim::StripMask::LowerBody),
+            "a full-body or lower-body strip does not own the legs");
+    require(!anim::strip_drives_legs(anim::StripMask::UpperBody) &&
+                !anim::strip_drives_legs(anim::StripMask::Arms) &&
+                !anim::strip_drives_legs(anim::StripMask::Head) &&
+                !anim::strip_drives_legs(s.mask),
+            "an upper-body, arms or head strip bypassed Pin feet");
 
     // Masked override should only touch UpperBody bones (Torso, Head, Arms).
     rig::BoneClass classes[4]{};
@@ -1520,6 +1531,41 @@ void test_cuts_end_and_loop_range() {
 
 }  // namespace
 
+// The animator-only Root keys like any pose row: position and turn ease
+// channel by channel and a one-sided Root eases from rest (the Posed | Bind
+// mode is a preset row, which a pose key never carries).
+void test_root_keys() {
+    rig::Pose a, b;
+    b.root_pos = {100.0f, -40.0f, 8.0f};
+    b.root_rot = {0.0f, 90.0f, -20.0f};
+    rig::Pose mid = anim::blend_pose(a, b, 0.25f);
+    require(near(mid.root_pos[0], 25.0) && near(mid.root_pos[1], -10.0) &&
+                near(mid.root_pos[2], 2.0) && near(mid.root_rot[1], 22.5) &&
+                near(mid.root_rot[2], -5.0),
+            "a one-sided Root eases from rest");
+    a.root_pos = {20.0f, 0.0f, 0.0f};
+    mid = anim::blend_pose(a, b, 0.5f);
+    require(near(mid.root_pos[0], 60.0) && near(mid.root_rot[1], 45.0), "a Root lerps");
+    require(anim::blend_pose(a, b, 1.0f).root_pos == b.root_pos &&
+                anim::blend_pose(a, b, 0.0f).root_pos == a.root_pos,
+            "the Root holds its keys at the ends");
+    auto block = empty_block();
+    add_pose(*block, 4, 0.0f, Easing::Linear, {control_row(rig::Control::HeadYaw, 10.0f)});
+    add_pose(*block, 4, 2.0f, Easing::Linear,
+             {control_row(rig::Control::HeadYaw, 10.0f),
+              {rig::kRootPositionKey, {40.0f, 0.0f, 0.0f}},
+              {rig::kRootRotationKey, {0.0f, 60.0f, 0.0f}}});
+    anim::Timeline timeline;
+    require(anim::decode(*block, timeline), "Root pose keys decode");
+    rig::Pose at;
+    require(anim::evaluate_pose(timeline, 4, 1.0, at) && near(at.root_pos[0], 20.0) &&
+                near(at.root_rot[1], 30.0),
+            "Root keys evaluate on the timeline");
+    require(anim::evaluate_pose(timeline, 4, 5.0, at) && near(at.root_pos[0], 40.0) &&
+                near(at.root_rot[1], 60.0),
+            "the last Root key holds");
+}
+
 int main() {
     try {
         test_layout();
@@ -1531,6 +1577,7 @@ int main() {
         test_plan_chain();
         test_root_chain();
         test_pose_slerp();
+        test_root_keys();
         test_moves();
         test_curve_channels();
         test_visibility_and_light_shape();

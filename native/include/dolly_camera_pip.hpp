@@ -62,9 +62,15 @@ struct PipScheduleConfig {
     double release_debounce_ms = 150.0;       // trailing crisp capture after edits settle
     unsigned min_live_main_frames = 3;        // live main Presents between drag bursts
     unsigned drag_settle_frames = 1;          // K while a drag runs
-    unsigned drag_restore_frames = 0;         // R while a drag runs
+    // R: confirmed main-camera views shown frozen after every PiP capture.
+    // While Source 2 renders the PiP camera its deferred GPU occlusion, PVS
+    // and Hi-Z visibility (plus TAA history) follow that camera, and the
+    // readback lags one to two frames. Two confirmed main views let it flush
+    // before the live main frame is shown again, so geometry behind the PiP
+    // camera never drops out of the main viewport (drag and crisp alike).
+    unsigned drag_restore_frames = 2;         // R while a drag runs (wheel zoom, aim, scrub)
     unsigned final_settle_frames = 2;         // K on release / discrete edit / Refresh
-    unsigned final_restore_frames = 1;        // R on release / discrete edit / Refresh
+    unsigned final_restore_frames = 2;        // R on release / discrete edit / Refresh
     unsigned idle_reclaim_frames = kIdleReclaimFrames;
 };
 
@@ -87,7 +93,13 @@ inline unsigned parse_frame_override(const char* text, unsigned maximum,
 inline PipScheduleConfig with_frame_overrides(PipScheduleConfig config, const char* settle,
                                               const char* restore) noexcept {
     config.final_settle_frames = parse_frame_override(settle, 4, config.final_settle_frames);
-    config.final_restore_frames = parse_frame_override(restore, 2, config.final_restore_frames);
+    // An explicit restore override sets both R budgets, so a wider R (3 or 4)
+    // also reaches live wheel zoom / drag frames while debugging.
+    const unsigned parsed_restore = parse_frame_override(restore, 4, ~0u);
+    if (parsed_restore <= 4) {
+        config.final_restore_frames = parsed_restore;
+        config.drag_restore_frames = parsed_restore;
+    }
     // The drag budget never exceeds the crisp one.
     config.drag_settle_frames = std::min(config.drag_settle_frames, config.final_settle_frames);
     config.drag_restore_frames = std::min(config.drag_restore_frames, config.final_restore_frames);

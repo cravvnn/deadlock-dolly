@@ -892,6 +892,14 @@ rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u) {
     }
     result.ik.pelvis_z = rig::quantize_pelvis(lerp(a.ik.pelvis_z, b.ik.pelvis_z, u));
     result.ik.stretch = u < 0.5f ? a.ik.stretch : b.ik.stretch;
+    // The animator's Root eases channel by channel (X / Y / Z and Pitch /
+    // Yaw / Roll), like the sliders that key it.
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        result.root_pos[axis] = std::clamp(lerp(a.root_pos[axis], b.root_pos[axis], u),
+                                           -rig::kRootPositionLimit, rig::kRootPositionLimit);
+        result.root_rot[axis] = std::clamp(lerp(a.root_rot[axis], b.root_rot[axis], u),
+                                           -rig::kRootAngleLimit, rig::kRootAngleLimit);
+    }
     return result;
 }
 

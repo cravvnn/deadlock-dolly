@@ -1,18 +1,18 @@
 {
   "format": 1,
-  "description": "6909 reviewed compatibility; offline exact-module review passed (all 126 client owners, Follow/contract spans relocated from retained reviewed 6905 image; server.dll Config001 table/methods reviewed; engine2/tier0/scenesystem/soundsystem/resourcesystem/rendersystemdx11/filesystem_stdio/meshsystem/stock gameinfo.gi/video_defaults/Panorama UI byte-identical to 6905).",
+  "description": "6911 reviewed compatibility; offline exact-module review passed (client camera/preload/Follow/attach/minimap contract spans relocated from retained reviewed 6909 image by .pdata function mapping; server.dll code byte-identical to 6909 with unchanged Config001 table/methods; engine2/tier0/scenesystem/soundsystem/resourcesystem/rendersystemdx11/filesystem_stdio/meshsystem/stock gameinfo.gi/video_defaults/Panorama UI byte-identical to 6909).",
   "gameinfo_sha256": "5e02ea236f290d00899ad3f5b3989bbdb7ff3a860897983deacbb4ae7929d41d",
   "modules": {
-    "citadel/bin/win64/client.dll": "9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355",
+    "citadel/bin/win64/client.dll": "2b603027b603aabf052072979b9a0ce7b37c43967c9816e021619f59ec5c6b24",
     "bin/win64/engine2.dll": "529f1916552d1b8d608a49f48beed6c14dcd7097306e4c1909e9c7cdcf83fc62",
     "bin/win64/tier0.dll": "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e"
   },
-  "unlocker_server_sha256": "1e9955f81990681c3db1bf5fbd105a690f35a4f155833b2dc125d1467290def3",
+  "unlocker_server_sha256": "1aa13a6cc659272f478527af6f4c97080c11a36274afc31c252ab0591722b79f",
   "video_sha256": "9d2366e991da6f2a58d2015897b63a1b7934eaa7db482664a7e883844867cc10",
   "cfg_manifest_sha256": "84b104784fa54664738479ce86576a5d2de41988ebd4c4232493acf6d3ba815b",
   "stock_gameinfo_sha1": "4035ec91c3f4e9e0dfe6bf4bdecc6b7f9c52396b",
-  "stock_gameinfo_depot": "1422456_7274119581562751609",
-  "stock_provenance_sha256": "513b1982bb5a3a6d8c8fa904efde3da2934296d287e7d9dbde8554b1733676b1",
+  "stock_gameinfo_depot": "1422456_8747552687363977775",
+  "stock_provenance_sha256": "d96e172f44adbf183a70241b3edb8c2bb207bce926b9257d53a895cfb6b6929c",
   "configuration_modules": {
     "bin/win64/engine2.dll": "529f1916552d1b8d608a49f48beed6c14dcd7097306e4c1909e9c7cdcf83fc62",
     "bin/win64/tier0.dll": "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e",

@@ -290,6 +290,7 @@ docs/RELEASE_NOTES_0.8.17-beta.md
 docs/RELEASE_NOTES_0.8.18-beta.md
 docs/RELEASE_NOTES_0.8.19-beta.md
 docs/RELEASE_NOTES_0.8.20-beta.md
+docs/RELEASE_NOTES_0.8.21-beta.md
 docs/RELEASE_NOTES_0.8.2-beta.md
 docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
@@ -1083,6 +1084,7 @@ native/profiles/deadlock-2026-12-04-6897-complete.json
 native/profiles/deadlock-2026-12-06-6899-complete.json
 native/profiles/deadlock-2026-12-10-6905-complete.json
 native/profiles/deadlock-2026-12-10-6909-complete.json
+native/profiles/deadlock-2026-12-11-6911-complete.json
 native/profiles/deadlock-client-2026-09-07-engine-2026-08-13.json
 native/profiles/deadlock-client-2026-09-09-engine-2026-08-13.json
 native/profiles/manifest.json
@@ -1700,6 +1702,7 @@ third_party/cvar_unlocker/unlocker-build-6897.patch
 third_party/cvar_unlocker/unlocker-build-6899.patch
 third_party/cvar_unlocker/unlocker-build-6905.patch
 third_party/cvar_unlocker/unlocker-build-6909.patch
+third_party/cvar_unlocker/unlocker-build-6911.patch
 third_party/cvar_unlocker/unlocker-shutdown.patch
 third_party/notices/CS2RemoteConsole-MIT.txt
 third_party/notices/RUNTIME_NOTICES.md

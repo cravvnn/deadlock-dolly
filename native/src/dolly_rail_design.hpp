@@ -178,10 +178,15 @@ struct SandboxUiState {
     // 0 Surface (live depth or map ground), 1 Ground, 2 Distance: what the last
     // resolved drop reticle actually used, for its label.
     int drop_source = 0;
+    // The frame the drop reticle / "Drop: ..." pill was last drawn, and whether
+    // that was on the foreground list above every UI panel (tests).
+    int drop_pill_frame = -1;
+    bool drop_pill_foreground = false;
     double last_probe_serial = 0;
-    // Rig drawer: the Quick pose groups (Head & spine, Arms, Legs), collapsed
-    // by default so the drawer opens calm; at most one is open at a time.
-    bool quick_open[3]{};
+    // Rig drawer: the Quick pose groups (Head & spine, Arms, Legs, then the
+    // animator's Root as index kQuickRootGroup, drawn first), collapsed by
+    // default so the drawer opens calm; at most one is open at a time.
+    bool quick_open[4]{};
     // Rig drawer page under the sticky header: 0 Pose, 1 Clips, 2 Cloth.
     int rig_page = 0;
     // Rig drawer rects last drawn (tests): 0..2 the Pose / Clips / Cloth
@@ -384,6 +389,27 @@ struct SandboxUiState {
         ImVec2 last{};
         double speed = 1.0;
         int steps = 0;
+        // Shift + Scroll Dolly Zoom: the subject distance locked on the first
+        // notch (center depth, the selection, else the drawer's distance) and
+        // tracked across notches with the lens zoom; W A S D movement or the
+        // right button's release unlocks it. `dz_probe`: this flight owns the
+        // center-screen depth probe, kept warm for the whole flight so the
+        // first notch finds the depth ready; `dz_probe_since` is the serial of
+        // its first center request (only samples answering it or a later one
+        // are used, never another feature's pointer probe). `dz_refine`: the
+        // first notch locked before the center sample arrived (on the
+        // selection or the fallback), so the sample re-projects the subject
+        // once when it lands after `dz_refine_after`, within
+        // kDollyZoomRefineFrames frames.
+        bool dz_locked = false;
+        bool dz_probe = false;
+        std::uint64_t dz_probe_since = 0;
+        bool dz_refine = false;
+        std::uint64_t dz_refine_after = 0;
+        int dz_refine_frames = 0;
+        double dz_distance = 300.0;
+        double dz_zoom = 1.0;
+        int dz_steps = 0;
     } fly;
     // Last prop-tile favorite star rect and catalog id; the rail test clicks it
     // through the same hit test the user does.

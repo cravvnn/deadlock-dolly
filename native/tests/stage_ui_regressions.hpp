@@ -843,8 +843,76 @@ static void stage_ui_captures(const char* output) {
             io.AddMouseWheelEvent(0.0f, 0.0f);
             frame();
             require(panel.sandbox_fly_speed() > pace, "Stage UI: the wheel did not raise the pace");
+            // The flight keeps the center depth probe warm before any Shift,
+            // so the first Shift + Scroll notch finds the depth ready.
+            require(dolly::weather_runtime::wants_surface_probe(),
+                    "Stage UI: the flight did not keep the center depth probe warm");
             for (const auto& step : dolly::orbit_steps)
                 require(step.zoom == 1, "Stage UI: the wheel dollied during flight");
+            require(dolly::dolly_zoom_steps_stub.empty(),
+                    "Stage UI: the plain wheel sent a Dolly Zoom step during flight");
+            // Shift + Scroll: a live Dolly Zoom about a locked subject; the pace
+            // is untouched and no orbit zoom is sent.
+            {
+                const double kept_pace = panel.sandbox_fly_speed();
+                const double saved_distance = dolly::dolly_zoom_distance_stub;
+                dolly::dolly_zoom_distance_stub = 640.0;
+                dolly::dolly_zoom_steps_stub.clear();
+                dolly::orbit_steps.clear();
+                require(panel.sandbox_fly_dolly_distance() == 0.0,
+                        "Stage UI: a Dolly Zoom subject was locked before Shift + Scroll");
+                io.AddKeyEvent(ImGuiMod_Shift, true);
+                frame();
+                io.AddMouseWheelEvent(0.0f, 1.0f);
+                frame();
+                require(dolly::dolly_zoom_steps_stub.size() == 1 &&
+                            std::abs(dolly::dolly_zoom_steps_stub[0].first - .9) < 1e-12,
+                        "Stage UI: Shift + Scroll did not send one Dolly Zoom step");
+                const double locked = dolly::dolly_zoom_steps_stub[0].second;
+                if (panel.sandbox_selection() == ~0u)
+                    require(std::abs(locked - 640.0) < 1e-9,
+                            "Stage UI: with no depth or selection Shift + Scroll did not lock "
+                            "the drawer's Dolly Zoom distance");
+                require(locked >= 20.0 && locked <= 20000.0,
+                        "Stage UI: the locked Dolly Zoom distance left 20..20000");
+                require(panel.sandbox_fly_speed() == kept_pace,
+                        "Stage UI: Shift + Scroll changed the fly pace");
+                for (const auto& step : dolly::orbit_steps)
+                    require(step.zoom == 1, "Stage UI: Shift + Scroll sent an orbit zoom");
+                // The tracked subject follows the Vertigo invariant d * zoom.
+                const double zoom0 = std::clamp(snapshot.pose[6], 0.5, 4.0);
+                double zoom1 = 0, d1 = 0;
+                require(dolly::dolly_zoom_plan(zoom0, .9, locked, zoom1, d1) &&
+                            std::abs(panel.sandbox_fly_dolly_distance() - d1) < 1e-9 &&
+                            std::abs(d1 * zoom1 - locked * zoom0) < 1e-6,
+                        "Stage UI: the tracked Dolly Zoom distance broke d * tan(FOV/2)");
+                io.AddMouseWheelEvent(0.0f, 0.0f);
+                io.AddMouseWheelEvent(0.0f, -1.0f);
+                frame();
+                require(dolly::dolly_zoom_steps_stub.size() == 2 &&
+                            std::abs(dolly::dolly_zoom_steps_stub[1].second - d1) < 1e-9 &&
+                            std::abs(dolly::dolly_zoom_steps_stub[1].first - 1.0 / .9) < 1e-12,
+                        "Stage UI: the second notch did not continue from the tracked subject");
+                // W A S D unlocks; the next notch locks again from the new spot.
+                io.AddKeyEvent(ImGuiKey_W, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_W, false);
+                frame();
+                require(panel.sandbox_fly_dolly_distance() == 0.0,
+                        "Stage UI: flying with W kept the old Dolly Zoom subject");
+                io.AddMouseWheelEvent(0.0f, 1.0f);
+                frame();
+                require(dolly::dolly_zoom_steps_stub.size() == 3 &&
+                            std::abs(dolly::dolly_zoom_steps_stub[2].second - locked) < 1e-9,
+                        "Stage UI: Shift + Scroll after W did not lock a fresh subject");
+                io.AddKeyEvent(ImGuiMod_Shift, false);
+                io.AddMouseWheelEvent(0.0f, 0.0f);
+                frame();
+                require(panel.sandbox_fly_speed() == kept_pace,
+                        "Stage UI: Dolly Zoom notches changed the fly pace");
+                dolly::dolly_zoom_distance_stub = saved_distance;
+                dolly::dolly_zoom_steps_stub.clear();
+            }
             // No plain panel hotkey fires while flying.
             observed_actions.clear();
             io.AddKeyEvent(ImGuiKey_Space, true);
@@ -866,6 +934,8 @@ static void stage_ui_captures(const char* output) {
             io.AddMouseButtonEvent(1, false);
             frame();
             require(!panel.sandbox_fly_active(), "Stage UI: flight outlived the right button");
+            require(panel.sandbox_fly_dolly_distance() == 0.0,
+                    "Stage UI: the Dolly Zoom subject outlived the right button");
             require(!panel.viewport_fly_hides_cursor() &&
                         dolly::overlay_draws_cursor(true, true,
                                                     panel.viewport_fly_hides_cursor()),

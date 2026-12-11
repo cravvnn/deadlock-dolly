@@ -534,6 +534,8 @@ constexpr QuickGroup kQuickGroups[]{
      4},
 };
 static_assert(4 + 6 + 4 == rig::kControlCount, "Every quick control sits in one group");
+// The animator's Root group's slot in SandboxUiState::quick_open.
+constexpr int kQuickRootGroup = 3;
 
 // One collapsed-by-default Quick pose group with its dim "2 posed" summary.
 void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
@@ -560,7 +562,7 @@ void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item
     // An accordion: opening one group closes the other two.
     if (k::Disclosure(meta_group.label, &sandbox.quick_open[group]) &&
         sandbox.quick_open[group])
-        for (int other = 0; other < 3; ++other)
+        for (int other = 0; other < 4; ++other)
             if (other != group)
                 sandbox.quick_open[other] = false;
     if (summary[0]) {
@@ -598,6 +600,101 @@ void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item
             }
         }
         k::VGap(4);
+    }
+}
+
+// The animator's Root group at the top of Quick pose: X / Y / Z translation
+// and Pitch / Yaw / Roll of the whole rig on top of the object's transform,
+// collapsed by default with a dim summary while it is moved. Every edit
+// carries all six values; a slider drag merges into one Undo step per
+// character (like every Rig slider) and Reset Root is its own step. Pose keys
+// capture it like any pose layer, and game clips never drive it.
+void rig_root_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                    unsigned selected_index, const rig::Pose* pose) {
+    const std::array<float, 3> zero{};
+    const auto& position = pose ? pose->root_pos : zero;
+    const auto& rotation = pose ? pose->root_rot : zero;
+    const bool moved = position != zero, turned = rotation != zero;
+    const char* summary = moved && turned ? "Moved \xC2\xB7 turned"
+                          : moved         ? "Moved"
+                          : turned        ? "Turned"
+                                          : "";
+    k::BeginRow(18, 6);
+    if (k::Disclosure("Root##rig-quick-root", &sandbox.quick_open[kQuickRootGroup]) &&
+        sandbox.quick_open[kQuickRootGroup])
+        for (int other = 0; other < 4; ++other)
+            if (other != kQuickRootGroup)
+                sandbox.quick_open[other] = false;
+    if (summary[0]) {
+        const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
+        k::Spring(width);
+        k::Text(summary, t::text_dim, k::Role::Small, 18, width);
+    }
+    k::EndRow();
+    if (!sandbox.quick_open[kQuickRootGroup])
+        return;
+    k::VGap(8);
+    struct Channel {
+        const char* label;
+        float published;
+        float limit;
+        const char* fmt;
+    };
+    const Channel channels[6]{
+        {"X", position[0], rig::kRootPositionLimit, "%.1f"},
+        {"Y", position[1], rig::kRootPositionLimit, "%.1f"},
+        {"Z", position[2], rig::kRootPositionLimit, "%.1f"},
+        {"Pitch", rotation[0], rig::kRootAngleLimit, "%.0f\xC2\xB0"},
+        {"Yaw", rotation[1], rig::kRootAngleLimit, "%.0f\xC2\xB0"},
+        {"Roll", rotation[2], rig::kRootAngleLimit, "%.0f\xC2\xB0"},
+    };
+    RailDesignState::Number* numbers[6]{};
+    bool send_now = false;
+    const double now = ImGui::GetTime();
+    for (int at = 0; at < 6; ++at) {
+        const Channel& channel = channels[at];
+        char label[96];
+        std::snprintf(label, sizeof(label), "%s###rig-%u-root%d", channel.label, item.uid, at);
+        auto& n = d.scene_number(label, double(channel.published));
+        numbers[at] = &n;
+        float value = float(n.value);
+        f::SliderOpts opt = f::Resets(0);
+        if (at >= 3)
+            opt.snapStep = 15;
+        auto e = f::SliderLine(label, &value, -channel.limit, channel.limit, channel.fmt, 76, 0,
+                               opt);
+        n.value = value;
+        n.active = e.active;
+        if ((e.changed || e.released) && !d.measuring &&
+            (e.released || now - n.sent_at >= 0.03))
+            send_now = true;
+        k::VGap(4);
+    }
+    const bool resettable = moved || turned;
+    k::BeginRow(30, 4);
+    k::Spring(std::ceil(k::TextWidth("Reset Root")) + 26);
+    const bool reset_clicked = k::Button("Reset Root##rig-root-reset",
+                                         std::ceil(k::TextWidth("Reset Root")) + 26,
+                                         k::Btn::Secondary, !resettable);
+    k::EndRow();
+    if (reset_clicked && !d.measuring) {
+        for (auto* n : numbers)
+            n->value = 0.0;
+        send_now = true;
+    }
+    if (send_now) {
+        CameraPose p{};
+        // Slider frames merge into one Undo step; Reset Root stands alone.
+        p[0] = double(reset_clicked ? rig::kDetailRoot : rig::kDetailRootMerge);
+        for (int at = 0; at < 6; ++at)
+            p[std::size_t(at) + 1] = numbers[at]->value;
+        if (d.send(EditorAction::SceneSandboxRigDetail, selected_index, &p)) {
+            for (auto* n : numbers) {
+                n->sent_at = now;
+                n->streaming = true;
+                n->pending_until = now + 0.6;
+            }
+        }
     }
 }
 
@@ -1538,6 +1635,12 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         const float freeze_width = std::ceil(k::TextWidth("Freeze to pose")) + 20;
         const float chain_width = std::max(78.0f, k::Avail() - freeze_width - clear_width - 16);
         const bool freezing = clips.freeze.waiting || clips.freeze.streaming;
+        // Bind previews the rest rig: there is no posed frame to bake, and a
+        // freeze would replace every saved edit and the clip with nothing.
+        bool bind = rig::shows_bind(pose);
+        if (sandbox.rig_preset_uid == uid && sandbox.rig_preset_pending >= 0 &&
+            now < sandbox.rig_preset_until)
+            bind = sandbox.rig_preset_pending == int(rig::Preset::Bind);
         if (k::Button("+ Chain##sandbox-clip-chain", chain_width, k::Btn::Primary, !active) &&
             !measuring)
             clip_ui::chain(d, selected_index, uid, applied, speed_now, loop_now, in_place_now);
@@ -1547,8 +1650,8 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
         if (k::Button(freezing ? "Freezing...##sandbox-clip-freeze"
                                : "Freeze to pose##sandbox-clip-freeze",
-                      freeze_width, k::Btn::Secondary, !active || freezing) &&
-            !measuring) {
+                      freeze_width, k::Btn::Secondary, !active || freezing || bind) &&
+            !measuring && !bind) {
             clip_show_preview(clips, 0, 0, -1);
             clips.freeze = Clips::Freeze{};
             clips.freeze.uid = uid;
@@ -1557,8 +1660,10 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
             clips.freeze.deadline = now + 3.0;
             sr::request_clip_freeze(uid);
         }
-        k::ItemTooltip("Bakes the frame on screen into bone overrides (at most 64) on the "
-                       "Idle or Bind base and stops the clip, as one undo step.");
+        k::ItemTooltip(bind ? "Bind previews the rest rig, so there is no pose to freeze. "
+                              "Switch the Rig drawer back to Posed to bake this clip's frame."
+                            : "Bakes the frame on screen into bone overrides (at most 64) on "
+                              "the Posed base and stops the clip, as one undo step.");
         if (k::Button("Clear##sandbox-clip-clear", clear_width, k::Btn::Secondary, !active) &&
             !measuring) {
             if (clip_send(d, selected_index, 0, 0.0f, 1.0f, true, true, false, false)) {
@@ -2446,66 +2551,125 @@ void extras_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item&
 // One SceneSandboxRigIk (action 177): op 0..3 one limb ([1..3] model-space
 // target, [4] roll, [5] on / off), 4 the pelvis offset ([1]), 5 every limb off
 // and the pelvis back to 0, 6 one baked bone override ([1] key, [2..4] pitch,
-// yaw, roll), 7 legs Limit (0) / Stretch (1) in [1]. `merge` folds the event
-// into the previous step of the character.
+// yaw, roll), 7 legs Limit (0) / Stretch (1) in [1]. [6] the undo mode:
+// kIkStandalone its own step, kIkDragMerge folds a drag / slider into the
+// previous drag step of the character, and a batch token (2..0x7FFFFFFF) that
+// every event of one Pin feet or Off click shares makes the click exactly one
+// step that never merges with an earlier or later edit.
+constexpr std::uint32_t kIkStandalone = 0, kIkDragMerge = 1, kIkFirstBatch = 2,
+                        kIkLastBatch = 0x7FFFFFFFu;
+
+// A fresh batch token per multi-event click; it wraps past 0x7FFFFFFF back
+// to the first one, far beyond any undo history.
+std::uint32_t next_ik_batch_token() {
+    static std::uint32_t next = kIkFirstBatch;
+    const std::uint32_t token = next;
+    next = next >= kIkLastBatch ? kIkFirstBatch : next + 1u;
+    return token;
+}
+
 bool ik_send(RailDesignState& d, unsigned selected_index, int op, const double (&v)[5],
-             bool merge) {
+             std::uint32_t merge_mode) {
     CameraPose p{};
     p[0] = double(op);
     for (int i = 0; i < 5; ++i)
         p[std::size_t(i) + 1] = v[i];
-    p[6] = merge ? 1.0 : 0.0;
+    p[6] = double(std::min(merge_mode, kIkLastBatch));
     return d.send(EditorAction::SceneSandboxRigIk, selected_index, &p);
 }
 
 bool ik_send_limb(RailDesignState& d, unsigned selected_index, rig::Limb limb,
-                  const rig::LimbTarget& target, bool merge) {
+                  const rig::LimbTarget& target, std::uint32_t merge_mode) {
     double v[5]{};
     if (target.enabled) {
         for (int axis = 0; axis < 3; ++axis)
-            v[axis] = std::clamp(double(target.target[axis]), -double(rig::kIkTargetLimit),
-                                 double(rig::kIkTargetLimit));
+            v[axis] = double(rig::quantize_ik_target(target.target[axis]));
         v[3] = double(rig::quantize_ik_roll(target.roll));
         v[4] = 1.0;
     }
-    return ik_send(d, selected_index, int(limb), v, merge);
+    return ik_send(d, selected_index, int(limb), v, merge_mode);
 }
 
 // Where a limb starts when it is turned on (or snapped back): exactly where
-// the FK pose holds its hand or ankle, bending to its current side.
+// the FK pose holds its hand or ankle, bending to its current side. The
+// target is quantized as the wire carries it, so the pending edit matches
+// the value Python publishes back.
 rig::LimbTarget ik_at_pose(const scene_sandbox_runtime::RigInfo& info, std::size_t limb) {
     rig::LimbTarget target{};
     target.enabled = true;
     for (int axis = 0; axis < 3; ++axis)
-        target.target[axis] = info.ik_fk_end[limb][axis];
+        target.target[axis] = rig::quantize_ik_target(info.ik_fk_end[limb][axis]);
     target.roll = rig::quantize_ik_roll(info.ik_natural_roll[limb]);
     return target;
 }
 
+// Whether `pose` already holds `bone` at the baked angles (an absent
+// override is the zero rotation).
+bool ik_bake_matches(const rig::Pose* pose, const rig::BoneOverride& bone) {
+    rig::BoneAngles held{};
+    if (pose)
+        if (const rig::BoneAngles* found = pose->find(bone.key))
+            held = *found;
+    constexpr float kTolerance = 1e-3f;
+    return std::abs(held.pitch - bone.angles.pitch) <= kTolerance &&
+           std::abs(held.yaw - bone.angles.yaw) <= kTolerance &&
+           std::abs(held.roll - bone.angles.roll) <= kTolerance;
+}
+
+// Whether Off bakes `limb`: the runtime solved it and handed its rotations.
+bool ik_bakes(const scene_sandbox_runtime::RigInfo* info, std::size_t limb) {
+    return info && (info->ik_solved & (1u << limb)) && !info->ik_bake[limb].empty();
+}
+
+// The exact number of events ik_limb_off() queues for `limb`: one per baked
+// bone that actually changes, then the limb off.
+std::size_t count_limb_off_events(const scene_sandbox_runtime::RigInfo* info,
+                                  const rig::Pose* pose, std::size_t limb) {
+    std::size_t count = 1;
+    if (ik_bakes(info, limb))
+        for (const auto& bone : info->ik_bake[limb])
+            count += ik_bake_matches(pose, bone) ? 0 : 1;
+    return count;
+}
+
 // Turn one limb off and keep its pose: its solved rotations become plain
-// bone overrides (one event per bone), then the limb goes off, all in one
-// undo step. A limb the runtime has not solved just goes off.
-void ik_limb_off(RailDesignState& d, unsigned selected_index,
-                 const scene_sandbox_runtime::RigInfo* info, std::size_t limb, bool merge) {
-    const bool bake = info && (info->ik_solved & (1u << limb)) && !info->ik_bake[limb].empty();
-    if (bake)
+// bone overrides (one event per bone that actually changes), then the limb
+// goes off. Every event carries `merge_mode` (the click's batch token), so
+// the whole click is one undo step. A limb the runtime has not solved just
+// goes off. The caller checks editor_event_ring_free() against
+// count_limb_off_events() first; false when an event still could not be
+// queued: the caller keeps its local state so the next click retries.
+bool ik_limb_off(RailDesignState& d, unsigned selected_index,
+                 const scene_sandbox_runtime::RigInfo* info, const rig::Pose* pose,
+                 std::size_t limb, std::uint32_t merge_mode) {
+    if (ik_bakes(info, limb))
         for (const auto& bone : info->ik_bake[limb]) {
+            if (ik_bake_matches(pose, bone))
+                continue;
             const double v[5]{double(bone.key), double(bone.angles.pitch),
                               double(bone.angles.yaw), double(bone.angles.roll), 0.0};
-            ik_send(d, selected_index, 6, v, true);
+            if (!ik_send(d, selected_index, 6, v, merge_mode))
+                return false;
         }
-    ik_send_limb(d, selected_index, rig::Limb(limb), rig::LimbTarget{}, merge || bake);
+    return ik_send_limb(d, selected_index, rig::Limb(limb), rig::LimbTarget{}, merge_mode);
 }
 
 // Limb IK: Pin feet, the (i) and Reset; Pelvis height; the centred limb
 // pills; then the selected limb's target, its Elbow / Knee roll, Snap to pose
 // and Off. Every step is one undo step; drags merge into one per character.
 void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_index,
-                const scene_sandbox_runtime::RigInfo* info, std::uint32_t mask) {
+                const scene_sandbox_runtime::RigInfo* info, const rig::Pose* pose,
+                std::uint32_t mask) {
     auto& edit = sandbox.ik_edit;
     rig::LimbIk& value = edit.value;
     const double now = ImGui::GetTime();
     const bool live = info != nullptr && !d.measuring;
+    // A playing clip that moves the legs owns them (the runtime bypasses leg
+    // IK while it runs); Bind previews the rest rig without any IK.
+    const bool legs_by_clip = info && info->clip_driving_legs;
+    const bool bind_mode = info && info->preset == rig::Preset::Bind;
+    static constexpr const char* kLegsByClipTip = "Playing clip owns the legs. Pause or stop it "
+                                                  "to use leg IK.";
     if (sandbox.ik_limb >= 0 &&
         (sandbox.ik_limb >= int(rig::kLimbCount) || !(mask & (1u << sandbox.ik_limb))))
         sandbox.ik_limb = -1;
@@ -2517,54 +2681,102 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
     if ((mask & kLegs) == kLegs) {
         bool pinned = value.limbs[std::size_t(rig::Limb::LegL)].enabled &&
                       value.limbs[std::size_t(rig::Limb::LegR)].enabled;
-        if (k::Checkbox("Pin feet##rig-ik-pin", &pinned) && live) {
+        if (k::Checkbox("Pin feet##rig-ik-pin", &pinned, legs_by_clip) && live && !legs_by_clip) {
+            // Pin feet is exactly one undo step: every event of the click (both
+            // legs, their bakes) shares one fresh batch token. The click is
+            // queued whole or not at all; a leg only changes locally once its
+            // events were queued.
+            std::size_t needed = 0;
             for (rig::Limb leg : {rig::Limb::LegL, rig::Limb::LegR}) {
                 const std::size_t at = std::size_t(leg);
-                if (pinned && !value.limbs[at].enabled) {
-                    value.limbs[at] = ik_at_pose(*info, at);
-                    ik_send_limb(d, selected_index, leg, value.limbs[at], true);
-                } else if (!pinned && value.limbs[at].enabled) {
-                    value.limbs[at] = rig::LimbTarget{};
-                    ik_limb_off(d, selected_index, info, at, true);
-                }
+                if (pinned && !value.limbs[at].enabled)
+                    needed += 1;
+                else if (!pinned && value.limbs[at].enabled)
+                    needed += count_limb_off_events(info, pose, at);
             }
-            hold();
+            if (needed > 0 && editor_event_ring_free() >= needed) {
+                const std::uint32_t token = next_ik_batch_token();
+                bool changed = false;
+                for (rig::Limb leg : {rig::Limb::LegL, rig::Limb::LegR}) {
+                    const std::size_t at = std::size_t(leg);
+                    if (pinned && !value.limbs[at].enabled) {
+                        const rig::LimbTarget next = ik_at_pose(*info, at);
+                        if (!ik_send_limb(d, selected_index, leg, next, token))
+                            break;
+                        value.limbs[at] = next;
+                        changed = true;
+                    } else if (!pinned && value.limbs[at].enabled) {
+                        if (!ik_limb_off(d, selected_index, info, pose, at, token))
+                            break;
+                        value.limbs[at] = rig::LimbTarget{};
+                        changed = true;
+                    }
+                }
+                if (changed)
+                    hold();
+            }
         }
+        if (legs_by_clip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            k::ShowTooltip("Pause or stop the playing clip to pin feet.");
         sandbox.rig_rects[16] = last_item_rect();
     }
-    k::InfoButton("##rig-ik-info", "Enable a limb to drag its diamond handle in 3D. Pin feet "
-                                   "locks both ankles while crouching.");
+    k::InfoButton("##rig-ik-info",
+                  "Enable a limb to drag its diamond handle in 3D. Pin feet locks both ankles "
+                  "while lowering Pelvis height (switch Legs to Stretch to lift past natural "
+                  "reach).");
     sandbox.rig_rects[18] = last_item_rect();
     if (section_reset("Reset##rig-ik-reset", value.active()) && live) {
-        value = rig::LimbIk{};
         const double zero[5]{};
-        ik_send(d, selected_index, 5, zero, false);
-        sandbox.ik_limb = -1;
-        hold();
+        if (ik_send(d, selected_index, 5, zero, kIkStandalone)) {
+            value = rig::LimbIk{};
+            sandbox.ik_limb = -1;
+            hold();
+        }
     }
     sandbox.rig_rects[20] = last_item_rect();
     k::ItemTooltip("Every limb back to its pose and the pelvis to rest.");
     k::EndRow();
+    if (legs_by_clip && (mask & kLegs)) {
+        k::VGap(4);
+        f::Wrapped("Playing clip owns the legs. Pause or stop it to pin feet.", t::text_dim,
+                   k::Role::Small);
+    }
+    if (bind_mode) {
+        k::VGap(4);
+        f::Wrapped("Bind pose preview is active. Switch to Posed to see IK.", t::text_dim,
+                   k::Role::Small);
+    }
     k::VGap(8);
-    // Pelvis height: lowers or lifts the hips; pinned feet stay planted.
+    // Pelvis height: lowers or lifts the hips; pinned feet stay planted. While
+    // a playing clip owns the legs the runtime drops the pelvis with the leg
+    // pins unless an arm IK still holds it (rig::LimbIk::without_leg_pins), so
+    // the slider would be dead: it is disabled then.
+    const bool any_leg = value.limbs[std::size_t(rig::Limb::LegL)].enabled ||
+                         value.limbs[std::size_t(rig::Limb::LegR)].enabled;
+    const bool any_arm = value.limbs[std::size_t(rig::Limb::ArmL)].enabled ||
+                         value.limbs[std::size_t(rig::Limb::ArmR)].enabled;
+    const bool pelvis_by_clip = legs_by_clip && any_leg && !any_arm;
     bool active = false;
     {
         float z = value.pelvis_z;
-        f::SliderOpts opts = f::Resets(0.0f, info == nullptr);
+        f::SliderOpts opts = f::Resets(0.0f, info == nullptr || pelvis_by_clip);
         opts.snapStep = 2.0f;
         opts.typeFmt = "%.1f";
         const auto e = f::SliderLine("Pelvis height###rig-ik-pelvis", &z, -rig::kPelvisMax,
                                      rig::kPelvisMax, "%.1f", 76, 0, opts);
         sandbox.rig_rects[17] = last_item_rect();
-        active |= e.active;
-        if ((e.changed || e.released) && live) {
+        if (pelvis_by_clip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            k::ShowTooltip("Playing clip owns the legs and pelvis. Pause or stop it, or turn on "
+                           "an arm IK, to set Pelvis height.");
+        active |= e.active && !pelvis_by_clip;
+        if ((e.changed || e.released) && live && !pelvis_by_clip) {
             const float next = rig::quantize_pelvis(z);
             const bool moved = next != value.pelvis_z;
             value.pelvis_z = next;
             hold();
             if ((moved || e.released) && (e.released || now - edit.sent_at >= 0.03)) {
                 const double v[5]{double(next), 0, 0, 0, 0};
-                if (ik_send(d, selected_index, int(rig::kIkPelvisPart), v, true))
+                if (ik_send(d, selected_index, int(rig::kIkPelvisPart), v, kIkDragMerge))
                     edit.sent_at = now;
             }
         }
@@ -2580,15 +2792,22 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
         for (int option = 0; option < 2; ++option) {
             const bool on = value.stretch == (option == 1);
             if (k::Tab(option ? "Stretch##rig-ik-stretch" : "Limit##rig-ik-limit", on, 72.0f,
-                       info == nullptr) &&
-                !on && live) {
-                value.stretch = option == 1;
-                const double v[5]{value.stretch ? 1.0 : 0.0, 0, 0, 0, 0};
-                ik_send(d, selected_index, 7, v, false);
-                hold();
+                       info == nullptr || legs_by_clip) &&
+                !on && live && !legs_by_clip) {
+                const bool stretch = option == 1;
+                const double v[5]{stretch ? 1.0 : 0.0, 0, 0, 0, 0};
+                if (ik_send(d, selected_index, 7, v, kIkStandalone)) {
+                    value.stretch = stretch;
+                    hold();
+                }
             }
             sandbox.rig_rects[36 + option] = last_item_rect();
-            k::ItemTooltip(kReachTip);
+            if (legs_by_clip) {
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    k::ShowTooltip(kLegsByClipTip);
+            } else {
+                k::ItemTooltip(kReachTip);
+            }
         }
         k::EndRow();
     }
@@ -2611,14 +2830,25 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
             char label[48];
             std::snprintf(label, sizeof(label), "%s##rig-ik-limb-%zu", rig::kLimbLabels[limb],
                           limb);
-            if (k::Tab(label, sandbox.ik_limb == int(limb), kPill) && live) {
-                sandbox.ik_limb = int(limb);
+            // While a playing clip owns the legs a leg pill cannot turn its
+            // (dead) IK on; an already enabled leg stays selectable for Off.
+            const bool leg = limb >= std::size_t(rig::Limb::LegL);
+            const bool leg_blocked = leg && legs_by_clip && !value.limbs[limb].enabled;
+            if (k::Tab(label, sandbox.ik_limb == int(limb), kPill, leg_blocked) && live &&
+                !leg_blocked) {
                 if (!value.limbs[limb].enabled) {
-                    value.limbs[limb] = ik_at_pose(*info, limb);
-                    ik_send_limb(d, selected_index, rig::Limb(limb), value.limbs[limb], false);
-                    hold();
+                    const rig::LimbTarget next = ik_at_pose(*info, limb);
+                    if (ik_send_limb(d, selected_index, rig::Limb(limb), next, kIkStandalone)) {
+                        value.limbs[limb] = next;
+                        sandbox.ik_limb = int(limb);
+                        hold();
+                    }
+                } else {
+                    sandbox.ik_limb = int(limb);
                 }
             }
+            if (leg && legs_by_clip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                k::ShowTooltip(kLegsByClipTip);
             const ImVec4 pill = last_item_rect();
             ImVec4& row_rect = sandbox.rig_rects[15];
             row_rect = row_rect.z > row_rect.x
@@ -2640,10 +2870,17 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
     if (selected >= 0 && value.limbs[std::size_t(selected)].enabled) {
         const std::size_t at = std::size_t(selected);
         rig::LimbTarget& limb = value.limbs[at];
+        // A leg a playing clip owns is dead IK: its target, Knee roll and Snap
+        // to pose are disabled; Off stays so a pre-existing pin can go.
+        const bool leg_dead = at >= std::size_t(rig::Limb::LegL) && legs_by_clip;
+        const auto dead_tip = [&] {
+            if (leg_dead && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                k::ShowTooltip(kLegsByClipTip);
+        };
         const auto push = [&](bool released) {
             hold();
             if (released || now - edit.sent_at >= 0.03)
-                if (ik_send_limb(d, selected_index, rig::Limb(at), limb, true))
+                if (ik_send_limb(d, selected_index, rig::Limb(at), limb, kIkDragMerge))
                     edit.sent_at = now;
         };
         k::VGap(10);
@@ -2659,11 +2896,15 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
             std::snprintf(id, sizeof(id), "##rig-ik-%zu-%d", at, axis);
             double v = double(dragged ? drag.live[axis] : limb.target[axis]);
             const double reset = info ? double(info->ik_fk_end[at][axis]) : v;
-            const auto e = f::DragField(id, &v, 0.1, reset, field, info == nullptr, 1.0);
-            active |= e.active;
-            if ((e.changed || e.released) && live && !dragged) {
-                const float next = float(std::clamp(v, -double(rig::kIkTargetLimit),
-                                                    double(rig::kIkTargetLimit)));
+            const auto e =
+                f::DragField(id, &v, 0.1, reset, field, info == nullptr || leg_dead, 1.0);
+            dead_tip();
+            active |= e.active && !leg_dead;
+            if ((e.changed || e.released) && live && !dragged && !leg_dead) {
+                // Quantized as the wire carries it, so the pending edit
+                // matches the value Python publishes back.
+                const float next = rig::quantize_ik_target(float(std::clamp(
+                    v, -double(rig::kIkTargetLimit), double(rig::kIkTargetLimit))));
                 const bool moved = next != limb.target[axis];
                 limb.target[axis] = next;
                 if (moved || e.released)
@@ -2678,14 +2919,15 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
             std::snprintf(label, sizeof(label), "%s###rig-ik-roll-%zu",
                           leg ? "Knee roll" : "Elbow roll", at);
             float roll = limb.roll;
-            f::SliderOpts opts = f::Resets(0.0f, info == nullptr);
+            f::SliderOpts opts = f::Resets(0.0f, info == nullptr || leg_dead);
             opts.snapStep = 15.0f;
             opts.typeFmt = "%.0f";
             const auto e = f::SliderLine(label, &roll, -rig::kIkRollMax, rig::kIkRollMax,
                                          "%.0f\xC2\xB0", 76, 0, opts);
             sandbox.rig_rects[19] = last_item_rect();
-            active |= e.active;
-            if ((e.changed || e.released) && live) {
+            dead_tip();
+            active |= e.active && !leg_dead;
+            if ((e.changed || e.released) && live && !leg_dead) {
                 const float next = rig::quantize_ik_roll(roll);
                 const bool moved = next != limb.roll;
                 limb.roll = next;
@@ -2696,16 +2938,25 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
         k::VGap(8);
         k::BeginRow(30, 6);
         const float half = std::floor((k::Avail() - 6.0f) * 0.5f);
-        if (k::Button("Snap to pose##rig-ik-snap", half, k::Btn::Secondary, info == nullptr) &&
-            live) {
-            limb = ik_at_pose(*info, at);
-            ik_send_limb(d, selected_index, rig::Limb(at), limb, false);
-            hold();
+        if (k::Button("Snap to pose##rig-ik-snap", half, k::Btn::Secondary,
+                      info == nullptr || leg_dead) &&
+            live && !leg_dead) {
+            const rig::LimbTarget next = ik_at_pose(*info, at);
+            if (ik_send_limb(d, selected_index, rig::Limb(at), next, kIkStandalone)) {
+                limb = next;
+                hold();
+            }
         }
-        k::ItemTooltip("Move the target back to where the pose holds the limb.");
-        if (k::Button("Off##rig-ik-off", half, k::Btn::Secondary, info == nullptr) && live) {
+        if (leg_dead)
+            dead_tip();
+        else
+            k::ItemTooltip("Move the target back to where the pose holds the limb.");
+        // Off is one undo step: its bakes and the limb off share one fresh
+        // batch token, and the click is queued whole or not at all.
+        if (k::Button("Off##rig-ik-off", half, k::Btn::Secondary, info == nullptr) && live &&
+            editor_event_ring_free() >= count_limb_off_events(info, pose, at) &&
+            ik_limb_off(d, selected_index, info, pose, at, next_ik_batch_token())) {
             limb = rig::LimbTarget{};
-            ik_limb_off(d, selected_index, info, at, false);
             sandbox.ik_limb = -1;
             hold();
         }
@@ -3115,7 +3366,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         if (boneless_live) {
             f::Wrapped("This model has no posable skeleton.", t::text_dim, k::Role::Small);
         } else {
-            int posed = 0;
+            int posed = pose && pose->root_active() ? 1 : 0;
             const std::uint32_t mask = rig_info ? rig_info->control_mask : ~0u;
             for (std::size_t control = 0; control < rig::kControlCount; ++control)
                 if ((mask & (1u << control)) && pose && pose->controls[control] != 0.0f)
@@ -3124,11 +3375,15 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
             if (posed)
                 std::snprintf(summary, sizeof(summary), "%d posed", posed);
             if (pose_section_header(d, sandbox, item, selected_index, kSectionQuick, summary,
-                                    drawn_section))
+                                    drawn_section)) {
+                // The animator's Root leads, above Head & spine.
+                k::VGap(10);
+                rig_root_group(d, sandbox, item, selected_index, pose);
                 for (int group = 0; group < 3; ++group) {
                     k::VGap(10);
                     rig_quick_group(d, sandbox, item, selected_index, rig_info, pose, group);
                 }
+            }
         }
     }
     // 1b. Limb IK (only with at least one arm or leg chain).
@@ -3150,7 +3405,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         if (pose_section_header(d, sandbox, item, selected_index, kSectionIk, summary,
                                 drawn_section)) {
             k::VGap(10);
-            ik_section(d, sandbox, selected_index, rig_info, ik_mask);
+            ik_section(d, sandbox, selected_index, rig_info, pose, ik_mask);
         }
     }
     // 2. Hands (only with finger chains).
@@ -3354,7 +3609,6 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     rig::Pose keyed_pose;
     const rig::Pose* pose = rig_shown_pose(sandbox, item.uid, rig_poses.get(), now, keyed_pose);
     const bool posed = pose && (pose->edited() || pose->ik.active());
-    const bool idle = pose && pose->preset == rig::Preset::Idle;
     for (int axis = 0; axis < 3; ++axis)
         sandbox.camera_position[axis] = s.pose[std::size_t(axis)];
     if (!header) {
@@ -3415,8 +3669,10 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         k::EndRow();
     }
     k::VGap(10);
-    // Base pose (the bundled stand idle or the bind pose) and Reset pose. The
-    // quick controls and bone overrides compose on whichever base is chosen.
+    // Posed | Bind and Reset pose. Posed shows the active pose (the bundled
+    // stand idle base with every clip, Quick pose, Root, bone, IK, hands /
+    // face and cloth edit); Bind previews the raw rest rig without touching
+    // any of them, so switching back to Posed restores everything at once.
     k::BeginRow(30, 4);
     {
         int preset = pose ? int(pose->preset) : 0;
@@ -3426,12 +3682,12 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             else
                 sandbox.rig_preset_pending = -1;
         }
-        const bool idle_ok = !rig_info || rig_info->idle_available;
         const struct {
             const char* label;
             int id;
-        } bases[] = {{"Idle##sandbox-rig-idle", 1}, {"Bind##sandbox-rig-bind", 0}};
-        // Group Idle | Bind inside a subtle recessed segmented tray aligned
+        } bases[] = {{"Posed##sandbox-rig-posed", int(rig::kPosed)},
+                     {"Bind##sandbox-rig-bind", int(rig::Preset::Bind)}};
+        // Group Posed | Bind inside a subtle recessed segmented tray aligned
         // directly to the rendered tab rects via draw-list channels.
         const float seg_w = 68.0f;
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3443,8 +3699,6 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         ImVec4 tray_rect{};
         bool have_tray = false;
         for (const auto& base : bases) {
-            if (base.id == 1 && !idle_ok)
-                continue;
             if (k::Tab(base.label, preset == base.id, seg_w) && preset != base.id) {
                 CameraPose p{};
                 p[0] = double(base.id);
@@ -3477,13 +3731,12 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             }
             splitter.Merge(dl);
         }
-        // Status beside Reset: omit playing clip title (already shown on the
-        // Clips tab / timeline), keep Posed / Idle / Bind when unclipped.
+        // Status beside Reset: the active mode, "Posed" or "Bind".
         std::uint32_t clip_id = pose ? pose->clip.id : 0u;
         auto& clips = sandbox.clips;
         if (clips.pending_uid == item.uid && now < clips.pending_until)
             clip_id = clips.pending_id;
-        const char* state = clip_id ? "" : posed ? "Posed" : idle ? "Idle" : "Bind";
+        const char* state = preset == int(rig::kPosed) ? "Posed" : "Bind";
         const float reset_width = std::ceil(k::TextWidth("Reset")) + 26;
         const float state_width = state[0] ? std::ceil(k::TextWidth(state, k::Role::Small)) : 0.0f;
         k::Spring((state_width > 0.0f ? state_width + 4.0f : 0.0f) + reset_width);
@@ -3496,8 +3749,8 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         const bool resettable = posed || clip_id != 0 || ring_held || ik_held;
         const bool reset_clicked =
             k::Button("Reset##sandbox-rig-reset", reset_width, k::Btn::Secondary, !resettable);
-        k::ItemTooltip("Reset pose edits (Quick pose, Bones, Limb IK, Hands, Face, Extras). "
-                       "Keeps Anim timeline clips.");
+        k::ItemTooltip("Reset pose edits (Quick pose, Root, Bones, Limb IK, Hands, Face, "
+                       "Extras). Keeps Anim timeline clips and the Posed | Bind mode.");
         if (reset_clicked) {
             CameraPose p{};
             if (d.send(EditorAction::SceneSandboxRigReset, selected_index, &p))
@@ -5918,6 +6171,22 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             sandbox.swap_uid = 0;
         }
         if (sandbox.page == 1) {
+            // The Library's whole panel (drawer or Studio card) is the one
+            // cancel zone of a held tile; the scene overlay reads it.
+            if (!measuring) {
+                if (const ImGuiWindow* window = ImGui::GetCurrentWindow()) {
+                    const ImGuiWindow* root = window->RootWindow ? window->RootWindow : window;
+                    const ImVec4 rect(root->Pos.x, root->Pos.y, root->Pos.x + root->Size.x,
+                                      root->Pos.y + root->Size.y);
+                    if (library_rect_.z > library_rect_.x)
+                        library_rect_ = ImVec4(std::min(library_rect_.x, rect.x),
+                                               std::min(library_rect_.y, rect.y),
+                                               std::max(library_rect_.z, rect.z),
+                                               std::max(library_rect_.w, rect.w));
+                    else
+                        library_rect_ = rect;
+                }
+            }
             const sc::Catalog& catalog = sandbox.catalog_cache.catalog();
             const std::string& cache_dir = sandbox.catalog_cache.cache_dir();
             const float scale = k::Scale();
@@ -7695,12 +7964,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const auto rig_poses = editor_scene_rig_snapshot();
                         const rig::Pose* rig_pose =
                             rig_poses ? rig_poses->find(item->uid) : nullptr;
-                        const bool posed =
-                            rig_pose && (rig_pose->edited() || rig_pose->ik.active());
-                        const bool idle = rig_pose && rig_pose->preset == rig::Preset::Idle;
-                        const char* state = posed  ? "Pose \xC2\xB7 Posed"
-                                            : idle ? "Pose \xC2\xB7 Idle"
-                                                   : "Pose \xC2\xB7 Bind";
+                        // The Rig drawer's mode: Posed or the Bind preview.
+                        const bool posed_mode =
+                            rig_pose && rig_pose->preset == rig::kPosed;
+                        const char* state = posed_mode ? "Pose \xC2\xB7 Posed"
+                                                       : "Pose \xC2\xB7 Bind";
                         const float open_width = std::ceil(k::TextWidth("Open Rig")) + 26;
                         const float rig_width = std::ceil(k::TextWidth("3-point rig")) + 26;
                         k::VGap(10);

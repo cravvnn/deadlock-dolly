@@ -704,6 +704,65 @@ static void sandbox_regressions() {
             dropped |= event.action == dolly::EditorAction::SceneSandboxPlaceProp;
         require(!dropped && !ssr::drag_preview_active && !panel.sandbox_drag_active(),
                 "A release over the drawer placed the tile or kept its preview");
+        // Every UI panel but the Library lets the held tile through: over the
+        // top rail and the bottom dock band the preview, the surface hit and
+        // the reticle / "Drop: ..." pill (foreground, above the panel) stay
+        // live, and a release there places the tile in the world behind.
+        {
+            const ImVec4 library = panel.sandbox_library_rect();
+            require(library.z > library.x && library.w > library.y &&
+                        grid->Pos.x >= library.x && grid->Pos.x <= library.z,
+                    "The Library panel rect was not published for the tile drag");
+            drag_into_world();
+            const float display_h = io.DisplaySize.y;
+            const ImVec2 over_rail(1600.0f, 30.0f);
+            const ImVec2 over_dock(1600.0f, display_h - 20.0f);
+            require(over_rail.x < library.x || over_rail.x > library.z,
+                    "The non-Library test point fell inside the Library");
+            const auto sets = ssr::drag_preview_sets;
+            io.AddMousePosEvent(over_rail.x, over_rail.y);
+            frame();
+            frame();
+            require(panel.sandbox_drag_active() && ssr::drag_preview_active &&
+                        ssr::drag_preview_sets > sets,
+                    "The held tile lost its live preview over the top rail");
+            require(panel.sandbox_drop_pill_frame() == ImGui::GetFrameCount() &&
+                        panel.sandbox_drop_pill_foreground(),
+                    "The drop reticle / pill was not drawn above the top rail");
+            io.AddMousePosEvent(over_dock.x, over_dock.y);
+            frame();
+            frame();
+            require(panel.sandbox_drag_active() && ssr::drag_preview_active &&
+                        panel.sandbox_drop_pill_frame() == ImGui::GetFrameCount() &&
+                        panel.sandbox_drop_pill_foreground(),
+                    "The held tile lost its preview or reticle over the bottom dock band");
+            observed_actions.clear();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            bool through = false;
+            for (const auto& event : observed_actions)
+                if (event.action == dolly::EditorAction::SceneSandboxPlaceProp)
+                    through = std::isfinite(event.pose[0]) && std::isfinite(event.pose[1]) &&
+                              std::abs(event.pose[2]) < .001;
+            require(through && !panel.sandbox_drag_active(),
+                    "A release over a non-Library panel did not place the tile behind it");
+            // And back over the Library it still cancels with no reticle.
+            drag_into_world();
+            io.AddMousePosEvent(grid->Pos.x + 40 * scale, grid->Pos.y + 40 * scale);
+            frame();
+            const int pill_frame = panel.sandbox_drop_pill_frame();
+            frame();
+            require(!ssr::drag_preview_active && panel.sandbox_drop_pill_frame() == pill_frame,
+                    "The Library still showed the live preview or the drop reticle");
+            observed_actions.clear();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            bool cancelled = true;
+            for (const auto& event : observed_actions)
+                cancelled &= event.action != dolly::EditorAction::SceneSandboxPlaceProp;
+            require(cancelled && !panel.sandbox_drag_active(),
+                    "A release over the Library placed the tile");
+        }
         // Escape drops the drag and its preview like a cancel.
         drag_into_world();
         clears = ssr::drag_preview_clears;
@@ -785,6 +844,60 @@ static void sandbox_regressions() {
                 "The Distance override leaked into the next tile drag");
         io.AddMouseButtonEvent(0, false);
         frame();
+        // Over a non-Library panel (the bottom dock band) the held tile still
+        // sees through, so the wheel sets its depth there too, and the panel
+        // under it never scrolls.
+        {
+            const float dock_y = io.DisplaySize.y - 20.0f;
+            tile_drag_to(1600, dock_y);
+            frame();
+            require(panel.sandbox_drag_active() && panel.sandbox_drop_source() == 1,
+                    "The held tile did not resolve on ground over the dock band");
+            io.AddMouseWheelEvent(0, 1);
+            ImGui::NewFrame();
+            panel.draw_sandbox_scene(snapshot);
+            require(io.MouseWheel == 0.0f,
+                    "The tile drag let the wheel scroll the panel under it");
+            panel.draw_rail(snapshot);
+            ImGui::Render();
+            require(panel.sandbox_drop_source() == 2,
+                    "The wheel over a non-Library panel did not set the placement depth");
+            io.AddMouseWheelEvent(0, 0);
+            observed_actions.clear();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            bool placed_deep = false;
+            for (const auto& event : observed_actions)
+                placed_deep |= event.action == dolly::EditorAction::SceneSandboxPlaceProp;
+            require(placed_deep && !panel.sandbox_drag_active(),
+                    "The wheel-pushed tile over the dock band did not place");
+        }
+        // A right click cancels the held tile cleanly: no preview, no drop,
+        // and no flight starts from it.
+        {
+            tile_drag_to(1600, 820);
+            snapshot_window();
+            frame();
+            require(ssr::drag_preview_active && !ssr::drag_preview_holding,
+                    "The right-click tile drag did not show its own live preview");
+            const auto rmb_clears = ssr::drag_preview_clears;
+            observed_actions.clear();
+            io.AddMouseButtonEvent(1, true);
+            frame();
+            require(panel.sandbox_drag_active() == false,
+                    "A right click did not cancel the held tile");
+            require(!ssr::drag_preview_active && ssr::drag_preview_clears > rmb_clears,
+                    "A right click left the held tile's live preview in the world");
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            io.AddMouseButtonEvent(1, false);
+            frame();
+            bool rmb_dropped = false;
+            for (const auto& event : observed_actions)
+                rmb_dropped |= event.action == dolly::EditorAction::SceneSandboxPlaceProp;
+            require(!rmb_dropped && !panel.sandbox_drag_active(),
+                    "A tile cancelled by a right click was still placed");
+        }
         // A held light tile stages its cone / radius helper live at the drop
         // point and never asks the runtime for a model preview.
         ctx->NavNextActivateId = drawer()->GetID("Lights##sandbox-source");
@@ -3024,8 +3137,8 @@ static void rail_left_captures(const char* output) {
         require(panel.rail_rig_drawer_open() && panel.sandbox_rig_show_bone(),
                 "Left rail capture: Open Rig did not open the Rig drawer with bones shown");
         capture("left_scene_rig_bones");
-        // 7b. Idle / Bind sit beside Reset; Bind sends action 172 with preset
-        //     0, and the active Idle tab never re-sends its preset.
+        // 7b. Posed / Bind sit beside Reset; Bind sends action 172 with preset
+        //     0, and the active Posed tab never re-sends its preset.
         observed_actions.clear();
         ctx->NavNextActivateId = drawer()->GetID("Bind##sandbox-rig-bind");
         frame();
@@ -3035,9 +3148,9 @@ static void rail_left_captures(const char* output) {
                 "Bind did not send the rig preset action");
         settle(70);  // the optimistic Bind highlight expires back to the publication
         observed_actions.clear();
-        ctx->NavNextActivateId = drawer()->GetID("Idle##sandbox-rig-idle");
+        ctx->NavNextActivateId = drawer()->GetID("Posed##sandbox-rig-posed");
         frame();
-        require(observed_actions.empty(), "The active Idle tab re-sent its preset");
+        require(observed_actions.empty(), "The active Posed tab re-sent its preset");
         settle(4);
         capture("left_scene_rig_presets");
 
@@ -5690,14 +5803,30 @@ static void rig_tab_regressions(const char* output) {
         require(panel.sandbox_ik_limb() == 2 && panel.sandbox_ik_shown().limbs[2].enabled &&
                     !empty(panel.sandbox_rig_rect(19)),
                 "Limb IK: L Leg is not selected with its controls");
-        // Pin feet adds the other ankle as a merged step.
+        // Every event of one Pin feet or Off click shares one fresh batch
+        // token (pose[6], a whole number >= 2): exactly one undo step that
+        // never merges with the step before or after it.
+        auto batch_token = [&](std::size_t expected) {
+            if (expected == 0 || observed_actions.size() != expected)
+                return -1.0;
+            const double token = observed_actions[0].pose[6];
+            if (token < 2.0 || token != std::floor(token))
+                return -1.0;
+            for (const auto& a : observed_actions)
+                if (a.action != dolly::EditorAction::SceneSandboxRigIk || a.pose[6] != token)
+                    return -1.0;
+            return token;
+        };
+        // Pin feet adds the other ankle as its own undo step.
         observed_actions.clear();
         ctx->NavNextActivateId = drawer()->GetID("Pin feet##rig-ik-pin");
         frame();
         settle(4);
-        require(observed_actions.size() == 1 &&
-                    ik_sent(0, 3, ends[3], double(rig::quantize_ik_roll(rolls[3])), 1.0, 1.0),
-                "Limb IK: Pin feet did not pin the right ankle as a merged step");
+        const double pin_token = batch_token(1);
+        require(pin_token >= 2.0 &&
+                    ik_sent(0, 3, ends[3], double(rig::quantize_ik_roll(rolls[3])), 1.0,
+                            pin_token),
+                "Limb IK: Pin feet did not pin the right ankle under its own batch token");
         publish([&](rig::LimbIk& ik) {
             for (std::size_t leg = 2; leg < 4; ++leg) {
                 ik.limbs[leg].enabled = true;
@@ -5878,7 +6007,8 @@ static void rig_tab_regressions(const char* output) {
             settle(3);
         }
         // Off keeps the pose: the solved leg bakes into bone overrides, then
-        // the limb goes off, every event merged into one undo step.
+        // the limb goes off; the first event starts one undo step and every
+        // later one merges into it.
         info->ik_solved = 0xC;
         info->ik_bake[2] = {{rig::bone_key("leg_upper_L"), {5.0f, -2.0f, 0.5f}},
                             {rig::bone_key("leg_lower_L"), {-12.0f, 0.0f, 0.0f}},
@@ -5888,20 +6018,151 @@ static void rig_tab_regressions(const char* output) {
         ctx->NavNextActivateId = drawer()->GetID("Off##rig-ik-off");
         frame();
         settle(3);
+        double off_token = -1.0;
         {
-            bool baked = observed_actions.size() == 4 && ik_sent(3, 2, nullptr, 0.0, 0.0, 1.0);
+            off_token = batch_token(4);
+            bool baked = off_token >= 2.0 && off_token != pin_token &&
+                         ik_sent(3, 2, nullptr, 0.0, 0.0, off_token);
             for (std::size_t at = 0; baked && at < 3; ++at) {
                 const auto& a = observed_actions[at];
                 const auto& bone = info->ik_bake[2][at];
                 baked = a.action == dolly::EditorAction::SceneSandboxRigIk && a.pose[0] == 6.0 &&
                         a.pose[1] == double(bone.key) && a.pose[2] == double(bone.angles.pitch) &&
                         a.pose[3] == double(bone.angles.yaw) &&
-                        a.pose[4] == double(bone.angles.roll) && a.pose[5] == 0.0 &&
-                        a.pose[6] == 1.0;
+                        a.pose[4] == double(bone.angles.roll) && a.pose[5] == 0.0;
             }
-            require(baked, "Limb IK: Off did not bake the leg into merged bone overrides");
+            require(baked, "Limb IK: Off did not bake the leg under one batch token");
             require(panel.sandbox_ik_limb() == -1 && !panel.sandbox_ik_shown().limbs[2].enabled,
                     "Limb IK: Off did not let go of the limb");
+        }
+        // Off on a leg whose baked bones already match the pose skips the
+        // no-op bakes and sends only the limb-off event.
+        {
+            info->ik_bake[3] = {{rig::bone_key("leg_upper_R"), {1.0f, 2.0f, 3.0f}},
+                                {rig::bone_key("leg_lower_R"), {0.0f, 0.0f, 0.0f}}};
+            auto poses = std::make_shared<rig::PoseConfig>(*dolly::rig_pose_stub);
+            poses->sequence += 1;
+            require(poses->entries[0].pose.set_bone(rig::bone_key("leg_upper_R"),
+                                                    {1.0f, 2.0f, 3.0f}),
+                    "Limb IK: the test pose did not take its bone override");
+            dolly::rig_pose_stub = poses;
+            io.AddMousePosEvent(-100, -100);
+            settle(3);
+            require(panel.sandbox_ik_shown().limbs[3].enabled,
+                    "Limb IK: the right ankle is not pinned before its no-op Off");
+            observed_actions.clear();
+            ctx->NavNextActivateId = drawer()->GetID("R Leg##rig-ik-limb-3");
+            frame();
+            settle(3);
+            require(observed_actions.empty() && panel.sandbox_ik_limb() == 3,
+                    "Limb IK: picking an enabled leg sent an action or did not select it");
+            ctx->NavNextActivateId = drawer()->GetID("Off##rig-ik-off");
+            frame();
+            settle(3);
+            const double lone = batch_token(1);
+            require(lone >= 2.0 && lone != off_token && ik_sent(0, 3, nullptr, 0.0, 0.0, lone),
+                    "Limb IK: Off on an unmoved leg sent no-op bakes or reused a batch token");
+            require(panel.sandbox_ik_limb() == -1 && !panel.sandbox_ik_shown().limbs[3].enabled,
+                    "Limb IK: the no-op Off did not let go of the limb");
+            publish([&](rig::LimbIk& ik) { ik.limbs[3] = rig::LimbTarget{}; });
+        }
+        // A playing clip that owns the legs: Pin feet and the leg pills
+        // cannot turn on dead leg IK.
+        {
+            info->clip_driving_legs = true;
+            settle(2);
+            observed_actions.clear();
+            ctx->NavNextActivateId = drawer()->GetID("Pin feet##rig-ik-pin");
+            frame();
+            settle(3);
+            ctx->NavNextActivateId = drawer()->GetID("L Leg##rig-ik-limb-2");
+            frame();
+            settle(3);
+            require(observed_actions.empty() && !panel.sandbox_ik_shown().limbs[2].enabled &&
+                        !panel.sandbox_ik_shown().limbs[3].enabled && panel.sandbox_ik_limb() == -1,
+                    "Limb IK: a playing clip's legs still took Pin feet or a leg pill");
+            info->clip_driving_legs = false;
+            settle(2);
+        }
+        // Pin feet ON pins both ankles under one token; while a playing clip
+        // owns the legs a pinned leg's Snap to pose and Limit | Stretch are
+        // dead; Pin feet OFF bakes and frees both legs under one more token
+        // and, with too few free ring slots for the whole click, sends nothing.
+        {
+            settle(70);  // earlier local holds run out; the published pose shows
+            publish([&](rig::LimbIk& ik) {
+                ik.limbs[2] = rig::LimbTarget{};
+                ik.limbs[3] = rig::LimbTarget{};
+            });
+            require(!panel.sandbox_ik_shown().limbs[2].enabled &&
+                        !panel.sandbox_ik_shown().limbs[3].enabled,
+                    "Limb IK: the legs are not free before Pin feet ON");
+            observed_actions.clear();
+            ctx->NavNextActivateId = drawer()->GetID("Pin feet##rig-ik-pin");
+            frame();
+            settle(3);
+            const double on_token = batch_token(2);
+            require(on_token >= 2.0 && on_token != pin_token && on_token != off_token &&
+                        ik_sent(0, 2, ends[2], double(rig::quantize_ik_roll(rolls[2])), 1.0,
+                                on_token) &&
+                        ik_sent(1, 3, ends[3], double(rig::quantize_ik_roll(rolls[3])), 1.0,
+                                on_token),
+                    "Limb IK: Pin feet ON did not pin both ankles under one fresh batch token");
+            publish([&](rig::LimbIk& ik) {
+                for (std::size_t leg = 2; leg < 4; ++leg) {
+                    ik.limbs[leg].enabled = true;
+                    std::memcpy(ik.limbs[leg].target, ends[leg], sizeof(ends[leg]));
+                    ik.limbs[leg].roll = rig::quantize_ik_roll(rolls[leg]);
+                }
+            });
+            ctx->NavNextActivateId = drawer()->GetID("L Leg##rig-ik-limb-2");
+            frame();
+            settle(3);
+            require(panel.sandbox_ik_limb() == 2, "Limb IK: the pinned L Leg is not selected");
+            info->clip_driving_legs = true;
+            settle(2);
+            observed_actions.clear();
+            ctx->NavNextActivateId = drawer()->GetID("Snap to pose##rig-ik-snap");
+            frame();
+            settle(3);
+            ctx->NavNextActivateId = drawer()->GetID("Stretch##rig-ik-stretch");
+            frame();
+            settle(3);
+            require(observed_actions.empty() && !panel.sandbox_ik_shown().stretch,
+                    "Limb IK: a playing clip's legs still took Snap to pose or Stretch");
+            info->clip_driving_legs = false;
+            settle(2);
+            info->ik_bake[3] = {{rig::bone_key("leg_upper_R"), {4.0f, 5.0f, 6.0f}},
+                                {rig::bone_key("leg_lower_R"), {-9.0f, 0.0f, 0.0f}}};
+            settle(2);
+            // 3 left bakes + its off + 2 right bakes + its off = 7 events.
+            dolly::event_ring_free_stub = 6;
+            observed_actions.clear();
+            ctx->NavNextActivateId = drawer()->GetID("Pin feet##rig-ik-pin");
+            frame();
+            settle(3);
+            dolly::event_ring_free_stub = dolly::kEditorEventCount;
+            require(observed_actions.empty() && panel.sandbox_ik_shown().limbs[2].enabled &&
+                        panel.sandbox_ik_shown().limbs[3].enabled,
+                    "Limb IK: Pin feet OFF started with too few free ring slots");
+            ctx->NavNextActivateId = drawer()->GetID("Pin feet##rig-ik-pin");
+            frame();
+            settle(3);
+            const double free_token = batch_token(7);
+            require(free_token >= 2.0 && free_token != on_token &&
+                        observed_actions[0].pose[0] == 6.0 &&
+                        ik_sent(3, 2, nullptr, 0.0, 0.0, free_token) &&
+                        observed_actions[4].pose[0] == 6.0 &&
+                        observed_actions[4].pose[1] == double(rig::bone_key("leg_upper_R")) &&
+                        ik_sent(6, 3, nullptr, 0.0, 0.0, free_token),
+                    "Limb IK: Pin feet OFF did not bake and free both legs under one batch token");
+            require(!panel.sandbox_ik_shown().limbs[2].enabled &&
+                        !panel.sandbox_ik_shown().limbs[3].enabled,
+                    "Limb IK: Pin feet OFF did not let go of both legs");
+            publish([&](rig::LimbIk& ik) {
+                ik.limbs[2] = rig::LimbTarget{};
+                ik.limbs[3] = rig::LimbTarget{};
+            });
         }
         // Reset: every limb off and the pelvis back, one unmerged step.
         observed_actions.clear();

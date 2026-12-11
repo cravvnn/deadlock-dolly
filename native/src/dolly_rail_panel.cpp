@@ -91,6 +91,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     rail_drawing_ = true;
     rail_background_ = background;
     ambient_particles_rect_ = ImVec4();
+    library_rect_ = ImVec4();
     if (rail_font_)
         panel_font = rail_font_;
     if (rail_heading_)

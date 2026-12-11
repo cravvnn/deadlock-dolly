@@ -5889,6 +5889,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             compile_effects(project)  # Reject unsupported tracks before stopping a working shot.
         with self._op_lock:
             resume_free_camera = self._native_manual
+            # Captured before Play stops the old camera, and carried as a
+            # parameter (never left on the controller between shots).
+            return_to_panel = self._note_playback_origin()
             # A streamed replay keeps Dolly's camera between shots: no stock hero handoff
             # that the shot would take straight back.
             keep_game_ui = self._fast_keeps_game_view()
@@ -5901,14 +5904,14 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._hold_loop_for_play()
             try:
                 return self._play_held(project, time, speed, rate, frozen, hide_hud, smoothing, end,
-                                       resume_free_camera, keep_game_ui, window)
+                                       resume_free_camera, keep_game_ui, window, return_to_panel)
             except BaseException:
                 if not (self._thread is not None and self._thread.is_alive()):
                     self._release_play_loop_hold()
                 raise
 
     def _play_held(self, project, time, speed, rate, frozen, hide_hud, smoothing, end,
-                   resume_free_camera, keep_game_ui, window):
+                   resume_free_camera, keep_game_ui, window, return_to_panel=False):
         with self._op_lock:
             self._native_pause_intent = None
             # A suppressed health container may intentionally span repeated
@@ -5957,6 +5960,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             tick_rate_warning = self._replay_tick_rate_warning(project)
             self._playback_details = {"project": project.to_dict(), "start_time": start,
                                       "resume_free_camera": resume_free_camera,
+                                      "return_to_panel": bool(return_to_panel),
                                       "speed": speed, "rate": rate, "frozen": bool(frozen),
                                       "hide_hud": bool(hide_hud),
                                       "smoothing": {"mode": smoothing, "window_seconds": window,
@@ -6325,7 +6329,50 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 release_reason="explicit_stop")
 
 
-    def _finish_native_playback(self, *, return_to_flight=False):
+    def _editor_owner_now(self):
+        """The Dolly editor's current input owner ("panel", "flight", ...), or None."""
+        bridge = self._native_bridge()
+        read = getattr(bridge, "editor_status", None)
+        if not callable(read):
+            return None
+        try:
+            editor = read()
+        except Exception:  # noqa: BLE001 - an unreadable editor never blocks Play
+            return None
+        if not isinstance(editor, dict):
+            return None
+        owner = editor.get("owner", editor.get("input_mode"))
+        return owner if isinstance(owner, str) else None
+
+    def _exporting_take(self):
+        """True while a recording / Video Export / multipass layer owns the take."""
+        if getattr(self, "_recording_pending", False) \
+                or getattr(self, "_export_timing", None) is not None:
+            return True
+        if getattr(self, "_pov_active", False) or getattr(self, "_player_capture_pending", False):
+            return True
+        try:
+            return bool(self._recorder_active())
+        except Exception:  # noqa: BLE001 - unknown recorder state: never flash the UI
+            return True
+
+    def _playback_return_to_panel(self, details):
+        """Should a finished Play shot hand input back to the Dolly UI?
+
+        Only a normal Play shot started from the Dolly UI does. Recorded and
+        exported takes (and every multipass layer between them) never show the
+        UI, and a shot started from F10 free flight returns to flight.
+        """
+        details = details or {}
+        return bool(details.get("return_to_panel")) and not self._exporting_take()
+
+    def _note_playback_origin(self):
+        """Capture, before Play stops the old camera, whether it started in the Dolly UI."""
+        if self._exporting_take():
+            return False
+        return self._editor_owner_now() == "panel"
+
+    def _finish_native_playback(self, *, return_to_flight=False, return_to_panel=False):
         self._end_fast_export()
         if getattr(self, "_player_capture_pending", False):
             bridge = self._native_bridge()
@@ -6373,7 +6420,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 endpoint = bridge.status()
                 self._require_native_demo(endpoint, allow_idle=True)
                 owner = "flight"
-                if callable(getattr(bridge, "editor_status", None)):
+                if return_to_panel:
+                    owner = "panel"
+                elif callable(getattr(bridge, "editor_status", None)):
                     editor = bridge.editor_status()
                     owner = editor.get("owner", editor.get("input_mode", "flight"))
                     if owner not in ("flight", "panel"):
@@ -6392,9 +6441,12 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                                "method": "lite_manual_endpoint"}
             else:
                 self._handoff_native_camera(allow_hold=True)
+                if return_to_panel and bridge is not None:
+                    # A Play shot started from the Dolly UI comes back to it.
+                    bridge.configure_editor(owner="panel")
         except Exception as exc:
             errors.append(str(exc))
-            if return_to_flight and bridge is not None:
+            if (return_to_flight or return_to_panel) and bridge is not None:
                 try:
                     bridge.configure_editor(owner="panel")
                 except Exception as editor_exc:
@@ -6627,12 +6679,23 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     self._request("demo_timescale " + numeric(self._chosen_replay_speed()))
                 except Exception:  # noqa: BLE001 - the finish path still restores
                     LOG.debug("Speed curve timescale restore failed", exc_info=True)
-            return_to_flight = (finished and bool((self._playback_details or {}).get("resume_free_camera"))
+            details = self._playback_details or {}
+            # A shot from the Dolly UI comes back to it when it finishes and
+            # also when it fails mid-playback, so the error banner shows
+            # (never during a recorded or exported take).
+            return_to_panel = ((finished or failure is not None)
+                               and self._playback_return_to_panel(details))
+            return_to_flight = (finished and bool(details.get("resume_free_camera"))
                                 and not frozen and not self._recorder_active())
-            restoration = self._finish_native_playback(return_to_flight=return_to_flight)
+            restoration = self._finish_native_playback(return_to_flight=return_to_flight,
+                                                       return_to_panel=return_to_panel)
             if failure or restoration:
                 self._message(" ".join(part for part in (failure, restoration) if part),
                               playing=False, playback_error=failure or restoration)
+            elif finished and return_to_panel:
+                self._message("Native shot finished. Back in the Dolly UI.",
+                              playing=False, shot_finished=True,
+                              paused_flight=bool(return_to_flight and self._native_manual))
             elif finished and return_to_flight and self._native_manual:
                 self._message("Cinematic finished. Free camera controls are ready; pause/resume stays available.",
                               playing=False, paused_flight=True)

@@ -579,6 +579,29 @@ class EvaluatorTests(unittest.TestCase):
         self.assertIsNone(anim.evaluate_move(value, 1, 1.0))
 
 
+class RootPoseKeyTests(unittest.TestCase):
+    """The animator-only Root keys and eases like every pose layer."""
+
+    def test_root_keys_validate_and_ease(self):
+        value = anim.validate({"poses": [
+            pose_key(time_s=0.0, easing="linear", pose={"controls": {"head_yaw": 10.0}}),
+            pose_key(time_s=2.0, easing="linear",
+                     pose={"controls": {"head_yaw": 10.0}, "root_pos": [40.0, -8.0, 0.0],
+                           "root_rot": [0.0, 60.0, 0.0]})]})
+        mid = anim.evaluate_pose(value, 7, 1.0)
+        self.assertEqual(mid["root_pos"], [20.0, -4.0, 0.0])
+        self.assertEqual(mid["root_rot"], [0.0, 30.0, 0.0])
+        self.assertNotIn("root_pos", anim.evaluate_pose(value, 7, 0.0))
+        self.assertEqual(anim.evaluate_pose(value, 7, 5.0)["root_rot"], [0.0, 60.0, 0.0])
+        self.assertIn("root_pos", rig_pose.ROOT_FIELDS)
+        for field in rig_pose.ROOT_FIELDS:
+            self.assertIn(field, anim.POSE_LAYERS)
+        # A pose key never carries the Posed | Bind mode.
+        with self.assertRaises(ValueError):
+            anim.validate({"poses": [pose_key(pose={"preset": "idle",
+                                                    "root_pos": [1.0, 0.0, 0.0]})]})
+
+
 class BezierTests(unittest.TestCase):
     # The native anim_timeline_tests checks the same words and values.
     CASES = (
@@ -701,6 +724,46 @@ class DispatchTests(unittest.TestCase):
         self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
         self.assertTrue(app.project.objects[-1].is_character)
         return len(app.project.objects) - 1
+
+    def test_clip_strip_add_turns_pin_feet_off_in_the_same_step(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_sandbox_rig_ik", hero,
+                      [2, -10.8061, 8.61, 8.7787, -3.7, 1, 0])
+        self.dispatch(app, "scene_sandbox_rig_ik", hero, [4, -6, 0, 0, 0, 0, 0])
+        self.assertIn("leg_l", rig_pose.ik_of(app.project.objects[hero].rig_pose))
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_anim_clip", hero, [0, 0x1001, 0.0, 1.0, 1.0, 3, 0])
+        self.assertEqual(rig_pose.ik_of(app.project.objects[hero].rig_pose), {})
+        self.assertEqual(len(app.project.anim_timeline["clips"]), 1)
+        self.assertEqual(len(app.history_keys), steps + 1)
+        state = app.shot_history.move()
+        self.assertIn("leg_l", rig_pose.ik_of(state.project.objects[hero].rig_pose))
+        self.assertFalse((state.project.anim_timeline or {}).get("clips"))
+
+    def test_masked_clip_strip_keeps_pin_feet(self):
+        # An upper body, arms or head strip (a wave, a face clip) never moves
+        # the legs, so adding it leaves Pin feet on; a lower body strip owns
+        # the feet like a full-body one.
+        self.assertTrue(anim.strip_drives_legs(None))
+        self.assertTrue(anim.strip_drives_legs("full"))
+        self.assertTrue(anim.strip_drives_legs("lower"))
+        for mask in ("upper", "arms", "head"):
+            self.assertFalse(anim.strip_drives_legs(mask), mask)
+        for mask, pinned in (("upper", True), ("head", True), ("arms", True), ("lower", False)):
+            with self.subTest(mask=mask):
+                app = self.make_app()
+                hero = self.place_character(app)
+                self.dispatch(app, "scene_sandbox_rig_ik", hero,
+                              [2, -10.8061, 8.61, 8.7787, -3.7, 1, 0])
+                self.dispatch(app, "scene_sandbox_rig_ik", hero, [4, -6, 0, 0, 0, 0, 0])
+                flags = 3 | (anim.STRIP_MASKS.index(mask) << anim.STRIP_MASK_SHIFT)
+                self.dispatch(app, "scene_anim_clip", hero,
+                              [0, 0x1001, 0.0, 1.0, 1.0, flags, 0])
+                clips = app.project.anim_timeline["clips"]
+                self.assertEqual(clips[0].get("mask"), mask)
+                ik = rig_pose.ik_of(app.project.objects[hero].rig_pose)
+                self.assertEqual("leg_l" in ik, pinned)
 
     def test_clip_add_drag_and_delete_with_undo(self):
         app = self.make_app()

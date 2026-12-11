@@ -40,6 +40,7 @@
 #include <mutex>
 #include <thread>
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
 
@@ -242,6 +243,46 @@ void clear_pending_input() {
     pending_input.clear();
     input_overflow = false;
 }
+// 0: focus lost, 1: focus regained, -1: not a focus message. A WM_ACTIVATE
+// whose high word is set (the window is minimized) is a loss whatever its
+// activation state says.
+int overlay_focus_message(UINT msg, WPARAM wparam) noexcept {
+    switch (msg) {
+    case WM_KILLFOCUS:
+        return 0;
+    case WM_SETFOCUS:
+        return 1;
+    case WM_ACTIVATEAPP:
+        return wparam ? 1 : 0;
+    case WM_ACTIVATE:
+        return LOWORD(wparam) == WA_INACTIVE || HIWORD(wparam) != 0 ? 0 : 1;
+    default:
+        return -1;
+    }
+}
+// The focus state ImGui will hold once its queue drains.
+bool imgui_latest_focus(ImGuiIO& io) {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    for (int n = g.InputEventsQueue.Size - 1; n >= 0; --n)
+        if (g.InputEventsQueue[n].Type == ImGuiInputEventType_Focus)
+            return g.InputEventsQueue[n].AppFocused.Focused;
+    return !io.AppFocusLost;
+}
+// Alt+Tab (and any focus change) starts ImGui from a clean slate: queued
+// key / mouse events from before the switch are dropped on loss, held keys, modifiers
+// (KeyAlt / KeyCtrl / KeyShift), buttons and the wheel are released, and the
+// app focus flag follows. Without dropping the queue, an Alt-down queued
+// before the switch re-applied after the clear and stuck Alt; a lost regain
+// left AppFocusLost set, which wipes keys and the wheel every frame.
+void sync_imgui_focus(ImGuiIO& io, bool focused) {
+    // The loss drops the queue; anything queued after it is post-switch input
+    // (a W pressed right after returning) and is kept on regain.
+    if (!focused)
+        io.ClearEventsQueue();
+    io.ClearInputKeys();
+    io.ClearInputMouse();
+    io.AddFocusEvent(focused);
+}
 void feed_window_input(const InputMessage& message) {
     // The official Win32 mouse handler changes OS capture and cursor ownership.
     // Never replay those side effects from Present: the game's window thread
@@ -308,8 +349,16 @@ void feed_window_input(const InputMessage& message) {
         io.AddMouseButtonEvent(button, down);
         return;
     }
-    // Keyboard, text and focus handling do not change Win32 mouse ownership.
-    if ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+    // Focus: WM_ACTIVATEAPP / WM_ACTIVATE / WM_SETFOCUS / WM_KILLFOCUS all
+    // reach here; only a real change resets, so the second regain message
+    // never drops a key pressed right after returning.
+    if (const int focus = overlay_focus_message(msg, message.wparam); focus >= 0) {
+        if (imgui_latest_focus(io) != (focus == 1))
+            sync_imgui_focus(io, focus == 1);
+        return;
+    }
+    // Keyboard and text handling do not change Win32 mouse ownership.
+    if (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) {
         ImGui_ImplWin32_WndProcHandler(message.window, msg, message.wparam, message.lparam);
         // On the DX11 render thread, ImGui's Win32 backend cannot resolve
         // Left vs Right Alt via thread-local GetKeyState(VK_LMENU). Use the
@@ -322,6 +371,16 @@ void feed_window_input(const InputMessage& message) {
             io.AddKeyEvent(right_alt ? ImGuiKey_RightAlt : ImGuiKey_LeftAlt, key_down);
         }
     }
+}
+// The focus state the last focus message waiting in `pending_input` carries
+// (-1: none queued). Lets the Present frame order its focus heal around it.
+int pending_focus_state() {
+    std::lock_guard<std::mutex> lock(input_mutex);
+    for (auto it = pending_input.rbegin(); it != pending_input.rend(); ++it)
+        if (it->raw_kind == 0)
+            if (const int focus = overlay_focus_message(it->message, it->wparam); focus >= 0)
+                return focus;
+    return -1;
 }
 void feed_pending_input() {
     std::deque<InputMessage> messages;
@@ -1369,6 +1428,8 @@ void render_overlay(IDXGISwapChain* chain) {
     if (!panel) panel_ui.cancel_position_graph();
     auto& io = ImGui::GetIO();
     if (panel != last_panel) {
+        // Hidden frames already drop the queue; events fed since then belong
+        // to the newly visible panel (a click that opened it must survive).
         io.ClearInputKeys();
         io.ClearInputMouse();
         last_panel = panel;
@@ -1387,13 +1448,30 @@ void render_overlay(IDXGISwapChain* chain) {
         curve_ease_key_live.store(false, std::memory_order_release);
         editor_set_anim_camera_lock(false);
         scene_sandbox_runtime::set_onion_skin_target(0);
+        // A focus loss queued while the render lock was busy still releases
+        // ImGui's held keys and buttons before the queue is dropped.
+        if (pending_focus_state() == 0)
+            sync_imgui_focus(io, false);
         clear_pending_input();
         io.ClearEventsQueue();
         editor_text_input_active(false);
         if (!draw_guides && !draw_grid && !draw_loading)
             return;
-    } else
+    } else {
+        // A visible panel implies the game window has focus. A regain message
+        // that never reached ImGui (dropped while the panel was hidden, or
+        // cleared with the queue) left AppFocusLost set: ImGui then cleared
+        // every key and wheel notch each frame. Heal it here, before the
+        // pending input is fed, so Focus(true) precedes any post-regain key or
+        // mouse event in the queue. A queued loss is fed first instead (its
+        // regain may follow it in the queue), then healed if none did.
+        const bool loss_pending = pending_focus_state() == 0;
+        if (!loss_pending && !imgui_latest_focus(io))
+            sync_imgui_focus(io, true);
         feed_pending_input();
+        if (loss_pending && !imgui_latest_focus(io))
+            sync_imgui_focus(io, true);
+    }
     // A due cut thumbnail copies the game frame before the overlay paints it.
     if (panel)
         capture_cut_thumbnail(chain);
@@ -1615,6 +1693,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     const bool ui_message = (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
                             (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) ||
                             message == WM_SETFOCUS || message == WM_KILLFOCUS ||
+                            message == WM_ACTIVATEAPP || message == WM_ACTIVATE ||
                             message == WM_SETCURSOR;
     // Boundless RMB look: the cursor warps back to its anchor while the look
     // is engaged; those synthetic moves never reach ImGui.
@@ -1624,7 +1703,16 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
                                                      editor_boundless_look_engaged());
     const bool look_move =
         look_live && message == WM_MOUSEMOVE && editor_boundless_look_window_tick(message);
-    if (window == game_window && ui_message && editor_panel_visible() && !look_move) {
+    // Focus changes reach ImGui whenever the Panel owns the editor, even
+    // though Windows has already moved the foreground (so focused(), and with
+    // it editor_panel_visible(), reads false) by the time WM_ACTIVATE
+    // (WA_INACTIVE), WM_ACTIVATEAPP(0) or WM_KILLFOCUS is dispatched: the loss
+    // must still release ImGui's held keys, modifiers and buttons.
+    const bool focus_change =
+        overlay_focus_message(message, wparam) >= 0 &&
+        enabled.load(std::memory_order_acquire) && editor_owner() == EditorOwner::Panel;
+    if (window == game_window && ui_message && (editor_panel_visible() || focus_change) &&
+        !look_move) {
         std::unique_lock<std::recursive_mutex> lock(render_mutex, std::try_to_lock);
         if (lock.owns_lock() && imgui) {
             GuiContextScope scope(imgui);
@@ -1646,8 +1734,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     // re-tick on messages that explicitly force-released the look above.
     const bool release_message =
         message == WM_CAPTURECHANGED || message == WM_ENTERSIZEMOVE ||
-        message == WM_ENTERMENULOOP || message == WM_KILLFOCUS ||
-        (message == WM_ACTIVATEAPP && !wparam);
+        message == WM_ENTERMENULOOP || overlay_focus_message(message, wparam) == 0;
     if (look_live && message != WM_MOUSEMOVE && !release_message)
         editor_boundless_look_window_tick(message);
     if (message == WM_NCDESTROY) {

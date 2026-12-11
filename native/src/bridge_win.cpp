@@ -1176,7 +1176,9 @@ static bool cinema_anchor(std::uint32_t uid, cinema::Anchor anchor, double phase
                 bool finite = true;
                 for (int i = 0; i < 3; ++i) {
                     const double bone = info->world_origins[best * 3 + std::size_t(i)];
-                    const double root = info->root_position[i];
+                    // Against the object's own solved position (not the
+                    // rig's world root), so the animator's Root offset stays.
+                    const double root = info->object_position[i];
                     out[i] = position[i] + (bone - root);
                     finite = finite && std::isfinite(bone) && std::isfinite(root) &&
                              std::isfinite(out[i]);

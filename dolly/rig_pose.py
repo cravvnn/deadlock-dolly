@@ -6,11 +6,29 @@ A placed character carries an optional ``rig_pose``::
      "controls": {"head_yaw": 25.0, "elbow_l": 90.0},
      "bones": {"9a3c12ef": [pitch, yaw, roll]}}
 
-``preset`` picks the base layer the controls and overrides compose on:
-``"idle"`` is the hero's bundled stand-idle pose (assets/rig_presets, from
-DeadlockRigs), omitted for the bind pose so older shots load unchanged. It
-travels as one DLYRIG01 row (``PRESET_KEY``) however many bones it moves; a
-model without a bundled preset simply stays in its bind pose.
+``preset`` is the Rig drawer's Posed | Bind mode. ``"idle"`` is Posed: the
+character's active pose, built on the hero's bundled stand-idle base
+(assets/rig_presets, from DeadlockRigs; the bind skeleton on a model without
+one) with every clip, control, override, Root, limb IK, hands / face /
+extras and cloth applied. ``"bind"`` is Bind: a non-destructive preview of
+the raw rest rig with none of those applied and none of them cleared, so
+switching back to Posed shows everything again. Toggling Bind stores
+``"preset": "bind"`` explicitly, so the mode survives save and reload. A
+pose with no preset is Bind too; on load (``upgrade_legacy``) a saved shot
+from before Posed | Bind that has no preset but carries authored layers
+(old builds applied them on the bind skeleton) becomes Posed, so it never
+collapses into a raw T-pose. Posed travels as one DLYRIG01 row
+(``PRESET_KEY``) however many bones it moves; Bind sends none. Newly placed
+characters start in Posed.
+
+Optional ``root_pos`` (x, y, z model units, within +/-2048) and ``root_rot``
+(pitch, yaw, roll degrees, within +/-180) are the animator's Root: a
+rig-local offset of the whole skeleton on top of the object's transform
+(the object itself never moves). Game clips never drive it; it is keyed on
+the Anim timeline with the other pose layers. Each is omitted at zero, so
+older shots load unchanged, and costs one DLYRIG01 row (``ROOT_POS_KEY`` /
+``ROOT_ROT_KEY``) otherwise. Resetting the pose clears it; freezing a clip
+keeps it.
 
 ``controls`` are the Easy-tier sliders (degrees, clamped to each control's
 range). ``bones`` are Deep-tier overrides keyed by the bone key the native
@@ -134,6 +152,9 @@ BONE_KEY_BIT = 0x80000000
 # default and is never stored.
 PRESETS = ("bind", "idle")
 PRESET_KEY = 0x100
+# The Rig drawer's Posed | Bind labels for each preset id.
+PRESET_LABELS = {"bind": "Bind", "idle": "Posed"}
+POSED = "idle"
 # One row per character with a clip (native rig::kClipKey).
 CLIP_KEY = 0x101
 CLIP_FLAG_LOOP = 1
@@ -237,6 +258,12 @@ MAX_BONES_PER_OBJECT = 64
 # then one LOOK_POINT_KEY row holding x, y, z).
 LOOK_TARGET_KEY = 0x107
 LOOK_POINT_KEY = 0x108
+# The animator's Root (native rig::kRootPositionKey / kRootRotationKey).
+ROOT_POS_KEY = 0x109
+ROOT_ROT_KEY = 0x10A
+ROOT_POS_LIMIT = 2048.0
+ROOT_ROT_LIMIT = 180.0
+ROOT_FIELDS = ("root_pos", "root_rot")
 LOOK_TARGET_MODES = ("camera", "object", "point")
 LOOK_POINT_LIMIT = 1_000_000.0
 # DLYRIG01 capacity shared by every placed object (ABI 2, its own rig page).
@@ -881,6 +908,47 @@ def attach_target_text(target: int) -> str:
     return key_text(target)
 
 
+def _root_vector(value, limit, label):
+    if value is None:
+        return [0.0, 0.0, 0.0]
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"{label} must hold three numbers")
+    result = []
+    for item in value:
+        number = _finite(item, label)
+        if abs(number) > limit:
+            raise ValueError(f"{label} must be within +/-{limit:g}")
+        result.append(round(number, 4) + 0.0)
+    return result
+
+
+def root_of(pose: dict) -> tuple[list[float], list[float]]:
+    """The pose's Root ``(position, rotation)`` (zeros when none is stored)."""
+    current = validate(pose)
+    return (list(current.get("root_pos", [0.0, 0.0, 0.0])),
+            list(current.get("root_rot", [0.0, 0.0, 0.0])))
+
+
+def with_root(pose: dict, position=None, rotation=None) -> dict:
+    """A new pose with the animator's Root set (``None`` keeps that part;
+    values are clamped to the Root limits). Everything else is kept."""
+    result = validate(pose)
+    for name, value, limit in (("root_pos", position, ROOT_POS_LIMIT),
+                               ("root_rot", rotation, ROOT_ROT_LIMIT)):
+        if value is None:
+            continue
+        if not isinstance(value, (list, tuple)) or len(value) != 3:
+            raise ValueError("The Root needs three numbers")
+        clamped = [min(limit, max(-limit, _finite(v, "Root"))) for v in value]
+        result[name] = clamped
+    return validate(result)
+
+
+def without_root(pose: dict) -> dict:
+    """A new pose with the Root back at (0, 0, 0) / (0, 0, 0)."""
+    return with_root(pose, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+
+
 def _finite(value, label):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{label} must be a finite number")
@@ -904,10 +972,10 @@ def validate(value, label: str = "Rig pose") -> dict:
         return {}
     if not isinstance(value, dict) \
             or set(value) - {"controls", "bones", "preset", "clip", "cloth", "ik",
-                             "mesh_group_mask", "look_target", *DETAIL_GROUPS}:
+                             "mesh_group_mask", "look_target", *ROOT_FIELDS, *DETAIL_GROUPS}:
         raise ValueError(f"{label} must hold only a preset, a clip, cloth, hands, face, "
-                         "extras, face_expr, ik, mesh_group_mask, look_target, controls "
-                         "and bones")
+                         "extras, face_expr, ik, mesh_group_mask, look_target, root_pos, "
+                         "root_rot, controls and bones")
     preset = value.get("preset", "bind")
     if preset not in PRESETS:
         raise ValueError(f"{label} preset must be one of {', '.join(PRESETS)}")
@@ -939,6 +1007,10 @@ def validate(value, label: str = "Rig pose") -> dict:
         if any(values):
             bones[key] = values
     result = {}
+    # Posed always travels. Bind travels when stated on a pose that holds
+    # anything else (an explicit toggle, so a Bind character with hidden edits
+    # saves and reloads as Bind; see upgrade_legacy for saved shots that never
+    # stated a preset); a bare Bind is the empty pose, exactly like a prop.
     if preset != "bind":
         result["preset"] = preset
     if value.get("clip") is not None:
@@ -960,10 +1032,16 @@ def validate(value, label: str = "Rig pose") -> dict:
     look = validate_look_target(value.get("look_target"), f"{label} look target")
     if look:
         result["look_target"] = look
+    for name, limit in (("root_pos", ROOT_POS_LIMIT), ("root_rot", ROOT_ROT_LIMIT)):
+        vector = _root_vector(value.get(name), limit, f"{label} {name}")
+        if any(vector):
+            result[name] = vector
     if controls:
         result["controls"] = {name: controls[name] for name in CONTROL_IDS if name in controls}
     if bones:
         result["bones"] = dict(sorted(bones.items()))
+    if preset == "bind" and "preset" in value and result:
+        result = {"preset": "bind", **result}
     return result
 
 
@@ -990,6 +1068,10 @@ def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
         rows.append((MESH_KEY, *encode_mesh_row(pose["mesh_group_mask"])))
     if (pose or {}).get("look_target"):
         rows.extend(encode_look_rows(pose["look_target"]))
+    for name, key in (("root_pos", ROOT_POS_KEY), ("root_rot", ROOT_ROT_KEY)):
+        vector = (pose or {}).get(name)
+        if vector and any(vector):
+            rows.append((key, float(vector[0]), float(vector[1]), float(vector[2])))
     for name, degrees in (pose or {}).get("controls", {}).items():
         rows.append((CONTROL_INDEX[name], float(degrees), 0.0, 0.0))
     for key, angles in (pose or {}).get("bones", {}).items():
@@ -1006,7 +1088,8 @@ def row_count(pose: dict) -> int:
     ik = len(validate_ik(pose.get("ik"))) if pose.get("ik") else 0
     mesh = 1 if pose.get("mesh_group_mask") is not None else 0
     look = len(encode_look_rows(pose["look_target"])) if pose.get("look_target") else 0
-    return preset + clip + cloth + details + ik + mesh + look \
+    root = sum(1 for name in ROOT_FIELDS if pose.get(name) and any(pose[name]))
+    return preset + clip + cloth + details + ik + mesh + look + root \
         + len(pose.get("controls", {})) + len(pose.get("bones", {}))
 
 
@@ -1028,10 +1111,51 @@ def has_idle_preset(model) -> bool:
 
 
 def default_pose(model) -> dict:
-    """The rig pose a newly placed character starts in: its natural Idle pose
-    when the model has one, else the bind pose (``{}``). Saved shots without a
-    ``rig_pose`` still load in the bind pose."""
-    return {"preset": "idle"} if has_idle_preset(model) else {}
+    """The rig pose a newly placed character starts in: Posed (its natural
+    standing idle when the model has one, never a T-pose preview), so every
+    clip and pose edit shows at once. Saved shots without a ``rig_pose``
+    still load as Bind."""
+    from .object_model import is_character_model  # object_model imports this module
+    # Posed for every character: the idle base, else the bind skeleton.
+    return {"preset": POSED} if has_idle_preset(model) or is_character_model(model) else {}
+
+
+# The authored layers a pre-Posed shot could carry on its implicit bind base:
+# any one of them in a rig pose saved without a "preset" means the character
+# was posed (old builds applied every edit on the bind skeleton).
+_AUTHORED_FIELDS = ("controls", "bones", "clip", "ik", "cloth", "look_target",
+                    *ROOT_FIELDS, *DETAIL_GROUPS)
+
+
+def upgrade_legacy(value):
+    """A saved shot's ``rig_pose`` brought to the Posed | Bind model.
+
+    Shots from before Posed | Bind stored no ``preset`` for the bind base and
+    still applied every control, override, clip, IK, hands / face / extras,
+    cloth and Root edit on it. Such a pose (no ``preset`` key, any authored
+    layer) loads as Posed (``"idle"``) so it never collapses into a raw
+    T-pose. An explicit ``"preset"`` (``"bind"`` included) is kept as is, and
+    a pose with nothing authored stays Bind. Returns the normalized pose.
+    """
+    current = validate(value)
+    if isinstance(value, dict) and "preset" not in value \
+            and any(current.get(name) for name in _AUTHORED_FIELDS):
+        current = {"preset": POSED, **current}
+    return validate(current)
+
+
+def _mode_only(current: dict) -> dict:
+    """A pose holding only ``current``'s Posed | Bind mode, stated exactly as
+    ``current`` states it (an implicit Bind stays implicit)."""
+    return {"preset": current["preset"]} if "preset" in current else {}
+
+
+def _restate_mode(current: dict, result: dict) -> dict:
+    """``result`` with ``current``'s mode stated exactly as ``current`` states
+    it. A bare explicit Bind normalizes to ``{}`` on the way, so a pose rebuilt
+    from it layer by layer would otherwise come back implicit."""
+    rest = {name: value for name, value in result.items() if name != "preset"}
+    return validate({**_mode_only(current), **rest})
 
 
 def preset_of(pose: dict) -> str:
@@ -1044,10 +1168,9 @@ def with_preset(pose: dict, preset: str) -> dict:
     if preset not in PRESETS:
         raise ValueError("Unknown pose preset")
     result = validate(pose)
-    if preset == "bind":
-        result.pop("preset", None)
-    else:
-        result["preset"] = preset
+    # Bind is stored explicitly, so a character toggled to Bind keeps that
+    # mode (and every hidden edit) across save and reload.
+    result["preset"] = preset
     return validate(result)
 
 
@@ -1229,12 +1352,31 @@ def _keep_look(current: dict, result: dict) -> dict:
 
 
 def reset_pose(pose: dict) -> dict:
-    """Reset pose: the quick controls, overrides, hands, face, face_expr,
-    extras, limb IK and clip go; the base preset, the cloth settings and the
-    bodygroups stay."""
+    """Reset pose: the quick controls, overrides, Root, hands, face,
+    face_expr, extras, limb IK and clip go; the Posed | Bind mode, the cloth
+    settings and the bodygroups stay."""
     current = validate(pose)
-    return _keep_look(current, with_cloth(with_preset({}, preset_of(current)),
-                                          current.get("cloth")))
+    return _restate_mode(current, _keep_look(
+        current, with_cloth(validate(_mode_only(current)), current.get("cloth"))))
+
+
+def mode_label(pose: dict) -> str:
+    """``"Posed"`` or ``"Bind"``: the Rig drawer's mode for ``pose``."""
+    return PRESET_LABELS[preset_of(pose)]
+
+
+def without_leg_pins(pose: dict) -> dict:
+    """A new pose with Pin feet off (both legs' IK disabled). The pelvis
+    offset goes too unless an arm is still pinned (it was the feet's lock).
+    Applying a clip uses this so a walk or run is never pinned in place."""
+    ik = ik_of(pose)
+    if "leg_l" not in ik and "leg_r" not in ik:
+        return validate(pose)
+    ik.pop("leg_l", None)
+    ik.pop("leg_r", None)
+    if "arm_l" not in ik and "arm_r" not in ik:
+        ik.pop("pelvis_z", None)
+    return _with_ik(pose, ik)
 
 
 def frozen(pose: dict, bones) -> dict:
@@ -1249,7 +1391,7 @@ def frozen(pose: dict, bones) -> dict:
     if len(bones) > MAX_BONES_PER_OBJECT:
         raise ValueError(f"A character can override at most {MAX_BONES_PER_OBJECT} bones")
     current = validate(pose)
-    result = with_cloth(with_preset({}, preset_of(current)), current.get("cloth"))
+    result = with_cloth(validate(_mode_only(current)), current.get("cloth"))
     for group in DETAIL_GROUPS:
         if current.get(group):
             result = with_details(result, group, current[group])
@@ -1257,7 +1399,9 @@ def frozen(pose: dict, bones) -> dict:
         result = _with_ik(result, current["ik"])
     for key, angles in bones.items():
         result = with_bone(result, int(key, 16) if isinstance(key, str) else key, angles)
-    return _keep_look(current, result)
+    # The animator's Root is never part of a clip frame: it stays.
+    result = with_root(result, current.get("root_pos"), current.get("root_rot"))
+    return _restate_mode(current, _keep_look(current, result))
 
 
 # -- Mirror (left <-> right) ---------------------------------------------------
@@ -1385,8 +1529,9 @@ def _negate(block: dict, names) -> dict:
 def mirror_pose(pose: dict, bone_names=None) -> dict:
     """Mirror a pose left to right about the character's forward axis (+X):
     left and right controls, hands, IK limbs and sided bones swap; yaw-like
-    and sideways values flip sign (IK targets mirror across Y). The base
-    preset, clip, cloth and bodygroups are kept. ``bone_names`` (the
+    and sideways values flip sign (IK targets mirror across Y, and so do the
+    Root's offset, yaw and roll). The base preset, clip, cloth and
+    bodygroups are kept. ``bone_names`` (the
     character's skeleton, when known) extends the bundled bone lookup."""
     current = validate(pose)
     result = dict(current)
@@ -1415,6 +1560,15 @@ def mirror_pose(pose: dict, bone_names=None) -> dict:
                 pitch, min(BONE_ANGLE_LIMIT, max(-BONE_ANGLE_LIMIT, -yaw)) + 0.0,
                 min(BONE_ANGLE_LIMIT, max(-BONE_ANGLE_LIMIT, -roll)) + 0.0]
         result["bones"] = mirrored
+    # The Root mirrors across the character's forward (+X) / up (+Z) plane:
+    # the sideways offset (+Y is the character's left, as for IK targets)
+    # and the yaw and roll flip; forward, height and pitch stay.
+    if current.get("root_pos"):
+        x, y, z = current["root_pos"]
+        result["root_pos"] = [x, -y + 0.0, z]
+    if current.get("root_rot"):
+        pitch, yaw, roll = current["root_rot"]
+        result["root_rot"] = [pitch, -yaw + 0.0, -roll + 0.0]
     return validate(result)
 
 
@@ -1446,4 +1600,7 @@ __all__ = [
     "LOOK_POINT_KEY", "LOOK_POINT_LIMIT", "LOOK_TARGET_KEY", "LOOK_TARGET_MODES",
     "decode_look_point_row", "decode_look_target_row", "encode_look_rows", "look_target_of",
     "look_target_uid", "validate_look_target", "with_look_target",
+    "PRESET_LABELS", "POSED", "mode_label", "upgrade_legacy", "without_leg_pins",
+    "ROOT_FIELDS", "ROOT_POS_KEY", "ROOT_POS_LIMIT", "ROOT_ROT_KEY", "ROOT_ROT_LIMIT",
+    "root_of", "with_root", "without_root",
 ]

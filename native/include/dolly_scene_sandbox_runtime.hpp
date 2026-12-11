@@ -98,9 +98,15 @@ struct RigInfo {
     // Which quick controls this skeleton can drive (bit per rig::Control).
     std::uint32_t control_mask = 0;
     // The model has a bundled idle preset that fits this skeleton, and the
-    // base the last solve used.
+    // drawer's mode on the last solve: Bind while it previewed the raw rest
+    // rig (no handles to drag), else Posed (rig::kPosed), whose base is the
+    // idle preset only when `idle_available`.
     bool idle_available = false;
-    rig::Preset preset = rig::Preset::Bind;
+    rig::Preset preset = rig::kPosed;
+    // A playing clip that moves the legs owned them on the last solve: leg IK
+    // (Pin feet, the leg handles) and the pelvis lock that comes with it were
+    // bypassed, so the drawer and viewport keep those controls inactive.
+    bool clip_driving_legs = false;
     // What the clip worker binds this character's clips to (bind and idle
     // skeletons); null when clips cannot play on it. The Browse clips stick
     // figure samples through it (sample_clip_pose).
@@ -134,6 +140,12 @@ struct RigInfo {
     float root_position[3]{};
     rig::Quat root_rotation{};
     float root_scale = 1.0f;
+    // The placed object's own transform on the last solve, before the
+    // animator's Root: consumers that re-seat a solved bone on the object's
+    // shown transform (Cinema Look-At / Rack Focus, Stage FX anchors) rebase
+    // against it so the Root's offset and turn are kept, not cancelled.
+    float object_position[3]{};
+    rig::Quat object_rotation{0.0f, 0.0f, 0.0f, 1.0f};
     // Bodygroups (dolly_rig_appearance.hpp). `mesh_loaded`: the worker read
     // the model's mesh groups (`mesh_groups`, `mesh_default`); `mesh_mask` is
     // what the object shows; `mesh_supported` false when this build's mask

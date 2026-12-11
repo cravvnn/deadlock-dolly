@@ -1318,6 +1318,72 @@ static void replay_loop_rail_regressions() {
                 "nothing drawn without a workspace passed.\n");
 }
 
+// Pure Shift + Scroll Dolly Zoom helpers (run by --rail-check and the Wave1 previews).
+static void shift_scroll_dolly_zoom_checks() {
+    // Shift + Scroll flight Dolly Zoom: the subject distance projects the
+    //     center depth hit, else the selection, onto the forward axis, clamps
+    //     to 20..20000 and otherwise falls back to the drawer distance.
+    {
+        const dolly::CameraPose p{100.0, 200.0, 50.0, 0.0, 0.0, 0.0, 1.0}; // looks down +X
+        const double hit[3]{600.0, 260.0, 10.0};
+        const double picked[3]{350.0, 150.0, 50.0};
+        const double behind[3]{40.0, 200.0, 50.0};
+        const double near_point[3]{110.0, 200.0, 50.0};
+        const double far_point[3]{90000.0, 200.0, 50.0};
+        using dolly::dolly_zoom_focus_distance;
+        // Only a sample answering this flight's own center request counts: a
+        // fresh-looking sample a placement drag's pointer probe left (serial 41,
+        // before the flight's first center request 42) is ignored, as is one
+        // with no request yet, a stale one, or an invalid one.
+        using dolly::dolly_zoom_probe_fresh;
+        require(!dolly_zoom_probe_fresh(true, 41, 42, 43),
+                "Shift + Scroll: a stale non-center probe was hijacked");
+        require(!dolly_zoom_probe_fresh(true, 41, 0, 41),
+                "Shift + Scroll: a probe was used before any center request");
+        require(!dolly_zoom_probe_fresh(false, 43, 42, 43),
+                "Shift + Scroll: an invalid center sample was used");
+        require(!dolly_zoom_probe_fresh(true, 42, 42, 46),
+                "Shift + Scroll: a center sample more than 3 requests old was used");
+        require(dolly_zoom_probe_fresh(true, 42, 42, 42) &&
+                    dolly_zoom_probe_fresh(true, 44, 42, 46),
+                "Shift + Scroll: a freshly landed center sample was refused");
+        // A center sample landing after a fallback lock re-projects the
+        // subject once onto the forward axis; a hit behind or too near does not.
+        {
+            double tracked = 300.0;
+            require(dolly::dolly_zoom_refine(p, hit, tracked) && std::abs(tracked - 500.0) < 1e-9,
+                    "Shift + Scroll: a late center sample did not re-project the subject");
+            tracked = 300.0;
+            require(!dolly::dolly_zoom_refine(p, behind, tracked) &&
+                        !dolly::dolly_zoom_refine(p, near_point, tracked) &&
+                        !dolly::dolly_zoom_refine(p, nullptr, tracked) && tracked == 300.0,
+                    "Shift + Scroll: an unusable late sample moved the subject");
+        }
+        require(std::abs(dolly_zoom_focus_distance(p, hit, picked, 300.0) - 500.0) < 1e-9,
+                "Shift + Scroll: the center depth hit did not set the Dolly Zoom distance");
+        require(std::abs(dolly_zoom_focus_distance(p, nullptr, picked, 300.0) - 250.0) < 1e-9,
+                "Shift + Scroll: the selection did not set the Dolly Zoom distance");
+        require(std::abs(dolly_zoom_focus_distance(p, behind, picked, 300.0) - 250.0) < 1e-9,
+                "Shift + Scroll: a hit behind the camera was used");
+        require(std::abs(dolly_zoom_focus_distance(p, near_point, nullptr, 300.0) - 300.0) < 1e-9,
+                "Shift + Scroll: a subject nearer than 20 u was used");
+        require(std::abs(dolly_zoom_focus_distance(p, nullptr, nullptr, 300.0) - 300.0) < 1e-9 &&
+                    std::abs(dolly_zoom_focus_distance(p, nullptr, nullptr, 5.0) - 20.0) < 1e-9,
+                "Shift + Scroll: the fallback distance was not used / clamped");
+        require(std::abs(dolly_zoom_focus_distance(p, far_point, nullptr, 300.0) - 20000.0) < 1e-9,
+                "Shift + Scroll: a far subject was not clamped to 20000");
+        const dolly::CameraPose down{0.0, 0.0, 500.0, 90.0, 0.0, 0.0, 1.0}; // looks straight down
+        const double ground[3]{0.0, 0.0, 100.0};
+        require(std::abs(dolly_zoom_focus_distance(down, ground, nullptr, 300.0) - 400.0) < 1e-6,
+                "Shift + Scroll: pitch did not follow Source's down-positive convention");
+        double z = 0, d = 0;
+        require(dolly::dolly_zoom_plan(1.0, .9, 500.0, z, d) && std::abs(z - .9) < 1e-12 &&
+                    std::abs(d * z - 500.0) < 1e-9 && !dolly::dolly_zoom_plan(1.0, 1.0, 500.0, z, d),
+                "Shift + Scroll: dolly_zoom_plan broke the Vertigo invariant");
+    }
+    std::printf("Shift + Scroll Dolly Zoom: focus distance (depth, selection, fallback, clamps) and Vertigo plan passed.\n");
+}
+
 static void wave1_ui_previews(const char* output) {
     // 1. Unit-verify B-04 Live Dolly Zoom invariant: d * pose[6] == const and round-trip inverse.
     {
@@ -1333,6 +1399,8 @@ static void wave1_ui_previews(const char* output) {
                     std::abs(p[0] - 100.0) < 1e-6,
                 "Wave1 B-04: Dolly Zoom did not invert cleanly");
     }
+    // 1b. Shift + Scroll flight Dolly Zoom focus and plan.
+    shift_scroll_dolly_zoom_checks();
     // 2. Unit-verify B-07 Soft-vs-Hard slider overshoot on ReadoutScrubStep.
     {
         dolly::scrub::FieldScrub sc{};

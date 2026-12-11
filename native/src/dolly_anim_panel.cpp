@@ -6971,6 +6971,8 @@ const rig::Pose* anim_shown_pose(std::uint32_t uid, const rig::Pose* published,
         keyed.bones = std::move(sampled.bones);
         keyed.details = sampled.details;
         keyed.ik = sampled.ik;
+        keyed.root_pos = sampled.root_pos;
+        keyed.root_rot = sampled.root_rot;
         rig::ClothSettings cloth;
         if (anim::evaluate_cloth(*timeline, uid, time, cloth))
             keyed.cloth = cloth;

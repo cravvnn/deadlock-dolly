@@ -327,7 +327,8 @@ class PlacedObject:
                 if name in value:
                     fields[name] = list(value[name]) if name == "color" else value[name]
             if "rig_pose" in fields:
-                fields["rig_pose"] = rig_pose.validate(fields["rig_pose"])
+                # Pre-Posed | Bind shots with authored layers load as Posed.
+                fields["rig_pose"] = rig_pose.upgrade_legacy(fields["rig_pose"])
             if "light_type" not in fields:
                 fields["light_type"] = light_type_for(value["library_id"])
             obj = cls(**fields)

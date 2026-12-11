@@ -671,6 +671,7 @@ class StageModeMixin:
         compile_effects(project)
         with self._op_lock:
             resume_free_camera = self._native_manual
+            return_to_panel = self._note_playback_origin()
             if self._recorder_active():
                 self._stop_before_new_shot(preserve_layers=True)
             else:
@@ -699,7 +700,8 @@ class StageModeMixin:
             self._stage_prepare_shot()
             self._snapshot(project)
             self._playback_details = {"project": project.to_dict(), "start_time": start,
-                                      "resume_free_camera": resume_free_camera, "speed": speed,
+                                      "resume_free_camera": resume_free_camera,
+                                      "return_to_panel": return_to_panel, "speed": speed,
                                       "rate": rate, "frozen": False, "hide_hud": bool(hide_hud),
                                       "camera_backend": "native", "stage": self._stage_map,
                                       "camera_rate": "main view callbacks",
@@ -831,12 +833,22 @@ class StageModeMixin:
                 self._playback_details["error"] = failure
         finally:
             waiter.close()
-            return_to_flight = (finished and bool((self._playback_details or {}).get("resume_free_camera"))
+            details = self._playback_details or {}
+            # A stage shot from the Dolly UI comes back to it when it finishes
+            # and also when it fails mid-playback, so the error banner shows.
+            return_to_panel = ((finished or failure is not None)
+                               and self._playback_return_to_panel(details))
+            return_to_flight = (finished and bool(details.get("resume_free_camera"))
                                 and not self._recorder_active())
-            restoration = self._finish_native_playback(return_to_flight=return_to_flight)
+            restoration = self._finish_native_playback(return_to_flight=return_to_flight,
+                                                       return_to_panel=return_to_panel)
             if failure or restoration:
                 self._message(" ".join(part for part in (failure, restoration) if part),
                               playing=False, playback_error=failure or restoration)
+            elif finished and return_to_panel:
+                self._message("Stage shot finished. Back in the Dolly UI.",
+                              playing=False, shot_finished=True,
+                              paused_flight=bool(return_to_flight and self._native_manual))
             elif finished and return_to_flight and self._native_manual:
                 self._message("Cinematic finished. Free camera controls are ready.",
                               playing=False, paused_flight=True)
