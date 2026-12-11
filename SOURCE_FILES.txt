@@ -287,6 +287,7 @@ docs/RELEASE_NOTES_0.8.15-beta.md
 docs/RELEASE_NOTES_0.8.16-beta.md
 docs/RELEASE_NOTES_0.8.17-beta.md
 docs/RELEASE_NOTES_0.8.18-beta.md
+docs/RELEASE_NOTES_0.8.19-beta.md
 docs/RELEASE_NOTES_0.8.2-beta.md
 docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
@@ -777,6 +778,7 @@ dolly/rig_pose.py
 dolly/runtime.py
 dolly/screenshot.py
 dolly/screenshot_ui.py
+dolly/seasonal_map.py
 dolly/session_cleanup.py
 dolly/session_recovery.py
 dolly/settings.py
@@ -853,6 +855,7 @@ dolly/ui/playback_card.py
 dolly/ui/question_dialog.py
 dolly/ui/scale.py
 dolly/ui/scene_page.py
+dolly/ui/seasonal_map_dialog.py
 dolly/ui/settings_page.py
 dolly/ui/shot_commands.py
 dolly/ui/sidebar.py
@@ -1073,6 +1076,7 @@ native/profiles/deadlock-2026-12-02-6895-complete.json
 native/profiles/deadlock-2026-12-04-6897-complete.json
 native/profiles/deadlock-2026-12-06-6899-complete.json
 native/profiles/deadlock-2026-12-10-6905-complete.json
+native/profiles/deadlock-2026-12-10-6909-complete.json
 native/profiles/deadlock-client-2026-09-07-engine-2026-08-13.json
 native/profiles/deadlock-client-2026-09-09-engine-2026-08-13.json
 native/profiles/manifest.json
@@ -1571,6 +1575,7 @@ tests/test_scene_appearance.py
 tests/test_scene_builder_keys.py
 tests/test_scene_sandbox_ui.py
 tests/test_scene_sandbox_wire.py
+tests/test_seasonal_map.py
 tests/test_session_state.py
 tests/test_shot_definitions_audit.py
 tests/test_shot_edit_fixes.py
@@ -1674,6 +1679,7 @@ third_party/cvar_unlocker/unlocker-build-6895.patch
 third_party/cvar_unlocker/unlocker-build-6897.patch
 third_party/cvar_unlocker/unlocker-build-6899.patch
 third_party/cvar_unlocker/unlocker-build-6905.patch
+third_party/cvar_unlocker/unlocker-build-6909.patch
 third_party/cvar_unlocker/unlocker-shutdown.patch
 third_party/notices/CS2RemoteConsole-MIT.txt
 third_party/notices/RUNTIME_NOTICES.md

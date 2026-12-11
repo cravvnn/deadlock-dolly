@@ -194,7 +194,8 @@ class StageModeMixin:
 
     def start_stage(self, game_path, stage_map, protocol="netcon", native=True,
                     launch_options="", cancel_event=None, graphics_profile="",
-                    allow_mod_overrides=False, nvidia_dlss=False, skip_game_mods=False):
+                    allow_mod_overrides=False, nvidia_dlss=False, skip_game_mods=False,
+                    classic_map_no_snow=False):
         """Launch, initialize in the Hideout, enter the stage map on a playable hero."""
         stage_map = validate_stage_map(stage_map)
         if not native:
@@ -208,6 +209,8 @@ class StageModeMixin:
                     options["nvidia_dlss"] = True
                 if skip_game_mods:
                     options["skip_game_mods"] = True
+                if classic_map_no_snow:
+                    options["classic_map_no_snow"] = True
                 self.launch(game_path, None, protocol, native=True, launch_options=launch_options,
                             allow_mod_overrides=allow_mod_overrides, stage=stage_map, **options)
                 self._message("Starting Deadlock for the stage. Waiting for its console connection...",

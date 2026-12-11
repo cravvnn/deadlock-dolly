@@ -19,6 +19,7 @@ def build_library(app):
         session_mode=app.session_mode,
         stage_map=app.stage_map,
         skip_game_mods=getattr(app, "skip_game_mods", None),
+        classic_map_no_snow=getattr(app, "classic_map_no_snow", None),
     )
     commands = LibraryActions(
         browse_demo=app._browse_demo,
@@ -39,6 +40,8 @@ def build_library(app):
         stop_session=lambda: app._session_operation("Stopping", app.controller.stop),
         save_as=lambda: app.save(save_as=True),
         save_skip_game_mods=getattr(app, "_save_skip_game_mods", None),
+        save_classic_map_no_snow=getattr(app, "_save_classic_map_no_snow", None),
+        open_seasonal_map_dialog=getattr(app, "_open_seasonal_map_dialog", None),
         open_fast_replay_panel=getattr(app, "_open_fast_replay_panel", None),
         open_recent_shot=getattr(app, "_open_recent_demo_shot", None),
     )
@@ -56,6 +59,11 @@ def build_library(app):
     app.capture_hotkey_checkboxes.append(view.stage_capture_toggle)
     app.stage_map_combo = view.stage_map_combo
     app.skip_game_mods_toggle = view.skip_game_mods_toggle
+    app.classic_map_no_snow_toggle = view.classic_map_no_snow_toggle
+    app.seasonal_map_button = view.seasonal_map_button
+    refresh_seasonal = getattr(app, "_refresh_seasonal_map_status", None)
+    if callable(refresh_seasonal):
+        refresh_seasonal()
     app._build_advanced_startup()
 
 

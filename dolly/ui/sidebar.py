@@ -51,7 +51,7 @@ NATIVE_DRIVER = "DRIVER · NATIVE"
 VERSION_SEPARATOR = "  ·  "   # between the version and the driver in use (Figma [design reference])
 
 # Segoe Fluent Icons / MDL2 glyphs, drawn only when the icon sheet is unavailable.
-GLYPHS = {"replay": "", "camera": "", "look": "", "export": "",
+GLYPHS = {"home": "", "replay": "", "camera": "", "look": "", "export": "",
           "controls": "", "settings": "", "scene": ""}
 
 

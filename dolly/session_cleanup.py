@@ -43,8 +43,14 @@ GENERATED_FILES = frozenset({
     "cvar_unlocker/pak01_dir.vpk",
     "cvar_unlocker/pak02_dir.vpk",
     "cvar_unlocker/pak03_dir.vpk",
+    "cvar_unlocker/pak04_dir.vpk",
+    "cvar_unlocker/maps/dl_midtown.vpk",
+    "cvar_unlocker/maps/dl_hideout.vpk",
 })
-GENERATED_DIRS = frozenset({"cvar_unlocker", "cvar_unlocker/bin", "cvar_unlocker/bin/win64", "session-files"})
+GENERATED_DIRS = frozenset({
+    "cvar_unlocker", "cvar_unlocker/bin", "cvar_unlocker/bin/win64",
+    "cvar_unlocker/maps", "session-files",
+})
 # The game writes its own assertion/crash reports into the addon root it was
 # given as a search path. Their names are engine-chosen, so the whole directory
 # is treated as session output rather than enumerated file by file.

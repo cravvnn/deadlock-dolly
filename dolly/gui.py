@@ -731,6 +731,7 @@ class DollyApp:
         self.app_settings = self._load_app_settings()
         self.allow_mod_overrides = tk.BooleanVar(value=self.app_settings.allow_mod_overrides)
         self.skip_game_mods = tk.BooleanVar(value=self.app_settings.skip_game_mods)
+        self.classic_map_no_snow = tk.BooleanVar(value=self.app_settings.classic_map_no_snow)
         self.controller.fast_replay_enabled = True
         self._fast_replay_panel = None
         # Stub demos a crashed session left in game/citadel/dolly_stream_cache.
@@ -1084,7 +1085,7 @@ class DollyApp:
         # Shot Playback host cards by notebook tab (the docks of Camera and Look).
         self._playback_hosts = {}
         self.navigation = {}
-        for title, icon, tab in (("Replay", "replay", self.setup_tab), ("Camera", "camera", self.camera_tab),
+        for title, icon, tab in (("Home", "home", self.setup_tab), ("Camera", "camera", self.camera_tab),
                                  ("Look", "look", self.cvar_tab), ("Scene", "scene", self.scene_tab),
                                  ("Export", "export", self.export_tab),
                                  ("Controls", "controls", self.controls_tab),
@@ -1167,6 +1168,7 @@ class DollyApp:
         self.stage.bind_context(self._shell_context, (self.busy_text,))
         self.status_label = self.stage.status_label
         self.game_path.trace_add("write", lambda *_args: self._request_display_fonts())
+        self.game_path.trace_add("write", lambda *_args: self._refresh_seasonal_map_status())
 
     def _footer_status(self):
         """(text, dot state): startup progress while starting, otherwise the status message."""
@@ -1921,9 +1923,10 @@ class DollyApp:
         stage = getattr(self, "stage", None)
         if stage is None or not hasattr(stage, "register_page"):
             return
-        subtitle = (replay_page.STAGE_SUBTITLE if self.session_mode.get() == "stage"
-                    else replay_page.SUBTITLE)
-        stage.register_page(str(self.setup_tab), title=replay_page.TITLE, subtitle=subtitle,
+        is_stage = self.session_mode.get() == "stage"
+        title = replay_page.STAGE_TITLE if is_stage else replay_page.TITLE
+        subtitle = replay_page.STAGE_SUBTITLE if is_stage else replay_page.SUBTITLE
+        stage.register_page(str(self.setup_tab), title=title, subtitle=subtitle,
                             primary=self.play_replay_button)
 
     def _save_discord_preference(self):
@@ -1981,6 +1984,45 @@ class DollyApp:
             return
         self.status_text.set("The next launch will use stock assets only (installed mods skipped)." if enabled
                              else "The next launch will load installed mods as usual.")
+
+    def _refresh_seasonal_map_status(self):
+        view = getattr(self, "library_view", None)
+        if view is None or not hasattr(view, "refresh_seasonal_map"):
+            return
+        from . import seasonal_map
+        game = self.game_path.get().strip() if hasattr(self, "game_path") else ""
+        view.refresh_seasonal_map(cache_ready=seasonal_map.cache_status(game_path=game or None)["ready"])
+
+    def _save_classic_map_no_snow(self):
+        enabled = bool(self.classic_map_no_snow.get())
+        try:
+            self._commit_settings(classic_map_no_snow=enabled)
+        except Exception as exc:
+            self.classic_map_no_snow.set(self.app_settings.classic_map_no_snow)
+            self._error("Save classic map preference", exc)
+            return
+        self._refresh_seasonal_map_status()
+        if enabled:
+            from . import seasonal_map
+            game = self.game_path.get().strip() if hasattr(self, "game_path") else ""
+            ready = seasonal_map.cache_status(game_path=game or None)["ready"]
+            self.status_text.set(
+                "Saved pre-winter maps (Midtown & Hideout) and snow-off will apply on the next launch."
+                if ready else
+                "Seasonal snow will be turned off with the dusk skybox on the next launch. "
+                "Click Full map to download the pre-winter maps once (~1.5 GB) and save them locally."
+            )
+        else:
+            self.status_text.set("The next launch will use Deadlock's current seasonal map as usual.")
+
+    def _open_seasonal_map_dialog(self):
+        from .ui.seasonal_map_dialog import open_seasonal_map_dialog
+        game = self.game_path.get().strip() if hasattr(self, "game_path") else ""
+        ready = open_seasonal_map_dialog(
+            self.root, game_path=game or None, on_changed=self._refresh_seasonal_map_status)
+        self._refresh_seasonal_map_status()
+        if ready:
+            self.status_text.set("Pre-winter Midtown & Hideout maps saved locally and ready for every launch.")
 
     def _open_fast_replay_panel(self):
         """Live replay controls: entity filters, loop region, stepping."""
@@ -6336,6 +6378,9 @@ class DollyApp:
         skip = getattr(self, "skip_game_mods", None)
         if skip is not None and skip.get():
             mod_options["skip_game_mods"] = True
+        classic = getattr(self, "classic_map_no_snow", None)
+        if classic is not None and classic.get():
+            mod_options["classic_map_no_snow"] = True
         if getattr(self.app_settings, "nvidia_dlss", False):
             mod_options["nvidia_dlss"] = True
         return mod_options

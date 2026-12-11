@@ -35,6 +35,7 @@ from .scale import hairline, px
 from .stage_page import TREE_CELL_INSET, InfoIcon, StagePage, bleed_left, form_row
 
 TITLE = "Replay & Shots"
+STAGE_TITLE = "Stage & Shots"
 SUBTITLE = "Choose a replay, open it in Dolly, then frame your cameras inside Deadlock."
 LAUNCH_INFO = "Choose your Deadlock executable and the camera driver Dolly uses in game."
 SELECTED_INFO = ("Open in the paused in-game camera editor. "
@@ -51,6 +52,12 @@ REPLAY_CONTROLS_INFO = ("Live replay controls: loop region, tick stepping, and h
                         "Native mode and falls back automatically on unsupported builds.")
 SKIP_MODS_INFO = ("Launch Deadlock with stock assets only, ignoring installed mods and addons. "
                   "Helpful when a map or skin mod crashes replay loading.")
+CLASSIC_MAP_LABEL = "Classic map (no snow)"
+CLASSIC_MAP_INFO = ("Turns off Deadlock's seasonal snow and restores the dusk skybox right away "
+                    "(0 MB). Click Full map to download the pre-winter Midtown & Hideout maps "
+                    "once (~1.5 GB via Steam QR) so holiday props and winter lighting are removed "
+                    "too — saved permanently in Dolly's local cache (never re-downloaded) while "
+                    "leaving your real Deadlock install untouched for normal play.")
 # (id, switch label, START sticker title)
 MODES = (("replay", "Replay", "Open replay in Dolly"), ("stage", "Stage", "Open stage in Dolly"))
 # The live maps verified on the current game build: (id, label, description).
@@ -82,6 +89,8 @@ class LibraryState:
     stage_map: tk.Variable | None = None
     # "Skip game mods (vanilla assets)"; the page makes its own when absent.
     skip_game_mods: tk.Variable | None = None
+    # Temporary seasonal winter snow bypass + optional pre-winter map mount.
+    classic_map_no_snow: tk.Variable | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +113,8 @@ class LibraryActions:
     stop_session: Callable[..., object]
     save_as: Callable[..., object]
     save_skip_game_mods: Callable[..., object] | None = None
+    save_classic_map_no_snow: Callable[..., object] | None = None
+    open_seasonal_map_dialog: Callable[..., object] | None = None
     open_fast_replay_panel: Callable[..., object] | None = None
     # B-12: open one of the selected replay's recent shots (path) from its strip.
     open_recent_shot: Callable[..., object] | None = None
@@ -154,6 +165,31 @@ class LibraryPage:
         self.session_mode = state.session_mode if state.session_mode is not None else tk.StringVar(page)
         self.stage_map = state.stage_map if state.stage_map is not None else tk.StringVar(page)
         self.mode_switch = ModeSwitch(launch, self.session_mode)
+        # Temporary seasonal snow / pre-winter map toggle: placed on the Launch Setup
+        # title bar left of Replay | Stage so it adds zero vertical height and keeps
+        # Camera driver full width at both 1200x810 and 1200x700.
+        self.classic_map_no_snow = (state.classic_map_no_snow if state.classic_map_no_snow is not None
+                                    else tk.BooleanVar(page, value=False))
+        self.seasonal_map_status = tk.StringVar(page)
+        self._season_header = tk.Frame(
+            launch.holder, background=ui_theme.TOKENS["panel"],
+            borderwidth=0, highlightthickness=0, takefocus=0)
+        self._season_header.place(
+            in_=launch.frame, relx=1, x=-px(s, 2 * MODE_BUTTON_WIDTH + 4 + 14),
+            y=px(s, 18) // 2, anchor="e")
+        self._season_header.lift()
+        self.seasonal_map_button = _CompactCardAction(
+            self._season_header, text="Full map",
+            command=commands.open_seasonal_map_dialog or (lambda: None), scale=s)
+        self.seasonal_map_button.grid(row=0, column=0, sticky="e", padx=(0, px(s, 8)))
+        self.classic_map_no_snow_toggle = ttk.Checkbutton(
+            self._season_header, text=CLASSIC_MAP_LABEL, variable=self.classic_map_no_snow,
+            style="Card.TCheckbutton",
+            command=commands.save_classic_map_no_snow or (lambda: None))
+        self.classic_map_no_snow_toggle.grid(row=0, column=1)
+        InfoIcon(self._season_header, CLASSIC_MAP_INFO, page=page).grid(row=0, column=2, padx=(px(s, 5), 0))
+        self._seasonal_cache_ready = False
+        self._seasonal_controls_enabled = True
 
         selected = self.selected_card = page.add_card("Selected Replay", info=SELECTED_INFO)
         row, _ = form_row(selected.body, "Replay File")
@@ -244,10 +280,13 @@ class LibraryPage:
         self._traces = [(self.stage_map_label, self.stage_map_label.trace_add("write", self._map_chosen)),
                         (self.stage_map, self.stage_map.trace_add("write", lambda *_: self._show_map())),
                         (self.session_mode, self.session_mode.trace_add("write", lambda *_: self._show_mode())),
-                        (state.camera_driver, state.camera_driver.trace_add("write", lambda *_: self._show_note()))]
+                        (state.camera_driver, state.camera_driver.trace_add("write", lambda *_: self._show_note())),
+                        (self.classic_map_no_snow, self.classic_map_no_snow.trace_add(
+                            "write", lambda *_: self.refresh_seasonal_map()))]
         page.bind("<Destroy>", self._untrace, add="+")
         self._show_map()
         self._show_mode()
+        self.refresh_seasonal_map()
         page.watch_focus()
         # The page never scrolls: the table gives up rows when the window is short.
         self._table_resized = False
@@ -316,6 +355,27 @@ class LibraryPage:
         if str(self.stage_map_combo.cget("state")) != state:
             self.stage_map_combo.configure(state=state)
         self.skip_game_mods_toggle.state(["!disabled"] if enabled else ["disabled"])
+        self._seasonal_controls_enabled = bool(enabled)
+        self.classic_map_no_snow_toggle.state(["!disabled"] if enabled else ["disabled"])
+        self.seasonal_map_button.configure(state="normal" if enabled else "disabled")
+
+    def refresh_seasonal_map(self, *, cache_ready: bool | None = None) -> None:
+        """Update the quiet status state & 1-click button beside Classic map (no snow)."""
+        if cache_ready is not None:
+            self._seasonal_cache_ready = bool(cache_ready)
+        active = bool(self.classic_map_no_snow.get())
+        if not active:
+            self.seasonal_map_status.set("")
+            self.seasonal_map_button.grid_remove()
+            return
+        self.seasonal_map_button.grid()
+        if self._seasonal_cache_ready:
+            self.seasonal_map_status.set("Pre-winter maps ready")
+            self.seasonal_map_button.configure(text="Maps ready")
+        else:
+            self.seasonal_map_status.set("Snow off · Dusk sky")
+            self.seasonal_map_button.configure(text="Full map")
+        self.seasonal_map_button.configure(state="normal" if self._seasonal_controls_enabled else "disabled")
 
     def _show_mode(self):
         stage = self.mode == "stage"
@@ -645,3 +705,75 @@ def _hide_idle_scrollbar(table, tree):
             else:
                 bar.grid_remove()
     tree.configure(yscrollcommand=scrolled)
+
+
+class _CompactCardAction(tk.Label):
+    """Slim 20 px Kara-styled card pill button for tight non-scrolling rows."""
+
+    def __init__(self, parent, *, text: str, command: Callable[..., object], scale: float):
+        from . import fonts
+        t = ui_theme.TOKENS
+        self._command = command
+        self._enabled = True
+        self._hovered = False
+        self._t = t
+        super().__init__(
+            parent,
+            text=text,
+            font=fonts.font(parent, "small"),
+            bg=t["button"],
+            fg=t["text"],
+            padx=px(scale, 9),
+            pady=px(scale, 2),
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self.bind("<Enter>", self._enter)
+        self.bind("<Leave>", self._leave)
+        self.bind("<Button-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+
+    def _paint(self, *, pressed: bool = False) -> None:
+        t = self._t
+        if not self._enabled:
+            super().configure(bg=t["field"], fg=t["muted"], cursor="")
+        elif pressed:
+            super().configure(bg=t["button_active"], fg=t["text"], cursor="hand2")
+        elif self._hovered:
+            super().configure(bg=t["button_hover"], fg=t["text"], cursor="hand2")
+        else:
+            super().configure(bg=t["button"], fg=t["text"], cursor="hand2")
+
+    def _enter(self, _event=None) -> None:
+        self._hovered = True
+        self._paint()
+
+    def _leave(self, _event=None) -> None:
+        self._hovered = False
+        self._paint()
+
+    def _press(self, _event=None) -> None:
+        if self._enabled:
+            self._paint(pressed=True)
+
+    def _release(self, event=None) -> None:
+        if not self._enabled:
+            return
+        self._paint()
+        if event is not None and 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
+            self._command()
+
+    def invoke(self) -> None:
+        if self._enabled:
+            self._command()
+
+    def configure(self, cnf=None, **kw):
+        if "state" in kw:
+            self._enabled = str(kw.pop("state")) != "disabled"
+            self._paint()
+        if cnf or kw:
+            return super().configure(cnf, **kw)
+        return None
+
+    config = configure

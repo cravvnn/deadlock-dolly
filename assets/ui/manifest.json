@@ -330,7 +330,7 @@
  },
  "nav_icons": {
   "order": [
-   "replay",
+   "home",
    "camera",
    "look",
    "export",
@@ -432,24 +432,24 @@
    ]
   },
   "nav_icons@1x.png": {
-   "sha256": "2c66d968772f6bd393d12017c54b30c2bd7ffea01f6a86252587522e87e4bc2f",
-   "bytes": 2146,
+   "sha256": "5b54f912505bf0e556a53bbe9d1f4ca7ef5aa02d8bc4ef061af002f5d80b8ba1",
+   "bytes": 2206,
    "px": [
     112,
     32
    ]
   },
   "nav_icons@1.5x.png": {
-   "sha256": "06e424ba3d666035b998d8c8fbb21eaf63905b4d1cbdcc420f7ea1aff6600ffd",
-   "bytes": 4021,
+   "sha256": "1a5031225553d02417356d553aaff16979a61bfae6870e931ab91090786e8785",
+   "bytes": 4036,
    "px": [
     168,
     48
    ]
   },
   "nav_icons@2x.png": {
-   "sha256": "02a7dc74e17f074cebf57a6daf5bf9631853f9d6beeadc14e00a02043c43e314",
-   "bytes": 4823,
+   "sha256": "bdc13f270e87dbddde8ceb5e36e43aca5e0720a842e4b15ce73a1fa469645c01",
+   "bytes": 4705,
    "px": [
     224,
     64

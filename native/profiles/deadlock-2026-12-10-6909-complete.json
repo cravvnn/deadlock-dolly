@@ -1,0 +1,305 @@
+{
+  "validation": "6909 offline relocation: all reviewed client owner regions, contract spans and Follow anchor spans re-anchored against the retained 6905 image (exact masked whole-function matches; minimap span verified at +0x80 with identical 6381-byte .pdata bounds; engine2/tier0/scenesystem/soundsystem/resourcesystem/rendersystemdx11/filesystem_stdio/meshsystem byte-identical to reviewed 6905).",
+  "client": {
+    "client_sha256": "9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355",
+    "file_size": 61018776,
+    "timestamp": 1796939345,
+    "size_of_image": 71823360,
+    "preferred_image_base": "0x180000000",
+    "main_view_setup_rva": "0x1a42f30",
+    "main_view_setup_end_rva": "0x1a42ff9",
+    "main_view_setup_prologue_32": "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b f1 c6 81 30 13 00 00 01 b9 ff ff ff ff e8 2d",
+    "main_view_setup_sha256": "0f207ef3c250bb039f3d2b2ae931b19194143154ec518f17d40a8341239c5134",
+    "matrix_setup_rva": "0x1a3c930",
+    "matrix_setup_end_rva": "0x1a3cae6",
+    "matrix_setup_sha256": "ee7e5b155044f7f5fb390885974d80f33f4bbff415bc9d1a0372b8abffe5773a",
+    "primary_vtable_rva": "0x27fa758",
+    "view_setup_this_offset": "0x10",
+    "origin_offset": "0x4a0",
+    "angles_offset": "0x4b8",
+    "fov_offset": "0x498",
+    "aspect_offset": "0x4d4",
+    "view_flag_byte_offset": "0x551",
+    "alternate_projection_bit": "0x2",
+    "viewport_width_offset": "0x430",
+    "viewport_height_offset": "0x438",
+    "viewport_unscaled_width_offset": "0x434",
+    "viewport_unscaled_height_offset": "0x43c",
+    "auxiliary_origin_offset": "0x554",
+    "auxiliary_angles_offset": "0x560",
+    "extra_origin_offset": "0x56c",
+    "call_site_rva": "0x1a3c94e",
+    "call_site_bytes": "ff 90 88 00 00 00",
+    "view_setup_delegate_rva": "0x5f81b0",
+    "camera_layout_revision": 1,
+    "view_setup_abi": {
+      "platform": "Microsoft x64",
+      "arguments": "RCX=CViewRender*. Wrapper does not consume incoming RDX; preserve opaque integer argument.",
+      "return": "No defined return value consumed by matrix caller; void-compatible.",
+      "caller_return_rva": "0x1a3c954",
+      "call_kind": "virtual",
+      "vtable_byte_offset": "0x88",
+      "direct_call_sites": [],
+      "evidence_limit": "Static reviewed exact build. Runtime cadence and visual behavior unverified."
+    },
+    "aspect_scaling": {
+      "helper_rva": "0x22f6840",
+      "original_call_rva": "0x5f843b",
+      "aspect_source_interface_pointer_rva": "0x3f12930",
+      "aspect_source_virtual_offset": "0x2c0",
+      "aspect_source_call_rva": "0x5f841a",
+      "scale_constant_rva": "0x26b4a9c",
+      "formula": "2 * degrees(atan(tan(radians(fov)/2) * scale))",
+      "scale": "effective_aspect * 0.75"
+    },
+    "globals": {
+      "pointer_rva": "0x34cbce0",
+      "fallback_rva": "0x34cbd90",
+      "current_time_offset": "0x30",
+      "interval_offset": "0x54",
+      "replay_clock_review": {
+        "client_sha256": "9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355",
+        "render_fraction_offset": "0x38",
+        "time_source": "(engine replay tick + client render fraction) * interval_per_tick",
+        "validation": "6909 exact installed-image offline review, re-derived from the retained reviewed 6905 image by exact masked whole-function comparison: CSource2Client RTTI vtable 0x2c91e58 slot 11 SetGlobals 0x19ac410 pins globals pointer 0x34cbce0; fractional consumer 0x1761e90, normalizer 0x21e3b80 and render-time consumer 0x78d340 unchanged in shape and offsets (+0x44 tick, +0x38 fraction, +0x54 interval). No 6909 runtime cadence or replay-tick alignment claim yet.",
+        "reviewed_functions": [
+          {
+            "name": "CSource2Client.SetGlobals",
+            "rva": "0x19ac490",
+            "end_rva": "0x19ac4d2",
+            "sha256": "ffbff01ee39701f974233feabcc3c49c29818364bb60b334d72ae16ad33eb1b3"
+          },
+          {
+            "name": "fractional_time_consumer",
+            "rva": "0x1761f10",
+            "end_rva": "0x1761f8d",
+            "sha256": "a7a2ba960e1adfd6c95008881be6ed950c6016cdb5038213e412ef4cebe92982"
+          },
+          {
+            "name": "tick_fraction_normalizer",
+            "rva": "0x21e3c00",
+            "end_rva": "0x21e3cb7",
+            "sha256": "453dc4d02dc4c06191a574a9d60962030a48b07319073178df6511c6e79a0e93"
+          },
+          {
+            "name": "render_time_consumer",
+            "rva": "0x78d3a0",
+            "end_rva": "0x78d424",
+            "sha256": "eb4636b902da67aff37447e153a18ac7a9335d803b7e1eb4f2f2976ae971f7b7"
+          }
+        ]
+      }
+    },
+    "camera_layout_review": {
+      "client_sha256": "9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355",
+      "validation": "6909 offline: Reviewed complete owners, named RTTI and scoped consumers; camera wrapper/matrix, cache, globals, engine client, ClientMode and RTTI tables requalified. No 6909 live claim yet.",
+      "client_mode_class": "ClientModeCitadelNormal",
+      "client_mode_vtable_rva": "0x27fb0a0",
+      "client_mode_slot": "0x78",
+      "client_mode_array_rva": "0x38a6118",
+      "client_mode_object_rva": "0x38a6090",
+      "cache": {
+        "origin": "0x3f1c610",
+        "angles": "0x3f1c620",
+        "forward": "0x3f1c630",
+        "right": "0x3f1c640",
+        "up": "0x3f1c650",
+        "basis": "0x22e6480"
+      },
+      "functions": {
+        "wrapper": {
+          "rva": "0x1a42f30",
+          "end_rva": "0x1a42ff9",
+          "sha256": "0f207ef3c250bb039f3d2b2ae931b19194143154ec518f17d40a8341239c5134"
+        },
+        "matrix": {
+          "rva": "0x1a3c930",
+          "end_rva": "0x1a3cae6",
+          "sha256": "ee7e5b155044f7f5fb390885974d80f33f4bbff415bc9d1a0372b8abffe5773a"
+        },
+        "producer": {
+          "rva": "0x5f81b0",
+          "end_rva": "0x5f845d",
+          "sha256": "2bd8f48367e787539506fd1fb2c7eebfff987a20c1ee0c47530d174b2c4d816f"
+        },
+        "cache_basis": {
+          "rva": "0x22e6c50",
+          "end_rva": "0x22e6dc8",
+          "sha256": "8ec1d5480b045b47b035fac70371d21f0f9cc20c2a207573f8e3670dd4a4d951"
+        },
+        "matrix_consumer": {
+          "rva": "0xc54eb0",
+          "end_rva": "0xc550b5",
+          "sha256": "4e8ca39ade43ca071b7473c026820e8a3068baa7b3f3a4ec79a04af0b467472a"
+        },
+        "aux_consumer": {
+          "rva": "0x195d2f0",
+          "end_rva": "0x195d54c",
+          "sha256": "45d20d9ef689ed8d3b36b7484d65ba2013b980d0d5a014557de77a3eecbb9f4a"
+        }
+      }
+    },
+    "camera_signature": {
+      "client_sha256": "9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355",
+      "bytes": "48895c24084889742410574883ec20488bf1c6813013000001b9ffffffffe82d37bdfe488bc8488b104c8b4278488d561041ffd0488b0dc5f94c02448b864c0400008b9644040000488b01ff90c00200004c8d0dc8964d02f30f1186d01c00004c8d05a9964d02488d1592964d02488d8ec8040000e8a63c8a00f20f1086b0040000488b5c2430f20f110551964d028b86b804000089054d964d02f20f1086c8040000f20f110545964d028b86d0040000890541964d02c6863013000000488b7424384883c4205fc3cccccccccccccc40555356574157488bec4881ec800000004d8bf88bda488bf9e8d27db200488bf04885c00f84ba0100004c89a424b00000004c89ac24b80000004533ed4c89b424c00000004c8b7708410fb74e28e89d",
+      "mask": "111111111111111111111111111111100001111111111111111111100001111111111111111111111111000011111111111000011100001111111100001111111111111111100001111111100001111111111110000111111110000111111111111111111111111111111111111111111111111111000011111111000011111111111111111111111111111111111111"
+    }
+  },
+  "engine": {
+    "sha256": "529f1916552d1b8d608a49f48beed6c14dcd7097306e4c1909e9c7cdcf83fc62",
+    "image_size": "0x907000",
+    "timestamp": "0x6b1add75",
+    "addresses": {
+      "engine_client_vtable": "0x4e4818",
+      "demo_player_pointer": "0x5ba440",
+      "demo_player_default_object": "0x632f68",
+      "demo_player_vtable": "0x4d9ed8",
+      "demo_file_vtable": "0x4da030",
+      "network_client_service_pointer": "0x62f878",
+      "network_client_service_vtable": "0x521db0",
+      "aspect_cvar_object": "0x634df0"
+    },
+    "functions": {
+      "engine_get_aspect_ratio": {
+        "rva": "0x737b0",
+        "slot": 88,
+        "abi": "float(void* this,int width,int height)",
+        "first16": "4883ec28488d0d35165c00e8c083fcff"
+      },
+      "engine_is_playing_demo": {
+        "rva": "0x733e0",
+        "slot": 42,
+        "abi": "bool(void* this)",
+        "first16": "48833dc80b840000740e488b0d4f7054"
+      },
+      "engine_get_demo_filename": {
+        "rva": "0x73430",
+        "slot": 43,
+        "abi": "const char*(void* this)",
+        "first16": "4883ec2848833d740b840000742c488b"
+      },
+      "demo_get_file": {
+        "rva": "0x24370",
+        "slot": 1,
+        "abi": "void*(void* this)",
+        "first16": "488d4120c3cccccccccccccccccccccc"
+      },
+      "demo_get_start_tick": {
+        "rva": "0x34ef0",
+        "slot": 2,
+        "abi": "int(void* this)",
+        "first16": "8b8104020000c3cccccccccccccccccc"
+      },
+      "demo_get_tick": {
+        "rva": "0x34f00",
+        "slot": 3,
+        "abi": "int(void* this)",
+        "first16": "40534883ec20488bd9488b0d68a95f00"
+      },
+      "demo_is_playing": {
+        "rva": "0x2d640",
+        "slot": 11,
+        "abi": "bool(void* this)",
+        "first16": "0fb68130120000c3cccccccccccccccc"
+      },
+      "demo_is_paused": {
+        "rva": "0x34ec0",
+        "slot": 12,
+        "abi": "bool(void* this)",
+        "first16": "80b93012000000741a83b92802000000"
+      },
+      "demo_is_seeking": {
+        "rva": "0x28bf0",
+        "slot": 14,
+        "abi": "bool(void* this)",
+        "first16": "80b93012000000740c83b908020000ff"
+      },
+      "demo_get_playback_scale": {
+        "rva": "0x34f50",
+        "slot": 17,
+        "abi": "float(void* this)",
+        "first16": "f30f108114020000c3cccccccccccccc"
+      },
+      "demo_file_get_filename": {
+        "rva": "0x24230",
+        "slot": 3,
+        "abi": "const char*(void* this)",
+        "first16": "488b5108488d05f4104b004885d2480f"
+      },
+      "network_service_get_tick": {
+        "rva": "0x1d6740",
+        "slot": 57,
+        "abi": "int(void* this)",
+        "first16": "8b8190000000c3cccccccccccccccccc"
+      }
+    },
+    "validated_by": "6905 offline: twelve named slot/body proofs, replay_stream vtables/slots/proof, and independently mapped globals against retained 6897 binary; no live qualification yet.",
+    "notes": [
+      "All twelve named getters and required globals independently relocated."
+    ],
+    "replay_stream": {
+      "review": "static, engine2.dll build 6905; verified CDiskDemoBuffer/CRealMemoryDemoBuffer vtables, 7 virtual slots, TellGet, read_queue consumers, and read_header_fn proof bytes",
+      "demo_player_file_offset": "0x20",
+      "demo_file_buffer_offset": "0x28",
+      "demo_buffer_vtables": {
+        "disk": "0x5281e8",
+        "memory": "0x528268"
+      },
+      "demo_buffer_slots": {
+        "is_initialized": 2,
+        "is_valid": 3,
+        "seek_get": 5,
+        "tell_get": 7,
+        "tell_max": 8,
+        "get": 10,
+        "get_varint32": 12,
+        "count": 15
+      },
+      "demo_buffer_tell_get": {
+        "buffer": "0x8",
+        "get": "0x10"
+      },
+      "demo_player_read_queue": {
+        "size": "0x1ec",
+        "data": "0x1f0",
+        "read": "0x1f8",
+        "write": "0x1fc"
+      },
+      "demo_player_end_tick": "0x224",
+      "proof": {
+        "read_header_fn": "0x2cb40",
+        "offset": "0x30",
+        "bytes": "488b4b48418bec4885c97419488b01ff501084c0740f488b4b48488b01ff5038448bf8eb03458bfc488b4b484885c90f8442050000488b01ff501084c00f8434050000488b4b48488b01ff5038488b4b488bf0488b11ff5260"
+      }
+    }
+  },
+  "tier0": {
+    "sha256": "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e",
+    "size_of_image": "0x3fa000",
+    "interface": "VEngineCvar007",
+    "vtable_rva": "0x313208",
+    "find_cvar": {
+      "slot": 11,
+      "rva": "0x6c710",
+      "abi": "void*(void* cvar,uint64* return_storage,const char* name,int allow_defensive)"
+    },
+    "get_data": {
+      "slot": 41,
+      "rva": "0x6c650",
+      "abi": "void*(void* cvar,uint64 reference)"
+    },
+    "set_value": {
+      "rva": "0x20fd10",
+      "abi": "void(ConVarRefAbstract*,int slot,const CVValue* new_value,CVValue* current_value,void* context)",
+      "first16": "4c8944241848894c2408555657415441"
+    },
+    "data_offsets": {
+      "name": "0x0",
+      "type_int16": "0x28",
+      "change_count": "0x2c",
+      "flags": "0x30",
+      "scalar_value": "0x58"
+    },
+    "validated_by": "6905 tier0.dll is byte-identical to reviewed 6897/6899 binary; CCvar table, all fourteen adapter methods and lookup/data/setter verified. Offline only."
+  }
+}

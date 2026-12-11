@@ -70,10 +70,14 @@ POSE_SEED = 4242
 
 SIDEBAR_ART_RECT = (0, 260, 190, 550)
 BUCKETS = ("1", "1.5", "2")
-NAV_ORDER = ("replay", "camera", "look", "export", "controls", "settings", "scene")
+NAV_ORDER = ("home", "camera", "look", "export", "controls", "settings", "scene")
 # Icons drawn here until Kara's export has them (same 16 px frame and stroke as the exports).
+# Home: clean 16 px outline house matching the stroke weight of the other nav icons.
 # Scene: the in-game rail's cloud with three wind-blown streaks, scaled to the 16 px frame.
 BUILTIN_NAV_ICONS = {
+    "home": ('<path d="M 2.3 7.3 L 8 2.4 L 13.7 7.3 '
+             'M 3.8 6.1 L 3.8 13.4 L 12.2 13.4 L 12.2 6.1 '
+             'M 6.5 13.4 L 6.5 9.6 L 9.5 9.6 L 9.5 13.4"/>'),
     "scene": ('<path d="M 4.5 8.5 C 3 8.5 1.9 7.5 1.9 6.2 C 1.9 4.9 2.9 4 4.1 4 '
               'C 4.5 2.4 5.9 1.4 7.6 1.4 C 9.6 1.4 11.1 2.8 11.3 4.6 '
               'C 12.8 4.6 14 5.7 14 7 C 14 7.9 13.3 8.5 12.4 8.5 Z '

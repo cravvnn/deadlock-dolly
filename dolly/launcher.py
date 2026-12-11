@@ -926,7 +926,7 @@ class Session:
         return False
 
 
-def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] | None = None, port: int = 29090, protocol: str = "netcon", native: bool = False, launch_options: str = "", graphics_profile: str = "", allow_mod_overrides: bool = False, nvidia_dlss: bool = False, skip_game_mods: bool = False) -> Session:
+def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] | None = None, port: int = 29090, protocol: str = "netcon", native: bool = False, launch_options: str = "", graphics_profile: str = "", allow_mod_overrides: bool = False, nvidia_dlss: bool = False, skip_game_mods: bool = False, classic_map_no_snow: bool = False) -> Session:
     _check_runtime()
     from .replays import parse_launch_options
     parse_launch_options(launch_options)  # Validate before changing game files.
@@ -947,6 +947,8 @@ def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] 
         raise LaunchError("NVIDIA DLSS support must be a boolean.")
     if type(skip_game_mods) is not bool:
         raise LaunchError("The vanilla assets choice must be a boolean.")
+    if type(classic_map_no_snow) is not bool:
+        raise LaunchError("The classic map (no snow) choice must be a boolean.")
     native_dll = _verified_native(paths) if native else None
     # Hold the cross-window game-file lock from recovery until the game process
     # exists, so another Dolly's recovery cannot restore this session's journal
@@ -956,13 +958,14 @@ def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] 
         config_lock.enter_context(game_config_lock())
         return _launch_locked(config_lock, paths, demo, port, protocol, native, native_dll, processes,
                               launch_options, graphics_profile, allow_mod_overrides, nvidia_dlss,
-                              skip_game_mods=skip_game_mods)
+                              skip_game_mods=skip_game_mods, classic_map_no_snow=classic_map_no_snow)
 
 
 def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Path | None, port: int,
                    protocol: str, native: bool, native_dll: Path | None, processes: set[str],
                    launch_options: str, graphics_profile: str, allow_mod_overrides: bool,
-                   nvidia_dlss: bool, *, skip_game_mods: bool = False) -> Session:
+                   nvidia_dlss: bool, *, skip_game_mods: bool = False,
+                   classic_map_no_snow: bool = False) -> Session:
     # Recover any unfinished previous session first, so the original we back up
     # and journal is the user's true file, not a still-mounted Dolly session.
     recover_pending(paths.root)
@@ -1066,6 +1069,10 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
             # bridge parses them fail-closed; an empty document leaves the
             # bundled reviewed table active.
             definitions.write_native(target / definitions.NATIVE_NAME)
+        seasonal_override = None
+        if classic_map_no_snow:
+            from . import seasonal_map
+            seasonal_override = seasonal_map.stage_session_override(target.parents[1], paths.citadel_dir)
         command = build_command(paths, overlay, port, demo, protocol, launch_options, native=native)
         # The engine's own log is the only record of console output after its
         # logger starts: DLSS launches have no stdout, and ordinary launches
@@ -1088,6 +1095,8 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         metadata["allow_mod_overrides"] = allow_mod_overrides
         if skip_game_mods:
             metadata["skip_game_mods"] = True
+        if seasonal_override is not None:
+            metadata["classic_map_no_snow"] = seasonal_override
         metadata["configuration_mode"] = "isolated_editing"
         if native:
             metadata["native_camera"] = {"abi": NATIVE_ABI, "game_sha256": game_pins(),

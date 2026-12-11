@@ -1,5 +1,15 @@
 # Bundled cvar unlocker modifications
 
+- `unlocker-build-6909.patch` (apply after 6905): adds the exact reviewed 6909
+  server paired with the unchanged reviewed 6897/6899/6905 Tier0 binary and its relocated
+  Config001 table and methods (`0x2be7b20`; slots `0x9c3134`/`0x9c3140`/`0x9c7a70`), proven by
+  vtable/method verification against the retained 6905 review. The Tier0 CCvar
+  table (`0x313208`) and all fourteen adapter slots (`cvar_slots_6864.inc`) are unchanged from 6866-6905.
+  Earlier accepted pairs, secure-mode rejection and owned-command shutdown
+  behavior remain intact. Three compiled ABI/lifecycle suites, 1397
+  actual-function pair checks, the 6905 predecessor rejection and the
+  static-CRT/export/Tier0 import audit pass.
+
 - `unlocker-build-6905.patch` (apply after 6899): adds the exact reviewed 6905
   server paired with the unchanged reviewed 6897/6899 Tier0 binary and its relocated
   Config001 table and methods (`0x2be7b70`; slots `0x9c3174`/`0x9c3180`/`0x9c7ab0`), proven by masked

@@ -470,6 +470,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._exposure_pin_restore = {}
         self._exposure_pin_value = 0.0
         self._particles_hidden_restore = {}
+        self._seasonal_snow_restore = {}
+        self._classic_map_no_snow = False
         self._fx_filter = None
         self._healthbar_restore = {}
         self._healthbars_hidden = False
@@ -1038,7 +1040,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return None
         return info
 
-    def launch(self, game_path, demo_path, protocol="netcon", *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False):
+    def launch(self, game_path, demo_path, protocol="netcon", *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False, classic_map_no_snow=False):
         with self._op_lock:
             self._refuse_second_launch()
             self._launch_attempt = {
@@ -1057,17 +1059,23 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._launch_attempt["allow_mod_overrides"] = True
             if skip_game_mods:
                 self._launch_attempt["skip_game_mods"] = True
+            if classic_map_no_snow:
+                self._launch_attempt["classic_map_no_snow"] = True
             if nvidia_dlss:
                 self._launch_attempt["nvidia_dlss"] = True
             if stage is not None:
                 self._launch_attempt["stage_map"] = str(stage)
             LOG.info("Launch requested: %s", self._launch_attempt)
             try:
-                skip_options = {"skip_game_mods": True} if skip_game_mods else {}
+                extra_options = {}
+                if skip_game_mods:
+                    extra_options["skip_game_mods"] = True
+                if classic_map_no_snow:
+                    extra_options["classic_map_no_snow"] = True
                 result = self._launch(game_path, demo_path, protocol, native=native, launch_options=launch_options,
                                       graphics_profile=graphics_profile,
                                       allow_mod_overrides=allow_mod_overrides, nvidia_dlss=nvidia_dlss,
-                                      stage=stage, **skip_options)
+                                      stage=stage, **extra_options)
             except Exception as exc:
                 self._launch_attempt.update(status="failed", error=str(exc), error_type=type(exc).__name__)
                 LOG.exception("Launch failed")
@@ -1082,7 +1090,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if self._alive():
             raise RuntimeError("Close the existing Dolly game session before launching again.")
 
-    def _launch(self, game_path, demo_path, protocol, *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False):
+    def _launch(self, game_path, demo_path, protocol, *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False, classic_map_no_snow=False):
         with self._op_lock:
             if protocol not in ("vconsole", "netcon"):
                 raise ValueError("Unknown console protocol.")
@@ -1113,6 +1121,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 options["allow_mod_overrides"] = True
             if skip_game_mods:
                 options["skip_game_mods"] = True
+            if classic_map_no_snow:
+                options["classic_map_no_snow"] = True
             if graphics_profile:
                 options["graphics_profile"] = graphics_profile
             if nvidia_dlss:
@@ -1132,6 +1142,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._exposure_pin_restore.clear()
             self._exposure_pin_value = 0.0
             self._particles_hidden_restore.clear()
+            self._seasonal_snow_restore.clear()
+            self._classic_map_no_snow = bool(classic_map_no_snow)
             self._healthbar_restore.clear()
             self._healthbars_hidden = False
             self._look_restore.clear()
@@ -1680,7 +1692,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def start_editing(self, game_path, demo_path, protocol="netcon", native=True,
                       launch_options="", cancel_event=None, graphics_profile="",
-                      allow_mod_overrides=False, nvidia_dlss=False, skip_game_mods=False):
+                      allow_mod_overrides=False, nvidia_dlss=False, skip_game_mods=False,
+                      classic_map_no_snow=False):
         """Launch, initialize once before the demo, and enter paused editing.
 
         Every transition uses process, console or rendered-view evidence.
@@ -1696,6 +1709,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     profile_options["nvidia_dlss"] = True
                 if skip_game_mods:
                     profile_options["skip_game_mods"] = True
+                if classic_map_no_snow:
+                    profile_options["classic_map_no_snow"] = True
                 self.launch(game_path, demo_path, protocol, native=native, launch_options=launch_options,
                             allow_mod_overrides=allow_mod_overrides, **profile_options)
                 self._message("Starting Deadlock. Waiting for its console connection…", startup_stage="waiting_console")
@@ -1927,6 +1942,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._session.restore_gameinfo()
                 self._unlocker_pid = self._session.pid
                 self._startup_evidence["initialized"] = True
+                if self._classic_map_no_snow:
+                    self._apply_seasonal_snow_disabled(best_effort=True)
                 self._message("Unlocker confirmed in the hideout startup step. Original game configuration restored. You can now Load replay.", startup_stage="unlocker_ready")
                 return dict(self._startup_evidence)
             except Exception as exc:
@@ -4663,6 +4680,41 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._restore_cvar_journal(
             self._ae_lock_restore, "Auto-exposure restoration remains pending; retry the toggle.")
 
+    def _apply_seasonal_snow_disabled(self, *, best_effort=False):
+        from . import seasonal_map
+        try:
+            originals = {}
+            for name, default in seasonal_map.SNOW_DEFAULT_CVARS.items():
+                current = self._console_cvar(name)
+                if current is not None:
+                    originals[name] = current
+            if not originals:
+                return
+            self._write_look_values({name: seasonal_map.SNOW_DISABLE_CVARS[name] for name in originals})
+            if not self._seasonal_snow_restore:
+                self._seasonal_snow_restore = originals
+        except Exception:
+            if not best_effort:
+                raise
+            LOG.warning("Could not disable seasonal snow ConVars", exc_info=True)
+
+    def _restore_seasonal_snow(self):
+        self._restore_cvar_journal(
+            self._seasonal_snow_restore, "Seasonal snow restoration remains pending.")
+
+    def set_seasonal_snow_disabled(self, disabled: bool):
+        """Toggle seasonal snow ConVars live in an initialized session."""
+        with self._op_lock:
+            if not (console_connected(self._console) and self._alive() and self._unlocker_pid == self._session.pid):
+                self._classic_map_no_snow = bool(disabled)
+                return False
+            self._classic_map_no_snow = bool(disabled)
+            if disabled:
+                self._apply_seasonal_snow_disabled(best_effort=False)
+            elif self._seasonal_snow_restore:
+                self._restore_seasonal_snow()
+            return True
+
     def set_exposure_pin(self, value):
         """Pin manual exposure scale (0.1..4.0) via mat_tonemap_force_scale, or 0 to restore auto."""
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -7017,6 +7069,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._restore_particles_hidden()
             except Exception:
                 LOG.warning("Could not restore r_drawparticles during disconnect", exc_info=True)
+        if self._seasonal_snow_restore and console_connected(self._console) and self._alive():
+            try:
+                self._restore_seasonal_snow()
+            except Exception:
+                LOG.warning("Could not restore seasonal snow ConVars during disconnect", exc_info=True)
         if self._healthbar_restore and console_connected(self._console) and self._alive():
             try:
                 self._restore_healthbar_values()
@@ -7098,7 +7155,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             for journal in ('_game_ui_restore','_playback_restore','_replay_hud_restore',
                             '_healthbar_restore','_near_opacity_restore','_no_pop_in_restore',
                             '_ae_lock_restore','_exposure_pin_restore','_particles_hidden_restore',
-                            '_look_restore',
+                            '_seasonal_snow_restore','_look_restore',
                             '_dof_shader_restore','_stage_restore','_restore'):
                 getattr(self,journal,{}).clear()
             self._exposure_pin_value = 0.0

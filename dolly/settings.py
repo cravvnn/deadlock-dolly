@@ -57,6 +57,9 @@ class AppSettings:
     # Launch with stock assets only. Persisted in library.json, not settings.json,
     # so older Dolly copies can still read the shared settings file.
     skip_game_mods: bool = False
+    # Temporary seasonal winter snow bypass + optional pre-winter map mount.
+    # Persisted in library.json beside skip_game_mods for easy removal later.
+    classic_map_no_snow: bool = False
     # Live replay stream engine: enabled by default with automatic classic fallback.
     # Persisted in library.json beside skip_game_mods for settings.json compatibility.
     fast_replay_engine: bool = True
@@ -80,6 +83,8 @@ class AppSettings:
             raise ValueError("allow_mod_overrides must be a boolean.")
         if type(self.skip_game_mods) is not bool:
             raise ValueError("skip_game_mods must be a boolean.")
+        if type(self.classic_map_no_snow) is not bool:
+            raise ValueError("classic_map_no_snow must be a boolean.")
         if type(self.fast_replay_engine) is not bool:
             raise ValueError("fast_replay_engine must be a boolean.")
         if type(self.nvidia_dlss) is not bool:
@@ -408,6 +413,20 @@ def save_skip_game_mods(enabled: bool, path: str | os.PathLike[str] | None = Non
     _save_library_state({"skip_game_mods": enabled}, path)
 
 
+def load_classic_map_no_snow(path: str | os.PathLike[str] | None = None) -> bool:
+    """Saved "Classic map (no snow)" choice; off when missing or invalid."""
+    target = Path(path) if path is not None else library_state_path()
+    value = _read_library_state(target).get("classic_map_no_snow")
+    return value if type(value) is bool else False
+
+
+def save_classic_map_no_snow(enabled: bool, path: str | os.PathLike[str] | None = None) -> None:
+    """Atomically save the seasonal classic-map choice beside the settings file."""
+    if type(enabled) is not bool:
+        raise ValueError("classic_map_no_snow must be a boolean.")
+    _save_library_state({"classic_map_no_snow": enabled}, path)
+
+
 def load_fast_replay_engine(path: str | os.PathLike[str] | None = None) -> bool:
     """Saved replay stream engine choice; on by default when missing or invalid."""
     target = Path(path) if path is not None else library_state_path()
@@ -652,9 +671,11 @@ def _with_library_prefs(settings: AppSettings, target: Path) -> AppSettings:
     library = target.parent / "library.json"
     skip = load_skip_game_mods(library)
     fast = load_fast_replay_engine(library)
-    if skip == settings.skip_game_mods and fast == settings.fast_replay_engine:
+    classic = load_classic_map_no_snow(library)
+    if (skip == settings.skip_game_mods and fast == settings.fast_replay_engine
+            and classic == settings.classic_map_no_snow):
         return settings
-    return replace(settings, skip_game_mods=skip, fast_replay_engine=fast)
+    return replace(settings, skip_game_mods=skip, fast_replay_engine=fast, classic_map_no_snow=classic)
 
 
 # Settings files whose last load failed with an I/O error in this process.
@@ -754,6 +775,8 @@ def save_settings(
             save_skip_game_mods(settings.skip_game_mods, library)
         if load_fast_replay_engine(library) != settings.fast_replay_engine:
             save_fast_replay_engine(settings.fast_replay_engine, library)
+        if load_classic_map_no_snow(library) != settings.classic_map_no_snow:
+            save_classic_map_no_snow(settings.classic_map_no_snow, library)
     finally:
         if temporary is not None:
             try:

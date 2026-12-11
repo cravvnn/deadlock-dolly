@@ -25,6 +25,28 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 10 build 6909 review
+
+Build 6909 (VersionDate Dec 10 2026 16:54:00, BuildID 27303976) changes only
+`client.dll` (`9e03e0fb...`, `SizeOfImage` `0x447f000`), `server.dll`
+(`1e9955f8...`), and Steam depot manifests (`1422451: 2308712362721088948`,
+`1422452: 8834558424161985686`, `1422456: 7274119581562751609`). All other
+reviewed binaries (`engine2.dll`, `tier0.dll`, `scenesystem.dll`,
+`soundsystem.dll`, `resourcesystem.dll`, `rendersystemdx11.dll`,
+`meshsystem.dll`, `filesystem_stdio.dll`), stock `gameinfo.gi`,
+`cfg/video_defaults_0..3.txt`, and Stock Panorama UI (`pak01_dir.vpk` /
+`pak02_dir.vpk`) are byte-identical to build 6905. All client camera/preload/
+follow/attach/minimap contracts, named `m_pObserverServices` schema record and
+getters (`0xe98`), gameplay-effects filter (`0x33e5380`, `0x8b8d40`,
+`0x8c80e5`, `0x5dde50`, `0x64581f`), confetti particle table, Scene Builder
+light/shadow normalizers (`0x22FE630`, `0x65E680`, `0x65DEA0`), and the exact
+6909 `server.dll` `CCitadelGameConfiguration` secondary vtable (`0x2be7b20`;
+slots `0x9c3134`/`0x9c3140`/`0x9c7a70`) were relocated and verified offline
+(`tools/generate_compatibility.py --verify-game-dir`, `tools/check_game_update.py`,
+unlocker `1397` pair checks + 6905 predecessor mutant rejection, and native
+CTests) and verified live in a headless Stage Midtown session on build 6909
+with clean `gameinfo.gi` and overlay restoration.
+
 ## December 10 build 6905 review
 
 Build 6905 (VersionDate Dec 10 2026, seasonal snow update) changes `client.dll`,
