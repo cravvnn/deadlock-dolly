@@ -28,6 +28,7 @@ import urllib.request
 import weakref
 
 from . import face_capture as fc
+from .tls import default_ssl_context
 
 LOG = logging.getLogger("dolly.webcam_face")
 _ACTIVE_TRACKERS: "weakref.WeakSet[WebcamFaceTracker]" = weakref.WeakSet()
@@ -146,7 +147,7 @@ def _download_model(destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     tmp = destination.with_suffix(".task.part")
     try:
-        with urllib.request.urlopen(MODEL_URL, timeout=60) as resp:
+        with urllib.request.urlopen(MODEL_URL, timeout=60, context=default_ssl_context()) as resp:
             data = resp.read()
         if len(data) < 100_000:
             raise RuntimeError("Downloaded face_landmarker.task was unexpectedly small")

@@ -25,6 +25,57 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 11 build 6913 review
+
+Build 6913 (VersionDate Dec 11 2026 20:14:24, BuildID 27334807) changes only
+`client.dll` (`64f021e1...`, `SizeOfImage` `0x447f000`), `engine2.dll`
+(`35d9a994...`, `SizeOfImage` `0x907000`), and Steam depot manifests
+(`1422451: 2454236862519780123`, `1422452: 6710630114592030012`,
+`1422456: 1374172348917426071`). `server.dll` (`283a9509...`), all other
+reviewed binaries (`tier0.dll`, `scenesystem.dll`, `soundsystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll`,
+`filesystem_stdio.dll`), stock `gameinfo.gi`, `cfg/video_defaults_0..3.txt`,
+and Stock Panorama UI (`pak01_dir.vpk`) are byte-identical to build 6912.
+
+The 6913 client was relocated directly against the retained 6912 image by
+aligned `.pdata` function mapping with masked whole-span verification: camera
+wrapper `0x1a432b0`, matrix `0x1a3ccb0`, producer `0x5f85b0`, globals pointer
+`0x34cbce0`, and the unique named `m_pObserverServices` record (`0x3428ca0`;
+getters `0x82b690`/`0x82b6b0`, still `0xe98`) were verified. All client
+camera/preload/follow/attach/minimap contracts (minimap initializer `0x1eba0c0`
+with 36 rebased self-relative switch-table RVAs) and Follow anchor spans were
+relocated with masked verification, and every FollowTarget predicate was
+re-proven as its named vtable slot. Gameplay-effects filter (`0x33e5380`,
+`0x8b90c0`, `0x8c8465`, `0x5de070`, `0x645b9f`), confetti particle table
+(create `0xc49c10`), and Scene Builder light/shadow normalizers (`0x22FEB40`,
+`0x65EA00`, `0x65E220`) were relocated and verified.
+
+`engine2.dll` was relocated against the retained 6912 image (same image size
+`0x907000`). All four named vtables (`CEngineClient` `0x4e4820`, `CDemoPlayer`
+`0x4d9ed8`, `CDemoFile` `0x4da030`, `CNetworkClientService` `0x521e18`) and all
+globals kept their 6912 RVAs while code accessors shifted by `0`/`-0x10`; all
+twelve named slot accessors were re-proven by slot plus masked whole body. The
+new `EngineLayout` is `{0x5ba440, 0x4d9ed8, 0x4e4820, 0x2d450, 0x73190,
+0x34c30, 0x28b30, 0x34c70, 0x731e0}`. For `engine.replay_stream`,
+`CDiskDemoBuffer`/`CRealMemoryDemoBuffer` kept `0x528248`/`0x5282c8` (seven
+slots masked-equal), `read_header_fn` relocated to `0x2c950` (masked-equal
+apart from 21 rebased jump-table RVAs; all 89 `+0x30` proof bytes identical),
+and `CDemoPlayer` slot 24 (`0x2c790`) keeps `+0x1ec/+0x1f0/+0x1f8/+0x1fc`. Both
+`CMovieRecorder` tables (`0x4f8ca8`/`0x4f8c50`), `host_framerate` (`0x8b5fc8`),
+and recorder (`0x5bb750`) kept their 6912 RVAs, while the framerate/frame/time
+getters and ConVar float accessor shifted `-0x10` (`0xfdd60`/`0xfdd50`/`0xffb5c`,
+`0x3b8f0`). Because `server.dll` is byte-identical to build 6912, the cvar
+unlocker pin is unchanged.
+
+Offline-verified (`tools/generate_compatibility.py --verify-game-dir`,
+`tools/check_game_update.py`, native CTests, TLA+ models/mutants) and
+live-verified on build 6913 Stage Midtown (`unlocker_ready=True`,
+`r_citadel_snow=0.0`, native bridge frames advancing `7188 -> 7424 -> 7432`,
+`camera_core`/`camera_effects`/`follow_anchor`/`confetti` ready, Native Camera
+armed and released cleanly, Scene Sandbox `world_ready=True` with
+`last_error=0`, clean quit, exact `gameinfo.gi` restoration with zero new
+leftover overlays).
+
 ## December 11 build 6912 review
 
 Build 6912 (VersionDate Dec 11 2026 15:30:39, BuildID 27330758) changes only

@@ -51,6 +51,7 @@ The early workflow research is recorded in
 | [CShade](https://github.com/papadanku/CShade), Keijiro Takahashi and [CobraFX](https://github.com/LordKobra/CobraFX) | KinoMirror and Droste, with their required headers and retained contribution notices. CanvasMask and ASCII extend the existing CorgiFX and SweetFX selections. |
 | [Python](https://www.python.org/) and [Tcl/Tk](https://www.tcl-lang.org/) | Application runtime and desktop interface. |
 | [PyInstaller](https://pyinstaller.org/) and its contributors | Packaging the portable Windows application. |
+| [certifi](https://github.com/certifi/python-certifi) | Mozilla CA root certificate bundle shipped in the portable Windows build so HTTPS update checks and helper downloads verify reliably on clean Windows systems. |
 | [tla-skill](https://github.com/paralin/tla-skill), paralin, and [tla-ts](https://github.com/aidenybai/tla-ts), Aiden Bai | Development-only TLA+ model and guard-mutant checks. The vendored runner retains its MIT license. |
 | [NumPy](https://numpy.org/), [SciPy](https://scipy.org/), [SoundFile](https://github.com/bastibe/python-soundfile) and [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) | Numerical processing, reconstructed audio and supporting media workflows. |
 | [.NET](https://dotnet.microsoft.com/) and its contributors | Runtime and build tools for DollyReplayIndex. |

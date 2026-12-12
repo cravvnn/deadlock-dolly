@@ -28,6 +28,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .tls import build_https_opener
+
 from . import file_ops
 from .runtime import application_root
 
@@ -497,7 +499,7 @@ def fetch(url: str = URL, *, timeout: float = 8.0) -> bytes:
         "Cache-Control": "no-cache",
     })
     try:
-        with urllib.request.build_opener(_RawRedirect).open(request, timeout=timeout) as response:
+        with build_https_opener(_RawRedirect).open(request, timeout=timeout) as response:
             raw = response.read(MAX_BYTES + 1)
             declared = response.headers.get("Content-Length")
     except (urllib.error.URLError, OSError, ValueError) as exc:

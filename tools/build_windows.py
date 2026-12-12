@@ -170,6 +170,11 @@ def copy_runtime_licenses(destination: Path) -> None:
     if not candidates:
         raise RuntimeError("PyInstaller's COPYING.txt was not found in its installed distribution")
     shutil.copy2(distribution.locate_file(candidates[0]), destination / "PyInstaller-COPYING.txt")
+    certifi_dist = importlib.metadata.distribution("certifi")
+    certifi_licenses = [file for file in (certifi_dist.files or []) if file.name.lower().startswith("license")]
+    if not certifi_licenses:
+        raise RuntimeError("certifi's LICENSE was not found in its installed distribution")
+    shutil.copy2(certifi_dist.locate_file(certifi_licenses[0]), destination / "certifi-LICENSE.txt")
 
 
 def stage_user_guides(root: Path, bundle: Path) -> None:

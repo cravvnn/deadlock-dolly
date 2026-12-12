@@ -78,6 +78,11 @@ int main(int argc, char** argv) {
     check(movie6912.recorder == 0x5bb750 && movie6912.audio_table == 0x4f8c50);
     check(movie6912.float_accessor == 0x3b900);
     check(dolly::movie_framerate_getter_rva(false, false, true) == 0xfdd70);
+    const auto movie6913 = dolly::movie_audio_layout(false, false, false, false, false, false, true);
+    check(movie6913.table == 0x4f8ca8 && movie6913.host_cvar == 0x8b5fc8);
+    check(movie6913.recorder == 0x5bb750 && movie6913.audio_table == 0x4f8c50);
+    check(movie6913.float_accessor == 0x3b8f0);
+    check(dolly::movie_framerate_getter_rva(false, false, false, true) == 0xfdd60);
     check(dolly::movie_framerate_getter_rva(false, true) == 0xfdfb0 &&
           dolly::movie_framerate_getter_rva(true) == 0xfcab0 &&
           dolly::movie_framerate_getter_rva() == 0xfc7c0);
@@ -257,6 +262,8 @@ int main(int argc, char** argv) {
               dolly::movie_reader_rvas(false, true).frame == 0xfdfa0);
         check(dolly::movie_reader_rvas(false, false, true).time == 0xffb6c &&
               dolly::movie_reader_rvas(false, false, true).frame == 0xfdd60);
+        check(dolly::movie_reader_rvas(false, false, false, true).time == 0xffb5c &&
+              dolly::movie_reader_rvas(false, false, false, true).frame == 0xfdd50);
         const auto layout = dolly::movie_audio_layout(false, false, false, true);
         const auto reader = dolly::movie_reader_rvas(true);
         const auto framerate = dolly::movie_framerate_getter_rva(true);

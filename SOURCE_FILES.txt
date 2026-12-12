@@ -292,6 +292,7 @@ docs/RELEASE_NOTES_0.8.19-beta.md
 docs/RELEASE_NOTES_0.8.20-beta.md
 docs/RELEASE_NOTES_0.8.21-beta.md
 docs/RELEASE_NOTES_0.8.22-beta.md
+docs/RELEASE_NOTES_0.8.23-beta.md
 docs/RELEASE_NOTES_0.8.2-beta.md
 docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
@@ -798,6 +799,7 @@ dolly/stage_fx.py
 dolly/stage_mode.py
 dolly/stage_sfx.py
 dolly/stock_provenance.py
+dolly/tls.py
 dolly/track_path.py
 dolly/ui/Admission.cfg
 dolly/ui/Admission.mutants.json
@@ -1087,6 +1089,7 @@ native/profiles/deadlock-2026-12-10-6905-complete.json
 native/profiles/deadlock-2026-12-10-6909-complete.json
 native/profiles/deadlock-2026-12-11-6911-complete.json
 native/profiles/deadlock-2026-12-11-6912-complete.json
+native/profiles/deadlock-2026-12-11-6913-complete.json
 native/profiles/deadlock-client-2026-09-07-engine-2026-08-13.json
 native/profiles/deadlock-client-2026-09-09-engine-2026-08-13.json
 native/profiles/manifest.json
@@ -1613,6 +1616,7 @@ tests/test_stage_sfx.py
 tests/test_stage_ui.py
 tests/test_stage_weather.py
 tests/test_startup_audit_boundaries.py
+tests/test_tls.py
 tests/test_track_path.py
 tests/test_update_handoff_process.py
 tests/test_visual_regressions.py
