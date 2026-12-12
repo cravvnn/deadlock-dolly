@@ -4871,6 +4871,160 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                : spec_state == stage_fx::SpecState::Loading
                                    ? "Checking effect size support..."
                                    : "This effect has a fixed size in Deadlock.");
+            // Multi-CP animation inspector (DLYFX002, CP0-CP3): collapsed by
+            // default so the FX menu stays compact and never clips.
+            {
+                const auto fx_cp = editor_stage_fx_cp_snapshot();
+                int active_cps = 0;
+                if (fx_cp) {
+                    for (std::uint32_t cp = 0; cp < stage_fx::kCpCount; ++cp)
+                        if (fx_cp->find_track(cue->id, cp))
+                            ++active_cps;
+                }
+                char cp_hdr[64];
+                if (active_cps > 0)
+                    std::snprintf(cp_hdr, sizeof(cp_hdr),
+                                  "Control Points (%d active)##fx-cp-toggle", active_cps);
+                else
+                    std::snprintf(cp_hdr, sizeof(cp_hdr), "Control Points (CP0-CP3)##fx-cp-toggle");
+                ImGui::Separator();
+                if (ImGui::Selectable(cp_hdr, anim_.fx_menu_cp_open,
+                                      ImGuiSelectableFlags_DontClosePopups, ImVec2(236 * s, 0)))
+                    anim_.fx_menu_cp_open = !anim_.fx_menu_cp_open;
+                if (anim_.fx_menu_cp_open) {
+                    for (int cp = 0; cp < int(stage_fx::kCpCount); ++cp) {
+                        if (cp > 0)
+                            ImGui::SameLine();
+                        const stage_fx::CpTrack* tr =
+                            fx_cp ? fx_cp->find_track(cue->id, std::uint32_t(cp)) : nullptr;
+                        char pill[32];
+                        if (tr && tr->key_count > 0)
+                            std::snprintf(pill, sizeof(pill), "CP%d (%u)##fx-cp-%d", cp,
+                                          tr->key_count, cp);
+                        else if (tr && tr->target_uid)
+                            std::snprintf(pill, sizeof(pill), "CP%d*##fx-cp-%d", cp, cp);
+                        else
+                            std::snprintf(pill, sizeof(pill), "CP%d##fx-cp-%d", cp, cp);
+                        if (ImGui::Selectable(pill, anim_.fx_menu_cp_index == cp,
+                                              ImGuiSelectableFlags_DontClosePopups,
+                                              ImVec2(55 * s, 0)))
+                            anim_.fx_menu_cp_index = cp;
+                    }
+                    const int sel_cp = std::clamp(anim_.fx_menu_cp_index, 0,
+                                                  int(stage_fx::kCpCount) - 1);
+                    const stage_fx::CpTrack* cur_tr =
+                        fx_cp ? fx_cp->find_track(cue->id, std::uint32_t(sel_cp)) : nullptr;
+                    const double local_t =
+                        std::clamp(now - double(cue->start), 0.0, double(stage_fx::kCpTimeMax));
+                    if (anim_.fx_menu_cp_sync_cue != cue->id ||
+                        anim_.fx_menu_cp_sync_idx != sel_cp) {
+                        float eval[3]{0.0f, 0.0f, 0.0f};
+                        if (cur_tr && fx_cp &&
+                            stage_fx::evaluate_cp_track(*cur_tr, *fx_cp, local_t, eval)) {
+                            for (int a = 0; a < 3; ++a)
+                                anim_.fx_menu_cp_value[a] = eval[a];
+                        } else {
+                            for (int a = 0; a < 3; ++a)
+                                anim_.fx_menu_cp_value[a] = 0.0f;
+                        }
+                        anim_.fx_menu_cp_sync_cue = cue->id;
+                        anim_.fx_menu_cp_sync_idx = sel_cp;
+                    }
+                    const std::uint32_t cur_interp =
+                        cur_tr ? std::uint32_t(cur_tr->interp) : 0u;
+                    const std::uint32_t cur_tuid = cur_tr ? cur_tr->target_uid : 0u;
+                    const std::uint32_t cur_tanchor =
+                        cur_tr ? std::uint32_t(cur_tr->target_anchor) : 0u;
+                    auto send_cp_track = [&](std::uint32_t interp, std::uint32_t tuid,
+                                             std::uint32_t tanchor) {
+                        CameraPose p{};
+                        p[0] = stage_fx::kEditCpTrack;
+                        p[1] = double(sel_cp);
+                        p[2] = stage_fx::kCpTrackSet;
+                        p[3] = double(interp);
+                        p[4] = double(tuid);
+                        p[5] = double(tuid ? tanchor : 0u);
+                        d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                    };
+                    popup_section("Curve");
+                    for (std::uint32_t m = 0; m < stage_fx::kCpInterpCount; ++m) {
+                        if (m > 0)
+                            ImGui::SameLine();
+                        char mlabel[32];
+                        std::snprintf(mlabel, sizeof(mlabel), "%s##fx-cp-interp-%u",
+                                      stage_fx::kCpInterpLabels[m], m);
+                        if (ImGui::Selectable(mlabel, cur_interp == m,
+                                              ImGuiSelectableFlags_DontClosePopups,
+                                              ImVec2(72 * s, 0)) &&
+                            cur_interp != m)
+                            send_cp_track(m, cur_tuid, cur_tanchor);
+                    }
+                    if (chosen && chosen->uid != cur_tuid) {
+                        std::string tname = chosen->name[0] ? std::string(chosen->name)
+                                                            : std::string("selection");
+                        for (std::size_t pos = 0;
+                             (pos = tname.find("##", pos)) != std::string::npos;)
+                            tname.replace(pos, 2, "# #");
+                        char blabel[96];
+                        std::snprintf(blabel, sizeof(blabel), "Bind CP%d to %s##fx-cp-bind",
+                                      sel_cp, tname.c_str());
+                        if (ImGui::Selectable(blabel, false, ImGuiSelectableFlags_DontClosePopups,
+                                              ImVec2(236 * s, 0)))
+                            send_cp_track(cur_interp, chosen->uid, 0u);
+                    }
+                    if (cur_tuid) {
+                        if (ImGui::Selectable("Unbind target (World)##fx-cp-unbind", false,
+                                              ImGuiSelectableFlags_DontClosePopups,
+                                              ImVec2(236 * s, 0)))
+                            send_cp_track(cur_interp, 0u, 0u);
+                    }
+                    char vhdr[64];
+                    std::snprintf(vhdr, sizeof(vhdr), "CP%d value @ %.2f s", sel_cp, local_t);
+                    popup_section(vhdr);
+                    ImGui::SetNextItemWidth(236 * s);
+                    ImGui::DragFloat3("##fx-cp-val", anim_.fx_menu_cp_value, 1.0f,
+                                      -stage_fx::kCpValueLimit, stage_fx::kCpValueLimit, "%.1f",
+                                      ImGuiSliderFlags_AlwaysClamp);
+                    if (ImGui::Selectable("+ Set Key##fx-cp-key-add", false,
+                                          ImGuiSelectableFlags_DontClosePopups,
+                                          ImVec2(74 * s, 0))) {
+                        CameraPose p{};
+                        p[0] = stage_fx::kEditCpKey;
+                        p[1] = double(sel_cp);
+                        p[2] = std::round(local_t * 1000.0) / 1000.0;
+                        p[3] = std::round(double(anim_.fx_menu_cp_value[0]) * 1000.0) / 1000.0;
+                        p[4] = std::round(double(anim_.fx_menu_cp_value[1]) * 1000.0) / 1000.0;
+                        p[5] = std::round(double(anim_.fx_menu_cp_value[2]) * 1000.0) / 1000.0;
+                        p[6] = double(cur_interp);
+                        d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                    }
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(!cur_tr || cur_tr->key_count == 0);
+                    if (ImGui::Selectable("Del Key##fx-cp-key-del", false,
+                                          ImGuiSelectableFlags_DontClosePopups,
+                                          ImVec2(74 * s, 0))) {
+                        CameraPose p{};
+                        p[0] = stage_fx::kEditCpTrack;
+                        p[1] = double(sel_cp);
+                        p[2] = stage_fx::kCpTrackDeleteKey;
+                        p[3] = std::round(local_t * 1000.0) / 1000.0;
+                        d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(!cur_tr);
+                    if (ImGui::Selectable("Clear##fx-cp-clear", false,
+                                          ImGuiSelectableFlags_DontClosePopups,
+                                          ImVec2(72 * s, 0))) {
+                        CameraPose p{};
+                        p[0] = stage_fx::kEditCpTrack;
+                        p[1] = double(sel_cp);
+                        p[2] = stage_fx::kCpTrackClear;
+                        d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                    }
+                    ImGui::EndDisabled();
+                }
+            }
             ImGui::Separator();
             if (kara_menu_item("Delete FX##fx-delete")) {
                 CameraPose p{};

@@ -1,6 +1,7 @@
 // Stage FX core: DLYFX001 layout and decode, the active-cue evaluator, the
 // action payload rules and the spawn reconciler over a recording backend.
 // Engine-free: no game module, particle call or shared memory is used.
+#include "dolly_protocol.hpp"
 #include "dolly_stage_fx.hpp"
 
 #include <cmath>
@@ -736,6 +737,176 @@ void test_preview_lifecycle() {
     require(!preview.has_live_handle(), "final teardown leaves zero leaked handles");
 }
 
+// DLYFX002 layout and offset parity with dolly/stage_fx.py ("<8s6I>" + 128*"<8I>" + 512*"<4f>").
+static_assert(offsetof(CpWireBlock, sequence) == 8, "DLYFX002 seqlock sequence at 8");
+static_assert(offsetof(CpWireBlock, track_count) == 20, "track_count at 20");
+static_assert(offsetof(CpWireBlock, key_count) == 24, "key_count at 24");
+static_assert(offsetof(CpWireBlock, tracks) == 32, "tracks follow 32-byte header");
+static_assert(offsetof(CpWireBlock, keys) == 32 + kMaxCpTracks * 32, "keys follow 128 tracks");
+static_assert(offsetof(CpWireTrack, target_uid) == 12, "target_uid at 12");
+static_assert(offsetof(CpWireTrack, first_key) == 20, "first_key at 20");
+static_assert(offsetof(CpWireKey, value) == 4, "value follows t");
+static_assert(kEditorStageFxCpOffset == 2297856 && kEditorStageFxCpPageBytes == 16384 &&
+                  kMappingBytes == 2314240,
+              "DLYFX002 appended cleanly after SCENE_FX_FILTER_MAPPING_BYTES");
+
+void test_multicp_wire_and_eval() {
+    CpConfig cfg{};
+    cfg.track_count = 2;
+    cfg.key_count = 5;
+    // Track 0: cue 7, CP1 linear (0s -> (10,20,30), 2s -> (50,60,70))
+    cfg.tracks[0].cue_id = 7;
+    cfg.tracks[0].cp_index = 1;
+    cfg.tracks[0].interp = CpInterp::Linear;
+    cfg.tracks[0].first_key = 0;
+    cfg.tracks[0].key_count = 2;
+    cfg.keys[0] = {0.0f, {10.0f, 20.0f, 30.0f}};
+    cfg.keys[1] = {2.0f, {50.0f, 60.0f, 70.0f}};
+    // Track 1: cue 7, CP2 cubic (0s -> 0, 1s -> 10, 2s -> 0) + target_uid 42 on Chest
+    cfg.tracks[1].cue_id = 7;
+    cfg.tracks[1].cp_index = 2;
+    cfg.tracks[1].interp = CpInterp::Cubic;
+    cfg.tracks[1].target_uid = 42;
+    cfg.tracks[1].target_anchor = Anchor::Chest;
+    cfg.tracks[1].first_key = 2;
+    cfg.tracks[1].key_count = 3;
+    cfg.keys[2] = {0.0f, {0.0f, 0.0f, 0.0f}};
+    cfg.keys[3] = {1.0f, {10.0f, 0.0f, 0.0f}};
+    cfg.keys[4] = {2.0f, {0.0f, 0.0f, 0.0f}};
+
+    CpWireBlock wire{};
+    require(encode_cp(cfg, 6, wire), "encode_cp succeeds");
+    require(std::memcmp(wire.magic, "DLYFX002", 8) == 0 && wire.abi == 1 && wire.track_count == 2 &&
+                wire.key_count == 5,
+            "DLYFX002 header fields");
+    CpConfig decoded{};
+    require(decode_cp(wire, decoded) && decoded.sequence == 6 && decoded.track_count == 2 &&
+                decoded.key_count == 5,
+            "decode_cp succeeds");
+    const CpTrack* tr1 = decoded.find_track(7, 1);
+    const CpTrack* tr2 = decoded.find_track(7, 2);
+    require(tr1 && tr2 && !decoded.find_track(7, 3) && !decoded.find_track(8, 1), "find_track");
+    require(tr2->target_uid == 42 && tr2->target_anchor == Anchor::Chest &&
+                tr2->interp == CpInterp::Cubic,
+            "track metadata survives");
+
+    // Linear interpolation + clamping
+    float v[3]{};
+    require(evaluate_cp_track(*tr1, decoded, -1.0, v) && near(v[0], 10.0f) && near(v[1], 20.0f),
+            "clamp before first key");
+    require(evaluate_cp_track(*tr1, decoded, 1.0, v) && near(v[0], 30.0f) && near(v[1], 40.0f) &&
+                near(v[2], 50.0f),
+            "linear midpoint");
+    require(evaluate_cp_track(*tr1, decoded, 5.0, v) && near(v[0], 50.0f) && near(v[2], 70.0f),
+            "clamp after last key");
+    require(!evaluate_cp_track(*tr1, decoded, NAN, v), "reject non-finite time");
+
+    // Cubic Catmull-Rom interpolation passes through keys and stays smooth between them
+    require(evaluate_cp_track(*tr2, decoded, 0.0, v) && near(v[0], 0.0f), "cubic k0");
+    require(evaluate_cp_track(*tr2, decoded, 1.0, v) && near(v[0], 10.0f), "cubic k1");
+    require(evaluate_cp_track(*tr2, decoded, 2.0, v) && near(v[0], 0.0f), "cubic k2");
+    require(evaluate_cp_track(*tr2, decoded, 0.5, v) && v[0] > 4.0f && v[0] < 7.0f,
+            "cubic midpoint smooth");
+
+    // Rejection cases
+    auto rejects = [&](auto mutate, const char* what) {
+        CpWireBlock bad = wire;
+        mutate(bad);
+        CpConfig untouched{};
+        untouched.track_count = 77;
+        require(!decode_cp(bad, untouched) && untouched.track_count == 77, what);
+    };
+    rejects([](CpWireBlock& b) { b.magic[7] = '1'; }, "bad magic");
+    rejects([](CpWireBlock& b) { b.abi = 2; }, "bad abi");
+    rejects([](CpWireBlock& b) { b.flags = 1; }, "bad flags");
+    rejects([](CpWireBlock& b) { b.reserved = 1; }, "bad reserved");
+    rejects([](CpWireBlock& b) { b.sequence = 7; }, "odd sequence");
+    rejects([](CpWireBlock& b) { b.track_count = kMaxCpTracks + 1; }, "too many tracks");
+    rejects([](CpWireBlock& b) { b.key_count = kMaxCpKeys + 1; }, "too many keys");
+    rejects([](CpWireBlock& b) { b.tracks[0].cue_id = 0; }, "zero cue_id");
+    rejects([](CpWireBlock& b) { b.tracks[0].cp_index = kCpCount; }, "cp_index out of range");
+    rejects([](CpWireBlock& b) { b.tracks[0].interp = kCpInterpCount; }, "interp out of range");
+    rejects([](CpWireBlock& b) { b.tracks[0].target_anchor = 2; }, "world track with body anchor");
+    rejects([](CpWireBlock& b) { b.tracks[1].cp_index = 1; }, "duplicate (cue_id, cp_index)");
+    rejects([](CpWireBlock& b) { b.tracks[0].key_count = 0; }, "empty world track");
+    rejects([](CpWireBlock& b) { b.keys[1].t = 0.0f; }, "non-increasing key times");
+    rejects([](CpWireBlock& b) { b.keys[0].value[1] = NAN; }, "non-finite key value");
+
+    // CP editor action validation
+    const double cp_key_ok[7]{kEditCpKey, 2, 1.5, 100, -50, 25, 1};
+    const double cp_key_bad_cp[7]{kEditCpKey, 4, 1.5, 0, 0, 0, 0};
+    const double cp_tr_set[7]{kEditCpTrack, 1, kCpTrackSet, 1, 42, 2, 0};
+    const double cp_tr_world_anchor[7]{kEditCpTrack, 1, kCpTrackSet, 0, 0, 2, 0};
+    const double cp_tr_del[7]{kEditCpTrack, 1, kCpTrackDeleteKey, 1.5, 0, 0, 0};
+    const double cp_tr_clear[7]{kEditCpTrack, 3, kCpTrackClear, 0, 0, 0, 0};
+    require(valid_action(1, 0, cp_key_ok) && !valid_action(1, 0, cp_key_bad_cp) &&
+                valid_action(1, 0, cp_tr_set) && !valid_action(1, 0, cp_tr_world_anchor) &&
+                valid_action(1, 0, cp_tr_del) && valid_action(1, 0, cp_tr_clear),
+            "CP editor actions validate");
+}
+
+bool resolve_test_target(void*, std::uint32_t uid, Anchor anchor, double,
+                         float origin[3]) noexcept {
+    if (uid != 99)
+        return false;
+    origin[0] = 500.0f;
+    origin[1] = 200.0f;
+    origin[2] = anchor == Anchor::Chest ? 58.0f : 0.0f;
+    return true;
+}
+
+void test_multicp_reconciler_dispatch() {
+    Cue beam = cue(11, "particles/abilities/bebop/bebop_beam.vpcf", 1.0f, 4.0f);
+    beam.cp1_radius = 150.0f;
+    const Config cfg = config_of({beam});
+
+    CpConfig cp{};
+    cp.track_count = 4;
+    cp.key_count = 5;
+    // CP0: static key (1, 2, 3)
+    cp.tracks[0] = {11, 0, CpInterp::Linear, 0, Anchor::Origin, 0, 1};
+    cp.keys[0] = {0.0f, {1.0f, 2.0f, 3.0f}};
+    // CP1: linear curve 0s -> (100, 0, 0) to 2s -> (300, 0, 0); at t=2.0 (local_t=1.0) => (200, 0, 0)
+    cp.tracks[1] = {11, 1, CpInterp::Linear, 0, Anchor::Origin, 1, 2};
+    cp.keys[1] = {0.0f, {100.0f, 0.0f, 0.0f}};
+    cp.keys[2] = {2.0f, {300.0f, 0.0f, 0.0f}};
+    // CP2: target_uid 99 Chest (500, 200, 58) with zero keys -> direct target position
+    cp.tracks[2] = {11, 2, CpInterp::Linear, 99, Anchor::Chest, 3, 0};
+    // CP3: target_uid 99 Origin (500, 200, 0) + offset key (0, 10, 20) -> (500, 210, 20)
+    cp.tracks[3] = {11, 3, CpInterp::Linear, 99, Anchor::Origin, 3, 2};
+    cp.keys[3] = {0.0f, {0.0f, 10.0f, 20.0f}};
+    cp.keys[4] = {2.0f, {0.0f, 10.0f, 20.0f}};
+
+    auto beam_size = [](void*, const char*, SizeSpec& out) noexcept {
+        out.resizable = true;
+        out.cp_index = 1;
+        out.base_value[0] = 100.0f;
+        out.scale_axes = 1u;
+        return SpecState::Ready;
+    };
+
+    Recorder backend;
+    Reconciler reconciler;
+    bool present = true;
+    // Frame with DLYFX002 active: CP0..CP3 all dispatched, and CP1 curve wins over SizeSpec.
+    reconciler.frame(backend, &cfg, 2.0, true, false, place, &present, beam_size, nullptr, &cp,
+                     resolve_test_target);
+    require(backend.count("cp0 10 1 2.0 3.0") == 1, "CP0 dispatched");
+    require(backend.count("cp1 10 200 0.0 0.0") == 1, "CP1 curve dispatched (overrides size_control)");
+    require(backend.count("cp1 10 150 0.0 0.0") == 0, "SizeSpec does not clobber explicit CP1 track");
+    require(backend.count("cp2 10 500 200.0 58.0") == 1, "CP2 target-object binding dispatched");
+    require(backend.count("cp3 10 500 210.0 20.0") == 1, "CP3 target + offset curve dispatched");
+
+    // Backward compatibility: without DLYFX002, SizeSpec + cp1_radius drives CP1 as before.
+    backend.log.clear();
+    reconciler.frame(backend, &cfg, 2.5, true, false, place, &present, beam_size, nullptr, nullptr,
+                     nullptr);
+    require(backend.count("cp1 10 150 0.0 0.0") == 1, "DLYFX001 cp1_radius fallback intact");
+    require(backend.count("cp0") == 0 && backend.count("cp2") == 0 && backend.count("cp3") == 0,
+            "no stray CP writes without DLYFX002");
+    reconciler.stop_all(backend);
+}
+
 }  // namespace
 
 int main() {
@@ -749,6 +920,8 @@ int main() {
         test_reconciler();
         test_size();
         test_preview_lifecycle();
+        test_multicp_wire_and_eval();
+        test_multicp_reconciler_dispatch();
     } catch (const std::exception& error) {
         std::cerr << "stage_fx_tests: " << error.what() << "\n";
         return 1;

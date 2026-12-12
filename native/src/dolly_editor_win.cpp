@@ -100,6 +100,9 @@ std::shared_ptr<const anim::Timeline> gSceneAnimDecoded;
 // DLYFX001: the Stage FX cues in the Anim page's tail.
 std::shared_ptr<const stage_fx::Config> gStageFxConfig;
 std::uint32_t gStageFxSequence = 0;
+// DLYFX002: additive multi-CP animation tracks (CP0-CP3) after FX filter page.
+std::shared_ptr<const stage_fx::CpConfig> gStageFxCpConfig;
+std::uint32_t gStageFxCpSequence = 0;
 // DLYCUT01: the shot's cameras and cut strips, between DLYANM01 and DLYFX001.
 std::shared_ptr<const camera_cuts::Config> gCameraCutsConfig;
 std::shared_ptr<const EditorAnimAudioConfig> gAnimAudioConfig;
@@ -1513,6 +1516,12 @@ std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept {
 }
 std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept {
     auto config = std::atomic_load(&gStageFxConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
+std::shared_ptr<const stage_fx::CpConfig> editor_stage_fx_cp_snapshot() noexcept {
+    auto config = std::atomic_load(&gStageFxCpConfig);
     if (!config || !gConnected.load())
         return {};
     return config;
@@ -3421,6 +3430,29 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYFX002: additive Stage FX multi-CP tracks (CP0-CP3) page.
+            {
+                auto* cp_source = memory + kEditorStageFxCpOffset;
+                auto* cp_sequence = reinterpret_cast<volatile LONG*>(cp_source + 8);
+                const LONG cp_first = InterlockedCompareExchange(cp_sequence, 0, 0);
+                if (!(cp_first & 1) && cp_first && std::uint32_t(cp_first) != gStageFxCpSequence) {
+                    try {
+                        auto cp_block = std::make_unique<EditorStageFxCpConfig>();
+                        std::memcpy(cp_block.get(), cp_source, sizeof(EditorStageFxCpConfig));
+                        MemoryBarrier();
+                        if (cp_first == InterlockedCompareExchange(cp_sequence, 0, 0)) {
+                            gStageFxCpSequence = std::uint32_t(cp_first);
+                            auto cp = std::make_shared<stage_fx::CpConfig>();
+                            if (stage_fx::decode_cp(*cp_block, *cp)) {
+                                std::atomic_store(&gStageFxCpConfig,
+                                                  std::shared_ptr<const stage_fx::CpConfig>(cp));
+                                anim_changed = true;
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             // DLYCUT01: the shot's cameras and cut strips (dock only).
             {
                 auto* cut_source = memory + kEditorCameraCutsOffset;
@@ -3857,6 +3889,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gSceneAnimDecoded.reset();
             std::atomic_store(&gStageFxConfig, std::shared_ptr<const stage_fx::Config>{});
             gStageFxSequence = 0;
+            std::atomic_store(&gStageFxCpConfig, std::shared_ptr<const stage_fx::CpConfig>{});
+            gStageFxCpSequence = 0;
             std::atomic_store(&gCameraCutsConfig, std::shared_ptr<const camera_cuts::Config>{});
             std::atomic_store(&gShotTimingConfig, std::shared_ptr<const shot_timing::Config>{});
             scene_sandbox_runtime::submit_speed_curve({});

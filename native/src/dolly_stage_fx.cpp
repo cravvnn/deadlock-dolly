@@ -371,7 +371,181 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
         return value == 0.0 && whole(pose[1], 1, 4294967295.0) && pose[2] >= 0 &&
                pose[2] <= kStartMax && whole(pose[3], double(Anchor::Muzzle), double(Anchor::MuzzleR)) &&
                pose[4] >= kDurationMin && pose[4] <= kDurationMax && zero_from(5);
+    if (pose[0] == kEditCpKey) {
+        if (!whole(pose[1], 0, kCpCount - 1) || pose[2] < 0.0 || pose[2] > kCpTimeMax ||
+            !whole(pose[6], 0, kCpInterpCount - 1))
+            return false;
+        for (int i = 3; i <= 5; ++i)
+            if (std::abs(pose[i]) > kCpValueLimit)
+                return false;
+        return true;
+    }
+    if (pose[0] == kEditCpTrack) {
+        if (!whole(pose[1], 0, kCpCount - 1))
+            return false;
+        if (pose[2] == kCpTrackSet)
+            return whole(pose[3], 0, kCpInterpCount - 1) && whole(pose[4], 0, 4294967295.0) &&
+                   whole(pose[5], 0, kAnchorCount - 1) && (pose[4] != 0.0 || pose[5] == 0.0) &&
+                   zero_from(6);
+        if (pose[2] == kCpTrackDeleteKey)
+            return pose[3] >= 0.0 && pose[3] <= kCpTimeMax && zero_from(4);
+        if (pose[2] == kCpTrackClear)
+            return zero_from(3);
+        return false;
+    }
     return false;
+}
+
+// ----- DLYFX002 Multi-CP Animation Tracks ------------------------------------------
+
+const CpTrack* CpConfig::find_track(std::uint32_t cue_id, std::uint32_t cp_index) const noexcept {
+    const std::uint32_t n = std::min<std::uint32_t>(track_count, std::uint32_t(kMaxCpTracks));
+    for (std::uint32_t i = 0; i < n; ++i)
+        if (tracks[i].cue_id == cue_id && tracks[i].cp_index == cp_index)
+            return &tracks[i];
+    return nullptr;
+}
+
+bool decode_cp(const CpWireBlock& block, CpConfig& out) noexcept {
+    if (std::memcmp(block.magic, kCpWireMagic, 8) != 0 || block.abi != kCpWireAbi ||
+        block.flags != 0 || block.reserved != 0 || (block.sequence & 1u) ||
+        block.track_count > kMaxCpTracks || block.key_count > kMaxCpKeys)
+        return false;
+    CpConfig parsed{};
+    parsed.sequence = block.sequence;
+    parsed.track_count = block.track_count;
+    parsed.key_count = block.key_count;
+    for (std::uint32_t i = 0; i < block.key_count; ++i) {
+        const CpWireKey& wire = block.keys[i];
+        if (!within(wire.t, 0.0f, kCpTimeMax))
+            return false;
+        for (int axis = 0; axis < 3; ++axis)
+            if (!within(wire.value[axis], -kCpValueLimit, kCpValueLimit))
+                return false;
+        parsed.keys[i].t = wire.t;
+        for (int axis = 0; axis < 3; ++axis)
+            parsed.keys[i].value[axis] = wire.value[axis];
+    }
+    for (std::uint32_t i = 0; i < block.track_count; ++i) {
+        const CpWireTrack& wire = block.tracks[i];
+        if (!wire.cue_id || wire.cp_index >= kCpCount || wire.interp >= kCpInterpCount ||
+            wire.target_anchor >= kAnchorCount ||
+            (wire.target_uid == 0 && wire.target_anchor != 0) || wire.flags != 0 ||
+            wire.first_key > block.key_count || wire.key_count > block.key_count - wire.first_key ||
+            (wire.target_uid == 0 && wire.key_count == 0))
+            return false;
+        for (std::uint32_t j = 0; j < i; ++j)
+            if (block.tracks[j].cue_id == wire.cue_id && block.tracks[j].cp_index == wire.cp_index)
+                return false;
+        for (std::uint32_t k = 1; k < wire.key_count; ++k) {
+            const float prev_t = parsed.keys[wire.first_key + k - 1].t;
+            const float cur_t = parsed.keys[wire.first_key + k].t;
+            if (!(cur_t > prev_t + kCpKeySameTime))
+                return false;
+        }
+        CpTrack& track = parsed.tracks[i];
+        track.cue_id = wire.cue_id;
+        track.cp_index = wire.cp_index;
+        track.interp = CpInterp(wire.interp);
+        track.target_uid = wire.target_uid;
+        track.target_anchor = Anchor(wire.target_anchor);
+        track.first_key = wire.first_key;
+        track.key_count = wire.key_count;
+    }
+    out = parsed;
+    return true;
+}
+
+bool encode_cp(const CpConfig& config, std::uint32_t sequence, CpWireBlock& out) noexcept {
+    if (config.track_count > kMaxCpTracks || config.key_count > kMaxCpKeys)
+        return false;
+    CpWireBlock block{};
+    std::memcpy(block.magic, kCpWireMagic, 8);
+    block.sequence = sequence;
+    block.abi = kCpWireAbi;
+    block.track_count = config.track_count;
+    block.key_count = config.key_count;
+    for (std::uint32_t i = 0; i < config.track_count; ++i) {
+        const CpTrack& track = config.tracks[i];
+        CpWireTrack& wire = block.tracks[i];
+        wire.cue_id = track.cue_id;
+        wire.cp_index = track.cp_index;
+        wire.interp = std::uint32_t(track.interp);
+        wire.target_uid = track.target_uid;
+        wire.target_anchor = std::uint32_t(track.target_anchor);
+        wire.first_key = track.first_key;
+        wire.key_count = track.key_count;
+        wire.flags = 0;
+    }
+    for (std::uint32_t i = 0; i < config.key_count; ++i) {
+        block.keys[i].t = config.keys[i].t;
+        for (int axis = 0; axis < 3; ++axis)
+            block.keys[i].value[axis] = config.keys[i].value[axis];
+    }
+    CpConfig check{};
+    if (!decode_cp(block, check))
+        return false;
+    out = block;
+    return true;
+}
+
+bool evaluate_cp_track(const CpTrack& track, const CpConfig& config, double local_t,
+                       float out[3]) noexcept {
+    if (!out || !std::isfinite(local_t) || track.key_count == 0 ||
+        track.first_key > config.key_count ||
+        track.key_count > config.key_count - track.first_key)
+        return false;
+    const CpKey* keys = &config.keys[track.first_key];
+    const std::uint32_t n = track.key_count;
+    if (local_t <= double(keys[0].t) || n == 1) {
+        for (int axis = 0; axis < 3; ++axis)
+            out[axis] = keys[0].value[axis];
+        return true;
+    }
+    if (local_t >= double(keys[n - 1].t)) {
+        for (int axis = 0; axis < 3; ++axis)
+            out[axis] = keys[n - 1].value[axis];
+        return true;
+    }
+    std::uint32_t seg = 0;
+    for (std::uint32_t i = 0; i + 1 < n; ++i) {
+        if (local_t >= double(keys[i].t) && local_t <= double(keys[i + 1].t)) {
+            seg = i;
+            break;
+        }
+    }
+    const double t1 = double(keys[seg].t);
+    const double t2 = double(keys[seg + 1].t);
+    const double span = t2 - t1;
+    const double u = span <= 0.0 ? 0.0 : std::clamp((local_t - t1) / span, 0.0, 1.0);
+    const CpKey& k1 = keys[seg];
+    const CpKey& k2 = keys[seg + 1];
+    if (track.interp == CpInterp::Cubic) {
+        const CpKey& k0 = keys[seg > 0 ? seg - 1 : 0];
+        const CpKey& k3 = keys[seg + 2 < n ? seg + 2 : n - 1];
+        const double u2 = u * u;
+        const double u3 = u2 * u;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double p0 = double(k0.value[axis]);
+            const double p1 = double(k1.value[axis]);
+            const double p2 = double(k2.value[axis]);
+            const double p3 = double(k3.value[axis]);
+            const double v = 0.5 * ((2.0 * p1) + (-p0 + p2) * u +
+                                    (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 +
+                                    (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3);
+            if (!std::isfinite(v))
+                return false;
+            out[axis] = float(v);
+        }
+        return true;
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+        const double v = double(k1.value[axis]) + (double(k2.value[axis]) - double(k1.value[axis])) * u;
+        if (!std::isfinite(v))
+            return false;
+        out[axis] = float(v);
+    }
+    return true;
 }
 
 // ----- Reconciler ------------------------------------------------------------------
@@ -423,7 +597,8 @@ Diagnostics Reconciler::diagnostics() const noexcept {
 
 void Reconciler::frame(Backend& backend, const Config* config, double t, bool active,
                        bool seeking, Resolve resolve, void* context, SpecLookup lookup,
-                       void* lookup_context) noexcept {
+                       void* lookup_context, const CpConfig* cp_config,
+                       ResolveTarget resolve_target) noexcept {
     ++counts_.frames;
     const std::uintptr_t token = backend.manager_token();
     if (!token) {
@@ -526,9 +701,37 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         if (slot->failed || slot->handle < 0 || !placed)
             continue;
         backend.transform(slot->handle, origin, angles);
-        // Only the spec's control point, only on a resizable effect: a fixed
-        // size effect (a beam end, a target point) never has one written.
-        if (sized && slot->sized)
+        std::uint32_t cp_override_mask = 0;
+        if (cp_config && cp_config->track_count > 0) {
+            const double local_t = t - double(cue.start);
+            for (std::uint32_t cp = 0; cp < kCpCount; ++cp) {
+                const CpTrack* track = cp_config->find_track(cue.id, cp);
+                if (!track)
+                    continue;
+                float cp_val[3]{0.0f, 0.0f, 0.0f};
+                if (track->key_count > 0 && !evaluate_cp_track(*track, *cp_config, local_t, cp_val))
+                    continue;
+                if (track->target_uid != 0) {
+                    float target_origin[3]{};
+                    if (!resolve_target ||
+                        !resolve_target(context, track->target_uid, track->target_anchor, t,
+                                        target_origin))
+                        continue;
+                    bool ok = true;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        cp_val[axis] += target_origin[axis];
+                        ok = ok && std::isfinite(cp_val[axis]);
+                    }
+                    if (!ok)
+                        continue;
+                }
+                backend.control(slot->handle, int(cp), cp_val);
+                cp_override_mask |= (1u << cp);
+            }
+        }
+        // Only the spec's control point, only on a resizable effect (unless
+        // explicitly overridden by a DLYFX002 track on that same CP index).
+        if (sized && slot->sized && !(cp_override_mask & (1u << specs[i].cp_index)))
             backend.control(slot->handle, specs[i].cp_index, size);
     }
     counts_.active_count = std::uint32_t(live_handles());

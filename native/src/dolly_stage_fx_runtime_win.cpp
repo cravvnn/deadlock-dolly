@@ -101,47 +101,29 @@ std::size_t muzzle_slot(stage_fx::Anchor anchor) noexcept {
                                                  : 0u;
 }
 
-// Where one cue sits at `t`: its own position and angles for a world cue,
-// else on its anchor frame (stage_fx::place_on_frame). The origin anchor's
-// frame is the target's shown position (move keys win) and facing. A
-// character's body anchor (pelvis, chest, head, a hand) and a muzzle socket
-// alike use that bone's full frame, position and rotation, carried from the
-// solved root onto the shown root (stage_fx::rebase_frame): the effect turns
-// with the bone and the cue's offset and angles stay local to it.
-bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
-             float angles[3]) noexcept {
-    const auto& context = *static_cast<const Context*>(raw);
-    if (!cue.uid) {
-        for (int i = 0; i < 3; ++i) {
-            origin[i] = cue.position[i];
-            angles[i] = cue.angles[i];
-        }
-        return true;
-    }
-    const auto* item = context.scene ? context.scene->find(cue.uid) : nullptr;
+// Resolve an object's anchor frame (world origin + rotation) at timeline time `t`.
+bool resolve_anchor_frame(const Context& context, std::uint32_t uid, stage_fx::Anchor anchor,
+                          double t, float base[3], float rotation[4]) noexcept {
+    const auto* item = context.scene ? context.scene->find(uid) : nullptr;
     if (!item)
         return false;
     float position[3]{item->position[0], item->position[1], item->position[2]};
     float facing[3]{item->angles[0], item->angles[1], item->angles[2]};
     float scale = item->scale;
     anim::MoveSample moved{};
-    if (context.timeline && anim::evaluate_move(*context.timeline, cue.uid, t, moved)) {
+    if (context.timeline && anim::evaluate_move(*context.timeline, uid, t, moved)) {
         for (int i = 0; i < 3; ++i) {
             position[i] = moved.position[i];
             facing[i] = moved.angles[i];
         }
         scale = moved.scale;
     }
-    float base[3]{position[0], position[1], position[2]};
-    float rotation[4]{};
+    for (int i = 0; i < 3; ++i)
+        base[i] = position[i];
     stage_fx::angles_rotation(facing, rotation);
-    if (cue.anchor != stage_fx::Anchor::Origin && item->rig()) {
+    if (anchor != stage_fx::Anchor::Origin && item->rig()) {
         bool placed = false;
-        if (const auto info = scene_sandbox_runtime::rig_info(cue.uid)) {
-            // The bone relative to the solved object, on the shown object:
-            // exact while the clock matches, and it follows move keys. The
-            // object frame excludes the animator's Root, so the Root's offset
-            // and turn carry through instead of cancelling out.
+        if (const auto info = scene_sandbox_runtime::rig_info(uid)) {
             const float root_rotation[4]{info->object_rotation.x, info->object_rotation.y,
                                          info->object_rotation.z, info->object_rotation.w};
             const float shown_rotation[4]{rotation[0], rotation[1], rotation[2], rotation[3]};
@@ -152,12 +134,11 @@ bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
                                               shown_rotation, frame.position, bone_rotation, base,
                                               rotation);
             };
-            // A muzzle the model lacks rides its hand's frame instead.
-            const std::size_t slot = muzzle_slot(cue.anchor);
-            if (stage_fx::is_muzzle(cue.anchor) && (info->muzzle_valid & (1u << slot))) {
+            const std::size_t slot = muzzle_slot(anchor);
+            if (stage_fx::is_muzzle(anchor) && (info->muzzle_valid & (1u << slot))) {
                 placed = on_root(info->muzzle_frames[slot]);
             } else {
-                const auto point = std::size_t(attach_point(cue.anchor));
+                const auto point = std::size_t(attach_point(anchor));
                 if (info->attach_valid & (1u << point))
                     placed = on_root(info->attach_frames[point]);
             }
@@ -165,21 +146,61 @@ bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
         if (!placed) {
             for (int i = 0; i < 3; ++i)
                 base[i] = position[i];
-            base[2] += fallback_height(cue.anchor) * scale;
+            base[2] += fallback_height(anchor) * scale;
         }
     }
+    return true;
+}
+
+// Where one cue sits at `t`: its own position and angles for a world cue,
+// else on its anchor frame (stage_fx::place_on_frame).
+bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
+             float angles[3]) noexcept {
+    const auto& context = *static_cast<const Context*>(raw);
+    if (!cue.uid) {
+        for (int i = 0; i < 3; ++i) {
+            origin[i] = cue.position[i];
+            angles[i] = cue.angles[i];
+        }
+        return true;
+    }
+    float base[3]{};
+    float rotation[4]{};
+    if (!resolve_anchor_frame(context, cue.uid, cue.anchor, t, base, rotation))
+        return false;
     return stage_fx::place_on_frame(base, rotation, cue, origin, angles);
 }
 
-// Characters a cue rides by a body anchor skip the rig-info throttle.
-void publish_targets(const stage_fx::Config* fx) noexcept {
+bool resolve_cp_target(void* raw, std::uint32_t uid, stage_fx::Anchor anchor, double t,
+                       float origin[3]) noexcept {
+    const auto& context = *static_cast<const Context*>(raw);
+    float rotation[4]{};
+    return resolve_anchor_frame(context, uid, anchor, t, origin, rotation);
+}
+
+// Characters a cue or CP target rides by a body anchor skip the rig-info throttle.
+void publish_targets(const stage_fx::Config* fx, const stage_fx::CpConfig* cp) noexcept {
     std::uint32_t uids[scene_sandbox_runtime::kFxTargetCount]{};
     std::size_t count = 0;
+    auto push_uid = [&](std::uint32_t uid) {
+        if (!uid || count >= std::size(uids))
+            return;
+        for (std::size_t j = 0; j < count; ++j)
+            if (uids[j] == uid)
+                return;
+        uids[count++] = uid;
+    };
     if (fx)
-        for (std::uint32_t i = 0; i < fx->count && count < std::size(uids); ++i) {
+        for (std::uint32_t i = 0; i < fx->count; ++i) {
             const auto& cue = fx->cues[i];
             if (cue.uid && cue.anchor != stage_fx::Anchor::Origin)
-                uids[count++] = cue.uid;
+                push_uid(cue.uid);
+        }
+    if (cp)
+        for (std::uint32_t i = 0; i < cp->track_count; ++i) {
+            const auto& track = cp->tracks[i];
+            if (track.target_uid && track.target_anchor != stage_fx::Anchor::Origin)
+                push_uid(track.target_uid);
         }
     scene_sandbox_runtime::set_fx_targets(uids, count);
 }
@@ -221,7 +242,7 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept {
             std::scoped_lock plock(gPreviewMutex);
             gPreviewRequest = stage_fx::PreviewRequest{};
         }
-        publish_targets(nullptr);
+        publish_targets(nullptr, nullptr);
     }
     stage_fx::PreviewRequest preview{};
     {
@@ -237,14 +258,15 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept {
     if (!fx || !fx->count) {
         if (gReconciler.live_handles())
             gReconciler.stop_all(gBackend);
-        publish_targets(nullptr);
+        publish_targets(nullptr, nullptr);
         return;
     }
     if (!confetti::api_available()) {
-        publish_targets(nullptr);
+        publish_targets(nullptr, nullptr);
         return;
     }
-    publish_targets(fx.get());
+    const auto fx_cp = editor_stage_fx_cp_snapshot();
+    publish_targets(fx.get(), fx_cp.get());
     const auto scene = editor_scene_sandbox_snapshot();
     const auto timeline = editor_scene_anim_snapshot();
     Context context{scene.get(), timeline.get()};
@@ -259,7 +281,7 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept {
     }
     gReconciler.frame(gBackend, play, std::isfinite(clock_time) ? clock_time : 0.0,
                       active && std::isfinite(clock_time), seeking, resolve, &context,
-                      lookup_spec, nullptr);
+                      lookup_spec, nullptr, fx_cp.get(), resolve_cp_target);
 }
 
 void disable() noexcept {

@@ -92,8 +92,10 @@ cut blend / speed curve block DLYTME01, ``dolly.shot_timing``) and the 4 KiB Sta
 (DLYFXF01, ``SCENE_FX_FILTER_OFFSET``), whose unused tail holds the replay
 loop / bookmark block (DLYDWS01, ``SCENE_DEMO_WORKSPACE_OFFSET``).
 ``native_bridge.MAPPING_BYTES`` equals
-``SCENE_FX_FILTER_MAPPING_BYTES`` (2,297,856) and the C++ ``dolly_protocol.hpp``
-``kMappingBytes``.
+``SCENE_FX_CP_MAPPING_BYTES`` (2,314,240) and the C++ ``dolly_protocol.hpp``
+``kMappingBytes``; the 16 KiB Stage FX multi-CP animation page (DLYFX002,
+``SCENE_FX_CP_OFFSET`` = 2,297,856) is appended strictly after
+``SCENE_FX_FILTER_MAPPING_BYTES`` (2,297,856) so no prior offset shifts.
 """
 from __future__ import annotations
 
@@ -242,6 +244,13 @@ SCENE_DEMO_WORKSPACE_OFFSET = SCENE_FX_FILTER_OFFSET + 13312  # 2294784
 SCENE_DEMO_WORKSPACE_BYTES = 1360
 assert SCENE_DEMO_WORKSPACE_OFFSET == 2294784
 assert SCENE_DEMO_WORKSPACE_OFFSET + SCENE_DEMO_WORKSPACE_BYTES <= SCENE_FX_FILTER_MAPPING_BYTES
+# Appended 16 KiB Stage FX multi-CP animation page (DLYFX002, ``stage_fx.pack_cp``)
+# strictly after ``SCENE_FX_FILTER_MAPPING_BYTES`` (2,297,856) so no existing
+# block offset shifts.
+SCENE_FX_CP_OFFSET = SCENE_FX_FILTER_MAPPING_BYTES            # 2297856
+SCENE_FX_CP_PAGE_BYTES = 16384
+SCENE_FX_CP_MAPPING_BYTES = SCENE_FX_CP_OFFSET + SCENE_FX_CP_PAGE_BYTES
+assert SCENE_FX_CP_OFFSET == 2297856 and SCENE_FX_CP_MAPPING_BYTES == 2314240
 
 
 def object_payload_bytes() -> int:

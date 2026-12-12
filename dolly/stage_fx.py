@@ -75,14 +75,39 @@ MUZZLE_BURST = 0.25
 ADD_SENTINEL = 0xFFFFFFFF
 EDIT_MOVE, EDIT_DELETE, EDIT_RETARGET = 0, 1, 2
 # 3 places a cue (its offset, its angles, or a reset of both), 4 adds a clip
-# strip's stock FX events, 5 adds a muzzle flash on a character.
+# strip's stock FX events, 5 adds a muzzle flash on a character, 6 sets a
+# CP0-CP3 keyframe, 7 edits or clears a CP0-CP3 track.
 EDIT_PLACE, EDIT_CLIP_FX, EDIT_MUZZLE = 3, 4, 5
+EDIT_CP_KEY, EDIT_CP_TRACK = 6, 7
+CP_TRACK_SET, CP_TRACK_DELETE_KEY, CP_TRACK_CLEAR = 0, 1, 2
 PLACE_OFFSET, PLACE_ANGLES, PLACE_RESET = 0, 1, 2
 # anim_timeline.MAX_STRIPS (the strip index an Add clip FX request names).
 CLIP_STRIP_MAX = 64
 TRACK_MAX = 7
 CUE_TRACK_SHIFT = 8
 CUE_TRACK_MASK = 0x700
+
+# Additive DLYFX002 multi-CP animation block (CP0-CP3 keyframes and optional
+# target-object bindings), appended in its own 16 KiB page strictly after
+# object_wire.SCENE_FX_FILTER_MAPPING_BYTES (2,297,856).
+CP_MAGIC = b"DLYFX002"
+CP_ABI = 1
+CP_COUNT = 4
+MAX_CP_TRACKS = 128
+MAX_CP_KEYS = 512
+CP_INTERP_MODES = ("linear", "cubic")
+CP_INTERP_LABELS = ("Linear", "Cubic")
+CP_TIME_RANGE = (0.0, 300.0)
+CP_VALUE_LIMIT = POSITION_LIMIT
+CP_KEY_SAME_TIME = 1e-4
+CP_HEADER = struct.Struct("<8s6I")
+CP_TRACK = struct.Struct("<8I")
+CP_KEY = struct.Struct("<4f")
+CP_BLOCK_BYTES = CP_HEADER.size + MAX_CP_TRACKS * CP_TRACK.size + MAX_CP_KEYS * CP_KEY.size
+CP_PAGE_BYTES = 16384
+CP_OFFSET = 2297856
+assert CP_HEADER.size == 32 and CP_TRACK.size == 32 and CP_KEY.size == 16
+assert CP_BLOCK_BYTES == 12320 and CP_BLOCK_BYTES <= CP_PAGE_BYTES
 
 HEADER = struct.Struct("<8s4I")
 CUE = struct.Struct(f"<4I10f{PATH_BYTES}s")
@@ -99,7 +124,9 @@ assert BLOCK_BYTES == 7704 and BLOCK_BYTES <= PAGE_TAIL
 FX_OFFSET = 2203648 + PAGE_OFFSET
 
 _FIELDS = ("id", "path", "name", "start_s", "duration_s", "uid", "anchor", "position",
-           "angles", "scale", "cp1_radius", "track")
+           "angles", "scale", "cp1_radius", "track", "cp_tracks")
+_CP_TRACK_FIELDS = ("interp", "target_uid", "target_anchor", "keys")
+_CP_KEY_FIELDS = ("t", "value")
 _PATH_CHARS = re.compile(r"[A-Za-z0-9_./-]+")
 _UPPER_WORDS = frozenset(("fx", "vfx", "ui", "hud", "aoe", "npc", "cp", "lod"))
 
@@ -189,6 +216,75 @@ def anchor_index(anchor) -> int:
     return ANCHORS.index(anchor)
 
 
+def validate_cp_key(value, label: str = "CP key") -> dict:
+    """Normalize one control-point keyframe from ``{"t", "value"}`` or ``(t, x, y, z)``."""
+    if isinstance(value, (list, tuple)) and len(value) == 4:
+        t = _ranged(value[0], *CP_TIME_RANGE, f"{label} time")
+        vec = _vector(value[1:4], CP_VALUE_LIMIT, f"{label} value")
+        return {"t": t, "value": vec}
+    if not isinstance(value, dict) or set(value) - set(_CP_KEY_FIELDS):
+        raise ValueError(f"{label} must hold only {', '.join(_CP_KEY_FIELDS)}")
+    t = _ranged(value.get("t"), *CP_TIME_RANGE, f"{label} time")
+    vec = _vector(value.get("value"), CP_VALUE_LIMIT, f"{label} value")
+    return {"t": t, "value": vec}
+
+
+def validate_cp_track(value, label: str = "CP track") -> dict:
+    """Normalize one CP0-CP3 animation track."""
+    if not isinstance(value, dict) or set(value) - set(_CP_TRACK_FIELDS):
+        raise ValueError(f"{label} must hold only {', '.join(_CP_TRACK_FIELDS)}")
+    interp = value.get("interp", "linear")
+    if interp not in CP_INTERP_MODES:
+        raise ValueError(f"{label} interp must be one of {', '.join(CP_INTERP_MODES)}")
+    target_uid = _integer(value.get("target_uid", 0), 0, 0xFFFFFFFF, f"{label} target_uid")
+    target_anchor = value.get("target_anchor", "origin")
+    anchor_index(target_anchor)
+    if target_uid == 0:
+        target_anchor = "origin"
+    raw_keys = value.get("keys", ())
+    if raw_keys is None:
+        raw_keys = ()
+    if not isinstance(raw_keys, (list, tuple)):
+        raise ValueError(f"{label} keys must be a list")
+    if len(raw_keys) > MAX_CP_KEYS:
+        raise ValueError(f"{label} holds at most {MAX_CP_KEYS} keys")
+    keys = [validate_cp_key(k, f"{label} key {i}") for i, k in enumerate(raw_keys)]
+    keys.sort(key=lambda item: item["t"])
+    for i in range(1, len(keys)):
+        if keys[i]["t"] - keys[i - 1]["t"] <= CP_KEY_SAME_TIME:
+            raise ValueError(f"{label} holds two keys at the same time")
+    return {
+        "interp": interp,
+        "target_uid": target_uid,
+        "target_anchor": target_anchor,
+        "keys": keys,
+    }
+
+
+def validate_cp_tracks(value, label: str = "CP tracks") -> dict:
+    """Normalize a cue's optional ``cp_tracks`` mapping (keys ``"0"``..``"3"``)."""
+    if value is None or value == {}:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a dict")
+    normalized: dict[int, dict] = {}
+    for raw_cp, raw_track in value.items():
+        if isinstance(raw_cp, bool):
+            raise ValueError(f"{label} index must be 0..{CP_COUNT - 1}")
+        if isinstance(raw_cp, int):
+            cp = raw_cp
+        elif isinstance(raw_cp, str) and raw_cp.isdigit():
+            cp = int(raw_cp)
+        else:
+            raise ValueError(f"{label} index must be 0..{CP_COUNT - 1}")
+        if not 0 <= cp < CP_COUNT or cp in normalized:
+            raise ValueError(f"{label} index must be unique in 0..{CP_COUNT - 1}")
+        track = validate_cp_track(raw_track, f"{label} CP{cp}")
+        if track["target_uid"] or track["keys"]:
+            normalized[cp] = track
+    return {str(cp): normalized[cp] for cp in sorted(normalized)}
+
+
 def validate_cue(value, label: str = "FX cue") -> dict:
     """A normalized copy of one cue (defaults filled in)."""
     if not isinstance(value, dict) or set(value) - set(_FIELDS):
@@ -201,6 +297,7 @@ def validate_cue(value, label: str = "FX cue") -> dict:
         anchor = "origin"
     limit = OFFSET_LIMIT if uid else POSITION_LIMIT
     track = _integer(value.get("track", 0), 0, TRACK_MAX, f"{label} track")
+    cp_tracks = validate_cp_tracks(value.get("cp_tracks"), f"{label} cp_tracks")
     result = {
         "id": _integer(value.get("id"), 1, 0xFFFFFFFF, f"{label} id"),
         "path": path,
@@ -219,6 +316,8 @@ def validate_cue(value, label: str = "FX cue") -> dict:
     }
     if track:
         result["track"] = track
+    if cp_tracks:
+        result["cp_tracks"] = cp_tracks
     return result
 
 
@@ -234,7 +333,60 @@ def validate(cues, label: str = "Stage FX") -> list:
     ids = [cue["id"] for cue in result]
     if len(set(ids)) != len(ids):
         raise ValueError(f"{label} holds two cues with one id")
+    total_tracks = sum(len(cue.get("cp_tracks", {})) for cue in result)
+    if total_tracks > MAX_CP_TRACKS:
+        raise ValueError(f"{label} holds at most {MAX_CP_TRACKS} CP tracks")
+    total_keys = sum(
+        len(track["keys"])
+        for cue in result
+        for track in cue.get("cp_tracks", {}).values()
+    )
+    if total_keys > MAX_CP_KEYS:
+        raise ValueError(f"{label} holds at most {MAX_CP_KEYS} CP keys")
     return result
+
+
+def evaluate_cp_track(track: dict, local_t: float) -> list[float] | None:
+    """Evaluate a validated CP track at cue-relative time ``local_t`` (seconds).
+
+    Mirrors ``stage_fx::evaluate_cp_track`` in ``dolly_stage_fx.cpp``.
+    Returns ``None`` when ``local_t`` is non-finite or the track has no keys.
+    """
+    if isinstance(local_t, bool) or not isinstance(local_t, (int, float)) or not math.isfinite(local_t):
+        return None
+    keys = track.get("keys") or ()
+    n = len(keys)
+    if n == 0:
+        return None
+    t = float(local_t)
+    if t <= keys[0]["t"] or n == 1:
+        return list(keys[0]["value"])
+    if t >= keys[-1]["t"]:
+        return list(keys[-1]["value"])
+    seg = 0
+    for i in range(n - 1):
+        if keys[i]["t"] <= t <= keys[i + 1]["t"]:
+            seg = i
+            break
+    t1 = keys[seg]["t"]
+    t2 = keys[seg + 1]["t"]
+    span = t2 - t1
+    u = 0.0 if span <= 0.0 else max(0.0, min(1.0, (t - t1) / span))
+    p1 = keys[seg]["value"]
+    p2 = keys[seg + 1]["value"]
+    if track.get("interp", "linear") == "cubic":
+        p0 = keys[max(0, seg - 1)]["value"]
+        p3 = keys[min(n - 1, seg + 2)]["value"]
+        u2 = u * u
+        u3 = u2 * u
+        return [
+            0.5 * ((2.0 * p1[a])
+                   + (-p0[a] + p2[a]) * u
+                   + (2.0 * p0[a] - 5.0 * p1[a] + 4.0 * p2[a] - p3[a]) * u2
+                   + (-p0[a] + 3.0 * p1[a] - 3.0 * p2[a] + p3[a]) * u3)
+            for a in range(3)
+        ]
+    return [p1[a] + (p2[a] - p1[a]) * u for a in range(3)]
 
 
 def cue_end(cue) -> float:
@@ -401,10 +553,97 @@ def delete_cue(cues, index) -> list:
     return validate(result)
 
 
+def set_cp_key(cues, index, cp_index, t, value, *, interp=None, target_uid=None,
+               target_anchor=None, tolerance=1e-3) -> list:
+    """Upsert a CP0-CP3 keyframe on cue ``index`` at cue-relative time ``t``."""
+    result = copy.deepcopy(validate(cues))
+    cue = _at(result, index)
+    cp = _integer(cp_index, 0, CP_COUNT - 1, "CP index")
+    key = validate_cp_key({"t": t, "value": value}, f"CP{cp} key")
+    tracks = copy.deepcopy(cue.get("cp_tracks", {}))
+    existing = tracks.get(str(cp), {"interp": "linear", "target_uid": 0,
+                                    "target_anchor": "origin", "keys": []})
+    if interp is not None:
+        existing["interp"] = interp
+    if target_uid is not None:
+        existing["target_uid"] = target_uid
+        if not target_uid:
+            existing["target_anchor"] = "origin"
+    if target_anchor is not None and existing["target_uid"]:
+        existing["target_anchor"] = target_anchor
+    keys = [k for k in existing["keys"] if abs(k["t"] - key["t"]) > tolerance]
+    keys.append(key)
+    existing["keys"] = keys
+    tracks[str(cp)] = existing
+    cue["cp_tracks"] = tracks
+    return validate(result)
+
+
+def delete_cp_key(cues, index, cp_index, t, *, tolerance=1e-3) -> list:
+    """Delete a CP0-CP3 keyframe near cue-relative time ``t`` on cue ``index``."""
+    result = copy.deepcopy(validate(cues))
+    cue = _at(result, index)
+    cp = _integer(cp_index, 0, CP_COUNT - 1, "CP index")
+    t = _ranged(t, *CP_TIME_RANGE, "CP key time")
+    tracks = copy.deepcopy(cue.get("cp_tracks", {}))
+    existing = tracks.get(str(cp))
+    if not existing:
+        return result
+    existing["keys"] = [k for k in existing["keys"] if abs(k["t"] - t) > tolerance]
+    if existing["keys"] or existing["target_uid"]:
+        tracks[str(cp)] = existing
+    else:
+        tracks.pop(str(cp), None)
+    if tracks:
+        cue["cp_tracks"] = tracks
+    else:
+        cue.pop("cp_tracks", None)
+    return validate(result)
+
+
+def set_cp_track(cues, index, cp_index, *, interp=None, target_uid=None,
+                 target_anchor=None, keys=None) -> list:
+    """Update a CP0-CP3 track's interpolation, target binding, or keys."""
+    result = copy.deepcopy(validate(cues))
+    cue = _at(result, index)
+    cp = _integer(cp_index, 0, CP_COUNT - 1, "CP index")
+    tracks = copy.deepcopy(cue.get("cp_tracks", {}))
+    existing = tracks.get(str(cp), {"interp": "linear", "target_uid": 0,
+                                    "target_anchor": "origin", "keys": []})
+    if interp is not None:
+        existing["interp"] = interp
+    if target_uid is not None:
+        existing["target_uid"] = target_uid
+        if not target_uid:
+            existing["target_anchor"] = "origin"
+    if target_anchor is not None and existing["target_uid"]:
+        existing["target_anchor"] = target_anchor
+    if keys is not None:
+        existing["keys"] = list(keys)
+    tracks[str(cp)] = existing
+    cue["cp_tracks"] = tracks
+    return validate(result)
+
+
+def clear_cp_track(cues, index, cp_index) -> list:
+    """Remove a CP0-CP3 track from cue ``index``."""
+    result = copy.deepcopy(validate(cues))
+    cue = _at(result, index)
+    cp = _integer(cp_index, 0, CP_COUNT - 1, "CP index")
+    tracks = copy.deepcopy(cue.get("cp_tracks", {}))
+    tracks.pop(str(cp), None)
+    if tracks:
+        cue["cp_tracks"] = tracks
+    else:
+        cue.pop("cp_tracks", None)
+    return validate(result)
+
+
 def prune(cues, uids, *, characters=None) -> list:
     """Drop the cues attached to objects that are gone (world cues stay).
     When ``characters`` is given, cues on non-character objects reset any
-    body anchor back to ``"origin"``."""
+    body anchor back to ``"origin"``. CP track target bindings to removed
+    objects are cleared cleanly."""
     uids = set(uids or ())
     char_uids = None if characters is None else set(characters)
     kept = []
@@ -415,13 +654,30 @@ def prune(cues, uids, *, characters=None) -> list:
                 and cue["anchor"] != "origin":
             cue = copy.deepcopy(cue)
             cue["anchor"] = "origin"
+        if "cp_tracks" in cue:
+            cue = copy.deepcopy(cue)
+            cleaned = {}
+            for cp_key, track in cue["cp_tracks"].items():
+                tuid = track["target_uid"]
+                if tuid != 0 and tuid not in uids:
+                    track["target_uid"] = 0
+                    track["target_anchor"] = "origin"
+                elif char_uids is not None and tuid != 0 and tuid not in char_uids \
+                        and track["target_anchor"] != "origin":
+                    track["target_anchor"] = "origin"
+                if track["target_uid"] or track["keys"]:
+                    cleaned[cp_key] = track
+            if cleaned:
+                cue["cp_tracks"] = cleaned
+            else:
+                cue.pop("cp_tracks", None)
         kept.append(cue)
     return validate(kept)
 
 
 def retime(cues, factor) -> list:
-    """Every cue's start and length scaled by ``factor`` (a corrected replay
-    tick rate). Raises ValueError (nothing changes) out of range."""
+    """Every cue's start, length, and CP key timestamps scaled by ``factor`` (a
+    corrected replay tick rate). Raises ValueError (nothing changes) out of range."""
     factor = _finite(factor, "Retime factor")
     if factor <= 0:
         raise ValueError("Retime factor must be positive")
@@ -433,6 +689,13 @@ def retime(cues, factor) -> list:
             if not low <= cue[name] <= high:
                 raise ValueError(f"Retiming would put an effect's {name[:-2]} at "
                                  f"{cue[name]:g} s, outside {low:g} .. {high:g} s.")
+        for track in cue.get("cp_tracks", {}).values():
+            for key in track["keys"]:
+                key["t"] = round(key["t"] * factor, 4) + 0.0
+                if not CP_TIME_RANGE[0] <= key["t"] <= CP_TIME_RANGE[1]:
+                    raise ValueError(
+                        f"Retiming would put a CP key at {key['t']:g} s, "
+                        f"outside {CP_TIME_RANGE[0]:g} .. {CP_TIME_RANGE[1]:g} s.")
     return validate(result)
 
 
@@ -498,6 +761,27 @@ def valid_action(kind, value, pose) -> bool:
                     and _whole(values[3], first, first + len(MUZZLE_ANCHORS) - 1)
                     and DURATION_RANGE[0] <= values[4] <= DURATION_RANGE[1]
                     and not any(values[5:]))
+        if op == EDIT_CP_KEY:
+            return (_whole(values[1], 0, CP_COUNT - 1)
+                    and CP_TIME_RANGE[0] <= values[2] <= CP_TIME_RANGE[1]
+                    and all(abs(v) <= CP_VALUE_LIMIT for v in values[3:6])
+                    and _whole(values[6], 0, len(CP_INTERP_MODES) - 1))
+        if op == EDIT_CP_TRACK:
+            if not _whole(values[1], 0, CP_COUNT - 1):
+                return False
+            subop = values[2]
+            if subop == CP_TRACK_SET:
+                return (_whole(values[3], 0, len(CP_INTERP_MODES) - 1)
+                        and _whole(values[4], 0, 0xFFFFFFFF)
+                        and _whole(values[5], 0, len(ANCHORS) - 1)
+                        and (values[4] != 0 or values[5] == 0)
+                        and not values[6])
+            if subop == CP_TRACK_DELETE_KEY:
+                return (CP_TIME_RANGE[0] <= values[3] <= CP_TIME_RANGE[1]
+                        and not any(values[4:]))
+            if subop == CP_TRACK_CLEAR:
+                return not any(values[3:])
+            return False
     return False
 
 
@@ -552,13 +836,105 @@ def unpack(data) -> dict | None:
     return {"sequence": sequence, "cues": validate(cues)}
 
 
+# -- DLYFX002 (multi-CP animation tracks) --------------------------------------
+
+def pack_cp(sequence, cues) -> bytes:
+    """The additive DLYFX002 block (``CP_BLOCK_BYTES`` = 12,320 bytes) carrying
+    CP0-CP3 keyframe curves and optional target-object bindings for ``cues``."""
+    if isinstance(sequence, bool) or not isinstance(sequence, int) \
+            or not 0 <= sequence <= 0xFFFFFFFF:
+        raise ValueError("sequence must be an unsigned 32-bit integer")
+    cues = validate(cues)
+    tracks = []
+    keys = []
+    for cue in cues:
+        cp_tracks = cue.get("cp_tracks")
+        if not cp_tracks:
+            continue
+        for cp_str, track in cp_tracks.items():
+            cp = int(cp_str)
+            first_key = len(keys)
+            track_keys = track["keys"]
+            keys.extend(track_keys)
+            tracks.append((
+                cue["id"],
+                cp,
+                CP_INTERP_MODES.index(track["interp"]),
+                track["target_uid"],
+                ANCHORS.index(track["target_anchor"]),
+                first_key,
+                len(track_keys),
+                0,
+            ))
+    if len(tracks) > MAX_CP_TRACKS or len(keys) > MAX_CP_KEYS:
+        raise ValueError("Stage FX CP tracks exceed wire capacity")
+    data = bytearray(CP_BLOCK_BYTES)
+    CP_HEADER.pack_into(data, 0, CP_MAGIC, sequence, CP_ABI, 0, len(tracks), len(keys), 0)
+    track_base = CP_HEADER.size
+    for index, row in enumerate(tracks):
+        CP_TRACK.pack_into(data, track_base + index * CP_TRACK.size, *row)
+    key_base = track_base + MAX_CP_TRACKS * CP_TRACK.size
+    for index, key in enumerate(keys):
+        CP_KEY.pack_into(data, key_base + index * CP_KEY.size, key["t"], *key["value"])
+    return bytes(data)
+
+
+def unpack_cp(data) -> dict | None:
+    """Parse a DLYFX002 block back into ``{"sequence", "tracks"}`` (``None`` for
+    an unpublished, all-zero block). ``tracks`` maps ``(cue_id, cp_index)`` to
+    a validated CP track dict."""
+    if len(data) != CP_BLOCK_BYTES:
+        raise ValueError("Stage FX CP block returned the wrong size")
+    if not any(data):
+        return None
+    magic, sequence, abi, flags, track_count, key_count, reserved = CP_HEADER.unpack_from(data)
+    if (magic != CP_MAGIC or abi != CP_ABI or flags or reserved or sequence & 1
+            or track_count > MAX_CP_TRACKS or key_count > MAX_CP_KEYS):
+        raise ValueError("Stage FX CP block does not match this build")
+    track_base = CP_HEADER.size
+    key_base = track_base + MAX_CP_TRACKS * CP_TRACK.size
+    all_keys = []
+    for index in range(key_count):
+        t, x, y, z = CP_KEY.unpack_from(data, key_base + index * CP_KEY.size)
+        if not (math.isfinite(t) and math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+            raise ValueError("Stage FX CP key is non-finite")
+        all_keys.append({"t": round(t, 4) + 0.0,
+                         "value": [round(x, 4) + 0.0, round(y, 4) + 0.0, round(z, 4) + 0.0]})
+    tracks: dict[tuple[int, int], dict] = {}
+    for index in range(track_count):
+        (cue_id, cp, interp_idx, target_uid, target_anchor_idx,
+         first_key, count, tflags) = CP_TRACK.unpack_from(data, track_base + index * CP_TRACK.size)
+        if (cue_id == 0 or cp >= CP_COUNT or interp_idx >= len(CP_INTERP_MODES)
+                or target_anchor_idx >= len(ANCHORS) or (target_uid == 0 and target_anchor_idx != 0)
+                or tflags != 0 or first_key + count > key_count
+                or (target_uid == 0 and count == 0) or (cue_id, cp) in tracks):
+            raise ValueError("Stage FX CP track is out of range")
+        track_keys = all_keys[first_key:first_key + count]
+        for k_i in range(1, len(track_keys)):
+            if track_keys[k_i]["t"] <= track_keys[k_i - 1]["t"] + CP_KEY_SAME_TIME:
+                raise ValueError("Stage FX CP track keys are not strictly increasing")
+        tracks[(cue_id, cp)] = validate_cp_track({
+            "interp": CP_INTERP_MODES[interp_idx],
+            "target_uid": target_uid,
+            "target_anchor": ANCHORS[target_anchor_idx],
+            "keys": track_keys,
+        })
+    return {"sequence": sequence, "tracks": tracks}
+
+
 __all__ = [
     "ABI", "ADD_SENTINEL", "ANCHORS", "ANCHOR_LABELS", "BLOCK_BYTES", "CLIP_STRIP_MAX",
-    "CP1_RANGE", "DURATION_DEFAULT", "DURATION_RANGE", "EDIT_CLIP_FX", "EDIT_DELETE",
-    "EDIT_MOVE", "EDIT_MUZZLE", "EDIT_PLACE", "EDIT_RETARGET", "FX_OFFSET", "MAGIC",
-    "MAX_FX_CUES", "MUZZLE_ANCHORS", "MUZZLE_BURST", "OFFSET_LIMIT", "PAGE_OFFSET",
-    "PLACE_ANGLES", "PLACE_OFFSET", "PLACE_RESET", "SCALE_RANGE", "START_RANGE", "active",
-    "add_cue", "set_id_lane", "anchor_index", "content_end", "cue_end", "delete_cue", "display_name",
-    "effect_path", "live", "next_id", "pack", "place_cue", "prune", "retime", "unpack",
-    "update_cue", "valid_action", "valid_path", "validate", "validate_cue",
+    "CP1_RANGE", "CP_ABI", "CP_BLOCK_BYTES", "CP_COUNT", "CP_INTERP_LABELS", "CP_INTERP_MODES",
+    "CP_KEY_SAME_TIME", "CP_MAGIC", "CP_OFFSET", "CP_PAGE_BYTES", "CP_TIME_RANGE",
+    "CP_TRACK_CLEAR", "CP_TRACK_DELETE_KEY", "CP_TRACK_SET", "CP_VALUE_LIMIT",
+    "DURATION_DEFAULT", "DURATION_RANGE", "EDIT_CLIP_FX", "EDIT_CP_KEY", "EDIT_CP_TRACK",
+    "EDIT_DELETE", "EDIT_MOVE", "EDIT_MUZZLE", "EDIT_PLACE", "EDIT_RETARGET", "FX_OFFSET",
+    "MAGIC", "MAX_CP_KEYS", "MAX_CP_TRACKS", "MAX_FX_CUES", "MUZZLE_ANCHORS", "MUZZLE_BURST",
+    "OFFSET_LIMIT", "PAGE_OFFSET", "PLACE_ANGLES", "PLACE_OFFSET", "PLACE_RESET", "SCALE_RANGE",
+    "START_RANGE", "active", "add_cue", "anchor_index", "clear_cp_track", "content_end",
+    "cue_end", "delete_cp_key", "delete_cue", "display_name", "effect_path", "evaluate_cp_track",
+    "live", "next_id", "pack", "pack_cp", "place_cue", "prune", "retime", "set_cp_key",
+    "set_cp_track", "set_id_lane", "unpack", "unpack_cp", "update_cue", "valid_action",
+    "valid_path", "validate", "validate_cp_key", "validate_cp_track", "validate_cp_tracks",
+    "validate_cue",
 ]

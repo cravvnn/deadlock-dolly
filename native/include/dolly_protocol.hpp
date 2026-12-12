@@ -31,14 +31,19 @@ constexpr std::size_t kEditorCollabOffset = kEditorAnimWaveOffset + kEditorAnimW
 constexpr std::size_t kEditorCollabPageBytes = 4096;
 constexpr std::size_t kEditorFxFilterOffset = kEditorCollabOffset + kEditorCollabPageBytes;
 constexpr std::size_t kEditorFxFilterPageBytes = 16384;
-constexpr std::size_t kMappingBytes = kEditorFxFilterOffset + kEditorFxFilterPageBytes;
+// Appended 16 KiB Stage FX multi-CP animation page (DLYFX002, dolly_stage_fx.hpp)
+// strictly after the FX filter page so no prior block offset shifts.
+constexpr std::size_t kEditorStageFxCpOffset = kEditorFxFilterOffset + kEditorFxFilterPageBytes;
+constexpr std::size_t kEditorStageFxCpPageBytes = 16384;
+constexpr std::size_t kMappingBytes = kEditorStageFxCpOffset + kEditorStageFxCpPageBytes;
 static_assert(kEditorSceneSandboxOffset == 2158592, "Scene sandbox wire offset");
 static_assert(kEditorSceneRigOffset == 2191360, "Scene rig page offset");
 static_assert(kEditorSceneAnimOffset == 2203648, "Anim timeline page offset");
 static_assert(kEditorAnimWaveOffset == 2269184, "Anim waveform page offset");
 static_assert(kEditorCollabOffset == 2277376, "Collab peer page offset");
 static_assert(kEditorFxFilterOffset == 2281472, "FX filter page offset");
-static_assert(kMappingBytes == 2297856, "Total wire mapping size");
+static_assert(kEditorStageFxCpOffset == 2297856, "Stage FX multi-CP page offset");
+static_assert(kMappingBytes == 2314240, "Total wire mapping size");
 // The replay loop region and bookmarks (DLYDWS01, dolly_demo_workspace_wire.hpp,
 // 1,360 bytes) sit in the unused tail of the FX filter page (DLYFXF01 uses
 // 13,104 of its 16,384 bytes), so the mapping does not grow.
