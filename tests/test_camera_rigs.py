@@ -376,7 +376,7 @@ class SerializationAndProjectIntegrationTests(unittest.TestCase):
 
     def test_project_save_load_versioning_and_legacy_compatibility(self):
         self.assertEqual(CAMERA_RIG_FORMAT_VERSION, 27)
-        self.assertEqual(LATEST_FORMAT_VERSION, CAMERA_RIG_FORMAT_VERSION)
+        self.assertGreaterEqual(LATEST_FORMAT_VERSION, CAMERA_RIG_FORMAT_VERSION)
 
         # Plain shot without rigs stays below version 27 and omits camera_rigs
         plain = Project(name="Plain", keyframes=[

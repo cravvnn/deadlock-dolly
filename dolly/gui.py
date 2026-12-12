@@ -1035,6 +1035,8 @@ class DollyApp:
                               command=defer(self.export_shot_pack))
         file_menu.add_command(label="Export Stage USD (.usda)…",
                               command=defer(self.export_stage_usd))
+        file_menu.add_command(label="Freeze Replay Moment to Stage…",
+                              command=defer(self.freeze_replay_moment_to_stage))
         file_menu.add_command(label="Import shot pack (.dlypack)…",
                               command=defer(self.import_shot_pack))
         file_menu.add_command(label="Rename…", command=defer(self.rename))
@@ -8435,6 +8437,42 @@ class DollyApp:
         except Exception as exc:
             LOG.exception("Export Stage USD failed")
             self._error("Export Stage USD", exc)
+            return False
+        finally:
+            self._saving_shot = False
+
+    def freeze_replay_moment_to_stage(self, destination=None):
+        """Snapshot the current replay beat into an editable Stage ``.dolly.json``."""
+        if getattr(self, "_saving_shot", False):
+            return False
+        self._saving_shot = True
+        try:
+            project, _ = self.controller.freeze_replay_moment_to_stage(save=False)
+            if destination is None:
+                stage_dir = file_ops.categorized_save_dir("stage", create=True)
+                initial_name = file_ops.suggest_shot_filename(project.name, pack=False)
+                chosen = _run_file_dialog(
+                    self, filedialog.asksaveasfilename, parent=self.root,
+                    title="Freeze Replay Moment to Stage",
+                    initialdir=str(stage_dir),
+                    defaultextension=file_ops.SHOT_EXTENSION,
+                    initialfile=initial_name,
+                    filetypes=(("Dolly shot project", "*.dolly.json"), ("JSON", "*.json")))
+                if not chosen:
+                    return False
+                path = Path(chosen)
+            else:
+                path = Path(destination)
+            project.save(path)
+            hero_count = sum(1 for obj in project.objects if obj.is_character)
+            self.status_text.set(
+                f"Frozen moment saved to Stage ({hero_count} heroes): {path.name}."
+            )
+            self._log(f"Frozen replay moment saved to {path}")
+            return True
+        except Exception as exc:
+            LOG.exception("Freeze Replay Moment to Stage failed")
+            self._error("Freeze Replay Moment to Stage", exc)
             return False
         finally:
             self._saving_shot = False
