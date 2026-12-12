@@ -1032,6 +1032,8 @@ class DollyApp:
         file_menu.add_command(label="Save as…", command=defer(lambda: self.save(save_as=True)))
         file_menu.add_command(label="Export shot pack (.dlypack)…",
                               command=defer(self.export_shot_pack))
+        file_menu.add_command(label="Export Stage USD (.usda)…",
+                              command=defer(self.export_stage_usd))
         file_menu.add_command(label="Import shot pack (.dlypack)…",
                               command=defer(self.import_shot_pack))
         file_menu.add_command(label="Rename…", command=defer(self.rename))
@@ -8208,6 +8210,55 @@ class DollyApp:
         except Exception as exc:
             LOG.exception("Export shot pack failed")
             self._error("Export shot pack", exc)
+            return False
+        finally:
+            self._saving_shot = False
+
+    def export_stage_usd(self, destination=None):
+        """Export the current Stage scene (camera, lights, props, actors) to ASCII ``.usda``."""
+        from . import stage_usd_export
+
+        if getattr(self, "_saving_shot", False):
+            return False
+        self._saving_shot = True
+        try:
+            self._sync_options()
+            project = copy.deepcopy(self.project)
+            try:
+                fps = float(self.video_fps.get())
+            except (AttributeError, TypeError, ValueError):
+                fps = 60.0
+            if not math.isfinite(fps) or fps <= 0:
+                fps = 60.0
+            if destination is None:
+                stem = file_ops.sanitize_path_segment(project.name, fallback="Stage")
+                chosen = _run_file_dialog(
+                    self, filedialog.asksaveasfilename, parent=self.root,
+                    title="Export Stage USD",
+                    initialdir=str(DollyApp._default_shot_save_dir(self, pack=False)),
+                    defaultextension=".usda",
+                    initialfile=f"{stem}_stage.usda",
+                    filetypes=(("USD ASCII stage", "*.usda"),))
+                if not chosen:
+                    return False
+                path = Path(chosen)
+            else:
+                path = Path(destination)
+            stage_map = getattr(getattr(self, "controller", None), "_stage_map", None) or None
+            warnings = stage_usd_export.export_stage_usd(
+                project, path, fps, map_name=stage_map, overwrite=True,
+            )
+            note = f"Exported Stage USD: {path.name}."
+            if warnings:
+                note += " " + warnings[0]
+            self.status_text.set(note)
+            self._log(f"Stage USD saved to {path}")
+            for warning in warnings:
+                self._log(f"Stage USD: {warning}")
+            return True
+        except Exception as exc:
+            LOG.exception("Export Stage USD failed")
+            self._error("Export Stage USD", exc)
             return False
         finally:
             self._saving_shot = False
