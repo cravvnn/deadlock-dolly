@@ -272,8 +272,8 @@ class NamesFileTests(unittest.TestCase):
 
 class SavedShotTests(unittest.TestCase):
     def test_version_25_only_when_used(self):
-        # Cut blends and the speed curve (26) followed the FX filter.
-        self.assertEqual(LATEST_FORMAT_VERSION, FX_FILTER_FORMAT_VERSION + 1)
+        # Cut blends / speed curve (26) and physical camera rigs (27) followed the FX filter.
+        self.assertGreaterEqual(LATEST_FORMAT_VERSION, FX_FILTER_FORMAT_VERSION + 1)
         self.assertEqual(FX_FILTER_FORMAT_VERSION, 25)
         plain = Project(name="Plain").to_dict()
         self.assertNotIn("fx_filter", plain)

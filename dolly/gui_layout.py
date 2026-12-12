@@ -100,6 +100,7 @@ def build_camera(app):
         delete_key=app._delete_key,
         apply_options=app._apply_options,
         open_coordinates=app._open_coordinates,
+        open_camera_rigs=app._open_camera_rigs,
         update_key=app._update_key,
         reset_aspect=app._reset_aspect,
         apply_selected=app._apply_selected,

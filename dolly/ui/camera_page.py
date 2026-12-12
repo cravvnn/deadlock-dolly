@@ -108,6 +108,7 @@ class CameraActions:
     edit_anim_curve: Callable[..., object] | None = None      # (list name, key index, pose)
     change_camera_ease: Callable[..., object] | None = None   # (key index, ease, bezier)
     change_speed_curve: Callable[..., object] | None = None   # (op, index, time_s, speed, ease)
+    open_camera_rigs: Callable[..., object] | None = None
 
 
 class _Spare:
@@ -282,6 +283,8 @@ class CameraPage:
         menu = self.more_menu = tk.Menu(more, tearoff=False, bg=t["panel"], fg=t["text"],
                                         activebackground=t["selected"], activeforeground=t["text"])
         menu.add_command(label="Coordinates / timing…", command=commands.open_coordinates)
+        if commands.open_camera_rigs is not None:
+            menu.add_command(label="Physical camera rigs…", command=commands.open_camera_rigs)
         menu.add_separator()
         menu.add_command(label="Delete selected camera", command=commands.delete_key)
         more.configure(menu=menu)

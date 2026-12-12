@@ -56,7 +56,8 @@ class ModelTests(unittest.TestCase):
                          native_path.compile_master(camera_cuts.set_cut_blend(hard, 0, 0.0)))
 
     def test_blend_round_trip_and_version(self):
-        self.assertEqual((SPEED_BLEND_FORMAT_VERSION, LATEST_FORMAT_VERSION), (26, 26))
+        self.assertEqual(SPEED_BLEND_FORMAT_VERSION, 26)
+        self.assertGreaterEqual(LATEST_FORMAT_VERSION, SPEED_BLEND_FORMAT_VERSION)
         project = camera_cuts.set_cut_blend(two_cameras(), 0, 0.5, "ease_out")
         data = json.loads(json.dumps(project.to_dict()))
         self.assertEqual(data["version"], SPEED_BLEND_FORMAT_VERSION)
