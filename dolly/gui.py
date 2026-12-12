@@ -2094,6 +2094,100 @@ class DollyApp:
         if ready:
             self.status_text.set("Pre-winter Midtown & Hideout maps saved locally and ready for every launch.")
 
+    def _fetch_match_replay_inline(self, raw_match_id=None):
+        """Fetch a replay by Match ID directly from the inline Replay Home bar."""
+        import threading
+        from . import replay_fetch, ui_theme
+        page = getattr(self, "library_page", None)
+        if page is None:
+            return self._open_match_fetch_dialog()
+        cancel_event = getattr(self, "_match_fetch_cancel", None)
+        if getattr(self, "_match_fetch_busy", False):
+            if cancel_event is not None:
+                cancel_event.set()
+            return
+        raw = (raw_match_id if raw_match_id is not None else page.match_id_var.get()).strip()
+        tokens = ui_theme.TOKENS
+
+        def set_status(text, *, warn=False):
+            if not text:
+                page.match_fetch_status_var.set("")
+                page.match_fetch_status_label.pack_forget()
+                return
+            page.match_fetch_status_label.configure(
+                foreground=tokens["warn"] if warn else tokens["muted"])
+            page.match_fetch_status_var.set(text)
+            if not page.match_fetch_status_label.winfo_manager():
+                page.match_fetch_status_label.pack(fill="x", pady=(8, 0))
+
+        try:
+            match_id = replay_fetch.parse_match_id(raw)
+        except replay_fetch.InvalidMatchIdError as exc:
+            set_status(str(exc), warn=True)
+            return
+
+        self._match_fetch_busy = True
+        cancel_event = threading.Event()
+        self._match_fetch_cancel = cancel_event
+        page.match_id_entry.configure(state="disabled")
+        page.fetch_match_button.configure(text="Cancel", style="TButton")
+        set_status(f"Resolving match {match_id}...")
+        game = self.game_path.get().strip() if hasattr(self, "game_path") else ""
+        folder = self.replay_folder.get().strip() if hasattr(self, "replay_folder") else ""
+        search_dirs = [folder] if folder else []
+
+        def finish_ui():
+            self._match_fetch_busy = False
+            page.match_id_entry.configure(state="normal")
+            page.fetch_match_button.configure(text="Fetch", style="Primary.TButton")
+
+        def on_progress(downloaded, total):
+            def update():
+                if not self._match_fetch_busy:
+                    return
+                mb = downloaded / (1024 * 1024)
+                if total and total > 0:
+                    tot_mb = total / (1024 * 1024)
+                    set_status(f"Downloading match {match_id}... {mb:.1f} / {tot_mb:.1f} MB")
+                else:
+                    set_status(f"Downloading match {match_id}... {mb:.1f} MB")
+            self.root.after(0, update)
+
+        def worker():
+            try:
+                result = replay_fetch.fetch_match_replay(
+                    match_id,
+                    search_dirs=search_dirs,
+                    game_path=game or None,
+                    destination_dir=folder or None,
+                    cancel_check=cancel_event.is_set,
+                    progress_callback=on_progress,
+                )
+            except replay_fetch.ReplayFetchCancelledError:
+                self.root.after(0, lambda: (finish_ui(), set_status("")))
+                return
+            except Exception as exc:  # noqa: BLE001
+                msg = str(exc)
+                self.root.after(0, lambda: (finish_ui(), set_status(msg, warn=True)))
+                return
+
+            def on_done():
+                finish_ui()
+                self.demo_path.set(str(result.path))
+                if not folder:
+                    self.replay_folder.set(str(result.path.parent))
+                self._refresh_replays()
+                summary = (
+                    f"Found local replay for match {result.match_id}."
+                    if result.from_cache
+                    else f"Fetched {result.path.name}."
+                )
+                set_status(summary)
+                self.status_text.set(f"{summary} Press START to begin.")
+            self.root.after(0, on_done)
+
+        threading.Thread(target=worker, daemon=True, name="dolly-match-fetch-inline").start()
+
     def _open_match_fetch_dialog(self):
         from .ui.match_fetch_dialog import open_match_fetch_dialog
         game = self.game_path.get().strip() if hasattr(self, "game_path") else ""

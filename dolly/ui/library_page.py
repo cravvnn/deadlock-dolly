@@ -210,6 +210,34 @@ class LibraryPage:
         # The table's last row keeps 10 px under its text, so the card closes 10 px
         # below the table (20 px below the text, as in the design).
         library = self.library_card = page.add_card("Replay Library", info=LIBRARY_INFO, bottom=10)
+        # Inline Match-ID replay fetcher (Option B): placed on the Replay Library
+        # title bar (same zero-vertical-height pattern as Launch Setup's header)
+        # so users can paste a Match ID and fetch directly on Replay Home without
+        # triggering page scroll at compact 1200x758 heights.
+        self._match_fetch_header = tk.Frame(
+            library.holder, background=ui_theme.TOKENS["panel"],
+            borderwidth=0, highlightthickness=0, takefocus=0)
+        self._match_fetch_header.place(
+            in_=library.frame, relx=1, x=-px(s, 20), y=px(s, 28), anchor="e")
+        self._match_fetch_header.lift()
+        self.match_id_var = tk.StringVar(page)
+        self.match_id_entry = ttk.Entry(
+            self._match_fetch_header, textvariable=self.match_id_var,
+            width=18, style="Stage.Card.TEntry")
+        self.match_id_entry.grid(row=0, column=0, padx=(0, px(s, 6)))
+        self.fetch_match_button = ttk.Button(
+            self._match_fetch_header, text="Fetch", style="Primary.TButton",
+            command=lambda: (commands.fetch_match_replay or (lambda *_: None))(self.match_id_var.get()))
+        self.fetch_match_button.grid(row=0, column=1)
+        self.match_id_entry.bind(
+            "<Return>",
+            lambda _e: (commands.fetch_match_replay or (lambda *_: None))(self.match_id_var.get()),
+        )
+        self.match_fetch_status_var = tk.StringVar(page)
+        self.match_fetch_status_label = ttk.Label(
+            library.body, textvariable=self.match_fetch_status_var,
+            style="CardMuted.TLabel", anchor="w", justify="left",
+        )
         toolbar = ttk.Frame(library.body, style="Card.TFrame")
         toolbar.pack(fill="x")
         toolbar.columnconfigure(1, weight=1)
@@ -230,14 +258,10 @@ class LibraryPage:
                                        state="readonly", width=10, style="Stage.Card.TCombobox")
         self.sort_combo.pack(side="left")
         state.replay_sort.trace_add("write", lambda *_: commands.filter_replays())
-        self.fetch_match_button = KitButton(
-            toolbar, text="Match ID...",
-            command=commands.fetch_match_replay or (lambda: None), width=86)
-        self.fetch_match_button.grid(row=0, column=2)
         KitButton(toolbar, text="Browse", command=commands.browse_demo, width=button_width).grid(
-            row=0, column=3, padx=(gap, 0))
+            row=0, column=2)
         KitButton(toolbar, text="Refresh", command=commands.refresh_replays, width=button_width).grid(
-            row=0, column=4, padx=(gap, 0))
+            row=0, column=3, padx=(gap, 0))
         # Headings and rows start on the content edge (the table bleeds left by
         # Tk's cell indent); the last column takes that extra width.
         holder = ttk.Frame(library.body, style="Card.TFrame", height=1)

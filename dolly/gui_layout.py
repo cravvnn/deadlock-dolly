@@ -44,7 +44,7 @@ def build_library(app):
         open_seasonal_map_dialog=getattr(app, "_open_seasonal_map_dialog", None),
         open_fast_replay_panel=getattr(app, "_open_fast_replay_panel", None),
         open_recent_shot=getattr(app, "_open_recent_demo_shot", None),
-        fetch_match_replay=getattr(app, "_open_match_fetch_dialog", None),
+        fetch_match_replay=getattr(app, "_fetch_match_replay_inline", None),
     )
     view = LibraryPage(app.setup_tab, state, commands)
     app.library_view = view
