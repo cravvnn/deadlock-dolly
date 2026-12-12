@@ -12,14 +12,15 @@ import re
 import json
 import math
 from dataclasses import dataclass, field
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
-from typing import Callable
+from typing import Callable, Mapping, Sequence
 import uuid
 
 from .ffmpeg_run import run_ffmpeg, scaled_timeout
-from .file_ops import _plain_path
+from .file_ops import _atomic_write, _plain_path, replace_retrying
 
 MOVIE_START = re.compile(
     r"Started recording movie:\s+movie/([0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2})/")
@@ -330,3 +331,305 @@ class MovieWave:
             except OSError:
                 pass
         self.folder = None
+
+
+# --------------------------------------------------------------------------- Multi-Bus Audio Stems & Auto-Ducking
+
+
+STEM_SAMPLE_RATE = 48000
+STEM_CHANNELS = 2
+STEM_MANIFEST_FORMAT = "deadlock-dolly-audio-stems"
+STEM_MANIFEST_VERSION = 1
+
+
+@dataclass(frozen=True)
+class StemExportResult:
+    """Outputs of one multi-bus 48 kHz WAV stem mixdown."""
+    stems: dict[str, Path] = field(default_factory=dict)
+    master_wav: Path | None = None
+    manifest_path: Path | None = None
+    auto_duck_applied: bool = False
+    warnings: tuple[str, ...] = ()
+
+
+def sidechain_duck_params(duck_amount_db: float = -12.0) -> dict[str, float]:
+    """Map user-facing duck depth (``-24..-3 dB``) to FFmpeg ``sidechaincompress`` parameters."""
+    depth = max(3.0, min(24.0, abs(float(duck_amount_db))))
+    # Deeper ducking -> lower threshold & steeper compression ratio so music drops cleanly under speech.
+    ratio = round(min(20.0, max(2.0, 1.5 + depth * 0.55)), 2)
+    threshold = round(max(0.005, min(0.08, 0.055 - (depth - 3.0) * 0.0022)), 4)
+    return {
+        "threshold": threshold,
+        "ratio": ratio,
+        "attack": 25.0,
+        "release": 350.0,
+        "makeup": 1.0,
+    }
+
+
+def build_bus_mix_args(
+    clips: Sequence[Mapping],
+    output_wav: str | Path,
+    *,
+    duration_s: float,
+    ffmpeg: str | Path = "ffmpeg",
+) -> list[str]:
+    """Build FFmpeg args mixing ``clips`` for one bus into a 48 kHz 16-bit stereo PCM WAV."""
+    duration = float(duration_s)
+    if not clips or not math.isfinite(duration) or duration <= 0.0:
+        return []
+    cmd = [str(ffmpeg), "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+    chains: list[str] = []
+    labels: list[str] = []
+    for idx, clip in enumerate(clips):
+        start_s = float(clip.get("start_s", 0.0))
+        gain_db = float(clip.get("gain_db", 0.0))
+        if start_s < 0.0:
+            cmd += ["-ss", f"{-start_s:.4f}"]
+        cmd += ["-i", str(clip["path"])]
+        filters = [f"aresample={STEM_SAMPLE_RATE}", "aformat=channel_layouts=stereo"]
+        delay_ms = round(start_s * 1000.0)
+        if delay_ms > 0:
+            filters.append(f"adelay={delay_ms}:all=1")
+        if abs(gain_db) >= 0.05:
+            filters.append(f"volume={gain_db:.1f}dB")
+        lbl = f"c{idx}"
+        chains.append(f"[{idx}:a:0]{','.join(filters)}[{lbl}]")
+        labels.append(f"[{lbl}]")
+    if len(labels) == 1:
+        chains[-1] = chains[-1][:-len(labels[0])] + ",apad[out]"
+    else:
+        chains.append(
+            f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:"
+            "dropout_transition=0:normalize=0,apad[out]"
+        )
+    cmd += [
+        "-filter_complex", ";".join(chains),
+        "-map", "[out]",
+        "-t", f"{duration:.6f}",
+        "-ar", str(STEM_SAMPLE_RATE),
+        "-ac", str(STEM_CHANNELS),
+        "-c:a", "pcm_s16le",
+        str(output_wav),
+    ]
+    return cmd
+
+
+def build_master_mix_args(
+    bus_wavs: Mapping[str, str | Path],
+    output_wav: str | Path,
+    *,
+    duration_s: float,
+    auto_duck: bool = False,
+    duck_amount_db: float = -12.0,
+    ffmpeg: str | Path = "ffmpeg",
+) -> list[str]:
+    """Build FFmpeg args combining bus WAV stems into a 48 kHz master WAV.
+
+    When ``auto_duck`` is True and both ``voice`` and ``music`` stems exist,
+    music is sidechain-compressed against the voice stem using FFmpeg's
+    ``sidechaincompress`` filter before final summation.
+    """
+    duration = float(duration_s)
+    ordered = [(bus, Path(bus_wavs[bus])) for bus in ("voice", "sfx", "music") if bus in bus_wavs]
+    if not ordered or not math.isfinite(duration) or duration <= 0.0:
+        return []
+    cmd = [str(ffmpeg), "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+    idx_by_bus: dict[str, int] = {}
+    for idx, (bus, path) in enumerate(ordered):
+        cmd += ["-i", str(path)]
+        idx_by_bus[bus] = idx
+
+    duck_active = bool(auto_duck) and "voice" in idx_by_bus and "music" in idx_by_bus
+    chains: list[str] = []
+    mix_labels: list[str] = []
+
+    if duck_active:
+        p = sidechain_duck_params(duck_amount_db)
+        v_idx = idx_by_bus["voice"]
+        m_idx = idx_by_bus["music"]
+        chains.append(
+            f"[{v_idx}:a:0]aresample={STEM_SAMPLE_RATE},aformat=channel_layouts=stereo,"
+            "asplit=2[v_mix][v_sc]"
+        )
+        chains.append(
+            f"[{m_idx}:a:0]aresample={STEM_SAMPLE_RATE},aformat=channel_layouts=stereo[m_in]"
+        )
+        chains.append(
+            f"[m_in][v_sc]sidechaincompress="
+            f"threshold={p['threshold']}:ratio={p['ratio']}:"
+            f"attack={p['attack']}:release={p['release']}:"
+            f"makeup={p['makeup']}:level_sc=1.0[m_duck]"
+        )
+        mix_labels.extend(["[v_mix]", "[m_duck]"])
+        if "sfx" in idx_by_bus:
+            s_idx = idx_by_bus["sfx"]
+            chains.append(
+                f"[{s_idx}:a:0]aresample={STEM_SAMPLE_RATE},aformat=channel_layouts=stereo[s_mix]"
+            )
+            mix_labels.append("[s_mix]")
+    else:
+        for bus, idx in idx_by_bus.items():
+            lbl = f"{bus}_in"
+            chains.append(
+                f"[{idx}:a:0]aresample={STEM_SAMPLE_RATE},aformat=channel_layouts=stereo[{lbl}]"
+            )
+            mix_labels.append(f"[{lbl}]")
+
+    if len(mix_labels) == 1:
+        chains.append(f"{mix_labels[0]}alimiter=limit=0.95,apad[master]")
+    else:
+        chains.append(
+            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:"
+            "dropout_transition=0:normalize=0,alimiter=limit=0.95,apad[master]"
+        )
+
+    cmd += [
+        "-filter_complex", ";".join(chains),
+        "-map", "[master]",
+        "-t", f"{duration:.6f}",
+        "-ar", str(STEM_SAMPLE_RATE),
+        "-ac", str(STEM_CHANNELS),
+        "-c:a", "pcm_s16le",
+        str(output_wav),
+    ]
+    return cmd
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(256 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def export_audio_stems(
+    audio_track: Mapping | None,
+    output_dir: str | Path,
+    stem_prefix: str,
+    *,
+    duration_s: float,
+    game_audio_wav: str | Path | None = None,
+    stage_sfx_wav: str | Path | None = None,
+    ffmpeg: str | Path | None = None,
+    auto_duck: bool | None = None,
+    duck_amount_db: float | None = None,
+    write_stems: bool = True,
+) -> StemExportResult:
+    """Render isolated 48 kHz WAV bus stems (Voice / SFX / Music) and master mix.
+
+    All outputs are written atomically via temp files beside ``output_dir``.
+    """
+    from . import anim_audio
+    from .audio_lipsync import find_ffmpeg
+    from .runtime import external_program_environment
+
+    duration = float(duration_s)
+    if not math.isfinite(duration) or duration <= 0.0:
+        raise ValueError("Stem export requires a positive duration_s")
+
+    exe = find_ffmpeg(ffmpeg)
+    if exe is None:
+        raise RuntimeError("FFmpeg is required to render multi-bus audio stems.")
+
+    track = anim_audio.validate(audio_track) if audio_track else None
+    duck_on = (bool(track.get("auto_duck", False)) if track else False) if auto_duck is None else bool(auto_duck)
+    duck_db = (float(track.get("duck_amount_db", anim_audio.DUCK_DEFAULT_DB))
+               if track else anim_audio.DUCK_DEFAULT_DB) if duck_amount_db is None else float(duck_amount_db)
+
+    grouped: dict[str, list[dict]] = {bus: [] for bus in anim_audio.AUDIO_BUSES}
+    warnings: list[str] = []
+    if track:
+        for clip in anim_audio.all_clips(track, include_muted=False):
+            p = Path(clip["path"])
+            if p.is_file():
+                grouped[clip["bus"]].append(clip)
+            else:
+                warnings.append(f"Skipped missing audio clip: {p.name}")
+
+    for extra_wav, label in ((game_audio_wav, "game_audio"), (stage_sfx_wav, "stage_sfx")):
+        if extra_wav:
+            p = Path(extra_wav)
+            if p.is_file():
+                grouped["sfx"].append({
+                    "id": -1, "path": str(p), "name": label, "bus": "sfx",
+                    "start_s": 0.0, "duration_s": duration, "gain_db": 0.0, "muted": False,
+                })
+
+    active_buses = [bus for bus in anim_audio.AUDIO_BUSES if grouped[bus]]
+    if not active_buses:
+        return StemExportResult(warnings=tuple(warnings))
+
+    out_root = Path(output_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+    safe_prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", str(stem_prefix or "shot")).strip("._") or "shot"
+
+    stems: dict[str, Path] = {}
+    with tempfile.TemporaryDirectory(prefix=".dolly-stems-", dir=out_root) as tmp_str:
+        tmp_dir = Path(tmp_str)
+        bus_tmp_wavs: dict[str, Path] = {}
+        with external_program_environment() as env:
+            for bus in active_buses:
+                tmp_wav = tmp_dir / f"{safe_prefix}_{bus}.wav"
+                cmd = build_bus_mix_args(grouped[bus], tmp_wav, duration_s=duration, ffmpeg=exe)
+                res = _run_ffmpeg(cmd, env, duration, f"FFmpeg timed out rendering {bus} stem.")
+                if res.returncode != 0 or not tmp_wav.is_file() or tmp_wav.stat().st_size == 0:
+                    detail = (res.stderr or "").strip()[-500:]
+                    raise RuntimeError(f"Failed rendering {bus} audio stem: {detail}")
+                bus_tmp_wavs[bus] = tmp_wav
+
+            master_tmp = tmp_dir / f"{safe_prefix}_master.wav"
+            master_cmd = build_master_mix_args(
+                bus_tmp_wavs, master_tmp, duration_s=duration,
+                auto_duck=duck_on, duck_amount_db=duck_db, ffmpeg=exe,
+            )
+            res = _run_ffmpeg(master_cmd, env, duration, "FFmpeg timed out rendering master audio mix.")
+            if res.returncode != 0 or not master_tmp.is_file() or master_tmp.stat().st_size == 0:
+                detail = (res.stderr or "").strip()[-500:]
+                raise RuntimeError(f"Failed rendering master audio mix: {detail}")
+
+        duck_applied = duck_on and "voice" in bus_tmp_wavs and "music" in bus_tmp_wavs
+
+        if write_stems:
+            for bus, tmp_wav in bus_tmp_wavs.items():
+                dest = out_root / f"{safe_prefix}_{bus}.wav"
+                replace_retrying(tmp_wav, dest)
+                stems[bus] = dest
+        master_dest = out_root / f"{safe_prefix}_master.wav"
+        replace_retrying(master_tmp, master_dest)
+
+        manifest_path: Path | None = None
+        if write_stems:
+            manifest = {
+                "format": STEM_MANIFEST_FORMAT,
+                "version": STEM_MANIFEST_VERSION,
+                "sample_rate": STEM_SAMPLE_RATE,
+                "channels": STEM_CHANNELS,
+                "duration_s": round(duration, 4),
+                "auto_duck_requested": duck_on,
+                "auto_duck_applied": duck_applied,
+                "duck_amount_db": round(duck_db, 1),
+                "stems": {
+                    bus: {"file": path.name, "clips": len(grouped[bus]), "sha256": _file_sha256(path)}
+                    for bus, path in stems.items()
+                },
+                "master": {"file": master_dest.name, "sha256": _file_sha256(master_dest)},
+                "warnings": warnings,
+            }
+            manifest_path = out_root / f"{safe_prefix}_stems.json"
+            _atomic_write(
+                manifest_path,
+                (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+            )
+
+        return StemExportResult(
+            stems=stems,
+            master_wav=master_dest,
+            manifest_path=manifest_path,
+            auto_duck_applied=duck_applied,
+            warnings=tuple(warnings),
+        )

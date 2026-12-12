@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -621,9 +622,13 @@ def mux_anim_audio(video, audio_track, *, ffmpeg: "Path | None" = None,
                    duration_s: "float | None" = None) -> bool:
     """Add the opted-in Anim audio track to ``video`` in place.
 
-    Writes a sibling temporary file and replaces the video only after FFmpeg
-    succeeded, so a failure never touches the finished export. Returns True
-    when the video now carries the track; failures are logged, not raised.
+    When multi-bus clips, stem export, or music auto-ducking are enabled on
+    ``audio_track``, renders 48 kHz isolated stems (when requested) and a
+    sidechain-ducked master WAV through :func:`dolly.movie_audio.export_audio_stems`
+    before muxing into ``video``. Writes a sibling temporary file and replaces
+    the video only after FFmpeg succeeded, so a failure never touches the
+    finished export. Returns True when the video now carries the track;
+    failures are logged, not raised.
     """
     from . import anim_audio
 
@@ -639,6 +644,63 @@ def mux_anim_audio(video, audio_track, *, ffmpeg: "Path | None" = None,
     if exe is None:
         LOG.warning("Anim audio was not added: FFmpeg is unavailable.")
         return False
+
+    validated = anim_audio.validate(audio_track)
+    if validated and anim_audio.has_multibus_features(validated):
+        from . import movie_audio
+        effective_dur = float(duration_s or 0.0)
+        if effective_dur <= 0.0:
+            clips = anim_audio.all_clips(validated, include_muted=False)
+            effective_dur = max(
+                (max(0.0, float(c["start_s"])) + max(0.1, float(c["duration_s"] or 1.0)) for c in clips),
+                default=1.0,
+            )
+        write_stems = bool(validated.get("export_stems", False))
+        try:
+            stem_dir = video.parent if write_stems else Path(tempfile.mkdtemp(prefix=".dolly-mix-", dir=video.parent))
+            try:
+                stem_res = movie_audio.export_audio_stems(
+                    validated, stem_dir, video.stem,
+                    duration_s=effective_dur,
+                    ffmpeg=exe,
+                    write_stems=write_stems,
+                )
+                if not validated["include_in_export"] or stem_res.master_wav is None:
+                    return bool(stem_res.stems)
+                mux_track = {
+                    "path": str(stem_res.master_wav),
+                    "name": stem_res.master_wav.name,
+                    "offset_s": 0.0,
+                    "gain_db": 0.0,
+                    "include_in_export": True,
+                    "muted": False,
+                }
+                target = video.with_name(f".{video.stem}.anim-audio-{os.getpid()}{video.suffix}")
+                command = build_anim_audio_mux_args(
+                    video, mux_track, target, duration_s=duration_s,
+                    ffmpeg=exe, video_audio_streams=_count_audio_streams(exe, video),
+                )
+                if not command:
+                    return bool(stem_res.stems)
+                with external_program_environment() as environment:
+                    result = run_ffmpeg(command, timeout=scaled_timeout(120.0, 2.0, duration_s or 0.0),
+                                        env=environment, partial=target,
+                                        timeout_message="FFmpeg timed out adding the Anim audio mix")
+                if result.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+                    LOG.warning("Anim audio mix was not added: %s", last_line(result))
+                    remove_partial(target)
+                    return False
+                os.replace(target, video)
+                LOG.info("Multi-bus Anim audio added to %s (stems=%d, auto_duck=%s)",
+                         video, len(stem_res.stems), stem_res.auto_duck_applied)
+                return True
+            finally:
+                if not write_stems:
+                    shutil.rmtree(stem_dir, ignore_errors=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            LOG.warning("Multi-bus Anim audio failed; the exported video is unchanged: %s", exc)
+            return False
+
     target = video.with_name(f".{video.stem}.anim-audio-{os.getpid()}{video.suffix}")
     command = build_anim_audio_mux_args(video, audio_track, target, duration_s=duration_s,
                                         ffmpeg=exe,

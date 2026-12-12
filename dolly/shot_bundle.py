@@ -447,29 +447,68 @@ def pack_shot(
         else:
             warnings.append(f"Custom LUT {lut_file!r} was not found in the local LUT folder and was omitted.")
 
-    # 2. Anim Audio file
-    if isinstance(shot_dict.get("anim_audio"), dict) and shot_dict["anim_audio"].get("path"):
-        raw_audio = str(shot_dict["anim_audio"]["path"])
-        audio_source = Path(raw_audio)
-        if _is_game_asset_path(audio_source):
-            raise ShotBundleError(f"Refusing to bundle Valve/game asset: {audio_source.name}")
-        suffix = audio_source.suffix.casefold()
-        if suffix not in ALLOWED_ASSET_SUFFIXES["audio"]:
-            raise ShotBundleError(f"Unsupported audio file type for shot pack: {audio_source.name}")
-        if audio_source.is_file() and _plain_path(audio_source):
-            data = _read_plain_file(audio_source, MAX_MEMBER_BYTES, "Anim audio")
-            safe_name = _safe_filename(audio_source.name, "audio", suffix)
-            member = _unique_asset_name(used_names, "audio", safe_name)
-            add_member(member, data)
-            shot_dict["anim_audio"]["path"] = member
-            asset_map["audio"] = {"member": member, "name": audio_source.name,
-                                  "sha256": _sha256_hex(data)}
-        elif strict_assets:
-            raise ShotBundleError(f"Referenced audio file not found: {audio_source.name}")
-        else:
-            # Never leak local user path when an audio file is missing on disk.
-            shot_dict["anim_audio"]["path"] = ""
-            warnings.append(f"Anim audio {audio_source.name!r} was not found on disk and was omitted.")
+    # 2. Anim Audio file & optional multi-bus clips
+    if isinstance(shot_dict.get("anim_audio"), dict):
+        if shot_dict["anim_audio"].get("path"):
+            raw_audio = str(shot_dict["anim_audio"]["path"])
+            audio_source = Path(raw_audio)
+            if _is_game_asset_path(audio_source):
+                raise ShotBundleError(f"Refusing to bundle Valve/game asset: {audio_source.name}")
+            suffix = audio_source.suffix.casefold()
+            if suffix not in ALLOWED_ASSET_SUFFIXES["audio"]:
+                raise ShotBundleError(f"Unsupported audio file type for shot pack: {audio_source.name}")
+            if audio_source.is_file() and _plain_path(audio_source):
+                data = _read_plain_file(audio_source, MAX_MEMBER_BYTES, "Anim audio")
+                safe_name = _safe_filename(audio_source.name, "audio", suffix)
+                member = _unique_asset_name(used_names, "audio", safe_name)
+                add_member(member, data)
+                shot_dict["anim_audio"]["path"] = member
+                asset_map["audio"] = {"member": member, "name": audio_source.name,
+                                      "sha256": _sha256_hex(data)}
+            elif strict_assets:
+                raise ShotBundleError(f"Referenced audio file not found: {audio_source.name}")
+            else:
+                # Never leak local user path when an audio file is missing on disk.
+                shot_dict["anim_audio"]["path"] = ""
+                warnings.append(f"Anim audio {audio_source.name!r} was not found on disk and was omitted.")
+
+        raw_clips = shot_dict["anim_audio"].get("clips")
+        if isinstance(raw_clips, list) and raw_clips:
+            bundled_clips: list[dict[str, Any]] = []
+            clip_manifest: list[dict[str, Any]] = []
+            for clip in raw_clips:
+                if not isinstance(clip, dict) or not clip.get("path"):
+                    continue
+                clip_source = Path(str(clip["path"]))
+                if _is_game_asset_path(clip_source):
+                    raise ShotBundleError(f"Refusing to bundle Valve/game asset: {clip_source.name}")
+                suffix = clip_source.suffix.casefold()
+                if suffix not in ALLOWED_ASSET_SUFFIXES["audio"]:
+                    raise ShotBundleError(f"Unsupported audio clip type for shot pack: {clip_source.name}")
+                if clip_source.is_file() and _plain_path(clip_source):
+                    data = _read_plain_file(clip_source, MAX_MEMBER_BYTES, "Anim audio clip")
+                    safe_name = _safe_filename(clip_source.name, "clip", suffix)
+                    member = _unique_asset_name(used_names, "audio", safe_name)
+                    add_member(member, data)
+                    copied = dict(clip)
+                    copied["path"] = member
+                    bundled_clips.append(copied)
+                    clip_manifest.append({
+                        "id": copied.get("id"),
+                        "bus": copied.get("bus", "voice"),
+                        "member": member,
+                        "name": clip_source.name,
+                        "sha256": _sha256_hex(data),
+                    })
+                elif strict_assets:
+                    raise ShotBundleError(f"Referenced audio clip not found: {clip_source.name}")
+                else:
+                    warnings.append(f"Audio clip {clip_source.name!r} was not found on disk and was omitted.")
+            if bundled_clips:
+                shot_dict["anim_audio"]["clips"] = bundled_clips
+                asset_map["audio_clips"] = clip_manifest
+            else:
+                shot_dict["anim_audio"].pop("clips", None)
 
     # 3. Custom Skybox image
     if (isinstance(shot_dict.get("weather"), dict)
@@ -770,11 +809,18 @@ def unpack_shot(
             if isinstance(shot_dict.get("post_fx"), dict) and isinstance(shot_dict["post_fx"].get("lut"), dict):
                 shot_dict["post_fx"]["lut"]["file"] = imported_lut
 
-        # Rebind Anim Audio path to the extracted local audio file.
+        # Rebind Anim Audio & multi-bus clip paths to extracted local audio files.
         if isinstance(shot_dict.get("anim_audio"), dict):
             audio_ref = shot_dict["anim_audio"].get("path", "")
             if isinstance(audio_ref, str) and audio_ref in extracted_assets:
                 shot_dict["anim_audio"]["path"] = str(extracted_assets[audio_ref])
+            clips_list = shot_dict["anim_audio"].get("clips")
+            if isinstance(clips_list, list):
+                for clip in clips_list:
+                    if isinstance(clip, dict):
+                        clip_ref = clip.get("path", "")
+                        if isinstance(clip_ref, str) and clip_ref in extracted_assets:
+                            clip["path"] = str(extracted_assets[clip_ref])
 
         # Rebind custom Skybox path to the extracted local image.
         if isinstance(shot_dict.get("weather"), dict):
