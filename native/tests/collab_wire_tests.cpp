@@ -93,7 +93,8 @@ std::vector<unsigned char> python_block() {
 
 void layout_checks() {
     static_assert(kEditorCollabOffset == 2277376 && kEditorFxFilterOffset == 2281472 &&
-                      kEditorStageFxCpOffset == 2297856 && kMappingBytes == 2314240,
+                      kEditorStageFxCpOffset == 2297856 &&
+                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2330624,
                   "DLYPER01 page offset and mapping size");
     static_assert(kCollabAbi == 2, "DLYPER01 ABI 2 (peer timeline fields)");
     static_assert(sizeof(CollabWireHeader) == 160 && sizeof(CollabWirePeer) == 184 &&

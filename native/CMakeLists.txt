@@ -503,7 +503,7 @@ endif()
 add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
     src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp
     src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_stage_fx.cpp
-    src/dolly_rig_morphs.cpp)
+    src/dolly_stage_constraints.cpp src/dolly_rig_morphs.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
@@ -530,6 +530,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_stage_fx_tests COMMAND stage_fx_tests)
     set_tests_properties(native_stage_fx_tests PROPERTIES TIMEOUT 15)
+    add_executable(stage_constraints_tests tests/stage_constraints_tests.cpp)
+    target_link_libraries(stage_constraints_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(stage_constraints_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_stage_constraints_tests COMMAND stage_constraints_tests)
+    set_tests_properties(native_stage_constraints_tests PROPERTIES TIMEOUT 15)
     # Multi-camera cut switcher: DLYCUT01 decode and the 195 / 196 payloads.
     add_executable(camera_cuts_tests tests/camera_cuts_tests.cpp)
     target_link_libraries(camera_cuts_tests PRIVATE dolly_scene_sandbox)

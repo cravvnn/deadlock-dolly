@@ -217,10 +217,12 @@ class CollabWireTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_COLLAB_OFFSET, object_wire.SCENE_ANIM_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_COLLAB_PAGE_BYTES, 4096)
         self.assertEqual(object_wire.SCENE_COLLAB_MAPPING_BYTES, 2281472)
-        # The 16 KiB live FX filter page (DLYFXF01) and 16 KiB multi-CP page (DLYFX002) follow.
+        # The 16 KiB live FX filter page (DLYFXF01), 16 KiB multi-CP page (DLYFX002),
+        # and 16 KiB Stage Constraints page (DLYCON01) follow.
         self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_FX_CP_OFFSET, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_FX_CP_MAPPING_BYTES)
+        self.assertEqual(object_wire.SCENE_CONSTRAINTS_OFFSET, object_wire.SCENE_FX_CP_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_CONSTRAINTS_MAPPING_BYTES)
 
     def test_bridge_publishes_a_seqlocked_block(self):
         memory = mmap.mmap(-1, native_bridge.MAPPING_BYTES)

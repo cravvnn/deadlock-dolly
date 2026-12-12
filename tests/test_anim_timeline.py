@@ -71,10 +71,12 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_ANIM_WAVE_PAGE_BYTES, 8192)
         self.assertEqual(object_wire.SCENE_ANIM_MAPPING_BYTES, 2277376)
         # The 4 KiB Stage Collab page (DLYPER01), 16 KiB live FX filter page
-        # (DLYFXF01), and 16 KiB Stage FX multi-CP page (DLYFX002) follow.
+        # (DLYFXF01), 16 KiB Stage FX multi-CP page (DLYFX002), and 16 KiB
+        # Stage Constraints page (DLYCON01) follow.
         self.assertEqual(object_wire.SCENE_COLLAB_OFFSET, 2277376)
         self.assertEqual(object_wire.SCENE_FX_FILTER_MAPPING_BYTES, 2297856)
-        self.assertEqual(native_bridge.MAPPING_BYTES, 2314240)
+        self.assertEqual(object_wire.SCENE_FX_CP_MAPPING_BYTES, 2314240)
+        self.assertEqual(native_bridge.MAPPING_BYTES, 2330624)
         protocol = (ROOT / "native" / "include" / "dolly_protocol.hpp").read_text(
             encoding="utf-8")
         self.assertIn("kEditorSceneAnimOffset = kEditorSceneRigOffset + kEditorSceneRigPageBytes",

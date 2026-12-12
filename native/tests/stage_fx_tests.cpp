@@ -747,7 +747,7 @@ static_assert(offsetof(CpWireTrack, target_uid) == 12, "target_uid at 12");
 static_assert(offsetof(CpWireTrack, first_key) == 20, "first_key at 20");
 static_assert(offsetof(CpWireKey, value) == 4, "value follows t");
 static_assert(kEditorStageFxCpOffset == 2297856 && kEditorStageFxCpPageBytes == 16384 &&
-                  kMappingBytes == 2314240,
+                  kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2330624,
               "DLYFX002 appended cleanly after SCENE_FX_FILTER_MAPPING_BYTES");
 
 void test_multicp_wire_and_eval() {

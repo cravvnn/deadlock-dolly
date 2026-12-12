@@ -170,7 +170,8 @@ CLOSE_RATE_LIMITED = 4008
 # CRDT key namespaces. A namespace takes an id after the colon; the exact keys
 # stand alone. The room accepts any key (1..256 chars); Dolly only writes these.
 ID_NAMESPACES = ("scene", "rig", "anim_strip", "anim_pose", "anim_move", "anim_fx",
-                 "anim_cut", "anim_marker", "cam", "weather", "atmo", "post_fx", "fx_filter")
+                 "anim_con", "anim_cut", "anim_marker", "cam", "weather", "atmo",
+                 "post_fx", "fx_filter")
 # ``anim_speed``: the shot's whole speed curve (``{"keys": [...]}``), last
 # writer wins on the whole curve so two peers never merge into one neither made.
 EXACT_KEYS = ("anim_meta", "anim_cinema", "anim_speed", "stage:meta", "stage:timeline_push")
@@ -188,7 +189,7 @@ FX_FILTER_FIELDS = ("hide_all", "hidden")
 # Only the owner (or the host) may write a ``tl:<owner>:*`` key.
 TIMELINE_NAMESPACE = "tl"
 TIMELINE_KINDS = {"strip": "anim_strip", "pose": "anim_pose", "move": "anim_move", "fx": "anim_fx",
-                  "cam": "cam", "cut": "anim_cut"}
+                  "con": "anim_con", "cam": "cam", "cut": "anim_cut"}
 TIMELINE_META = "meta"
 TIMELINE_CINEMA = "cinema"
 TIMELINE_SPEED = "speed"

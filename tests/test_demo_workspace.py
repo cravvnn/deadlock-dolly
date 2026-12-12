@@ -466,7 +466,8 @@ class WireTests(unittest.TestCase):
         self.assertIn("kEditorDemoWorkspaceOffset = kEditorFxFilterOffset + 13312", header)
         self.assertIn("kEditorDemoWorkspaceOffset == 2294784", header)
         self.assertIn("kEditorStageFxCpOffset == 2297856", header)
-        self.assertIn("kMappingBytes == 2314240", header)
+        self.assertIn("kEditorStageConstraintsOffset == 2314240", header)
+        self.assertIn("kMappingBytes == 2330624", header)
         if WIRE_HEADER.exists():
             text = WIRE_HEADER.read_text(encoding="utf-8")
             self.assertIn("DLYDWS01"[:3], text)

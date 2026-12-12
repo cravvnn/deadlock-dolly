@@ -103,8 +103,8 @@ void test_layout() {
                       offsetof(fx_filter::WireItem, owner) == 180,
                   "row offsets");
     static_assert(kEditorFxFilterOffset == 2281472 && kEditorStageFxCpOffset == 2297856 &&
-                      kMappingBytes == 2314240,
-                  "the FX filter page follows Collab and precedes DLYFX002");
+                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2330624,
+                  "the FX filter page follows Collab and precedes DLYFX002 and DLYCON01");
     static_assert(fx_filter::kWireOffset + sizeof(fx_filter::Wire) <= kMappingBytes,
                   "the block fits the mapping");
     static_assert(unsigned(EditorAction::SetFxHidden) == 229 &&
