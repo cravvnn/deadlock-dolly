@@ -1,0 +1,11 @@
+### Deadlock Dolly v0.8.25-beta
+
+**0.8.25-beta**
+
+- **Inline Match-ID Replay Fetcher & Replay-to-Stage Moment Snapshot.** *Before:* opening a replay from a match ID meant downloading and extracting `.dem.bz2` archives manually in a browser, and moving a replay fight onto Stage Mode meant rebuilding hero positions by hand. *After:* Replay Home adds an inline `Match ID` + `Fetch` bar on the `Replay Library` header (checking local replay folders first, then resolving salts with SHA-256 verification and read-only extraction), and `Freeze Replay Moment to Stage` snapshots live replay heroes and camera framing straight into an editable Stage shot.
+
+- **Physical Camera Rigs (In-Game & Desktop) & Full-Scene Stage USD Export.** *Before:* smooth orbits, crane sweeps, and rail tracks had to be hand-keyed frame by frame, and `.usda` export only carried the camera track. *After:* the in-game Camera drawer adds a collapsible `Camera rig` section (plus a simplified desktop dialog) for Rail, Crane, Orbit, and Tripod rigs that compile straight into standard camera keyframes, while `Export Stage USD` outputs complete pure-stdlib Z-up `.usda` scenes with `UsdGeomCamera`, `UsdLux` lights, VPK-annotated props, and `UsdSkel` character animation.
+
+- **Particle 3D Hover Previews, Multi-CP FX (`DLYFX002`) & Localized Fog Volumes.** *Before:* browsing particles meant placing cues blindly, emitters only supported a single static CP1 radius, and fog affected the whole map uniformly. *After:* `Browse FX` spawns an isolated live 3D hover preview without polluting the timeline or undo stack, Stage FX cues support keyframable `CP0-CP3` control-point animation and target binding over additive `DLYFX002`, and localized box/sphere fog volumes add depth-tested DX11 SDF volumetric scattering behind a build-pinned native capability gate.
+
+- **Keyframable Constraints (`DLYCON01`), Live Hero Take Recorder & Ragdoll Pose Settle.** *Before:* handing props between heroes, blocking rough locomotion paths, or settling fallen poses on stairs had to be keyed manually. *After:* Dolly adds cycle-guarded keyframable bone/object constraints with zero-pop 1-Click Prop Hand-Off and Bake-to-Keys (synced over `DLYCON01` and Stage Collab CRDT), a live Play-Hero take recorder with RDP path decimation and locomotion clip strips, and a deterministic capsule-chain ragdoll pose settler.
