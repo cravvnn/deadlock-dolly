@@ -519,6 +519,30 @@ constexpr bool expand_drop_shadow_box(float box_mins[3], float box_maxs[3],
     return true;
 }
 
+// Reviewed CShadowDecalSceneObject layout offsets (builds 6891..6912+).
+// +0xF0 owner CSceneObject*, +0xFC..+0x110 box1 world projection volume,
+// +0x12C cached owner matrix hash, +0x130 dirty re-render byte.
+inline constexpr std::size_t kDecalOwner = 0xF0;
+inline constexpr std::size_t kDecalBox1Mins = 0xFC;
+inline constexpr std::size_t kDecalBox1Maxs = 0x108;
+inline constexpr std::size_t kDecalTransformHash = 0x12C;
+inline constexpr std::size_t kDecalDirty = 0x130;
+// Window inside client.dll's drop-shadow update helper scanned for the
+// reviewed disp32 struct offsets on builds 6905/6909/6911/6912+.
+inline constexpr std::size_t kDropUpdateOffsetScanBytes = 0x450;
+
+// Verify that a reviewed client drop_update function body references all five
+// CShadowDecalSceneObject field offsets (including the 0x12C -> 0x130 hash/dirty
+// pair) before enabling direct decal box/dirty patches.
+bool drop_update_offsets_sane(const unsigned char* body, std::size_t size) noexcept;
+
+// Validate live CShadowDecalSceneObject fields before patching box1, the
+// cached transform hash, or the dirty byte. Fails closed if an offset drifted
+// onto non-boolean or out-of-bounds memory.
+bool drop_shadow_decal_sane(const float box_mins[3], const float box_maxs[3],
+                            std::uint8_t dirty_byte, const float* owner_mins = nullptr,
+                            const float* owner_maxs = nullptr) noexcept;
+
 // CLightObjectDesc shadow fields (SHADOW_RE_NOTES.md). CLightBinner::AddLight
 // (scenesystem 0x1B6EF0) reads +0x3D each frame from the light's embedded desc,
 // so a live toggle needs no re-create. +0x74 is the baked shadow channel: 0xFF
@@ -911,6 +935,40 @@ struct Plan {
 // calling into the destroyed world.
 Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_count,
                std::uint32_t live_world_generation, std::uint32_t world_generation) noexcept;
+
+// --- Debounced shadow-light move refresh --------------------------------------
+// Moving or reshaping a shadow-casting Stage light in-place can leave stale or
+// dark shadow-atlas tiles until the engine light handle is recreated. Waiting
+// kShadowRefreshDebounceSeconds after the last transform/geometry change (and
+// never firing mid-drag or mid-playback) refreshes the shadow atlas cleanly
+// without flicker during drags or slider scrubs.
+inline constexpr double kShadowRefreshDebounceSeconds = 0.150;
+
+struct ShadowRefreshState {
+    bool pending = false;
+    double deadline_s = 0.0;
+};
+
+// Whether a light row is eligible for a debounced shadow-atlas respawn.
+bool light_needs_shadow_refresh(const Item& item) noexcept;
+
+// Whether an in-place light update changed shadow-projection geometry (or
+// newly enabled shadows on a live light) as opposed to pure colour/intensity.
+bool light_shadow_geometry_changed(const LiveItem& live, const Item& desired) noexcept;
+
+// Arm or postpone a light's debounced shadow refresh deadline.
+void arm_shadow_refresh(ShadowRefreshState& state, double now_s,
+                        double delay_s = kShadowRefreshDebounceSeconds) noexcept;
+
+// Cancel any pending debounced shadow refresh.
+void clear_shadow_refresh(ShadowRefreshState& state) noexcept;
+
+// Advance a pending refresh state on a tick. Postpones the deadline while
+// `dragging_light` or `suppress_playback` is active so refreshes never fire
+// mid-drag, mid-scrub, or during playback/capture; returns true once due.
+bool advance_shadow_refresh(ShadowRefreshState& state, double now_s, bool dragging_light,
+                            bool suppress_playback,
+                            double delay_s = kShadowRefreshDebounceSeconds) noexcept;
 
 } // namespace dolly::scene_sandbox
 

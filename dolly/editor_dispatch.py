@@ -2776,6 +2776,12 @@ ANIM_AUDIO_IMPORT, ANIM_AUDIO_ADD_MARKER, ANIM_AUDIO_REMOVE_MARKER = 0, 1, 2
 ANIM_AUDIO_TOGGLE_SNAP, ANIM_AUDIO_DETECT_BEATS, ANIM_AUDIO_SET_GAIN = 3, 4, 5
 ANIM_AUDIO_TOGGLE_MUTE, ANIM_AUDIO_TOGGLE_EXPORT, ANIM_AUDIO_CLEAR = 6, 7, 8
 ANIM_AUDIO_PLAYBACK, ANIM_AUDIO_MOVE_MARKER, ANIM_AUDIO_RENAME_MARKER = 9, 10, 11
+ANIM_AUDIO_TOGGLE_BUS_MUTE, ANIM_AUDIO_TOGGLE_BUS_SOLO = 12, 13
+ANIM_AUDIO_CYCLE_DUCK, ANIM_AUDIO_TOGGLE_STEMS = 14, 15
+ANIM_AUDIO_SCAN_SOUNDS, ANIM_AUDIO_DROP_SOUND = 16, 17
+ANIM_AUDIO_DROP_CONVO, ANIM_AUDIO_AUDITION_SOUND = 18, 19
+ANIM_AUDIO_REMOVE_CLIP, ANIM_AUDIO_MOVE_CLIP = 20, 21
+_BUS_BY_INDEX = ("music", "voice", "sfx")
 
 
 def _decode_marker_label(values) -> str:
@@ -2907,7 +2913,8 @@ def _anim_audio_playback(app, values):
             return
         player.play(
             max(0.0, playhead), offset_s=current["offset_s"], gain_db=current["gain_db"],
-            muted=current["muted"], loop_start=loop_start if looping else None,
+            muted=anim_audio.bus_effective_muted(current, current.get("bus", anim_audio.DEFAULT_BUS)),
+            loop_start=loop_start if looping else None,
             loop_end=loop_end if looping else None)
 
     if player.loaded and player.path == path:
@@ -3004,7 +3011,7 @@ def _scene_anim_audio(app, event, publish):
         raise ValueError("The audio request is invalid")
     values = _scene_pose_values(event, 7)
     op = values[0]
-    if op != int(op) or not ANIM_AUDIO_IMPORT <= op <= ANIM_AUDIO_RENAME_MARKER:
+    if op != int(op) or not ANIM_AUDIO_IMPORT <= op <= ANIM_AUDIO_MOVE_CLIP:
         raise ValueError("The audio request is invalid")
     op = int(op)
     if op == ANIM_AUDIO_PLAYBACK:
@@ -3095,6 +3102,77 @@ def _scene_anim_audio(app, event, publish):
             return
         updated = anim_audio.rename_marker(track, int(index), new_label)
         _anim_audio_commit(app, publish, updated, f"Renamed marker to {new_label}.")
+    elif op == ANIM_AUDIO_TOGGLE_BUS_MUTE:
+        bus_idx = int(values[1])
+        if values[1] != bus_idx or not 0 <= bus_idx < len(_BUS_BY_INDEX):
+            raise ValueError("Audio bus index is out of range")
+        bus = _BUS_BY_INDEX[bus_idx]
+        updated = anim_audio.toggle_bus_mute(track, bus)
+        muted_now = bool(updated and anim_audio.bus_effective_muted(updated, bus))
+        if _anim_audio_commit(app, publish, updated,
+                              f"{anim_audio.BUS_LABELS[bus]} bus {'muted' if muted_now else 'unmuted'}."):
+            player = anim_audio_player(app, create=False)
+            if player is not None and updated:
+                player.set_muted(anim_audio.bus_effective_muted(
+                    updated, updated.get("bus", anim_audio.DEFAULT_BUS)))
+    elif op == ANIM_AUDIO_TOGGLE_BUS_SOLO:
+        bus_idx = int(values[1])
+        if values[1] != bus_idx or not 0 <= bus_idx < len(_BUS_BY_INDEX):
+            raise ValueError("Audio bus index is out of range")
+        bus = _BUS_BY_INDEX[bus_idx]
+        updated = anim_audio.toggle_bus_solo(track, bus)
+        solo_now = (updated or {}).get("bus_solo", "")
+        msg = f"Soloing {anim_audio.BUS_LABELS[solo_now]} bus." if solo_now else "Audio bus solo cleared."
+        if _anim_audio_commit(app, publish, updated, msg):
+            player = anim_audio_player(app, create=False)
+            if player is not None and updated:
+                player.set_muted(anim_audio.bus_effective_muted(
+                    updated, updated.get("bus", anim_audio.DEFAULT_BUS)))
+    elif op == ANIM_AUDIO_CYCLE_DUCK:
+        mode = int(values[1])
+        if mode == 1:
+            updated = anim_audio.cycle_duck_amount_db(track)
+            depth = (updated or {}).get("duck_amount_db", anim_audio.DUCK_DEFAULT_DB)
+            _anim_audio_commit(app, publish, updated, f"Music auto-duck set to {depth:+.0f} dB.")
+        else:
+            updated = anim_audio.toggle_auto_duck(track)
+            on = bool(updated and updated.get("auto_duck"))
+            _anim_audio_commit(app, publish, updated,
+                               "Music auto-ducking enabled." if on else "Music auto-ducking disabled.")
+    elif op == ANIM_AUDIO_TOGGLE_STEMS:
+        updated = anim_audio.toggle_export_stems(track)
+        on = bool(updated and updated.get("export_stems"))
+        _anim_audio_commit(app, publish, updated,
+                           "Multi-bus WAV stems will be written on export." if on
+                           else "Multi-bus WAV stem export disabled.")
+    elif op == ANIM_AUDIO_SCAN_SOUNDS:
+        _anim_audio_scan_sounds(app, publish)
+    elif op == ANIM_AUDIO_DROP_SOUND:
+        _anim_audio_drop_sound(app, publish, int(values[1]), float(values[2]), int(values[3]))
+    elif op == ANIM_AUDIO_DROP_CONVO:
+        _anim_audio_drop_convo(app, publish, int(values[1]), float(values[2]), float(values[3]))
+    elif op == ANIM_AUDIO_AUDITION_SOUND:
+        _anim_audio_audition(app, publish, int(values[1]), int(values[2]))
+    elif op == ANIM_AUDIO_REMOVE_CLIP:
+        clip_id = int(values[1])
+        clips = (track or {}).get("clips", [])
+        if not any(c["id"] == clip_id for c in clips):
+            publish()
+            return
+        updated = anim_audio.remove_clip(track, clip_id)
+        _anim_audio_commit(app, publish, updated, "Removed audio clip from timeline.")
+    elif op == ANIM_AUDIO_MOVE_CLIP:
+        clip_id = int(values[1])
+        new_start = float(values[2])
+        if not 0.0 <= new_start <= anim_audio.TIME_LIMIT:
+            raise ValueError("Clip start time is out of range")
+        clips = (track or {}).get("clips", [])
+        if not any(c["id"] == clip_id for c in clips):
+            publish()
+            return
+        updated = anim_audio.update_clip(track, clip_id, start_s=round(new_start, 4))
+        _anim_audio_commit(app, publish, updated, f"Moved audio clip to {new_start:.2f} s.",
+                           merge_key=f"anim_audio:move_clip:{clip_id}")
     else:  # ANIM_AUDIO_CLEAR
         if not track:
             publish()
@@ -3103,6 +3181,185 @@ def _scene_anim_audio(app, event, publish):
         app._anim_audio_wave_cache = None
         _anim_audio_commit(app, publish, anim_audio.clear_audio(track),
                            "Cleared the Anim audio and its markers.")
+
+
+def _anim_audio_post_ui(app, fn):
+    root = getattr(app, "root", None)
+    after = getattr(root, "after", None) if root is not None else None
+    if callable(after):
+        try:
+            after(0, fn)
+            return
+        except Exception:
+            pass
+    fn()
+
+
+def _anim_audio_scan_sounds(app, publish):
+    """Op 16: ensure stock VPK sound index (vpk_sounds.idx) is written to disk."""
+    import threading
+    if getattr(app, "_vpk_sounds_scanning", False):
+        return
+    app._vpk_sounds_scanning = True
+
+    def work():
+        try:
+            from . import vpk_sounds
+            vpk_sounds.load_or_scan()
+        except Exception:
+            LOG.debug("Background VPK sound scan failed", exc_info=True)
+        finally:
+            app._vpk_sounds_scanning = False
+            _anim_audio_post_ui(app, publish)
+
+    threading.Thread(target=work, name="dolly-vpk-sound-scan", daemon=True).start()
+
+
+def _anim_audio_drop_sound(app, publish, sound_id: int, start_s: float, bus_code: int):
+    """Op 17: extract and drop one VPK sound row onto the Voice or SFX bus."""
+    import threading
+    from . import anim_audio
+    if sound_id < 0 or not 0.0 <= start_s <= anim_audio.TIME_LIMIT:
+        raise ValueError("Invalid sound drop payload")
+    bus_override = None if bus_code == 0 else ("voice" if bus_code == 1 else "sfx")
+
+    def work():
+        try:
+            from . import vpk_sounds
+            catalog = vpk_sounds.load_or_scan()
+            row = catalog.by_id(sound_id)
+            wav, dur = vpk_sounds.extract_sound_wav(
+                catalog.vpk, row.path, ffmpeg=anim_audio_ffmpeg(app),
+            )
+            bus = bus_override or row.default_bus
+            label = f"{row.hero_name} {row.convo_turn:02d}" if row.convo_turn else row.name
+
+            def commit():
+                cur = anim_audio.validate(getattr(app.project, "anim_audio", None))
+                updated = anim_audio.add_clip(
+                    cur, wav, bus=bus, start_s=round(start_s, 4),
+                    duration_s=round(dur, 4), name=label,
+                )
+                _anim_audio_commit(app, publish, updated,
+                                   f"Added {label} to {anim_audio.BUS_LABELS[bus]} at {start_s:.2f} s.")
+
+            _anim_audio_post_ui(app, commit)
+        except Exception as exc:
+            err = str(exc)
+            _anim_audio_post_ui(app, lambda: app.status_text.set(f"Could not add sound: {err}"))
+
+    threading.Thread(target=work, name="dolly-vpk-sound-drop", daemon=True).start()
+
+
+def _anim_audio_drop_convo(app, publish, convo_idx: int, start_s: float, gap_s: float):
+    """Op 18: extract and drop a full multi-hero conversation sequentially on Voice."""
+    import threading
+    from . import anim_audio
+    if convo_idx < 0 or not 0.0 <= start_s <= anim_audio.TIME_LIMIT:
+        raise ValueError("Invalid conversation drop payload")
+    gap = max(0.0, min(5.0, float(gap_s)))
+
+    def work():
+        try:
+            from . import vpk_sounds
+            catalog = vpk_sounds.load_or_scan()
+            if convo_idx >= len(catalog.conversations):
+                return
+            convo = catalog.conversations[convo_idx]
+            extracted: list[tuple[str, float, str]] = []
+            for turn in convo.turns:
+                wav, dur = vpk_sounds.extract_sound_wav(
+                    catalog.vpk, turn.path, ffmpeg=anim_audio_ffmpeg(app),
+                )
+                label = f"{turn.hero_name} {turn.convo_turn:02d}" if turn.convo_turn else turn.name
+                extracted.append((str(wav), float(dur), label))
+
+            def commit():
+                cur = anim_audio.validate(getattr(app.project, "anim_audio", None))
+                cursor = max(0.0, start_s)
+                for wav, dur, label in extracted:
+                    cur = anim_audio.add_clip(
+                        cur, wav, bus="voice", start_s=round(cursor, 4),
+                        duration_s=round(dur, 4), name=label,
+                    )
+                    cursor += max(0.05, dur) + gap
+                _anim_audio_commit(
+                    app, publish, cur,
+                    f"Added {convo.title} ({len(extracted)} turns) to Voice at {start_s:.2f} s.",
+                )
+
+            _anim_audio_post_ui(app, commit)
+        except Exception as exc:
+            err = str(exc)
+            _anim_audio_post_ui(app, lambda: app.status_text.set(f"Could not add conversation: {err}"))
+
+    threading.Thread(target=work, name="dolly-vpk-convo-drop", daemon=True).start()
+
+
+def _anim_audio_audition(app, publish, sound_id: int, convo_idx: int):
+    """Op 19: audition one VPK sound or full conversation via desktop waveOut player."""
+    import threading
+    import time
+    from . import anim_audio
+
+    gen = int(getattr(app, "_anim_audition_gen", 0) or 0) + 1
+    app._anim_audition_gen = gen
+    player = getattr(app, "_anim_audition_player", None)
+    if player is None:
+        player = app._anim_audition_player = anim_audio.AnimAudioPlayer()
+    player.stop()
+
+    def set_state(playing: bool, label: str = "", dur_s: float = 0.0, pos_s: float = 0.0):
+        seq = int((getattr(app, "_anim_audition_state", None) or {}).get("seq", 0)) + 1
+        app._anim_audition_state = {
+            "playing": playing, "label": label, "dur_s": dur_s, "pos_s": pos_s, "seq": seq,
+        }
+        _anim_audio_post_ui(app, publish)
+
+    if sound_id < 0 and convo_idx < 0:
+        set_state(False)
+        return
+
+    def work():
+        try:
+            from . import vpk_sounds
+            catalog = vpk_sounds.load_or_scan()
+            queue: list[tuple[object, str]] = []
+            if convo_idx >= 0:
+                if convo_idx >= len(catalog.conversations):
+                    return
+                for turn in catalog.conversations[convo_idx].turns:
+                    lbl = f"{turn.hero_name} {turn.convo_turn:02d}" if turn.convo_turn else turn.name
+                    queue.append((turn, lbl))
+            else:
+                row = catalog.by_id(sound_id)
+                lbl = f"{row.hero_name} {row.convo_turn:02d}" if row.convo_turn else row.name
+                queue.append((row, lbl))
+            for row, lbl in queue:
+                if getattr(app, "_anim_audition_gen", 0) != gen or getattr(app, "closed", False):
+                    return
+                wav, dur = vpk_sounds.extract_sound_wav(
+                    catalog.vpk, row.path, ffmpeg=anim_audio_ffmpeg(app),
+                )
+                if getattr(app, "_anim_audition_gen", 0) != gen:
+                    return
+                player.load(str(wav), ffmpeg=anim_audio_ffmpeg(app))
+                player.play(0.0, offset_s=0.0, gain_db=0.0, muted=False)
+                set_state(True, lbl, float(dur), 0.0)
+                end_at = time.monotonic() + max(0.15, float(dur)) + 0.12
+                while time.monotonic() < end_at:
+                    if getattr(app, "_anim_audition_gen", 0) != gen or getattr(app, "closed", False):
+                        player.stop()
+                        return
+                    time.sleep(0.05)
+            if getattr(app, "_anim_audition_gen", 0) == gen:
+                set_state(False)
+        except Exception:
+            LOG.debug("In-game sound audition failed", exc_info=True)
+            if getattr(app, "_anim_audition_gen", 0) == gen:
+                set_state(False)
+
+    threading.Thread(target=work, name="dolly-vpk-audition", daemon=True).start()
 
 
 def _scene_open_face_capture(app, event, publish):

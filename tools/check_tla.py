@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -53,6 +55,30 @@ def unchecked(rows, root=ROOT):
     return missing
 
 
+def _shard_targets(root: Path, targets: list[Path]) -> list[Path]:
+    """Expand directory targets into per-spec .tla paths so check.mjs runs each
+    spec's configs together and executes its mutants exactly once."""
+    expanded: list[Path] = []
+    seen: set[Path] = set()
+    for target in targets:
+        if target.is_dir():
+            for directory in _model_dirs(target):
+                stems = sorted((p.stem for p in directory.glob("*.tla")), key=len, reverse=True)
+                matched_specs: set[Path] = set()
+                for cfg in sorted(directory.glob("*.cfg")):
+                    stem = next((s for s in stems if cfg.stem == s or cfg.stem.startswith(s + "-")), None)
+                    if stem is not None:
+                        matched_specs.add(directory / f"{stem}.tla")
+                for spec in sorted(matched_specs):
+                    if spec not in seen:
+                        seen.add(spec)
+                        expanded.append(spec)
+        elif target.is_file() and target not in seen:
+            seen.add(target)
+            expanded.append(target)
+    return expanded
+
+
 def check(root=ROOT):
     node = shutil.which("node")
     if node is None:
@@ -60,23 +86,55 @@ def check(root=ROOT):
     tools = root / "tools" / "tla"
     if not (tools / "node_modules" / "tla-ts" / "package.json").is_file():
         raise RuntimeError("Install model dependencies: npm ci --prefix tools/tla --ignore-scripts")
-    result = subprocess.run([node, str(tools / "check.mjs"), "-json", str(root / "dolly"),
-                             *(str(root / "tools" / name) for name in ("AssetEnvironment.cfg", "AssetFailure.cfg", "WindowCreate.cfg", "VoiceWindowReuse.cfg", "ReleasePublishOrder.cfg")),
-                             str(root / "native" / "include" / "WriterAdmission.cfg"),
-                             str(root / "native" / "src" / "VideoCompleteness.cfg"),
-                             str(root / "native" / "src" / "DrawProof.cfg"),
-                             str(root / "native" / "src" / "CaptureFailure.cfg"),
-                             str(root / "native" / "src" / "MediaDetach.cfg"),
-                             str(root / "native" / "src" / "NativeSnapshotClose.cfg"),
-                             str(root / "native" / "src" / "CameraOnlyCapture.cfg"),
-                             str(root / "native" / "src" / "BridgeCommandAdmission.cfg"),
-                             str(root / "native" / "src" / "PickerGizmoSession.cfg")],
-                            cwd=root, text=True, capture_output=True)
-    rows = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    targets = [
+        root / "dolly",
+        *(root / "tools" / name for name in ("AssetEnvironment.cfg", "AssetFailure.cfg", "WindowCreate.cfg", "VoiceWindowReuse.cfg", "ReleasePublishOrder.cfg")),
+        root / "native" / "include" / "WriterAdmission.cfg",
+        root / "native" / "src" / "VideoCompleteness.cfg",
+        root / "native" / "src" / "DrawProof.cfg",
+        root / "native" / "src" / "CaptureFailure.cfg",
+        root / "native" / "src" / "MediaDetach.cfg",
+        root / "native" / "src" / "NativeSnapshotClose.cfg",
+        root / "native" / "src" / "CameraOnlyCapture.cfg",
+        root / "native" / "src" / "BridgeCommandAdmission.cfg",
+        root / "native" / "src" / "PickerGizmoSession.cfg",
+    ]
+    jobs = int(os.environ.get("DOLLY_TLA_JOBS", os.environ.get("DOLLY_TEST_JOBS", "1")))
+    if not 1 <= jobs <= 32:
+        raise ValueError("DOLLY_TLA_JOBS must be between 1 and 32")
+
+    if jobs == 1:
+        shards = [[str(t) for t in targets]]
+    else:
+        unit_targets = _shard_targets(root, targets)
+        worker_count = min(jobs, len(unit_targets)) or 1
+        shards = [[] for _ in range(worker_count)]
+        for index, unit in enumerate(unit_targets):
+            shards[index % worker_count].append(str(unit))
+        shards = [s for s in shards if s]
+
+    def _run_shard(shard_args: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [node, str(tools / "check.mjs"), "-json", *shard_args],
+            cwd=root, text=True, capture_output=True,
+        )
+
+    if len(shards) == 1:
+        results = [_run_shard(shards[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=len(shards)) as pool:
+            results = list(pool.map(_run_shard, shards))
+
+    rows = []
+    errors = []
+    for result in results:
+        rows.extend(json.loads(line) for line in result.stdout.splitlines() if line.strip())
+        if result.returncode:
+            errors.append(result.stdout + result.stderr)
     checked = {Path(row["name"]).name for row in rows if row.get("kind") == "model"}
-    if result.returncode or not REQUIRED.issubset(checked):
+    if errors or not REQUIRED.issubset(checked):
         raise RuntimeError("TLA model/mutant checks failed or required configs were not checked.\n"
-                           + result.stdout + result.stderr)
+                           + "".join(errors))
     missing = unchecked(rows, root)
     if missing:
         raise RuntimeError("TLA models or mutants on disk were not checked: " + ", ".join(missing))

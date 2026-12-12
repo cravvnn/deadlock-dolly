@@ -10,8 +10,8 @@
 .github/ISSUE_TEMPLATE/bug_report.yml
 .github/ISSUE_TEMPLATE/config.yml
 .github/ISSUE_TEMPLATE/feature_request.yml
-.github/dependabot.yml
 .github/pull_request_template.md
+.github/renovate.json
 .github/workflows/ci-checks.yml
 .github/workflows/windows.yml
 .gitignore
@@ -289,9 +289,12 @@ docs/RELEASE_NOTES_0.8.16-beta.md
 docs/RELEASE_NOTES_0.8.17-beta.md
 docs/RELEASE_NOTES_0.8.18-beta.md
 docs/RELEASE_NOTES_0.8.19-beta.md
+docs/RELEASE_NOTES_0.8.2-beta.md
 docs/RELEASE_NOTES_0.8.20-beta.md
 docs/RELEASE_NOTES_0.8.21-beta.md
-docs/RELEASE_NOTES_0.8.2-beta.md
+docs/RELEASE_NOTES_0.8.22-beta.md
+docs/RELEASE_NOTES_0.8.23-beta.md
+docs/RELEASE_NOTES_0.8.24-beta.md
 docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
 docs/RELEASE_NOTES_0.8.5-beta.md
@@ -785,11 +788,13 @@ dolly/seasonal_map.py
 dolly/session_cleanup.py
 dolly/session_recovery.py
 dolly/settings.py
+dolly/shot_bundle.py
 dolly/shot_history.py
 dolly/shot_timing.py
 dolly/shutter.py
 dolly/skybox.py
 dolly/smoothing.py
+dolly/sound_browser_ui.py
 dolly/source2_assets.py
 dolly/source2viewer.py
 dolly/speed_curve.py
@@ -797,6 +802,7 @@ dolly/stage_fx.py
 dolly/stage_mode.py
 dolly/stage_sfx.py
 dolly/stock_provenance.py
+dolly/tls.py
 dolly/track_path.py
 dolly/ui/Admission.cfg
 dolly/ui/Admission.mutants.json
@@ -880,6 +886,7 @@ dolly/visualization_wire.py
 dolly/vpk_clip_events.py
 dolly/vpk_models.py
 dolly/vpk_particles.py
+dolly/vpk_sounds.py
 dolly/vpk_thumbnails.py
 dolly/weather.py
 dolly/webcam_face.py
@@ -1085,6 +1092,8 @@ native/profiles/deadlock-2026-12-06-6899-complete.json
 native/profiles/deadlock-2026-12-10-6905-complete.json
 native/profiles/deadlock-2026-12-10-6909-complete.json
 native/profiles/deadlock-2026-12-11-6911-complete.json
+native/profiles/deadlock-2026-12-11-6912-complete.json
+native/profiles/deadlock-2026-12-11-6913-complete.json
 native/profiles/deadlock-client-2026-09-07-engine-2026-08-13.json
 native/profiles/deadlock-client-2026-09-09-engine-2026-08-13.json
 native/profiles/manifest.json
@@ -1328,6 +1337,7 @@ native/src/dolly_shader_cache_win.cpp
 native/src/dolly_shutter_dx11.cpp
 native/src/dolly_shutter_dx11.hpp
 native/src/dolly_sound_capture_win.cpp
+native/src/dolly_sound_catalog.hpp
 native/src/dolly_sound_compat_generated.hpp
 native/src/dolly_source2_kv3.hpp
 native/src/dolly_stage_fx.cpp
@@ -1388,6 +1398,7 @@ native/tests/flight_tests.cpp
 native/tests/follow_anchor_tests.cpp
 native/tests/fx_filter_tests.cpp
 native/tests/hero_portrait_tests.cpp
+native/tests/idle_preset_extract.cpp
 native/tests/lens_rain_tests.cpp
 native/tests/lens_rain_warp_tests.cpp
 native/tests/lite_policy_tests.cpp
@@ -1523,6 +1534,7 @@ tests/test_atmosphere.py
 tests/test_audio_boundaries.py
 tests/test_audio_inventory.py
 tests/test_audio_lipsync.py
+tests/test_audio_stems.py
 tests/test_authoring_audit_boundaries.py
 tests/test_bone_picker_editor_loss.py
 tests/test_bone_picker_recovery.py
@@ -1565,6 +1577,7 @@ tests/test_follow_stance.py
 tests/test_fx_filter.py
 tests/test_graphics_session_profiles.py
 tests/test_hud_ownership.py
+tests/test_ingame_audio_bus.py
 tests/test_layer_modes.py
 tests/test_lens_rain.py
 tests/test_light_softness.py
@@ -1574,6 +1587,7 @@ tests/test_native_dof_support.py
 tests/test_next_ten.py
 tests/test_numeric_boundaries.py
 tests/test_output_ownership.py
+tests/test_output_templates.py
 tests/test_player_scratch.py
 tests/test_pose_library.py
 tests/test_post_fx.py
@@ -1599,6 +1613,7 @@ tests/test_scene_sandbox_ui.py
 tests/test_scene_sandbox_wire.py
 tests/test_seasonal_map.py
 tests/test_session_state.py
+tests/test_shot_bundle.py
 tests/test_shot_definitions_audit.py
 tests/test_shot_edit_fixes.py
 tests/test_source2_assets.py
@@ -1610,11 +1625,13 @@ tests/test_stage_sfx.py
 tests/test_stage_ui.py
 tests/test_stage_weather.py
 tests/test_startup_audit_boundaries.py
+tests/test_tls.py
 tests/test_track_path.py
 tests/test_update_handoff_process.py
 tests/test_visual_regressions.py
 tests/test_vpk_clip_events.py
 tests/test_vpk_models.py
+tests/test_vpk_sounds.py
 tests/test_vpk_thumbnails.py
 tests/test_wave1_closeout_and_sidecar.py
 tests/test_weather.py
@@ -1703,6 +1720,7 @@ third_party/cvar_unlocker/unlocker-build-6899.patch
 third_party/cvar_unlocker/unlocker-build-6905.patch
 third_party/cvar_unlocker/unlocker-build-6909.patch
 third_party/cvar_unlocker/unlocker-build-6911.patch
+third_party/cvar_unlocker/unlocker-build-6912.patch
 third_party/cvar_unlocker/unlocker-shutdown.patch
 third_party/notices/CS2RemoteConsole-MIT.txt
 third_party/notices/RUNTIME_NOTICES.md

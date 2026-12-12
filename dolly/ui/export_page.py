@@ -125,6 +125,11 @@ class ExportState:
     video_shutter_samples: "tk.Variable | None" = None
     video_shutter_angle: "tk.Variable | None" = None
     motion_blur_limit: "Callable[[], str] | None" = None
+    # L1-05 tokenized output path templates + categorized export sidecars.
+    video_output_template: "tk.Variable | None" = None
+    output_template_choices: tuple[str, ...] = ()
+    video_timing_sidecar: "tk.Variable | None" = None
+    video_save_project: "tk.Variable | None" = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +150,7 @@ class ExportActions:
     export_renderlock: Callable[..., object] | None = None
     cancel_renderlock: Callable[..., object] | None = None
     export_loop_range_changed: Callable[..., object] | None = None
+    output_template_changed: Callable[..., object] | None = None
 
 
 def _dropdown(row, variable, values, width="fill"):
@@ -230,6 +236,18 @@ class ExportPage:
         self.video_browse_button = row.button("Browse...", commands.browse_video)
         row.gap(10)
         row.button("Open output folder", commands.open_output_folder)
+        self.video_output_template_combo = None
+        if state.video_output_template is not None and state.output_template_choices:
+            row = card.row()
+            row.label("Naming", width=LABEL_WIDTH)
+            row.gap(10)
+            self.video_output_template_combo = _dropdown(
+                row, state.video_output_template, state.output_template_choices,
+            )
+            if commands.output_template_changed is not None:
+                self.video_output_template_combo.bind(
+                    "<<ComboboxSelected>>", commands.output_template_changed,
+                )
 
         row = card.row(top=15)
         row.label("Video FPS", width=LABEL_WIDTH)
@@ -271,6 +289,20 @@ class ExportPage:
         if state.video_sfx_ref is not None:
             self.video_sfx_ref_check = _check(section.row(height=18), "Export reference SFX (.wav)",
                                               state.video_sfx_ref)
+        self.video_timing_sidecar_check = None
+        self.video_save_project_check = None
+        if state.video_timing_sidecar is not None or state.video_save_project is not None:
+            row = section.row(height=18)
+            if state.video_timing_sidecar is not None:
+                self.video_timing_sidecar_check = _check(
+                    row, "Write NLE timing sidecar (metadata/)", state.video_timing_sidecar,
+                )
+            if state.video_timing_sidecar is not None and state.video_save_project is not None:
+                row.gap(20)
+            if state.video_save_project is not None:
+                self.video_save_project_check = _check(
+                    row, "Save reloadable shot project (.dolly.json)", state.video_save_project,
+                )
 
     def _build_motion_blur(self, card, state):
         """Motion blur: samples, then the shutter angle while blur is on. Inert

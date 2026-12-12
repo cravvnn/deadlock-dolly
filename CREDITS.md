@@ -30,7 +30,6 @@ diagnostics and helped check how Dolly behaves on different systems.
 | [HLAE / advancedfx](https://github.com/advancedfx/advancedfx) | A major reference for the capture, edit and replay camera-path workflow, paused camera input, and research into Source 2 camera timing and recording. Dolly's Deadlock integration uses its own reviewed hooks; HLAE is credited here as a workflow and technical reference. |
 | Epic Games' [Curve Editor](https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-curve-editor-in-unreal-engine) and [Cinematic Sequence](https://dev.epicgames.com/documentation/en-us/fortnite/using-cinematic-sequence-device-in-unreal-editor-for-fortnite) documentation | References for graph-editor organization and keeping shot authoring separate from playback. |
 | [SOURCE:MVM](https://github.com/Wockstajit/SourceMVM) (MIT) | A reference for Source 2 moviemaking features. Its lens rain and GPU environment weather inspired Dolly's lens rain and weather; Dolly reimplements them for Deadlock with its own code. |
-| [DeadlockRigs](https://github.com/Sirsyorrz/deadlockrigs), Sirsyorzz | The Scene sandbox's hero and NPC **Idle pose** presets are converted from DeadlockRigs' `rigdata/*.json` idle poses, reused and adapted with Sirsyorzz's explicit permission. See [`assets/rig_presets`](assets/rig_presets/README.md). The Rig drawer's per-hero **face calibration** (eye up / down / in / out limits from DeadlockRigs' `faces/*.json`) and its facial expression bone mapping follow DeadlockRigs' face and FACS bone-rig references, used with the same permission. |
 | [SteamDB's Deadlock tracking](https://github.com/SteamDatabase/GameTracking-Deadlock) | Publicly extracted command information used during console research. |
 | [Valve](https://www.valvesoftware.com/) | Deadlock, Source 2, and the game and replay formats Dolly works with. |
 
@@ -52,6 +51,7 @@ The early workflow research is recorded in
 | [CShade](https://github.com/papadanku/CShade), Keijiro Takahashi and [CobraFX](https://github.com/LordKobra/CobraFX) | KinoMirror and Droste, with their required headers and retained contribution notices. CanvasMask and ASCII extend the existing CorgiFX and SweetFX selections. |
 | [Python](https://www.python.org/) and [Tcl/Tk](https://www.tcl-lang.org/) | Application runtime and desktop interface. |
 | [PyInstaller](https://pyinstaller.org/) and its contributors | Packaging the portable Windows application. |
+| [certifi](https://github.com/certifi/python-certifi) | Mozilla CA root certificate bundle shipped in the portable Windows build so HTTPS update checks and helper downloads verify reliably on clean Windows systems. |
 | [tla-skill](https://github.com/paralin/tla-skill), paralin, and [tla-ts](https://github.com/aidenybai/tla-ts), Aiden Bai | Development-only TLA+ model and guard-mutant checks. The vendored runner retains its MIT license. |
 | [NumPy](https://numpy.org/), [SciPy](https://scipy.org/), [SoundFile](https://github.com/bastibe/python-soundfile) and [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) | Numerical processing, reconstructed audio and supporting media workflows. |
 | [.NET](https://dotnet.microsoft.com/) and its contributors | Runtime and build tools for DollyReplayIndex. |
@@ -60,7 +60,7 @@ The early workflow research is recorded in
 
 | Project or tool | Role in Dolly |
 | --- | --- |
-| [Source 2 Viewer / ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat) | An optional, separately installed CLI used to extract assets for reconstructed clip audio, and offline to read hero skeletons and idle clips when the bundled idle poses are rebuilt and checked. |
+| [Source 2 Viewer / ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat) | An optional, separately installed CLI used to extract assets for reconstructed clip audio. |
 | [Capstone](https://www.capstone-engine.org/) and [pefile](https://github.com/erocarrera/pefile) | Compatibility research, disassembly and inspection of Windows executables and libraries. |
 | [CMake](https://cmake.org/), [Visual Studio C++ tools](https://visualstudio.microsoft.com/vs/features/cplusplus/) and [clang-format](https://clang.llvm.org/docs/ClangFormat.html) | Building and maintaining the native helper. |
 | [OpenAI ChatGPT](https://openai.com/chatgpt/) and [Codex](https://openai.com/codex/) | Reverse-engineering assistance for analyzing Deadlock binaries and researching camera, rendering and game-update compatibility. |

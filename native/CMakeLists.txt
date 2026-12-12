@@ -9,6 +9,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(MSVC AND NOT CMAKE_C_COMPILER_LAUNCHER AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+    add_compile_options(/MP)
+endif()
 
 add_library(dolly_path STATIC src/dolly_path.cpp src/dolly_effects.cpp src/dolly_attach.cpp
     src/dolly_visualization.cpp src/dolly_bone_picker.cpp src/dolly_hero_portrait.cpp
@@ -318,12 +321,12 @@ if(WIN32)
         target_link_libraries(overlay_smoke PRIVATE dolly_overlay minhook)
         add_test(NAME native_dx11_overlay_smoke COMMAND overlay_smoke)
         add_test(NAME native_dx11_rail COMMAND overlay_smoke --rail-check)
-        set_tests_properties(native_dx11_rail PROPERTIES TIMEOUT 30)
+        set_tests_properties(native_dx11_rail PROPERTIES TIMEOUT 30 RESOURCE_LOCK overlay_smoke)
         add_test(NAME native_dx11_rail_hook COMMAND overlay_smoke --rail-hook-check)
         add_test(NAME native_dx11_collab COMMAND overlay_smoke --collab-check)
-        set_tests_properties(native_dx11_collab PROPERTIES TIMEOUT 30)
-        set_tests_properties(native_dx11_rail_hook PROPERTIES TIMEOUT 15)
-        set_tests_properties(native_dx11_overlay_smoke PROPERTIES TIMEOUT 45)
+        set_tests_properties(native_dx11_collab PROPERTIES TIMEOUT 30 RESOURCE_LOCK overlay_smoke)
+        set_tests_properties(native_dx11_rail_hook PROPERTIES TIMEOUT 15 RESOURCE_LOCK overlay_smoke)
+        set_tests_properties(native_dx11_overlay_smoke PROPERTIES TIMEOUT 45 RESOURCE_LOCK overlay_smoke)
         # CI runners lack the GPU/Media Foundation hardware to encode MP4s.
         # Skip this test in CI, but keep it registered for local development.
         # Quote the expansion: an undefined $ENV{CI} must stay a valid argument.
@@ -722,6 +725,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_vnmclip_tests COMMAND vnmclip_tests)
     set_tests_properties(native_vnmclip_tests PROPERTIES TIMEOUT 60)
+    # Offline helper for tools/rig_presets.py extract (not a test): the stand-idle
+    # clip's first frame and the bind skeleton of each preset model, from pak01.
+    add_executable(idle_preset_extract tests/idle_preset_extract.cpp)
+    target_include_directories(idle_preset_extract PRIVATE src)
+    target_link_libraries(idle_preset_extract PRIVATE dolly_rig_constraints dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(idle_preset_extract PRIVATE /W4 /EHsc /permissive-)
+    endif()
 endif()
 
 # Self-contained compiled-model thumbnail renderer: Source 2 resource blocks,

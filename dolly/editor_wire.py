@@ -415,7 +415,11 @@ EXTRA_ACTIONS += SANDBOX_RENAME_ACTIONS
 # Exact ids: 213 scene_anim_audio, 214 scene_open_face_capture.
 ANIM_AUDIO_ACTIONS = ("scene_anim_audio", "scene_open_face_capture")
 ANIM_AUDIO_OPS = ("import", "add_marker", "remove_marker", "toggle_snap", "detect_beats",
-                  "set_gain", "toggle_mute", "toggle_export", "clear", "playback")
+                  "set_gain", "toggle_mute", "toggle_export", "clear", "playback",
+                  "move_marker", "rename_marker",
+                  "toggle_bus_mute", "toggle_bus_solo", "cycle_duck", "toggle_stems",
+                  "scan_sounds", "drop_sound", "drop_convo", "audition_sound",
+                  "remove_clip", "move_clip")
 EXTRA_ACTIONS += ANIM_AUDIO_ACTIONS
 # Scene appearance extras, appended strictly after 214 (dolly_editor.hpp
 # ToggleNoPopIn):
@@ -628,6 +632,35 @@ ANIM_WAVE = struct.Struct("<8s4I2048s2048s")
 assert ANIM_WAVE.size == 4120
 assert ANIM_WAVE.size <= ANIM_WAVE_PAGE_BYTES
 
+# Multi-bus Anim audio stems (DLYBUS01): Voice/SFX clip pills, bus mute/solo,
+# auto-duck settings, and in-game Library audition state. Sits in the unused tail
+# of the 8 KiB Anim wave page after DLYTME01 (page + 5,824 .. + 8,056 <= 8,192),
+# so the shared-memory mapping size does not change.
+ANIM_BUS_PAGE_OFFSET = 5824
+ANIM_BUS_OFFSET = ANIM_WAVE_OFFSET + ANIM_BUS_PAGE_OFFSET
+ANIM_BUS_ABI = 1
+ANIM_BUS_MAGIC = b"DLYBUS01"
+ANIM_BUS_MAX_CLIPS = 36
+ANIM_BUS_LABEL_BYTES = 28
+ANIM_BUS_PEAKS = 16
+ANIM_BUS_AUDITION_LABEL_BYTES = 32
+ANIM_BUS_FLAG_AUTO_DUCK = 1
+ANIM_BUS_FLAG_EXPORT_STEMS = 2
+ANIM_BUS_FLAG_MUSIC_MUTED = 4
+ANIM_BUS_FLAG_VOICE_MUTED = 8
+ANIM_BUS_FLAG_SFX_MUTED = 16
+ANIM_BUS_FLAG_MUSIC_SOLO = 32
+ANIM_BUS_FLAG_VOICE_SOLO = 64
+ANIM_BUS_FLAG_SFX_SOLO = 128
+ANIM_BUS_FLAG_AUDITION_PLAYING = 256
+ANIM_BUS_HEADER = struct.Struct("<8s4I3fI32s")
+ANIM_BUS_CLIP = struct.Struct("<3fBBH28s16s")
+ANIM_BUS_BYTES = ANIM_BUS_HEADER.size + ANIM_BUS_MAX_CLIPS * ANIM_BUS_CLIP.size
+assert ANIM_BUS_HEADER.size == 72 and ANIM_BUS_CLIP.size == 60
+assert ANIM_BUS_OFFSET == 2275008 and ANIM_BUS_BYTES == 2232
+assert ANIM_BUS_PAGE_OFFSET >= 4608 + 1200
+assert ANIM_BUS_PAGE_OFFSET + ANIM_BUS_BYTES <= ANIM_WAVE_PAGE_BYTES
+
 
 def _utf8_bytes(text, limit):
     """UTF-8 bytes of ``text`` cut to ``limit - 1`` bytes on a character boundary."""
@@ -746,6 +779,109 @@ def unpack_anim_wave(data):
         "bin_count": count,
         "peaks": list(peaks[:count]),
         "rms": list(rms[:count]) if has_rms else [],
+    }
+
+
+def pack_anim_bus(sequence, values=None):
+    """The DLYBUS01 multi-bus audio block (Voice/SFX clips, mute/solo, duck, audition)."""
+    values = dict(values or {})
+    track = values.get("track") or None
+    clip_peaks = dict(values.get("clip_peaks") or {})
+    flags = 0
+    duck_db = -12.0
+    clips_out: list[tuple] = []
+    if track:
+        if track.get("auto_duck"):
+            flags |= ANIM_BUS_FLAG_AUTO_DUCK
+        if track.get("export_stems"):
+            flags |= ANIM_BUS_FLAG_EXPORT_STEMS
+        duck_db = float(track.get("duck_amount_db", -12.0))
+        muted_set = set(track.get("bus_muted") or ())
+        if track.get("muted") and track.get("bus", "music") == "music":
+            muted_set.add("music")
+        if "music" in muted_set:
+            flags |= ANIM_BUS_FLAG_MUSIC_MUTED
+        if "voice" in muted_set:
+            flags |= ANIM_BUS_FLAG_VOICE_MUTED
+        if "sfx" in muted_set:
+            flags |= ANIM_BUS_FLAG_SFX_MUTED
+        solo = str(track.get("bus_solo") or "").strip().casefold()
+        if solo == "music":
+            flags |= ANIM_BUS_FLAG_MUSIC_SOLO
+        elif solo == "voice":
+            flags |= ANIM_BUS_FLAG_VOICE_SOLO
+        elif solo == "sfx":
+            flags |= ANIM_BUS_FLAG_SFX_SOLO
+        for clip in (track.get("clips") or ()):
+            bus_name = str(clip.get("bus") or "voice").casefold()
+            if bus_name not in ("voice", "sfx"):
+                continue
+            bus_id = 0 if bus_name == "voice" else 1
+            c_flags = 1 if clip.get("muted") else 0
+            cid = max(1, min(65535, int(clip.get("id", 0) or 0)))
+            label = _utf8_bytes(clip.get("name") or "", ANIM_BUS_LABEL_BYTES)
+            raw_peaks = clip_peaks.get(clip.get("path") or "") or ()
+            peaks_bytes = _quantized(raw_peaks, ANIM_BUS_PEAKS) if raw_peaks else bytes(ANIM_BUS_PEAKS)
+            clips_out.append((
+                float(clip.get("start_s", 0.0)),
+                float(clip.get("duration_s", 0.0)),
+                float(clip.get("gain_db", 0.0)),
+                bus_id,
+                c_flags,
+                cid,
+                label,
+                peaks_bytes,
+            ))
+            if len(clips_out) >= ANIM_BUS_MAX_CLIPS:
+                break
+    audition = values.get("audition") or {}
+    if audition.get("playing"):
+        flags |= ANIM_BUS_FLAG_AUDITION_PLAYING
+    aud_pos = float(audition.get("pos_s", 0.0) or 0.0)
+    aud_dur = float(audition.get("dur_s", 0.0) or 0.0)
+    aud_seq = int(audition.get("seq", 0) or 0) & 0xFFFFFFFF
+    aud_label = _utf8_bytes(audition.get("label") or "", ANIM_BUS_AUDITION_LABEL_BYTES)
+    buf = bytearray(ANIM_BUS_BYTES)
+    ANIM_BUS_HEADER.pack_into(
+        buf, 0,
+        ANIM_BUS_MAGIC, int(sequence) & 0xFFFFFFFF, ANIM_BUS_ABI, flags, len(clips_out),
+        duck_db, aud_pos, aud_dur, aud_seq, aud_label,
+    )
+    offset = ANIM_BUS_HEADER.size
+    for item in clips_out:
+        ANIM_BUS_CLIP.pack_into(buf, offset, *item)
+        offset += ANIM_BUS_CLIP.size
+    return bytes(buf)
+
+
+def unpack_anim_bus(data):
+    """The DLYBUS01 multi-bus block as a dict (tests and diagnostics)."""
+    raw = bytes(data[:ANIM_BUS_BYTES])
+    (magic, sequence, abi, flags, clip_count,
+     duck_db, aud_pos, aud_dur, aud_seq, aud_label) = ANIM_BUS_HEADER.unpack_from(raw, 0)
+    count = min(clip_count, ANIM_BUS_MAX_CLIPS)
+    clips = []
+    offset = ANIM_BUS_HEADER.size
+    for _ in range(count):
+        start_s, duration_s, gain_db, bus_id, c_flags, cid, label, peaks = ANIM_BUS_CLIP.unpack_from(raw, offset)
+        offset += ANIM_BUS_CLIP.size
+        clips.append({
+            "id": cid,
+            "bus": "voice" if bus_id == 0 else "sfx",
+            "start_s": start_s,
+            "duration_s": duration_s,
+            "gain_db": gain_db,
+            "muted": bool(c_flags & 1),
+            "label": label.split(b"\0", 1)[0].decode("utf-8", errors="replace"),
+            "peaks": list(peaks),
+        })
+    return {
+        "magic": magic, "sequence": sequence, "abi": abi, "flags": flags,
+        "duck_amount_db": duck_db,
+        "audition_playing": bool(flags & ANIM_BUS_FLAG_AUDITION_PLAYING),
+        "audition_pos_s": aud_pos, "audition_dur_s": aud_dur, "audition_seq": aud_seq,
+        "audition_label": aud_label.split(b"\0", 1)[0].decode("utf-8", errors="replace"),
+        "clips": clips,
     }
 
 

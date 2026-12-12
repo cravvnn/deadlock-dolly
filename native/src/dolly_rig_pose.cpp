@@ -638,8 +638,10 @@ std::uint32_t control_mask(const RigMap& map) noexcept {
     const bool head = map.head >= 0 || !map.neck.empty();
     set(Control::HeadPitch, head);
     set(Control::HeadYaw, head);
+    set(Control::HeadRoll, head);
     set(Control::SpineBend, !map.spine.empty());
     set(Control::SpineTwist, !map.spine.empty());
+    set(Control::SpineLean, !map.spine.empty());
     set(Control::ArmRaiseL, map.arm_upper[0] >= 0);
     set(Control::ArmSwingL, map.arm_upper[0] >= 0);
     set(Control::ArmRaiseR, map.arm_upper[1] >= 0);
@@ -671,6 +673,8 @@ const ControlInfo& control_info(Control control) noexcept {
         {"leg_r_stride", "R leg stride", -60.0f, 100.0f},
         {"knee_l", "L knee bend", 0.0f, 150.0f},
         {"knee_r", "R knee bend", 0.0f, 150.0f},
+        {"head_roll", "Head roll", -45.0f, 45.0f},
+        {"spine_lean", "Spine lean", -35.0f, 35.0f},
     };
     const std::size_t index = std::size_t(control);
     return kInfo[index < kControlCount ? index : 0];
@@ -1079,12 +1083,14 @@ std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, cons
     };
     head_split(kZ, value(Control::HeadYaw));
     head_split(kY, value(Control::HeadPitch));
+    head_split(kX, value(Control::HeadRoll));
 
     if (!map.spine.empty()) {
         const float n = float(map.spine.size());
         for (int bone : map.spine) {
             turn(bone, kZ, value(Control::SpineTwist) / n);
             turn(bone, kY, value(Control::SpineBend) / n);
+            turn(bone, kX, value(Control::SpineLean) / n);
         }
     }
 

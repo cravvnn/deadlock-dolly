@@ -302,17 +302,77 @@ def anim_audio_values(app):
         if cached_wave is not None and cached_wave[0] == track["path"]:
             wave_peaks, wave_rms = cached_wave[1], cached_wave[2]
             wave_token = (cached_wave[0], len(wave_peaks), len(wave_rms))
+    clip_peaks: dict[str, list[float]] = {}
+    if track and track.get("clips"):
+        cache = getattr(app, "_anim_clip_peaks_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            app._anim_clip_peaks_cache = cache
+        for clip in track["clips"]:
+            cpath = clip.get("path") or ""
+            if not cpath or cpath in clip_peaks:
+                continue
+            cached_p = cache.get(cpath)
+            if cached_p is None:
+                cached_p = _read_wav_mini_peaks(cpath, bars=16)
+                cache[cpath] = cached_p
+            if cached_p:
+                clip_peaks[cpath] = cached_p
+    audition = dict(getattr(app, "_anim_audition_state", None) or {})
     return {"track": track, "face_peaks": list(face_peaks),
             "face_cap_active": active, "face_cap_recording": recording,
             "remote_play_seq": int(getattr(app, "_anim_remote_play_seq", 0) or 0) & 0xFFFFFFFF,
             "remote_play_want": bool(getattr(app, "_anim_remote_play_want", False)),
-            "wave_peaks": wave_peaks, "wave_rms": wave_rms, "_wave_token": wave_token}
+            "wave_peaks": wave_peaks, "wave_rms": wave_rms, "_wave_token": wave_token,
+            "clip_peaks": clip_peaks, "audition": audition}
+
+
+def _read_wav_mini_peaks(path: str, *, bars: int = 16) -> list[float]:
+    """Fast pure-Python peak envelope for short WAV clips (for in-game Voice/SFX pills)."""
+    import struct as _struct
+    import wave as _wave
+    from pathlib import Path as _Path
+    try:
+        p = _Path(path)
+        if not p.is_file() or p.suffix.casefold() != ".wav":
+            return []
+        with _wave.open(str(p), "rb") as wf:
+            nframes = wf.getnframes()
+            sw = wf.getsampwidth()
+            nch = wf.getnchannels()
+            if nframes <= 0 or sw != 2 or nch <= 0:
+                return []
+            raw = wf.readframes(min(nframes, 48000 * 15))
+        total_samples = len(raw) // (2 * nch)
+        if total_samples <= 0:
+            return []
+        stride = max(1, total_samples // (bars * 64))
+        vals = _struct.unpack(f"<{len(raw) // 2}h", raw)
+        out: list[float] = []
+        for b in range(bars):
+            i0 = (b * total_samples) // bars
+            i1 = max(i0 + 1, ((b + 1) * total_samples) // bars)
+            peak = 0
+            for f in range(i0, i1, stride):
+                s = abs(vals[f * nch])
+                if s > peak:
+                    peak = s
+            out.append(round(min(1.0, peak / 32768.0), 3))
+        top = max(out, default=0.0)
+        if top > 0.05:
+            out = [round(min(1.0, v / top), 3) for v in out]
+        return out
+    except Exception:
+        return []
 
 
 def _anim_audio_signature(values):
+    aud = values.get("audition") or {}
     return (repr(values["track"]), tuple(values["face_peaks"]), values["face_cap_active"],
             values["face_cap_recording"], values["remote_play_seq"], values["remote_play_want"],
-            values.get("_wave_token"))
+            values.get("_wave_token"),
+            tuple(sorted((k, tuple(v)) for k, v in (values.get("clip_peaks") or {}).items())),
+            bool(aud.get("playing")), aud.get("label", ""), int(aud.get("seq", 0) or 0))
 
 
 def post_fx_warp_hold(app) -> bool:

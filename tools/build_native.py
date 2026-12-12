@@ -233,14 +233,20 @@ def build_native(root: Path = ROOT) -> dict:
     check_generated(root)
     check_ui_generated(root)
     native = root / "native"
-    build = root / "build" / "native-msvc"
+    generator = os.environ.get("DOLLY_CMAKE_GENERATOR", "Visual Studio 17 2022").strip() or "Visual Studio 17 2022"
+    use_ninja = generator.lower() == "ninja"
+    build = root / "build" / ("native-ninja" if use_ninja else "native-msvc")
     checks = root / "build" / "checks"
     checks.mkdir(parents=True, exist_ok=True)
-    # Explicitly bound MSBuild workers. Bare --parallel can leave hundreds of
+    # Explicitly bound build workers. Bare --parallel can leave hundreds of
     # reusable worker processes on machines reporting an inflated CPU count.
     jobs = int(os.environ.get("DOLLY_BUILD_JOBS", "2"))
     if not 1 <= jobs <= 32:
         raise ValueError("DOLLY_BUILD_JOBS must be between 1 and 32")
+    test_jobs = int(os.environ.get("DOLLY_TEST_JOBS", "1"))
+    if not 1 <= test_jobs <= 32:
+        raise ValueError("DOLLY_TEST_JOBS must be between 1 and 32")
+    compiler_launcher = os.environ.get("DOLLY_COMPILER_LAUNCHER", "").strip()
     metadata = native / "build_info.json"
     metadata.unlink(missing_ok=True)
     # Force a relink. A shared library left from an earlier build can carry a
@@ -250,6 +256,8 @@ def build_native(root: Path = ROOT) -> dict:
     (native / DLL_RELATIVE).unlink(missing_ok=True)
     ctest = ["ctest", "--test-dir", str(build), "-C", "Release", "--output-on-failure",
              "--no-tests=error"]
+    if test_jobs > 1:
+        ctest += ["--parallel", str(test_jobs)]
     # The H.264 encoder smoke test needs a machine that can sustain 120 FPS
     # Media Foundation encoding. CI skips it (see native/CMakeLists.txt); a local
     # builder can opt out the same way for machines that cannot.
@@ -268,14 +276,30 @@ def build_native(root: Path = ROOT) -> dict:
         skipped_tests.append("native_player_vertex_guard_tests")
     if skipped_tests:
         ctest += ["-E", "^(" + "|".join(skipped_tests) + ")$"]
-    commands = [
-        ["cmake", "-S", str(native), "-B", str(build), "-G", "Visual Studio 17 2022",
-         "-A", "x64", "-DBUILD_TESTING=ON",
-         # The weather shader generator runs on this interpreter, not whatever is on PATH.
-         f"-DPython3_EXECUTABLE={sys.executable}"],
-        ["cmake", "--build", str(build), "--config", "Release", "--parallel", str(jobs),
-         "--", "/nodeReuse:false"],
-    ]
+    if use_ninja:
+        configure_cmd = [
+            "cmake", "-S", str(native), "-B", str(build), "-G", "Ninja",
+            "-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl",
+            "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=ON",
+            # The weather shader generator runs on this interpreter, not whatever is on PATH.
+            f"-DPython3_EXECUTABLE={sys.executable}",
+        ]
+        build_cmd = ["cmake", "--build", str(build), "--parallel", str(jobs)]
+    else:
+        configure_cmd = [
+            "cmake", "-S", str(native), "-B", str(build), "-G", generator,
+            "-A", "x64", "-DBUILD_TESTING=ON",
+            # The weather shader generator runs on this interpreter, not whatever is on PATH.
+            f"-DPython3_EXECUTABLE={sys.executable}",
+        ]
+        build_cmd = ["cmake", "--build", str(build), "--config", "Release", "--parallel", str(jobs),
+                     "--", "/nodeReuse:false"]
+    if compiler_launcher:
+        configure_cmd += [
+            f"-DCMAKE_C_COMPILER_LAUNCHER={compiler_launcher}",
+            f"-DCMAKE_CXX_COMPILER_LAUNCHER={compiler_launcher}",
+        ]
+    commands = [configure_cmd, build_cmd]
     print("Building and testing the native x64 camera bridge...", flush=True)
     with (checks / "native-build.log").open("w", encoding="utf-8") as log:
         for command in commands:

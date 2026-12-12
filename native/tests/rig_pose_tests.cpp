@@ -481,11 +481,17 @@ void quick_controls() {
     p = posed_with(Control::HeadYaw, 60);
     require(near(p[head_end].position[2], bind[head_end].position[2], 0.5f),
             "head yaw tipped the head");
+    p = posed_with(Control::HeadRoll, 30);
+    require(std::abs(p[head_end].position[1] - bind[head_end].position[1]) > 1.5f,
+            "head roll did not tilt the head sideways");
     p = posed_with(Control::SpineBend, 45);
     require(p[head_end].position[0] > bind[head_end].position[0] + 10, "spine bend is not forward");
     p = posed_with(Control::SpineTwist, 45);
     require(p[hand_l].position[0] < bind[hand_l].position[0] - 3,
             "spine twist left does not swing the left hand back");
+    p = posed_with(Control::SpineLean, 25);
+    require(std::abs(p[head_end].position[1] - bind[head_end].position[1]) > 5.0f,
+            "spine lean did not lean the torso sideways");
     p = posed_with(Control::LegStrideL, 45);
     require(p[ankle_l].position[0] > bind[ankle_l].position[0] + 15, "leg stride is not forward");
     p = posed_with(Control::KneeR, 90);
@@ -726,9 +732,9 @@ Skeleton from_reference(const RefBone (&bones)[N]) {
     return skeleton;
 }
 
-// The bundled DeadlockRigs idle preset, applied to a hero's real VPK bind
-// skeleton, must reproduce the game's own stand-idle clip, frame 0, bone by
-// bone (rotation and position, Source units).
+// The bundled idle preset (extracted from the hero's own stand-idle clip in
+// pak01_dir.vpk), applied to the hero's real VPK bind skeleton, must reproduce
+// that clip's frame 0 bone by bone (rotation and position, Source units).
 template <std::size_t B, std::size_t C>
 void real_idle(const char* label, const char* model, const RefBone (&bind)[B],
                const RefLocal (&clip)[C]) {

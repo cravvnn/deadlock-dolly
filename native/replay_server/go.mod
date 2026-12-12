@@ -3,7 +3,7 @@ module dolly/replay_server
 go 1.25.0
 
 require (
-	github.com/klauspost/compress v1.18.7
+	github.com/klauspost/compress v1.20.2
 	github.com/paralin/s2replay v0.0.0-20261124225359-2e5b6cb6f1ce
 )
 

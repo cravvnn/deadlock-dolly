@@ -567,7 +567,7 @@ class AnimAudioDispatchTests(unittest.TestCase):
                 editor_dispatch._scene_anim_audio(
                     app, {"value": 0, "pose": [op, 0, 0, 0, 0, 0, 0]}, lambda: None)
         for bad in ({"value": 1, "pose": [3, 0, 0, 0, 0, 0, 0]},
-                    {"value": 0, "pose": [12, 0, 0, 0, 0, 0, 0]},
+                    {"value": 0, "pose": [22, 0, 0, 0, 0, 0, 0]},
                     {"value": 0, "pose": [1.5, 0, 0, 0, 0, 0, 0]}):
             with self.assertRaises(ValueError):
                 editor_dispatch._scene_anim_audio(app, bad, lambda: None)

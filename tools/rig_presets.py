@@ -1,47 +1,42 @@
 """Hero and NPC idle-pose presets for the Scene sandbox rig.
 
-Source data: the ``idle_pose`` block of DeadlockRigs' ``rigdata/<slug>.json``
-(https://github.com/Sirsyorrz/deadlockrigs, by Sirsyorzz, reused with the
-author's permission; see CREDITS.md). Each entry is one bone of the first frame
-of the hero's stand idle clip, written by ``tools/rig.py`` there as Blender
-pose-bone channels::
+Source data: Deadlock's own ``pak01_dir.vpk``, read offline (the game never
+starts). For every preset model the native helper ``idle_preset_extract``
+(``native/tests/idle_preset_extract.cpp``, built with the native tests) reads,
+with Dolly's own VPK, KV3 and AnimGraph2 readers:
 
-    [loc.x, loc.y, loc.z, quat.w, quat.x, quat.y, quat.z, scale.x, scale.y, scale.z]
+* the model's ``.vmdl_c`` bind skeleton (``rig::load_model_resource``), and
+* the first frame of the model's stand-idle ``.vnmclip_c`` clip, sampled onto
+  that skeleton in place exactly as the Scene sandbox clip player poses it
+  (``vnmclip::make_binding`` / ``vnmclip::sample_clip`` at 0 s).
 
-What those numbers mean (checked against the clip itself, see ``verify``):
+This module turns that frame into the stored preset:
 
-* ``location`` / ``rotation_quaternion`` are ``matrix_basis``: the delta from
-  the bone's rest frame, in the bone's own local axes. Blender's glTF importer
-  keeps Source2Viewer's bone-local axes, and Source2Viewer keeps the model's
-  Source bone-local axes, so for an untouched bone the delta is directly the
-  Source bone-local delta ``D = bind_local^-1 * clip_local``. The quaternion is
-  stored w first; the translation is in metres (Source units * 0.0254).
-* Right-side bones whose rest frame is not the mirror of the left one were
-  turned by DeadlockRigs' ``mirror.py`` (``rest' = rest @ C`` with
-  ``C = R_right^T F R_left F``, F the left/right mirror) so their keys were
-  stored as ``C^-1 D C``. Those are turned back here: ``D = C D' C^-1``,
-  ``t = C t'``.
-* Face bones (the head's children) and ``$cloth`` bones are not in the data;
-  they keep their bind pose.
+* Bones keep the clip player's conventions: a model root takes its track in
+  the clip's model space, so ``root_motion`` (the clip's own root, identity
+  at frame 0) and the bones hung off it are posed in that space.
+* Every bone the clip drives is listed, except ``$`` (cloth) bones and, on
+  heroes, the head's descendants (the face, owned by the Rig drawer's face
+  controls). NPC models have no face rig and keep their whole head subtree
+  (Midboss' tongue stays in its mouth).
 
-The result is stored as each listed bone's absolute bone-local transform
-(quaternion x, y, z, w and position in Source units), i.e. exactly what the
-game's clip poses, so the native runtime only has to swap bind locals.
+Each listed bone is stored as its absolute bone-local transform
+``[qx, qy, qz, qw, px, py, pz]`` (unit quaternion with w >= 0, position in
+Source units), i.e. exactly what the clip poses, so the native runtime only has
+to swap bind locals.
 
 Held accessories (``attach``). Many heroes keep their weapon (and a few a
 prop) on ``root_motion`` rather than on a hand: the bind pose leaves it at the
 model origin between the feet and only the clip keys it into the hand, so a
 posed arm would leave it behind. ``derive_attachments`` finds those bones from
-the model's own skeleton and the idle pose, following DeadlockRigs'
-weapon-hold logic (``tools/rig.py``):
+the model's own skeleton and the idle pose alone:
 
-* ``weapon`` under a root-parented ``weaponPivot`` (and its keyed siblings
+* ``weapon`` under a root-parented ``weaponPivot`` (and its posed siblings
   there) rides the hand that grips it in the idle: the side of a
   ``weapon_hand_[LR]`` socket inside the weapon when it has one, else the hand
-  nearest the weapon's origin. A weapon the idle leaves unkeyed but away from
-  the origin (Solomon's board), or one heroes.json marks ``"hold_hand":
-  false`` (Baba's cane), rides the pelvis instead.
-* Any other keyed, non-helper bone on the root that the idle puts in a hand
+  nearest the weapon's origin. A weapon the idle puts out of both hands' reach
+  (a cane or board resting at the side) rides the pelvis instead.
+* Any other posed, non-helper bone on the root that the idle puts in a hand
   (within ``PROP_GRIP`` units, scaled for giants) rides that hand (Mina's
   umbrella, Harrow's bag). Worn items on the pelvis, IK targets, aim and
   attachment helpers, trackers and props the idle leaves away from the hands
@@ -52,20 +47,11 @@ bone in its carrier's frame from the idle pose itself, so in the Idle pose the
 accessory stays in the hand however the arm is posed; the bind pose never
 uses it.
 
-Commands (``convert`` and ``verify`` read the local game files offline, they
-never start Deadlock)::
+Commands (``extract`` and ``fixture`` read the local game files offline; build
+the native tests first so ``idle_preset_extract`` exists)::
 
-    py -3.12 tools/rig_presets.py convert --rigdata DIR --heroes heroes.json \
-        --pak pak01_dir.vpk --s2v Source2Viewer-CLI.exe
-    py -3.12 tools/rig_presets.py verify --rigdata DIR --heroes heroes.json \
-        --pak pak01_dir.vpk --s2v Source2Viewer-CLI.exe --slug haze --clip-glb haze.glb
-    py -3.12 tools/rig_presets.py fixture ... --slug haze --clip-glb haze.glb \
-        --out native/tests/rig_preset_reference.inc [--append]
-    py -3.12 tools/rig_presets.py attach --heroes heroes.json --pak pak01_dir.vpk \
-        --s2v Source2Viewer-CLI.exe
-    py -3.12 tools/rig_presets.py bindfixture --pak pak01_dir.vpk \
-        --s2v Source2Viewer-CLI.exe --slug abrams \
-        --out native/tests/rig_preset_reference.inc --append
+    py -3.12 tools/rig_presets.py extract [--pak pak01_dir.vpk] [--extractor EXE]
+    py -3.12 tools/rig_presets.py fixture [--pak pak01_dir.vpk] [--extractor EXE]
     py -3.12 tools/rig_presets.py header [--check]
 """
 from __future__ import annotations
@@ -73,27 +59,39 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import re
-import struct
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET = ROOT / "assets" / "rig_presets" / "idle_poses.json"
 HEADER = ROOT / "native" / "src" / "dolly_rig_presets_generated.hpp"
+REFERENCE = ROOT / "native" / "tests" / "rig_preset_reference.inc"
+EXTRACTOR = ROOT / "build" / "native-msvc" / "Release" / "idle_preset_extract.exe"
+DEFAULT_PAK = Path(r"B:\SteamLibrary\steamapps\common\Deadlock\game\citadel\pak01_dir.vpk")
 # The Python half of the table: which models have an Idle pose (new
 # characters spawn in it), a generated block inside dolly/rig_pose.py.
 PY_MODELS = ROOT / "dolly" / "rig_pose.py"
 PY_BEGIN = "# --- generated by tools/rig_presets.py header: models with an idle preset ---"
 PY_END = "# --- end of generated idle preset models ---"
 FORMAT = 1
-METRES_PER_UNIT = 0.0254
+SOURCE = "Deadlock pak01_dir.vpk stand-idle clips (extracted offline by tools/rig_presets.py)"
+LAYOUT = "bone: [qx, qy, qz, qw, px, py, pz], absolute bone-local, Source units"
 # Only stock character folders can become Scene sandbox rig rows
 # (dolly.object_model.CHARACTER_PREFIXES); other models are skipped.
 CHARACTER_PREFIXES = ("models/heroes/", "models/heroes_wip/", "models/heroes_staging/",
                       "models/npc/", "models/npc_units/")
-TURN_TOLERANCE = 1e-3
+# NPC bodies have no face rig: their head subtree comes from the clip too.
+NPC_PREFIXES = ("models/npc/", "models/npc_units/")
+# Stand-idle clip stems tried after a preset's own ``clip`` (the extractor
+# also accepts a character-prefixed stem, "vampirebat_weapon_stand_idle").
+FALLBACK_CLIPS = ("weapon_stand_idle", "weapon_idle", "stand_idle", "alert_stand",
+                  "ui_hero_select")
+ROTATION_DIGITS = 5
+POSITION_DIGITS = 3
 MAX_BONES = 400
 MAX_NAME = 63
 MAX_ATTACH = 8
@@ -101,17 +99,24 @@ MAX_ATTACH = 8
 # the giant factor). Held props measure 3.4-4.2 units; the nearest root bone
 # that is not held (Wraith's floating cards) is 20 away.
 PROP_GRIP = 6.0
-# DeadlockRigs' giant factor: head height over 2.094 m.
-HUMAN_HEAD = 2.094 / METRES_PER_UNIT
+# A held weapon's origin sits at most this far from its gripping hand (Source
+# units, times the giant factor); one further away rests on the body.
+WEAPON_REACH = 24.0
+# Giant factor: head height over a human hero's (82.4 units).
+HUMAN_HEAD = 82.4
 HAND_BONES = ("hand_L", "hand_R")
 BODY_BONE = re.compile(r"^(root|root_motion|pelvis|spine_\d+|neck_\d+|head|clavicle_[LR]|"
                        r"arm_(upper|lower)_[LR]|hand_[LR]|leg_(upper|lower)_[LR]|ankle_[LR]|"
                        r"ball_[LR])$")
 HELPER_BONE = re.compile(r"ik|aimintent|^attach|^weaponhand|^weapon_?(target_)?hand|targeting|"
                          r"offset|tracker|target|^weaponpivot$|^\$", re.I)
+# The fixture for native/tests/rig_pose_tests.cpp: the presets whose bind
+# skeleton and frame 0 it checks, and the one whose bind its attachment test uses.
+FIXTURE_CLIPS = ("haze", "lash")
+FIXTURE_BINDS = ("abrams",)
 
 
-# ----- quaternion / matrix helpers (x, y, z, w) -------------------------------
+# ----- quaternion / transform helpers (x, y, z, w) -----------------------------
 
 def qmul(a, b):
     ax, ay, az, aw = a
@@ -133,6 +138,12 @@ def qnorm(q):
     return tuple(c / length for c in q)
 
 
+def qcanon(q):
+    """``q`` normalized with w >= 0 (the same rotation)."""
+    q = qnorm(q)
+    return q if q[3] >= 0 else tuple(-c for c in q)
+
+
 def qrot(q, v):
     x, y, z, w = q
     tx = 2 * (y * v[2] - z * v[1])
@@ -143,164 +154,69 @@ def qrot(q, v):
             v[2] + w * tz + (x * ty - y * tx))
 
 
-def q2m(q):
-    x, y, z, w = q
-    return ((1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)),
-            (2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)),
-            (2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)))
+def stored(q, t) -> list:
+    """One asset row: canonical quaternion and position, rounded."""
+    q = qcanon(q)
+    return ([round(v, ROTATION_DIGITS) + 0.0 for v in q] +
+            [round(v, POSITION_DIGITS) + 0.0 for v in t])
 
 
-def m2q(m):
-    trace = m[0][0] + m[1][1] + m[2][2]
-    if trace > 0:
-        s = math.sqrt(trace + 1) * 2
-        q = ((m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s, s / 4)
-    elif m[0][0] >= m[1][1] and m[0][0] >= m[2][2]:
-        s = math.sqrt(1 + m[0][0] - m[1][1] - m[2][2]) * 2
-        q = (s / 4, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s, (m[2][1] - m[1][2]) / s)
-    elif m[1][1] >= m[2][2]:
-        s = math.sqrt(1 + m[1][1] - m[0][0] - m[2][2]) * 2
-        q = ((m[0][1] + m[1][0]) / s, s / 4, (m[1][2] + m[2][1]) / s, (m[0][2] - m[2][0]) / s)
-    else:
-        s = math.sqrt(1 + m[2][2] - m[0][0] - m[1][1]) * 2
-        q = ((m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, s / 4, (m[1][0] - m[0][1]) / s)
-    return qnorm(q)
+# ----- skeleton and idle pose ---------------------------------------------------
 
-
-def mmul(a, b):
-    return tuple(tuple(sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3))
-                 for i in range(3))
-
-
-def mtrans(a):
-    return tuple(tuple(a[j][i] for j in range(3)) for i in range(3))
-
-
-def mvec(a, v):
-    return tuple(sum(a[i][k] * v[k] for k in range(3)) for i in range(3))
-
-
-# ----- skeleton --------------------------------------------------------------
-
-def _array_text(text: str, key: str) -> str:
-    """The bracketed KV3 array after ``key =`` (nested brackets matched)."""
-    at = re.search(r"\b" + re.escape(key) + r"\s*=\s*\[", text)
-    if not at:
-        raise ValueError(f"skeleton dump has no {key}")
-    start = at.end() - 1
-    depth = 0
-    quoted = False
-    for index in range(start, len(text)):
-        char = text[index]
-        if char == '"':
-            quoted = not quoted
-        elif not quoted and char == "[":
-            depth += 1
-        elif not quoted and char == "]":
-            depth -= 1
-            if depth == 0:
-                return text[start + 1:index]
-    raise ValueError(f"unterminated {key}")
-
-
-_NUMBER = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
-
-
-def parse_skeleton(text: str) -> dict:
-    """Bone names, parents and bind locals from a Source2Viewer ``-b DATA`` dump."""
-    at = text.find("m_modelSkeleton")
-    if at < 0:
-        raise ValueError("dump has no m_modelSkeleton")
-    text = text[at:]
-    names = re.findall(r'"([^"]*)"', _array_text(text, "m_boneName"))
-    parents = [int(v) for v in _NUMBER.findall(_array_text(text, "m_nParent"))]
-    positions = [float(v) for v in _NUMBER.findall(_array_text(text, "m_bonePosParent"))]
-    rotations = [float(v) for v in _NUMBER.findall(_array_text(text, "m_boneRotParent"))]
-    scales = [float(v) for v in _NUMBER.findall(_array_text(text, "m_boneScaleParent"))]
-    count = len(names)
-    if not (count and len(parents) == count and len(positions) == 3 * count and
-            len(rotations) == 4 * count and len(scales) == count):
-        raise ValueError("skeleton arrays disagree")
+def skeleton_of(frame: dict) -> dict:
+    """Bone names, parents and bind locals of one extracted preset."""
+    bones = frame["bones"]
+    names = [b[0] for b in bones]
+    parents = [int(b[1]) for b in bones]
+    if not names or len(set(names)) != len(names):
+        raise ValueError(f"{frame.get('slug')}: bad skeleton")
     for index, parent in enumerate(parents):
         if not -1 <= parent < index:
-            raise ValueError("skeleton parents must precede children")
+            raise ValueError(f"{frame.get('slug')}: skeleton parents must precede children")
     return {
         "names": names,
         "parents": parents,
-        "positions": [tuple(positions[3 * i:3 * i + 3]) for i in range(count)],
-        "rotations": [qnorm(tuple(rotations[4 * i:4 * i + 4])) for i in range(count)],
-        "scales": scales,
+        "positions": [tuple(b[2][4:7]) for b in bones],
+        "rotations": [qnorm(tuple(b[2][:4])) for b in bones],
+        "scales": [float(b[2][7]) for b in bones],
     }
 
 
-def model_rotations(skeleton: dict) -> list:
-    """Every bone's bind rotation in model space."""
-    out = []
-    for index, parent in enumerate(skeleton["parents"]):
-        local = skeleton["rotations"][index]
-        out.append(local if parent < 0 else qnorm(qmul(out[parent], local)))
+def _descendants(parents: list, bone: int) -> set:
+    out = set()
+    for index, parent in enumerate(parents):
+        if parent >= 0 and (parent == bone or parent in out):
+            out.add(index)
     return out
 
 
-# Source model space is +X forward, +Y left, +Z up: the model mirror flips Y.
-# Blender's FLIP_X on the bone side is a flip of the bone-local X axis, and
-# bone-local axes are Source's own (see the module docstring).
-MODEL_MIRROR = ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0))
-LOCAL_MIRROR = ((-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+def posed_locals(frame: dict) -> tuple[dict, list, list]:
+    """The skeleton, every bone's frame-0 local ``(q, t)`` exactly as the clip
+    player poses it, and whether the clip drives it."""
+    skeleton = skeleton_of(frame)
+    bones = frame["bones"]
+    posed = [(qnorm(tuple(b[3][:4])), tuple(b[3][4:7])) for b in bones]
+    driven = [bool(b[4]) for b in bones]
+    return skeleton, posed, driven
 
 
-def mirror_turns(skeleton: dict) -> dict:
-    """DeadlockRigs mirror.turns(): right bone -> 3x3 turn C (rest' = rest @ C).
-
-    There ``C = R_right^T FLIP_X R_left FLIP_X`` with Blender armature-space
-    rest rotations. Blender's armature X is the model's left/right axis, so the
-    first flip is the Source model mirror (Y) and the second, applied in the
-    bone's local axes, stays a flip of local X.
-    """
-    world = [q2m(q) for q in model_rotations(skeleton)]
-    index = {name: i for i, name in enumerate(skeleton["names"])}
-    turns = {}
-    for name, left in index.items():
-        right_name = re.sub(r"_L(_|$)", r"_R\1", name)
-        if right_name == name or right_name not in index:
-            continue
-        c = mmul(mmul(mmul(mtrans(world[index[right_name]]), MODEL_MIRROR), world[left]),
-                 LOCAL_MIRROR)
-        if max(abs(c[i][j] - (i == j)) for i in range(3) for j in range(3)) > TURN_TOLERANCE:
-            turns[right_name] = c
-    return turns
-
-
-def convert_bones(skeleton: dict, bones: dict) -> tuple[dict, list]:
-    """Absolute bone-local idle transforms ``{name: (q, t)}`` and skipped names."""
-    turns = mirror_turns(skeleton)
-    index = {name: i for i, name in enumerate(skeleton["names"])}
+def idle_bones(frame: dict) -> dict:
+    """``{name: row}`` asset rows of one extracted preset (see the module docstring)."""
+    skeleton, posed, driven = posed_locals(frame)
+    names, parents = skeleton["names"], skeleton["parents"]
+    excluded = set()
+    if "head" in names and not frame["model"].startswith(NPC_PREFIXES):
+        excluded = _descendants(parents, names.index("head"))
     out = {}
-    skipped = []
-    for name, values in sorted(bones.items()):
-        if name not in index or len(name) > MAX_NAME or name.startswith("$") or \
-                not isinstance(values, list) or len(values) != 10 or \
-                not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
-            skipped.append(name)
+    for index, name in enumerate(names):
+        if not driven[index] or index in excluded or name.startswith("$") or \
+                len(name) > MAX_NAME:
             continue
-        t = tuple(float(v) / METRES_PER_UNIT for v in values[0:3])
-        q = qnorm((values[4], values[5], values[6], values[3]))
-        turn = turns.get(name)
-        if turn is not None:
-            c = m2q(turn)
-            q = qnorm(qmul(qmul(c, q), qconj(c)))
-            t = mvec(turn, t)
-        bone = index[name]
-        bind_q = skeleton["rotations"][bone]
-        bind_t = skeleton["positions"][bone]
-        scale = skeleton["scales"][bone]
-        offset = qrot(bind_q, tuple(v * scale for v in t))
-        local_q = qnorm(qmul(bind_q, q))
-        if local_q[3] < 0:
-            local_q = tuple(-c for c in local_q)
-        local_t = tuple(bind_t[i] + offset[i] for i in range(3))
-        out[name] = (local_q, local_t)
-    return out, skipped
+        row = stored(*posed[index])
+        if not all(math.isfinite(v) for v in row):
+            raise ValueError(f"{frame['slug']}: {name} is not finite")
+        out[name] = row
+    return dict(sorted(out.items()))
 
 
 # ----- held accessories ----------------------------------------------------------
@@ -322,19 +238,10 @@ def model_transforms(skeleton: dict, bones: dict) -> list:
     return out
 
 
-def _subtree(skeleton: dict, bone: int) -> list:
-    out = {bone}
-    for index, parent in enumerate(skeleton["parents"]):
-        if parent in out:
-            out.add(index)
-    return sorted(out)
-
-
-def derive_attachments(skeleton: dict, bones: dict, cfg: dict | None = None) -> dict:
+def derive_attachments(skeleton: dict, bones: dict) -> dict:
     """``{accessory: carrier}`` for the bones the idle holds but the skeleton
-    hangs off the root (see the module docstring). ``bones`` are the preset's
-    absolute idle locals, ``cfg`` the hero's DeadlockRigs heroes.json row."""
-    cfg = cfg or {}
+    hangs off the root (see the module docstring). ``bones`` are the idle
+    locals ``{name: (q, t)}`` of the bones the idle moves off the bind pose."""
     names, parents = skeleton["names"], skeleton["parents"]
     index = {name: i for i, name in enumerate(names)}
     hands = [h for h in HAND_BONES if h in index]
@@ -359,18 +266,23 @@ def derive_attachments(skeleton: dict, bones: dict, cfg: dict | None = None) -> 
                              if p == pivot and names[i] != "weapon" and names[i] in bones
                              and not HELPER_BONE.search(names[i])]
         # A grip socket inside the weapon names the hand that holds it.
-        sides = {names[i][-1] for i in _subtree(skeleton, weapon)
+        sides = {names[i][-1] for i in sorted(_descendants(parents, weapon) | {weapon})
                  if re.fullmatch(r"weapon_hand_[LR]", names[i])}
         carrier = None
-        if cfg.get("hold_hand", True) is False:
-            carrier = "pelvis"
-        elif "weapon" in bones:
+        if "weapon" in bones:
             socket = f"hand_{next(iter(sides))}" if len(sides) == 1 else None
             carrier = socket if socket in index else nearest_hand("weapon")
+            if math.dist(at("weapon"), at(nearest_hand("weapon"))) > WEAPON_REACH * giant:
+                carrier = "pelvis"
         elif math.dist(at("weapon"), (0.0, 0.0, 0.0)) > 1.0:
             carrier = "pelvis"
         if carrier in index:
-            out.update({name: carrier for name in held})
+            out["weapon"] = carrier
+        for name in held[1:]:
+            hand = nearest_hand(name)
+            sib = hand if math.dist(at(name), at(hand)) <= WEAPON_REACH * giant else "pelvis"
+            if sib in index:
+                out[name] = sib
     for i, parent in enumerate(parents):
         name = names[i]
         if parent not in roots or name in out or name not in bones or \
@@ -384,6 +296,14 @@ def derive_attachments(skeleton: dict, bones: dict, cfg: dict | None = None) -> 
     return dict(sorted(out.items()))
 
 
+def moved_bones(skeleton: dict, rows: dict) -> dict:
+    """The asset ``rows`` the idle moves off the bind pose (at the stored precision)."""
+    index = {name: i for i, name in enumerate(skeleton["names"])}
+    return {name: row for name, row in rows.items()
+            if row != stored(skeleton["rotations"][index[name]],
+                             skeleton["positions"][index[name]])}
+
+
 def _absolute(preset_bones: dict) -> dict:
     """Asset rows ``[qx, qy, qz, qw, px, py, pz]`` as ``{name: (q, t)}``."""
     return {name: (tuple(v[:4]), tuple(v[4:])) for name, v in preset_bones.items()}
@@ -391,68 +311,98 @@ def _absolute(preset_bones: dict) -> dict:
 
 # ----- game access (offline) -------------------------------------------------
 
-def dump_skeleton(s2v: Path, pak: Path, model: str) -> dict:
-    result = subprocess.run([str(s2v), "-i", str(pak), "-f", model + "_c", "-b", "DATA"],
-                            capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", timeout=300, check=False)
-    if result.returncode != 0 or "m_modelSkeleton" not in result.stdout:
-        raise ValueError(f"Source2Viewer could not dump {model}")
-    return parse_skeleton(result.stdout)
+def clip_candidates(clip: str) -> list:
+    """Stand-idle clip stems to try for a preset whose clip is ``clip``."""
+    bare = clip[5:] if clip.startswith("game_") else clip
+    out = []
+    for name in (clip, bare, bare.replace("primary_", "weapon_"), *FALLBACK_CLIPS):
+        if name and name not in out:
+            out.append(name)
+    return out
 
 
-def _heroes(path: Path) -> dict:
-    rows = json.loads(path.read_text(encoding="utf-8"))
-    return {row["slug"]: row for row in rows if isinstance(row, dict) and "slug" in row}
+def game_build(pak: Path) -> str:
+    """``ClientVersion`` from the ``steam.inf`` beside the VPK ("" when absent)."""
+    try:
+        text = (pak.parent / "steam.inf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    found = re.search(r"^ClientVersion=(\d+)", text, re.M)
+    return found.group(1) if found else ""
 
 
-def convert(args) -> int:
-    heroes = _heroes(Path(args.heroes))
+def _pak(args) -> Path:
+    return Path(args.pak or os.environ.get("DOLLY_DEADLOCK_PAK") or DEFAULT_PAK)
+
+
+def run_extractor(extractor: Path, pak: Path, rows: list) -> list:
+    """Frame-0 records of ``rows`` ((slug, model, [clip stems])) from the VPK."""
+    if not extractor.is_file():
+        raise ValueError(f"{extractor} is missing; build the native tests first")
+    if not pak.is_file():
+        raise ValueError(f"{pak} is missing")
+    for slug, model, clips in rows:
+        if not re.fullmatch(r"[a-z0-9_]+", slug) or any(c.isspace() for c in model) or \
+                not all(re.fullmatch(r"[A-Za-z0-9_]+", c) for c in clips):
+            raise ValueError(f"{slug}: bad preset row")
+    with tempfile.TemporaryDirectory() as scratch:
+        listing = Path(scratch) / "presets.txt"
+        output = Path(scratch) / "frames.json"
+        listing.write_text("".join(f"{slug} {model} {'|'.join(clips)}\n"
+                                   for slug, model, clips in rows), encoding="utf-8")
+        result = subprocess.run([str(extractor), "--pak", str(pak), "--list", str(listing),
+                                 "--out", str(output)], capture_output=True, text=True,
+                                timeout=600, check=False)
+        if result.returncode != 0:
+            raise ValueError(f"idle_preset_extract failed:\n{result.stderr}{result.stdout}")
+        return json.loads(output.read_text(encoding="utf-8"))
+
+
+def _asset_rows(document: dict) -> list:
+    return [(p["slug"], p["model"], clip_candidates(p["clip"])) for p in document["presets"]]
+
+
+def build_presets(frames: list) -> list:
     presets = []
-    total = 0
-    for path in sorted(Path(args.rigdata).glob("*.json")):
-        slug = path.stem
-        idle = json.loads(path.read_text(encoding="utf-8")).get("idle_pose")
-        hero = heroes.get(slug)
-        if not idle or not hero or not isinstance(idle.get("bones"), dict):
-            print(f"skip {slug}: no idle pose")
-            continue
-        model = str(hero.get("model", "")).replace("\\", "/").lower()
+    for frame in frames:
+        model = frame["model"]
         if not model.endswith(".vmdl") or not model.startswith(CHARACTER_PREFIXES):
-            print(f"skip {slug}: {model} is not a sandbox character")
-            continue
-        skeleton = dump_skeleton(Path(args.s2v), Path(args.pak), model)
-        bones, skipped = convert_bones(skeleton, idle["bones"])
-        if not bones or len(bones) > MAX_BONES:
-            print(f"skip {slug}: {len(bones)} usable bones")
-            continue
-        total += len(bones)
-        rows = {name: [round(v, 5) for v in q] + [round(v, 3) for v in t]
-                for name, (q, t) in bones.items()}
-        presets.append({
-            "slug": slug,
-            "model": model,
-            "clip": str(idle.get("clip", "")),
-            "bones": rows,
-            "attach": derive_attachments(skeleton, _absolute(rows), hero),
-        })
-        print(f"{slug}: {len(bones)} bones" + (f", skipped {skipped}" if skipped else ""))
-    document = {
-        "format": FORMAT,
-        "source": "Sirsyorrz/deadlockrigs rigdata/*.json idle_pose (by Sirsyorzz, used with "
-                  "permission)",
-        "commit": args.commit,
-        "layout": "bone: [qx, qy, qz, qw, px, py, pz], absolute bone-local, Source units",
-        "presets": presets,
-    }
-    write_asset(document, Path(args.out) if args.out else ASSET)
-    print(f"{len(presets)} presets, {total} bones")
+            raise ValueError(f"{frame['slug']}: {model} is not a sandbox character")
+        bones = idle_bones(frame)
+        skeleton = skeleton_of(frame)
+        if not 0 < len(bones) <= MAX_BONES:
+            raise ValueError(f"{frame['slug']}: {len(bones)} idle bones")
+        preset = {"slug": frame["slug"], "model": model, "clip": frame["clip"],
+                  "bones": bones}
+        attach = derive_attachments(skeleton, _absolute(moved_bones(skeleton, bones)))
+        if attach:
+            preset["attach"] = attach
+        presets.append(preset)
+    return presets
+
+
+def extract(args) -> int:
+    """Rebuild every preset from the game's own stand-idle clips."""
+    pak = _pak(args)
+    document = json.loads(ASSET.read_text(encoding="utf-8"))
+    frames = run_extractor(Path(args.extractor), pak, _asset_rows(document))
+    presets = build_presets(frames)
+    out = {"format": FORMAT, "source": SOURCE, "game_build": game_build(pak),
+           "layout": LAYOUT, "presets": presets}
+    write_asset(out, ASSET)
+    for preset in presets:
+        attach = ", ".join(f"{b} -> {c}" for b, c in preset.get("attach", {}).items())
+        print(f"{preset['slug']}: {preset['clip']}, {len(preset['bones'])} bones"
+              + (f"; {attach}" if attach else ""))
+    print(f"{len(presets)} presets, {sum(len(p['bones']) for p in presets)} bones, "
+          f"{sum(len(p.get('attach', {})) for p in presets)} held accessories")
     return 0
 
 
 def write_asset(document: dict, path: Path) -> None:
     """One preset per block and one bone per line: reviewable, stable diffs."""
     lines = ["{"]
-    for key in ("format", "source", "commit", "layout"):
+    for key in ("format", "source", "game_build", "layout"):
         lines.append(f"  {json.dumps(key)}: {json.dumps(document[key])},")
     lines.append('  "presets": [')
     for p_index, preset in enumerate(document["presets"]):
@@ -484,182 +434,59 @@ def _number(value: float) -> str:
     return text[:-2] if text.endswith(".0") else text
 
 
-# ----- verification against the clip (offline) ---------------------------------
-
-def _glb(path: Path):
-    data = path.read_bytes()
-    _magic, _version, length = struct.unpack_from("<4sII", data, 0)
-    offset, document, binary = 12, None, None
-    while offset < length:
-        size, kind = struct.unpack_from("<II", data, offset)
-        chunk = data[offset + 8:offset + 8 + size]
-        offset += 8 + size
-        if kind == 0x4E4F534A:
-            document = json.loads(chunk)
-        else:
-            binary = chunk
-    return document, binary
-
-
-def _accessor_row(document, binary, accessor, row):
-    acc = document["accessors"][accessor]
-    view = document["bufferViews"][acc["bufferView"]]
-    width = {"VEC3": 3, "VEC4": 4}[acc["type"]]
-    if acc["componentType"] != 5126:
-        raise ValueError("expected float keys")
-    stride = view.get("byteStride", 4 * width)
-    start = view.get("byteOffset", 0) + acc.get("byteOffset", 0) + row * stride
-    return struct.unpack_from(f"<{width}f", binary, start)
-
-
-def clip_frame(skeleton: dict, glb: Path, clip: str, names) -> tuple[str, dict]:
-    """``{name: (q, t)}`` bone-local transforms of a clip's first frame, in
-    Source axes and units, from a Source2Viewer glTF export
-    (``--gltf_export_animations``). Pure game data: no rigdata involved."""
-    document, binary = _glb(glb)
-    clip = clip[5:] if clip.startswith("game_") else clip
-    available = [a.get("name", "") for a in document.get("animations", [])]
-    match = ([n for n in available if n == clip] or
-             [n for n in available if n.endswith("/" + clip)] or
-             [n for n in available if n.split("/")[-1].endswith(clip)])
-    if not match:
-        raise ValueError(f"the export has no {clip} clip")
-    animation = next(a for a in document["animations"] if a.get("name") == match[0])
-    nodes = {node.get("name"): i for i, node in enumerate(document["nodes"])}
-    keyed = {}
-    for channel in animation["channels"]:
-        sampler = animation["samplers"][channel["sampler"]]
-        keyed.setdefault(channel["target"]["node"], {})[channel["target"]["path"]] = \
-            _accessor_row(document, binary, sampler["output"], 0)
-    index = {name: i for i, name in enumerate(skeleton["names"])}
-    out = {}
-    for name in names:
-        node = document["nodes"][nodes[name]]
-        frame = keyed.get(nodes[name], {})
-        q = tuple(frame.get("rotation", node.get("rotation", (0, 0, 0, 1))))
-        t = tuple(v / METRES_PER_UNIT for v in
-                  frame.get("translation", node.get("translation", (0, 0, 0))))
-        bone = index[name]
-        if skeleton["parents"][bone] < 0:
-            # Source2Viewer re-expresses root bones in glTF's Y-up frame:
-            # gltf = G * source, with G read off this bone's bind pose.
-            g = qmul(qnorm(tuple(node.get("rotation", (0, 0, 0, 1)))),
-                     qconj(skeleton["rotations"][bone]))
-            q = qmul(qconj(g), q)
-            t = qrot(qconj(g), t)
-        q = qnorm(q)
-        out[name] = (q if q[3] >= 0 else tuple(-c for c in q), t)
-    return match[0], out
-
-
-def verify(args) -> int:
-    """Compare the converted preset with the clip's first frame. Prints the
-    worst bone errors."""
-    heroes = _heroes(Path(args.heroes))
-    idle = json.loads((Path(args.rigdata) / f"{args.slug}.json").read_text("utf-8"))["idle_pose"]
-    model = heroes[args.slug]["model"].lower()
-    skeleton = dump_skeleton(Path(args.s2v), Path(args.pak), model)
-    bones, _ = convert_bones(skeleton, idle["bones"])
-    try:
-        clip, frame = clip_frame(skeleton, Path(args.clip_glb), idle["clip"], bones)
-    except ValueError as error:
-        print(f"{args.slug}: {error}")
-        return 1
-    worst_q = worst_t = 0.0
-    for name, (q, t) in bones.items():
-        clip_q, clip_t = frame[name]
-        err_q = min(max(abs(a - b) for a, b in zip(q, clip_q)),
-                    max(abs(a + b) for a, b in zip(q, clip_q)))
-        err_t = max(abs(a - b) for a, b in zip(t, clip_t))
-        worst_q, worst_t = max(worst_q, err_q), max(worst_t, err_t)
-    print(f"{args.slug}: {len(bones)} bones vs {clip} frame 0: "
-          f"max quaternion error {worst_q:.2e}, max position error {worst_t:.2e} units")
-    return 0 if worst_q < 1e-4 and worst_t < 1e-2 else 1
+def _write_like(path: Path, text: str) -> None:
+    """``text`` with the line endings ``path`` already uses (LF when new)."""
+    crlf = path.exists() and b"\r\n" in path.read_bytes()
+    path.write_bytes(text.replace("\n", "\r\n" if crlf else "\n").encode("utf-8"))
 
 
 def fixture(args) -> int:
-    """C++ reference data for native/tests: the model's real bind skeleton and
-    the clip's own frame-0 locals for every bone the preset moves."""
-    heroes = _heroes(Path(args.heroes))
-    idle = json.loads((Path(args.rigdata) / f"{args.slug}.json").read_text("utf-8"))["idle_pose"]
-    model = heroes[args.slug]["model"].lower()
-    skeleton = dump_skeleton(Path(args.s2v), Path(args.pak), model)
-    bones, _ = convert_bones(skeleton, idle["bones"])
-    clip, frame = clip_frame(skeleton, Path(args.clip_glb), idle["clip"], sorted(bones))
-    ident = re.sub(r"[^A-Za-z0-9]", "", args.slug.title())
-    lines = [f"// {args.slug}: {model} bind skeleton ({len(skeleton['names'])} bones) and",
-             f"// {clip} frame 0 (bone-local, Source units), read offline from the",
-             "// local pak01_dir.vpk with Source2Viewer (tools/rig_presets.py fixture).",
-             f'constexpr const char* k{ident}Model = "{model}_c";',
-             f"const RefBone k{ident}Bind[] = {{"]
-    for i, name in enumerate(skeleton["names"]):
-        p = skeleton["positions"][i]
-        q = skeleton["rotations"][i]
-        lines.append(f'    {{"{name}", {skeleton["parents"][i]}, '
-                     f'{{{", ".join(_float(round(v, 6)) for v in p)}}}, '
-                     f'{{{", ".join(_float(round(v, 7)) for v in q)}}}, '
-                     f'{_float(round(skeleton["scales"][i], 6))}}},')
-    lines.append("};")
-    lines.append(f"const RefLocal k{ident}Clip[] = {{")
-    for name in sorted(frame):
-        q, t = frame[name]
-        lines.append(f'    {{"{name}", {{{", ".join(_float(round(v, 6)) for v in q)}}}, '
-                     f'{{{", ".join(_float(round(v, 4)) for v in t)}}}}},')
-    lines.append("};")
-    text = "\n".join(lines) + "\n"
-    out = Path(args.out)
-    previous = out.read_text(encoding="utf-8") if out.exists() and args.append else ""
-    out.write_text(previous + text, encoding="utf-8", newline="\n")
-    print(f"{args.slug}: wrote {len(skeleton['names'])} bind bones, {len(frame)} clip bones")
-    return 0
-
-
-def attach(args) -> int:
-    """Re-derive every preset's held accessories from the local game skeletons."""
-    heroes = _heroes(Path(args.heroes))
+    """C++ reference data for native/tests: real bind skeletons and the clips'
+    own frame-0 locals for every bone a preset lists."""
+    pak = _pak(args)
     document = json.loads(ASSET.read_text(encoding="utf-8"))
-    pairs = 0
-    for preset in document["presets"]:
-        skeleton = dump_skeleton(Path(args.s2v), Path(args.pak), preset["model"])
-        found = derive_attachments(skeleton, _absolute(preset["bones"]),
-                                   heroes.get(preset["slug"]))
-        preset.pop("attach", None)
-        if found:
-            preset["attach"] = found
-            pairs += len(found)
-            print(f"{preset['slug']}: " + ", ".join(f"{b} -> {c}" for b, c in found.items()))
-    write_asset(document, ASSET)
-    print(f"{pairs} held accessories over {len(document['presets'])} presets")
-    return 0
-
-
-def bindfixture(args) -> int:
-    """C++ reference data for native/tests: one preset model's real bind skeleton."""
-    document = json.loads(ASSET.read_text(encoding="utf-8"))
-    preset = next((p for p in document["presets"] if p["slug"] == args.slug), None)
-    if preset is None:
-        raise ValueError(f"no preset {args.slug}")
-    model = preset["model"]
-    skeleton = dump_skeleton(Path(args.s2v), Path(args.pak), model)
-    ident = re.sub(r"[^A-Za-z0-9]", "", args.slug.title())
-    lines = [f"// {args.slug}: {model} bind skeleton ({len(skeleton['names'])} bones), read",
-             "// offline from the local pak01_dir.vpk with Source2Viewer",
-             "// (tools/rig_presets.py bindfixture).",
-             f'constexpr const char* k{ident}Model = "{model}_c";',
-             f"const RefBone k{ident}Bind[] = {{"]
-    for i, name in enumerate(skeleton["names"]):
-        p = skeleton["positions"][i]
-        q = skeleton["rotations"][i]
-        lines.append(f'    {{"{name}", {skeleton["parents"][i]}, '
-                     f'{{{", ".join(_float(round(v, 6)) for v in p)}}}, '
-                     f'{{{", ".join(_float(round(v, 7)) for v in q)}}}, '
-                     f'{_float(round(skeleton["scales"][i], 6))}}},')
-    lines.append("};")
-    text = "\n".join(lines) + "\n"
-    out = Path(args.out)
-    previous = out.read_text(encoding="utf-8") if out.exists() and args.append else ""
-    out.write_text(previous + text, encoding="utf-8", newline="\n")
-    print(f"{args.slug}: wrote {len(skeleton['names'])} bind bones")
+    by_slug = {p["slug"]: p for p in document["presets"]}
+    wanted = FIXTURE_CLIPS + FIXTURE_BINDS
+    frames = run_extractor(Path(args.extractor), pak,
+                           [(s, by_slug[s]["model"], [by_slug[s]["clip"]]) for s in wanted])
+    lines = []
+    for frame in frames:
+        slug = frame["slug"]
+        skeleton = skeleton_of(frame)
+        ident = re.sub(r"[^A-Za-z0-9]", "", slug.title())
+        model = frame["model"]
+        with_clip = slug in FIXTURE_CLIPS
+        if with_clip:
+            lines += [f"// {slug}: {model} bind skeleton ({len(skeleton['names'])} bones) and",
+                      f"// {frame['clip']} frame 0 (bone-local, Source units), read offline",
+                      "// from the local pak01_dir.vpk (tools/rig_presets.py fixture)."]
+        else:
+            lines += [f"// {slug}: {model} bind skeleton ({len(skeleton['names'])} bones), read",
+                      "// offline from the local pak01_dir.vpk (tools/rig_presets.py fixture)."]
+        lines += [f'constexpr const char* k{ident}Model = "{model}_c";',
+                  f"const RefBone k{ident}Bind[] = {{"]
+        for i, name in enumerate(skeleton["names"]):
+            p = skeleton["positions"][i]
+            q = skeleton["rotations"][i]
+            lines.append(f'    {{"{name}", {skeleton["parents"][i]}, '
+                         f'{{{", ".join(_float(round(v, 6)) for v in p)}}}, '
+                         f'{{{", ".join(_float(round(v, 7)) for v in q)}}}, '
+                         f'{_float(round(skeleton["scales"][i], 6))}}},')
+        lines.append("};")
+        if with_clip:
+            listed = set(by_slug[slug]["bones"])
+            skeleton, posed, _ = posed_locals(frame)
+            full = {name: (qcanon(posed[i][0]), posed[i][1])
+                    for i, name in enumerate(skeleton["names"])}
+            lines.append(f"const RefLocal k{ident}Clip[] = {{")
+            for name in sorted(listed):
+                q, t = full[name]
+                lines.append(f'    {{"{name}", {{{", ".join(_float(round(v, 6)) for v in q)}}}, '
+                             f'{{{", ".join(_float(round(v, 4)) for v in t)}}}}},')
+            lines.append("};")
+        print(f"{slug}: wrote {len(skeleton['names'])} bind bones"
+              + (f" and {len(by_slug[slug]['bones'])} clip bones" if with_clip else ""))
+    _write_like(REFERENCE, "\n".join(lines) + "\n")
     return 0
 
 
@@ -685,8 +512,8 @@ def render_header(document: dict) -> str:
     lines = [
         "#pragma once",
         "// Generated by tools/rig_presets.py from assets/rig_presets/idle_poses.json.",
-        "// Do not edit by hand. Idle poses: Sirsyorrz/deadlockrigs rigdata (Sirsyorzz),",
-        "// used with permission; see CREDITS.md.",
+        "// Do not edit by hand. Idle poses: frame 0 of each model's own stand-idle",
+        "// clip, extracted offline from Deadlock's pak01_dir.vpk.",
         "#include \"dolly_rig_pose.hpp\"",
         "",
         "namespace dolly::rig::generated {",
@@ -753,8 +580,7 @@ def render_python_models(document: dict, source: str) -> str:
     return source[:begin] + "\n".join(block) + "\n" + source[end:]
 
 
-def header(args) -> int:
-    document = json.loads(ASSET.read_text(encoding="utf-8"))
+def check_document(document: dict) -> None:
     if document.get("format") != FORMAT:
         raise ValueError("unknown idle preset format")
     for preset in document["presets"]:
@@ -762,6 +588,11 @@ def header(args) -> int:
             if not isinstance(bone, str) or not isinstance(carrier, str) or bone == carrier \
                     or len(bone) > MAX_NAME or len(carrier) > MAX_NAME:
                 raise ValueError(f"{preset['slug']}: bad attachment {bone} -> {carrier}")
+
+
+def header(args) -> int:
+    document = json.loads(ASSET.read_text(encoding="utf-8"))
+    check_document(document)
     text = render_header(document)
     py_source = PY_MODELS.read_text(encoding="utf-8")
     py_text = render_python_models(document, py_source)
@@ -775,7 +606,7 @@ def header(args) -> int:
             return 1
         print("idle preset header is current")
         return 0
-    HEADER.write_text(text, encoding="utf-8", newline="\n")
+    _write_like(HEADER, text)
     if py_text != py_source:
         PY_MODELS.write_text(py_text, encoding="utf-8", newline="\n")
     print(f"wrote {HEADER.relative_to(ROOT)} and the {PY_MODELS.relative_to(ROOT)} model list")
@@ -785,33 +616,14 @@ def header(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("convert", "verify", "fixture"):
+    for name in ("extract", "fixture"):
         command = sub.add_parser(name)
-        command.add_argument("--rigdata", required=True)
-        command.add_argument("--heroes", required=True)
-        command.add_argument("--pak", required=True)
-        command.add_argument("--s2v", required=True)
-    sub.choices["convert"].add_argument("--commit", default="")
-    sub.choices["convert"].add_argument("--out")
-    for name in ("verify", "fixture"):
-        sub.choices[name].add_argument("--slug", required=True)
-        sub.choices[name].add_argument("--clip-glb", required=True)
-    sub.choices["fixture"].add_argument("--out", required=True)
-    sub.choices["fixture"].add_argument("--append", action="store_true")
-    command = sub.add_parser("attach")
-    command.add_argument("--heroes", required=True)
-    command.add_argument("--pak", required=True)
-    command.add_argument("--s2v", required=True)
-    command = sub.add_parser("bindfixture")
-    command.add_argument("--pak", required=True)
-    command.add_argument("--s2v", required=True)
-    command.add_argument("--slug", required=True)
-    command.add_argument("--out", required=True)
-    command.add_argument("--append", action="store_true")
+        command.add_argument("--pak", help="pak01_dir.vpk (default: DOLLY_DEADLOCK_PAK or "
+                                           "the Steam library path)")
+        command.add_argument("--extractor", default=str(EXTRACTOR))
     sub.add_parser("header").add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
-    commands = {"convert": convert, "verify": verify, "fixture": fixture, "attach": attach,
-                "bindfixture": bindfixture, "header": header}
+    commands = {"extract": extract, "fixture": fixture, "header": header}
     return commands[args.command](args)
 
 

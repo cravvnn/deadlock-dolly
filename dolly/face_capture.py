@@ -32,7 +32,7 @@ import socket
 import struct
 import threading
 import time
-from typing import Callable
+from typing import Any, Callable
 import weakref
 
 from . import anim_timeline, rig_pose
@@ -150,7 +150,18 @@ ARKIT_HEAD_AND_EYES: tuple[str, ...] = (
     "rightEyeRoll",
 )
 
-_ARKIT_LOOKUP: dict[str, str] = {name.casefold(): name for name in (*ARKIT_52, *ARKIT_HEAD_AND_EYES)}
+# 3D head translation in camera space (centimeters): +X right, +Y up, +Z toward camera.
+ARKIT_HEAD_TRANSLATION: tuple[str, ...] = (
+    "headX",
+    "headY",
+    "headZ",
+)
+
+HEAD_XYZ_MODES: tuple[str, ...] = ("lean", "root", "both")
+
+_ARKIT_LOOKUP: dict[str, str] = {
+    name.casefold(): name for name in (*ARKIT_52, *ARKIT_HEAD_AND_EYES, *ARKIT_HEAD_TRANSLATION)
+}
 
 # Deadlock's 24 native FACS morph controllers (native/src/dolly_rig_morphs.cpp).
 FACS_24: tuple[tuple[str, bool], ...] = (
@@ -479,6 +490,16 @@ def parse_livelink_osc_messages(
                 head_eyes["headRoll"] = nums[2]
                 continue
 
+        # Head translation triplet: /HT or /headTranslate (x, y, z in centimeters)
+        if leaf_low in ("ht", "headtranslate", "headtranslation", "headpos", "headposition") and len(args) >= 3:
+            nums = [float(a) for a in args[:3]
+                    if isinstance(a, (int, float)) and not isinstance(a, bool)]
+            if len(nums) == 3 and all(math.isfinite(v) for v in nums):
+                head_eyes["headX"] = _clamp(nums[0], -200.0, 200.0)
+                head_eyes["headY"] = _clamp(nums[1], -200.0, 200.0)
+                head_eyes["headZ"] = _clamp(nums[2], -300.0, 300.0)
+                continue
+
         # Packed 52 or 61 float vector: /LiveLink, /ARKit, /blendshapes, /face
         # Unreal Live Link Face tail angles are radians; convert explicitly to degrees.
         if leaf_low in ("livelink", "arkit", "blendshapes", "face"):
@@ -493,13 +514,15 @@ def parse_livelink_osc_messages(
                             head_eyes[name] = math.degrees(val)
                 continue
 
-        # Single named channel (e.g. /jawOpen, /blendshape/eyeBlinkLeft, /headYaw in radians)
+        # Single named channel (e.g. /jawOpen, /blendshape/eyeBlinkLeft, /headYaw in radians, /headX in cm)
         canonical = _ARKIT_LOOKUP.get(leaf_low)
         if canonical is not None:
             numeric = next((float(a) for a in args if isinstance(a, (int, float)) and not isinstance(a, bool)), None)
             if numeric is not None and math.isfinite(numeric):
                 if canonical in ARKIT_HEAD_AND_EYES:
                     head_eyes[canonical] = math.degrees(numeric)
+                elif canonical in ARKIT_HEAD_TRANSLATION:
+                    head_eyes[canonical] = _clamp(numeric, -300.0, 300.0)
                 else:
                     blendshapes[canonical] = _clamp01(numeric)
 
@@ -602,24 +625,36 @@ def arkit_to_rig_pose(
     gain: float = 1.0,
     head_gain: float = 1.0,
     eye_gain: float = 1.0,
+    head_xyz_gain: float = 1.0,
     drive_head: bool = True,
+    drive_head_xyz: bool = True,
+    head_xyz_mode: str = "lean",
     drive_eyes: bool = True,
     drive_morphs: bool = True,
     deadzone: float = 0.02,
-) -> dict[str, dict[str, float | int]]:
-    """Map Apple ARKit 52 + head/eye angles (in degrees) onto a Deadlock Dolly ``rig_pose`` patch.
+) -> dict[str, Any]:
+    """Map Apple ARKit 52 + 6-DoF head/eye pose onto a Deadlock Dolly ``rig_pose`` patch.
 
     The returned dict contains ``controls``, ``face``, ``face_expr`` and (with
     ``drive_morphs``) ``face_lr`` sub-dicts clamped strictly to
-    ``rig_pose.CONTROL_RANGES`` and ``rig_pose.DETAIL_RANGES``. ``face_lr``
-    carries half the left-minus-right difference of the sided shapes, so
-    native ``face_channels`` rebuilds each side exactly (symmetric + delta on
-    the left, symmetric - delta on the right).
+    ``rig_pose.CONTROL_RANGES`` and ``rig_pose.DETAIL_RANGES``, plus optional
+    ``root_pos`` when 6-DoF head translation drives root translation.
+
+    ``head_xyz_mode`` controls how calibrated 3D head movement ``(headX, headY, headZ)``
+    in centimeters reacts on the character:
+      * ``"lean"`` (default): natural upper-body lean via ``spine_bend`` (forward/back)
+        and ``spine_lean`` (side-to-side), keeping feet planted.
+      * ``"root"``: direct 6-DoF skeleton translation via ``root_pos`` ``[x, y, z]``.
+      * ``"both"``: blended upper-body lean + subtle ``root_pos`` shift.
     """
     he = head_eyes or {}
     g = max(0.0, min(2.5, float(gain)))
     hg = max(0.0, min(2.0, float(head_gain)))
     eg = max(0.0, min(2.0, float(eye_gain)))
+    xyz_g = max(0.0, min(2.5, float(head_xyz_gain)))
+    xyz_mode = str(head_xyz_mode or "lean").strip().lower()
+    if xyz_mode not in HEAD_XYZ_MODES:
+        xyz_mode = "lean"
     dz = max(0.0, min(0.25, float(deadzone)))
 
     def _b(name: str) -> float:
@@ -636,14 +671,52 @@ def arkit_to_rig_pose(
     face: dict[str, int] = {}
     face_expr: dict[str, int] = {}
     face_lr: dict[str, int] = {}
+    root_pos: list[float] | None = None
 
-    if drive_head and ("headYaw" in he or "headPitch" in he):
+    if drive_head and ("headYaw" in he or "headPitch" in he or "headRoll" in he):
         yaw_deg = float(he.get("headYaw", 0.0)) * hg
         pitch_deg = float(he.get("headPitch", 0.0)) * hg
         lo_y, hi_y = rig_pose.CONTROL_RANGES["head_yaw"]
         lo_p, hi_p = rig_pose.CONTROL_RANGES["head_pitch"]
         controls["head_yaw"] = round(_clamp(yaw_deg, lo_y, hi_y), 2)
         controls["head_pitch"] = round(_clamp(pitch_deg, lo_p, hi_p), 2)
+        if "headRoll" in he:
+            roll_deg = float(he.get("headRoll", 0.0)) * hg
+            lo_r, hi_r = rig_pose.CONTROL_RANGES["head_roll"]
+            controls["head_roll"] = round(_clamp(roll_deg, lo_r, hi_r), 2)
+
+    if drive_head and drive_head_xyz and any(k in he for k in ARKIT_HEAD_TRANSLATION):
+        dx_cm = float(he.get("headX", 0.0))
+        dy_cm = float(he.get("headY", 0.0))
+        dz_cm = float(he.get("headZ", 0.0))
+        # Apply a small positional deadzone (~0.4 cm) so resting noise stays still.
+        def _xyz_dz(val: float) -> float:
+            if not math.isfinite(val) or abs(val) < 0.4:
+                return 0.0
+            return val - math.copysign(0.4, val)
+
+        dx_cm = _xyz_dz(dx_cm)
+        dy_cm = _xyz_dz(dy_cm)
+        dz_cm = _xyz_dz(dz_cm)
+
+        if xyz_mode in ("lean", "both"):
+            lean_scale = 0.65 if xyz_mode == "both" else 1.0
+            # +dz_cm (leaning toward camera) -> forward spine_bend (+Y); +dx_cm -> spine_lean (+X).
+            bend = (dz_cm * 1.4 - dy_cm * 0.35) * xyz_g * lean_scale
+            lean = dx_cm * 1.3 * xyz_g * lean_scale
+            lo_b, hi_b = rig_pose.CONTROL_RANGES["spine_bend"]
+            lo_l, hi_l = rig_pose.CONTROL_RANGES["spine_lean"]
+            controls["spine_bend"] = round(_clamp(bend, max(lo_b, -30.0), min(hi_b, 42.0)), 2)
+            controls["spine_lean"] = round(_clamp(lean, max(lo_l, -28.0), min(hi_l, 28.0)), 2)
+
+        if xyz_mode in ("root", "both"):
+            root_scale = 0.6 if xyz_mode == "both" else 1.0
+            # 1 cm ~= 0.3937 Source units; Source model axes: +X forward, +Y left, +Z up.
+            cm_to_u = 0.3937 * xyz_g * root_scale
+            rx = round(_clamp(dz_cm * cm_to_u, -48.0, 48.0), 3)
+            ry = round(_clamp(-dx_cm * cm_to_u, -48.0, 48.0), 3)
+            rz = round(_clamp(dy_cm * cm_to_u, -36.0, 36.0), 3)
+            root_pos = [rx, ry, rz]
 
     if drive_eyes:
         # Combine eye look blendshapes (left/right average) or explicit eye angles (degrees).
@@ -714,7 +787,12 @@ def arkit_to_rig_pose(
             0.5 * (_b("mouthLowerDownLeft") + _b("mouthLowerDownRight"))
             - _b("mouthShrugLower")) * 100.0 * g)
 
-    return {"controls": controls, "face": face, "face_expr": face_expr, "face_lr": face_lr}
+    result: dict[str, Any] = {
+        "controls": controls, "face": face, "face_expr": face_expr, "face_lr": face_lr,
+    }
+    if root_pos is not None:
+        result["root_pos"] = root_pos
+    return result
 
 
 def face_asymmetry(patch: dict | None) -> dict[str, tuple[int, int]]:
@@ -737,15 +815,22 @@ def face_asymmetry(patch: dict | None) -> dict[str, tuple[int, int]]:
     return result
 
 
-def _pose_patch_vector(patch: dict[str, dict[str, float | int]]) -> tuple[float, ...]:
+def _pose_patch_vector(patch: dict[str, Any]) -> tuple[float, ...]:
     """Flatten a ``rig_pose`` face patch to a numeric vector for RDP decimation."""
     controls = patch.get("controls") or {}
     face = patch.get("face") or {}
     expr = patch.get("face_expr") or {}
     lr = patch.get("face_lr") or {}
+    rpos = patch.get("root_pos") or (0.0, 0.0, 0.0)
     return (
         float(controls.get("head_yaw", 0.0)),
         float(controls.get("head_pitch", 0.0)),
+        float(controls.get("head_roll", 0.0)),
+        float(controls.get("spine_bend", 0.0)),
+        float(controls.get("spine_lean", 0.0)),
+        float(rpos[0]) if len(rpos) >= 3 else 0.0,
+        float(rpos[1]) if len(rpos) >= 3 else 0.0,
+        float(rpos[2]) if len(rpos) >= 3 else 0.0,
         float(face.get("eye_yaw", 0.0)),
         float(face.get("eye_pitch", 0.0)),
         float(face.get("blink", 0.0)),
@@ -820,9 +905,10 @@ def decimate_face_frames(
     return filtered
 
 
-# The layers a facial take owns: the head turn and every face detail group.
+# The layers a facial take owns: head rotation, optional upper-body lean, and face detail groups.
 FACE_TAKE_GROUPS = ("face", "face_expr", "face_lr")
-FACE_TAKE_CONTROLS = ("head_yaw", "head_pitch")
+FACE_ONLY_CONTROLS = ("head_yaw", "head_pitch", "head_roll")
+FACE_TAKE_CONTROLS = ("head_yaw", "head_pitch", "head_roll", "spine_bend", "spine_lean")
 
 
 def _is_face_only_key(key: dict) -> bool:
@@ -835,7 +921,7 @@ def _is_face_only_key(key: dict) -> bool:
             continue
         if layer in FACE_TAKE_GROUPS:
             continue
-        if layer == "controls" and set(value) <= set(FACE_TAKE_CONTROLS):
+        if layer == "controls" and set(value) <= set(FACE_ONLY_CONTROLS):
             continue
         return False
     return True
@@ -852,8 +938,8 @@ def _sample_face_patch(take: list[tuple[float, dict]], t: float) -> dict:
         if t0 <= t <= t1:
             break
     u = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
-    result: dict[str, dict] = {}
-    for group in set(a) | set(b):
+    result: dict[str, Any] = {}
+    for group in (set(a) | set(b)) - {"root_pos"}:
         block_a, block_b = a.get(group) or {}, b.get(group) or {}
         block = {}
         for name in set(block_a) | set(block_b):
@@ -868,11 +954,17 @@ def _sample_face_patch(take: list[tuple[float, dict]], t: float) -> dict:
                 lo, hi = rig_pose.DETAIL_RANGES[name]
                 block[name] = int(round(_clamp(value, float(lo), float(hi))))
         result[group] = block
+    if "root_pos" in a or "root_pos" in b:
+        ra = a.get("root_pos") or [0.0, 0.0, 0.0]
+        rb = b.get("root_pos") or [0.0, 0.0, 0.0]
+        result["root_pos"] = [
+            round(float(ra[i]) + (float(rb[i]) - float(ra[i])) * u, 3) for i in range(3)
+        ]
     return result
 
 
 def _merge_face_patch(pose: dict, patch: dict) -> dict:
-    """``pose`` with only the take's head turn and face groups replaced."""
+    """``pose`` with only the take's head/lean controls, optional root_pos, and face groups replaced."""
     merged = dict(pose or {})
     for group in ("controls", *FACE_TAKE_GROUPS):
         if not patch.get(group):
@@ -887,6 +979,8 @@ def _merge_face_patch(pose: dict, patch: dict) -> dict:
         else:
             existing.update(patch[group])
         merged[group] = existing
+    if patch.get("root_pos") is not None:
+        merged["root_pos"] = list(patch["root_pos"])
     return merged
 
 
@@ -982,10 +1076,14 @@ class FaceCaptureConfig:
     gain: float = 1.0
     head_gain: float = 1.0
     eye_gain: float = 1.0
+    head_xyz_gain: float = 1.0
     deadzone: float = 0.02
     drive_head: bool = True
+    drive_head_xyz: bool = True
+    head_xyz_mode: str = "lean"
     drive_eyes: bool = True
     drive_morphs: bool = True
+    mirror: bool = True
 
 
 @dataclass
@@ -1100,6 +1198,15 @@ class LiveLinkFaceReceiver:
             self._recorded_samples = []
             return samples
 
+    def head_xyz_cm(self) -> tuple[float, float, float]:
+        """Calibrated, smoothed 3D head delta (x, y, z) in centimeters."""
+        with self._lock:
+            return (
+                float(self._smoothed_head_eyes.get("headX", 0.0)),
+                float(self._smoothed_head_eyes.get("headY", 0.0)),
+                float(self._smoothed_head_eyes.get("headZ", 0.0)),
+            )
+
     def snapshot(self) -> tuple[dict, dict, FaceCaptureStats]:
         with self._lock:
             return (
@@ -1136,6 +1243,9 @@ class LiveLinkFaceReceiver:
                     self._filters[name] = flt
                 self._smoothed_blendshapes[name] = _clamp01(flt.filter(zeroed, ts))
             for name, val in raw_he.items():
+                if name in ARKIT_HEAD_TRANSLATION and name not in self._neutral_head_eyes:
+                    # Auto-anchor 3D head XYZ origin on the first sample so resting position starts at 0.
+                    self._neutral_head_eyes[name] = val
                 zeroed = val - self._neutral_head_eyes.get(name, 0.0)
                 flt = self._filters.get(name)
                 if flt is None:
@@ -1149,7 +1259,10 @@ class LiveLinkFaceReceiver:
                 gain=self.config.gain,
                 head_gain=self.config.head_gain,
                 eye_gain=self.config.eye_gain,
+                head_xyz_gain=self.config.head_xyz_gain,
                 drive_head=self.config.drive_head,
+                drive_head_xyz=self.config.drive_head_xyz,
+                head_xyz_mode=self.config.head_xyz_mode,
                 drive_eyes=self.config.drive_eyes,
                 drive_morphs=self.config.drive_morphs,
                 deadzone=self.config.deadzone,

@@ -166,6 +166,8 @@ enum class Control : std::uint8_t {
     LegStrideR,
     KneeL,
     KneeR,
+    HeadRoll,
+    SpineLean,
     Count
 };
 inline constexpr std::size_t kControlCount = std::size_t(Control::Count);

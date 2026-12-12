@@ -24,6 +24,7 @@ import urllib.request
 import zipfile
 
 from .runtime import resource_root
+from .tls import default_ssl_context
 
 LOG = logging.getLogger("dolly")
 
@@ -139,7 +140,7 @@ def _download(archive: Path, progress) -> None:
         headers={"User-Agent": "Deadlock-Dolly/audio-helper",
                  "Accept": "application/octet-stream"})
     received = 0
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=60, context=default_ssl_context()) as response:
         final = urllib.parse.urlparse(response.geturl())
         if final.scheme != "https" or final.hostname not in _ALLOWED_HOSTS:
             raise RuntimeError("The reconstructed-audio helper download used an unexpected host.")

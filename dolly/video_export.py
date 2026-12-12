@@ -15,10 +15,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 
-from . import encoder_select, player_layer, shutter
+from . import encoder_select, file_ops, player_layer, shutter
 from .console import ConsoleTimeout
 from .ffmpeg_run import last_line, remove_partial, run_ffmpeg, scaled_timeout
 from .runtime import external_program_environment
@@ -256,6 +257,123 @@ def default_video_path(shot_name: str, directory: Path | None = None, *, now: da
     return candidate
 
 
+def templated_video_path(
+    template: str,
+    directory: Path | None = None,
+    *,
+    shot_name: str = "Untitled",
+    demo_name: str = "",
+    match_id: str = "",
+    hero_name: str = "",
+    tick: int = 0,
+    pass_name: str = "color",
+    resolution: str = "",
+    fps: int = 60,
+    suffix: str = ".mp4",
+    now: datetime | None = None,
+) -> Path:
+    """Resolve an allowlisted output path template safely inside ``directory``."""
+    if directory is None:
+        videos = Path.home() / "Videos"
+        directory = videos if videos.is_dir() else Path.home()
+    stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
+    clean_demo = Path(demo_name).stem if demo_name else ""
+    resolved_match = str(match_id or "").strip()
+    if not resolved_match and clean_demo:
+        m = re.search(r"(\d{6,})", clean_demo)
+        if m:
+            resolved_match = m.group(1)
+    context = {
+        "demo": clean_demo or "stage",
+        "match": resolved_match or "nomatch",
+        "shot": shot_name or "shot",
+        "hero": hero_name or "camera",
+        "tick": str(max(0, int(tick or 0))),
+        "pass": pass_name or "color",
+        "res": resolution or "native",
+        "fps": str(int(fps or 60)),
+        "date": stamp,
+    }
+    return file_ops.resolve_output_template(template, directory, context, suffix=suffix, auto_take=True)
+
+
+def finalize_take_sidecar(
+    output_path: str | Path,
+    *,
+    folder: str | Path | None = None,
+    keep_timing_sidecar: bool = False,
+    project=None,
+    save_project_copy: bool = False,
+) -> dict[str, Path | None]:
+    """Finalize export timing sidecars and optional reloadable shot copy after post-processing.
+
+    Runs only after internal consumers (fixed-step movie audio, layer matte
+    combiner, and take audit) have finished reading the native ``.shot.json``:
+      * When ``keep_timing_sidecar`` is False (default), removes bare
+        ``shot.json`` / ``<video>.shot.json`` so users never mistake the NLE
+        timing sidecar for a reloadable Dolly project.
+      * When ``keep_timing_sidecar`` is True, moves the timing sidecar cleanly
+        to ``metadata/<stem>_timing.json``.
+      * When ``save_project_copy`` is True and ``project`` is provided, writes
+        a reloadable ``.dolly.json`` project into ``project/<stem>.dolly.json``
+        (for take folders) or beside the exported video.
+    """
+    video = Path(output_path)
+    root = Path(folder) if folder is not None else video.parent
+    is_take_folder = folder is not None and Path(folder).is_dir()
+    stem = file_ops.sanitize_path_segment(video.stem, fallback="take", max_len=80)
+
+    candidates = []
+    if is_take_folder:
+        candidates.append(root / "shot.json")
+    candidates.append(Path(str(video) + ".shot.json"))
+
+    timing_dest: Path | None = None
+    for sidecar in candidates:
+        if not sidecar.is_file() or not file_ops._plain_path(sidecar):
+            continue
+        try:
+            if keep_timing_sidecar and timing_dest is None:
+                meta_dir = root / "metadata"
+                meta_dir.mkdir(parents=True, exist_ok=True)
+                target = meta_dir / f"{stem}_timing.json"
+                file_ops.replace_retrying(sidecar, target)
+                timing_dest = target
+            else:
+                sidecar.unlink()
+        except OSError as exc:
+            LOG.warning("Could not finalize timing sidecar %s: %s", sidecar, exc)
+
+    if is_take_folder:
+        for layer in ("world", "players", "effects", "sky"):
+            layer_sidecar = root / layer / "shot.json"
+            if not layer_sidecar.is_file() or not file_ops._plain_path(layer_sidecar):
+                continue
+            try:
+                if keep_timing_sidecar:
+                    meta_dir = root / "metadata"
+                    meta_dir.mkdir(parents=True, exist_ok=True)
+                    file_ops.replace_retrying(layer_sidecar, meta_dir / f"{stem}_{layer}_timing.json")
+                else:
+                    layer_sidecar.unlink()
+            except OSError as exc:
+                LOG.warning("Could not finalize layer timing sidecar %s: %s", layer_sidecar, exc)
+
+    project_dest: Path | None = None
+    if save_project_copy and project is not None:
+        try:
+            proj_dir = (root / "project") if is_take_folder else root
+            proj_dir.mkdir(parents=True, exist_ok=True)
+            proj_name = file_ops.suggest_shot_filename(stem, pack=False)
+            proj_path = proj_dir / proj_name
+            project.save(proj_path)
+            project_dest = proj_path
+        except Exception as exc:  # noqa: BLE001 - best-effort companion copy must never fail a render
+            LOG.warning("Could not save reloadable shot project beside export: %s", exc)
+
+    return {"timing_sidecar": timing_dest, "project_copy": project_dest}
+
+
 # Windows MAX_PATH: a file path holds at most 259 characters and a new folder
 # 247 (CreateDirectoryW keeps 12 for an 8.3 name). The game's recorder and
 # Dolly's own take-folder writes use plain paths, not \\?\ long paths.
@@ -356,6 +474,11 @@ class VideoOptions:
     # The slowest speed of the take for the engine-rate cap: a speed curve's
     # minimum (B-10, shutter.min_speed); 0 uses Export speed.
     shutter_min_speed: float = 0.0
+    # Opt-in NLE timing sidecar (metadata/<take>_timing.json); off by default so
+    # users do not mistake bare shot.json for a reloadable Dolly project.
+    write_timing_sidecar: bool = False
+    # Opt-in reloadable .dolly.json project copy saved beside the finished render.
+    save_project_copy: bool = False
 
     @property
     def shutter_plan(self) -> shutter.Plan:
@@ -621,9 +744,13 @@ def mux_anim_audio(video, audio_track, *, ffmpeg: "Path | None" = None,
                    duration_s: "float | None" = None) -> bool:
     """Add the opted-in Anim audio track to ``video`` in place.
 
-    Writes a sibling temporary file and replaces the video only after FFmpeg
-    succeeded, so a failure never touches the finished export. Returns True
-    when the video now carries the track; failures are logged, not raised.
+    When multi-bus clips, stem export, or music auto-ducking are enabled on
+    ``audio_track``, renders 48 kHz isolated stems (when requested) and a
+    sidechain-ducked master WAV through :func:`dolly.movie_audio.export_audio_stems`
+    before muxing into ``video``. Writes a sibling temporary file and replaces
+    the video only after FFmpeg succeeded, so a failure never touches the
+    finished export. Returns True when the video now carries the track;
+    failures are logged, not raised.
     """
     from . import anim_audio
 
@@ -639,6 +766,63 @@ def mux_anim_audio(video, audio_track, *, ffmpeg: "Path | None" = None,
     if exe is None:
         LOG.warning("Anim audio was not added: FFmpeg is unavailable.")
         return False
+
+    validated = anim_audio.validate(audio_track)
+    if validated and anim_audio.has_multibus_features(validated):
+        from . import movie_audio
+        effective_dur = float(duration_s or 0.0)
+        if effective_dur <= 0.0:
+            clips = anim_audio.all_clips(validated, include_muted=False)
+            effective_dur = max(
+                (max(0.0, float(c["start_s"])) + max(0.1, float(c["duration_s"] or 1.0)) for c in clips),
+                default=1.0,
+            )
+        write_stems = bool(validated.get("export_stems", False))
+        try:
+            stem_dir = video.parent if write_stems else Path(tempfile.mkdtemp(prefix=".dolly-mix-", dir=video.parent))
+            try:
+                stem_res = movie_audio.export_audio_stems(
+                    validated, stem_dir, video.stem,
+                    duration_s=effective_dur,
+                    ffmpeg=exe,
+                    write_stems=write_stems,
+                )
+                if not validated["include_in_export"] or stem_res.master_wav is None:
+                    return bool(stem_res.stems)
+                mux_track = {
+                    "path": str(stem_res.master_wav),
+                    "name": stem_res.master_wav.name,
+                    "offset_s": 0.0,
+                    "gain_db": 0.0,
+                    "include_in_export": True,
+                    "muted": False,
+                }
+                target = video.with_name(f".{video.stem}.anim-audio-{os.getpid()}{video.suffix}")
+                command = build_anim_audio_mux_args(
+                    video, mux_track, target, duration_s=duration_s,
+                    ffmpeg=exe, video_audio_streams=_count_audio_streams(exe, video),
+                )
+                if not command:
+                    return bool(stem_res.stems)
+                with external_program_environment() as environment:
+                    result = run_ffmpeg(command, timeout=scaled_timeout(120.0, 2.0, duration_s or 0.0),
+                                        env=environment, partial=target,
+                                        timeout_message="FFmpeg timed out adding the Anim audio mix")
+                if result.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+                    LOG.warning("Anim audio mix was not added: %s", last_line(result))
+                    remove_partial(target)
+                    return False
+                os.replace(target, video)
+                LOG.info("Multi-bus Anim audio added to %s (stems=%d, auto_duck=%s)",
+                         video, len(stem_res.stems), stem_res.auto_duck_applied)
+                return True
+            finally:
+                if not write_stems:
+                    shutil.rmtree(stem_dir, ignore_errors=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            LOG.warning("Multi-bus Anim audio failed; the exported video is unchanged: %s", exc)
+            return False
+
     target = video.with_name(f".{video.stem}.anim-audio-{os.getpid()}{video.suffix}")
     command = build_anim_audio_mux_args(video, audio_track, target, duration_s=duration_s,
                                         ffmpeg=exe,

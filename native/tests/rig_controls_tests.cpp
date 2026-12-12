@@ -857,7 +857,8 @@ void test_face_archetypes() {
         for (int p = 1; p < int(FacePreset::Count); ++p)
             require(face_preset_supported(FacePreset(p), rig.features),
                     std::string("full FACS supports ") + kFacePresetLabels[p]);
-        require(rig.face.calibration.max_yaw_in == 22.0f && rig.face.calibration.jaw_max_deg == 22.0f,
+        require(rig.face.calibration.max_yaw_in == FaceCalibration{}.max_yaw_in &&
+                    rig.face.calibration.jaw_max_deg == 22.0f,
                 "full FACS: Abrams' calibration rides along");
         const std::uint32_t mask = detail_mask(rig.features);
         for (Detail d : {Detail::FacePreset, Detail::ExprStrength, Detail::Squint, Detail::Sneer,
@@ -993,16 +994,15 @@ void test_face_archetypes() {
         // Lash's stock jaw_0 and eyes have zero mesh skin weights -> hidden.
         const ExpressionRig lash = h.rig("models/heroes_wip/lash/lash.vmdl_c");
         require(lash.features == 0, "Lash: unweighted jaw and eyes stay hidden");
-        require(lash.face.calibration.max_pitch_up == 10.0f && lash.face.calibration.max_yaw_in == 15.0f &&
+        require(!lash.face.calibration.bone_jaw && !lash.face.calibration.bone_eyes &&
                     lash.face.calibration.jaw_max_deg == 20.0f,
-                "Lash: u10 d10 i15 o15, jaw 20");
+                "Lash: unweighted jaw/eyes, jaw 20");
         // Mina's eyes skin, jaw_0 does not.
         const ExpressionRig mina = h.rig("MODELS\\HEROES_WIP\\VAMPIREBAT\\vampirebat.vmdl");
         require(mina.features == kFeatureEyes, "Mina: eyes only (unweighted jaw_0 hidden)");
-        require(mina.face.calibration.max_pitch_up == 10.0f &&
-                    mina.face.calibration.max_pitch_down == 14.0f &&
-                    mina.face.calibration.max_yaw_out == 18.0f,
-                "Mina: u10 d14 i18 o18 (any case, backslashes, no _c)");
+        require(!mina.face.calibration.bone_jaw && mina.face.calibration.bone_eyes &&
+                    mina.face.calibration.jaw_max_deg == 22.0f,
+                "Mina: unweighted jaw, skinned eyes (any case, backslashes, no _c)");
         // Rem's jaw_0 is unweighted: without morphs (e.g. Chrome Hearts) no dead
         // Jaw or Jaw side sliders are offered.
         const ExpressionRig rem = h.rig("models/heroes_wip/familiar/familiar_wip.vmdl_c");
@@ -1070,9 +1070,9 @@ void test_face_archetypes() {
         const ExpressionRig geist = h.rig("models/heroes_wip/geist/geist.vmdl_c");
         require(geist.features == kFeatureEyes, "Geist: eyes only");
         require(!has_face_presets(geist.features), "Geist: no presets");
-        require(geist.face.calibration.max_pitch_up == 12.0f &&
+        require(geist.face.calibration.max_pitch_up == FaceCalibration{}.max_pitch_up &&
                     geist.face.calibration.jaw_max_deg == FaceCalibration{}.jaw_max_deg,
-                "Geist: u12, the default jaw");
+                "Geist: uniform eye limits and default jaw");
     }
     // Mid-boss: "eyelid_0_L" / "eyelid_0_R" read as upper lids.
     {
@@ -1110,8 +1110,9 @@ void test_face_archetypes() {
                 "unknown models keep the defaults");
         const FaceCalibration abrams = face_calibration("models/heroes_wip/abrams/abrams.vmdl_c");
         const FaceCalibration lash = face_calibration("models/heroes_wip/lash/lash.vmdl");
-        require(abrams.max_yaw_out == 22.0f && abrams.lid_track_up == 0.15f &&
-                    abrams.lid_track_down == 0.30f && lash.max_yaw_out == 15.0f &&
+        require(abrams.max_yaw_out == def.max_yaw_out && abrams.lid_track_up == 0.15f &&
+                    abrams.lid_track_down == 0.30f && abrams.jaw_max_deg == 22.0f &&
+                    !lash.bone_jaw && !lash.bone_eyes && lash.jaw_max_deg == 20.0f &&
                     face_calibration("models/heroes_wip/ivy/ivy.vmdl_c").jaw_max_deg == 28.0f &&
                     face_calibration("models/heroes_staging/tengu/tengu_v2/tengu.vmdl_c").jaw_max_deg == 28.0f &&
                     face_calibration("models/heroes_wip/ratking/ratking.vmdl_c").jaw_max_deg == 20.0f,
@@ -1119,11 +1120,14 @@ void test_face_archetypes() {
     }
 }
 
-// The fixture's per-hero limits steer Look at camera: Lash's eyes stop
-// sooner than the default.
+// Calibrated eye limits steer Look at camera: narrower limits stop sooner
+// than the default.
 void test_calibrated_look() {
     Fixture f;
-    f.rig.face.calibration = face_calibration("models/heroes_wip/lash/lash.vmdl_c");
+    f.rig.face.calibration.max_yaw_in = 15.0f;
+    f.rig.face.calibration.max_yaw_out = 15.0f;
+    f.rig.face.calibration.max_pitch_up = 10.0f;
+    f.rig.face.calibration.max_pitch_down = 10.0f;
     const auto& s = f.skeleton;
     const auto rest = solve(f, Pose{});
     const int eye = find(s, "eye_L");
@@ -1138,7 +1142,7 @@ void test_calibrated_look() {
         const Vec g = rotated(q, {1, 0, 0});
         return std::atan2(g.y, g.x) * kRad;
     };
-    require(std::abs(gaze_yaw(posed, eye) - 15.0f) < 0.5f, "Lash: the eyes stop at 15 degrees");
+    require(std::abs(gaze_yaw(posed, eye) - 15.0f) < 0.5f, "narrow calibration: the eyes stop at 15 degrees");
 
     // Asymmetric in/out yaw limits: left eye turns out (+yaw) by max_yaw_out
     // and in (-yaw) by max_yaw_in; right eye mirrors both signs.
@@ -2042,7 +2046,7 @@ void test_installed() {
                            FacePart::AboveEye, FacePart::Forehead, FacePart::Nose,
                            FacePart::Cheekbone, FacePart::Chin})
             require(parts[std::size_t(p)] >= 2, who + ": every FACS region maps");
-        require(rig.face.calibration.max_yaw_in == 22.0f, who + ": calibrated");
+        require(rig.face.calibration.jaw_max_deg == 22.0f, who + ": calibrated");
         for (int p = 1; p < int(FacePreset::Count); ++p)
             require(face_preset_supported(FacePreset(p), rig.features),
                     who + ": every preset offered");
@@ -2087,7 +2091,8 @@ void test_installed() {
         require(!has_face_presets(rig.features),
                 std::string(slug) + ": eyes / jaw only, no dead preset pills");
     }
-    require(check("lash").first.face.calibration.max_pitch_up == 10.0f &&
+    require(!check("lash").first.face.calibration.bone_eyes &&
+                check("lash").first.face.calibration.jaw_max_deg == 20.0f &&
                 check("silver_wolf").first.face.calibration.jaw_max_deg == 28.0f,
             "installed heroes pick their calibration from the model path");
     test_ivy_installed(*library, check("ivy").second, check("ivy").first);

@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from .release_notes import parse_release_notes
+from .tls import build_https_opener
 
 REPOSITORY = "cravvnn/deadlock-dolly"
 LATEST_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
@@ -97,7 +98,7 @@ class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
 
 def open_url(url):
     request = urllib.request.Request(url, headers={"User-Agent": "Deadlock-Dolly-Updater", "Accept": "application/vnd.github+json" if url == LATEST_URL else "application/octet-stream"})
-    return urllib.request.build_opener(ReleaseRedirect).open(request, timeout=20)
+    return build_https_opener(ReleaseRedirect).open(request, timeout=20)
 
 
 def select_release(data, current):

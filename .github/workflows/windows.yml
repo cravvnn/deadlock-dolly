@@ -25,13 +25,72 @@ jobs:
       # disagree with that short form. Build in a plain path instead.
       TEMP: D:\ci-temp
       TMP: D:\ci-temp
+      DOLLY_CMAKE_GENERATOR: Ninja
+      DOLLY_COMPILER_LAUNCHER: sccache
+      DOLLY_BUILD_JOBS: "4"
+      DOLLY_TEST_JOBS: "4"
+      DOLLY_TLA_JOBS: "4"
+      SCCACHE_DIR: D:\sccache-cache
+      SCCACHE_CACHE_SIZE: 2G
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Prepare a plain temporary directory
+      - name: Prepare plain temporary and cache directories
         shell: pwsh
-        run: New-Item -ItemType Directory -Force D:\ci-temp | Out-Null
+        run: |
+          New-Item -ItemType Directory -Force D:\ci-temp, D:\sccache-cache, D:\pyi-wheel-cache | Out-Null
+      - name: Set up MSVC x64 developer environment
+        id: msvc
+        shell: pwsh
+        run: |
+          $vsDir = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsDir) {
+            throw "Visual Studio x64 C++ build tools not found."
+          }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name.ToUpperInvariant()] = $_.Value }
+          $lines = cmd /c "`"$vsDir\VC\Auxiliary\Build\vcvars64.bat`" >nul && set"
+          if ($LASTEXITCODE -ne 0) {
+            throw "vcvars64.bat failed."
+          }
+          foreach ($line in $lines) {
+            $idx = $line.IndexOf('=')
+            if ($idx -le 0) { continue }
+            $name = $line.Substring(0, $idx)
+            $val = $line.Substring($idx + 1)
+            $upper = $name.ToUpperInvariant()
+            if ($upper -eq 'TEMP' -or $upper -eq 'TMP') { continue }
+            if ($upper -eq 'PATH') {
+              $oldDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+              foreach ($d in ($before['PATH'] -split ';')) { if ($d) { [void]$oldDirs.Add($d) } }
+              $ninjaDir = Join-Path $vsDir 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+              if ((Test-Path $ninjaDir) -and -not $oldDirs.Contains($ninjaDir)) {
+                $ninjaDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                [void]$oldDirs.Add($ninjaDir)
+              }
+              foreach ($d in ($val -split ';')) {
+                if ($d -and -not $oldDirs.Contains($d)) {
+                  $d | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                  [void]$oldDirs.Add($d)
+                }
+              }
+            } elseif (-not $before.ContainsKey($upper) -or $before[$upper] -ne $val) {
+              "$name=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+            if ($upper -eq 'VCTOOLSVERSION') {
+              "vctools_version=$val" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            }
+          }
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache sccache compiler objects
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: D:\sccache-cache
+          key: sccache-win64-${{ steps.msvc.outputs.vctools_version }}-${{ hashFiles('native/CMakeLists.txt', 'native/include/**', 'native/src/**', 'native/tests/**') }}
+          restore-keys: |
+            sccache-win64-${{ steps.msvc.outputs.vctools_version }}-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -41,7 +100,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: native/replay_tracks/go.mod
-          cache-dependency-path: native/replay_tracks/go.sum
+          cache-dependency-path: |
+            native/replay_tracks/go.sum
+            native/replay_server/go.sum
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
@@ -49,30 +110,39 @@ jobs:
             10.0.x
       - name: Install pinned build dependencies
         run: python -m pip install -r requirements-build.txt
+      - name: Cache TLA+ model checker dependencies
+        id: tla-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tools/tla/node_modules
+          key: tla-node-modules-win64-${{ hashFiles('tools/tla/package-lock.json') }}
       - name: Install TLA+ model checker dependencies
+        if: steps.tla-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix tools/tla --ignore-scripts
-      - name: Compile PyInstaller bootloader from source
-        shell: cmd
+      - name: Cache source-compiled PyInstaller wheel
+        id: pyi-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: D:\pyi-wheel-cache
+          key: pyinstaller-wheel-win64-py3.12-${{ steps.msvc.outputs.vctools_version }}-${{ hashFiles('requirements-build.txt') }}
+      - name: Build PyInstaller bootloader wheel from source
+        if: steps.pyi-cache.outputs.cache-hit != 'true'
+        shell: pwsh
         env:
           PYINSTALLER_COMPILE_BOOTLOADER: "1"
         run: |
-          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
-          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat"
-          for /f "tokens=2 delims==" %%v in ('findstr /B "pyinstaller==" requirements-build.txt') do set "PYI_VER=%%v"
-          python -m pip install --no-binary pyinstaller --force-reinstall --no-deps --no-cache-dir "pyinstaller==%PYI_VER%"
-      - name: Prepare Windows video encoder tests
-        shell: powershell
+          $pyiVer = (Select-String -Path requirements-build.txt -Pattern '^pyinstaller==(.+)$').Matches[0].Groups[1].Value.Trim()
+          python -m pip wheel --no-binary pyinstaller --no-deps --no-cache-dir --wheel-dir D:\pyi-wheel-cache "pyinstaller==$pyiVer"
+      - name: Install source-compiled PyInstaller wheel
+        shell: pwsh
         run: |
-          $mediaFeature = Get-WindowsFeature -Name Server-Media-Foundation
-          if (-not $mediaFeature.Installed) {
-            $mediaInstall = Install-WindowsFeature -Name Server-Media-Foundation -ErrorAction Stop
-            if (-not $mediaInstall.Success) {
-              throw "Windows Media Foundation could not be enabled for the MP4 encoder test."
-            }
-            if ($mediaInstall.RestartNeeded -eq "Yes") {
-              throw "The runner requires a restart after enabling Media Foundation. Use a runner with this feature preinstalled."
-            }
-          }
+          $pyiVer = (Select-String -Path requirements-build.txt -Pattern '^pyinstaller==(.+)$').Matches[0].Groups[1].Value.Trim()
+          python -m pip install --force-reinstall --no-deps --no-index --find-links D:\pyi-wheel-cache "pyinstaller==$pyiVer"
+      - name: Cache pinned FFmpeg archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ffmpeg-cache
+          key: ffmpeg-win64-${{ hashFiles('tools/fetch_ffmpeg.py') }}
       - name: Rebuild first-party replay helpers from source
         run: |
           python tools/build_replay_index.py
@@ -136,6 +206,14 @@ jobs:
       - name: Test, build and verify unsigned Dolly.exe
         if: ${{ !inputs.sign }}
         run: python tools/build_windows.py
+      - name: Show sccache statistics
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          sccache --show-stats
+          sccache --stop-server 2>$null | Out-Null
+          $global:LASTEXITCODE = 0
       - name: Downloadable release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

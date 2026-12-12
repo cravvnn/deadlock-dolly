@@ -290,5 +290,137 @@ class FaceCaptureAudioTabTests(unittest.TestCase):
         self.assertLessEqual(max(times), result.duration_s - 0.4)
 
 
+class RhubarbLipSyncTests(unittest.TestCase):
+    def test_viseme_to_facs24_covers_all_shapes_and_controllers(self):
+        from dolly import face_capture as fc
+        expected_keys = {name for name, _sided in fc.FACS_24}
+        for shape in al.RHUBARB_SHAPES:
+            weights = al.viseme_to_facs24(shape)
+            self.assertEqual(set(weights), expected_keys)
+        self.assertEqual(al.viseme_to_facs24("X")["jawOpen"], 0.0)
+        self.assertEqual(al.viseme_to_facs24("A")["jawOpen"], 0.0)
+        self.assertGreater(al.viseme_to_facs24("A")["upperLipTightener"][0], 0.3)
+        self.assertGreater(al.viseme_to_facs24("D")["jawOpen"], 0.85)
+        self.assertGreater(al.viseme_to_facs24("F")["lipPuckerer"][0], 0.8)
+        self.assertGreater(al.viseme_to_facs24("G")["upperLipRaiser"][0], 0.2)
+        self.assertGreater(al.viseme_to_facs24("G")["lowerLipTightener"][0], 0.4)
+
+    def test_parse_rhubarb_json_valid_and_malformed(self):
+        import json
+        raw = json.dumps({
+            "metadata": {"duration": 1.6},
+            "mouthCues": [
+                {"start": 0.4, "end": 0.9, "value": "D"},
+                {"start": 0.0, "end": 0.4, "value": "A"},
+                {"start": 0.9, "end": 1.3, "value": "F"},
+                {"start": 1.3, "end": 1.6, "value": "Z"},
+            ],
+        })
+        dur, cues = al.parse_rhubarb_json(raw)
+        self.assertEqual(dur, 1.6)
+        self.assertEqual([c.value for c in cues], ["A", "D", "F", "X"])
+
+        for bad in (
+            "not json",
+            "{}",
+            json.dumps({"mouthCues": [{"start": 1.0, "end": 0.5, "value": "A"}]}),
+            json.dumps({"mouthCues": [{"start": -0.1, "end": 0.5, "value": "A"}]}),
+        ):
+            with self.assertRaises(al.AudioLipSyncError):
+                al.parse_rhubarb_json(bad)
+
+    def test_analyze_rhubarb_cues_produces_distinct_visemes_and_timeline_keys(self):
+        cues = (
+            al.VisemeCue(0.0, 0.3, "X"),
+            al.VisemeCue(0.3, 0.7, "A"),
+            al.VisemeCue(0.7, 1.2, "D"),
+            al.VisemeCue(1.2, 1.7, "F"),
+            al.VisemeCue(1.7, 2.2, "H"),
+            al.VisemeCue(2.2, 2.6, "X"),
+        )
+        res = al.analyze_rhubarb_cues(cues, duration_s=2.6, sample_rate=16000, fps=30.0, smoothing=0.2)
+        self.assertEqual(res.backend, "rhubarb")
+        self.assertEqual(len(res.viseme_cues), len(cues))
+
+        closed_a = _frames_between(res, 0.45, 0.65)
+        open_d = _frames_between(res, 0.9, 1.15)
+        pucker_f = _frames_between(res, 1.4, 1.65)
+        tongue_h = _frames_between(res, 1.9, 2.15)
+
+        self.assertLessEqual(max(p["face"]["jaw"] for p in closed_a), 5)
+        self.assertLess(min(p["face_lr"]["upper_lip"] for p in closed_a), -20)
+        self.assertGreaterEqual(max(p["face"]["jaw"] for p in open_d), 75)
+        self.assertGreaterEqual(max(p["face_expr"]["pucker"] for p in pucker_f), 60)
+        self.assertGreaterEqual(max(p["face_expr"]["tongue"] for p in tongue_h), 20)
+
+        tl, written = al.write_audio_lipsync_to_timeline({}, uid=9, result=res, start_time_s=1.0)
+        self.assertGreaterEqual(written, 4)
+        self.assertTrue(all(k["uid"] == 9 for k in tl["poses"]))
+
+        routed_no_morphs = al.route_patch(open_d[0], drive_head=True, drive_morphs=False)
+        self.assertEqual(routed_no_morphs["face_lr"], {})
+        routed_morphs = al.route_patch(open_d[0], drive_head=False, drive_morphs=True)
+        self.assertIn("upper_lip", routed_morphs["face_lr"])
+        self.assertEqual(routed_morphs["controls"], {})
+
+    def test_run_rhubarb_cues_uses_job_object_and_transcript(self):
+        import json
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_exe = root / ("rhubarb.exe" if Path.cwd().drive else "rhubarb")
+            fake_exe.write_bytes(b"stub")
+            wav = root / "line.wav"
+            _write_wav(wav, _synthetic_speech(16000), 16000)
+
+            self.assertEqual(al.find_rhubarb(fake_exe), fake_exe)
+            self.assertEqual(al.find_rhubarb(root), fake_exe)
+
+            captured_cmd: list[str] = []
+            captured_dialog: list[str] = []
+
+            def fake_run_in_job(cmd, **kwargs):
+                captured_cmd[:] = list(cmd)
+                if "--dialogFile" in cmd:
+                    dialog_file = Path(cmd[cmd.index("--dialogFile") + 1])
+                    captured_dialog.append(dialog_file.read_text(encoding="utf-8").strip())
+                payload = json.dumps({
+                    "metadata": {"duration": 1.2},
+                    "mouthCues": [
+                        {"start": 0.0, "end": 0.4, "value": "X"},
+                        {"start": 0.4, "end": 0.9, "value": "D"},
+                        {"start": 0.9, "end": 1.2, "value": "X"},
+                    ],
+                })
+                return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
+
+            with mock.patch.object(al.process_job, "run_in_job", side_effect=fake_run_in_job):
+                res = al.analyze_audio_lipsync(
+                    wav,
+                    backend="rhubarb",
+                    rhubarb=fake_exe,
+                    transcript="Watch the lane!",
+                )
+            self.assertEqual(res.backend, "rhubarb")
+            self.assertIn("--extendedShapes", captured_cmd)
+            self.assertIn("GHX", captured_cmd)
+            self.assertIn("--dialogFile", captured_cmd)
+            self.assertEqual(captured_dialog, ["Watch the lane!"])
+            self.assertGreaterEqual(max(p["face"]["jaw"] for _t, p in res.samples), 60)
+
+            # Failure propagates cleanly as AudioLipSyncError.
+            with mock.patch.object(
+                al.process_job, "run_in_job",
+                return_value=subprocess.CompletedProcess([], 2, stdout="", stderr="decode failed"),
+            ):
+                with self.assertRaises(al.AudioLipSyncError):
+                    al.analyze_audio_lipsync(wav, backend="rhubarb", rhubarb=fake_exe)
+
+            with self.assertRaises(al.AudioLipSyncError):
+                al.analyze_audio_lipsync(wav, backend="unknown_mode")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4150,6 +4150,38 @@ void anim_wave_wire_checks() {
     editor_worker_tick(memory.data(), false);
     require(!editor_anim_wave_snapshot(), "DLYWAV01 outlived the editor session");
 
+    // DLYBUS01 multi-bus stems in the wave page tail (seqlocked).
+    {
+        auto bus = std::make_unique<EditorAnimBusConfig>();
+        std::memset(bus.get(), 0, sizeof(EditorAnimBusConfig));
+        std::memcpy(bus->magic, "DLYBUS01", 8);
+        bus->sequence = 2;
+        bus->abi = kEditorAnimBusAbi;
+        bus->flags = kAnimBusAutoDuck | kAnimBusExportStems | kAnimBusSfxMuted | kAnimBusVoiceSolo;
+        bus->clip_count = 2;
+        bus->duck_amount_db = -12.0f;
+        bus->clips[0].start_s = 0.6f;
+        bus->clips[0].duration_s = 2.3f;
+        bus->clips[0].bus = 0;  // voice
+        bus->clips[0].clip_id = 1;
+        std::memcpy(bus->clips[0].label, "Abrams 01", 10);
+        bus->clips[1].start_s = 2.0f;
+        bus->clips[1].duration_s = 0.8f;
+        bus->clips[1].bus = 1;  // sfx
+        bus->clips[1].clip_id = 2;
+        std::memcpy(bus->clips[1].label, "Siphon Life", 12);
+        std::memcpy(memory.data() + kEditorAnimBusOffset, bus.get(), sizeof(EditorAnimBusConfig));
+        editor_worker_tick(memory.data(), true);
+        auto got_bus = editor_anim_bus_snapshot();
+        require(got_bus && got_bus->clip_count == 2 && got_bus->auto_duck() &&
+                    got_bus->export_stems() && got_bus->sfx_muted() && got_bus->voice_solo() &&
+                    got_bus->voice_count() == 1 && got_bus->sfx_count() == 1 &&
+                    got_bus->bus_effective_muted(2) && !got_bus->bus_effective_muted(1),
+                "DLYBUS01 did not reach editor_anim_bus_snapshot()");
+        editor_worker_tick(memory.data(), false);
+        require(!editor_anim_bus_snapshot(), "DLYBUS01 outlived the editor session");
+    }
+
     // SceneAnimAudio ops 10 (move marker) and 11 (rename marker).
     CameraPose move{double(kAnimAudioMoveMarker), 3, 4.7812, 0, 0, 0, 0};
     require(anim_audio_valid_request(0.0, move.data()), "Move marker was rejected");
@@ -4180,8 +4212,12 @@ void anim_wave_wire_checks() {
     CameraPose big_add{double(kAnimAudioAddMarker), 1.0, 2.0e12, 0, 0, 0, 0};
     require(!anim_audio_valid_request(0.0, big_add.data()),
             "A huge payload rode a non-rename audio op");
-    CameraPose op12{12, 0, 0, 0, 0, 0, 0};
-    require(!anim_audio_valid_request(0.0, op12.data()), "Unknown audio op 12 was accepted");
+    CameraPose bus_mute{double(kAnimAudioToggleBusMute), 2, 0, 0, 0, 0, 0};
+    require(anim_audio_valid_request(0.0, bus_mute.data()), "Bus mute op 12 was rejected");
+    CameraPose drop_snd{double(kAnimAudioDropSound), 42, 1.5, 1, 0, 0, 0};
+    require(anim_audio_valid_request(0.0, drop_snd.data()), "Drop sound op 17 was rejected");
+    CameraPose op22{22, 0, 0, 0, 0, 0, 0};
+    require(!anim_audio_valid_request(0.0, op22.data()), "Unknown audio op 22 was accepted");
 }
 
 void worker_session_release_checks() {

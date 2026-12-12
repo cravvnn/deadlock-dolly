@@ -1979,6 +1979,11 @@ class Project:
     def from_dict(cls, value: dict[str, Any]) -> "Project":
         obj = _object(value, "Project")
         if obj.get("format", FORMAT_NAME) != FORMAT_NAME:
+            if obj.get("format") == "deadlock-dolly-shot":
+                raise ValueError(
+                    "This file is an export NLE timing sidecar, not a reloadable Dolly shot project. "
+                    "Use File > Save (or enable 'Save reloadable shot project' in Export) to save a .dolly.json shot."
+                )
             raise ValueError("This is not a Deadlock Dolly project")
         version = obj.get("version")
         if isinstance(version, bool) or not isinstance(version, int) \

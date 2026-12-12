@@ -221,6 +221,16 @@ struct ClientNormalizer {
     std::uintptr_t drop_destroy;
 };
 constexpr ClientNormalizer kClientNormalizers[] = {
+    // Build 6913: CLightObjectDesc::Normalize (+0x170 from 6912, exact masked
+    // whole-function match) and drop-shadow pair (+0x170 from 6912, exact
+    // masked .pdata-function matches; prologues and offsets unchanged).
+    {"64f021e1dbead528f175ee20504493d6788c31566e536c9e2df93ef4942a940d", 0x0447F000, 0x22FEB40,
+     0x65EA00, 0x65E220},
+    // Build 6912: CLightObjectDesc::Normalize (+0x330 from 6911, exact masked
+    // whole-function match) and drop-shadow pair (+0x1E0 from 6911, exact
+    // masked .pdata-function matches; prologues and offsets unchanged).
+    {"38989611a06d0ebc30da95234a3f380474d48d3e136fc4a14070ee7cb05e9246", 0x0447F000, 0x22FE9D0,
+     0x65E890, 0x65E0B0},
     // Build 6911: CLightObjectDesc::Normalize (+0x70 from 6909, exact masked
     // whole-function match) and drop-shadow pair (+0x30 from 6909, exact
     // masked .pdata-function matches; prologues and offsets unchanged).
@@ -283,11 +293,11 @@ constexpr unsigned char kDropDestroyPrologue[] = {
 // CShadowDecalSceneObject +0xF0 is the owner, +0xFC..+0x110 box1 (the world
 // projection volume), +0x12C the cached hash of the owner's +0x30 matrix and
 // +0x130 the re-render request the update raises when that hash changes.
-constexpr std::size_t kDecalOwner = 0xF0;
-constexpr std::size_t kDecalBox1Mins = 0xFC;
-constexpr std::size_t kDecalBox1Maxs = 0x108;
-constexpr std::size_t kDecalTransformHash = 0x12C;
-constexpr std::size_t kDecalDirty = 0x130;
+constexpr std::size_t kDecalOwner = scene_sandbox::kDecalOwner;
+constexpr std::size_t kDecalBox1Mins = scene_sandbox::kDecalBox1Mins;
+constexpr std::size_t kDecalBox1Maxs = scene_sandbox::kDecalBox1Maxs;
+constexpr std::size_t kDecalTransformHash = scene_sandbox::kDecalTransformHash;
+constexpr std::size_t kDecalDirty = scene_sandbox::kDecalDirty;
 
 // CSceneObject / CLightObjectDesc field offsets (RE_REPORT.md §2.1, §4.2-4.4).
 constexpr std::size_t kObjectFlags = 0x90;
@@ -543,6 +553,8 @@ struct Owned {
     void* drop_shadow = nullptr;
     // Last applied effective visibility for an attached prop (-1 = uninitialized).
     std::int8_t attached_visible = -1;
+    // Debounced post-drag shadow-atlas respawn state for moved shadowed lights.
+    scene_sandbox::ShadowRefreshState shadow_refresh{};
 };
 
 enum class LoadState : std::uint32_t { Empty = 0, Pending = 1, Ready = 2, Failed = 3 };
@@ -781,6 +793,7 @@ bool gAnimPlaying = false;     // the dock's Play (guarded)
 // running shot; never a scrub or a paused playhead). A timeline clip then
 // counts as playing for Pin feet.
 bool gAnimClockMoving = false;
+bool gAnimScrubbingLive = false;
 // Play just started (guarded): the game thread rewinds a timeline that does
 // not loop and rests at its end before its next step.
 bool gAnimRestart = false;
@@ -976,6 +989,18 @@ bool bytes_match(std::uintptr_t address, const unsigned char* expected,
     }
 }
 
+bool drop_update_offsets_match(std::uintptr_t address) noexcept {
+    if (!address)
+        return false;
+    __try {
+        return scene_sandbox::drop_update_offsets_sane(
+            reinterpret_cast<const unsigned char*>(address),
+            scene_sandbox::kDropUpdateOffsetScanBytes);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void* scene_interface(const char* name, HMODULE module) noexcept {
     const auto create = reinterpret_cast<CreateInterfaceFn>(
         GetProcAddress(module, "CreateInterface"));
@@ -1030,26 +1055,38 @@ float drop_shadow_ground(void* object, const rig::Bounds* bounds) noexcept {
 
 void call_drop_update(Owned& owned, bool character, float ground, const rig::Bounds* posed,
                       bool reshaped) noexcept {
+    const float* posed_mins = (posed && posed->valid()) ? posed->mins : nullptr;
+    const float* posed_maxs = (posed && posed->valid()) ? posed->maxs : nullptr;
+    auto decal_sane = [posed_mins, posed_maxs](const unsigned char* decal, float mins[3],
+                                               float maxs[3]) noexcept {
+        std::memcpy(mins, decal + kDecalBox1Mins, sizeof(float) * 3);
+        std::memcpy(maxs, decal + kDecalBox1Maxs, sizeof(float) * 3);
+        return scene_sandbox::drop_shadow_decal_sane(mins, maxs, decal[kDecalDirty], posed_mins,
+                                                     posed_maxs);
+    };
     __try {
         auto* decal = static_cast<unsigned char*>(owned.drop_shadow);
         // Same matrix, new silhouette (a pose edit): invalidate the cached
         // matrix hash so the update re-fits the box and re-renders the tile.
-        if (decal && reshaped && *reinterpret_cast<void**>(decal + kDecalOwner) == owned.object)
-            *reinterpret_cast<std::uint32_t*>(decal + kDecalTransformHash) ^= 1u;
+        if (decal && reshaped && *reinterpret_cast<void**>(decal + kDecalOwner) == owned.object) {
+            float pre_mins[3]{}, pre_maxs[3]{};
+            if (decal_sane(decal, pre_mins, pre_maxs))
+                *reinterpret_cast<std::uint32_t*>(decal + kDecalTransformHash) ^= 1u;
+        }
         gDropUpdate(&owned.drop_shadow, owned.object, character, ground,
                     scene_sandbox::kDropShadowNoLimit);
         decal = static_cast<unsigned char*>(owned.drop_shadow);
         if (decal && *reinterpret_cast<void**>(decal + kDecalOwner) == owned.object) {
+            float mins[3]{}, maxs[3]{};
+            if (!decal_sane(decal, mins, maxs))
+                return;
             // UpdateDropShadow fits box1 from static bind bounds around the
             // spawn origin. For rigged characters whose posed bones reach past
             // that box (lunges, IK, root-motion clips), widen box1 XY and the
             // decal's scene bounds so the street shadow never clips on a box edge.
             bool expanded = false;
-            if (character && posed && posed->valid()) {
-                float mins[3]{}, maxs[3]{};
-                std::memcpy(mins, decal + kDecalBox1Mins, sizeof(mins));
-                std::memcpy(maxs, decal + kDecalBox1Maxs, sizeof(maxs));
-                if (scene_sandbox::expand_drop_shadow_box(mins, maxs, posed->mins, posed->maxs)) {
+            if (character && posed_mins && posed_maxs) {
+                if (scene_sandbox::expand_drop_shadow_box(mins, maxs, posed_mins, posed_maxs)) {
                     std::memcpy(decal + kDecalBox1Mins, mins, sizeof(mins));
                     std::memcpy(decal + kDecalBox1Maxs, maxs, sizeof(maxs));
                     if (gSetBounds)
@@ -1910,7 +1947,8 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
             bytes_match(gClientBase + row.drop_update, kDropUpdatePrologue,
                         sizeof(kDropUpdatePrologue)) &&
             bytes_match(gClientBase + row.drop_destroy, kDropDestroyPrologue,
-                        sizeof(kDropDestroyPrologue))) {
+                        sizeof(kDropDestroyPrologue)) &&
+            drop_update_offsets_match(gClientBase + row.drop_update)) {
             gDropUpdate = reinterpret_cast<DropUpdateFn>(gClientBase + row.drop_update);
             gDropDestroy = reinterpret_cast<DropDestroyFn>(gClientBase + row.drop_destroy);
         }
@@ -3609,6 +3647,7 @@ void advance_anim_clock(const StageStep& step) noexcept {
     // loops, and the Anim camera lock previews the shot camera.
     if (!gAnim) {
         gAnimClockMoving = false;
+        gAnimScrubbingLive = false;
         gAnimTime = 0.0;
         gAnimAdopted = 0;
         gAnimAdoptedPlayhead = 0.0;
@@ -3686,6 +3725,7 @@ void advance_anim_clock(const StageStep& step) noexcept {
         gAnimTime = anim::seek_time(gAnimTime, duration, gAnim->loop);
     }
     gAnimClockMoving = !scrubbing && (playing || shot_live || step.moving);
+    gAnimScrubbingLive = scrubbing;
     publish_anim_clock(playing, scrubbing, scrub_fx, shot_live, step.moving);
 }
 
@@ -3885,7 +3925,7 @@ bool write_object_matrix(void* object, const rig::Matrix3x4& matrix) noexcept {
     }
 }
 
-void update_barn_light(Owned& owned, const Item& item, void* world) noexcept;
+bool update_barn_light(Owned& owned, const Item& item, void* world) noexcept;
 void update_light_object(void* object, const Item& item) noexcept;
 
 // Track 1A: Parent Anything to Anything (full scene hierarchy).
@@ -4499,24 +4539,25 @@ void create_barn_light(const Item& item, void* world) noexcept {
 }
 
 // Live edit: rewrite each frustum in place; a changed frustum count (shadow
-// toggle on a wide light) re-creates the set.
-void update_barn_light(Owned& owned, const Item& item, void* world) noexcept {
+// toggle on a wide light) re-creates the set. Returns true when recreated.
+bool update_barn_light(Owned& owned, const Item& item, void* world) noexcept {
     scene_sandbox::BarnLight light{};
     if (!scene_sandbox::build_barn_light(item, light))
-        return;
+        return false;
     if (light.count != owned.barn_count) {
         delete_engine_objects(owned);
         if (!world_alive(world) || !spawn_barn_frusta(owned, light, item, world)) {
             owned.state.state = LiveState::Failed;
             set_error(Error::CreateFailed, "SceneSystem_002 refused a barn light object.");
         }
-        return;
+        return true;
     }
     const auto owner =
         scene_sandbox::owner_handle(item, gPlayerHandle.load(std::memory_order_relaxed));
     for (std::uint32_t face = 0; face < owned.barn_count; ++face)
         configure_barn_object(owned.barn[face], light, face, owner, false);
     gLastOwnerHandle.store(owner, std::memory_order_relaxed);
+    return false;
 }
 
 // Create one light or prop. A prop whose model is still loading leaves no live
@@ -4617,11 +4658,118 @@ void update_light_object(void* object, const Item& item) noexcept {
     }
 }
 
-void update_light(Owned& owned, const Item& item, void* world) noexcept {
+bool update_light(Owned& owned, const Item& item, void* world) noexcept {
     if (owned.barn_count)
-        update_barn_light(owned, item, world);
-    else
-        update_light_object(owned.object, item);
+        return update_barn_light(owned, item, world);
+    update_light_object(owned.object, item);
+    return false;
+}
+
+// Recreate an existing live light handle so Source 2 reallocates fresh
+// shadow-atlas tiles after a move/reshape settles.
+bool respawn_light(Owned& owned, const Item& item, void* world) noexcept {
+    if (!world_alive(world) || !item.is_light || owned.state.state != LiveState::Spawned)
+        return false;
+    if (owned.barn_count || (gBarnReady && scene_sandbox::uses_barn_light(item.light_type))) {
+        scene_sandbox::BarnLight light{};
+        if (!scene_sandbox::build_barn_light(item, light))
+            return false;
+        delete_engine_objects(owned);
+        if (!world_alive(world) || !spawn_barn_frusta(owned, light, item, world)) {
+            owned.state.state = LiveState::Failed;
+            set_error(Error::CreateFailed, "SceneSystem_002 refused a barn light object.");
+            return false;
+        }
+        return true;
+    }
+    alignas(16) unsigned char desc[scene_sandbox::kLightDescBytes]{};
+    if (!scene_sandbox::build_light_desc(item, desc))
+        return false;
+    normalize_desc(desc);
+    delete_engine_objects(owned);
+    if (!world_alive(world)) {
+        owned.state.state = LiveState::Failed;
+        return false;
+    }
+    void* object = nullptr;
+    __try {
+        object = gCreateLight(gScene, desc, world);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        object = nullptr;
+    }
+    if (!object) {
+        owned.state.state = LiveState::Failed;
+        set_error(Error::CreateFailed, "SceneSystem_002 refused a light object.");
+        return false;
+    }
+    sync_flags(object, item);
+    owned.object = object;
+    owned.state.state = LiveState::Spawned;
+    return true;
+}
+
+void recount_live_counts(const Config& desired) noexcept {
+    std::uint32_t props = 0, lights = 0, failed = 0;
+    for (std::size_t index = 0; index < gLiveCount; ++index) {
+        if (gLive[index].state.state == LiveState::Failed) {
+            ++failed;
+        } else if (gLive[index].object) {
+            if (gLive[index].state.is_light)
+                ++lights;
+            else
+                ++props;
+        }
+    }
+    std::uint32_t spawnable = 0;
+    for (std::uint32_t index = 0; index < desired.count; ++index)
+        if (scene_sandbox::spawnable(desired.items[index]))
+            ++spawnable;
+    count_rigs();
+    count_drop_shadows();
+    gSpawnedProps.store(props, std::memory_order_relaxed);
+    gSpawnedLights.store(lights, std::memory_order_relaxed);
+    gPendingItems.store(spawnable > props + lights + failed
+                            ? spawnable - props - lights - failed
+                            : 0,
+                        std::memory_order_relaxed);
+    gRejectedRows.store(desired.rejected, std::memory_order_relaxed);
+}
+
+void flush_shadow_refreshes(const Config& current, void* world, const DragOverride& drag,
+                            bool suppress_playback) noexcept {
+    if (!world_alive(world))
+        return;
+    bool any_pending = false;
+    for (std::size_t index = 0; index < gLiveCount; ++index) {
+        if (gLive[index].shadow_refresh.pending) {
+            any_pending = true;
+            break;
+        }
+    }
+    if (!any_pending)
+        return;
+    const double now = wall_seconds();
+    bool refreshed = false;
+    for (std::size_t index = 0; index < gLiveCount; ++index) {
+        Owned& owned = gLive[index];
+        if (!owned.shadow_refresh.pending)
+            continue;
+        const Item* item = current.find(owned.state.uid);
+        if (!item || owned.state.state != LiveState::Spawned || !owned.object ||
+            !scene_sandbox::light_needs_shadow_refresh(*item) || attached_pose(item->uid)) {
+            scene_sandbox::clear_shadow_refresh(owned.shadow_refresh);
+            continue;
+        }
+        const bool dragging = drag.active && drag.uid == owned.state.uid;
+        if (scene_sandbox::advance_shadow_refresh(owned.shadow_refresh, now, dragging,
+                                                  suppress_playback)) {
+            respawn_light(owned, *item, world);
+            scene_sandbox::clear_shadow_refresh(owned.shadow_refresh);
+            refreshed = true;
+        }
+    }
+    if (refreshed)
+        recount_live_counts(current);
 }
 
 void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
@@ -4668,7 +4816,15 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
         Owned* owned = find_owned(plan.lights[index]);
         const Item* item = desired.find(plan.lights[index]);
         if (owned && item) {
-            update_light(*owned, *item, world);
+            const bool geom_changed =
+                scene_sandbox::light_shadow_geometry_changed(owned->state, *item);
+            const bool recreated = update_light(*owned, *item, world);
+            if (recreated || !scene_sandbox::light_needs_shadow_refresh(*item) ||
+                attached_pose(item->uid)) {
+                scene_sandbox::clear_shadow_refresh(owned->shadow_refresh);
+            } else if (geom_changed) {
+                scene_sandbox::arm_shadow_refresh(owned->shadow_refresh, wall_seconds());
+            }
             owned->state.light_type = item->light_type;
             owned->state.flags = item->flags;
             owned->state.scale = item->scale;
@@ -4693,7 +4849,15 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
             // A light's visibility and shadow flags live in its desc (color,
             // +0x3D): rewrite the whole desc so a hide really silences it.
             if (item->is_light) {
-                update_light(*owned, *item, world);
+                const bool geom_changed =
+                    scene_sandbox::light_shadow_geometry_changed(owned->state, *item);
+                const bool recreated = update_light(*owned, *item, world);
+                if (recreated || !scene_sandbox::light_needs_shadow_refresh(*item) ||
+                    attached_pose(item->uid)) {
+                    scene_sandbox::clear_shadow_refresh(owned->shadow_refresh);
+                } else if (geom_changed) {
+                    scene_sandbox::arm_shadow_refresh(owned->shadow_refresh, wall_seconds());
+                }
             } else {
                 sync_flags(owned->object, *item);
                 sync_drop_shadow(*owned, *item);
@@ -4701,30 +4865,7 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
             owned->state.flags = item->flags;
         }
     }
-    std::uint32_t props = 0, lights = 0, failed = 0;
-    for (std::size_t index = 0; index < gLiveCount; ++index) {
-        if (gLive[index].state.state == LiveState::Failed) {
-            ++failed;
-        } else if (gLive[index].object) {
-            if (gLive[index].state.is_light)
-                ++lights;
-            else
-                ++props;
-        }
-    }
-    std::uint32_t spawnable = 0;
-    for (std::uint32_t index = 0; index < desired.count; ++index)
-        if (scene_sandbox::spawnable(desired.items[index]))
-            ++spawnable;
-    count_rigs();
-    count_drop_shadows();
-    gSpawnedProps.store(props, std::memory_order_relaxed);
-    gSpawnedLights.store(lights, std::memory_order_relaxed);
-    gPendingItems.store(spawnable > props + lights + failed
-                            ? spawnable - props - lights - failed
-                            : 0,
-                        std::memory_order_relaxed);
-    gRejectedRows.store(desired.rejected, std::memory_order_relaxed);
+    recount_live_counts(desired);
 }
 
 // ----- Scene drawer tile drag preview ----------------------------------------------
@@ -5731,6 +5872,8 @@ void tick_on_game_thread() noexcept {
         animate_clips(current);
         sync_appearance(current);
         publish_plumes(&current);
+        flush_shadow_refreshes(current, world, drag,
+                               stage_step.shot_live || gAnimClockMoving || gAnimScrubbingLive);
         return;
     }
     const bool pose_changed = pose_revision != gAppliedPoseRevision;
@@ -5816,6 +5959,8 @@ void tick_on_game_thread() noexcept {
     animate_clips(*effective);
     sync_appearance(*effective);
     publish_plumes(effective);
+    flush_shadow_refreshes(*effective, world, drag,
+                           stage_step.shot_live || gAnimClockMoving || gAnimScrubbingLive);
     gAppliedSequence = effective->sequence;
     gAppliedLoadRevision = revision;
     gHandlesGeneration = generation;

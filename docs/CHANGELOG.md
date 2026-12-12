@@ -1,3 +1,33 @@
+### Deadlock Dolly v0.8.24-beta
+
+**0.8.24-beta**
+
+- **In-Game & Desktop VPK Voice, Conversation & SFX Studio with Multi-Bus Audio.** *Before:* adding hero dialogue, banter, or ability SFX to a Stage shot meant manually extracting VPK files outside Dolly and mixing them into a single audio track with no ducking or separate stems. *After:* `+ Library → Audio` (and the desktop Voice & Sound Studio) indexes Deadlock's stock VPK voicelines, abilities, weapons, and official offline VO scripts with Character › Partner › Convo browsing and spoken-quote search, while the Anim timeline adds auto-collapsing **Music**, **Voice**, **SFX**, and **Face** lanes with unified smooth waveforms, Solo/Mute controls, FFmpeg sidechain auto-ducking, and separate stem export.
+
+- **Opt-In Rhubarb Phoneme Lip-Sync & 6-DoF Webcam Head/Spine Tracking.** *Before:* audio lip-sync relied on simple amplitude jaw motion, and webcam face capture did not drive head roll, 6-DoF head translation, or spine lean. *After:* Face Capture adds an opt-in local MIT Rhubarb phoneme lip-sync backend with optional transcript guidance alongside 6-DoF head roll/XYZ tracking, spine lean, and a live webcam preview.
+
+- **Portable `.dlypack` Shot Bundler, Tokenized Output Paths & Categorized Saves.** *Before:* sharing a Stage shot with custom audio or assets meant zipping files by hand, exports used fixed output names, and timing sidecars were written by default beside rendered clips. *After:* Dolly adds one-click `.dlypack` shot export/import with SHA-256 verification, allowlisted output path templates (`{demo}`, `{match}`, `{shot}`, `{hero}`, `{tick}`, `{pass}`, `{res}`, `{fps}`, `{date}`, `{take}`), categorized shot saves, and opt-in export timing sidecars (off by default).
+
+- **Debounced Shadow-Light Move Refresh.** *Before:* dragging shadow-casting lights in Stage Mode could repeatedly trigger heavy shadow refreshes on every mouse frame. *After:* shadow-light move refreshes debounce smoothly during drags and run decal-shadow sanity checks so lighting adjustments stay responsive.
+
+### Deadlock Dolly v0.8.23-beta
+
+**0.8.23-beta**
+
+- **Support for Deadlock build 6913 (Dec 11 2026 hotfix).** *Before:* launching Replay or Stage mode after Deadlock's build 6913 update stopped with an unsupported game build message because `client.dll` and `engine2.dll` changed. *After:* Dolly updates its client and engine profiles, replay-stream and movie-audio tables, runtime contracts, gameplay-effects filter, particle table, Scene Builder light/shadow pins, and stock provenance for build 6913 (live-verified on build 6913 Stage Midtown) while preserving support for earlier reviewed builds.
+
+- **Fix SSL certificate verification failures in Updater and Steam QR downloads (`CERTIFICATE_VERIFY_FAILED`).** *Before:* on Windows PCs whose local certificate store had not lazily cached newer Sectigo or Let's Encrypt root certificates, **Check for updates**, **Sign in with Steam QR** (pre-winter map DepotDownloader fetch), and other built-in HTTPS downloads failed with `unable to get local issuer certificate`. *After:* Dolly ships the Mozilla CA root bundle (`certifi`) alongside the Windows certificate store with `VERIFY_X509_TRUSTED_FIRST` across the updater, Steam QR helper fetch, build definitions, Source2Viewer, webcam face add-on, and Stage Collab connections so strict TLS verification succeeds reliably on clean Windows systems.
+
+### Deadlock Dolly v0.8.22-beta
+
+**0.8.22-beta**
+
+- **Support for Deadlock build 6912 (Dec 11 2026 hotfix).** *Before:* launching Replay or Stage mode after Deadlock's build 6912 update stopped with an unsupported game build message because `client.dll`, `engine2.dll`, and `server.dll` changed. *After:* Dolly updates its client and engine profiles, replay-stream and movie-audio tables, runtime contracts, gameplay-effects filter, particle table, Scene Builder light/shadow pins, cvar unlocker (`server.dll`), and stock provenance for build 6912 (live-verified on build 6912 Stage Midtown) while preserving support for earlier reviewed builds.
+
+- **Fix intermittent hideout startup crash (`WinError 10054`).** *Before:* running `cvar_unhide` during hideout startup walked ConVar indices past the end of `tier0.dll`'s `CCvar` linked list; whenever the trailing slot held `0xffffffff` instead of zero, Deadlock crashed with an access violation and dropped the console connection (`[WinError 10054]`). *After:* Dolly's `ICvar` adapter bounds-checks `GetConVarData` against the reviewed `CCvar` list layout, skips freed slots cleanly, and rejects non-pointer sentinels so hideout startup completes reliably.
+
+- **Direct VPK stand-idle poses & rig attachment fixes.** *Before:* built-in stand-idle pose presets could drift from current Deadlock hero animations, and `baba`'s offhand prop attached to `hand_R` instead of the nearest hand. *After:* all 56 hero and NPC stand-idle presets are sampled directly from Deadlock's `pak01_dir.vpk` animations, `baba`'s offhand attachment resolves cleanly to `hand_L`, and face expressions use consistent default eye ranges with VPK-audited jaw limits.
+
 ### Deadlock Dolly v0.8.21-beta
 
 **0.8.21-beta**

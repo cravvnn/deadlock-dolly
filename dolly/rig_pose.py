@@ -8,9 +8,10 @@ A placed character carries an optional ``rig_pose``::
 
 ``preset`` is the Rig drawer's Posed | Bind mode. ``"idle"`` is Posed: the
 character's active pose, built on the hero's bundled stand-idle base
-(assets/rig_presets, from DeadlockRigs; the bind skeleton on a model without
-one) with every clip, control, override, Root, limb IK, hands / face /
-extras and cloth applied. ``"bind"`` is Bind: a non-destructive preview of
+(assets/rig_presets: frame 0 of its own stand-idle clip, extracted offline
+from Deadlock's pak01_dir.vpk; the bind skeleton on a model without one)
+with every clip, control, override, Root, limb IK, hands / face / extras and
+cloth applied. ``"bind"`` is Bind: a non-destructive preview of
 the raw rest rig with none of those applied and none of them cleared, so
 switching back to Posed shows everything again. Toggling Bind stores
 ``"preset": "bind"`` explicitly, so the mode survives save and reload. A
@@ -141,6 +142,8 @@ CONTROLS = (
     ("leg_r_stride", "R leg stride", -60.0, 100.0),
     ("knee_l", "L knee bend", 0.0, 150.0),
     ("knee_r", "R knee bend", 0.0, 150.0),
+    ("head_roll", "Head roll", -45.0, 45.0),
+    ("spine_lean", "Spine lean", -35.0, 35.0),
 )
 CONTROL_IDS = tuple(row[0] for row in CONTROLS)
 CONTROL_INDEX = {name: index for index, name in enumerate(CONTROL_IDS)}
@@ -1409,7 +1412,7 @@ def frozen(pose: dict, bones) -> dict:
 _MIRROR_CONTROL_PAIRS = (("arm_l_raise", "arm_r_raise"), ("arm_l_swing", "arm_r_swing"),
                          ("elbow_l", "elbow_r"), ("leg_l_stride", "leg_r_stride"),
                          ("knee_l", "knee_r"))
-_MIRROR_CONTROL_NEGATE = ("head_yaw", "spine_twist")
+_MIRROR_CONTROL_NEGATE = ("head_yaw", "spine_twist", "head_roll", "spine_lean")
 _MIRROR_DETAIL_PAIRS = {"hands": (("preset_l", "preset_r"), ("curl_l", "curl_r"),
                                   ("spread_l", "spread_r"), ("thumb_l", "thumb_r")),
                         "face_lr": (("cheek_l", "cheek_r"),)}

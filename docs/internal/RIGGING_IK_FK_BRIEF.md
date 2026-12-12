@@ -43,8 +43,8 @@ The pose of one character is built from these layers, from the bottom up:
 2. **Base preset.** `Preset::Idle` swaps the bind locals for the first frame of
    the hero's own stand-idle clip. That frame is baked into
    `dolly_rig_presets_generated.hpp` from `assets/rig_presets/idle_poses.json`
-   by `tools/rig_presets.py`. The JSON comes from the DeadlockRigs idle-pose
-   data, used with the author's permission; see `CREDITS.md`. The swap also
+   by `tools/rig_presets.py`, which extracts the JSON offline from the game's
+   own `pak01_dir.vpk` (see `assets/rig_presets/README.md`). The swap also
    resolves `Attachment`s, which re-parent weapons and books onto the hand
    that carries them.
 3. **Quick controls.** 14 named controls (head, spine, arms, elbows, legs,

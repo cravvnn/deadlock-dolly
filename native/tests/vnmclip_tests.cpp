@@ -308,7 +308,7 @@ std::shared_ptr<vc::DecodedClip> decode(const Synth& synth,
 
 void quantization() {
     // Abrams' hideout idle, pelvis, frame 0: the words in pak01 and the
-    // rotation the Source2Viewer-verified idle preset holds.
+    // rotation that clip's first frame gives the pelvis.
     const Quat pelvis = vc::decode_quat48(0x61F5, 0xE5A1, 0x0B71);
     require(angle(pelvis, unit({-0.37521f, -0.59088f, -0.41578f, 0.58069f})) < 1e-4,
             "48-bit quaternion layout");
@@ -1229,13 +1229,14 @@ void installed_game() {
     }
     std::filesystem::remove_all(cache_dir, ec);
 
-    // Decoded first frames against the Source2Viewer-verified idle presets.
+    // Decoded first frames against the bundled idle presets (extracted from the
+    // same stand-idle clips).
     struct Check {
         const char* slug;
         const char* clip;
     } checks[]{
         {"abrams", "models/heroes_wip/abrams/clips/hideout_stand_idle.vnmclip_c"},
-        {"lash", "models/heroes_staging/lash_v2/clips/respawn_countdown_idle.vnmclip_c"},
+        {"lash", "models/heroes_staging/lash_v2/clips/weapon_stand_idle.vnmclip_c"},
         {"paige", "models/heroes_wip/bookworm/clips/out_of_combat_idle.vnmclip_c"},
         {"the_doorman", "models/heroes_wip/doorman_v2/clips/out_of_combat_stand_idle.vnmclip_c"},
         {"apollo", "models/heroes_wip/fencer/clips/out_of_combat_stand_idle.vnmclip_c"},

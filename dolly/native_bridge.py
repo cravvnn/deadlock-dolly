@@ -300,6 +300,7 @@ class NativeBridge(MediaTransport):
         self._editor_shot_timing_sequence = 0
         self._editor_anim_audio_sequence = 0
         self._editor_anim_wave_sequence = 0
+        self._editor_anim_bus_sequence = 0
         self._post_fx_sequence = 0
         self._fx_filter_sequence = 0
         self._demo_workspace_sequence = 0
@@ -1238,6 +1239,10 @@ class NativeBridge(MediaTransport):
                 self._publish_block(
                     wire.ANIM_WAVE_OFFSET, "_editor_anim_wave_sequence",
                     lambda odd: wire.pack_anim_wave(odd, values.get("wave_peaks"), values.get("wave_rms")))
+            if len(self._mapping) >= wire.ANIM_BUS_OFFSET + wire.ANIM_BUS_BYTES:
+                self._publish_block(
+                    wire.ANIM_BUS_OFFSET, "_editor_anim_bus_sequence",
+                    lambda odd: wire.pack_anim_bus(odd, values))
             return seq
 
     def configure_post_fx(self, settings, *, warp_hold=False):

@@ -74,12 +74,14 @@ from dolly.debug_view import DEBUG_VIEW_DEFAULT, debug_view_id, debug_view_label
 from dolly.smoothing import smoothing_window
 from dolly.source2viewer import HELP_SIZE_MB, find_viewer
 from dolly import capture_estimate
+from dolly import file_ops
 from dolly import speed_curve
 from dolly.video_export import (ACTIVE_STATES, BITRATE_PRESETS, CODEC_BY_KEY, CODEC_CHOICES,
                                 CODEC_LABEL_TO_KEY, CONTAINER_CHOICES, CONTAINER_LABEL_TO_KEY,
                                 DEFAULT_CODEC_KEY, DEFAULT_CONTAINER, LOST_FRAMES_ERROR, VideoExport, VideoOptions,
-                                bundled_ffmpeg_path, default_ffmpeg_path, default_video_path, format_video_status,
-                                recording_ready, resolve_container, resolve_ffmpeg, safe_stem,
+                                bundled_ffmpeg_path, default_ffmpeg_path, default_video_path,
+                                finalize_take_sidecar, format_video_status, recording_ready,
+                                resolve_container, resolve_ffmpeg, safe_stem, templated_video_path,
                                 video_suffix)
 
 
@@ -786,6 +788,11 @@ class DollyApp:
         # Stage takes with clips or FX: a reference SFX track beside the video.
         self.video_sfx_ref = tk.BooleanVar(value=True)
         self.video_sfx_ref.trace_add("write", self._sync_sfx_ref_controls)
+        self._output_template_presets = file_ops.OUTPUT_TEMPLATE_PRESETS
+        self.video_output_template = tk.StringVar(value=file_ops.OUTPUT_TEMPLATE_PRESETS[0][0])
+        self.video_timing_sidecar = tk.BooleanVar(value=False)
+        self.video_save_project = tk.BooleanVar(value=False)
+        self._take_sidecar_policy = None
         self._sfx_ref_take = None
         self.clip_audio = None
         self._pending_auto_play = False
@@ -1023,10 +1030,15 @@ class DollyApp:
         file_menu.add_command(label="Open shot / scene…", accelerator="Ctrl+O", command=defer(self.open))
         file_menu.add_command(label="Save", accelerator="Ctrl+S", command=defer(self.save))
         file_menu.add_command(label="Save as…", command=defer(lambda: self.save(save_as=True)))
+        file_menu.add_command(label="Export shot pack (.dlypack)…",
+                              command=defer(self.export_shot_pack))
+        file_menu.add_command(label="Import shot pack (.dlypack)…",
+                              command=defer(self.import_shot_pack))
         file_menu.add_command(label="Rename…", command=defer(self.rename))
         file_menu.add_separator()
         file_menu.add_command(label="Controls…", command=defer(self._show_keybinds))
         file_menu.add_command(label="Face Capture…", command=defer(self._open_face_capture))
+        file_menu.add_command(label="Voiceline & Audio Studio…", command=defer(self._open_sound_browser))
         file_menu.add_command(label="Stage Collab…", command=defer(self._open_stage_collab))
         file_menu.add_command(label="Import Anim Audio…", command=defer(self._browse_anim_audio))
         file_menu.add_command(label="Export diagnostics…", command=defer(self._diagnostics))
@@ -1545,6 +1557,59 @@ class DollyApp:
             editor_session.configure(self)
         except Exception:  # noqa: BLE001 - the regular poll republishes it
             LOG.debug("Native editor publication deferred to the next poll", exc_info=True)
+
+    def _output_template_root(self) -> Path:
+        configured = getattr(getattr(self, "app_settings", None), "export_folder", "") or ""
+        if configured:
+            p = Path(configured)
+            if p.is_dir():
+                return p
+        current = Path(self.video_path.get().strip()) if self.video_path.get().strip() else None
+        if current is not None and current.parent.is_dir():
+            return current.parent
+        videos = Path.home() / "Videos"
+        return videos if videos.is_dir() else Path.home()
+
+    def _suggested_video_path(self, directory: Path | None = None) -> Path:
+        base_dir = directory if (directory is not None and directory.is_dir()) else self._output_template_root()
+        label = self.video_output_template.get() if hasattr(self, "video_output_template") else ""
+        template = file_ops.OUTPUT_TEMPLATE_BY_LABEL.get(label, file_ops.DEFAULT_OUTPUT_TEMPLATE)
+        codec_key = CODEC_LABEL_TO_KEY.get(self.video_codec.get(), DEFAULT_CODEC_KEY)
+        container = CONTAINER_LABEL_TO_KEY.get(self.video_format.get(), DEFAULT_CONTAINER)
+        suffix = video_suffix(codec_key, container, ffmpeg_available=self._ffmpeg_available())
+        stage_map = getattr(getattr(self, "controller", None), "_stage_map", None) or ""
+        demo_name = stage_map or (self.replay_var.get().strip() if hasattr(self, "replay_var") else "")
+        try:
+            fps = int(self.video_fps.get())
+        except (TypeError, ValueError):
+            fps = 60
+        tick = int(getattr(self.project, "start_tick", 0) or 0)
+        hero = ""
+        if getattr(self.project, "objects", None):
+            for obj in self.project.objects:
+                if getattr(obj, "is_character", False) and getattr(obj, "name", ""):
+                    hero = obj.name
+                    break
+        if template == file_ops.DEFAULT_OUTPUT_TEMPLATE:
+            return default_video_path(self.project.name, base_dir).with_suffix(suffix)
+        try:
+            return templated_video_path(
+                template, base_dir,
+                shot_name=self.project.name,
+                demo_name=demo_name,
+                hero_name=hero,
+                tick=tick,
+                pass_name="color",
+                fps=fps,
+                suffix=suffix,
+            )
+        except ValueError:
+            return default_video_path(self.project.name, base_dir).with_suffix(suffix)
+
+    def _output_template_changed(self, *_args):
+        if self.busy or self.video_export.status().get("state") in ACTIVE_STATES:
+            return
+        self.video_path.set(str(self._suggested_video_path()))
 
     def _browse_video(self):
         if self.busy or self.video_export.status().get("state") in ACTIVE_STATES:
@@ -2256,7 +2321,21 @@ class DollyApp:
                            if var.get())
             shutter_samples, shutter_angle, shutter_min_speed = export_shutter(
                 self, int(self.video_fps.get()), float(self.video_export_speed.get()), pov=pov)
-            options = VideoOptions(Path(self.video_path.get().strip()), int(self.video_fps.get()),
+            chosen_output = Path(self.video_path.get().strip())
+            # When an allowlisted output template introduced subfolders inside the
+            # user's existing export folder, create them safely before validation.
+            template_root = self._output_template_root().resolve()
+            if not chosen_output.parent.exists():
+                try:
+                    chosen_output.parent.resolve().relative_to(template_root)
+                except ValueError:
+                    pass
+                else:
+                    if template_root.is_dir() and file_ops._plain_path(template_root):
+                        chosen_output.parent.mkdir(parents=True, exist_ok=True)
+            write_sidecar = bool(getattr(self, "video_timing_sidecar", None) and self.video_timing_sidecar.get())
+            save_proj = bool(getattr(self, "video_save_project", None) and self.video_save_project.get())
+            options = VideoOptions(chosen_output, int(self.video_fps.get()),
                                    BITRATE_PRESETS[self.video_bitrate.get()], codec=codec_key,
                                    ffmpeg_path=self.ffmpeg_path.get().strip() or None,
                                    fixed_step=bool(self.video_fixed_step.get()),
@@ -2275,7 +2354,14 @@ class DollyApp:
                                    clean_world_plate=bool(self.video_clean_world_plate.get()
                                                           and self.video_layer_world.get()),
                                    shutter_samples=shutter_samples, shutter_angle=shutter_angle,
-                                   shutter_min_speed=shutter_min_speed).validated()
+                                   shutter_min_speed=shutter_min_speed,
+                                   write_timing_sidecar=write_sidecar,
+                                   save_project_copy=save_proj).validated()
+            self._take_sidecar_policy = (
+                write_sidecar,
+                save_proj,
+                copy.deepcopy(self.project) if save_proj else None,
+            )
             if "players" in options.layers:
                 self._player_layer_frames(options, project=bone_project)
             from .player_encode import resource_policy
@@ -2516,7 +2602,7 @@ class DollyApp:
             directory = self._next_take_directory()
             if not directory.is_dir():
                 directory = Path(self.video_path.get()).parent
-            self.video_path.set(str(default_video_path(self.project.name, directory)))
+            self.video_path.set(str(self._suggested_video_path(directory)))
         if state == "completed":
             audit = status.get("audit") if isinstance(status, dict) else None
             if isinstance(audit, dict):
@@ -2525,7 +2611,31 @@ class DollyApp:
                 # The color take of a layered run just landed. Say so, because
                 # the selected pass takes start immediately afterwards.
                 self.status_text.set("Color take saved. Recording the selected passes…")
+            else:
+                # All passes, audio alignment, and auditing for this take are finished:
+                # finalize or clean up the internal timing sidecar and optional project copy.
+                policy = getattr(self, "_take_sidecar_policy", None)
+                if policy is not None and self.video_export.output_path is not None:
+                    keep_timing, save_proj, proj_copy = policy
+                    self._take_sidecar_policy = None
+                    base = getattr(self, "_base_capture", None)
+                    take_output = base.path if base is not None else self.video_export.output_path
+                    take_folder = getattr(self.video_export, "_layer_folder", None)
+                    if base is not None and base.path.parent.is_dir():
+                        take_folder = base.path.parent
+                    res = finalize_take_sidecar(
+                        take_output,
+                        folder=take_folder,
+                        keep_timing_sidecar=keep_timing,
+                        project=proj_copy,
+                        save_project_copy=save_proj,
+                    )
+                    if res.get("project_copy"):
+                        self._log("Reloadable shot project saved to " + str(res["project_copy"]))
+                    if res.get("timing_sidecar"):
+                        self._log("NLE timing sidecar saved to " + str(res["timing_sidecar"]))
         elif state in ("failed", "cancelled"):
+            self._take_sidecar_policy = None
             self._ae_camera_take = self._usd_camera_take = self._sfx_ref_take = None
             screenshot_ui.abandon(self)
             layered = self.layer_pipeline.failed()
@@ -3203,9 +3313,14 @@ class DollyApp:
                 export_view.sync_motion_blur()
         check_state = "disabled" if active or self.busy else "normal"
         for widget in (self.video_game_audio_check, self.video_reconstructed_audio_check, getattr(self, "video_ae_camera_check", None),
-                       getattr(self, "video_usd_camera_check", None)):
+                       getattr(self, "video_usd_camera_check", None),
+                       getattr(self, "video_timing_sidecar_check", None),
+                       getattr(self, "video_save_project_check", None)):
             if widget is not None:
                 _set_widget_state(widget, check_state)
+        tpl_combo = getattr(self, "video_output_template_combo", None)
+        if tpl_combo is not None:
+            _set_widget_state(tpl_combo, "disabled" if active or self.busy else "readonly")
         sfx_check = getattr(self, "video_sfx_ref_check", None)
         if sfx_check is not None:
             # Reference SFX reads the Stage Anim timeline: Stage takes only.
@@ -7943,15 +8058,33 @@ class DollyApp:
             return
         DollyApp._reset_project_fresh(self)
 
+    def _default_shot_save_dir(self, *, pack: bool = False) -> Path:
+        if pack:
+            return file_ops.categorized_save_dir("pack", create=True)
+        stage_active = bool(getattr(getattr(self, "controller", None), "_stage_map", None))
+        return file_ops.categorized_save_dir("stage" if stage_active else "replay", create=True)
+
     def open(self):
         if not self._allow_discard():
             return
         LOG.info("Opening Open camera shot dialog.")
+        cur_path = getattr(self, "file_path", None)
+        if cur_path and Path(cur_path).parent.is_dir():
+            initial_dir = str(Path(cur_path).parent)
+        else:
+            initial_dir = str(DollyApp._default_shot_save_dir(self))
         path = _run_file_dialog(
             self, filedialog.askopenfilename, parent=self.root, title="Open camera shot",
-            filetypes=(("Dolly shot", "*.json"), ("All files", "*.*")))
+            initialdir=initial_dir,
+            filetypes=(("Dolly shot or pack", "*.dolly.json *.json *.dlypack"),
+                       ("Dolly shot", "*.dolly.json *.json"),
+                       ("Dolly shot pack", "*.dlypack"),
+                       ("All files", "*.*")))
         if not path:
             LOG.info("Open shot cancelled.")
+            return
+        if Path(path).suffix.casefold() == ".dlypack":
+            DollyApp.import_shot_pack_path(self, path)
             return
         DollyApp.open_path(self, path)
 
@@ -8004,12 +8137,14 @@ class DollyApp:
             project = copy.deepcopy(self.project)
             path = self.file_path
             if save_as or path is None:
-                filename = safe_stem(project.name)
+                initial_name = file_ops.suggest_shot_filename(project.name, pack=False)
+                initial_dir = str(path.parent) if (path and path.parent.is_dir()) else str(DollyApp._default_shot_save_dir(self))
                 LOG.info("Opening Save camera shot dialog.")
                 chosen = _run_file_dialog(
                     self, filedialog.asksaveasfilename, parent=self.root, title="Save camera shot",
-                    defaultextension=".json", initialfile=filename + ".json",
-                    filetypes=(("Dolly shot", "*.json"),))
+                    initialdir=initial_dir,
+                    defaultextension=file_ops.SHOT_EXTENSION, initialfile=initial_name,
+                    filetypes=(("Dolly shot", "*.dolly.json *.json"), ("All files", "*.*")))
                 if not chosen:
                     LOG.info("Save shot cancelled.")
                     return False
@@ -8031,6 +8166,124 @@ class DollyApp:
             return False
         finally:
             self._saving_shot = False
+
+    def export_shot_pack(self):
+        """Bundle the current shot and its non-Valve assets into a portable ``.dlypack``."""
+        from . import shot_bundle
+
+        if getattr(self, "_saving_shot", False):
+            return False
+        self._saving_shot = True
+        try:
+            self._sync_options()
+            project = copy.deepcopy(self.project)
+            initial_name = file_ops.suggest_shot_filename(project.name, pack=True)
+            chosen = _run_file_dialog(
+                self, filedialog.asksaveasfilename, parent=self.root,
+                title="Export portable shot pack",
+                initialdir=str(DollyApp._default_shot_save_dir(self, pack=True)),
+                defaultextension=shot_bundle.PACK_EXTENSION,
+                initialfile=initial_name,
+                filetypes=(("Dolly shot pack", "*.dlypack"),))
+            if not chosen:
+                return False
+            path = Path(chosen)
+            stage_map = getattr(getattr(self, "controller", None), "_stage_map", None) or None
+            replay_name = None
+            if hasattr(self, "replay_var"):
+                raw_replay = (self.replay_var.get() or "").strip()
+                if raw_replay:
+                    replay_name = Path(raw_replay).name
+            result = shot_bundle.pack_shot(
+                project, path, replay_name=replay_name, stage_map=stage_map,
+                include_user_poses=True,
+            )
+            note = f"Exported {result.path.name} ({result.member_count} files, SHA-256 verified)."
+            if result.warnings:
+                note += " " + result.warnings[0]
+            self.status_text.set(note)
+            LOG.info("Exported shot pack: %s (%d members, sha256=%s)",
+                     result.path, result.member_count, result.sha256[:12])
+            return True
+        except Exception as exc:
+            LOG.exception("Export shot pack failed")
+            self._error("Export shot pack", exc)
+            return False
+        finally:
+            self._saving_shot = False
+
+    def import_shot_pack(self):
+        """Choose a ``.dlypack`` and unpack/open it in one click."""
+        from . import shot_bundle
+
+        if not self._allow_discard():
+            return
+        chosen = _run_file_dialog(
+            self, filedialog.askopenfilename, parent=self.root,
+            title="Import portable shot pack",
+            initialdir=str(self._default_shot_save_dir(pack=True)),
+            filetypes=(("Dolly shot pack", "*.dlypack"), ("All files", "*.*")))
+        if not chosen:
+            return
+        DollyApp.import_shot_pack_path(self, chosen)
+
+    def import_shot_pack_path(self, pack_path, destination_dir=None):
+        """Verify, unpack, and open a ``.dlypack`` (syncing Stage Collab when connected)."""
+        from . import shot_bundle
+
+        def operation():
+            src = Path(pack_path)
+            if destination_dir is None:
+                base_dir = src.parent / f"{safe_stem(src.stem)}_unpacked"
+                target_dir = base_dir
+                for suffix in range(2, 100):
+                    if not target_dir.exists():
+                        break
+                    target_dir = src.parent / f"{safe_stem(src.stem)}_unpacked_{suffix}"
+            else:
+                target_dir = Path(destination_dir)
+            result = shot_bundle.unpack_shot(src, target_dir, import_poses=True)
+            from .editor_dispatch import anim_audio_stop
+            anim_audio_stop(self)
+            self._anim_audio_wave_cache = None
+            self.project = result.project
+            self.shot_history.reset(self.project)
+            self._native_camera_page = 0
+            self._scene_selected = -1
+            self._anim_playhead = 0.0
+            self._anim_playhead_epoch = (int(getattr(self, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
+            self._anim_idle = {}
+            self._anim_clipboard = None
+            self._anim_clip_staged = None
+            self._fx_solo = ""
+            self.file_path = result.shot_path
+            self.dirty = False
+            self._session_origin = None
+            self._refresh_project()
+            self._set_time(0)
+            session = getattr(self, "collab_session", None)
+            if session is not None and session.connected:
+                session.sync_local_project(self.project)
+            if self.full_editor.get():
+                self._select_page(self.camera_tab)
+            details = []
+            if result.imported_lut:
+                details.append("LUT")
+            if any(k.startswith("assets/audio/") for k in result.assets):
+                details.append("audio")
+            if any(k.startswith("assets/sky/") for k in result.assets):
+                details.append("sky")
+            if result.imported_poses:
+                details.append(f"{result.imported_poses} pose{'s' if result.imported_poses != 1 else ''}")
+            if result.prefabs:
+                details.append(f"{len(result.prefabs)} prefab{'s' if len(result.prefabs) != 1 else ''}")
+            extra = f" ({', '.join(details)})" if details else ""
+            self.status_text.set(f"Imported {src.name}{extra}.")
+            LOG.info("Imported shot pack: %s -> %s", src, result.extracted_dir)
+            DollyApp._link_opened_shot_to_demo(self, result.shot_path, result.project)
+            self._offer_replay_tick_rate()
+
+        self._guard("Import shot pack", operation)
 
     def _link_opened_shot_to_demo(self, path, project):
         """An opened shot anchored inside the open replay joins its recent shots."""
@@ -8120,6 +8373,10 @@ class DollyApp:
     def _open_face_capture(self):
         from . import face_capture_ui
         face_capture_ui.open_face_capture_window(self)
+
+    def _open_sound_browser(self):
+        from . import sound_browser_ui
+        sound_browser_ui.open_sound_browser_window(self)
 
     # -- Stage Collab ------------------------------------------------------------
 

@@ -33,6 +33,8 @@ import threading
 import urllib.request
 import zipfile
 
+from .tls import default_ssl_context
+
 from .file_ops import _atomic_write, _plain_path
 from . import panorama_assets
 
@@ -368,7 +370,7 @@ def ensure_depot_downloader(*,
             DEPOT_DOWNLOADER_URL,
             headers={"User-Agent": "DeadlockDolly"},
         )
-        with urllib.request.urlopen(request, timeout=60) as response, zip_path.open("wb") as out:
+        with urllib.request.urlopen(request, timeout=60, context=default_ssl_context()) as response, zip_path.open("wb") as out:
             hasher = hashlib.sha256()
             while True:
                 if cancel_event is not None and cancel_event.is_set():
