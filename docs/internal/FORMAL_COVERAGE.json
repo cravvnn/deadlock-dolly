@@ -105,6 +105,24 @@
       "full_formal_signoff": false
     },
     {
+      "path": "addons/blender/dolly_link/__init__.py",
+      "sha256": "d86709b34ee4ddc3fd4f3562ffb78391f6a4c77804caaf908721971e55679bbf",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "dolly/__init__.py",
       "sha256": "2ec3479c6583799e0075db0069b9c228c731e403ee5745cdd3cf1c0fbacc7c85",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -374,6 +392,24 @@
         ],
         "persistent_state_signals": [
           "mutable instance"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/blender_link.py",
+      "sha256": "00b02f7dbddfa91c9972c8e81c3580d561cfcbb9a12cf42d3306f4ffa7166cc5",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
         ]
       },
       "full_formal_signoff": false
@@ -3669,7 +3705,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "af750216f811519f5a0a09094fbbe91c5533cec505166c9f3271650e871db546",
+      "sha256": "1f8075a636abd896bb767b617c66d97e3324bc2b7a34eb7322e48d4bddfc2931",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -19349,7 +19385,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "af750216f811519f5a0a09094fbbe91c5533cec505166c9f3271650e871db546"
+      "owner_utf8_lf_sha256": "1f8075a636abd896bb767b617c66d97e3324bc2b7a34eb7322e48d4bddfc2931"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -19422,7 +19458,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "af750216f811519f5a0a09094fbbe91c5533cec505166c9f3271650e871db546"
+      "owner_utf8_lf_sha256": "1f8075a636abd896bb767b617c66d97e3324bc2b7a34eb7322e48d4bddfc2931"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -19762,7 +19798,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "af750216f811519f5a0a09094fbbe91c5533cec505166c9f3271650e871db546"
+      "owner_utf8_lf_sha256": "1f8075a636abd896bb767b617c66d97e3324bc2b7a34eb7322e48d4bddfc2931"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -20350,6 +20386,16 @@
     },
     {
       "path": "Start_Here.txt",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "addons/blender/dolly_link/README.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "addons/blender/dolly_link/__init__.py",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -23487,6 +23533,11 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "ce6bdc2f8327d7f7244741ea7160643910869a3bfc683a457826edcf80253d23"
+    },
+    {
+      "path": "dolly/blender_link.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "dolly/bone_picker.py",
@@ -28482,6 +28533,11 @@
     {
       "path": "tests/test_authoring_audit_boundaries.py",
       "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_blender_link.py",
+      "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
