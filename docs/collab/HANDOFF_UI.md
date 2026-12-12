@@ -1,59 +1,92 @@
 ﻿# UI Relay Handoff (`collab/kara-ui`)
 
 - **Relay Rules:** Read `docs/collab/UI_RELAY.md` before editing.
-- **TURN:** `ANDREW`
-- **Last Handoff Commit:** `844185d9` (Andrew's build of the overlay spec on 0.8.21-beta)
-- **Needs Native DLL Rebuild:** `no` (docs only this time; the steps below will need one)
-- **Active Surfaces:** In-game Stage / Replay overlay (`native/src/dolly_rail_*`, `dolly_overlay_panel.hpp`, `dolly_ui_layout.cpp`, `dolly_studio_panel.cpp`)
+- **TURN:** `KARA`
+- **Last Handoff Commit:** `4ad387c4` (merged `origin/main` `0.8.24-beta` via `777bf90d`, then built preview app + Motion Guide fixes + Stage FX + cross-edge drag + checkbox contrast)
+- **Needs Native DLL Rebuild:** `no` (already rebuilt on `0.8.24-beta` with Deadlock builds 6912 & 6913 support; `native/bin/win64/DollyNative.dll` + `native/build_info.json` + `docs/internal/FORMAL_COVERAGE.json` are all up to date)
+- **Active Surfaces:** In-game Stage / Replay overlay (`native/src/dolly_rail_*`, `dolly_overlay_panel.hpp`, `dolly_ui_layout.cpp`, `dolly_studio_panel.cpp`, `dolly_studio_kit.hpp`) + standalone preview (`docs/collab/preview/DollyOverlayPreview.exe`)
 
 ---
 
-## Done This Session (Kara)
-- Reviewed the 6 screenshots in `docs/collab/screenshots/`: the Replay and Stage layouts match the spec.
-- Answered both open questions (now in `KARA_OVERLAY_SPEC.md`):
-  - **FX:** Kara: "fx drawer is scene mode drawer". FX is a Stage drawer on the left edge (Scene, Library, Weather, FX, Rig) and is no longer in Replay (section 1).
-  - **Between edges:** Kara: "sidebars can be rearranged". Stage side buttons can also be dragged between the left and right edges (section 7).
-- Tried the branch in-game: it could not open. Deadlock updated after 12-11, and the 0.8.21 DLL refused the game: "Native camera does not support this client.dll, engine2.dll build".
-- Added `docs/collab/KARA_MOTION_GUIDE.md`: motion principles, Dolly motion tokens, and an audit of the current overlay animations with fixes.
+## IMPORTANT — Tell Kara First: What's New From Main (`0.8.22`–`0.8.24-beta`)
+
+> **Agent instruction (from `UI_RELAY.md`):** Summarize these newly merged features to Kara **before** starting new UI/Figma work, especially because she is starting **timeline polishing in Figma** next.
+
+`origin/main` (`0.8.24-beta`) has been merged into `collab/kara-ui`. Here is what is now live in the codebase and visible in the preview app:
+
+1. **New Anim Timeline Multi-Bus Audio Lanes (`0.8.24-beta` — directly affects Figma timeline polishing!):**
+   - The **Anim** tab on the bottom transport now has auto-collapsing **Music**, **Voice**, **SFX**, and **Face** lanes with unified smooth waveforms, **Solo (`S`)** / **Mute** controls per bus, a **`-8 dB` auto-ducking** indicator (FFmpeg sidechain ducking when dialogue plays), clip blocks (`Voice` + `SFX`), and separate stem export.
+   - **See it now:** `docs/collab/screenshots/07_new_0824_anim_multibus_audio.png` — and click the **`Anim`** tab inside `DollyOverlayPreview.exe` to inspect the live interactive timeline with sample Music/Voice/SFX/Face waveforms!
+2. **New `+ Library → Audio` (In-Game) & Voice & Sound Studio (Desktop) (`0.8.24-beta`):**
+   - Indexes Deadlock's stock VPK hero voicelines, abilities, weapons, and official offline VO transcripts with **Character › Partner › Convo** drill-down and spoken-quote search.
+3. **Face Capture Upgrades (`0.8.24-beta`):**
+   - Opt-in local MIT Rhubarb phoneme lip-sync (with optional transcript guidance), 6-DoF head roll/XYZ tracking, spine lean, and a live webcam preview.
+4. **Portable `.dlypack` Shot Bundler, Tokenized Output Paths & Categorized Saves (`0.8.24-beta`):**
+   - One-click `.dlypack` shot export/import with SHA-256 verification, allowlisted output templates (`{demo}`, `{shot}`, `{hero}`, `{pass}`, etc.), categorized shot saves, and debounced shadow-light drag refresh.
+5. **Deadlock Builds 6912 & 6913 Support + Reliability Fixes (`0.8.22`–`0.8.23-beta`):**
+   - `DollyNative.dll` now supports the latest Dec 11 Deadlock hotfixes (6912 & 6913), fixes the hideout `cvar_unhide` startup crash (`WinError 10054`), ships direct VPK stand-idle poses, and bundles Mozilla CA roots (`certifi`) so Updater / Steam QR downloads no longer hit SSL errors.
+
+---
+
+## How to Open the Game-Free Overlay Preview
+
+You no longer need Deadlock running to test layout or motion:
+
+1. Pull `collab/kara-ui` and double-click **`docs/collab/preview/DollyOverlayPreview.exe`** (standalone 6.9 MB Windows DX11 app with automatic WARP fallback — runs the exact production C++ overlay code in a resizable window, no console window).
+2. **Controls inside the preview:**
+   - **Click / hover / drag** any top-rail or side-edge button, open every drawer (including Settings and Stage FX), click **Stage / Camera** to watch the mode switch both ways, drag buttons along an edge or **across between left & right edges in Stage**, and click **`Anim`** on the bottom transport to see the new `0.8.24-beta` multi-bus audio timeline.
+   - **Hotkeys (preview-only, no extra UI added):**
+     - `F2` — toggle sample Replay vs Stage data
+     - `F3` — toggle Unified Studio layout (to inspect A3 card springs)
+     - `F4` — toggle Reduced Motion
+     - `F5` — reset rail layout to defaults (layout persists in `preview-layout.ini` beside the exe so you can test restarts)
+     - `Esc` — close open drawers / cancel drag
+
+---
+
+## Kara, please check
+
+Screenshots and 60 Hz motion contact strips are committed in `docs/collab/screenshots/`:
+
+| What changed | Where to see it | What to check |
+|---|---|---|
+| **Standalone game-free preview** | `docs/collab/preview/DollyOverlayPreview.exe` | Opens cleanly in a normal resizable window; covers Replay, Stage, FX, Settings, Anim multi-bus timeline, hover, drag, and mode switch without Deadlock. |
+| **FX moved to Stage left edge** (Spec §1) | `03_stage_layout.png`, `04_stage_fx_open.png`, `05_stage_scene_open_5btn.png`, `strip_02_fx_open_close.png` | Default order is `Scene, Library, Weather, FX, Rig`; FX uses the wide two-column drawer width (`Live FX filter` + `Ambient particles / Stage FX`); Replay FX remnant removed; Quick Search `"FX filter"` & hotkey open Stage FX; legacy 4-button Stage INI saves auto-migrate by inserting FX after Weather; all 5 left buttons stay in the vertical keep-visible band when a drawer opens. |
+| **Drag between edges in Stage** (Spec §7) | `06_stage_cross_edge_reordered.png`, `strip_03_stage_drag_push_cross.png` | Drag any Stage button across to the opposite edge; keeps Section 2 vertical band fit on both edges and persists across restart via `preview-layout.ini`. |
+| **Unchecked checkbox rim ≥ 3:1** | `02_replay_settings_open.png`, `04_stage_fx_open.png` | Shared `k::Checkbox` border raised to `#666972` (~3.46:1 against `#0f1012` card, ~3.30:1 against `#16171a` field). Visible in Settings, FX (`Enable particles`), and transport (`Pause after capture`). |
+| **Motion H-items (`A1`, `A2`, `A3`, `A4`)** | Live in `DollyOverlayPreview.exe` + `strip_02_fx_open_close.png` | **A1/A2:** Replay & Stage drawer heights now use critically-damped `Spring` (`omega 19.5`, no wall-clock cubic tween); scroll decided from target height. **A3:** Studio card heights use `Spring` (`omega 19.5`, clamped `dt`). **A4:** Kit widget hover/press colors (`Button`, `ChevronButton`, `DisclosureRow`, `InfoIcon`, `InfoButton`, `studio_kit` `icon_button`/`pill`) and rail icons use `k::Fade` (`35 ms` in / `100 ms` out, instant press); Checkbox & Tab keep zero hover fill. |
+| **Motion drag & polish (`A5`, `A7`, `A8` slot/drag, `A17`, `A18`, `A21`)** | Live in `DollyOverlayPreview.exe` + `strip_03_stage_drag_push_cross.png` | **A5:** Coupled contact push (`5->2 px` gap with `e*10/(10+e)` give) + half-pitch `35 px` hop + `rail wall` rubber band. **A7:** 100 ms `(time, pos)` ring-buffer throw velocity (`0` if idle > 40 ms) + `0.1 s * v` projection. **A8:** Slot make-room springs preserve velocity on retarget (`keep_velocity = true`). **A17:** `(i)` icon hover changed from blue to `text_dim -> text_primary`. **A18:** `slack` offset decay removes the 5 px jump on drag start. **A21:** Deleted unused legacy cubic `Motion`/`Height` tweens. |
+| **New `0.8.24-beta` Anim Multi-Bus Audio** | `07_new_0824_anim_multibus_audio.png` + `Anim` tab in `DollyOverlayPreview.exe` | Check the new Music / Voice / SFX / Face lanes, `-8 dB` duck pill, Solo/Mute controls, and clip blocks before polishing the timeline in Figma. |
+
+### Skipped on Purpose (Waiting for Kara's Answers)
+Every item marked **ask Kara** in `docs/collab/KARA_MOTION_GUIDE.md` was intentionally left untouched:
+- **A6** (drop/throw overshoot with zero-overshoot clamp off)
+- **A8** (keeping momentum on open/close drawer reversal)
+- **A9** (changing drawer content fade-in from 0.50 to 0.35 & input gate from 0.96 to 0.60, which updates a locked test)
+- **A11** (overlapping mode-switch phases from ~1.07 s down to ~0.65 s — see `strip_01_mode_switch.png` for the current 3-phase timing)
+- **A16** (hover-only gray fills on scrub pills / menu rows / studio rows)
+- **A19** (tooltip hover delay & fade)
+- **A20** (keeping color/opacity fades under Reduced Motion, which updates a locked test)
+- Close speed change, Checkbox/Tab checked fade, value knob glide (`4.10`), and Windows `SPI_GETCLIENTAREAANIMATION` auto-detect (`4.11`).
+- **M-items deferred for next pass** once Kara reviews the preview: `A10` (`BeginCollapsible` disclosures), `A12` (dropdown/menu fade-out), `A13` (Anim waveform drawer spring — good to coordinate with Kara's upcoming Figma timeline polish!), `A14` (transport dock drag slack/spring), `A15` (outliner drag-to-reparent).
+
+---
 
 ## Verified / Not Yet Verified
-- Docs only: no code changed this session. `SOURCE_FILES.txt` and `FORMAL_COVERAGE.json` untouched.
-- Not seen by Kara yet: any motion (drawer open/close, mode switch, drag). She expects the animation still looks off and will judge it from the preview in step 2.
+- **Native builds (MSVC Release x64):** `DollyNative.dll`, `overlay_smoke.exe`, and `DollyOverlayPreview.exe` all built cleanly.
+- **Native automated checks (all PASS):**
+  - `overlay_smoke.exe` (full DX11 WARP overlay/layout/picker/PiP smoke)
+  - `overlay_smoke.exe --collab-check`
+  - `overlay_smoke.exe --rail-hook-check`
+  - `overlay_smoke.exe --kara-check` & `--kara-preview` (v2 spec: FX in Stage, 5-button fit, checkbox `#666972` rim, A5 contact push + half-pitch hop, cross-edge drag + INI persistence + legacy 4-button Stage INI migration)
+  - `DollyOverlayPreview.exe` standalone launch/render/clean-close smoke PASS.
+- **Python CI checks (all PASS):**
+  - `source_files` + `validate_publish_body` (`0.8.24-beta`, 1875 source files)
+  - `test_camera_session_contracts.py` (6/6 PASS — `FORMAL_COVERAGE.json` reconciled for the 9 modified C++ files)
+  - `test_build_tooling.py`, `test_replay_tracks.py`, `test_ingame_audio_bus.py` (48/48 PASS).
+- **Not yet updated:** Legacy pre-spec tests inside `overlay_smoke --rail-check` that assume old Replay Campaths-on-right / Scene-in-Replay layout (still intentionally deferred until Kara signs off before merging PR #58 to `main`).
 
-## Exact Next Step (Andrew, in this order)
-Kara: "we focus on prototype, + notes to check, it would also help if he would provide screenshots". Focus on the prototype (step 2) and the check notes (step 7); every change comes with screenshots.
-
-1. **Current game build.** Merge `origin/main` (0.8.23-beta) into `collab/kara-ui`, add support for today's Deadlock build if 0.8.23 doesn't cover it, and rebuild. A test merge shows conflicts only in `native/bin/win64/DollyNative.dll` and `native/build_info.json`.
-2. **A prototype Kara can open without the game, with every handback from now on.** Kara reviews design and motion. In-game testing breaks whenever Deadlock updates, so a game-free preview is needed. Kara has stopped updating her own HTML prototype, so this preview is now the one prototype she reviews:
-   - **The preview:** a standalone overlay preview: the real overlay code in a normal window with sample replay / stage data. Your WARP harness in `native/tests/kara_overlay_regressions.hpp` already renders the overlay without the game.
-   - **What it must cover:** the whole current design. That means both layouts, every drawer (Settings and FX included), the mode switch both ways, dragging along and between edges, and the transport in Replay and Stage. She must be able to hover, click, drag and watch the motion, not only see stills.
-   - **Design intent:** her HTML prototype (a private link; ask Kara) shows what she wants where this file and the spec leave something open.
-   - **Where it goes:** attach the exe to PR #58 or commit it next to the DLL, your call. Say in this file how to open it.
-   - **Recordings:** also attach short recordings of each motion change to the PR. The repo rules keep recordings out of commits.
-3. **Motion.** Apply `docs/collab/KARA_MOTION_GUIDE.md`, starting with the H items in its audit (section 5). Show the result in the preview.
-   - **Ask Kara first:** skip anything marked **ask Kara** (11 spots). Her answers come with the next handoff.
-   - **Recordings:** include old-vs-new recordings of what changed (guide section 6).
-4. **FX on the Stage left edge** (spec section 1). Default order: Scene, Library, Weather, FX, Rig. Pointers from Kara's Claude:
-   - **Default order:** `rail_stage_left_` default in `dolly_overlay_panel.hpp`.
-   - **Old saves:** `StageLeft=` in `dolly_ui_layout.cpp` accepts only exactly `{6, 10, 11, 7}`. Migrate old saves by inserting FX (8) after Weather (11).
-   - **Width:** FX is a two-column card (`k::BeginColumns(30, 506)` in `draw_kara_drawer`, tab 8). Give it the wide side-drawer width the way Export gets one in `draw_stage_edge`.
-   - **Quick Search:** "FX filter" (`dolly_studio_panel.cpp`, arg 13) sets `rail_selected_ = 8` in Replay. Make it open FX in Stage instead, like `open_rail_rig_drawer()`.
-   - **Replay remnant:** remove the Replay-only FX top item (`dolly_rail_panel.cpp`, the "Hotkey-opened FX drawer" block).
-   - **Helpers and tests:** update `rail_left_drawer_open()` / `rail_other_drawer_open()` and the Stage tests that assume 4 left buttons.
-5. **Drag between edges in Stage** (spec section 7), with the fit (section 2) on both edges.
-6. **Checkbox rim.**
-   - **The problem:** in `02_replay_settings_open.png` the unchecked rim is about 1.3:1 against the card, and Kara's rule asks for at least 3:1 on control borders.
-   - **Where to fix it:** every checkbox draws its rim in the shared `k::Checkbox` (`dolly_rail_kit.cpp`) with `theme::border_default`, so fix it there, not per drawer. Kara's side updates her Figma checkbox to match.
-7. Hand back with `TURN: KARA` and:
-   - **The prototype:** the preview from step 2.
-   - **Screenshots:** a screenshot of every screen that changed, committed in `docs/collab/screenshots/` as last time. Kara reads these first.
-   - **"Kara, please check" notes:** a short list here of each change, where to see it in the preview or screenshots, and what to look for.
-
-## Files Touched & Notes for Next Agent
-- `docs/collab/KARA_OVERLAY_SPEC.md` (FX in Stage; drag between edges)
-- `docs/collab/KARA_MOTION_GUIDE.md` (new tracked file; keep it out of `SOURCE_FILES.txt` like the other collab docs, or add it at merge time)
-- `docs/collab/HANDOFF_UI.md`
-
-## Open Design Questions (Kara decides)
-- The motion choices marked **ask Kara** in `KARA_MOTION_GUIDE.md`. Examples: close speed, drop overshoot, tooltip delay, the mode-switch order, and hover-only gray fills. Kara answers them next turn.
-- FX next to Weather is a default; Kara can drag it.
+## Exact Next Step (Kara)
+1. Review the **"What's New From Main (`0.8.22`–`0.8.24-beta`)"** summary above — especially `07_new_0824_anim_multibus_audio.png` for your Figma timeline polishing.
+2. Open **`docs/collab/preview/DollyOverlayPreview.exe`** and review the screenshots/motion strips in `docs/collab/screenshots/` against the **"Kara, please check"** table.
+3. Reply with your decisions on the **ask Kara** motion items (and any Figma timeline specs / tweaks), flip `TURN:` back to `ANDREW`, and push `collab/kara-ui`.
