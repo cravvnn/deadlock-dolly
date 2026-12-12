@@ -564,9 +564,15 @@ PIP_ACTIONS = ("pip_camera_edit",)
 EXTRA_ACTIONS += PIP_ACTIONS
 PIP_OP_EDIT_KEY = 0
 PIP_OP_INSERT_AND_EDIT = 1
+# Replay-to-Stage animated span lift (L2-02 + L4-08), appended strictly after 245:
+#   246 replay_lift_to_stage: value = filter_mode (0 Near camera, 1 Selected, 2 All);
+#       pose[0] start_tick (0 = auto from Replay In/Out or 3.0s window),
+#       pose[1] end_tick (0 = auto), pose[2] selected_handle (0 = auto).
+REPLAY_LIFT_ACTIONS = ("replay_lift_to_stage",)
+EXTRA_ACTIONS += REPLAY_LIFT_ACTIONS
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 245
+LAST_ACTION = 246
 # EditorConfig.flags: bit 0 invert Y, bits 8..10 the motion-blur samples code,
 # bits 11..12 the shutter angle code (dolly.shutter; dolly_editor.hpp
 # kEditorConfigShutterSamplesShift / kEditorConfigShutterAngleShift).

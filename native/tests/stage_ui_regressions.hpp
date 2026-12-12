@@ -1059,6 +1059,32 @@ static void stage_ui_captures(const char* output) {
         move(ImVec2(-100, -100));
         settle(4);
     }
+    // Replay-to-Stage animated span lift (L2-02) disclosure in Replay Export drawer.
+    {
+        const bool was_stage = snapshot.stage;
+        snapshot.stage = false;
+        snapshot.paused = true;
+        snapshot.busy = false;
+        settle(4);
+        open_tab(4);
+        settle(4);
+        activate(4, "Lift to Stage##replay-lift");
+        settle(4);
+        activate(4, "Selected##lift-sel");
+        settle(2);
+        capture("replay_lift_stage");
+        const auto lift_acts = activate(4, "Lift to Stage##replay-lift-go");
+        bool saw_lift = false;
+        for (const auto& act : lift_acts) {
+            if (act.action == dolly::EditorAction::ReplayLiftToStage && act.value == 1.0)
+                saw_lift = true;
+        }
+        require(saw_lift,
+                "Replay UI: Lift to Stage did not send ReplayLiftToStage (246)");
+        activate(4, "Lift to Stage##replay-lift");
+        snapshot.stage = was_stage;
+        settle(2);
+    }
     io.AddMousePosEvent(-100, -100);
     settle(2);
 

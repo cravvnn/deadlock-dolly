@@ -476,7 +476,13 @@ enum class EditorAction : std::uint32_t {
     // dyaw (degrees), pose[4] framing factor (0 unchanged, else 0.25..4),
     // pose[5] merge token (0 one step; a wheel burst shares one token).
     // camera_pip::valid_pip_camera_edit checks the payload.
-    PipCameraEdit
+    PipCameraEdit,
+    // Animated Replay-to-Stage span lift (L2-02 + L4-08), appended strictly
+    // after 245 (editor_wire.REPLAY_LIFT_ACTIONS). Replay only:
+    //   246 ReplayLiftToStage: value = hero filter (0 Near camera, 1 Selected,
+    //       2 All); pose[0] start_tick (0 = auto), pose[1] end_tick (0 = auto),
+    //       pose[2] selected_handle (0 = auto).
+    ReplayLiftToStage
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -635,8 +641,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetVideoShutterSamples) =
               "Stable motion blur action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::PipCameraEdit) == 245,
               "Camera PiP edit action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::PipCameraEdit;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 245, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::ReplayLiftToStage) == 246,
+              "Stable replay-to-stage span lift action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::ReplayLiftToStage;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 246, "Last editor action ID");
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
 //   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
@@ -938,6 +946,7 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SetDemoMarker:
     case A::SceneAnimSpeed:
     case A::PipCameraEdit:
+    case A::ReplayLiftToStage:
         return true;
     default:
         return false;

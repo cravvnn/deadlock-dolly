@@ -15,6 +15,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -55,6 +57,9 @@
 #include "dolly_replay_stream.hpp"
 #include "dolly_camera_pip.hpp"
 #include "dolly_camera_pip_runtime.hpp"
+#include "dolly_replay_lift.hpp"
+#include "dolly_rig_constraints.hpp"
+#include "dolly_vnmclip.hpp"
 
 namespace {
 using namespace dolly;
@@ -890,6 +895,311 @@ struct DemoState {
     double interval = 0;
     char name[512]{};
 };
+
+// Bounded Replay-to-Stage skeletal span readback (L4-08 + L2-02).
+// Worker thread owns request polling, hero resolution, buffer preallocation,
+// VPK skeleton pose solving and atomic .dlylift JSON writes. The main-view
+// callback only acquires a try-lock and performs bounded read_memory calls
+// into preallocated slots (zero allocations, zero new engine hooks).
+struct ActiveReplayLift {
+    replay_lift::ReplayLiftCapture capture;
+    attach_runtime::Offsets schema{};
+    std::vector<attach_runtime::Cache> caches;
+    double next_sample_time = -1.0;
+    double started_wall = 0.0;
+    double last_sample_wall = 0.0;
+    std::size_t samples_taken = 0;
+    bool complete = false;
+};
+static std::atomic_flag gReplayLiftLock = ATOMIC_FLAG_INIT;
+static std::shared_ptr<ActiveReplayLift> gReplayLift;
+static std::uint64_t gLastReplayLiftId = 0;
+
+static std::filesystem::path replay_lift_request_path() {
+    wchar_t buf[MAX_PATH]{};
+    const DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH)
+        return {};
+    return std::filesystem::path(buf) / L"DeadlockDolly" / L"cache" / L"replay_lift" /
+           L"request.txt";
+}
+
+static void sample_replay_lift_view(const DemoState& demo, bool demo_ok, bool stage_mode,
+                                    const float cam_xyz[3], const float cam_ang[3],
+                                    float cam_fov) noexcept {
+    if (stage_mode || !demo_ok || !demo.playing || demo.paused || demo.seeking)
+        return;
+    if (gReplayLiftLock.test_and_set(std::memory_order_acquire))
+        return;
+    auto session = gReplayLift;
+    if (!session || session->complete) {
+        gReplayLiftLock.clear(std::memory_order_release);
+        return;
+    }
+    const auto& req = session->capture.request;
+    if (req.start_tick > 0 && demo.tick < req.start_tick) {
+        gReplayLiftLock.clear(std::memory_order_release);
+        return;
+    }
+    if (req.end_tick > 0 && demo.tick > req.end_tick) {
+        session->complete = true;
+        gReplayLiftLock.clear(std::memory_order_release);
+        return;
+    }
+    const double step = 1.0 / double(std::max(1, req.sample_hz));
+    if (session->samples_taken > 0 && demo.time < session->next_sample_time - 1e-4) {
+        gReplayLiftLock.clear(std::memory_order_release);
+        return;
+    }
+    if (session->samples_taken == 0) {
+        session->capture.demo_name = demo.name;
+        if (demo.interval > 1e-5 && std::isfinite(demo.interval))
+            session->capture.tick_rate = 1.0 / demo.interval;
+        session->capture.camera.valid = true;
+        for (int i = 0; i < 3; ++i) {
+            session->capture.camera.position[i] = cam_xyz[i];
+            session->capture.camera.angles[i] = cam_ang[i];
+        }
+        session->capture.camera.fov = (cam_fov >= 1.0f && cam_fov <= 179.0f) ? double(cam_fov) : 90.0;
+    }
+
+    AttachSegment seg{};
+    seg.point = AttachPoint::bone;
+    const std::size_t hero_count =
+        std::min(session->caches.size(), session->capture.heroes.size());
+    bool any_ok = false;
+    for (std::size_t h = 0; h < hero_count; ++h) {
+        const auto& cache = session->caches[h];
+        auto& track = session->capture.heroes[h];
+        if (!cache.ready || !cache.bone_ready || track.frame_count >= track.frames.size())
+            continue;
+        AttachSample check{};
+        const char* err = nullptr;
+        if (!attach_runtime::sample(session->schema, cache, seg, check, err))
+            continue;
+        auto& frame = track.frames[track.frame_count];
+        const std::uint32_t copy_count = static_cast<std::uint32_t>(
+            std::min<std::size_t>(cache.bone_count, frame.transforms.size()));
+        float origin[3]{};
+        float angles[3]{};
+        if (copy_count == 0 ||
+            !read_memory(cache.bone_array, frame.transforms.data(),
+                         std::size_t(copy_count) * sizeof(replay_lift::RawBoneTransform)) ||
+            !read_memory(cache.node + session->schema.origin, origin, sizeof(origin)) ||
+            !read_memory(cache.node + session->schema.angles, angles, sizeof(angles)) ||
+            !attach_runtime::sample(session->schema, cache, seg, check, err)) {
+            continue;
+        }
+        frame.tick = demo.tick;
+        frame.time_s = demo.time;
+        frame.bone_count = copy_count;
+        for (int i = 0; i < 3; ++i) {
+            frame.origin[i] = origin[i];
+            frame.angles[i] = angles[i];
+            frame.eye_angles[i] = float(check.aim[i]);
+        }
+        ++track.frame_count;
+        any_ok = true;
+    }
+
+    if (any_ok) {
+        ++session->samples_taken;
+        session->next_sample_time = demo.time + step;
+        session->last_sample_wall = now_seconds();
+        if (static_cast<int>(session->samples_taken) >= req.max_samples ||
+            (req.end_tick > 0 && demo.tick >= req.end_tick)) {
+            session->complete = true;
+        }
+    }
+    gReplayLiftLock.clear(std::memory_order_release);
+}
+
+static void flush_replay_lift_capture(std::shared_ptr<ActiveReplayLift> session) noexcept {
+    if (!session)
+        return;
+    try {
+        // Solve Stage-parity bone overrides against each hero's VPK bind skeleton.
+        const auto exe = std::filesystem::path(module_path(nullptr));
+        const auto vpk_path =
+            exe.parent_path().parent_path().parent_path() / "citadel" / "pak01_dir.vpk";
+        std::shared_ptr<vnmclip::ClipLibrary> lib;
+        if (std::filesystem::exists(vpk_path)) {
+            std::string err;
+            lib = vnmclip::ClipLibrary::open(vpk_path, &err);
+        }
+        if (lib) {
+            for (auto& hero : session->capture.heroes) {
+                if (hero.frame_count == 0 || hero.model_path.empty())
+                    continue;
+                std::string canonical = hero.model_path;
+                std::transform(canonical.begin(), canonical.end(), canonical.begin(),
+                               [](unsigned char c) { return char(std::tolower(c)); });
+                if (canonical.size() > 5 &&
+                    canonical.compare(canonical.size() - 5, 5, ".vmdl") == 0)
+                    canonical += "_c";
+                std::vector<std::uint8_t> bytes;
+                rig::ModelResource model;
+                if (lib->read(canonical, bytes) &&
+                    rig::load_model_resource(bytes.data(), bytes.size(), model)) {
+                    replay_lift::solve_track_poses(model.skeleton, hero, 64, 1.0f);
+                }
+            }
+        }
+
+        const std::string json = replay_lift::serialize_lift_json(session->capture);
+        const std::filesystem::path out_path =
+            std::filesystem::u8path(session->capture.request.output_path);
+        if (!out_path.parent_path().empty())
+            std::filesystem::create_directories(out_path.parent_path());
+        const auto tmp_path = out_path.wstring() + L".tmp";
+        {
+            std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+            ofs.write(json.data(), static_cast<std::streamsize>(json.size()));
+            ofs.flush();
+        }
+        MoveFileExW(tmp_path.c_str(), out_path.wstring().c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    } catch (...) {
+    }
+}
+
+static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
+    // 1. Check if an active session finished or timed out.
+    std::shared_ptr<ActiveReplayLift> finished;
+    while (gReplayLiftLock.test_and_set(std::memory_order_acquire))
+        Sleep(1);
+    if (gReplayLift) {
+        const bool idle_done =
+            gReplayLift->samples_taken > 0 && (now - gReplayLift->last_sample_wall) > 3.5;
+        const bool hard_timeout = (now - gReplayLift->started_wall) > 25.0;
+        if (gReplayLift->complete || idle_done || hard_timeout) {
+            if (hard_timeout && gReplayLift->samples_taken == 0 && gReplayLift->capture.error.empty())
+                gReplayLift->capture.error = "Timed out waiting for replay ticks in span.";
+            gReplayLift->complete = true;
+            finished = std::move(gReplayLift);
+        }
+    }
+    gReplayLiftLock.clear(std::memory_order_release);
+    if (finished) {
+        flush_replay_lift_capture(std::move(finished));
+        return;
+    }
+
+    // 2. Poll request.txt at ~10 Hz when idle.
+    static double last_poll = 0.0;
+    if (now - last_poll < 0.1)
+        return;
+    last_poll = now;
+
+    try {
+        const auto req_path = replay_lift_request_path();
+        if (req_path.empty() || !std::filesystem::exists(req_path))
+            return;
+        std::ifstream ifs(req_path, std::ios::binary);
+        if (!ifs)
+            return;
+        std::string text((std::istreambuf_iterator<char>(ifs)),
+                         std::istreambuf_iterator<char>());
+        replay_lift::ReplayLiftRequest req;
+        if (!replay_lift::parse_request_text(text, req) || req.id <= gLastReplayLiftId)
+            return;
+        gLastReplayLiftId = req.id;
+
+        auto session = std::make_shared<ActiveReplayLift>();
+        session->capture.request = req;
+        session->started_wall = now;
+        session->last_sample_wall = now;
+
+        EditorAttachConfig attach_cfg{};
+        if (!client) {
+            session->capture.error = "Client module unavailable for replay lift.";
+            session->complete = true;
+            flush_replay_lift_capture(std::move(session));
+            return;
+        }
+        if (editor_attach_config(attach_cfg)) {
+            session->schema = attach_runtime::offsets_from(attach_cfg);
+        } else if (req.has_offsets) {
+            session->schema.scene_node = req.offsets[0];
+            session->schema.owner = req.offsets[1];
+            session->schema.origin = req.offsets[2];
+            session->schema.angles = req.offsets[3];
+            session->schema.view_offset = req.offsets[4];
+            session->schema.eye_angles = req.offsets[5];
+            session->schema.child = req.offsets[6];
+            session->schema.sibling = req.offsets[7];
+        } else {
+            session->capture.error = "Attach runtime offsets unavailable for replay lift.";
+            session->complete = true;
+            flush_replay_lift_capture(std::move(session));
+            return;
+        }
+        std::uintptr_t entity_system = 0;
+        std::vector<attach_runtime::PlayerEntity> players;
+        if (!attach_runtime::locate_entity_system(client, entity_system) ||
+            !attach_runtime::walk_players(entity_system, players)) {
+            session->capture.error = "No live replay players found for skeletal lift.";
+            session->complete = true;
+            flush_replay_lift_capture(std::move(session));
+            return;
+        }
+
+        AttachSegment resolve_seg{};
+        resolve_seg.point = AttachPoint::eyes;
+        for (const auto& player : players) {
+            if (static_cast<int>(session->caches.size()) >= req.max_heroes)
+                break;
+            if (req.filter == replay_lift::HeroFilter::Selected && req.selected_handle != 0 &&
+                player.handle != req.selected_handle)
+                continue;
+            AttachTarget target{};
+            target.handle = player.handle;
+            target.entity_id = player.handle & 0x7fffu;
+            attach_runtime::Cache cache;
+            const char* err = nullptr;
+            if (!attach_runtime::resolve(client, session->schema, target, resolve_seg, cache, err,
+                                         true) ||
+                !cache.ready || !cache.bone_ready || !cache.picker) {
+                continue;
+            }
+            cache.bone_index = cache.root_index;
+            replay_lift::HeroTrack track;
+            track.handle = cache.handle;
+            track.entity_index = cache.entity_index;
+            track.model_token = cache.model;
+            track.root_index = cache.root_index;
+            char model_buf[256]{};
+            if (attach_runtime::read_c_string(cache.name_pointer, model_buf, sizeof(model_buf)))
+                track.model_path = model_buf;
+            track.bone_names.reserve(cache.picker->bones.size());
+            track.bone_source_indices.reserve(cache.picker->bones.size());
+            for (const auto& b : cache.picker->bones) {
+                track.bone_names.emplace_back(b.name);
+                track.bone_source_indices.push_back(b.source_index);
+            }
+            const std::size_t bone_cap =
+                std::min<std::size_t>(cache.bone_count, replay_lift::kMaxBones);
+            track.frames.resize(static_cast<std::size_t>(req.max_samples));
+            for (auto& f : track.frames)
+                f.transforms.resize(bone_cap);
+            session->caches.push_back(std::move(cache));
+            session->capture.heroes.push_back(std::move(track));
+        }
+
+        if (session->caches.empty()) {
+            session->capture.error = "No hero skeletons could be resolved for replay lift.";
+            session->complete = true;
+            flush_replay_lift_capture(std::move(session));
+            return;
+        }
+
+        while (gReplayLiftLock.test_and_set(std::memory_order_acquire))
+            Sleep(1);
+        gReplayLift = std::move(session);
+        gReplayLiftLock.clear(std::memory_order_release);
+    } catch (...) {
+    }
+}
 // View thread: the replay clock for the weather pass, with the heroes' origins when the
 // shot wants hero wakes (a dozen guarded reads).
 // Set when this main view published the weather clock; reset at the start of each view.
@@ -1410,6 +1720,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     status.tick = demo.tick;
     if (demo_ok)
         sound_capture_clock(demo.tick, demo.time);
+    sample_replay_lift_view(demo, demo_ok, stage_command, original_xyz, original_angles,
+                            original_fov);
     status.paused = demo.paused;
     status.engine_time = demo.time;
     std::snprintf(status.demo_name, sizeof(status.demo_name), "%s", demo.name);
@@ -2973,6 +3285,7 @@ static DWORD WINAPI worker(void*) {
                 std::atomic_store(&gHeroNodes,
                                   std::shared_ptr<const attach_runtime::HeroNodes>(heroes));
             }
+            poll_replay_lift_worker(reinterpret_cast<HMODULE>(gClient), roster_now);
             // Resolve the selected attach target whenever the editor publishes
             // a different selection; used by both preview and snap.
             static std::uint32_t attach_preview_sequence = 0;

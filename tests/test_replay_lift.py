@@ -1,0 +1,182 @@
+"""Unit tests for Animated Replay-to-Stage Bone Strip Lift (L4-08 + L2-02)."""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import unittest
+
+from dolly import anim_timeline, replay_lift, rig_pose
+
+
+def _make_sample_payload(sample_count: int = 35, *, moving: bool = True) -> dict:
+    bone_key_arm = rig_pose.key_text(rig_pose.bone_key("arm_lower_L"))
+    bone_key_spine = rig_pose.key_text(rig_pose.bone_key("spine_01"))
+    heroes = []
+    for h_idx, (handle, model, base_x) in enumerate([
+        (101, "models/heroes_wip/abrams/abrams.vmdl", 100.0),
+        (102, "models/heroes_wip/haze/haze.vmdl", 3500.0),
+    ]):
+        samples = []
+        for i in range(sample_count):
+            t = 12.0 + i / 15.0
+            dx = (i * 8.0) if moving else 0.0
+            # Curve the path slightly so RDP retains intermediate vertices.
+            dy = (math.sin(i * 0.25) * 40.0) if moving else 0.0
+            samples.append({
+                "tick": 1000 + i * 4,
+                "time_s": round(t, 4),
+                "origin": [base_x + dx, 20.0 + dy, 0.0],
+                "angles": [0.0, (45.0 + i * 2.0) % 360.0, 0.0],
+                "pose_bones": {
+                    bone_key_arm: [round(10.0 + i * 1.5, 2), 0.0, 0.0],
+                    bone_key_spine: [round(5.0 + i * 0.3, 2), 2.0, 0.0],
+                },
+            })
+        heroes.append({
+            "handle": handle,
+            "entity_index": h_idx + 1,
+            "model_path": model,
+            "bone_count": 64,
+            "sample_count": sample_count,
+            "raw_validation": {
+                "total_samples": sample_count,
+                "finite_samples": sample_count,
+                "unit_quat_samples": sample_count,
+                "non_zero_motion_samples": (sample_count - 1) if moving else 0,
+                "max_bone_motion_u": 6.2 if moving else 0.0,
+                "max_root_motion_u": 9.4 if moving else 0.0,
+            },
+            "samples": samples,
+        })
+    return {
+        "version": replay_lift.FORMAT_VERSION,
+        "request_id": 5001,
+        "demo_name": "replays/129326179.dem",
+        "start_tick": 1000,
+        "end_tick": 1000 + (sample_count - 1) * 4,
+        "sample_hz": 15,
+        "tick_rate": 64.0,
+        "filter_mode": 0,
+        "camera": {
+            "valid": True,
+            "position": [80.0, 0.0, 120.0],
+            "angles": [10.0, 15.0, 0.0],
+            "fov": 85.0,
+        },
+        "heroes": heroes,
+    }
+
+
+class ReplayLiftTests(unittest.TestCase):
+    def test_resolve_lift_span_prefers_loop_region_and_clamps(self) -> None:
+        start, end, src = replay_lift.resolve_lift_span(
+            5000, 64.0, loop_in=4800, loop_out=5100
+        )
+        self.assertEqual((start, end, src), (4800, 5100, "loop"))
+
+        # Clamp loop spans longer than MAX_SPAN_SECONDS (10s = 640 ticks).
+        start, end, src = replay_lift.resolve_lift_span(
+            5000, 64.0, loop_in=1000, loop_out=3000
+        )
+        self.assertEqual(src, "loop")
+        self.assertEqual(start, 1000)
+        self.assertEqual(end - start, int(round(replay_lift.MAX_SPAN_SECONDS * 64.0)))
+
+    def test_resolve_lift_span_defaults_to_3s_window(self) -> None:
+        start, end, src = replay_lift.resolve_lift_span(1000, 64.0)
+        self.assertEqual(src, "default")
+        self.assertEqual(end - start, 192)
+        self.assertEqual(start, 1000 - 96)
+
+    def test_write_lift_request_is_atomic_and_clamped(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            req_id, req_path, out_file = replay_lift.write_lift_request(
+                request_id=77,
+                start_tick=200,
+                end_tick=400,
+                sample_hz=99,
+                filter_mode="Selected",
+                selected_handle=1234,
+                cache_dir=td,
+            )
+            self.assertEqual(req_id, 77)
+            self.assertTrue(req_path.exists())
+            text = req_path.read_text(encoding="utf-8")
+            self.assertIn("id=77", text)
+            self.assertIn(f"sample_hz={replay_lift.MAX_SAMPLE_HZ}", text)
+            self.assertIn("filter_mode=1", text)
+            self.assertIn("selected_handle=1234", text)
+            self.assertIn(f"output_path={out_file}", text)
+
+    def test_validate_lift_oracle_pass_and_fail(self) -> None:
+        ok_payload = _make_sample_payload(35, moving=True)
+        res = replay_lift.validate_lift_oracle(ok_payload, min_samples=31)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["passing_hero_count"], 2)
+
+        static_payload = _make_sample_payload(35, moving=False)
+        res_static = replay_lift.validate_lift_oracle(static_payload, min_samples=31)
+        self.assertFalse(res_static["ok"])
+
+        short_payload = _make_sample_payload(12, moving=True)
+        res_short = replay_lift.validate_lift_oracle(short_payload, min_samples=31)
+        self.assertFalse(res_short["ok"])
+
+    def test_hero_filter_near_selected_all(self) -> None:
+        payload = _make_sample_payload(20, moving=True)
+        cam = payload["camera"]["position"]
+
+        near = replay_lift.filter_lifted_heroes(payload["heroes"], cam, filter_mode="near_camera")
+        self.assertEqual([h["handle"] for h in near], [101])
+
+        selected = replay_lift.filter_lifted_heroes(
+            payload["heroes"], cam, filter_mode="selected", selected_handle=102
+        )
+        self.assertEqual([h["handle"] for h in selected], [102])
+
+        all_h = replay_lift.filter_lifted_heroes(payload["heroes"], cam, filter_mode="all")
+        self.assertEqual([h["handle"] for h in all_h], [101, 102])
+
+    def test_rdp_decimation_reduces_collinear_points(self) -> None:
+        straight = [
+            {"time_s": i * 0.1, "origin": [i * 10.0, 0.0, 0.0], "angles": [0.0, 90.0, 0.0]}
+            for i in range(25)
+        ]
+        kept = replay_lift.rdp_decimate_move_samples(straight)
+        self.assertEqual(kept, [0, 24])
+
+    def test_build_stage_project_from_lift_populates_move_and_pose_tracks(self) -> None:
+        payload = _make_sample_payload(31, moving=True)
+        project = replay_lift.build_stage_project_from_lift(
+            payload,
+            name="Midtown Clash Lift",
+            filter_mode="near_camera",
+        )
+        project.validate()
+        self.assertEqual(len(project.objects), 1)
+        self.assertTrue(project.replay_moment["bone_strips_attached"])
+        self.assertEqual(project.replay_moment["source_start_tick"], 1000)
+
+        tl = project.anim_timeline
+        self.assertTrue(tl)
+        uid = project.objects[0].uid
+        pose_keys = [k for k in tl.get("poses", []) if k.get("uid") == uid]
+        move_keys = [k for k in tl.get("moves", []) if k.get("uid") == uid]
+        self.assertGreaterEqual(len(pose_keys), 10)
+        self.assertGreaterEqual(len(move_keys), 3)
+        self.assertLess(len(move_keys), 31)  # RDP decimated
+
+        # Round-trip JSON load/save works cleanly.
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "lifted.dolly.json"
+            project.save(p)
+            data = json.loads(p.read_text(encoding="utf-8"))
+            self.assertIn("anim_timeline", data)
+            self.assertIn("replay_moment", data)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -78,7 +78,7 @@ COLLAB_EXPLICIT_LOCAL_ACTIONS = frozenset({
     "save_shot", "prepare_cinematic", "select_curve_camera",
     "preview_camera_curve_value", "preview_camera_position_tangents",
     "clear_camera_curve_preview", "level_view", "seek_camera",
-    "collab_command",
+    "collab_command", "replay_lift_to_stage",
 })
 
 

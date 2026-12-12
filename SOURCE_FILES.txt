@@ -779,6 +779,7 @@ dolly/replay_camera.py
 dolly/replay_event_wire.py
 dolly/replay_events.py
 dolly/replay_fetch.py
+dolly/replay_lift.py
 dolly/replay_player_focus.py
 dolly/replay_repair.py
 dolly/replay_stream.py
@@ -984,6 +985,7 @@ native/include/dolly_render_class.hpp
 native/include/dolly_renderer_diagnostics.hpp
 native/include/dolly_replay_clock.hpp
 native/include/dolly_replay_events.hpp
+native/include/dolly_replay_lift.hpp
 native/include/dolly_replay_stream.hpp
 native/include/dolly_replay_stream_generated.hpp
 native/include/dolly_reshade.hpp
@@ -1329,6 +1331,7 @@ native/src/dolly_rail_transport.cpp
 native/src/dolly_remote_definitions.hpp
 native/src/dolly_render_class_win.cpp
 native/src/dolly_renderer_diagnostics_win.cpp
+native/src/dolly_replay_lift.cpp
 native/src/dolly_replay_stream.cpp
 native/src/dolly_replay_stream_win.cpp
 native/src/dolly_reshade_win.cpp
@@ -1440,6 +1443,7 @@ native/tests/rail_regressions.hpp
 native/tests/relief_cvar_tests.cpp
 native/tests/replay_clock_tests.cpp
 native/tests/replay_events_tests.cpp
+native/tests/replay_lift_tests.cpp
 native/tests/replay_stream_tests.cpp
 native/tests/reviewed_contract_tests.cpp
 native/tests/rig_appearance_tests.cpp
@@ -1616,6 +1620,7 @@ tests/test_ragdoll_settle.py
 tests/test_recorder_updater.py
 tests/test_recovery_updater_boundaries.py
 tests/test_replay_fetch.py
+tests/test_replay_lift.py
 tests/test_replay_player_focus.py
 tests/test_replay_repair.py
 tests/test_replay_stream.py

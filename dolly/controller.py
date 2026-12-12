@@ -7474,6 +7474,126 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             )
         return project, saved_path
 
+    def lift_replay_span_to_stage(
+        self,
+        *,
+        filter_mode="near_camera",
+        start_tick=None,
+        end_tick=None,
+        selected_handle=0,
+        sample_hz=15,
+        destination=None,
+        base_root=None,
+        save=True,
+        project_name=None,
+        stage_map=None,
+        timeout_s=22.0,
+    ):
+        """Capture an animated multi-second replay span into an editable Stage Project (L2-02).
+
+        Uses the active Replay In/Out loop region when set (else a 3.0 s window
+        around the current tick), triggers bounded native raw-bone readback via
+        ``replay_lift.write_lift_request``, and builds an editable Stage
+        :class:`dolly.path.Project` with Move + Pose ``anim_timeline`` strips.
+        """
+        from . import replay_lift, replay_to_stage
+
+        bridge = self._native_bridge()
+        if bridge is None:
+            raise RuntimeError(
+                "Lift Replay Span to Stage requires an active Native replay session."
+            )
+        if getattr(self, "_stage", None) is not None:
+            raise RuntimeError(
+                "Lift Replay Span to Stage is available only in Replay sessions."
+            )
+
+        status = bridge.status() or {}
+        cur_tick = int(status.get("tick", 0) or 0)
+        tick_rate = float(status.get("tick_rate", 64.0) or 64.0)
+        if tick_rate <= 1.0:
+            tick_rate = 64.0
+
+        loop_in = loop_out = None
+        ws = getattr(self, "_demo_workspace", None)
+        if ws is not None:
+            loop_in = getattr(ws, "loop_in", None)
+            loop_out = getattr(ws, "loop_out", None)
+
+        if start_tick and end_tick and int(end_tick) > int(start_tick):
+            s_tick, e_tick = int(start_tick), int(end_tick)
+        else:
+            s_tick, e_tick, _ = replay_lift.resolve_lift_span(
+                cur_tick,
+                tick_rate,
+                loop_in=loop_in,
+                loop_out=loop_out,
+            )
+
+        # Ensure attach runtime schema offsets are published so native can walk hero skeletons.
+        fields = None
+        try:
+            from . import attach_camera
+            fields = attach_camera.query_field_offsets(self)
+            if fields and hasattr(bridge, "configure_editor_attach"):
+                bridge.configure_editor_attach(dict(fields), None)
+        except Exception:  # noqa: BLE001 - may already be configured by the desktop editor
+            pass
+
+        req_id, _, out_file = replay_lift.write_lift_request(
+            start_tick=s_tick,
+            end_tick=e_tick,
+            sample_hz=sample_hz,
+            filter_mode=filter_mode,
+            selected_handle=selected_handle,
+            offsets=fields,
+        )
+
+        # Seek just before start_tick and resume so the native sampler captures cleanly.
+        try:
+            if abs(cur_tick - s_tick) > 32 or cur_tick > s_tick:
+                self._request(f"demo_gototick {max(0, s_tick - 8)}", timeout=5.0, allow_error=True)
+            self._request("demo_resume", timeout=2.0, allow_error=True)
+        except Exception:  # noqa: BLE001 - best-effort seek; native still samples live ticks
+            pass
+
+        deadline = time.monotonic() + max(5.0, float(timeout_s))
+        while time.monotonic() < deadline:
+            if hasattr(bridge, "heartbeat"):
+                try:
+                    bridge.heartbeat()
+                except Exception:
+                    pass
+            if out_file.exists() and out_file.stat().st_size > 20:
+                break
+            time.sleep(0.15)
+
+        if not out_file.exists():
+            raise RuntimeError(
+                f"Replay span lift timed out waiting for native capture (id={req_id})."
+            )
+
+        payload = replay_lift.load_lift_file(out_file)
+        if payload.get("error"):
+            raise RuntimeError(str(payload["error"]))
+
+        project = replay_lift.build_stage_project_from_lift(
+            payload,
+            name=project_name or "",
+            filter_mode=filter_mode,
+            selected_handle=selected_handle,
+            stage_map=stage_map,
+        )
+        saved_path = None
+        if destination is not None:
+            saved_path = Path(destination)
+            project.save(saved_path)
+        elif save:
+            saved_path = replay_to_stage.save_stage_moment_project(
+                project, base_root=base_root
+            )
+        return project, saved_path
+
     def close(self):
         try:
             self.disconnect()

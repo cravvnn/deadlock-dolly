@@ -4697,6 +4697,41 @@ def dispatch(app, event, bridge, *, publish):
     action = event["action"]
     _collab_guard(app, action, event)
     previous = getattr(app, "_history_edit_group", None)
+    if action == "replay_lift_to_stage":
+        if app.controller.stage_session is not None:
+            app.status_text.set("Lift to Stage is available only in Replay sessions.")
+            return
+        from . import replay_lift
+        mode_id = _whole(event.get("value", 0), 0, 2, "hero filter")
+        pose = event.get("pose") or ()
+        s_tick = int(pose[0]) if len(pose) > 0 and pose[0] > 0 else None
+        e_tick = int(pose[1]) if len(pose) > 1 and pose[1] > 0 else None
+        sel_handle = int(pose[2]) if len(pose) > 2 and pose[2] > 0 else 0
+        filter_mode = replay_lift.normalize_filter_mode(mode_id)
+
+        def run_lift():
+            try:
+                proj, saved = app.controller.lift_replay_span_to_stage(
+                    filter_mode=filter_mode,
+                    start_tick=s_tick,
+                    end_tick=e_tick,
+                    selected_handle=sel_handle,
+                    save=True,
+                )
+                heroes = sum(1 for o in proj.objects if o.is_character)
+                return f"Lifted {heroes} hero(es) to Stage: {saved.name}" if saved else "Lifted span to Stage."
+            except Exception as exc:  # noqa: BLE001
+                return f"Lift to Stage failed: {exc}"
+
+        _native_operation(
+            app,
+            "Lifting replay span to Stage",
+            run_lift,
+            bridge,
+            complete=lambda msg=None: (app.status_text.set(msg) if msg else None, publish()),
+        )
+        return
+
     if action == "set_camera_roll":
         # A bank drag names its camera. The first step also selects that
         # camera, so the selection cannot identify the gesture.

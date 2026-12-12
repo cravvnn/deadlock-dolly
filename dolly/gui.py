@@ -1037,6 +1037,8 @@ class DollyApp:
                               command=defer(self.export_stage_usd))
         file_menu.add_command(label="Freeze Replay Moment to Stage…",
                               command=defer(self.freeze_replay_moment_to_stage))
+        file_menu.add_command(label="Lift Replay Span to Stage…",
+                              command=defer(self.lift_replay_span_to_stage))
         file_menu.add_command(label="Import shot pack (.dlypack)…",
                               command=defer(self.import_shot_pack))
         file_menu.add_command(label="Rename…", command=defer(self.rename))
@@ -8572,6 +8574,142 @@ class DollyApp:
         except Exception as exc:
             LOG.exception("Freeze Replay Moment to Stage failed")
             self._error("Freeze Replay Moment to Stage", exc)
+            return False
+        finally:
+            self._saving_shot = False
+
+    def lift_replay_span_to_stage(self, *, filter_mode=None, destination=None):
+        """Capture an animated replay span into an editable Stage ``.dolly.json``."""
+        if getattr(self, "_saving_shot", False):
+            return False
+        from . import replay_lift
+
+        chosen_filter = filter_mode
+        if chosen_filter is None:
+            # Show a compact Kara-styled dialog confirming span and hero filter.
+            bridge = self.controller._native_bridge() if hasattr(self.controller, "_native_bridge") else None
+            status = bridge.status() if bridge is not None else {}
+            cur_tick = int((status or {}).get("tick", 0) or 0)
+            tick_rate = float((status or {}).get("tick_rate", 64.0) or 64.0)
+            ws = getattr(self.controller, "_demo_workspace", None)
+            loop_in = getattr(ws, "loop_in", None) if ws is not None else None
+            loop_out = getattr(ws, "loop_out", None) if ws is not None else None
+            s_tick, e_tick, span_src = replay_lift.resolve_lift_span(
+                cur_tick, tick_rate, loop_in=loop_in, loop_out=loop_out
+            )
+            span_s = max(0.5, (e_tick - s_tick) / max(1.0, tick_rate))
+            span_label = (
+                f"In–Out loop · {span_s:.1f} s (ticks {s_tick:,}–{e_tick:,})"
+                if span_src == "loop"
+                else f"3.0 s window · ticks {s_tick:,}–{e_tick:,}"
+            )
+
+            dialog = tk.Toplevel(self.root)
+            dialog.title("Lift Replay Span to Stage")
+            dialog.configure(bg=theme.SURFACE_BASE)
+            dialog.resizable(False, False)
+            dialog.transient(self.root)
+            dialog.grab_set()
+            try:
+                branding.apply_window_icon(dialog)
+                theme.style_title_bar(dialog)
+            except Exception:
+                pass
+
+            outer = ttk.Frame(dialog, style="TFrame", padding=(20, 16, 20, 18))
+            outer.pack(fill="both", expand=True)
+
+            # Unclipped Oracle page title via tk.Canvas (matches chrome.py).
+            title_font = getattr(self, "_fonts", {}).get("page_title") or ("Segoe UI", 16, "bold")
+            title_canvas = tk.Canvas(
+                outer, height=34, bg=theme.SURFACE_BASE, highlightthickness=0, bd=0
+            )
+            title_canvas.pack(fill="x", pady=(0, 6))
+            title_canvas.create_text(
+                0, 4, anchor="nw", text="Lift Replay Span to Stage",
+                fill=theme.TEXT_PRIMARY, font=title_font,
+            )
+
+            card = ttk.Frame(outer, style="Rounded.Card.TFrame", padding=(14, 12))
+            card.pack(fill="x", pady=(0, 14))
+            ttk.Label(card, text="Span", style="FieldLabel.TLabel").grid(
+                row=0, column=0, sticky="w", padx=(0, 12), pady=(0, 8)
+            )
+            ttk.Label(card, text=span_label, style="Card.TLabel").grid(
+                row=0, column=1, sticky="w", pady=(0, 8)
+            )
+
+            ttk.Label(card, text="Heroes", style="FieldLabel.TLabel").grid(
+                row=1, column=0, sticky="w", padx=(0, 12)
+            )
+            filter_var = tk.StringVar(value="near_camera")
+            seg = ttk.Frame(card, style="Card.TFrame")
+            seg.grid(row=1, column=1, sticky="w")
+            for mode_key in replay_lift.HERO_FILTERS:
+                ttk.Radiobutton(
+                    seg,
+                    text=replay_lift.HERO_FILTER_LABELS[mode_key],
+                    value=mode_key,
+                    variable=filter_var,
+                    style="Card.TRadiobutton",
+                ).pack(side="left", padx=(0, 10))
+
+            result = {"ok": False}
+
+            def _accept():
+                result["ok"] = True
+                dialog.destroy()
+
+            def _cancel():
+                dialog.destroy()
+
+            btns = ttk.Frame(outer, style="TFrame")
+            btns.pack(fill="x")
+            ttk.Button(btns, text="Cancel", command=_cancel).pack(side="right", padx=(8, 0))
+            ttk.Button(
+                btns, text="Lift to Stage", style="Primary.TButton", command=_accept
+            ).pack(side="right")
+
+            dialog.bind("<Return>", lambda _e: _accept())
+            dialog.bind("<Escape>", lambda _e: _cancel())
+            dialog.update_idletasks()
+            self.root.wait_window(dialog)
+            if not result["ok"]:
+                return False
+            chosen_filter = filter_var.get()
+
+        self._saving_shot = True
+        try:
+            self.status_text.set("Lifting animated replay span to Stage…")
+            self.root.update_idletasks()
+            project, _ = self.controller.lift_replay_span_to_stage(
+                filter_mode=chosen_filter, save=False
+            )
+            if destination is None:
+                stage_dir = file_ops.categorized_save_dir("stage", create=True)
+                initial_name = file_ops.suggest_shot_filename(project.name, pack=False)
+                chosen = _run_file_dialog(
+                    self, filedialog.asksaveasfilename, parent=self.root,
+                    title="Save Lifted Stage Project",
+                    initialdir=str(stage_dir),
+                    defaultextension=file_ops.SHOT_EXTENSION,
+                    initialfile=initial_name,
+                    filetypes=(("Dolly shot project", "*.dolly.json"), ("JSON", "*.json")))
+                if not chosen:
+                    return False
+                path = Path(chosen)
+            else:
+                path = Path(destination)
+            project.save(path)
+            hero_count = sum(1 for obj in project.objects if obj.is_character)
+            self.status_text.set(
+                f"Lifted replay span saved to Stage ({hero_count} heroes): {path.name}."
+            )
+            self._log(f"Lifted replay span saved to {path}")
+            return True
+        except Exception as exc:
+            LOG.exception("Lift Replay Span to Stage failed")
+            self._error("Lift Replay Span to Stage", exc)
             return False
         finally:
             self._saving_shot = False

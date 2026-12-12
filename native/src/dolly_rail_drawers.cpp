@@ -10283,6 +10283,49 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                            !live || locked || recording || finishing || s.busy || s.playing ||
                                pov || s.camera_count < 2);
             }
+            if (!s.stage) {
+                k::VGap(14);
+                static bool lift_open = false;
+                static int lift_filter = 0;  // 0 Near camera, 1 Selected, 2 All
+                char lift_badge[64];
+                if (loop_region && loop_rate) {
+                    std::snprintf(lift_badge, sizeof(lift_badge), "In\xE2\x80\x93Out \xC2\xB7 %.1f s",
+                                  std::min(10.0, std::max(0.5, loop_secs)));
+                } else {
+                    std::snprintf(lift_badge, sizeof(lift_badge), "3.0 s window");
+                }
+                k::Disclosure("Lift to Stage##replay-lift", &lift_open);
+                if (lift_open) {
+                    k::VGap(6);
+                    k::Text(lift_badge, t::text_primary, k::Role::Small, 16);
+                    k::VGap(4);
+                    k::Text("Captures animated hero Move + Pose strips into an editable Stage shot.",
+                            t::text_muted, k::Role::Small, 16);
+                    k::VGap(8);
+                    k::BeginRow(26, 4);
+                    if (k::Tab("Near camera##lift-near", lift_filter == 0))
+                        lift_filter = 0;
+                    if (k::Tab("Selected##lift-sel", lift_filter == 1))
+                        lift_filter = 1;
+                    if (k::Tab("All##lift-all", lift_filter == 2))
+                        lift_filter = 2;
+                    k::EndRow();
+                    k::VGap(10);
+                    const bool lift_disabled = !live || locked || recording || finishing || s.busy;
+                    if (k::Button("Lift to Stage##replay-lift-go", 0, k::Btn::Primary,
+                                  lift_disabled) &&
+                        !lift_disabled) {
+                        std::array<double, 7> pose{};
+                        if (loop_region) {
+                            pose[0] = double(loop_ws->in_tick);
+                            pose[1] = double(loop_ws->out_tick);
+                        }
+                        d.send(EditorAction::ReplayLiftToStage, double(lift_filter), &pose);
+                    }
+                    k::ItemTooltip(
+                        "Saves animated hero tracks to DeadlockDolly/Shots/Stage as a .dolly.json.");
+                }
+            }
             } // Camera source
             dim.emplace(!live);
             if (sub != 0) {
