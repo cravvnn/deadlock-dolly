@@ -4874,7 +4874,22 @@ class DollyApp:
 
         def build():
             try:
-                vpk_particles.ensure_catalog(target)
+                catalog = vpk_particles.ensure_catalog(target)
+                from . import vpk_particle_thumbs
+                cache = vpk_particles.default_cache_dir()
+                build_key = vpk_particle_thumbs.build_hash(catalog.size, catalog.mtime_ns)
+                vpk_particle_thumbs.ensure_particle_thumbnail_build(
+                    cache, build_key=build_key)
+                prewarm = list(catalog.favorites())
+                if len(prewarm) < 48:
+                    seen = {row.id for row in prewarm}
+                    for row in catalog.rows:
+                        if row.id not in seen:
+                            prewarm.append(row)
+                            if len(prewarm) >= 48:
+                                break
+                vpk_particle_thumbs.request_particle_thumbnails(
+                    prewarm, cache_dir=cache, vpk_path=catalog.vpk, build_key=build_key)
             except Exception:  # noqa: BLE001 - Browse FX shows its own empty state
                 if getattr(self, "_vpk_particles_target", None) == target:
                     self._vpk_particles_target = None

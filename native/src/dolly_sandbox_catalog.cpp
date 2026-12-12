@@ -862,6 +862,103 @@ bool contains_folded(std::string_view haystack, std::string_view needle) noexcep
 
 } // namespace
 
+namespace {
+
+// Minimal RFC 3174 SHA-1 for deterministic particle thumbnail keys matching
+// dolly/vpk_particle_thumbs.py (`hashlib.sha1(path.casefold()).hexdigest()[:16]`).
+void sha1_hex16(std::string_view input, char out[17]) noexcept {
+    std::uint32_t h0 = 0x67452301u;
+    std::uint32_t h1 = 0xEFCDAB89u;
+    std::uint32_t h2 = 0x98BADCFEu;
+    std::uint32_t h3 = 0x10325476u;
+    std::uint32_t h4 = 0xC3D2E1F0u;
+
+    const std::uint64_t bit_len = std::uint64_t(input.size()) * 8u;
+    const std::size_t padded_len = ((input.size() + 9u + 63u) / 64u) * 64u;
+    std::vector<std::uint8_t> msg(padded_len, 0u);
+    if (!input.empty())
+        std::memcpy(msg.data(), input.data(), input.size());
+    msg[input.size()] = 0x80u;
+    for (int i = 0; i < 8; ++i)
+        msg[padded_len - 1u - std::size_t(i)] = std::uint8_t((bit_len >> (i * 8)) & 0xFFu);
+
+    auto rol = [](std::uint32_t v, unsigned n) noexcept {
+        return (v << n) | (v >> (32u - n));
+    };
+
+    std::uint32_t w[80]{};
+    for (std::size_t chunk = 0; chunk < padded_len; chunk += 64u) {
+        for (int i = 0; i < 16; ++i) {
+            const std::size_t o = chunk + std::size_t(i) * 4u;
+            w[i] = (std::uint32_t(msg[o]) << 24) | (std::uint32_t(msg[o + 1]) << 16) |
+                   (std::uint32_t(msg[o + 2]) << 8) | std::uint32_t(msg[o + 3]);
+        }
+        for (int i = 16; i < 80; ++i)
+            w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1u);
+
+        std::uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; ++i) {
+            std::uint32_t f = 0, k = 0;
+            if (i < 20) {
+                f = (b & c) | ((~b) & d);
+                k = 0x5A827999u;
+            } else if (i < 40) {
+                f = b ^ c ^ d;
+                k = 0x6ED9EBA1u;
+            } else if (i < 60) {
+                f = (b & c) | (b & d) | (c & d);
+                k = 0x8F1BBCDCu;
+            } else {
+                f = b ^ c ^ d;
+                k = 0xCA62C1D6u;
+            }
+            const std::uint32_t temp = rol(a, 5u) + f + e + k + w[i];
+            e = d;
+            d = c;
+            c = rol(b, 30u);
+            b = a;
+            a = temp;
+        }
+        h0 += a;
+        h1 += b;
+        h2 += c;
+        h3 += d;
+        h4 += e;
+    }
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    const std::uint32_t words[2]{h0, h1};
+    for (int wi = 0; wi < 2; ++wi)
+        for (int nib = 0; nib < 8; ++nib)
+            out[wi * 8 + nib] = kHex[(words[wi] >> ((7 - nib) * 4)) & 0xFu];
+    out[16] = '\0';
+}
+
+}  // namespace
+
+std::string thumb_relpath(std::string_view vpcf_path) {
+    if (vpcf_path.empty())
+        return {};
+    std::string norm;
+    norm.reserve(vpcf_path.size());
+    for (char ch : vpcf_path) {
+        if (ch == '\\')
+            ch = '/';
+        else if (ch >= 'A' && ch <= 'Z')
+            ch = char(ch - 'A' + 'a');
+        norm.push_back(ch);
+    }
+    if (norm.size() > 7 && norm.compare(norm.size() - 7, 7, ".vpcf_c") == 0)
+        norm.resize(norm.size() - 2);
+    char hex[17]{};
+    sha1_hex16(norm, hex);
+    std::string out = kParticleThumbDir;
+    out.push_back('/');
+    out.append(hex, 16);
+    out.append(".png");
+    return out;
+}
+
 bool parse(std::string_view text, ParticleCatalog& out) {
     if (text.empty() || text.size() > kMaxIndexBytes || text.back() != '\n' ||
         text.find('\r') != std::string_view::npos || text.find('\0') != std::string_view::npos)
@@ -908,6 +1005,7 @@ bool parse(std::string_view text, ParticleCatalog& out) {
         row.path.assign(fields[4]);
         if (!stage_fx::valid_path(row.path.c_str()))
             return false;
+        row.thumb = thumb_relpath(row.path);
         parsed.rows.push_back(std::move(row));
     }
     out = std::move(parsed);

@@ -693,6 +693,10 @@ static void stage_ui_captures(const char* output) {
         settle(2);
         move(center(panel.fx_browser_rect(4)));
         settle(2);
+        require(dolly::stage_fx_runtime::preview_stub.active &&
+                    std::strcmp(dolly::stage_fx_runtime::preview_stub.path,
+                                "particles/abilities/dynamo/dynamo_singularity.vpcf") == 0,
+                "Stage FX: hovering a Browse FX row did not activate the isolated 3D preview");
         // Scrolling inside Browse FX must never dolly the camera behind it.
         dolly::orbit_steps.clear();
         io.AddMouseWheelEvent(0.0f, -2.0f);
@@ -724,6 +728,8 @@ static void stage_ui_captures(const char* output) {
         observed_actions.clear();
         click(center(panel.fx_browser_rect(4)));
         settle(2);
+        require(!dolly::stage_fx_runtime::preview_stub.active,
+                "Stage FX: closing Browse FX did not clear the isolated 3D preview");
         require(observed_actions.size() == 1 &&
                     observed_actions[0].action == dolly::EditorAction::SceneAnimFxAdd &&
                     observed_actions[0].value == 1.0 &&

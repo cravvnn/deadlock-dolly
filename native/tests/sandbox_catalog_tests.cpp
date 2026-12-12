@@ -615,6 +615,18 @@ void test_particle_index() {
             "the particle index does not sit beside the model index");
 #endif
     std::filesystem::remove_all(dir, error);
+    // Particle thumbnail relpath matches dolly/vpk_particle_thumbs.py SHA-1 key.
+    require(px::thumb_relpath("particles/abilities/dynamo/dynamo_singularity.vpcf") ==
+                "thumbs/particles/67dc966d7a288b58.png",
+            "particle thumb_relpath matches Python SHA-1");
+    require(px::thumb_relpath("PARTICLES\\Abilities\\Dynamo\\dynamo_singularity.vpcf_c") ==
+                "thumbs/particles/67dc966d7a288b58.png",
+            "particle thumb_relpath normalizes case, slashes and _c suffix");
+    require(px::thumb_relpath("").empty(), "empty particle path gives empty thumb_relpath");
+    px::ParticleCatalog parsed_thumb;
+    require(px::parse(good, parsed_thumb) && !parsed_thumb.rows.empty() &&
+                parsed_thumb.rows[0].thumb == px::thumb_relpath(parsed_thumb.rows[0].path),
+            "parsed particle rows carry thumb_relpath");
     std::puts("Sandbox catalog: particle index parse, filters and reload passed.");
 }
 

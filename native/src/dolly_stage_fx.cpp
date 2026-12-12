@@ -534,4 +534,81 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
     counts_.active_count = std::uint32_t(live_handles());
 }
 
+// ----- PreviewController -----------------------------------------------------------
+
+void PreviewController::forget() noexcept {
+    handle_ = -1;
+    failed_ = false;
+    active_path_[0] = '\0';
+}
+
+void PreviewController::release(Backend& backend) noexcept {
+    if (handle_ >= 0) {
+        backend.release(handle_);
+        ++counts_.stops;
+    }
+    forget();
+}
+
+void PreviewController::clear(Backend& backend) noexcept {
+    const std::uintptr_t token = backend.manager_token();
+    if (!token || (manager_token_ && token != manager_token_)) {
+        forget();
+        manager_token_ = token;
+        return;
+    }
+    release(backend);
+}
+
+PreviewDiagnostics PreviewController::diagnostics() const noexcept {
+    PreviewDiagnostics result = counts_;
+    result.active = handle_ >= 0;
+    return result;
+}
+
+void PreviewController::frame(Backend& backend, const PreviewRequest& request) noexcept {
+    const std::uintptr_t token = backend.manager_token();
+    if (!token) {
+        forget();
+        manager_token_ = 0;
+        return;
+    }
+    if (manager_token_ && token != manager_token_)
+        forget();
+    manager_token_ = token;
+
+    auto finite_vec = [](const float v[3]) noexcept {
+        return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+    };
+    if (!request.active || !valid_path(request.path) || !finite_vec(request.origin) ||
+        !finite_vec(request.angles)) {
+        release(backend);
+        return;
+    }
+
+    const bool same_path =
+        active_path_[0] != '\0' && std::strncmp(active_path_, request.path, kPathBytes) == 0;
+    if (!same_path) {
+        const bool had_live = handle_ >= 0;
+        if (had_live || failed_)
+            release(backend);
+        std::memcpy(active_path_, request.path, kPathBytes);
+        active_path_[kPathBytes - 1] = '\0';
+        handle_ = backend.create(active_path_);
+        if (handle_ < 0) {
+            handle_ = -1;
+            failed_ = true;
+            ++counts_.failures;
+            return;
+        }
+        failed_ = false;
+        ++counts_.starts;
+        if (had_live)
+            ++counts_.switches;
+    }
+
+    if (handle_ >= 0)
+        backend.transform(handle_, request.origin, request.angles);
+}
+
 }  // namespace dolly::stage_fx

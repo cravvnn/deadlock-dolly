@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 
 #include "dolly_clip_service.hpp"
@@ -38,7 +39,10 @@ struct ParticleBackend final : stage_fx::Backend {
 
 std::mutex gMutex;
 stage_fx::Reconciler gReconciler;
+stage_fx::PreviewController gPreview;
 ParticleBackend gBackend;
+std::mutex gPreviewMutex;
+stage_fx::PreviewRequest gPreviewRequest;
 // disable() may come from the bridge worker (a disconnect or session end);
 // the engine calls stay on the game thread, which honours it next frame.
 std::atomic<bool> gStopRequested{false};
@@ -212,7 +216,22 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept {
     std::scoped_lock lock(gMutex);
     if (gStopRequested.exchange(false, std::memory_order_acq_rel)) {
         gReconciler.stop_all(gBackend);
+        gPreview.clear(gBackend);
+        {
+            std::scoped_lock plock(gPreviewMutex);
+            gPreviewRequest = stage_fx::PreviewRequest{};
+        }
         publish_targets(nullptr);
+    }
+    stage_fx::PreviewRequest preview{};
+    {
+        std::scoped_lock plock(gPreviewMutex);
+        preview = gPreviewRequest;
+    }
+    if (confetti::api_available()) {
+        gPreview.frame(gBackend, preview);
+    } else if (gPreview.has_live_handle()) {
+        gPreview.clear(gBackend);
     }
     const auto fx = editor_stage_fx_snapshot();
     if (!fx || !fx->count) {
@@ -243,11 +262,51 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept {
                       lookup_spec, nullptr);
 }
 
-void disable() noexcept { gStopRequested.store(true, std::memory_order_release); }
+void disable() noexcept {
+    {
+        std::scoped_lock plock(gPreviewMutex);
+        gPreviewRequest = stage_fx::PreviewRequest{};
+    }
+    gStopRequested.store(true, std::memory_order_release);
+}
 
 stage_fx::Diagnostics diagnostics() noexcept {
     std::scoped_lock lock(gMutex);
     return gReconciler.diagnostics();
+}
+
+void set_preview(const char* path, const float origin[3], const float angles[3]) noexcept {
+    std::scoped_lock plock(gPreviewMutex);
+    if (!path || !origin || !angles || !stage_fx::valid_path(path)) {
+        gPreviewRequest = stage_fx::PreviewRequest{};
+        return;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(origin[i]) || !std::isfinite(angles[i])) {
+            gPreviewRequest = stage_fx::PreviewRequest{};
+            return;
+        }
+    }
+    stage_fx::PreviewRequest next{};
+    next.active = true;
+    for (int i = 0; i < 3; ++i) {
+        next.origin[i] = origin[i];
+        next.angles[i] = angles[i];
+    }
+    const std::size_t n = strnlen(path, stage_fx::kPathBytes - 1);
+    std::memcpy(next.path, path, n);
+    next.path[n] = '\0';
+    gPreviewRequest = next;
+}
+
+void clear_preview() noexcept {
+    std::scoped_lock plock(gPreviewMutex);
+    gPreviewRequest = stage_fx::PreviewRequest{};
+}
+
+stage_fx::PreviewDiagnostics preview_diagnostics() noexcept {
+    std::scoped_lock lock(gMutex);
+    return gPreview.diagnostics();
 }
 
 } // namespace dolly::stage_fx_runtime
