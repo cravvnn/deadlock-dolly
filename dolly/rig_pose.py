@@ -142,6 +142,8 @@ CONTROLS = (
     ("leg_r_stride", "R leg stride", -60.0, 100.0),
     ("knee_l", "L knee bend", 0.0, 150.0),
     ("knee_r", "R knee bend", 0.0, 150.0),
+    ("head_roll", "Head roll", -45.0, 45.0),
+    ("spine_lean", "Spine lean", -35.0, 35.0),
 )
 CONTROL_IDS = tuple(row[0] for row in CONTROLS)
 CONTROL_INDEX = {name: index for index, name in enumerate(CONTROL_IDS)}
@@ -1410,7 +1412,7 @@ def frozen(pose: dict, bones) -> dict:
 _MIRROR_CONTROL_PAIRS = (("arm_l_raise", "arm_r_raise"), ("arm_l_swing", "arm_r_swing"),
                          ("elbow_l", "elbow_r"), ("leg_l_stride", "leg_r_stride"),
                          ("knee_l", "knee_r"))
-_MIRROR_CONTROL_NEGATE = ("head_yaw", "spine_twist")
+_MIRROR_CONTROL_NEGATE = ("head_yaw", "spine_twist", "head_roll", "spine_lean")
 _MIRROR_DETAIL_PAIRS = {"hands": (("preset_l", "preset_r"), ("curl_l", "curl_r"),
                                   ("spread_l", "spread_r"), ("thumb_l", "thumb_r")),
                         "face_lr": (("cheek_l", "cheek_r"),)}

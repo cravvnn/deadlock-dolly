@@ -121,7 +121,7 @@ def _can_import(module_name: str) -> bool:
 
 def _find_installer_python() -> list[str] | None:
     """Find a Python 3.10-3.12 interpreter capable of running ``pip install``."""
-    if not getattr(sys, "frozen", False):
+    if not getattr(sys, "frozen", False) and (3, 10) <= sys.version_info[:2] <= (3, 12):
         return [sys.executable]
     py_launcher = shutil.which("py")
     if py_launcher:
@@ -137,6 +137,8 @@ def _find_installer_python() -> list[str] | None:
                     return [py_launcher, ver]
             except OSError:
                 continue
+    if not getattr(sys, "frozen", False):
+        return [sys.executable]
     python_exe = shutil.which("python")
     if python_exe:
         return [python_exe]
@@ -212,8 +214,24 @@ def install_webcam_addon(
     return final
 
 
-def matrix_to_head_degrees(matrix_4x4) -> dict[str, float]:
-    """Extract ``(headPitch, headYaw, headRoll)`` in degrees from a 4x4 facial transform."""
+PREVIEW_WIDTH = 160
+PREVIEW_HEIGHT = 120
+
+
+def rgb_to_ppm(width: int, height: int, rgb_bytes: bytes) -> bytes:
+    """Encode packed 8-bit RGB bytes as a PPM (P6) image for native ``tk.PhotoImage``."""
+    if width <= 0 or height <= 0 or len(rgb_bytes) != width * height * 3:
+        raise ValueError("Invalid RGB preview buffer dimensions")
+    return f"P6\n{width} {height}\n255\n".encode("ascii") + rgb_bytes
+
+
+def matrix_to_head_pose(matrix_4x4) -> dict[str, float]:
+    """Extract 6-DoF head rotation (degrees) and translation (cm) from a 4x4 facial transform.
+
+    MediaPipe's facial transformation matrix stores rotation in ``[0..2][0..2]`` and
+    camera-space translation in column 3 (``+X`` right, ``+Y`` up, ``-Z`` away from camera,
+    in centimeters).
+    """
     try:
         r00 = float(matrix_4x4[0][0])
         r10 = float(matrix_4x4[1][0])
@@ -233,11 +251,64 @@ def matrix_to_head_degrees(matrix_4x4) -> dict[str, float]:
         pitch = math.degrees(math.atan2(-float(matrix_4x4[1][2]), float(matrix_4x4[1][1])))
         yaw = math.degrees(math.atan2(-r20, sy))
         roll = 0.0
-    return {
+    pose: dict[str, float] = {
         "headPitch": max(-60.0, min(60.0, pitch)),
         "headYaw": max(-80.0, min(80.0, yaw)),
         "headRoll": max(-60.0, min(60.0, roll)),
     }
+    try:
+        tx = float(matrix_4x4[0][3])
+        ty = float(matrix_4x4[1][3])
+        tz = float(matrix_4x4[2][3])
+        if all(math.isfinite(v) for v in (tx, ty, tz)):
+            pose["headX"] = max(-200.0, min(200.0, tx))
+            pose["headY"] = max(-200.0, min(200.0, ty))
+            pose["headZ"] = max(-300.0, min(300.0, tz))
+    except (IndexError, TypeError, ValueError):
+        pass
+    return pose
+
+
+def matrix_to_head_degrees(matrix_4x4) -> dict[str, float]:
+    """Extract ``(headPitch, headYaw, headRoll)`` in degrees from a 4x4 facial transform."""
+    pose = matrix_to_head_pose(matrix_4x4)
+    if not pose:
+        return {}
+    return {k: pose[k] for k in ("headPitch", "headYaw", "headRoll") if k in pose}
+
+
+def _open_video_capture(cv2, camera_index: int):
+    """Open webcam trying DSHOW -> MSMF -> default backends with low-latency settings."""
+    backends: list[int] = []
+    if os.name == "nt":
+        for attr in ("CAP_DSHOW", "CAP_MSMF", "CAP_ANY"):
+            val = getattr(cv2, attr, None)
+            if val is not None and val not in backends:
+                backends.append(int(val))
+    if not backends:
+        backends = [0]
+    for backend in backends:
+        cap = None
+        try:
+            cap = cv2.VideoCapture(camera_index, backend)
+            if cap is not None and cap.isOpened():
+                # Configure fast 640x480 @ 30fps and 1-frame buffer to eliminate webcam lag.
+                try:
+                    cap.set(getattr(cv2, "CAP_PROP_BUFFERSIZE", 38), 1)
+                    cap.set(getattr(cv2, "CAP_PROP_FRAME_WIDTH", 3), 640)
+                    cap.set(getattr(cv2, "CAP_PROP_FRAME_HEIGHT", 4), 480)
+                    cap.set(getattr(cv2, "CAP_PROP_FPS", 5), 30)
+                except Exception:
+                    pass
+                return cap
+        except Exception:
+            pass
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+    return None
 
 
 def extract_mediapipe_blendshapes(categories) -> dict[str, float]:
@@ -276,8 +347,11 @@ class WebcamFaceTracker:
         self._neutral_he: dict[str, float] = {}
         self._raw_bs: dict[str, float] = {}
         self._raw_he: dict[str, float] = {}
+        self._smoothed_he: dict[str, float] = {}
         self._latest_pose: dict = {}
         self._latest_facs24: dict = {}
+        self._latest_preview_ppm: bytes | None = None
+        self._face_detected: bool = False
         self._stats = fc.FaceCaptureStats()
         self._recording = False
         self._recorded_samples: list[tuple[float, dict]] = []
@@ -336,6 +410,20 @@ class WebcamFaceTracker:
             self._recorded_samples = []
             return samples
 
+    def head_xyz_cm(self) -> tuple[float, float, float]:
+        """Calibrated, smoothed 3D head delta (x, y, z) in centimeters."""
+        with self._lock:
+            return (
+                float(self._smoothed_he.get("headX", 0.0)),
+                float(self._smoothed_he.get("headY", 0.0)),
+                float(self._smoothed_he.get("headZ", 0.0)),
+            )
+
+    def latest_preview_ppm(self) -> tuple[bytes | None, bool]:
+        """Return ``(ppm_bytes, face_detected)`` for the live webcam preview thumbnail."""
+        with self._lock:
+            return self._latest_preview_ppm, self._face_detected
+
     def snapshot(self) -> tuple[dict, dict, fc.FaceCaptureStats]:
         with self._lock:
             return (
@@ -359,12 +447,16 @@ class WebcamFaceTracker:
                 smoothed_bs[name] = max(0.0, min(1.0, flt.filter(zeroed, ts)))
             smoothed_he: dict[str, float] = {}
             for name, val in raw_he.items():
+                if name in fc.ARKIT_HEAD_TRANSLATION and name not in self._neutral_he:
+                    # Auto-anchor 3D head XYZ resting origin on the first detected face frame.
+                    self._neutral_he[name] = val
                 zeroed = val - self._neutral_he.get(name, 0.0)
                 flt = self._filters.get(name)
                 if flt is None:
                     flt = fc.OneEuroFilter(self.config.smoothing_min_cutoff, self.config.smoothing_beta)
                     self._filters[name] = flt
                 smoothed_he[name] = flt.filter(zeroed, ts)
+            self._smoothed_he = smoothed_he
 
             pose = fc.arkit_to_rig_pose(
                 smoothed_bs,
@@ -372,7 +464,10 @@ class WebcamFaceTracker:
                 gain=self.config.gain,
                 head_gain=self.config.head_gain,
                 eye_gain=self.config.eye_gain,
+                head_xyz_gain=self.config.head_xyz_gain,
                 drive_head=self.config.drive_head,
+                drive_head_xyz=self.config.drive_head_xyz,
+                head_xyz_mode=self.config.head_xyz_mode,
                 drive_eyes=self.config.drive_eyes,
                 drive_morphs=self.config.drive_morphs,
                 deadzone=self.config.deadzone,
@@ -417,19 +512,24 @@ class WebcamFaceTracker:
                 num_faces=1,
             )
             landmarker = mp_vision.FaceLandmarker.create_from_options(options)
-            backend = getattr(cv2, "CAP_DSHOW", 0) if os.name == "nt" else 0
-            cap = cv2.VideoCapture(self.camera_index, backend)
+            cap = _open_video_capture(cv2, self.camera_index)
             if not cap or not cap.isOpened():
                 with self._lock:
-                    self._error = f"Could not open webcam {self.camera_index}."
+                    self._error = (
+                        f"Could not open webcam {self.camera_index}. "
+                        "Check camera permissions or try another camera index."
+                    )
                 return
             t0 = time.monotonic()
             last_ms = -1
+            last_preview_t = 0.0
             while not self._stop.is_set():
                 ok, frame_bgr = cap.read()
                 if not ok or frame_bgr is None:
                     time.sleep(0.01)
                     continue
+                if self.config.mirror:
+                    frame_bgr = cv2.flip(frame_bgr, 1)
                 frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
                 mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
                 now = time.monotonic()
@@ -438,14 +538,29 @@ class WebcamFaceTracker:
                     ts_ms = last_ms + 1
                 last_ms = ts_ms
                 result = landmarker.detect_for_video(mp_img, ts_ms)
-                if result.face_blendshapes:
+                detected = bool(result.face_blendshapes)
+                if now - last_preview_t >= 0.066:
+                    try:
+                        thumb = cv2.resize(frame_rgb, (PREVIEW_WIDTH, PREVIEW_HEIGHT),
+                                           interpolation=cv2.INTER_AREA)
+                        ppm = rgb_to_ppm(PREVIEW_WIDTH, PREVIEW_HEIGHT, thumb.tobytes())
+                        with self._lock:
+                            self._latest_preview_ppm = ppm
+                            self._face_detected = detected
+                        last_preview_t = now
+                    except Exception:
+                        pass
+                if detected:
                     raw_bs = extract_mediapipe_blendshapes(result.face_blendshapes[0])
                     raw_he = (
-                        matrix_to_head_degrees(result.facial_transformation_matrixes[0])
+                        matrix_to_head_pose(result.facial_transformation_matrixes[0])
                         if result.facial_transformation_matrixes
                         else {}
                     )
                     self._ingest_frame(raw_bs, raw_he, now)
+                else:
+                    with self._lock:
+                        self._face_detected = False
         except Exception as exc:
             LOG.warning("WebcamFaceTracker stopped with error", exc_info=True)
             with self._lock:
@@ -468,11 +583,15 @@ __all__ = [
     "AddonStatus",
     "MODEL_FILENAME",
     "MODEL_URL",
+    "PREVIEW_HEIGHT",
+    "PREVIEW_WIDTH",
     "WebcamFaceTracker",
     "addon_status",
     "default_addon_dir",
     "extract_mediapipe_blendshapes",
     "install_webcam_addon",
     "matrix_to_head_degrees",
+    "matrix_to_head_pose",
+    "rgb_to_ppm",
     "shutdown_all_trackers",
 ]

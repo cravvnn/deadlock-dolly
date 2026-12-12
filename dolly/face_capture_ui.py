@@ -377,13 +377,18 @@ class FaceCaptureWindow:
         self._hero_var = tk.StringVar(self.win, "")
         self._stream_live_var = tk.BooleanVar(self.win, True)
         self._drive_head_var = tk.BooleanVar(self.win, True)
+        self._drive_head_xyz_var = tk.BooleanVar(self.win, True)
+        self._head_xyz_mode_var = tk.StringVar(self.win, "Lean (Body)")
         self._drive_eyes_var = tk.BooleanVar(self.win, True)
         self._drive_morphs_var = tk.BooleanVar(self.win, True)
+        self._mirror_var = tk.BooleanVar(self.win, True)
         self._smooth_var = tk.DoubleVar(self.win, 45.0)
         self._gain_var = tk.DoubleVar(self.win, 1.0)
         self._tol_var = tk.DoubleVar(self.win, 3.0)
         self._addon_var = tk.StringVar(self.win, wf.addon_status().summary)
-        self._head_var = tk.StringVar(self.win, "Yaw   +0.0°   Pitch   +0.0°")
+        self._head_var = tk.StringVar(self.win, "Yaw +0.0°  Pitch +0.0°  Roll +0.0°")
+        self._webcam_preview_photo: tk.PhotoImage | None = None
+        self._last_preview_ppm: bytes | None = None
         self._message_var = tk.StringVar(self.win, "")
         self._audio_file_var = tk.StringVar(self.win, "No file chosen")
         self._audio_info_var = tk.StringVar(
@@ -549,11 +554,60 @@ class FaceCaptureWindow:
             ),
             width=64,
         )
-        row.gap(16)
+        row.gap(10)
+        row.widget(
+            ttk.Checkbutton(
+                row.host,
+                text="Mirror",
+                variable=self._mirror_var,
+                command=self._apply_live_config,
+                style="Kit.TCheckbutton",
+            )
+        )
+        row.gap(12)
         self._addon_pill = row.widget(StatusPill(row.host, surface=panel))
         row.push()
         self._install_btn = row.button("Install Webcam Add-On…", self._install_addon)
         wc.text(textvariable=self._addon_var, tone="dim", top=6)
+        preview_row = wc.row(height=wf.PREVIEW_HEIGHT + 4, top=8)
+        preview_row.label("Preview", width=_LABEL_W)
+        self._webcam_preview = tk.Canvas(
+            preview_row.host,
+            width=wf.PREVIEW_WIDTH,
+            height=wf.PREVIEW_HEIGHT,
+            background=T["field"],
+            highlightthickness=1,
+            highlightbackground=T["dim"],
+            borderwidth=0,
+        )
+        self._webcam_preview_img_id = self._webcam_preview.create_image(
+            wf.PREVIEW_WIDTH // 2, wf.PREVIEW_HEIGHT // 2, anchor="center"
+        )
+        self._webcam_preview_txt_id = self._webcam_preview.create_text(
+            wf.PREVIEW_WIDTH // 2, wf.PREVIEW_HEIGHT // 2,
+            text="Camera off", fill=T["muted"], font=fonts.font(self.win, "small"),
+        )
+        preview_row.widget(self._webcam_preview, width=wf.PREVIEW_WIDTH, height=wf.PREVIEW_HEIGHT)
+        preview_row.gap(12)
+        self._webcam_hint_var = tk.StringVar(
+            self.win,
+            "Tracks expressions, head pitch/yaw/roll, and 3D head XYZ lean. "
+            "Click Calibrate Neutral after sitting comfortably.",
+        )
+        preview_row.widget(
+            tk.Label(
+                preview_row.host,
+                textvariable=self._webcam_hint_var,
+                bg=panel,
+                fg=T["dim"],
+                font=fonts.font(self.win, "small"),
+                justify="left",
+                wraplength=px(s, 230),
+                anchor="nw",
+            ),
+            width="fill",
+            height=wf.PREVIEW_HEIGHT,
+        )
         wc.set_visible(False)
 
         au = self._audio = c1.section(top=12)
@@ -689,15 +743,16 @@ class FaceCaptureWindow:
 
         # Card 2 — Tuning and Routing
         c2 = page.add_card("Tuning and Routing")
-        row = c2.row(height=20)
+        row = c2.row(height=24)
         row.label("Drive", width=_LABEL_W)
         for i, (name, var) in enumerate((
             ("Head", self._drive_head_var),
+            ("Head XYZ", self._drive_head_xyz_var),
             ("Eyes", self._drive_eyes_var),
             ("Morphs", self._drive_morphs_var),
         )):
             if i:
-                row.gap(16)
+                row.gap(12)
             row.widget(
                 ttk.Checkbutton(
                     row.host,
@@ -707,6 +762,18 @@ class FaceCaptureWindow:
                     style="Kit.TCheckbutton",
                 )
             )
+        row.push()
+        self._head_xyz_combo = row.widget(
+            ttk.Combobox(
+                row.host,
+                textvariable=self._head_xyz_mode_var,
+                values=("Lean (Body)", "Root (6-DoF)", "Lean + Root"),
+                state="readonly",
+                style="Kit.TCombobox",
+            ),
+            width=116,
+        )
+        self._head_xyz_combo.bind("<<ComboboxSelected>>", lambda _e: self._apply_live_config())
 
         value_face = (ui_theme.FONT_VALUE, ui_theme.FONT_SIZES["body"])
         sliders = (
@@ -895,6 +962,14 @@ class FaceCaptureWindow:
                 return entry
         return self._hero_choices[0] if self._hero_choices else None
 
+    def _selected_head_xyz_mode(self) -> str:
+        raw = self._head_xyz_mode_var.get().casefold()
+        if "both" in raw or "+" in raw:
+            return "both"
+        if "root" in raw:
+            return "root"
+        return "lean"
+
     def _make_config(self) -> fc.FaceCaptureConfig:
         try:
             port = max(1, min(65535, int(self._port_var.get().strip() or fc.DEFAULT_OSC_PORT)))
@@ -908,8 +983,11 @@ class FaceCaptureWindow:
             smoothing_beta=0.15,
             gain=float(self._gain_var.get()),
             drive_head=bool(self._drive_head_var.get()),
+            drive_head_xyz=bool(self._drive_head_xyz_var.get()),
+            head_xyz_mode=self._selected_head_xyz_mode(),
             drive_eyes=bool(self._drive_eyes_var.get()),
             drive_morphs=bool(self._drive_morphs_var.get()),
+            mirror=bool(self._mirror_var.get()),
         )
 
     def _apply_live_config(self) -> None:
@@ -919,8 +997,11 @@ class FaceCaptureWindow:
             src.config.smoothing_min_cutoff = cfg.smoothing_min_cutoff
             src.config.gain = cfg.gain
             src.config.drive_head = cfg.drive_head
+            src.config.drive_head_xyz = cfg.drive_head_xyz
+            src.config.head_xyz_mode = cfg.head_xyz_mode
             src.config.drive_eyes = cfg.drive_eyes
             src.config.drive_morphs = cfg.drive_morphs
+            src.config.mirror = cfg.mirror
 
     def _toggle_listen(self) -> None:
         if self._source_mode == "audio":
@@ -982,6 +1063,7 @@ class FaceCaptureWindow:
         if not self._closed and self.win.winfo_exists():
             self._pill.set("idle", "Idle")
             self._diag_var.set("Waiting to start · accepts Live Link binary & OSC")
+            self._reset_webcam_preview()
             self._sync_running_controls()
         self._publish_app_state()
 
@@ -1685,17 +1767,52 @@ class FaceCaptureWindow:
                     existing.pop("strength", None)
                 existing.update(pose_patch[group])
                 merged[group] = existing
+        if pose_patch.get("root_pos") is not None:
+            merged["root_pos"] = list(pose_patch["root_pos"])
         validated = rig_pose.validate(merged)
         if validated == objects[idx].rig_pose:
             return
         self.app.project = picks.set_rig_pose(self.app.project, idx, validated)
         self._commit_to_app(merge_key=("face_capture_live", uid))
 
+    def _reset_webcam_preview(self) -> None:
+        self._last_preview_ppm = None
+        self._webcam_preview_photo = None
+        try:
+            self._webcam_preview.itemconfigure(self._webcam_preview_img_id, image="")
+            self._webcam_preview.itemconfigure(self._webcam_preview_txt_id, text="Camera off", state="normal")
+            self._webcam_preview.configure(highlightbackground=T["dim"])
+        except tk.TclError:
+            pass
+
+    def _refresh_webcam_preview(self, tracker: wf.WebcamFaceTracker) -> None:
+        ppm, detected = tracker.latest_preview_ppm()
+        if ppm is None or ppm is self._last_preview_ppm:
+            return
+        self._last_preview_ppm = ppm
+        try:
+            photo = tk.PhotoImage(master=self.win, data=ppm)
+            self._webcam_preview_photo = photo
+            self._webcam_preview.itemconfigure(self._webcam_preview_img_id, image=photo)
+            self._webcam_preview.itemconfigure(self._webcam_preview_txt_id, state="hidden")
+            self._webcam_preview.configure(
+                highlightbackground=T["status_ready"] if detected else T["warn"]
+            )
+        except tk.TclError:
+            pass
+
     def _update_meters(self, pose_patch: dict) -> None:
         ctrl = pose_patch.get("controls") or {}
         yaw = float(ctrl.get("head_yaw", 0.0))
         pitch = float(ctrl.get("head_pitch", 0.0))
-        self._head_var.set(f"Yaw {yaw:+6.1f}°   Pitch {pitch:+6.1f}°")
+        roll = float(ctrl.get("head_roll", 0.0))
+        src = self._active_source
+        xyz_text = ""
+        if src is not None and hasattr(src, "head_xyz_cm"):
+            hx, hy, hz = src.head_xyz_cm()
+            if abs(hx) >= 0.5 or abs(hy) >= 0.5 or abs(hz) >= 0.5:
+                xyz_text = f"  XYZ {hx:+.0f}/{hy:+.0f}/{hz:+.0f}cm"
+        self._head_var.set(f"Yaw {yaw:+5.1f}°  Pitch {pitch:+5.1f}°  Roll {roll:+5.1f}°{xyz_text}")
         vals = [
             float((pose_patch.get(grp) or {}).get(key, 0.0))
             for _title, grp, key, _lo, _hi in _METER_CHANNELS
@@ -1784,6 +1901,8 @@ class FaceCaptureWindow:
                             "(check Firewall & same Wi-Fi)"
                         )
 
+                if isinstance(src, wf.WebcamFaceTracker):
+                    self._refresh_webcam_preview(src)
                 if stats.packets_received != self._last_applied_packet and pose:
                     self._last_applied_packet = stats.packets_received
                     self._update_meters(pose)

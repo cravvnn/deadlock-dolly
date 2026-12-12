@@ -481,11 +481,17 @@ void quick_controls() {
     p = posed_with(Control::HeadYaw, 60);
     require(near(p[head_end].position[2], bind[head_end].position[2], 0.5f),
             "head yaw tipped the head");
+    p = posed_with(Control::HeadRoll, 30);
+    require(std::abs(p[head_end].position[1] - bind[head_end].position[1]) > 1.5f,
+            "head roll did not tilt the head sideways");
     p = posed_with(Control::SpineBend, 45);
     require(p[head_end].position[0] > bind[head_end].position[0] + 10, "spine bend is not forward");
     p = posed_with(Control::SpineTwist, 45);
     require(p[hand_l].position[0] < bind[hand_l].position[0] - 3,
             "spine twist left does not swing the left hand back");
+    p = posed_with(Control::SpineLean, 25);
+    require(std::abs(p[head_end].position[1] - bind[head_end].position[1]) > 5.0f,
+            "spine lean did not lean the torso sideways");
     p = posed_with(Control::LegStrideL, 45);
     require(p[ankle_l].position[0] > bind[ankle_l].position[0] + 15, "leg stride is not forward");
     p = posed_with(Control::KneeR, 90);

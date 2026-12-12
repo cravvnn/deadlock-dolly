@@ -665,5 +665,111 @@ class FaceCaptureRegressionTests(unittest.TestCase):
             self.assertNotIn("hands", key["pose"])
 
 
+class Head6DofAndWebcamTests(unittest.TestCase):
+    def test_matrix_to_head_pose_extracts_rotation_and_xyz(self):
+        from dolly import webcam_face as wf
+        # Identity rotation + translation (8.5 cm, -3.0 cm, -52.0 cm)
+        mat = [
+            [1.0, 0.0, 0.0, 8.5],
+            [0.0, 1.0, 0.0, -3.0],
+            [0.0, 0.0, 1.0, -52.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+        pose = wf.matrix_to_head_pose(mat)
+        self.assertAlmostEqual(pose["headX"], 8.5, places=3)
+        self.assertAlmostEqual(pose["headY"], -3.0, places=3)
+        self.assertAlmostEqual(pose["headZ"], -52.0, places=3)
+        self.assertAlmostEqual(pose["headRoll"], 0.0, places=3)
+
+        # Backwards-compatible helper keeps only the 3 rotation keys.
+        rot_only = wf.matrix_to_head_degrees(mat)
+        self.assertEqual(set(rot_only), {"headPitch", "headYaw", "headRoll"})
+
+    def test_osc_head_translate_and_xyz_modes(self):
+        msgs = [
+            ("/HRT", [10.0, -15.0, 18.0]),
+            ("/HT", [10.0, 2.0, 14.0]),
+        ]
+        _bs, he = fc.parse_livelink_osc_messages(msgs)
+        self.assertEqual(he["headRoll"], 18.0)
+        self.assertEqual(he["headX"], 10.0)
+        self.assertEqual(he["headY"], 2.0)
+        self.assertEqual(he["headZ"], 14.0)
+
+        # Default Option A ("lean"): maps headRoll + spine_bend + spine_lean, no root_pos.
+        lean_pose = fc.arkit_to_rig_pose({}, he, head_xyz_mode="lean")
+        self.assertAlmostEqual(lean_pose["controls"]["head_roll"], 18.0, places=1)
+        self.assertGreater(lean_pose["controls"]["spine_bend"], 10.0)
+        self.assertGreater(lean_pose["controls"]["spine_lean"], 8.0)
+        self.assertNotIn("root_pos", lean_pose)
+
+        # Option B ("root"): maps 6-DoF root_pos, leaves spine controls alone.
+        root_pose = fc.arkit_to_rig_pose({}, he, head_xyz_mode="root")
+        self.assertIn("root_pos", root_pose)
+        self.assertGreater(root_pose["root_pos"][0], 3.0)  # forward
+        self.assertNotIn("spine_bend", root_pose["controls"])
+        self.assertNotIn("spine_lean", root_pose["controls"])
+
+        # "both": maps both upper-body lean and root_pos.
+        both_pose = fc.arkit_to_rig_pose({}, he, head_xyz_mode="both")
+        self.assertIn("root_pos", both_pose)
+        self.assertIn("spine_bend", both_pose["controls"])
+        self.assertIn("spine_lean", both_pose["controls"])
+
+        # Turning drive_head_xyz off suppresses spine lean and root_pos while keeping head_roll.
+        no_xyz = fc.arkit_to_rig_pose({}, he, drive_head_xyz=False)
+        self.assertAlmostEqual(no_xyz["controls"]["head_roll"], 18.0, places=1)
+        self.assertNotIn("spine_bend", no_xyz["controls"])
+        self.assertNotIn("root_pos", no_xyz)
+
+    def test_webcam_auto_anchors_xyz_origin_and_encodes_ppm_preview(self):
+        from dolly import rig_pose, webcam_face as wf
+        cfg = fc.FaceCaptureConfig(drive_head=True, drive_head_xyz=True, head_xyz_mode="lean")
+        tracker = wf.WebcamFaceTracker(cfg)
+
+        # Frame 0 at resting camera distance -55cm must auto-anchor to ~0 delta (no backward snap!).
+        tracker._ingest_frame({}, {"headPitch": 0.0, "headYaw": 0.0, "headRoll": 0.0,
+                                   "headX": 2.0, "headY": -1.0, "headZ": -55.0}, 1.0)
+        p0, _f0, _s0 = tracker.snapshot()
+        self.assertEqual(p0["controls"].get("spine_bend", 0.0), 0.0)
+        self.assertEqual(p0["controls"].get("spine_lean", 0.0), 0.0)
+
+        # Leaning 15cm forward (-40cm) and 10cm sideways (+12cm) with 12deg roll drives lean + roll cleanly.
+        for step in range(1, 10):
+            tracker._ingest_frame(
+                {"jawOpen": 0.3},
+                {"headPitch": 5.0, "headYaw": -8.0, "headRoll": 12.0,
+                 "headX": 12.0, "headY": -1.0, "headZ": -40.0},
+                1.0 + step * 0.05,
+            )
+        p1, _f1, _s1 = tracker.snapshot()
+        self.assertGreater(p1["controls"]["head_roll"], 5.0)
+        self.assertGreater(p1["controls"]["spine_bend"], 8.0)
+        self.assertGreater(p1["controls"]["spine_lean"], 5.0)
+        self.assertEqual(rig_pose.validate(p1)["controls"]["head_roll"], p1["controls"]["head_roll"])
+
+        # PPM preview helper produces valid P6 header + exact payload.
+        ppm = wf.rgb_to_ppm(4, 2, b"\x10\x20\x30" * 8)
+        self.assertTrue(ppm.startswith(b"P6\n4 2\n255\n"))
+        self.assertEqual(len(ppm), len(b"P6\n4 2\n255\n") + 24)
+
+    def test_record_6dof_take_to_timeline_preserves_roll_lean_and_root_pos(self):
+        samples = [
+            (0.0, {"controls": {"head_yaw": 0.0, "head_roll": 0.0, "spine_bend": 0.0, "spine_lean": 0.0},
+                   "root_pos": [0.0, 0.0, 0.0], "face": {"jaw": 0}}),
+            (0.5, {"controls": {"head_yaw": 12.0, "head_roll": 15.0, "spine_bend": 14.0, "spine_lean": 10.0},
+                   "root_pos": [4.0, -3.0, 1.5], "face": {"jaw": 65}}),
+            (1.0, {"controls": {"head_yaw": 0.0, "head_roll": 0.0, "spine_bend": 0.0, "spine_lean": 0.0},
+                   "root_pos": [0.0, 0.0, 0.0], "face": {"jaw": 0}}),
+        ]
+        tl, written = fc.record_face_take_to_timeline({}, uid=5, samples=samples, epsilon=1.0)
+        self.assertGreaterEqual(written, 3)
+        mid = [k for k in tl["poses"] if abs(k["time_s"] - 0.5) < 0.05][0]
+        self.assertAlmostEqual(mid["pose"]["controls"]["head_roll"], 15.0, places=1)
+        self.assertAlmostEqual(mid["pose"]["controls"]["spine_bend"], 14.0, places=1)
+        self.assertAlmostEqual(mid["pose"]["controls"]["spine_lean"], 10.0, places=1)
+        self.assertEqual(mid["pose"]["root_pos"], [4.0, -3.0, 1.5])
+
+
 if __name__ == "__main__":
     unittest.main()

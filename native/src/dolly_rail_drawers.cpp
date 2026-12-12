@@ -513,7 +513,7 @@ constexpr const char* kRigRegionLabels[]{"All",   "Head",  "Torso",  "L Arm", "R
                                          "L Leg", "R Leg", "Extras", "Other"};
 static_assert(std::size(kRigRegionLabels) == std::size_t(rig::Region::Count) + 1,
               "One label per region plus All");
-// Quick pose groups: Head & spine, Arms, Legs (4 + 6 + 4 of the 14 controls).
+// Quick pose groups: Head & spine, Arms, Legs (6 + 6 + 4 of the 16 controls).
 struct QuickGroup {
     const char* label;
     rig::Control controls[6];
@@ -521,9 +521,9 @@ struct QuickGroup {
 };
 constexpr QuickGroup kQuickGroups[]{
     {"Head & spine##rig-quick-0",
-     {rig::Control::HeadPitch, rig::Control::HeadYaw, rig::Control::SpineBend,
-      rig::Control::SpineTwist},
-     4},
+     {rig::Control::HeadPitch, rig::Control::HeadYaw, rig::Control::HeadRoll,
+      rig::Control::SpineBend, rig::Control::SpineTwist, rig::Control::SpineLean},
+     6},
     {"Arms##rig-quick-1",
      {rig::Control::ArmRaiseL, rig::Control::ArmSwingL, rig::Control::ArmRaiseR,
       rig::Control::ArmSwingR, rig::Control::ElbowL, rig::Control::ElbowR},
@@ -533,7 +533,7 @@ constexpr QuickGroup kQuickGroups[]{
       rig::Control::KneeR},
      4},
 };
-static_assert(4 + 6 + 4 == rig::kControlCount, "Every quick control sits in one group");
+static_assert(6 + 6 + 4 == rig::kControlCount, "Every quick control sits in one group");
 // The animator's Root group's slot in SandboxUiState::quick_open.
 constexpr int kQuickRootGroup = 3;
 
