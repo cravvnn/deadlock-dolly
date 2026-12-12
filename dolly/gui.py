@@ -4706,15 +4706,22 @@ class DollyApp:
         branding.apply_window_icon(dialog)
         dialog.title("Physical camera rigs")
         dialog.configure(bg=BG)
-        dialog.geometry(self._window_size(560, 480))
-        dialog.minsize(*self._window_dimensions(520, 440))
+        dialog.geometry(self._window_size(540, 390))
+        dialog.minsize(*self._window_dimensions(500, 360))
         dialog.transient(self.root)
         body = ttk.Frame(dialog, padding=self._px((24, 22, 24, 20)))
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)
-        tk.Label(body, text="Physical camera rigs", bg=BG, fg=TEXT,
-                 font=fonts.font(dialog, "page_title"), anchor="w", pady=self._px(4)).grid(
-                     row=0, column=0, sticky="ew", pady=self._px((0, 14)))
+        title_font = fonts.font(dialog, "page_title")
+        title_h = title_font.metrics("linespace") + self._px(10)
+        title_canvas = tk.Canvas(
+            body, bg=BG, height=title_h, highlightthickness=0, bd=0,
+        )
+        title_canvas.create_text(
+            0, self._px(2), text="Physical camera rigs", anchor="nw",
+            fill=TEXT, font=title_font,
+        )
+        title_canvas.grid(row=0, column=0, sticky="ew", pady=self._px((0, 12)))
         card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=self._px(20))
         card.grid(row=1, column=0, sticky="ew")
         card.columnconfigure((0, 1), weight=1, uniform="rig_fields")
@@ -4727,24 +4734,18 @@ class DollyApp:
         sz = seed.z if seed is not None else 64.0
         rig_type_var = tk.StringVar(value="orbit")
         ease_var = tk.StringVar(value="ease_in_out")
-        start_var = tk.StringVar(value="0.0")
         duration_var = tk.StringVar(value="4.0")
-        samples_var = tk.StringVar(value=str(camera_rigs.DEFAULT_SAMPLES))
         radius_var = tk.StringVar(value="220.0")
-        start_ang_var = tk.StringVar(value="0.0")
-        end_ang_var = tk.StringVar(value="360.0")
+        sweep_var = tk.StringVar(value="360.0")
         lift_var = tk.StringVar(value="0.0")
 
         rows = (
             ("Rig type", rig_type_var, camera_rigs.RIG_TYPES),
             ("Ease", ease_var, camera_rigs.RIG_EASES),
-            ("Start (s)", start_var, None),
             ("Duration (s)", duration_var, None),
-            ("Samples", samples_var, None),
             ("Radius / Boom", radius_var, None),
-            ("Start angle", start_ang_var, None),
-            ("End angle", end_ang_var, None),
-            ("Lift / Arc Z", lift_var, None),
+            ("Sweep (°)", sweep_var, None),
+            ("Lift Z", lift_var, None),
         )
         for index, (label, var, values) in enumerate(rows):
             cell = ttk.Frame(card, style="Card.TFrame")
@@ -4762,13 +4763,14 @@ class DollyApp:
         def _compile():
             try:
                 rtype = rig_type_var.get()
-                start_t = float(start_var.get())
+                start_t = seed.time if seed is not None else 0.0
                 dur = float(duration_var.get())
-                samples = int(samples_var.get())
                 span = float(radius_var.get())
-                a0 = float(start_ang_var.get())
-                a1 = float(end_ang_var.get())
+                a0 = seed.yaw if seed is not None else 0.0
+                sweep = float(sweep_var.get())
+                a1 = a0 + sweep
                 lift = float(lift_var.get())
+                samples = max(camera_rigs.DEFAULT_SAMPLES, int(abs(sweep) // 15) + 1)
                 fov = seed.fov if seed is not None else 90.0
                 aspect = seed.aspect_ratio if seed is not None else self.project.standard_aspect
                 lens = seed.lens_scale if seed is not None else None

@@ -58,10 +58,16 @@ def open_match_fetch_dialog(
     body = ttk.Frame(dialog, padding=dp((24, 22, 24, 20)))
     body.pack(fill="both", expand=True)
 
-    tk.Label(
-        body, text="Fetch replay", bg=tokens["bg"], fg=tokens["text"],
-        font=fonts.font(dialog, "page_title"), anchor="w", pady=dp(4),
-    ).pack(fill="x", pady=dp((0, 14)))
+    title_font = fonts.font(dialog, "page_title")
+    title_h = title_font.metrics("linespace") + dp(10)
+    title_canvas = tk.Canvas(
+        body, bg=tokens["bg"], height=title_h, highlightthickness=0, bd=0,
+    )
+    title_canvas.create_text(
+        0, dp(2), text="Fetch replay", anchor="nw",
+        fill=tokens["text"], font=title_font,
+    )
+    title_canvas.pack(fill="x", pady=dp((0, 12)))
 
     card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=dp(20))
     card.pack(fill="both", expand=True)
