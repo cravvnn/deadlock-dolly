@@ -44,6 +44,7 @@ def build_library(app):
         open_seasonal_map_dialog=getattr(app, "_open_seasonal_map_dialog", None),
         open_fast_replay_panel=getattr(app, "_open_fast_replay_panel", None),
         open_recent_shot=getattr(app, "_open_recent_demo_shot", None),
+        fetch_match_replay=getattr(app, "_open_match_fetch_dialog", None),
     )
     view = LibraryPage(app.setup_tab, state, commands)
     app.library_view = view
@@ -61,6 +62,7 @@ def build_library(app):
     app.skip_game_mods_toggle = view.skip_game_mods_toggle
     app.classic_map_no_snow_toggle = view.classic_map_no_snow_toggle
     app.seasonal_map_button = view.seasonal_map_button
+    app.fetch_match_button = view.fetch_match_button
     refresh_seasonal = getattr(app, "_refresh_seasonal_map_status", None)
     if callable(refresh_seasonal):
         refresh_seasonal()

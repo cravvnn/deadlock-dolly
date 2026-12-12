@@ -116,6 +116,7 @@ class LibraryActions:
     open_fast_replay_panel: Callable[..., object] | None = None
     # B-12: open one of the selected replay's recent shots (path) from its strip.
     open_recent_shot: Callable[..., object] | None = None
+    fetch_match_replay: Callable[..., object] | None = None
 
 
 class LibraryPage:
@@ -229,10 +230,14 @@ class LibraryPage:
                                        state="readonly", width=10, style="Stage.Card.TCombobox")
         self.sort_combo.pack(side="left")
         state.replay_sort.trace_add("write", lambda *_: commands.filter_replays())
+        self.fetch_match_button = KitButton(
+            toolbar, text="Match ID...",
+            command=commands.fetch_match_replay or (lambda: None), width=86)
+        self.fetch_match_button.grid(row=0, column=2)
         KitButton(toolbar, text="Browse", command=commands.browse_demo, width=button_width).grid(
-            row=0, column=2)
-        KitButton(toolbar, text="Refresh", command=commands.refresh_replays, width=button_width).grid(
             row=0, column=3, padx=(gap, 0))
+        KitButton(toolbar, text="Refresh", command=commands.refresh_replays, width=button_width).grid(
+            row=0, column=4, padx=(gap, 0))
         # Headings and rows start on the content edge (the table bleeds left by
         # Tk's cell indent); the last column takes that extra width.
         holder = ttk.Frame(library.body, style="Card.TFrame", height=1)
