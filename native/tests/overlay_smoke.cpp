@@ -1844,6 +1844,8 @@ static void shader_notice_regressions(float scale) {
 #include "stage_ui_regressions.hpp"
 #include "studio_ui_regressions.hpp"
 #include "collab_ui_regressions.hpp"
+#include "kara_overlay_preview.hpp"
+#include "kara_overlay_regressions.hpp"
 // The drag-start surface snapshot (no GPU): every depth format decodes row by
 // row with its real pitch and texel stride, sky and invalid texels read as
 // empty, a Ready snapshot answers O(1) lookups, a session without scene depth
@@ -2035,6 +2037,13 @@ static void surface_snapshot_regressions() {
 int main(int argc, char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     try {
+#ifdef DOLLY_PREVIEW_DEFAULT
+        if (argc <= 1)
+            return kara_overlay_preview_window();
+#endif
+        if (argc == 2 && std::strcmp(argv[1], "--interactive") == 0) {
+            return kara_overlay_preview_window();
+        }
         if (argc>=2 && std::strcmp(argv[1],"--rail-check")==0) {
             surface_snapshot_regressions();
             rail_regressions(argc==3 ? argv[2] : nullptr);
@@ -2048,6 +2057,15 @@ int main(int argc, char** argv) {
             studio_ui_regressions(nullptr, ImVec2(3840, 2160), 1.5f, "2160p");
             replay_fx_rail_regressions();
             replay_loop_rail_regressions();
+            kara_overlay_spec_regressions(nullptr);
+            return 0;
+        }
+        if (argc == 2 && std::strcmp(argv[1], "--kara-check") == 0) {
+            kara_overlay_spec_regressions(nullptr);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--kara-preview") == 0) {
+            kara_overlay_spec_regressions(argv[2]);
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-stage") == 0) {

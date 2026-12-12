@@ -165,7 +165,7 @@ static_assert(kAddFxX + kAddFxW + 6 == kDeleteX && kDeleteX + kDeleteW + 6 == kA
               "The toolbar's right groups keep 6..9 px of air");
 // The Anim audio drawer under the ruler: Music waveform, auto-collapsing
 // Voice and SFX bus lanes, and the thinner Face (mocap) bar beneath them.
-constexpr float kWaveDrawerH = 36, kVoiceDrawerH = 36, kSfxDrawerH = 30, kFaceBarH = 18;
+constexpr float kWaveDrawerH = 36, kVoiceDrawerH = 38, kSfxDrawerH = 36, kFaceBarH = 18;
 // Beat pins along the ruler's bottom edge (downbeats taller) and marker flags
 // along its top edge.
 constexpr float kBeatPinH = 3, kDownbeatPinH = 6, kMarkerHit = 5.5f;
@@ -5583,7 +5583,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const float x1 = std::min(track_end, x_of(c1));
                 if (x1 - x0 < 3.0f)
                     continue;
-                const ImRect pr(screen(x0, ltop + 2.0f), screen(x1, lbot - 2.0f));
+                const ImRect pr(screen(x0, ltop + 1.5f), screen(x1, lbot - 1.5f));
                 ImGui::PushID(int(c.clip_id) + 30000);
                 ImGui::SetCursorScreenPos(pr.Min);
                 ImGui::InvisibleButton("##bus-clip", pr.GetSize());
@@ -5619,8 +5619,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const ImVec4 ecol = dragging_this ? t::Rgb(0xDCE1EA, .75f)
                                                   : (cmuted ? t::Rgb(0x2C2D33) : pill_edge);
                 dl->AddRectFilled(pr.Min, pr.Max, t::U32(fcol), 4.0f * s);
-                // Slim 11 px tinted top header strip so clip titles NEVER obscure the waveform.
-                const float hdr_h = std::min(11.0f * s, pr.GetHeight() * .44f);
+                // 14 px tinted top header strip so Chip descenders/underscores never clip
+                // and clip titles never obscure the waveform below.
+                const float hdr_h = std::min(14.0f * s, pr.GetHeight() * .45f);
                 const float pw_design = x1 - x0;
                 const ImVec2 hdr_max(pr.Max.x, pr.Min.y + hdr_h);
                 if (!cmuted) {
@@ -5642,12 +5643,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         shown += "...";
                     }
                     k::PaintText(dl, k::Role::Chip, shown.c_str(),
-                                 ImVec2(pr.Min.x + 5.0f * s, pr.Min.y + .5f * s), 10, ink);
+                                 ImVec2(pr.Min.x + 5.0f * s, pr.Min.y + 1.0f * s), 12, ink);
                     dl->PopClipRect();
                 }
                 // Full-span 1px-per-column smooth envelope + RMS core + played rim
                 const float wave_top = hdr_max.y + 1.0f * s;
-                const float wave_bot = pr.Max.y - 2.0f * s;
+                const float wave_bot = pr.Max.y - 1.5f * s;
                 const float wave_x0 = pr.Min.x + 2.0f * s;
                 const float wave_x1 = pr.Max.x - 2.0f * s;
                 if (wave_bot > wave_top + 4.0f && wave_x1 > wave_x0 + 3.0f) {
@@ -5715,11 +5716,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                       ImGui::ColorConvertU32ToFloat4(kFaceGold), t::Rgb(0x8D8057), 9.0f,
                       anim_.voice_rect);
 
-        // ---- 3. SFX row (30 px, auto-collapsed until clips land) ----
+        // ---- 3. SFX row (36 px, auto-collapsed until clips land) ----
         draw_bus_lane("SFX", "sfx", 2u, false, sfx_top, sfx_bottom, sfx_h, sfx_eff_muted,
                       sfx_solo, sfx_muted_flag, t::Rgb(0x5CB8A5), t::Rgb(0x12201F),
                       t::Rgb(0x3C524F), t::Rgb(0xBFECE2), t::Rgb(0x5CB8A5), t::Rgb(0x4F706A),
-                      7.0f, anim_.sfx_rect);
+                      8.5f, anim_.sfx_rect);
 
         // ---- 4. Face row (20 px, smooth bottom-anchored gold activity contour) ----
         if (face_h > 2.0f && audio) {

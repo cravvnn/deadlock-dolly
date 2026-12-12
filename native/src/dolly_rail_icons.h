@@ -8,7 +8,25 @@ namespace dolly::rail_icons {
 // tab-index checks for Export and Campaths stay valid. Rig (the left-edge pill
 // under Scene while the scene holds a character) is appended after it. FX is
 // drawn between Look and Export; its index is appended after Rig.
-enum class Rail { Camera, Follow, Bone, Look, Export, Campaths, Scene, Rig, Fx, Count };
+// Settings, Library, Weather, Stage (mode button), and SceneCube (23x23 single
+// cube for Stage's Scene button) follow, all centered in the exact 23x23 frame.
+enum class Rail {
+    Camera,
+    Follow,
+    Bone,
+    Look,
+    Export,
+    Campaths,
+    Scene,
+    Rig,
+    Fx,
+    Settings,
+    Library,
+    Weather,
+    Stage,
+    SceneCube,
+    Count
+};
 
 // Rail icon in its 23x23 Figma box, centred at `center` (screen px), stroke 1.4 x scale.
 void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col);

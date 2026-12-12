@@ -109,6 +109,29 @@ const RailIcon kRail[(int)Rail::Count] = {
      "C 8.5 16.6 5.9 14 1.1 13 C 5.9 12 8.5 9.4 9.5 4.6 Z "
      "M 18.3 2.6 L 18.3 7.4 M 15.9 5 L 20.7 5 "
      "M 19.6 17.6 L 19.6 20.4 M 18.2 19 L 21 19"},
+    // Settings (gear rings + 8 teeth added in DrawRail inside 23x23 frame)
+    {0.0f, 0.0f, ""},
+    // Library (2x2 grid inside 23x23 frame)
+    {0.0f, 0.0f,
+     "M 3.0 3.0 L 9.5 3.0 L 9.5 9.5 L 3.0 9.5 Z "
+     "M 13.5 3.0 L 20.0 3.0 L 20.0 9.5 L 13.5 9.5 Z "
+     "M 3.0 13.5 L 9.5 13.5 L 9.5 20.0 L 3.0 20.0 Z "
+     "M 13.5 13.5 L 20.0 13.5 L 20.0 20.0 L 13.5 20.0 Z"},
+    // Weather (cloud + three wind-blown rain streaks inside 23x23 frame)
+    {0.0f, 0.0f,
+     "M 6.4 12.2 C 4.2 12.2 2.6 10.8 2.6 8.9 C 2.6 7.1 4 5.7 5.8 5.7 "
+     "C 6.4 3.4 8.4 1.9 10.9 1.9 C 13.7 1.9 15.9 3.9 16.2 6.5 "
+     "C 18.3 6.6 20 8.1 20 10 C 20 11.2 19.1 12.2 17.8 12.2 Z "
+     "M 7.6 15.2 L 6.2 19.4 M 12 15.2 L 10.6 19.4 M 16.4 15.2 L 15 19.4"},
+    // Stage (isometric cube + light spark, strictly inside 23x23 frame)
+    {0.0f, 0.0f,
+     "M 10.4 6.2 L 17.2 9.9 L 17.2 17.1 L 10.4 20.8 L 3.6 17.1 L 3.6 9.9 Z "
+     "M 10.4 13.5 L 17.2 9.9 M 10.4 13.5 L 10.4 20.8 M 10.4 13.5 L 3.6 9.9 "
+     "M 18.6 2.2 L 18.6 6.6 M 16.4 4.4 L 20.8 4.4"},
+    // SceneCube (centered isometric cube strictly inside 23x23 frame)
+    {0.0f, 0.0f,
+     "M 11.5 2.7 L 19.1 6.9 L 19.1 16.1 L 11.5 20.3 L 3.9 16.1 L 3.9 6.9 Z "
+     "M 11.5 11.5 L 19.1 6.9 M 11.5 11.5 L 11.5 20.3 M 11.5 11.5 L 3.9 6.9"},
 };
 
 std::vector<Sub> Parse(const char* s, ImVec2 origin, float scale) {
@@ -287,6 +310,22 @@ void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col) {
         return;
     }
     ImVec2 box(center.x - 11.5f * scale, center.y - 11.5f * scale);
+    if (id == Rail::Settings) {
+        // Gear strictly centered inside the 23x23 icon frame, 1.4 stroke.
+        const float th = 1.4f * scale;
+        dl->AddCircle(center, 2.9f * scale, col, 20, th);
+        dl->AddCircle(center, 6.2f * scale, col, 28, th);
+        constexpr float kPi4 = 0.78539816339f;
+        for (int i = 0; i < 8; ++i) {
+            const float a = float(i) * kPi4;
+            const float c = std::cos(a), sn = std::sin(a);
+            const ImVec2 p0(center.x + c * 6.2f * scale, center.y + sn * 6.2f * scale);
+            const ImVec2 p1(center.x + c * 9.0f * scale, center.y + sn * 9.0f * scale);
+            dl->AddLine(p0, p1, col, th);
+            dl->AddCircleFilled(p1, th * 0.5f, col, 10);
+        }
+        return;
+    }
     StrokeSvg(dl, ic.path, ImVec2(box.x + ic.x * scale, box.y + ic.y * scale), scale, 1.4f * scale,
               col, true);
     if (id == Rail::Rig) {

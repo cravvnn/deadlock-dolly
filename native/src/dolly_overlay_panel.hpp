@@ -142,19 +142,45 @@ public:
     // Its last drawn window rect (screen px; empty while closed). The scene
     // overlay treats it as chrome: no pick, drag, orbit or wheel dolly under it.
     ImVec4 clip_popup_rect() const noexcept { return clip_popup_rect_; }
-    // Tabs 0..5 are the top rail and Campaths, 6 the left Weather / Scene
-    // drawer, 7 the left Rig drawer (shown while the scene holds a character)
-    // and 8 the top rail's FX drawer (drawn between Look and Export).
-    static constexpr unsigned kRailTabs = 9;
+    // Tabs 0..5 are Camera, Follow, Bone, Look, Export, Campaths;
+    // 6 Scene, 7 Rig, 8 FX; 9 Settings, 10 Library, 11 Weather;
+    // 12 Stage mode-switch button (Replay), 13 Camera mode-switch button (Stage).
+    static constexpr unsigned kRailTabCamera = 0;
+    static constexpr unsigned kRailTabFollow = 1;
+    static constexpr unsigned kRailTabBone = 2;
+    static constexpr unsigned kRailTabLook = 3;
+    static constexpr unsigned kRailTabExport = 4;
+    static constexpr unsigned kRailTabCampaths = 5;
+    static constexpr unsigned kRailTabScene = 6;
+    static constexpr unsigned kRailTabRig = 7;
+    static constexpr unsigned kRailTabFx = 8;
+    static constexpr unsigned kRailTabSettings = 9;
+    static constexpr unsigned kRailTabLibrary = 10;
+    static constexpr unsigned kRailTabWeather = 11;
+    static constexpr unsigned kRailTabModeStage = 12;
+    static constexpr unsigned kRailTabModeCamera = 13;
+    static constexpr unsigned kRailTabs = 14;
     ImVec4 rail_tab_rect(unsigned tab) const noexcept {
         return tab < kRailTabs ? rail_tab_rects_[tab] : ImVec4();
     }
-    // Full visible rect of a drawer (the closed pill for a closed left drawer).
+    // Full visible rect of a drawer (the closed pill for a closed side drawer).
     ImVec4 rail_drawer_rect(unsigned tab) const noexcept {
         return tab < kRailTabs ? rail_drawer_rects_[tab] : ImVec4();
     }
-    bool rail_scene_drawer_open() const noexcept { return rail_selected_ == 6; }
-    bool rail_rig_drawer_open() const noexcept { return rail_selected_ == 7; }
+    bool rail_scene_drawer_open() const noexcept {
+        return rail_selected_ == int(kRailTabScene) || rail_selected_ == int(kRailTabLibrary);
+    }
+    bool rail_rig_drawer_open() const noexcept { return rail_selected_ == int(kRailTabRig); }
+    // Kara's two rail layouts: 0 Replay (top rail), 1 Stage (left & right edges).
+    int rail_mode() const noexcept { return rail_mode_; }
+    bool rail_stage_layout() const noexcept { return rail_mode_ == 1; }
+    void set_rail_mode(int mode, bool animate = false) noexcept;
+    const std::vector<unsigned>& rail_replay_left() const noexcept { return rail_replay_left_; }
+    const std::vector<unsigned>& rail_replay_right() const noexcept { return rail_replay_right_; }
+    const std::vector<unsigned>& rail_stage_left() const noexcept { return rail_stage_left_; }
+    const std::vector<unsigned>& rail_stage_right() const noexcept { return rail_stage_right_; }
+    bool rail_drag_active() const noexcept;
+    bool cancel_rail_drag() noexcept;
     // Rig drawer sticky header (screen rect, empty while not drawn), the body
     // scroll offset under it and whether its hairline shows.
     ImVec4 rail_rig_header_rect() const noexcept { return rail_rig_header_rect_; }
@@ -162,23 +188,35 @@ public:
     bool rail_rig_hairline() const noexcept { return rail_rig_hairline_; }
     // The transport's drag offset from its dock (screen px).
     ImVec2 rail_bar_offset() const noexcept { return rail_bar_offset_; }
-    // Either left-edge drawer (Weather / Scene or Rig).
+    // True when any Stage side drawer (Scene, Library, Weather, FX, Rig) is open.
     bool rail_left_drawer_open() const noexcept {
-        return rail_selected_ == 6 || rail_selected_ == 7;
+        return rail_selected_ == int(kRailTabScene) || rail_selected_ == int(kRailTabRig) ||
+               rail_selected_ == int(kRailTabLibrary) || rail_selected_ == int(kRailTabWeather) ||
+               rail_selected_ == int(kRailTabFx);
     }
-    // Switch to the left Rig drawer (the Scene page's Open Rig button).
+    // Switch to the Stage Rig drawer (the Scene page's Open Rig button).
     void open_rail_rig_drawer() noexcept {
-        rail_selected_ = 7;
+        rail_mode_ = 1;
+        rail_mode_initialized_ = true;
+        rail_selected_ = int(kRailTabRig);
+        rail_paths_open_ = false;
+    }
+    // Switch to the Stage FX drawer (Quick Search / FX hotkey).
+    void open_rail_fx_drawer() noexcept {
+        rail_mode_ = 1;
+        rail_mode_initialized_ = true;
+        rail_selected_ = int(kRailTabFx);
         rail_paths_open_ = false;
     }
     // Last measured content height of a drawer in design pixels (the drawer's
-    // open height is this plus its 2 * 28 px padding).
+    // open height is this plus its card padding).
     float rail_body_height(unsigned tab) const noexcept {
         return tab < kRailTabs ? rail_body_height_[tab] : 0.f;
     }
-    // True while a top rail drawer or Campaths owns the top edge.
+    // True while a top-rail drawer (or Campaths / Studio modal) owns the screen.
     bool rail_other_drawer_open() const noexcept {
-        return (rail_selected_ >= 0 && rail_selected_ < 6) || rail_selected_ == 8 ||
+        return (rail_mode_ == 0 && ((rail_selected_ >= 0 && rail_selected_ < 6) ||
+                                    rail_selected_ == int(kRailTabSettings))) ||
                rail_paths_open_ ||
                studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_collab_open_ ||
                studio_fx_filter_open_;
@@ -889,7 +927,17 @@ public:
 private:
     bool rail_drawing_ = false, rail_paths_open_ = false, rail_picker_mode_ = false;
     int rail_selected_ = -1;
-    float rail_body_height_[kRailTabs]{654,390,314,536,399,480,520,560,444};
+    int rail_mode_ = 0; // 0 = Replay (top rail), 1 = Stage (side edges)
+    bool rail_mode_initialized_ = false;
+    // Per-mode remembered arrangements (persisted in ui-layout.ini under [DollyUI][RailLayout]).
+    std::vector<unsigned> rail_replay_left_{0, 1, 2, 3, 5};
+    std::vector<unsigned> rail_replay_right_{12, 9, 4};
+    std::vector<unsigned> rail_stage_left_{6, 10, 11, 8, 7};
+    std::vector<unsigned> rail_stage_right_{13, 9, 4};
+    int rail_mode_saved_open_[2]{-1, -1};
+    bool rail_mode_saved_paths_[2]{false, false};
+    float rail_body_height_[kRailTabs]{654, 390, 314, 536, 399, 480, 520,
+                                       560, 444, 210, 520, 520, 65,  65};
     ImVec4 rail_tab_rects_[kRailTabs]{};
     ImVec4 rail_drawer_rects_[kRailTabs]{};
     float rail_chrome_alpha_ = 1.f;

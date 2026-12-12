@@ -206,14 +206,30 @@ const Tool* tool_for(int tab) noexcept {
 
 }  // namespace
 
-// A card's height eases to its measured content (snapping on first show and
-// with reduced motion), so a card never jumps when its object changes.
+// A3: Studio card height uses a critically-damped Spring (omega 19.5, dt
+// clamped, zero overshoot), opening smoothly from 0 on first show when motion
+// is enabled and snapping under reduced motion.
 float OverlayPanel::studio_card_height(int slot, float target) {
+    if (slot < 0 || slot >= 3)
+        return target;
     float& height = studio_card_h_[slot];
-    if (reduced_motion_ || height <= 0.0f || std::abs(height - target) < .75f)
+    if (!rail_design_) {
         height = target;
-    else
-        height += (target - height) * (1.0f - std::exp(-ImGui::GetIO().DeltaTime / .055f));
+        return height;
+    }
+    auto& sp = rail_design_->studio_card_spring[slot];
+    if (reduced_motion_) {
+        sp.snap(target);
+        height = target;
+        return height;
+    }
+    if (height <= 0.0f) {
+        // Card just opened: start smoothly from 0 (or header height) instead of snapping.
+        sp.snap(0.0f);
+    }
+    sp.set(target);
+    sp.step(ImGui::GetIO().DeltaTime, 19.5f, false, true, 0.5f, 2.0f);
+    height = std::max(1.0f, sp.value);
     return height;
 }
 
@@ -367,9 +383,10 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         !studio_collab_open_ && scene_chord_pressed(SceneKey::FxFilter, false)) {
         if (studio_layout_active(state)) {
             set_studio_fx_filter_open(!studio_fx_filter_open_);
+        } else if (rail_stage_layout() && rail_selected_ == int(kRailTabFx)) {
+            rail_selected_ = -1;
         } else {
-            rail_selected_ = rail_selected_ == 8 ? -1 : 8;
-            rail_paths_open_ = false;
+            open_rail_fx_drawer();
         }
         return;
     }
@@ -2197,8 +2214,7 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
                 if (studio) {
                     set_studio_fx_filter_open(true);
                 } else {
-                    rail_selected_ = 8;
-                    rail_paths_open_ = false;
+                    open_rail_fx_drawer();
                 }
             } else if (e.arg == 14) {
                 const auto fx_now = editor_fx_filter_snapshot();

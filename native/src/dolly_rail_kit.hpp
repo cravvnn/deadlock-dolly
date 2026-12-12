@@ -7,6 +7,8 @@
 //
 // Width arguments:  > 0 fixed width,  0 fill the rest of the row/column,  < 0 fill minus |w|,  HUG = fit content.
 #include "imgui.h"
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include "imgui_internal.h" // ImRect
 #include "dolly_rail_theme.hpp"
@@ -15,6 +17,23 @@
 namespace dolly::rail_kit {
 namespace theme = dolly::rail_theme;
 namespace fonts = dolly::rail_fonts;
+
+// Kara Motion Guide section 3 colour/opacity tokens (fast in, slow out).
+constexpr float kFadeInTau = 0.035f;  // 95% at 105 ms
+constexpr float kFadeOutTau = 0.10f;  // 95% at 300 ms
+inline float Fade(float current, float target, float dt) noexcept {
+    dt = std::min(std::max(dt, 0.0f), 0.05f);
+    const float tau = target > current ? kFadeInTau : kFadeOutTau;
+    current += (target - current) * (1.0f - std::exp(-dt / tau));
+    return std::abs(target - current) < 0.002f ? target : current;
+}
+struct HoverPress {
+    float hover = 0.0f;
+    float press = 0.0f;
+};
+// Per-widget smooth hover/press channel: fast in (kFadeInTau), slow out (kFadeOutTau),
+// instant press (1.0 on mouse-down, fades back with kFadeOutTau on release).
+HoverPress HoverT(ImGuiID id, bool hovered, bool held);
 
 using fonts::Role;
 

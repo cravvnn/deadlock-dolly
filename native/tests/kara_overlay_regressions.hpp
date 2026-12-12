@@ -1,0 +1,416 @@
+#pragma once
+// Kara's Replay / Stage dual-layout overlay regressions, motion checks & WARP DX11
+// captures (docs/collab/KARA_OVERLAY_SPEC.md & docs/collab/KARA_MOTION_GUIDE.md).
+static void kara_overlay_spec_regressions(const char* output) {
+    namespace ss = dolly::scene_sandbox;
+    namespace sr = dolly::scene_sandbox_runtime;
+    auto* previous = ImGui::GetCurrentContext();
+    const auto saved_snapshot = snapshot;
+    const auto saved_actions = observed_actions;
+    auto saved_stub = std::make_unique<dolly::SceneSandboxConfig>(dolly::scene_sandbox_stub);
+    const auto saved_info = sr::rig_info_stub;
+    const auto saved_poses = dolly::rig_pose_stub;
+    const auto saved_audio = dolly::anim_audio_stub;
+    const auto saved_bus = dolly::anim_bus_stub;
+    const auto saved_fx = dolly::fx_filter_stub;
+    SetEnvironmentVariableA("DOLLY_UI_LAYOUT_FILE", "none");
+
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    io.DeltaTime = 1.f / 60.f;
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    dolly::OverlayPanel panel;
+    panel.set_studio_layout(false);
+    panel.style_panel();
+    panel.initialize_layout();
+    panel.load_panel_fonts(1.0f);
+    io.Fonts->Build();
+
+    populate_kara_sample_data(false);
+
+    ImTextureID background = 0;
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    ID3D11Texture2D* target = nullptr;
+    ID3D11RenderTargetView* view = nullptr;
+    D3D11_TEXTURE2D_DESC desc{};
+
+    auto frame = [&] {
+        if (device)
+            ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot, background);
+        ImGui::Render();
+    };
+    auto settle = [&](int count = 60) {
+        for (int i = 0; i < count; ++i)
+            frame();
+    };
+    auto find_tab = [&](unsigned tab) -> ImGuiWindow* {
+        char name[32];
+        std::snprintf(name, sizeof(name), "##rail-tab%u", tab);
+        return ImGui::FindWindowByName(name);
+    };
+    auto click_tab = [&](unsigned tab) {
+        auto* w = find_tab(tab);
+        require(w != nullptr, "Kara overlay: expected rail tab window missing");
+        ctx->NavNextActivateId = w->GetID("##rail-button");
+        frame();
+    };
+    auto rect_w = [](const ImVec4& r) { return r.z - r.x; };
+    auto rect_h = [](const ImVec4& r) { return r.w - r.y; };
+    auto non_empty = [](const ImVec4& r) { return r.z > r.x + 1.f && r.w > r.y + 1.f; };
+
+    if (output) {
+        D3D_FEATURE_LEVEL level{};
+        require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                            D3D11_SDK_VERSION, &device, &level, &context)),
+                "Kara preview WARP device failed");
+        require(ImGui_ImplDX11_Init(device, context), "Kara preview DX11 init failed");
+        ImGui_ImplDX11_NewFrame();
+        background = reinterpret_cast<ImTextureID>(dolly::load_rail_background(device));
+        desc.Width = 1920;
+        desc.Height = 1080;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)) &&
+                    SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &view)),
+                "Kara preview target failed");
+        std::error_code ec;
+        std::filesystem::create_directories(output, ec);
+    }
+
+    auto capture = [&](const char* name) {
+        if (!device || !output)
+            return;
+        ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot, background);
+        ImGui::Render();
+        const float clear[] = {.08f, .09f, .11f, 1.f};
+        context->ClearRenderTargetView(view, clear);
+        context->OMSetRenderTargets(1, &view, nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        D3D11_TEXTURE2D_DESC staging = desc;
+        staging.BindFlags = 0;
+        staging.Usage = D3D11_USAGE_STAGING;
+        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* readback = nullptr;
+        require(SUCCEEDED(device->CreateTexture2D(&staging, nullptr, &readback)),
+                "Kara preview readback failed");
+        context->CopyResource(readback, target);
+        D3D11_MAPPED_SUBRESOURCE pixels{};
+        require(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &pixels)),
+                "Kara preview map failed");
+        const auto path = std::filesystem::path(output) / (std::string(name) + ".ppm");
+        std::ofstream file(path, std::ios::binary);
+        file << "P6\n" << desc.Width << " " << desc.Height << "\n255\n";
+        for (unsigned y = 0; y < desc.Height; ++y)
+            for (unsigned x = 0; x < desc.Width; ++x)
+                file.write(static_cast<const char*>(pixels.pData) + y * pixels.RowPitch + x * 4,
+                           3);
+        context->Unmap(readback, 0);
+        readback->Release();
+    };
+
+    io.AddMousePosEvent(-100, -100);
+    settle(20);
+
+    // ---- Section 1 & 4: Replay layout (no FX button in Replay!) ----
+    require(panel.rail_mode() == 0, "Kara overlay: Replay session should start in Replay layout");
+    {
+        const unsigned left_tabs[] = {0, 1, 2, 3, 5};
+        const unsigned right_tabs[] = {12, 9, 4};
+        for (int i = 0; i < 5; ++i) {
+            const ImVec4 r = panel.rail_drawer_rect(left_tabs[i]);
+            require(non_empty(r) && std::abs(rect_w(r) - 65.f) <= 1.5f &&
+                        std::abs(rect_h(r) - 65.f) <= 1.5f && std::abs(r.y) <= 1.f,
+                    "Kara Replay: top-left button missing or wrong size");
+        }
+        require(panel.rail_drawer_rect(5).x < 500.f,
+                "Kara Replay: Campaths did not move to the top-left rail");
+        for (int i = 0; i < 3; ++i) {
+            const ImVec4 r = panel.rail_drawer_rect(right_tabs[i]);
+            require(non_empty(r) && std::abs(rect_w(r) - 65.f) <= 1.5f &&
+                        std::abs(rect_h(r) - 65.f) <= 1.5f && std::abs(r.y) <= 1.f,
+                    "Kara Replay: top-right button missing or wrong size");
+        }
+        // FX (8) does NOT appear in Replay.
+        require(!non_empty(panel.rail_drawer_rect(8)),
+                "Kara Replay: FX button leaked into Replay layout");
+    }
+    capture("01_replay_layout");
+
+    // ---- Section 5 + Checkbox Rim Contrast (>= 3:1) ----
+    click_tab(9);
+    settle(60);
+    {
+        const ImVec4 r = panel.rail_drawer_rect(9);
+        require(rect_w(r) > 400.f && rect_h(r) > 180.f,
+                "Kara Section 5: Settings drawer did not open in Replay");
+        auto* w = find_tab(9);
+        require(w != nullptr, "Kara Section 5: Settings window missing");
+        // Verify unchecked checkbox rim (#666972 -> R=102, G=105, B=114) is emitted.
+        bool found_rim = false;
+        for (const auto& v : w->DrawList->VtxBuffer) {
+            const unsigned cr = (v.col >> IM_COL32_R_SHIFT) & 255u;
+            const unsigned cg = (v.col >> IM_COL32_G_SHIFT) & 255u;
+            const unsigned cb = (v.col >> IM_COL32_B_SHIFT) & 255u;
+            if (cr >= 98 && cr <= 106 && cg >= 101 && cg <= 109 && cb >= 110 && cb <= 118)
+                found_rim = true;
+        }
+        require(found_rim, "Kara Checkbox rim: >= 3:1 contrast rim (#666972) not drawn");
+    }
+    capture("02_replay_settings_open");
+
+    // ---- Section 1 & 3 + Motion strip: Replay -> Stage mode switch ----
+    click_tab(12);
+    require(panel.rail_mode() == 0,
+            "Kara Section 1: mode switched before closing the open Settings drawer");
+    // Capture 6 evenly spaced frames across the Replay -> Stage switch.
+    for (int f = 0; f < 90; ++f) {
+        if (f == 4 || f == 16 || f == 30 || f == 44 || f == 58 || f == 78) {
+            char nm[64];
+            std::snprintf(nm, sizeof(nm), "strip_mode_%02d", f);
+            capture(nm);
+        }
+        frame();
+    }
+    settle(40);
+    require(panel.rail_mode() == 1,
+            "Kara Section 1: clicking Stage button did not transition to Stage layout");
+    {
+        // Stage left edge now has 5 buttons: Scene (6), Library (10), Weather (11), FX (8), Rig (7).
+        const unsigned stage_left[] = {6, 10, 11, 8, 7};
+        const unsigned stage_right[] = {13, 9, 4};
+        for (int i = 0; i < 5; ++i) {
+            const ImVec4 r = panel.rail_drawer_rect(stage_left[i]);
+            require(non_empty(r) && std::abs(r.x) <= 1.f &&
+                        std::abs(rect_w(r) - 65.f) <= 1.5f &&
+                        std::abs(rect_h(r) - 65.f) <= 1.5f,
+                    "Kara Stage: 5-button left edge missing button or wrong size");
+            if (i > 0) {
+                const ImVec4 prev = panel.rail_drawer_rect(stage_left[i - 1]);
+                require(std::abs(r.y - (prev.w + 5.f)) <= 1.5f,
+                        "Kara Stage: left-edge buttons do not have 5 px gaps");
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            const ImVec4 r = panel.rail_drawer_rect(stage_right[i]);
+            require(non_empty(r) && std::abs(r.z - 1920.f) <= 1.5f &&
+                        std::abs(rect_w(r) - 65.f) <= 1.5f &&
+                        std::abs(rect_h(r) - 65.f) <= 1.5f,
+                    "Kara Stage: right-edge button missing or wrong size");
+        }
+    }
+    capture("03_stage_layout");
+
+    // ---- Stage FX drawer (wide two-column card) + 5-button Section 2 fit ----
+    {
+        click_tab(8);
+        for (int f = 0; f < 36; ++f) {
+            if (f == 1 || f == 6 || f == 12 || f == 20 || f == 32) {
+                char nm[64];
+                std::snprintf(nm, sizeof(nm), "strip_fx_open_%02d", f);
+                capture(nm);
+            }
+            frame();
+        }
+        settle(30);
+        const ImVec4 fx_r = panel.rail_drawer_rect(8);
+        require(rect_w(fx_r) > 800.f,
+                "Kara Stage FX: FX side drawer did not open as a wide two-column card");
+        for (unsigned t : panel.rail_stage_left()) {
+            const ImVec4 r = panel.rail_drawer_rect(t);
+            require(non_empty(r) && r.y >= 83.f && r.w <= 960.f,
+                    "Kara Section 2 (5 buttons): opening FX pushed a sibling outside the band");
+        }
+        capture("04_stage_fx_open");
+        click_tab(8);
+        for (int f = 0; f < 36; ++f) {
+            if (f == 4 || f == 12 || f == 24) {
+                char nm[64];
+                std::snprintf(nm, sizeof(nm), "strip_fx_close_%02d", f);
+                capture(nm);
+            }
+            frame();
+        }
+        settle(30);
+    }
+
+    // ---- Stage Scene drawer with 5 buttons on left edge + Section 6 zero overshoot ----
+    {
+        click_tab(6);
+        float prev_w = 65.f, prev_h = 65.f;
+        for (int step = 0; step < 50; ++step) {
+            frame();
+            const ImVec4 sc = panel.rail_drawer_rect(6);
+            const ImVec4 lib = panel.rail_drawer_rect(10);
+            const float w = rect_w(sc), h = rect_h(sc);
+            if (step == 0)
+                require(w < 180.f, "Kara Section 6: side drawer jumped on first frame");
+            require(w >= prev_w - 1.5f && h >= prev_h - 1.5f,
+                    "Kara Section 6: side drawer overshot while opening");
+            require(std::abs(lib.y - (sc.w + 5.f)) <= 2.f,
+                    "Kara Section 6: sibling fought the opening drawer");
+            prev_w = w;
+            prev_h = h;
+        }
+        for (unsigned t : panel.rail_stage_left()) {
+            const ImVec4 r = panel.rail_drawer_rect(t);
+            require(non_empty(r) && r.y >= 83.f && r.w <= 960.f,
+                    "Kara Section 2 (5 buttons): opening Scene pushed a sibling outside the band");
+        }
+        capture("05_stage_scene_open_5btn");
+        click_tab(6);
+        settle(50);
+    }
+
+    // ---- Section 7 + A5 (contact push, half-pitch hop, cross-edge drag, INI migration) ----
+    {
+        // 1. Verify A5 contact push before half-pitch hop: drag Scene (6) down 18 px
+        // (gap shrinks below 2 px -> Library (10) yields downward BEFORE swapping!).
+        const ImVec4 sc0 = panel.rail_drawer_rect(6);
+        const ImVec4 lib0 = panel.rail_drawer_rect(10);
+        io.AddMousePosEvent((sc0.x + sc0.z) * .5f, (sc0.y + sc0.w) * .5f);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        for (int step = 1; step <= 6; ++step) {
+            io.AddMousePosEvent((sc0.x + sc0.z) * .5f,
+                                (sc0.y + sc0.w) * .5f + float(step) * 3.5f);
+            frame();
+        }
+        require(panel.rail_drag_active(), "Kara Section 7: drag did not activate");
+        const ImVec4 lib_pushed = panel.rail_drawer_rect(10);
+        require(lib_pushed.y > lib0.y + 1.5f,
+                "Kara A5: neighbour did not give on contact before hop");
+        capture("strip_drag_01_push");
+
+        // Continue past half pitch (35 px) -> swaps with Library (10).
+        for (int step = 7; step <= 14; ++step) {
+            io.AddMousePosEvent((sc0.x + sc0.z) * .5f,
+                                (sc0.y + sc0.w) * .5f + float(step) * 3.5f);
+            frame();
+        }
+        capture("strip_drag_02_hop");
+        require(panel.rail_stage_left()[0] == 10 && panel.rail_stage_left()[1] == 6,
+                "Kara A5: half-pitch hop did not swap Scene and Library");
+
+        // Now drag Scene across to the RIGHT edge (Section 7 cross-edge transfer!).
+        io.AddMousePosEvent(1650.f, (sc0.y + sc0.w) * .5f + 50.f);
+        frame();
+        frame();
+        capture("strip_drag_03_cross");
+        io.AddMouseButtonEvent(0, false);
+        settle(45);
+        require(panel.rail_stage_left().size() == 4 && panel.rail_stage_right().size() == 4,
+                "Kara Section 7: dragging Scene across screen did not move it to Stage right edge");
+        capture("06_stage_cross_edge_reordered");
+
+        // Verify Section 2 keep-visible fit on BOTH edges after cross-edge transfer!
+        io.AddMousePosEvent(-100, -100);
+        click_tab(6); // Scene is now on the right edge!
+        settle(50);
+        for (unsigned t : panel.rail_stage_right()) {
+            const ImVec4 r = panel.rail_drawer_rect(t);
+            require(non_empty(r) && r.y >= 83.f && r.w <= 960.f,
+                    "Kara Section 2: cross-edge Scene drawer broke right-edge fit");
+        }
+        click_tab(6);
+        settle(50);
+
+        // Verify cross-edge INI persistence + legacy 7-button Stage migration (adds FX 8 after Weather 11).
+        std::size_t ini_len = 0;
+        const char* ini_raw = ImGui::SaveIniSettingsToMemory(&ini_len);
+        const std::string saved_ini(ini_raw, ini_len);
+        auto* ctx2 = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx2);
+        ImGui::GetIO().IniFilename = nullptr;
+        dolly::OverlayPanel reloaded;
+        reloaded.set_studio_layout(false);
+        reloaded.style_panel();
+        reloaded.initialize_layout();
+        ImGui::LoadIniSettingsFromMemory(saved_ini.data(), saved_ini.size());
+        require(reloaded.rail_stage_left().size() == 4 && reloaded.rail_stage_right().size() == 4,
+                "Kara Section 7: cross-edge Stage arrangement did not persist via INI");
+        // Legacy 4-left / 3-right save migration: inserts FX (8) right after Weather (11).
+        ImGui::LoadIniSettingsFromMemory(
+            "[DollyUI][RailLayout]\nStageLeft=6,10,11,7\nStageRight=13,9,4\n");
+        require(reloaded.rail_stage_left().size() == 5 && reloaded.rail_stage_left()[2] == 11 &&
+                    reloaded.rail_stage_left()[3] == 8 && reloaded.rail_stage_left()[4] == 7,
+                "Kara FX migration: legacy 4-button StageLeft INI did not insert FX after Weather");
+        ImGui::DestroyContext(ctx2);
+        ImGui::SetCurrentContext(ctx);
+    }
+
+    // ---- 0.8.24-beta Anim Multi-Bus Audio preview capture (for Kara's Figma timeline polish) ----
+    if (output) {
+        snapshot.stage = true;
+        ImGui::LoadIniSettingsFromMemory(
+            "[DollyUI][RailLayout]\nStageLeft=6,10,11,8,7\nStageRight=13,9,4\n");
+        settle(20);
+        if (auto* tl = ImGui::FindWindowByName("##lite-timeline")) {
+            ctx->NavNextActivateId = tl->GetID("Anim");
+            frame();
+            settle(25);
+        }
+        capture("07_new_0824_anim_multibus_audio");
+
+        // Also capture + Library -> Audio (Character > Partner > Convo + transcripts)
+        // so Kara sees both new 0.8.24-beta Stage Mode audio surfaces.
+        click_tab(10); // Library drawer on Stage left edge
+        settle(55);
+        ImGuiWindow* lib_target = nullptr;
+        for (auto* w : ctx->Windows) {
+            if (w->Active && std::strstr(w->Name, "##drawer-scroll"))
+                lib_target = w;
+        }
+        if (!lib_target)
+            lib_target = ImGui::FindWindowByName("##rail-tab10");
+        if (lib_target) {
+            ctx->NavNextActivateId = lib_target->GetID("Audio##sandbox-source");
+            frame();
+            settle(30);
+        }
+        capture("08_new_0824_library_audio");
+        click_tab(10);
+        settle(50);
+    }
+
+    // ---- Switch back to Replay via Camera button (13) ----
+    click_tab(13);
+    settle(120);
+    require(panel.rail_mode() == 0,
+            "Kara Section 1: clicking Camera button did not transition back to Replay layout");
+
+    if (device) {
+        if (background)
+            reinterpret_cast<ID3D11ShaderResourceView*>(background)->Release();
+        ImGui_ImplDX11_Shutdown();
+        view->Release();
+        target->Release();
+        context->Release();
+        device->Release();
+    }
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    snapshot = saved_snapshot;
+    observed_actions = saved_actions;
+    dolly::scene_sandbox_stub = *saved_stub;
+    sr::rig_info_stub = saved_info;
+    dolly::rig_pose_stub = saved_poses;
+    dolly::anim_audio_stub = saved_audio;
+    dolly::anim_bus_stub = saved_bus;
+    dolly::fx_filter_stub = saved_fx;
+    std::printf("Kara overlay spec (v2: FX in Stage, cross-edge drag, checkbox >=3:1 rim, "
+                "A1/A2/A4/A5/A7/A18 motion, legacy INI migration) passed.\n");
+}

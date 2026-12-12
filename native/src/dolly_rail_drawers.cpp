@@ -5206,10 +5206,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
     EditorCameraList list{};
     const bool list_ok = editor_camera_list(list) && list.total == s.camera_count;
     // Never carry a camera-drawer scalar gesture onto a different camera or a
-    // replacement shot. Campaths (tab 5), Scene (tab 6) and Rig (tab 7) own
-    // their own object-keyed sliders (scene_owned) so a live scene/rig publish
-    // bumping `list.revision` never kills an active Rig or Transform drag.
-    if (!measuring && tab != 5 && tab != 6 && tab != 7 &&
+    // replacement shot. Campaths (tab 5), Scene (tab 6), Rig (tab 7), Settings
+    // (tab 9), Library (tab 10) and Weather (tab 11) own their own controls so
+    // a live scene/rig publish bumping `list.revision` never kills active drags.
+    if (!measuring && tab != 5 && tab != 6 && tab != 7 && tab != 9 && tab != 10 && tab != 11 &&
         (d.selected != s.selected_camera || (list_ok && d.revision != list.revision))) {
         bool camera_active = false;
         for (auto it = d.numbers.begin(); it != d.numbers.end();) {
@@ -6071,11 +6071,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             draw_ambient_particles("Ambient particles", false);
         }
         k::EndColumns();
-        if (!studio_hide_footer_) {
+        if (!studio_hide_footer_ && !rail_stage_layout()) {
             split();
             draw_kara_footer(s);
         }
-    } else if (tab == 6) {
+    } else if (tab == 6 || tab == 10 || tab == 11) {
         auto& sandbox = d.sandbox;
         const double now = ImGui::GetTime();
         const auto scene_ptr = editor_scene_sandbox_snapshot();
@@ -6088,6 +6088,18 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
         const unsigned scene_count =
             std::min<unsigned>(scene_published ? scene.count : 0u, ss::kMaxItems);
+        // Dedicated Stage side drawers (Scene=6, Library=10, Weather=11) each
+        // present one page directly without the legacy 3-tab switcher row.
+        const bool dedicated_side_page =
+            tab == 10 || tab == 11 || (tab == 6 && !studio_hide_scene_tabs_ && rail_stage_layout());
+        const bool hide_tabs = studio_hide_scene_tabs_ || dedicated_side_page;
+        const int saved_page = sandbox.page;
+        if (tab == 11)
+            sandbox.page = 0;
+        else if (tab == 10)
+            sandbox.page = 1;
+        else if (dedicated_side_page)
+            sandbox.page = 2;
         if (!measuring) {
             if (scene_published) {
                 const bool active = (scene.flags & ss::kHeaderActive) != 0;
@@ -6098,10 +6110,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
                 if (!sandbox.mode_request_pending && active != sandbox.published_active) {
                     sandbox.published_active = active;
-                    if (!active)
-                        sandbox.page = 0;
-                    else if (sandbox.page == 0)
-                        sandbox.page = 1;
+                    if (!dedicated_side_page) {
+                        if (!active)
+                            sandbox.page = 0;
+                        else if (sandbox.page == 0)
+                            sandbox.page = 1;
+                    }
                 }
             }
             // Shared with the viewport overlay: the same reconcile runs while
@@ -6115,6 +6129,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             if (d.send(EditorAction::SceneSandboxPrewarm, 0))
                 sandbox.prewarm_sent = true;
         };
+        if (!measuring && dedicated_side_page && sandbox.page != 0) {
+            if (scene_published && !(scene.flags & ss::kHeaderActive) &&
+                !sandbox.mode_request_pending) {
+                sandbox.mode_request = 1;
+                sandbox.mode_request_until = now + 1.5;
+                sandbox.mode_request_pending =
+                    d.send(EditorAction::SceneSandboxActive, 1);
+            }
+            prewarm();
+        }
         // Kara's calm pro layout: one column, three equal pages. Active stays 1
         // for both Library and Scene so a drop never races the mode publication.
         {
@@ -6132,7 +6156,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (page != 0)
                     prewarm();
             };
-            if (!studio_hide_scene_tabs_) {
+            if (!hide_tabs) {
                 k::BeginRow(30, 4);
                 const float page_width = (k::Avail() - 2 * 4) / 3;
                 if (k::Tab("Weather##scene-page", sandbox.page == 0, page_width) &&
@@ -6152,7 +6176,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::EndRow();
             }
         }
-        if (!studio_hide_scene_tabs_)
+        if (!hide_tabs)
             split();
         // A disclosure with Kara's dim right-hand summary, 18 px tall.
         // `keyed`: a key diamond follows the summary in the same row.
@@ -9705,10 +9729,74 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
         // Stop / restore | F7 Console closes a drawer once; it is never
         // stamped into the Studio's + Library shelf or its inspector card.
-        if (!studio_hide_footer_) {
+        if (!studio_hide_footer_ && !dedicated_side_page) {
             split();
             draw_kara_footer(s);
         }
+        if (measuring && dedicated_side_page)
+            sandbox.page = saved_page;
+    } else if (tab == 9) {
+        // Kara's Settings drawer (KARA_OVERLAY_SPEC.md section 5):
+        // Viewport gizmos only, live-updating, quiet Reset defaults at end, no footer.
+        auto& sandbox = d.sandbox;
+        const double now = ImGui::GetTime();
+        if (const auto scene_ptr = editor_scene_sandbox_snapshot()) {
+            sandbox.catalog_cache.update(std::string_view(scene_ptr->cache_dir.data()), now);
+            viewport_settings_load(sandbox, sandbox.catalog_cache.cache_dir());
+        }
+        k::SectionTitle("Viewport gizmos");
+        k::VGap(12);
+        bool settings_changed = false;
+        {
+            float pct = std::round(std::clamp(sandbox.gizmo_scale, 0.5f, 2.0f) * 100.0f);
+            auto opts = f::Resets(100.0f);
+            opts.snapStep = 10.0f;
+            const auto e = f::SliderLine("3D gizmos & rings##rail-gizmo-size", &pct, 50.0f, 200.0f,
+                                         "%.0f %%", 122, 0, opts);
+            if (!measuring && (e.changed || e.released)) {
+                sandbox.gizmo_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
+                if (e.released)
+                    settings_changed = true;
+            }
+        }
+        k::VGap(10);
+        {
+            float pct = std::round(std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f) * 100.0f);
+            auto opts = f::Resets(100.0f);
+            opts.snapStep = 10.0f;
+            const auto e = f::SliderLine("Bone dots & IK##rail-bone-size", &pct, 50.0f, 200.0f,
+                                         "%.0f %%", 122, 0, opts);
+            if (!measuring && (e.changed || e.released)) {
+                sandbox.bone_dot_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
+                if (e.released)
+                    settings_changed = true;
+            }
+        }
+        k::VGap(12);
+        if (k::Checkbox("Constant screen-space size##rail-gizmo-const",
+                        &sandbox.gizmo_constant_screen) &&
+            !measuring)
+            settings_changed = true;
+        k::VGap(10);
+        if (k::Checkbox("Shape rig bone controls##rail-shape-rig", &sandbox.rig_shape_controls) &&
+            !measuring)
+            settings_changed = true;
+        k::VGap(14);
+        const bool modified = std::abs(sandbox.gizmo_scale - 1.0f) > 0.005f ||
+                              std::abs(sandbox.bone_dot_scale - 1.0f) > 0.005f ||
+                              sandbox.gizmo_constant_screen || sandbox.rig_shape_controls;
+        k::BeginRow(30, 8);
+        if (k::Button("Reset defaults##rail-settings-reset", k::HUG, k::Btn::Quiet, !modified) &&
+            !measuring) {
+            sandbox.gizmo_scale = 1.0f;
+            sandbox.bone_dot_scale = 1.0f;
+            sandbox.gizmo_constant_screen = false;
+            sandbox.rig_shape_controls = false;
+            settings_changed = true;
+        }
+        k::EndRow();
+        if (!measuring && settings_changed)
+            viewport_settings_save(sandbox);
     } else if (tab == 7) {
         draw_rig_drawer(s, measuring);
     } else if (tab == 4) {
