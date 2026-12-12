@@ -14,7 +14,8 @@ Kara designed and tested this in an HTML prototype of the overlay (a private cla
 - **Bottom:** the transport dock, as now.
 
 ### Stage layout
-- **Left edge:** buttons for Scene, Library, Weather and Rig.
+- **Left edge:** buttons for Scene, Library, Weather, FX and Rig.
+  - FX (12-12): Kara: "fx drawer is scene mode drawer". FX lives only in Stage, not in Replay. The default spot, next to Weather, was picked by Kara's Claude; she can drag it elsewhere.
   - They are stacked down the left screen edge, at about y 390, 65 px each with 5 px gaps.
   - Each drawer slides out **sideways** from the edge, in its button's place.
   - The buttons below an open drawer move down by the drawer's height.
@@ -70,7 +71,7 @@ Kara: "Keep them visible."
 
 > "each side drawers opening animations"
 
-- **Which drawers:** all six side drawers (Scene, Library, Weather, Rig, Settings, Export).
+- **Which drawers:** all seven side drawers (Scene, Library, Weather, FX, Rig, Settings, Export).
 - **Opening:** one smooth slide on a spring with no overshoot, with no fight between the slide, the buttons below moving down and the group lift, and no jump on the first frame.
 - **Closing:** mirrors the opening.
 
