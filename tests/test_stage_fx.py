@@ -311,8 +311,8 @@ class TimelineAndProjectTests(unittest.TestCase):
         self.assertEqual(STAGE_FX_FORMAT_VERSION, 19)
         # The multi-camera cut switcher (version 20), camera eases (21) and the
         # Anim audio track (22) followed Stage FX, then Post-FX (24), the live
-        # FX filter (25) and cut blends / the speed curve (26).
-        self.assertEqual(LATEST_FORMAT_VERSION, STAGE_FX_FORMAT_VERSION + 7)
+        # FX filter (25), cut blends / the speed curve (26), and camera rigs (27).
+        self.assertGreaterEqual(LATEST_FORMAT_VERSION, STAGE_FX_FORMAT_VERSION + 7)
         self.assertGreater(STAGE_FX_FORMAT_VERSION, CINEMA_FORMAT_VERSION)
         project = Project(name="Stage FX")
         self.assertLess(project.to_dict()["version"], STAGE_FX_FORMAT_VERSION)

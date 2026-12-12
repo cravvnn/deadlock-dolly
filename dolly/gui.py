@@ -710,6 +710,7 @@ class DollyApp:
         self.selected_text = tk.StringVar(value="No camera selected")
         self.path_summary = tk.StringVar(value="0 cameras · 0.00 s")
         self.coordinates_dialog = None
+        self.camera_rigs_dialog = None
         self.key_vars = {field: tk.StringVar(value=("1.77777778" if field == "aspect_ratio" else "0")) for field in FIELDS}
         self.track_name = tk.StringVar()
         self.track_mode = tk.StringVar(value="linear")
@@ -4690,6 +4691,142 @@ class DollyApp:
                 focus_window(pid)
             self.status_text.set("Select a hero in Deadlock, then return here and click Restore after selection.")
         return self._submit("Opening replay controls", open_controls, focused)
+
+    def _open_camera_rigs(self):
+        """Kara-styled desktop dialog for authoring and compiling physical camera rigs."""
+        from . import camera_rigs, editor_dispatch
+        if self.camera_rigs_dialog is not None and self.camera_rigs_dialog.winfo_exists():
+            self.camera_rigs_dialog.lift()
+            return
+        dialog = tk.Toplevel(self.root)
+        self.camera_rigs_dialog = dialog
+        chrome.style_title_bar(dialog)
+        dialog.title("Physical camera rigs")
+        dialog.configure(bg=BG)
+        dialog.geometry(self._window_size(560, 520))
+        dialog.minsize(*self._window_dimensions(520, 460))
+        dialog.transient(self.root)
+        body = ttk.Frame(dialog, padding=self._px((24, 22, 24, 20)))
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        tk.Label(body, text="Physical camera rigs", bg=BG, fg=TEXT,
+                 font=fonts.font(dialog, "page_title"), anchor="w").grid(
+                     row=0, column=0, sticky="ew", pady=self._px((0, 15)))
+        card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=self._px(20))
+        card.grid(row=1, column=0, sticky="ew")
+        card.columnconfigure((0, 1), weight=1, uniform="rig_fields")
+        ttk.Label(card, text="Rig Parameters", style="CardTitle.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=self._px((0, 15)))
+
+        seed = self.project.keyframes[0] if self.project.keyframes else None
+        sx = seed.x if seed is not None else 0.0
+        sy = seed.y if seed is not None else 0.0
+        sz = seed.z if seed is not None else 64.0
+        rig_type_var = tk.StringVar(value="orbit")
+        ease_var = tk.StringVar(value="ease_in_out")
+        start_var = tk.StringVar(value="0.0")
+        duration_var = tk.StringVar(value="4.0")
+        samples_var = tk.StringVar(value=str(camera_rigs.DEFAULT_SAMPLES))
+        radius_var = tk.StringVar(value="220.0")
+        start_ang_var = tk.StringVar(value="0.0")
+        end_ang_var = tk.StringVar(value="360.0")
+        lift_var = tk.StringVar(value="0.0")
+
+        rows = (
+            ("Rig type", rig_type_var, camera_rigs.RIG_TYPES),
+            ("Ease", ease_var, camera_rigs.RIG_EASES),
+            ("Start (s)", start_var, None),
+            ("Duration (s)", duration_var, None),
+            ("Samples", samples_var, None),
+            ("Radius / Boom", radius_var, None),
+            ("Start angle", start_ang_var, None),
+            ("End angle", end_ang_var, None),
+            ("Lift / Arc Z", lift_var, None),
+        )
+        for index, (label, var, values) in enumerate(rows):
+            cell = ttk.Frame(card, style="Card.TFrame")
+            cell.grid(row=1 + index // 2, column=index % 2, sticky="ew",
+                      padx=self._px((0, 20 if index % 2 == 0 else 0)), pady=self._px((0, 10)))
+            cell.columnconfigure(0, minsize=self._px(104))
+            cell.columnconfigure(1, weight=1)
+            ttk.Label(cell, text=label, style="CardMuted.TLabel").grid(
+                row=0, column=0, sticky="w", padx=self._px((0, 10)))
+            widget = (ttk.Combobox(cell, textvariable=var, values=values, state="readonly",
+                                   width=1, style="Card.TCombobox")
+                      if values else ttk.Entry(cell, textvariable=var, width=1, style="Card.TEntry"))
+            widget.grid(row=0, column=1, sticky="ew")
+
+        def _compile():
+            try:
+                rtype = rig_type_var.get()
+                start_t = float(start_var.get())
+                dur = float(duration_var.get())
+                samples = int(samples_var.get())
+                span = float(radius_var.get())
+                a0 = float(start_ang_var.get())
+                a1 = float(end_ang_var.get())
+                lift = float(lift_var.get())
+                fov = seed.fov if seed is not None else 90.0
+                aspect = seed.aspect_ratio if seed is not None else self.project.standard_aspect
+                lens = seed.lens_scale if seed is not None else None
+                common = dict(
+                    rig_id=f"{rtype}-1",
+                    name=camera_rigs.RIG_LABELS[rtype],
+                    rig_type=rtype,
+                    start_time=start_t,
+                    duration=dur,
+                    samples=samples,
+                    ease=ease_var.get(),
+                    fov=fov,
+                    aspect_ratio=aspect,
+                    lens_scale=lens,
+                )
+                if rtype == "rail":
+                    rig = camera_rigs.CameraRig(
+                        **common,
+                        points=((sx, sy, sz), (sx + span, sy, sz + lift)),
+                        track_mode="arc" if abs(lift) > 1e-6 else "polyline",
+                        arc_height=lift,
+                    )
+                elif rtype == "crane":
+                    rig = camera_rigs.CameraRig(
+                        **common,
+                        pivot=(sx, sy, sz),
+                        boom_length=max(1.0, abs(span)),
+                        start_yaw=a0,
+                        end_yaw=a1,
+                        start_pitch=10.0,
+                        end_pitch=45.0,
+                    )
+                elif rtype == "orbit":
+                    rig = camera_rigs.CameraRig(
+                        **common,
+                        center=(sx, sy, sz),
+                        radius=max(1.0, abs(span)),
+                        height_offset=64.0,
+                        start_angle=a0,
+                        end_angle=a1,
+                        helix_lift=lift,
+                    )
+                else:
+                    rig = camera_rigs.CameraRig(
+                        **common,
+                        position=(sx, sy, sz),
+                        base_angles=(0.0, a0, 0.0),
+                        end_angles=(0.0, a1, 0.0),
+                        pan_damping=0.25,
+                        tilt_damping=0.25,
+                    )
+                editor_dispatch.apply_camera_rig(self, rig, publish=self._publish_native_editor)
+            except Exception as exc:
+                self.status_text.set(str(exc))
+
+        actions = ttk.Frame(card, style="Card.TFrame")
+        actions.grid(row=6, column=0, columnspan=2, sticky="w", pady=self._px((8, 0)))
+        ttk.Button(actions, text="Compile rig to keys", style="Card.TButton",
+                   command=_compile).pack(side="left", padx=self._px((0, 10)))
+        ttk.Button(actions, text="Close", style="Card.TButton",
+                   command=dialog.destroy).pack(side="left")
 
     def _open_coordinates(self):
         if self.coordinates_dialog is not None and self.coordinates_dialog.winfo_exists():

@@ -5802,3 +5802,33 @@ def _attach_edit(app, mutate):
     app._commit_camera(keys, key.time)
 
 
+def apply_camera_rig(app, rig, *, publish=None, replace_existing=True,
+                     save_rig=True, sync_cinema=False):
+    """Compile a parametric physical camera rig onto ``app.project`` in one Undo step."""
+    from . import camera_rigs
+    candidate = camera_rigs.apply_rig_to_project(
+        app.project, rig, replace_existing=replace_existing,
+        save_rig=save_rig, sync_cinema=sync_cinema)
+    select_time = candidate.keyframes[0].time if candidate.keyframes else None
+    app._commit_project(candidate, select_time)
+    label = rig.name or camera_rigs.RIG_LABELS.get(rig.rig_type, rig.rig_type.title())
+    app.status_text.set(
+        f"Compiled {label} rig ({len(candidate.keyframes)} camera keys). Preview to check the move."
+    )
+    if callable(publish):
+        publish()
+    return candidate
+
+
+def remove_camera_rig(app, rig_id, *, publish=None):
+    """Remove a saved parametric camera rig from ``app.project`` in one Undo step."""
+    from . import camera_rigs
+    candidate = camera_rigs.remove_rig(app.project, rig_id)
+    app._commit_project(candidate)
+    app.status_text.set("Removed the saved camera rig (baked keyframes kept).")
+    if callable(publish):
+        publish()
+    return candidate
+
+
+

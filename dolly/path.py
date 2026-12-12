@@ -20,7 +20,7 @@ from typing import Any, Iterable
 from .particles import (PARTICLE_DEFAULT, PARTICLE_IDS, PARTICLE_INTENSITY_DEFAULT,
                         PARTICLE_INTENSITY_MAX, PARTICLE_INTENSITY_MIN)
 from .object_model import PlacedObject, assign_uids, validate_objects
-from . import anim_audio, anim_timeline
+from . import anim_audio, anim_timeline, camera_rigs
 from .track_path import build_track
 from .weather import WEATHER_OFF, WeatherSettings
 from .cinema import CINEMA_DEFAULT, CinemaSettings
@@ -89,7 +89,11 @@ FX_FILTER_FORMAT_VERSION = 25
 # (Project.speed_keys, dolly.speed_curve). Written only while a cut has a blend
 # or the curve has a key, so every other shot keeps its older version and bytes.
 SPEED_BLEND_FORMAT_VERSION = 26
-LATEST_FORMAT_VERSION = SPEED_BLEND_FORMAT_VERSION
+# Parametric physical camera rigs (Project.camera_rigs, dolly.camera_rigs).
+# Written only while a shot holds at least one rig, so every other shot keeps
+# its older version and exact bytes.
+CAMERA_RIG_FORMAT_VERSION = 27
+LATEST_FORMAT_VERSION = CAMERA_RIG_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -1092,6 +1096,8 @@ class Project:
     active_camera_id: int = 0
     # Speed curve over shot time (dolly.speed_curve); [] plays at a constant 1.0x.
     speed_keys: list[SpeedKey] = field(default_factory=list)
+    # Parametric physical camera rigs (dolly.camera_rigs); [] keeps the saved file unchanged.
+    camera_rigs: list[camera_rigs.CameraRig] = field(default_factory=list)
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -1179,6 +1185,20 @@ class Project:
         self.fx_filter.validate()
         self._validate_cameras()
         _validate_speed_keys(self.speed_keys)
+        self._validate_camera_rigs()
+
+    def _validate_camera_rigs(self) -> None:
+        if not isinstance(self.camera_rigs, list) or len(self.camera_rigs) > camera_rigs.MAX_CAMERA_RIGS:
+            raise ValueError(f"A shot holds at most {camera_rigs.MAX_CAMERA_RIGS} camera rigs")
+        seen_ids: set[str] = set()
+        for index, rig in enumerate(self.camera_rigs):
+            try:
+                camera_rigs.validate_rig(rig)
+            except ValueError as exc:
+                raise ValueError(f"Camera rig {index}: {exc}") from exc
+            if rig.rig_id in seen_ids:
+                raise ValueError(f"Duplicate camera rig id: {rig.rig_id}")
+            seen_ids.add(rig.rig_id)
 
     def _validate_keyframes(self) -> None:
         """Validate ``keyframes`` (the camera being edited)."""
@@ -1305,7 +1325,7 @@ class Project:
     def camera_view(self, cam_id: int) -> "Project":
         """A single-camera shot evaluating only ``cam_id`` (shared settings)."""
         return replace(self, keyframes=list(self.camera_keys(cam_id)), cameras=[],
-                       camera_cuts=[], active_camera_id=0, speed_keys=[])
+                       camera_cuts=[], active_camera_id=0, speed_keys=[], camera_rigs=[])
 
     def with_active_camera(self, cam_id: int) -> "Project":
         """A copy editing ``cam_id``: its keys move into ``keyframes``."""
@@ -1635,8 +1655,17 @@ class Project:
             if speed_keys and moved.time_s < speed_keys[-1].time_s + SPEED_KEY_GAP - 1e-9:
                 continue
             speed_keys.append(moved)
+        rigs = [
+            replace(
+                rig,
+                start_time=min(camera_rigs.MAX_TIME, round(rig.start_time * factor, 4) + 0.0),
+                duration=min(camera_rigs.MAX_DURATION,
+                             max(camera_rigs.MIN_DURATION, round(rig.duration * factor, 4) + 0.0)),
+            )
+            for rig in self.camera_rigs
+        ]
         replace(self, keyframes=keys, tracks=tracks, tick_rate=rate, anim_timeline=anim,
-                cameras=cameras, camera_cuts=cuts, speed_keys=speed_keys).validate()
+                cameras=cameras, camera_cuts=cuts, speed_keys=speed_keys, camera_rigs=rigs).validate()
         for key, retimed in zip(self.keyframes, keys):
             key.time, key.tangents, key.source_blend = retimed.time, retimed.tangents, retimed.source_blend
         for track, retimed in zip(self.tracks, tracks):
@@ -1646,6 +1675,7 @@ class Project:
         self.cameras = cameras
         self.camera_cuts = cuts
         self.speed_keys = speed_keys
+        self.camera_rigs = rigs
         self.tick_rate = rate
 
     def camera_channel_samples(self, name: str) -> CameraChannelSamples:
@@ -1930,6 +1960,10 @@ class Project:
         if timing_used:
             version = SPEED_BLEND_FORMAT_VERSION
             particles_used = True
+        rigs_used = bool(self.camera_rigs)
+        if rigs_used:
+            version = CAMERA_RIG_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1953,6 +1987,8 @@ class Project:
             **({"fx_filter": self.fx_filter.saved.to_dict()} if fx_filter_used else {}),
             **({"speed_keys": [_speed_key_dict(key) for key in self.speed_keys]}
                if self.speed_keys else {}),
+            **({"camera_rigs": [camera_rigs.rig_to_dict(rig) for rig in self.camera_rigs]}
+               if rigs_used else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -2029,6 +2065,8 @@ class Project:
             allowed += ("fx_filter",)
         if version >= SPEED_BLEND_FORMAT_VERSION:
             allowed += ("speed_keys",)
+        if version >= CAMERA_RIG_FORMAT_VERSION:
+            allowed += ("camera_rigs",)
         _members(obj, allowed, "project")
         keyframes = _parse_keyframes(obj.get("keyframes", []), version)
         tracks: list[CvarTrack] = []
@@ -2084,6 +2122,10 @@ class Project:
         cameras = _parse_cameras(obj.get("cameras", []), version)
         cuts = _parse_cuts(obj.get("camera_cuts", []), version)
         project.speed_keys = _parse_speed_keys(obj.get("speed_keys", []))
+        project.camera_rigs = [
+            camera_rigs.rig_from_dict(raw)
+            for raw in _array(obj.get("camera_rigs", []), "Camera rigs")
+        ]
         active = obj.get("active_camera", 0)
         if cameras or cuts or "active_camera" in obj:
             project.cameras = cameras
