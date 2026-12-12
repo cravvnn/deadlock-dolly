@@ -188,15 +188,24 @@ public:
     bool rail_rig_hairline() const noexcept { return rail_rig_hairline_; }
     // The transport's drag offset from its dock (screen px).
     ImVec2 rail_bar_offset() const noexcept { return rail_bar_offset_; }
-    // True when any Stage left-edge drawer (Scene, Library, Weather, Rig) is open.
+    // True when any Stage side drawer (Scene, Library, Weather, FX, Rig) is open.
     bool rail_left_drawer_open() const noexcept {
         return rail_selected_ == int(kRailTabScene) || rail_selected_ == int(kRailTabRig) ||
-               rail_selected_ == int(kRailTabLibrary) || rail_selected_ == int(kRailTabWeather);
+               rail_selected_ == int(kRailTabLibrary) || rail_selected_ == int(kRailTabWeather) ||
+               rail_selected_ == int(kRailTabFx);
     }
-    // Switch to the left Rig drawer (the Scene page's Open Rig button).
+    // Switch to the Stage Rig drawer (the Scene page's Open Rig button).
     void open_rail_rig_drawer() noexcept {
         rail_mode_ = 1;
+        rail_mode_initialized_ = true;
         rail_selected_ = int(kRailTabRig);
+        rail_paths_open_ = false;
+    }
+    // Switch to the Stage FX drawer (Quick Search / FX hotkey).
+    void open_rail_fx_drawer() noexcept {
+        rail_mode_ = 1;
+        rail_mode_initialized_ = true;
+        rail_selected_ = int(kRailTabFx);
         rail_paths_open_ = false;
     }
     // Last measured content height of a drawer in design pixels (the drawer's
@@ -206,9 +215,8 @@ public:
     }
     // True while a top-rail drawer (or Campaths / Studio modal) owns the screen.
     bool rail_other_drawer_open() const noexcept {
-        return (rail_selected_ >= 0 && rail_selected_ < 6) ||
-               rail_selected_ == int(kRailTabFx) ||
-               (rail_mode_ == 0 && rail_selected_ == int(kRailTabSettings)) ||
+        return (rail_mode_ == 0 && ((rail_selected_ >= 0 && rail_selected_ < 6) ||
+                                    rail_selected_ == int(kRailTabSettings))) ||
                rail_paths_open_ ||
                studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_collab_open_ ||
                studio_fx_filter_open_;
@@ -924,7 +932,7 @@ private:
     // Per-mode remembered arrangements (persisted in ui-layout.ini under [DollyUI][RailLayout]).
     std::vector<unsigned> rail_replay_left_{0, 1, 2, 3, 5};
     std::vector<unsigned> rail_replay_right_{12, 9, 4};
-    std::vector<unsigned> rail_stage_left_{6, 10, 11, 7};
+    std::vector<unsigned> rail_stage_left_{6, 10, 11, 8, 7};
     std::vector<unsigned> rail_stage_right_{13, 9, 4};
     int rail_mode_saved_open_[2]{-1, -1};
     bool rail_mode_saved_paths_[2]{false, false};

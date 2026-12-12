@@ -6071,7 +6071,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             draw_ambient_particles("Ambient particles", false);
         }
         k::EndColumns();
-        if (!studio_hide_footer_) {
+        if (!studio_hide_footer_ && !rail_stage_layout()) {
             split();
             draw_kara_footer(s);
         }

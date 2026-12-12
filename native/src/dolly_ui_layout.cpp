@@ -80,29 +80,10 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
         }
         return true;
     };
-    auto valid_exact = [](const std::vector<unsigned>& list,
-                          std::initializer_list<unsigned> expected) -> bool {
-        if (list.size() != expected.size())
-            return false;
-        unsigned seen[OverlayPanel::kRailTabs]{};
-        for (unsigned v : list) {
-            if (v >= OverlayPanel::kRailTabs || ++seen[v] > 1)
-                return false;
-        }
-        for (unsigned e : expected) {
-            if (seen[e] != 1)
-                return false;
-        }
-        return true;
-    };
     if (std::strncmp(line, "ReplayLeft=", 11) == 0) {
         std::vector<unsigned> tmp;
         if (parse_list(line + 11, tmp)) {
             panel.rail_replay_left_ = std::move(tmp);
-            if (!valid_partition(panel.rail_replay_left_, panel.rail_replay_right_,
-                                 {0, 1, 2, 3, 5, 12, 9, 4})) {
-                // Keep temporarily until ReplayRight is read on the next line.
-            }
         }
     } else if (std::strncmp(line, "ReplayRight=", 12) == 0) {
         std::vector<unsigned> tmp;
@@ -116,12 +97,33 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
         }
     } else if (std::strncmp(line, "StageLeft=", 10) == 0) {
         std::vector<unsigned> tmp;
-        if (parse_list(line + 10, tmp) && valid_exact(tmp, {6, 10, 11, 7}))
+        if (parse_list(line + 10, tmp)) {
             panel.rail_stage_left_ = std::move(tmp);
+        }
     } else if (std::strncmp(line, "StageRight=", 11) == 0) {
         std::vector<unsigned> tmp;
-        if (parse_list(line + 11, tmp) && valid_exact(tmp, {13, 9, 4}))
-            panel.rail_stage_right_ = std::move(tmp);
+        if (parse_list(line + 11, tmp)) {
+            // Current 8-button Stage layout (supports dragging buttons between edges).
+            if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 8, 7, 13, 9, 4})) {
+                panel.rail_stage_right_ = std::move(tmp);
+            } else if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 7, 13, 9, 4})) {
+                // Migrate legacy 7-button Stage saves by inserting FX (8) right after Weather (11).
+                auto insert_fx = [](std::vector<unsigned>& vec) -> bool {
+                    auto it = std::find(vec.begin(), vec.end(), OverlayPanel::kRailTabWeather);
+                    if (it != vec.end()) {
+                        vec.insert(it + 1, OverlayPanel::kRailTabFx);
+                        return true;
+                    }
+                    return false;
+                };
+                if (!insert_fx(panel.rail_stage_left_) && !insert_fx(tmp))
+                    panel.rail_stage_left_.push_back(OverlayPanel::kRailTabFx);
+                panel.rail_stage_right_ = std::move(tmp);
+            } else {
+                panel.rail_stage_left_ = {6, 10, 11, 8, 7};
+                panel.rail_stage_right_ = {13, 9, 4};
+            }
+        }
     }
 }
 void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffer* out) {

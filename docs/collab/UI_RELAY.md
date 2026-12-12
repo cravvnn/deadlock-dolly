@@ -16,6 +16,7 @@ Kara (`ux-kara`) and Andrew (`cravvnn`) share the `collab/kara-ui` branch to han
 2. Read `docs/collab/HANDOFF_UI.md`.
    - Check the **`TURN:`** header (`KARA` | `ANDREW` | `READY_TO_MERGE`).
    - If `TURN` belongs to the other person, **stop and ask your user** before editing so two sessions never overwrite each other.
+   - **If `HANDOFF_UI.md` has a `What's New From Main` / `Tell Kara First` section, summarize those new features to your user first before starting work** so designs and Figma specs stay aligned with the latest Deadlock Dolly build.
 3. If `origin/main` is ahead of `collab/kara-ui`, sync with a merge commit (never rebase):
    ```powershell
    git merge origin/main

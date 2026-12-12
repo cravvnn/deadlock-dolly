@@ -1,5 +1,6 @@
 // Kara's Replay / Stage dual-layout overlay, bound to Dolly's existing editor
-// actions and published state (docs/collab/KARA_OVERLAY_SPEC.md).
+// actions and published state (docs/collab/KARA_OVERLAY_SPEC.md and
+// docs/collab/KARA_MOTION_GUIDE.md).
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_icons.h"
 #include "dolly_rail_design.hpp"
@@ -38,17 +39,76 @@ constexpr rail_icons::Rail rail_icon_for(unsigned tab, bool stage_layout) noexce
     default:                               return rail_icons::Rail::Camera;
     }
 }
-constexpr float kRailOpenOmega = 19.5f;   // snappy critically-damped spring, zero overshoot
-constexpr float kRailHoverOmega = 21.0f;  // crisp hover spring, zero overshoot
-constexpr float kRailSlideOmega = 17.5f;  // mode switch edge slide, zero overshoot
-constexpr float kRailSlotOmega = 22.0f;   // drag-reorder sibling push & settle, zero overshoot
+// Motion tokens (docs/collab/KARA_MOTION_GUIDE.md section 3).
+constexpr float kRailOpenOmega = 19.5f;   // drawer open/close & height, zeta 1, no overshoot
+constexpr float kRailHoverOmega = 21.0f;  // rail button 18 px peek spring
+constexpr float kRailSlideOmega = 17.5f;  // Replay <-> Stage mode slide
+constexpr float kRailSlotOmega = 22.0f;   // make room / hop / drop / Esc restore
+constexpr float kRailSlackOmega = 90.0f;  // A18: drag-start threshold slack decay
 constexpr float kRailClosedSize = 65.0f;
 constexpr float kRailHoverPeek = 18.0f;
 constexpr float kRailGap = 5.0f;
+constexpr float kRailContactGap = 2.0f;   // A5: contact begins when 5 px gap closes to 2 px
+constexpr float kRailPushGive = 10.0f;    // A5: resistance G = 10 px*s (e*G/(G+e))
+constexpr float kRailWallD = 16.0f;       // A5: rubber-band D = 16 px*s, c = 0.55
 constexpr float kRailPitch = kRailClosedSize + kRailGap; // 70 px
 constexpr float kStageBandTop = 84.0f;
 constexpr float kStageRestTop = 390.0f;
 constexpr float kStageMinDrawerHeight = 160.0f;
+
+// A5: rubber-band clamping past rail/band ends (c = 0.55, D = 16 px*s).
+float rubber_band_clamp(float v, float lo, float hi, float s) noexcept {
+    const float d = kRailWallD * s;
+    if (v < lo) {
+        const float o = lo - v;
+        return lo - (o * d * 0.55f) / (d + 0.55f * o);
+    }
+    if (v > hi) {
+        const float o = v - hi;
+        return hi + (o * d * 0.55f) / (d + 0.55f * o);
+    }
+    return v;
+}
+
+// A5: 1:1 coupled contact push on siblings along a 1D button strip.
+// `slots[i]` starts at the resting coordinate for item `i`; the held button at
+// `held_idx` sits at `held_pos`. When the gap closes below 2 px, neighbours give
+// with `e * G / (G + e)` and cascade behind so no gap shrinks below 2 px.
+void apply_contact_push(std::vector<float>& drawn, std::size_t held_idx, float held_pos,
+                        float s) noexcept {
+    const std::size_t n = drawn.size();
+    if (held_idx >= n)
+        return;
+    const float size = kRailClosedSize * s;
+    const float min_gap = kRailContactGap * s;
+    const float give_g = kRailPushGive * s;
+    // Push forward (indices > held_idx).
+    if (held_idx + 1 < n) {
+        const float overlap = (held_pos + size + min_gap) - drawn[held_idx + 1];
+        if (overlap > 0.f) {
+            const float shift = (overlap * give_g) / (give_g + overlap);
+            drawn[held_idx + 1] += shift;
+            for (std::size_t k = held_idx + 2; k < n; ++k) {
+                const float min_pos = drawn[k - 1] + size + min_gap;
+                if (drawn[k] < min_pos)
+                    drawn[k] = min_pos;
+            }
+        }
+    }
+    // Push backward (indices < held_idx).
+    if (held_idx > 0) {
+        const float overlap = (drawn[held_idx - 1] + size + min_gap) - held_pos;
+        if (overlap > 0.f) {
+            const float shift = (overlap * give_g) / (give_g + overlap);
+            drawn[held_idx - 1] -= shift;
+            for (std::size_t k = held_idx - 1; k > 0; --k) {
+                const float max_pos = drawn[k] - size - min_gap;
+                if (drawn[k - 1] > max_pos)
+                    drawn[k - 1] = max_pos;
+            }
+        }
+    }
+}
 } // namespace
 
 float rail_layout_scale(ImVec2 display) noexcept {
@@ -73,6 +133,7 @@ void OverlayPanel::set_rail_mode(int mode, bool animate) noexcept {
             d.hover_spring[i].snap(0.f);
             d.off_edge_spring[i].snap(0.f);
             d.slot_spring[i].initialized = false;
+            d.icon_hover[i] = 0.f;
             d.alpha[i] = 0.f;
         }
         return;
@@ -122,6 +183,7 @@ bool OverlayPanel::cancel_rail_drag() noexcept {
     drag.active = false;
     drag.suppress_click = false;
     drag.tab = ~0u;
+    drag.clear_samples();
     return was_active;
 }
 void OverlayPanel::remap_panel_colors(ImGuiStyle& style) const {
@@ -259,8 +321,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         if (reduced_motion_)
             d.ui_fade_alpha = fade_target;
         else {
-            d.ui_fade_alpha +=
-                (fade_target - d.ui_fade_alpha) * (1 - std::exp(-io.DeltaTime / .06f));
+            const float dt = std::min(std::max(io.DeltaTime, 0.f), 0.05f);
+            d.ui_fade_alpha += (fade_target - d.ui_fade_alpha) * (1 - std::exp(-dt / .06f));
             if (std::abs(d.ui_fade_alpha - fade_target) < .002f)
                 d.ui_fade_alpha = fade_target;
         }
@@ -324,6 +386,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 d.mode_switch.slide.set(0.f);
                 for (unsigned i = 0; i < kRailTabs; ++i) {
                     d.hover_spring[i].snap(0.f);
+                    d.icon_hover[i] = 0.f;
                     d.off_edge_spring[i].snap(0.f);
                     d.slot_spring[i].initialized = false;
                 }
@@ -348,6 +411,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     }
 
     const float dock_top = rail_bottom_dock_top(state, io.DisplaySize, s);
+    const double now_sec = ImGui::GetTime();
 
     // Helper: measure a drawer off-screen before its first open so its exact
     // body height is known on frame 0 (eliminates first-frame size jumps).
@@ -400,11 +464,13 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             d.drag.origin_group = group;
             d.drag.current_group = group;
             d.drag.press_mouse = io.MousePos;
+            d.drag.origin_axis = origin_axis;
             const float mouse_axis = mode == 0 ? io.MousePos.x : io.MousePos.y;
             d.drag.grab_offset = mouse_axis - origin_axis;
             d.drag.current_pos = origin_axis;
-            d.drag.last_mouse_axis = mouse_axis;
-            d.drag.velocity = 0.f;
+            d.drag.raw_pos = origin_axis;
+            d.drag.slack.snap(0.f);
+            d.drag.clear_samples();
             if (mode == 0) {
                 d.drag.saved_left = rail_replay_left_;
                 d.drag.saved_right = rail_replay_right_;
@@ -420,25 +486,39 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     //                Top-right: Stage, Settings, Export)
     // =========================================================================
     if (!studio_mode && rail_mode_ == 0) {
-        // Resolve Replay drag-to-reorder before computing draw slots.
         bool drag_just_released = false;
         if (d.drag.pending && d.drag.mode == 0) {
+            const float min_x = origin + 59.f * s;
+            const float max_x = origin + 1861.f * s - kRailClosedSize * s;
             if (!ImGui::IsMouseDown(0)) {
                 if (d.drag.active) {
-                    // Throw: brisk flick (> 900 px/s) nudges one slot in throw direction.
+                    // A7: 100 ms ring-buffer throw velocity + projection (0.1 s * v),
+                    // capped at 1 extra slot past release slot.
+                    const float throw_v = d.drag.compute_velocity(now_sec, 1200.f * s);
                     auto& vec = d.drag.current_group == 0 ? rail_replay_left_ : rail_replay_right_;
                     auto it = std::find(vec.begin(), vec.end(), d.drag.tab);
-                    if (it != vec.end() && std::abs(d.drag.velocity) > 900.f * s) {
+                    if (it != vec.end() && std::abs(throw_v) > 350.f * s) {
                         const std::size_t idx = std::size_t(it - vec.begin());
-                        if (d.drag.velocity < 0.f && idx > 0)
+                        const float group_x0 =
+                            d.drag.current_group == 0
+                                ? min_x
+                                : origin + 1861.f * s -
+                                      (float(vec.size()) * kRailClosedSize +
+                                       float(vec.size() > 0 ? vec.size() - 1 : 0) * kRailGap) *
+                                          s;
+                        const float projected_center =
+                            d.drag.current_pos + kRailClosedSize * 0.5f * s + 0.1f * throw_v;
+                        const int target_slot = int(std::floor(
+                            (projected_center - group_x0) / (kRailPitch * s)));
+                        if (throw_v < 0.f && target_slot < int(idx) && idx > 0)
                             std::swap(vec[idx], vec[idx - 1]);
-                        else if (d.drag.velocity > 0.f && idx + 1 < vec.size())
+                        else if (throw_v > 0.f && target_slot > int(idx) && idx + 1 < vec.size())
                             std::swap(vec[idx], vec[idx + 1]);
                     }
                     if (d.drag.tab < kRailTabs) {
                         auto& sp = d.slot_spring[d.drag.tab];
                         sp.value = d.drag.current_pos;
-                        sp.velocity = std::clamp(d.drag.velocity, -1200.f * s, 1200.f * s);
+                        sp.velocity = throw_v;
                         sp.initialized = true;
                     }
                     save_layout();
@@ -447,6 +527,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 d.drag.pending = false;
                 d.drag.active = false;
                 d.drag.tab = ~0u;
+                d.drag.clear_samples();
             } else {
                 const float mouse_x = io.MousePos.x;
                 const float dist = std::hypot(io.MousePos.x - d.drag.press_mouse.x,
@@ -454,18 +535,22 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 if (!d.drag.active && dist > 5.f * s) {
                     d.drag.active = true;
                     d.drag.suppress_click = true;
-                    // Close open drawers so all rail slots are uniform 65 px during reorder.
                     rail_selected_ = -1;
                     rail_paths_open_ = false;
+                    // A18: slack offset decays the 5 px threshold jump smoothly to 0.
+                    const float target_now = mouse_x - d.drag.grab_offset;
+                    d.drag.slack.snap(d.drag.origin_axis - target_now);
+                    d.drag.slack.set(0.f);
+                    d.drag.clear_samples();
+                    d.drag.push_sample(now_sec, target_now);
                 }
                 if (d.drag.active) {
-                    const float dt = std::max(io.DeltaTime, 1e-4f);
-                    const float inst_v = (mouse_x - d.drag.last_mouse_axis) / dt;
-                    d.drag.velocity = d.drag.velocity * 0.65f + inst_v * 0.35f;
-                    d.drag.last_mouse_axis = mouse_x;
-                    const float min_x = origin + 59.f * s;
-                    const float max_x = origin + 1861.f * s - kRailClosedSize * s;
-                    d.drag.current_pos = std::clamp(mouse_x - d.drag.grab_offset, min_x, max_x);
+                    d.drag.slack.step(io.DeltaTime, kRailSlackOmega, reduced_motion_, true, 0.25f,
+                                      1.f);
+                    const float raw_x = mouse_x - d.drag.grab_offset + d.drag.slack.value;
+                    d.drag.raw_pos = raw_x;
+                    d.drag.current_pos = rubber_band_clamp(raw_x, min_x, max_x, s);
+                    d.drag.push_sample(now_sec, d.drag.current_pos);
                     const float cx = d.drag.current_pos + kRailClosedSize * 0.5f * s;
                     // Allow moving a button between top-left and top-right sides.
                     const float left_end =
@@ -491,7 +576,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                             d.drag.current_group = 0;
                         }
                     }
-                    // Contact and push within the active top-rail group.
+                    // A5: hop at half a pitch (35 px*s) instead of waiting for full overlap.
                     auto& vec = d.drag.current_group == 0 ? rail_replay_left_ : rail_replay_right_;
                     auto it = std::find(vec.begin(), vec.end(), d.drag.tab);
                     if (it != vec.end()) {
@@ -503,11 +588,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                                       (float(vec.size()) * kRailClosedSize +
                                        float(vec.size() > 0 ? vec.size() - 1 : 0) * kRailGap) *
                                           s;
+                        const float half_pitch = kRailPitch * 0.5f * s;
                         while (idx > 0) {
-                            const float prev_center =
-                                group_x0 + float(idx - 1) * kRailPitch * s +
-                                kRailClosedSize * 0.5f * s;
-                            if (cx < prev_center) {
+                            const float own_slot = group_x0 + float(idx) * kRailPitch * s;
+                            if (d.drag.current_pos < own_slot - half_pitch) {
                                 std::swap(vec[idx], vec[idx - 1]);
                                 --idx;
                             } else {
@@ -515,10 +599,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                             }
                         }
                         while (idx + 1 < vec.size()) {
-                            const float next_center =
-                                group_x0 + float(idx + 1) * kRailPitch * s +
-                                kRailClosedSize * 0.5f * s;
-                            if (cx > next_center) {
+                            const float own_slot = group_x0 + float(idx) * kRailPitch * s;
+                            if (d.drag.current_pos > own_slot + half_pitch) {
                                 std::swap(vec[idx], vec[idx + 1]);
                                 ++idx;
                             } else {
@@ -548,9 +630,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             float content_width;
             float target_x;
             float draw_x;
+            bool scroll;
         };
         std::vector<TopItem> items;
-        items.reserve(rail_replay_left_.size() + rail_replay_right_.size() + 1);
+        items.reserve(rail_replay_left_.size() + rail_replay_right_.size());
 
         auto build_top_item = [&](unsigned tab, int group) -> TopItem {
             TopItem it{};
@@ -582,23 +665,18 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             const float wanted_height =
                 action ? kRailClosedSize
                        : (rail_body_height_[tab] + it.pad + (it.pad - 1.f) + 64.f);
-            auto& tween = d.heights[tab];
-            const auto height_at = [&] {
-                const float time =
-                    float(std::clamp((ImGui::GetTime() - tween.started) / .32, 0., 1.));
-                return tween.from +
-                       (tween.to - tween.from) * (1 - (1 - time) * (1 - time) * (1 - time));
-            };
-            if (!tween.to)
-                tween.from = tween.to = wanted_height;
-            if (std::abs(wanted_height - tween.to) > .01f) {
-                tween.from = it.progress > 0 ? height_at() : wanted_height;
-                tween.to = wanted_height;
-                tween.started = ImGui::GetTime();
+            // A1: height uses a critically-damped Spring (omega 19.5), snapped only while closed.
+            auto& h_sp = d.height_spring[tab];
+            if (!h_sp.initialized || it.progress <= 0.f)
+                h_sp.snap(wanted_height);
+            else {
+                h_sp.set(wanted_height);
+                h_sp.step(io.DeltaTime, kRailOpenOmega, reduced_motion_, true, 0.5f, 2.0f);
             }
-            it.target_height = (reduced_motion_ ? wanted_height : height_at()) * s;
+            it.target_height = h_sp.value * s;
             it.max_height =
                 std::max(160 * s, std::min(io.DisplaySize.y - 210 * s, dock_top - 12 * s));
+            it.scroll = !action && (wanted_height * s > it.max_height + 0.5f);
             const float closed_height = (kRailClosedSize + kRailHoverPeek * it.hover) * s;
             it.width = (kRailClosedSize + (widths[tab] - kRailClosedSize) * it.progress) * s;
             it.height =
@@ -636,21 +714,13 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 items.push_back(it);
             }
         }
-        // Hotkey-opened FX drawer (tab 8) when explicitly invoked in Replay without
-        // adding an unrequested persistent pill to Kara's Replay rail.
-        if (!rail_picker_mode_ &&
-            (rail_selected_ == int(kRailTabFx) || d.open_spring[kRailTabFx].value > 0.001f)) {
-            TopItem fx = build_top_item(kRailTabFx, 0);
-            fx.target_x = origin + 59.f * s;
-            items.push_back(fx);
-        }
 
-        // Resolve visual X: smooth sibling push during drag & drag-settle, locked
-        // directly to target_x otherwise so opening drawers never lag behind.
+        // Resolve visual X: smooth sibling push (A5/A8) during drag & settle,
+        // locked directly to target_x otherwise so opening drawers never lag.
         bool any_slot_moving = d.drag.active || drag_just_released;
         for (const auto& it : items) {
             auto& sp = d.slot_spring[it.tab];
-            if (sp.initialized && !sp.settled())
+            if (sp.initialized && !sp.settled(0.5f, 2.0f))
                 any_slot_moving = true;
         }
         for (auto& it : items) {
@@ -661,12 +731,35 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             } else if (any_slot_moving) {
                 if (!sp.initialized)
                     sp.snap(it.target_x);
-                sp.set(it.target_x);
-                sp.step(io.DeltaTime, kRailSlotOmega, reduced_motion_);
+                sp.set(it.target_x, true); // A8: keep velocity on make-room retarget
+                sp.step(io.DeltaTime, kRailSlotOmega, reduced_motion_, true, 0.5f, 2.0f);
                 it.draw_x = sp.value;
             } else {
                 sp.snap(it.target_x);
                 it.draw_x = it.target_x;
+            }
+        }
+        // A5: coupled 1:1 contact push on the active top-rail group while dragging.
+        if (d.drag.active && d.drag.mode == 0) {
+            std::vector<std::size_t> group_indices;
+            std::vector<float> group_pos;
+            std::size_t held_local = ~std::size_t(0);
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                if (items[i].group != d.drag.current_group)
+                    continue;
+                if (items[i].tab == d.drag.tab)
+                    held_local = group_indices.size();
+                group_indices.push_back(i);
+                group_pos.push_back(items[i].draw_x);
+            }
+            if (held_local < group_pos.size()) {
+                apply_contact_push(group_pos, held_local, d.drag.current_pos, s);
+                for (std::size_t k = 0; k < group_indices.size(); ++k) {
+                    if (k == held_local)
+                        continue;
+                    items[group_indices[k]].draw_x = group_pos[k];
+                    d.slot_spring[items[group_indices[k]].tab].value = group_pos[k];
+                }
             }
         }
 
@@ -718,8 +811,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     ImGui::BeginDisabled(!it.selected || it.progress < .96f);
                     ImGui::SetCursorScreenPos(ImVec2(card_x + it.pad * s, a.y + it.pad * s));
                     const float body_height = std::max(1.f, pixel_h - (it.pad + 64.f) * s);
-                    const bool scroll = it.target_height > it.max_height + 0.5f;
-                    if (scroll) {
+                    if (it.scroll) {
                         const float scroll_width =
                             it.content_width * s + style.ScrollbarSize + 8 * s;
                         ImGui::BeginChild("##drawer-scroll", ImVec2(scroll_width, body_height),
@@ -729,7 +821,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     draw_kara_drawer(state, tab);
                     if (std::abs(rail_body_height_[tab] - d.used_height) > .01f)
                         rail_body_height_[tab] = d.used_height;
-                    if (scroll) {
+                    if (it.scroll) {
                         ImGui::SetCursorPosY(d.used_height * s);
                         ImGui::Dummy(ImVec2(1, 1));
                         ImGui::EndChild();
@@ -741,14 +833,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 }
             }
             // Identical 23x23 icon placement for all top-rail buttons (incl. Stage).
+            // A4: icon ink rides fast-in / slow-out Fade channel (not peek spring).
             const ImVec2 icon_center((a.x + b.x) * .5f, b.y - (32.5f - .5f * it.progress) * s);
-            const float icon_lit = std::max(it.progress, it.hover);
+            const float icon_lit = std::max(it.progress, d.icon_hover[tab]);
             rail_icons::DrawRail(dl, rail_icon_for(tab, false), icon_center, s,
                                  t::U32(t::Mix(t::text_muted, t::text_primary, icon_lit)));
             const ImRect hit(ImVec2(a.x, it.selected ? b.y - 64 * s : a.y), b);
             check_drag_start(tab, 0, it.group, it.draw_x, hit,
-                             !it.selected && it.progress < 0.05f && !rail_picker_mode_ &&
-                                 tab != kRailTabFx);
+                             !it.selected && it.progress < 0.05f && !rail_picker_mode_);
             ImGui::SetCursorScreenPos(hit.Min);
             const bool clicked =
                 !hidden &&
@@ -766,7 +858,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     rail_selected_ = it.selected ? -1 : int(tab);
                     if (rail_selected_ >= 0)
                         rail_paths_open_ = false;
-                    if (tab < 5 || tab == kRailTabFx)
+                    if (tab < 5)
                         lite_page_ = legacy_page(tab);
                 }
             }
@@ -776,12 +868,11 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             }
             if (!hidden && !d.drag.active && ImGui::IsItemHovered())
                 k::ShowTooltip(names[tab]);
-            d.hover_spring[tab].set(
-                (!hidden && !d.drag.active &&
-                 ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
-                 ImGui::IsMouseHoveringRect(a, b))
-                    ? 1.f
-                    : 0.f);
+            const bool is_hov = !hidden && !d.drag.active &&
+                                ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                                ImGui::IsMouseHoveringRect(a, b);
+            d.hover_spring[tab].set(is_hov ? 1.f : 0.f);
+            d.icon_hover[tab] = k::Fade(d.icon_hover[tab], is_hov ? 1.f : 0.f, io.DeltaTime);
             ImGui::End();
             if (mode_slide > 0.001f)
                 ImGui::PopStyleVar();
@@ -798,8 +889,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     }
 
     // =========================================================================
-    // STAGE LAYOUT (Left edge: Scene, Library, Weather, Rig;
-    //               Right edge: Camera, Settings, Export)
+    // STAGE LAYOUT (Left edge: Scene, Library, Weather, FX, Rig;
+    //               Right edge: Camera, Settings, Export;
+    //               buttons draggable along AND between edges)
     // =========================================================================
     if (!studio_mode && rail_mode_ == 1) {
         constexpr float pad = 20.f, handle_width = 52.f;
@@ -814,29 +906,37 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                      io.DisplaySize.y - (docked_transport_height(state) + 8.f * s) - 22.f * s);
         const float band_height = std::max(0.f, band_bottom - band_top);
 
-        // Handle Stage vertical drag-to-reorder before computing slot coordinates.
+        // Handle Stage vertical + cross-edge drag-to-reorder before computing slot coordinates.
         bool stage_drag_released = false;
         if (d.drag.pending && d.drag.mode == 1) {
-            auto& vec = d.drag.current_group == 0 ? rail_stage_left_ : rail_stage_right_;
-            const float rest_h = float(vec.size()) * kRailClosedSize * s +
-                                 float(vec.size() > 0 ? vec.size() - 1 : 0) * kRailGap * s;
-            const float rest_top =
-                std::clamp(kStageRestTop * s, band_top, std::max(band_top, band_bottom - rest_h));
+            auto edge_rest_top = [&](const std::vector<unsigned>& v) {
+                const float rh = float(v.size()) * kRailClosedSize * s +
+                                 float(v.size() > 0 ? v.size() - 1 : 0) * kRailGap * s;
+                return std::clamp(kStageRestTop * s, band_top,
+                                  std::max(band_top, band_bottom - rh));
+            };
             if (!ImGui::IsMouseDown(0)) {
                 if (d.drag.active) {
-                    // Throw: brisk flick (> 900 px/s) nudges one slot along the edge.
+                    // A7: 100 ms ring-buffer velocity + projection (0.1 s * v), max 1 extra slot.
+                    const float throw_v = d.drag.compute_velocity(now_sec, 1200.f * s);
+                    auto& vec = d.drag.current_group == 0 ? rail_stage_left_ : rail_stage_right_;
                     auto it = std::find(vec.begin(), vec.end(), d.drag.tab);
-                    if (it != vec.end() && std::abs(d.drag.velocity) > 900.f * s) {
+                    if (it != vec.end() && std::abs(throw_v) > 350.f * s) {
                         const std::size_t idx = std::size_t(it - vec.begin());
-                        if (d.drag.velocity < 0.f && idx > 0)
+                        const float rtop = edge_rest_top(vec);
+                        const float projected_center =
+                            d.drag.current_pos + kRailClosedSize * 0.5f * s + 0.1f * throw_v;
+                        const int target_slot = int(std::floor(
+                            (projected_center - rtop) / (kRailPitch * s)));
+                        if (throw_v < 0.f && target_slot < int(idx) && idx > 0)
                             std::swap(vec[idx], vec[idx - 1]);
-                        else if (d.drag.velocity > 0.f && idx + 1 < vec.size())
+                        else if (throw_v > 0.f && target_slot > int(idx) && idx + 1 < vec.size())
                             std::swap(vec[idx], vec[idx + 1]);
                     }
                     if (d.drag.tab < kRailTabs) {
                         auto& sp = d.slot_spring[d.drag.tab];
                         sp.value = d.drag.current_pos;
-                        sp.velocity = std::clamp(d.drag.velocity, -1200.f * s, 1200.f * s);
+                        sp.velocity = throw_v;
                         sp.initialized = true;
                     }
                     save_layout();
@@ -845,6 +945,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 d.drag.pending = false;
                 d.drag.active = false;
                 d.drag.tab = ~0u;
+                d.drag.clear_samples();
             } else {
                 const float mouse_y = io.MousePos.y;
                 const float dist = std::hypot(io.MousePos.x - d.drag.press_mouse.x,
@@ -852,29 +953,64 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 if (!d.drag.active && dist > 5.f * s) {
                     d.drag.active = true;
                     d.drag.suppress_click = true;
-                    // Close any open drawer on this edge so reordering works across
-                    // uniform 65 px slots.
-                    if (rail_selected_ >= 0 &&
-                        std::find(vec.begin(), vec.end(), unsigned(rail_selected_)) != vec.end())
-                        rail_selected_ = -1;
+                    // Close any open Stage drawer so reordering runs across uniform 65 px slots.
+                    rail_selected_ = -1;
+                    // A18: slack offset decays the 5 px threshold jump smoothly to 0.
+                    const float target_now = mouse_y - d.drag.grab_offset;
+                    d.drag.slack.snap(d.drag.origin_axis - target_now);
+                    d.drag.slack.set(0.f);
+                    d.drag.clear_samples();
+                    d.drag.push_sample(now_sec, target_now);
                 }
                 if (d.drag.active) {
-                    const float dt = std::max(io.DeltaTime, 1e-4f);
-                    const float inst_v = (mouse_y - d.drag.last_mouse_axis) / dt;
-                    d.drag.velocity = d.drag.velocity * 0.65f + inst_v * 0.35f;
-                    d.drag.last_mouse_axis = mouse_y;
-                    d.drag.current_pos =
-                        std::clamp(mouse_y - d.drag.grab_offset, band_top,
-                                   std::max(band_top, band_bottom - kRailClosedSize * s));
-                    const float cy = d.drag.current_pos + kRailClosedSize * 0.5f * s;
+                    d.drag.slack.step(io.DeltaTime, kRailSlackOmega, reduced_motion_, true, 0.25f,
+                                      1.f);
+                    const float raw_y = mouse_y - d.drag.grab_offset + d.drag.slack.value;
+                    d.drag.raw_pos = raw_y;
+                    d.drag.current_pos = rubber_band_clamp(
+                        raw_y, band_top, std::max(band_top, band_bottom - kRailClosedSize * s), s);
+                    d.drag.push_sample(now_sec, d.drag.current_pos);
+
+                    // Section 7 (12-12): allow dragging Stage side buttons between left & right edges.
+                    const float mid_x = io.DisplaySize.x * 0.5f;
+                    const float cross_margin = 40.f * s;
+                    auto transfer_edge = [&](std::vector<unsigned>& from, std::vector<unsigned>& to,
+                                             int new_group) {
+                        if (from.size() <= 1)
+                            return;
+                        auto it = std::find(from.begin(), from.end(), d.drag.tab);
+                        if (it == from.end())
+                            return;
+                        from.erase(it);
+                        const float dest_top = edge_rest_top(to);
+                        const float cy = d.drag.current_pos + kRailClosedSize * 0.5f * s;
+                        std::size_t insert_at = to.size();
+                        for (std::size_t i = 0; i < to.size(); ++i) {
+                            const float sc =
+                                dest_top + float(i) * kRailPitch * s + kRailClosedSize * 0.5f * s;
+                            if (cy < sc) {
+                                insert_at = i;
+                                break;
+                            }
+                        }
+                        to.insert(to.begin() + std::ptrdiff_t(insert_at), d.drag.tab);
+                        d.drag.current_group = new_group;
+                    };
+                    if (d.drag.current_group == 0 && io.MousePos.x > mid_x + cross_margin)
+                        transfer_edge(rail_stage_left_, rail_stage_right_, 1);
+                    else if (d.drag.current_group == 1 && io.MousePos.x < mid_x - cross_margin)
+                        transfer_edge(rail_stage_right_, rail_stage_left_, 0);
+
+                    // A5: hop at half a pitch (35 px*s) along the active edge.
+                    auto& vec = d.drag.current_group == 0 ? rail_stage_left_ : rail_stage_right_;
                     auto it = std::find(vec.begin(), vec.end(), d.drag.tab);
                     if (it != vec.end()) {
                         std::size_t idx = std::size_t(it - vec.begin());
+                        const float rtop = edge_rest_top(vec);
+                        const float half_pitch = kRailPitch * 0.5f * s;
                         while (idx > 0) {
-                            const float prev_center =
-                                rest_top + float(idx - 1) * kRailPitch * s +
-                                kRailClosedSize * 0.5f * s;
-                            if (cy < prev_center) {
+                            const float own_slot = rtop + float(idx) * kRailPitch * s;
+                            if (d.drag.current_pos < own_slot - half_pitch) {
                                 std::swap(vec[idx], vec[idx - 1]);
                                 --idx;
                             } else {
@@ -882,10 +1018,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                             }
                         }
                         while (idx + 1 < vec.size()) {
-                            const float next_center =
-                                rest_top + float(idx + 1) * kRailPitch * s +
-                                kRailClosedSize * 0.5f * s;
-                            if (cy > next_center) {
+                            const float own_slot = rtop + float(idx) * kRailPitch * s;
+                            if (d.drag.current_pos > own_slot + half_pitch) {
                                 std::swap(vec[idx], vec[idx + 1]);
                                 ++idx;
                             } else {
@@ -938,11 +1072,13 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 it.action = rail_is_action(it.tab);
                 it.selected = !it.action && !mode_switching && rail_selected_ == int(it.tab);
 
-                // Export keeps its 2-column card width (835 body) unless viewport is narrow;
+                // Export (4) and FX (8) are two-column cards (835 body) unless viewport is narrow;
                 // Scene, Library, Weather, Rig, Settings all use Kara's 378 px column.
+                const bool wide_card =
+                    it.tab == kRailTabExport || it.tab == kRailTabFx;
                 it.content_width =
                     it.action ? 0.f
-                    : (it.tab == kRailTabExport)
+                    : wide_card
                         ? std::min(835.f, std::max(378.f, io.DisplaySize.x / s - 120.f))
                         : narrow_content_width;
                 measure_drawer(it.tab, it.content_width, true);
@@ -963,25 +1099,19 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
 
                 const float wanted_h =
                     it.action ? kRailClosedSize : (rail_body_height_[it.tab] + pad * 2.f);
-                auto& tween = d.heights[it.tab];
-                const auto height_at = [&] {
-                    const float time =
-                        float(std::clamp((ImGui::GetTime() - tween.started) / .28, 0., 1.));
-                    return tween.from +
-                           (tween.to - tween.from) * (1 - (1 - time) * (1 - time) * (1 - time));
-                };
-                if (!tween.to)
-                    tween.from = tween.to = wanted_h;
-                if (std::abs(wanted_h - tween.to) > .01f) {
-                    tween.from = it.progress > 0.f ? height_at() : wanted_h;
-                    tween.to = wanted_h;
-                    tween.started = ImGui::GetTime();
+                // A2: height uses a critically-damped Spring (omega 19.5), snapped only while closed.
+                auto& h_sp = d.height_spring[it.tab];
+                if (!h_sp.initialized || it.progress <= 0.f)
+                    h_sp.snap(wanted_h);
+                else {
+                    h_sp.set(wanted_h);
+                    h_sp.step(io.DeltaTime, kRailOpenOmega, reduced_motion_, true, 0.5f, 2.0f);
                 }
-                const float target_h_design = reduced_motion_ ? wanted_h : height_at();
                 it.open_height =
                     it.action ? kRailClosedSize * s
-                              : std::clamp(target_h_design * s, kRailClosedSize * s, max_drawer_h);
-                it.scroll = !it.action && (target_h_design * s > max_drawer_h + 0.5f);
+                              : std::clamp(h_sp.value * s, kRailClosedSize * s, max_drawer_h);
+                // A2: decide scroll from target height so the scrollbar never pops mid-motion.
+                it.scroll = !it.action && (wanted_h * s > max_drawer_h + 0.5f);
 
                 auto& gut_sp = d.gutter_spring[it.tab];
                 if (!gut_sp.initialized)
@@ -1018,11 +1148,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             }
 
             bool edge_slots_moving =
-                (d.drag.active && d.drag.mode == 1 && d.drag.current_group == edge) ||
-                stage_drag_released;
+                (d.drag.active && d.drag.mode == 1) || stage_drag_released;
             for (const auto& it : items) {
                 auto& sp = d.slot_spring[it.tab];
-                if (sp.initialized && !sp.settled())
+                if (sp.initialized && !sp.settled(0.5f, 2.0f))
                     edge_slots_moving = true;
             }
             for (auto& it : items) {
@@ -1034,12 +1163,31 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 } else if (edge_slots_moving) {
                     if (!sp.initialized)
                         sp.snap(it.target_y);
-                    sp.set(it.target_y);
-                    sp.step(io.DeltaTime, kRailSlotOmega, reduced_motion_);
+                    sp.set(it.target_y, true); // A8: keep velocity on make-room retarget
+                    sp.step(io.DeltaTime, kRailSlotOmega, reduced_motion_, true, 0.5f, 2.0f);
                     it.draw_y = sp.value;
                 } else {
                     sp.snap(it.target_y);
                     it.draw_y = it.target_y;
+                }
+            }
+            // A5: coupled 1:1 contact push on this Stage edge while dragging.
+            if (d.drag.active && d.drag.mode == 1 && d.drag.current_group == edge) {
+                std::vector<float> edge_pos(n);
+                std::size_t held_local = ~std::size_t(0);
+                for (std::size_t i = 0; i < n; ++i) {
+                    edge_pos[i] = items[i].draw_y;
+                    if (items[i].tab == d.drag.tab)
+                        held_local = i;
+                }
+                if (held_local < n) {
+                    apply_contact_push(edge_pos, held_local, d.drag.current_pos, s);
+                    for (std::size_t i = 0; i < n; ++i) {
+                        if (i == held_local)
+                            continue;
+                        items[i].draw_y = edge_pos[i];
+                        d.slot_spring[items[i].tab].value = edge_pos[i];
+                    }
                 }
             }
 
@@ -1047,8 +1195,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 const unsigned tab = it.tab;
                 const bool held = d.drag.active && d.drag.mode == 1 &&
                                   d.drag.current_group == edge && d.drag.tab == tab;
-                // Short-window overflow: closed buttons that cannot fit below band_bottom
-                // smoothly slide out past their edge until the open drawer closes.
                 const bool overflows =
                     short_window && !it.selected && it.progress < 0.05f &&
                     (it.target_y + kRailClosedSize * s > band_bottom + 1.f);
@@ -1183,7 +1329,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 }
 
                 // Identical 23x23 icon placement for all side buttons (incl. Camera).
-                const float icon_lit = std::max(it.progress, it.hover);
+                // A4: icon ink rides fast-in / slow-out Fade channel (not peek spring).
+                const float icon_lit = std::max(it.progress, d.icon_hover[tab]);
                 rail_icons::DrawRail(dl, rail_icon_for(tab, true),
                                      ImVec2(handle_x + handle_w * .5f, (a.y + b.y) * .5f), s,
                                      t::U32(t::Mix(t::text_muted, t::text_primary, icon_lit)));
@@ -1211,12 +1358,11 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 }
                 if (!hidden && !d.drag.active && ImGui::IsItemHovered())
                     k::ShowTooltip(names[tab]);
-                d.hover_spring[tab].set(
-                    (!hidden && !d.drag.active &&
-                     ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
-                     ImGui::IsMouseHoveringRect(a, b))
-                        ? 1.f
-                        : 0.f);
+                const bool is_hov = !hidden && !d.drag.active &&
+                                    ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                                    ImGui::IsMouseHoveringRect(a, b);
+                d.hover_spring[tab].set(is_hov ? 1.f : 0.f);
+                d.icon_hover[tab] = k::Fade(d.icon_hover[tab], is_hov ? 1.f : 0.f, io.DeltaTime);
                 ImGui::End();
                 if (slide_frac > 0.001f)
                     ImGui::PopStyleVar();

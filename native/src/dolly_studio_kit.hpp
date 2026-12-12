@@ -389,17 +389,22 @@ bool icon_button(const char* id, Ico glyph, ImVec2 at, float s, const char* tip,
                  float size = 26.0f, bool active = false, float glyph_box = 16.0f) {
     const ImVec2 dim(size * s, size * s);
     const Press p = press(id, at, dim);
+    const k::HoverPress hp = k::HoverT(ImGui::GetID(id), p.hovered, p.held);
     auto* dl = ImGui::GetWindowDrawList();
     const ImVec2 b(at.x + dim.x, at.y + dim.y);
     if (active) {
         dl->AddRectFilled(at, b, t::U32(t::bg_rail_selected), 4.0f * s);
         dl->AddRect(ImVec2(at.x + .5f * s, at.y + .5f * s), ImVec2(b.x - .5f * s, b.y - .5f * s),
                     t::U32(t::accent_default), 3.5f * s, 0, s);
-    } else if (p.hovered || p.held) {
-        dl->AddRectFilled(at, b, t::U32(p.held ? t::button_pressed : t::button_hover), 4.0f * s);
+    } else if (hp.hover > 0.002f || hp.press > 0.002f) {
+        const ImVec4 hov_col = ImVec4(t::button_hover.x, t::button_hover.y, t::button_hover.z,
+                                      t::button_hover.w * hp.hover);
+        const ImVec4 fill = t::Mix(hov_col, t::button_pressed, hp.press);
+        dl->AddRectFilled(at, b, t::U32(fill), 4.0f * s);
     }
+    const float ink_t = active ? 1.0f : std::max(hp.hover, hp.press);
     icon(dl, glyph, ImVec2((at.x + b.x) * .5f, (at.y + b.y) * .5f), s,
-         t::U32(active || p.hovered ? t::text_primary : t::text_muted), glyph_box);
+         t::U32(t::Mix(t::text_muted, t::text_primary, ink_t)), glyph_box);
     if (p.hovered && tip)
         k::ShowTooltip(tip);
     return p.clicked;
@@ -429,6 +434,7 @@ bool pill(const char* id, const Pill& p, ImVec2 at, float s, const char* tip,
           float height = 26.0f) {
     const ImVec2 dim(pill_width(p) * s, height * s);
     const Press hit = press(id, at, dim);
+    const k::HoverPress hp = k::HoverT(ImGui::GetID(id), hit.hovered, hit.held);
     auto* dl = ImGui::GetWindowDrawList();
     const ImVec2 b(at.x + dim.x, at.y + dim.y);
     if (p.on) {
@@ -436,14 +442,18 @@ bool pill(const char* id, const Pill& p, ImVec2 at, float s, const char* tip,
         const float bar_inset = std::min(8.0f * s, dim.x * 0.25f);
         dl->AddRectFilled(ImVec2(at.x + bar_inset, b.y - std::max(1.5f, 2.0f * s)),
                           ImVec2(b.x - bar_inset, b.y), t::U32(t::accent_default), 1.0f * s);
-    } else if (hit.hovered || hit.held) {
-        dl->AddRectFilled(at, b, t::U32(hit.held ? t::button_pressed : t::button_hover),
-                          4.0f * s);
     } else if (p.filled) {
-        dl->AddRectFilled(at, b, t::U32(t::button_default), 4.0f * s);
+        const ImVec4 fill =
+            t::Mix(t::Mix(t::button_default, t::button_hover, hp.hover), t::button_pressed, hp.press);
+        dl->AddRectFilled(at, b, t::U32(fill), 4.0f * s);
+    } else if (hp.hover > 0.002f || hp.press > 0.002f) {
+        const ImVec4 hov_col = ImVec4(t::button_hover.x, t::button_hover.y, t::button_hover.z,
+                                      t::button_hover.w * hp.hover);
+        const ImVec4 fill = t::Mix(hov_col, t::button_pressed, hp.press);
+        dl->AddRectFilled(at, b, t::U32(fill), 4.0f * s);
     }
-    const bool bright = p.on || hit.hovered || p.filled;
-    const ImU32 ink = t::U32(bright ? t::text_primary : t::text_muted);
+    const float ink_t = (p.on || p.filled) ? 1.0f : std::max(hp.hover, hp.press);
+    const ImU32 ink = t::U32(t::Mix(t::text_muted, t::text_primary, ink_t));
     const float cy = (at.y + b.y) * .5f;
     float x = at.x + 9.0f * s;
     icon(dl, p.glyph, ImVec2(x + 8.0f * s, cy), s, ink);

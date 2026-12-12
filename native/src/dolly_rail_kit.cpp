@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace dolly::rail_kit {
@@ -45,6 +46,7 @@ struct ContextState {
     TooltipLook tooltip;
     ImFont* fonts[6]{};
     float atlas_scale = 1;
+    std::unordered_map<ImGuiID, HoverPress> hover_state;
 };
 namespace {
 bool SafeButtonBehavior(const ImRect& rect, ImGuiID id, bool* hovered, bool* held,
@@ -406,7 +408,7 @@ namespace {
 // the stem (instead of AddLine, which offsets endpoints by +0.5 px) keeps the
 // dot and stem strictly coaxial at every DPI.
 void PaintInfoGlyph(ImDrawList* dl, ImVec2 origin, float boxDesign, bool filledButton,
-                    bool hovered, ImU32 customCol = 0) {
+                    float hover_t, ImU32 customCol = 0) {
     const float s = S();
     const float D = std::max(8.0f, std::round(boxDesign * s));
     const float ox = std::round(origin.x);
@@ -416,16 +418,17 @@ void PaintInfoGlyph(ImDrawList* dl, ImVec2 origin, float boxDesign, bool filledB
 
     ImU32 ink = customCol;
     if (filledButton) {
-        dl->AddCircleFilled(c, D * 0.5f, C(hovered ? theme::button_hover : theme::button_default),
-                            32);
+        dl->AddCircleFilled(
+            c, D * 0.5f, C(theme::Mix(theme::button_default, theme::button_hover, hover_t)), 32);
         // AddCircle subtracts 0.5 px from its radius internally, so add +0.5 px back.
         dl->AddCircle(c, (D - t) * 0.5f + 0.5f,
-                      C(hovered ? theme::text_muted : theme::border_default), 32, t);
+                      C(theme::Mix(theme::border_default, theme::text_muted, hover_t)), 32, t);
         if (ink == 0)
-            ink = C(hovered ? theme::text_primary : theme::text_muted);
+            ink = C(theme::Mix(theme::text_muted, theme::text_primary, hover_t));
     } else {
+        // A17: no blue hover indicator on (i) info icon; ink fades text_dim -> text_primary.
         if (ink == 0)
-            ink = C(hovered ? theme::accent_default : theme::text_dim);
+            ink = C(theme::Mix(theme::text_dim, theme::text_primary, hover_t));
         dl->AddCircle(c, (D - t) * 0.5f + 0.5f, ink, 32, t);
     }
 
@@ -444,7 +447,17 @@ void PaintInfoGlyph(ImDrawList* dl, ImVec2 origin, float boxDesign, bool filledB
 } // namespace
 
 void StaticInfoIcon(ImDrawList* dl, ImVec2 o, ImU32 col) {
-    PaintInfoGlyph(dl, o, 13.0f, false, false, col);
+    PaintInfoGlyph(dl, o, 13.0f, false, 0.0f, col);
+}
+
+HoverPress HoverT(ImGuiID id, bool hovered, bool held) {
+    if (!active)
+        return {hovered ? 1.0f : 0.0f, held ? 1.0f : 0.0f};
+    const float dt = ImGui::GetIO().DeltaTime;
+    auto& hp = g.hover_state[id];
+    hp.hover = Fade(hp.hover, hovered ? 1.0f : 0.0f, dt);
+    hp.press = held ? 1.0f : Fade(hp.press, 0.0f, dt);
+    return hp;
 }
 
 void Notice(const char* text, const ImVec4& textCol, float w) {
@@ -510,24 +523,25 @@ bool Button(const char* label, float w, Btn type, bool disabled, Align align) {
         if (const char* tip = TipFor(label, end))
             ShowTooltip(tip);
     }
+    const HoverPress hp = HoverT(id, !disabled && hov, !disabled && held);
     ImVec4 fill(0, 0, 0, 0), text = theme::text_primary;
     switch (type) {
     case Btn::Secondary:
         fill = disabled ? theme::bg_field
-               : held   ? theme::button_pressed
-               : hov    ? theme::button_hover
-                        : theme::button_default;
+                        : theme::Mix(theme::Mix(theme::button_default, theme::button_hover, hp.hover),
+                                     theme::button_pressed, hp.press);
         text = disabled ? theme::text_dim : theme::text_primary;
         break;
     case Btn::Primary:
         fill = disabled ? theme::bg_field
-               : held   ? theme::accent_pressed
-               : hov    ? theme::accent_hover
-                        : theme::accent_default;
+                        : theme::Mix(theme::Mix(theme::accent_default, theme::accent_hover, hp.hover),
+                                     theme::accent_pressed, hp.press);
         text = disabled ? theme::text_dim : theme::text_on_accent;
         break;
     case Btn::Quiet:
-        text = disabled ? theme::text_dim : hov ? theme::text_primary : theme::text_muted;
+        text = disabled ? theme::text_dim
+                        : theme::Mix(theme::text_muted, theme::text_primary,
+                                     std::max(hp.hover, hp.press));
         break;
     case Btn::Field:
         fill = theme::bg_field;
@@ -558,10 +572,9 @@ bool ChevronButton(const char* idStr, Dir dir, bool disabled, bool fieldFill) {
         ClaimHover(r, id);
     if (hov && !disabled)
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    ImVec4 fill = disabled    ? theme::bg_field
-                  : hov       ? theme::button_hover
-                  : fieldFill ? theme::bg_field
-                              : theme::button_default;
+    const HoverPress hp = HoverT(id, !disabled && hov, !disabled && held);
+    const ImVec4 rest_fill = fieldFill ? theme::bg_field : theme::button_default;
+    ImVec4 fill = disabled ? theme::bg_field : theme::Mix(rest_fill, theme::button_hover, hp.hover);
     ImDrawList* dl = DL();
     dl->AddRectFilled(r.Min, r.Max, C(fill), 4.0f * S());
     ImU32 col = C(disabled ? theme::text_dim : theme::text_primary);
@@ -848,8 +861,9 @@ bool Checkbox(const char* label, bool* v, bool disabled) {
         Stroke(dl, ImVec2(box.Min.x + 3.0f * s, box.Min.y + 4.0f * s),
                {ImVec2(0, 2), ImVec2(2, 4), ImVec2(6, 0)}, 1.0f, C(theme::text_on_accent), false);
     } else {
+        // Kara contrast rule (>= 3:1 on #0f1012 card & #16171a field): #666972 rim (~3.46:1).
         dl->AddRectFilled(box.Min, box.Max, C(theme::bg_field), 4.0f * s);
-        InsideStroke(dl, box, 4.0f, C(theme::border_default));
+        InsideStroke(dl, box, 4.0f, C(theme::Rgb(0x666972)));
     }
     DrawRange(dl, Role::Body, label, end, ImVec2(r.Min.x + 17.0f * s, r.Min.y), 18.0f,
               C(theme::text_primary));
@@ -885,12 +899,12 @@ bool DisclosureRow(const char* label, bool* open, Role role, float hit_width = H
     ImDrawList* dl = DL();
     if (banded && hov)
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    const ImVec4 active_ink = *open ? theme::text_primary
-                              : hov ? theme::Mix(theme::text_muted, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.35f)
-                                    : theme::text_muted;
-    const ImVec4 hover_boost = (*open && hov)
-                                   ? theme::Mix(theme::text_primary, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.25f)
-                                   : active_ink;
+    const HoverPress hp = HoverT(id, hov, held);
+    const ImVec4 rest_ink = *open ? theme::text_primary : theme::text_muted;
+    const ImVec4 hover_ink =
+        *open ? theme::Mix(theme::text_primary, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.25f)
+              : theme::Mix(theme::text_muted, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.35f);
+    const ImVec4 hover_boost = theme::Mix(rest_ink, hover_ink, hp.hover);
     ImU32 chev = C(hover_boost);
     ImVec2 box(r.Min.x, r.Min.y + 5.0f * s); // 8x8 chevron frame centred in the 18 px row
     if (*open)
@@ -981,7 +995,7 @@ void InfoIcon(const char* tooltip) {
     if (!ImGui::ItemAdd(r, id))
         return;
     bool hov = ClaimHover(r, id); // pressing the icon never drags the drawer
-    PaintInfoGlyph(DL(), r.Min, 13.0f, false, hov);
+    PaintInfoGlyph(DL(), r.Min, 13.0f, false, HoverT(id, hov, false).hover);
     if (hov && tooltip)
         ShowTooltip(tooltip);
 }
@@ -1003,7 +1017,7 @@ void PaintInfinity(ImDrawList* dl, ImVec2 centre, float width, ImU32 col, float 
 }
 
 void PaintInfoButton(ImDrawList* dl, ImVec2 o, bool hovered) {
-    PaintInfoGlyph(dl, o, kInfoButtonSize, true, hovered);
+    PaintInfoGlyph(dl, o, kInfoButtonSize, true, hovered ? 1.0f : 0.0f);
 }
 
 bool InfoButton(const char* id, const char* tooltip) {
@@ -1012,7 +1026,7 @@ bool InfoButton(const char* id, const char* tooltip) {
     if (!ImGui::ItemAdd(r, gid))
         return false;
     const bool hov = ClaimHover(r, gid); // pressing it never drags the drawer
-    PaintInfoButton(DL(), r.Min, hov);
+    PaintInfoGlyph(DL(), r.Min, kInfoButtonSize, true, HoverT(gid, hov, false).hover);
     if (hov && tooltip)
         ShowTooltip(tooltip);
     return hov;
