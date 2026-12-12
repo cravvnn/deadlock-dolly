@@ -392,6 +392,11 @@ class FaceCaptureWindow:
         self._audio_at_playhead_var = tk.BooleanVar(self.win, True)
         self._audio_start_var = tk.StringVar(self.win, f"{self._playhead():.2f}")
         self._audio_blinks_var = tk.BooleanVar(self.win, True)
+        self._audio_backend_var = tk.StringVar(self.win, "Built-in (Fast)")
+        self._audio_transcript_var = tk.StringVar(self.win, "")
+        found_rhubarb = al.find_rhubarb()
+        self._rhubarb_path: Path | None = found_rhubarb
+        self._rhubarb_cues_cache: tuple[tuple, float, tuple[al.VisemeCue, ...]] | None = None
         self._sync_anim_var = tk.BooleanVar(self.win, True)
         self._countdown_var = tk.BooleanVar(self.win, True)
         self._asym_var = tk.StringVar(self.win, "L/R symmetric")
@@ -608,8 +613,40 @@ class FaceCaptureWindow:
                 style="Kit.TCheckbutton",
             )
         )
+        row = au.row(top=8)
+        row.label("Analyzer", width=_LABEL_W)
+        self._audio_backend_combo = row.widget(
+            ttk.Combobox(
+                row.host,
+                textvariable=self._audio_backend_var,
+                values=("Built-in (Fast)", "Rhubarb (Phoneme)"),
+                state="readonly",
+                style="Kit.TCombobox",
+            ),
+            width=165,
+        )
+        self._audio_backend_combo.bind("<<ComboboxSelected>>", self._on_audio_backend_changed)
+        row.gap(8)
+        self._rhubarb_browse_btn = row.button(
+            "Locate Rhubarb…", self._browse_rhubarb, kind="quiet"
+        )
+        row.info(
+            "Built-in uses zero-dependency speech energy. Rhubarb (MIT) uses an optional "
+            "rhubarb.exe binary for phoneme-accurate A-H/X visemes."
+        )
+        row = au.row(top=6)
+        row.label("Transcript", width=_LABEL_W)
+        self._audio_transcript_entry = ttk.Entry(
+            row.host, textvariable=self._audio_transcript_var, style="Kit.TEntry"
+        )
+        row.widget(self._audio_transcript_entry, width="fill")
+        row.gap(6)
+        self._audio_reanalyze_btn = row.button(
+            "Re-analyze", self._reanalyze_audio, kind="quiet"
+        )
         au.set_visible(False)
         self._sync_audio_start()
+        self._sync_audio_backend_ui()
 
         ro = self._rec_opts = c1.section(top=10)
         row = ro.row(height=20)
@@ -1278,14 +1315,103 @@ class FaceCaptureWindow:
         if path and not self._closed:
             self._load_audio(path)
 
+    def _selected_audio_backend(self) -> str:
+        return "rhubarb" if "rhubarb" in self._audio_backend_var.get().casefold() else "biquad"
+
+    def _sync_audio_backend_ui(self) -> None:
+        is_rhubarb = self._selected_audio_backend() == "rhubarb"
+        state = "normal" if is_rhubarb else "disabled"
+        self._audio_transcript_entry.configure(state=state)
+        self._audio_reanalyze_btn.configure(
+            state="normal" if (self._audio_path is not None) else "disabled"
+        )
+
+    def _on_audio_backend_changed(self, _event=None) -> None:
+        self._sync_audio_backend_ui()
+        if self._selected_audio_backend() == "rhubarb":
+            found = al.find_rhubarb(self._rhubarb_path)
+            if found is not None:
+                self._rhubarb_path = found
+            else:
+                self._message_var.set("Rhubarb not found yet — click Locate Rhubarb… to pick rhubarb.exe.")
+                return
+        if self._audio_path is not None:
+            self._load_audio(self._audio_path)
+
+    def _browse_rhubarb(self) -> None:
+        from tkinter import filedialog
+
+        filetypes = (
+            ("Rhubarb CLI", "rhubarb.exe" if Path.cwd().drive else "rhubarb"),
+            ("All files", "*.*"),
+        )
+        try:
+            from .gui import _run_file_dialog
+            chosen = _run_file_dialog(
+                self.app, filedialog.askopenfilename, parent=self.win,
+                title="Locate MIT Rhubarb CLI executable", filetypes=filetypes,
+            )
+        except Exception:
+            chosen = filedialog.askopenfilename(
+                parent=self.win, title="Locate MIT Rhubarb CLI executable", filetypes=filetypes,
+            )
+        if not chosen or self._closed:
+            return
+        self._rhubarb_path = Path(chosen)
+        self._rhubarb_cues_cache = None
+        self._message_var.set(f"Rhubarb CLI set to {self._rhubarb_path.name}.")
+        if self._selected_audio_backend() == "rhubarb" and self._audio_path is not None:
+            self._load_audio(self._audio_path)
+
+    def _reanalyze_audio(self) -> None:
+        if self._audio_path is not None:
+            self._rhubarb_cues_cache = None
+            self._load_audio(self._audio_path)
+
     def _audio_settings_key(self) -> tuple:
         smooth = round(float(self._smooth_var.get()), 1)
         gain = round(float(self._gain_var.get()), 3)
-        return (smooth, gain, bool(self._audio_blinks_var.get()))
+        backend = self._selected_audio_backend()
+        rhubarb_str = str(self._rhubarb_path) if self._rhubarb_path else ""
+        transcript = self._audio_transcript_var.get().strip() if backend == "rhubarb" else ""
+        return (smooth, gain, bool(self._audio_blinks_var.get()), backend, rhubarb_str, transcript)
 
-    def _analyze_pcm(self, pcm: tuple[list[float], int], key: tuple) -> al.AudioLipSyncResult:
-        smooth, gain, blinks = key
+    def _analyze_pcm(
+        self,
+        pcm: tuple[list[float], int],
+        key: tuple,
+        *,
+        audio_path: Path | None = None,
+    ) -> al.AudioLipSyncResult:
+        smooth, gain, blinks, backend, rhubarb_str, transcript = key
         samples, rate = pcm
+        if backend == "rhubarb":
+            path = audio_path or self._audio_path
+            if path is None:
+                raise al.AudioLipSyncError("Choose an audio file first.")
+            cache_key = (str(path), rhubarb_str, transcript)
+            cached = self._rhubarb_cues_cache
+            if cached is not None and cached[0] == cache_key:
+                dur_s, cues = cached[1], cached[2]
+            else:
+                dur_s, cues = al.run_rhubarb_cues(
+                    path,
+                    rhubarb=rhubarb_str or None,
+                    transcript=transcript or None,
+                    samples=samples,
+                    sample_rate=rate,
+                    ffmpeg=self._configured_ffmpeg(),
+                )
+                self._rhubarb_cues_cache = (cache_key, dur_s, cues)
+            duration = max(dur_s, len(samples) / float(rate))
+            return al.analyze_rhubarb_cues(
+                cues, duration, rate, al.waveform_peaks(samples),
+                fps=30.0,
+                gain=gain,
+                smoothing=smooth / 100.0,
+                add_blinks=blinks,
+                add_head_emphasis=True,
+            )
         return al.analyze_samples(
             samples, rate,
             fps=30.0,
@@ -1322,7 +1448,7 @@ class FaceCaptureWindow:
                 pcm = al.load_audio_mono(p, ffmpeg=ffmpeg)
                 if not pcm[0]:
                     raise al.AudioLipSyncError(f"“{p.name}” contains no audio samples.")
-                result = self._analyze_pcm(pcm, key)
+                result = self._analyze_pcm(pcm, key, audio_path=p)
             except Exception as exc:
                 # Tk is only touched on the UI thread: _poll picks this up.
                 with self._audio_lock:
@@ -1367,9 +1493,15 @@ class FaceCaptureWindow:
         self._waveform.set_peaks(result.waveform_peaks)
         rate = result.sample_rate
         rate_text = f"{rate / 1000:.1f} kHz" if rate % 1000 else f"{rate // 1000} kHz"
-        self._audio_info_var.set(
-            f"{result.duration_s:.2f} s · {rate_text} · {result.frame_count} frames analyzed"
+        backend_note = (
+            f" · Rhubarb ({len(result.viseme_cues)} cues)"
+            if result.backend == "rhubarb"
+            else ""
         )
+        self._audio_info_var.set(
+            f"{result.duration_s:.2f} s · {rate_text} · {result.frame_count} frames analyzed{backend_note}"
+        )
+        self._sync_audio_backend_ui()
         if self._source_mode == "audio":
             self._pill.set("idle", "Audio ready")
             self._message_var.set(f"Loaded {self._audio_path.name}.")

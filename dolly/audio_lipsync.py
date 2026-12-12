@@ -25,16 +25,18 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass, field
+import json
 import math
 import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import wave
 
-from . import face_capture as fc, rig_pose
+from . import face_capture as fc, process_job, rig_pose
 
 WAV_SUFFIXES = (".wav", ".wave")
 DECODED_SUFFIXES = (".mp3", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".wma")
@@ -49,6 +51,34 @@ ANALYSIS_RATE = 16000
 WAVEFORM_BARS = 180
 MAX_DURATION_S = 15 * 60.0
 DECODE_TIMEOUT_S = 180.0
+RHUBARB_TIMEOUT_S = 180.0
+RHUBARB_MAX_OUTPUT_BYTES = 16 * 1024 * 1024
+BACKENDS = ("biquad", "rhubarb")
+RHUBARB_SHAPES = ("X", "A", "B", "C", "D", "E", "F", "G", "H")
+_RHUBARB_DIR_ENV = "DOLLY_RHUBARB"
+
+# Clean-room Preston Blair (A-H, X) viseme targets authored in Dolly's
+# rig_pose detail channel space (jaw/smile/brows/pucker/sneer/tongue/upper_lip/lower_lip).
+RHUBARB_VISEMES: dict[str, dict[str, float]] = {
+    "X": {"jaw": 0.0, "smile": 0.0, "pucker": 0.0, "sneer": 0.0, "tongue": 0.0,
+          "upper_lip": 0.0, "lower_lip": 0.0, "activity": 0.0},
+    "A": {"jaw": 0.0, "smile": -6.0, "pucker": 10.0, "sneer": 0.0, "tongue": 0.0,
+          "upper_lip": -45.0, "lower_lip": -35.0, "activity": 0.35},
+    "B": {"jaw": 22.0, "smile": 36.0, "pucker": -22.0, "sneer": 14.0, "tongue": 0.0,
+          "upper_lip": 12.0, "lower_lip": 18.0, "activity": 0.65},
+    "C": {"jaw": 58.0, "smile": 24.0, "pucker": -10.0, "sneer": 6.0, "tongue": 0.0,
+          "upper_lip": 18.0, "lower_lip": 32.0, "activity": 0.85},
+    "D": {"jaw": 92.0, "smile": 10.0, "pucker": -15.0, "sneer": 4.0, "tongue": 0.0,
+          "upper_lip": 22.0, "lower_lip": 45.0, "activity": 1.0},
+    "E": {"jaw": 48.0, "smile": -10.0, "pucker": 48.0, "sneer": 0.0, "tongue": 0.0,
+          "upper_lip": 10.0, "lower_lip": 24.0, "activity": 0.8},
+    "F": {"jaw": 20.0, "smile": -18.0, "pucker": 85.0, "sneer": 0.0, "tongue": 0.0,
+          "upper_lip": 8.0, "lower_lip": 14.0, "activity": 0.7},
+    "G": {"jaw": 16.0, "smile": 8.0, "pucker": 12.0, "sneer": 20.0, "tongue": 0.0,
+          "upper_lip": 30.0, "lower_lip": -55.0, "activity": 0.65},
+    "H": {"jaw": 42.0, "smile": 14.0, "pucker": -6.0, "sneer": 4.0, "tongue": 35.0,
+          "upper_lip": 15.0, "lower_lip": 20.0, "activity": 0.75},
+}
 
 # (low edge Hz, high edge Hz) of the three speech bands.
 _LOW_BAND = (150.0, 650.0)     # vowel openness (F1)
@@ -63,11 +93,21 @@ class AudioLipSyncError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class VisemeCue:
+    """One timed Preston Blair mouth shape (``A``-``H`` or ``X``)."""
+    start_s: float
+    end_s: float
+    value: str
+
+
+@dataclass(frozen=True)
 class AudioLipSyncResult:
     duration_s: float
     sample_rate: int
     waveform_peaks: tuple[float, ...]
     samples: list[tuple[float, _PatchT]] = field(default_factory=list)
+    backend: str = "biquad"
+    viseme_cues: tuple[VisemeCue, ...] = ()
 
     @property
     def frame_count(self) -> int:
@@ -481,6 +521,281 @@ def analyze_samples(
     )
 
 
+def find_rhubarb(configured: "str | Path | None" = None) -> "Path | None":
+    """Locate an opt-in MIT Rhubarb Lip Sync CLI executable, or None when absent."""
+    candidates: list[str | Path] = []
+    if configured:
+        candidates.append(configured)
+    env_path = os.environ.get(_RHUBARB_DIR_ENV)
+    if env_path:
+        candidates.append(env_path)
+    base = os.environ.get("LOCALAPPDATA")
+    exe_name = "rhubarb.exe" if os.name == "nt" else "rhubarb"
+    if base:
+        candidates.append(Path(base) / "DeadlockDolly" / "tools" / "rhubarb" / exe_name)
+    for raw in candidates:
+        candidate = Path(str(raw).strip().strip('"'))
+        if candidate.is_dir():
+            candidate = candidate / exe_name
+        if candidate.is_file():
+            return candidate
+    on_path = shutil.which("rhubarb")
+    return Path(on_path) if on_path else None
+
+
+def viseme_to_facs24(shape: str) -> dict[str, "float | tuple[float, float]"]:
+    """Map one Preston Blair viseme (``A``-``H``/``X``) onto Dolly's ``FACS_24`` weights."""
+    v = RHUBARB_VISEMES.get(str(shape or "X").upper(), RHUBARB_VISEMES["X"])
+    jaw = _clamp(v["jaw"] / 100.0, 0.0, 1.0)
+    smile = _clamp(v["smile"] / 100.0, 0.0, 1.0)
+    frown = _clamp(-v["smile"] / 100.0, 0.0, 1.0)
+    pucker = _clamp(v["pucker"] / 100.0, 0.0, 1.0)
+    stretch = _clamp(-v["pucker"] / 100.0, 0.0, 1.0)
+    sneer = _clamp(v["sneer"] / 100.0, 0.0, 1.0)
+    upper = v["upper_lip"] / 100.0
+    lower = v["lower_lip"] / 100.0
+    return {
+        "eyeClosedAndLidRaiser": (0.0, 0.0),
+        "eyeClosed": (0.0, 0.0),
+        "upperLidRaiser": (0.0, 0.0),
+        "innerBrowRaiser": (0.0, 0.0),
+        "outerBrowRaiser": (0.0, 0.0),
+        "browLowerer": (0.0, 0.0),
+        "innerBrowLowerer": (0.0, 0.0),
+        "squint": (0.0, 0.0),
+        "cheekRaiser": (smile * 0.35, smile * 0.35),
+        "lipCornerPuller": (smile, smile),
+        "lipCornerDepressor": (frown, frown),
+        "lipStretcher": (stretch, stretch),
+        "chinRaiser": (_clamp(-lower, 0.0, 1.0) * 0.7, _clamp(-lower, 0.0, 1.0) * 0.7),
+        "upperLipRaiser": (_clamp(upper, 0.0, 1.0), _clamp(upper, 0.0, 1.0)),
+        "noseWrinkler": (sneer, sneer),
+        "nostrilDilator": (sneer * 0.5, sneer * 0.5),
+        "lipPuckerer": (pucker, pucker),
+        "upperLipTightener": (_clamp(-upper, 0.0, 1.0), _clamp(-upper, 0.0, 1.0)),
+        "lowerLipTightener": (_clamp(-lower, 0.0, 1.0), _clamp(-lower, 0.0, 1.0)),
+        "upperLipForward": (pucker * 0.85, pucker * 0.85),
+        "lowerLipForward": (pucker * 0.75, pucker * 0.75),
+        "lowerLipDepressor": (_clamp(lower, 0.0, 1.0), _clamp(lower, 0.0, 1.0)),
+        "jawOpen": jaw,
+        "jawSuckAndThrust": _clamp(pucker * 0.25 - _clamp(-lower, 0.0, 1.0) * 0.2, -1.0, 1.0),
+    }
+
+
+def parse_rhubarb_json(raw_text: str) -> tuple[float, tuple[VisemeCue, ...]]:
+    """Parse and strictly validate Rhubarb ``-f json`` output."""
+    if not isinstance(raw_text, str) or len(raw_text.encode("utf-8")) > RHUBARB_MAX_OUTPUT_BYTES:
+        raise AudioLipSyncError("Rhubarb output is empty or exceeds the size limit.")
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise AudioLipSyncError(f"Rhubarb produced invalid JSON: {exc}") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("mouthCues"), list):
+        raise AudioLipSyncError("Rhubarb output is missing mouthCues.")
+
+    cues: list[VisemeCue] = []
+    for index, raw in enumerate(payload["mouthCues"]):
+        if not isinstance(raw, dict):
+            raise AudioLipSyncError(f"Rhubarb cue {index} is malformed.")
+        start = raw.get("start")
+        end = raw.get("end")
+        val = str(raw.get("value", "")).strip().upper()
+        if (isinstance(start, bool) or not isinstance(start, (int, float))
+                or isinstance(end, bool) or not isinstance(end, (int, float))
+                or not math.isfinite(start) or not math.isfinite(end)
+                or start < 0.0 or end < start):
+            raise AudioLipSyncError(f"Rhubarb cue {index} has invalid timestamps.")
+        if val not in RHUBARB_VISEMES:
+            val = "X"
+        cues.append(VisemeCue(start_s=round(float(start), 4), end_s=round(float(end), 4), value=val))
+
+    cues.sort(key=lambda c: (c.start_s, c.end_s))
+    meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    raw_dur = meta.get("duration")
+    if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and math.isfinite(raw_dur) and raw_dur >= 0:
+        duration_s = float(raw_dur)
+    else:
+        duration_s = cues[-1].end_s if cues else 0.0
+    if duration_s > MAX_DURATION_S:
+        raise AudioLipSyncError(f"Audio is longer than {int(MAX_DURATION_S // 60)} minutes.")
+    return round(duration_s, 4), tuple(cues)
+
+
+def _write_pcm16_wav(path: Path, samples: list[float], rate: int) -> None:
+    pcm = array("h", (int(round(_clamp(s, -1.0, 1.0) * 32767.0)) for s in samples))
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(rate))
+        wf.writeframes(pcm.tobytes())
+
+
+def run_rhubarb_cues(
+    audio_path: "str | Path",
+    *,
+    rhubarb: "str | Path | None" = None,
+    transcript: "str | None" = None,
+    samples: "list[float] | None" = None,
+    sample_rate: "int | None" = None,
+    ffmpeg: "str | Path | None" = None,
+    timeout: float = RHUBARB_TIMEOUT_S,
+) -> tuple[float, tuple[VisemeCue, ...]]:
+    """Execute opt-in MIT Rhubarb CLI inside a kill-on-close Job Object."""
+    exe = find_rhubarb(rhubarb)
+    if exe is None:
+        raise AudioLipSyncError(
+            "Rhubarb Lip Sync was not found.\n\n"
+            "Download the MIT Rhubarb release and select rhubarb.exe, set DOLLY_RHUBARB, "
+            "or place it in %LOCALAPPDATA%\\DeadlockDolly\\tools\\rhubarb\\rhubarb.exe."
+        )
+    src = Path(audio_path)
+    with tempfile.TemporaryDirectory(prefix="dolly-rhubarb-") as tmp:
+        tmp_dir = Path(tmp)
+        input_wav: Path
+        if samples is not None and sample_rate is not None:
+            input_wav = tmp_dir / "input.wav"
+            _write_pcm16_wav(input_wav, samples, sample_rate)
+        elif src.is_file() and src.suffix.lower() in (".wav", ".wave", ".ogg"):
+            input_wav = src
+        else:
+            pcm, rate = load_audio_mono(src, ffmpeg=ffmpeg)
+            input_wav = tmp_dir / "input.wav"
+            _write_pcm16_wav(input_wav, pcm, rate)
+
+        cmd = [str(exe), "-f", "json", "--extendedShapes", "GHX", "--machineReadable"]
+        clean_transcript = (transcript or "").strip()
+        if clean_transcript:
+            dialog_path = tmp_dir / "dialog.txt"
+            dialog_path.write_text(clean_transcript + "\n", encoding="utf-8")
+            cmd.extend(["--dialogFile", str(dialog_path)])
+        cmd.append(str(input_wav))
+
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        try:
+            proc = process_job.run_in_job(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=max(5.0, float(timeout)),
+                creationflags=flags,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise AudioLipSyncError("Rhubarb timed out analyzing this clip.") from exc
+        except OSError as exc:
+            raise AudioLipSyncError(f"Could not launch Rhubarb:\n{exc}") from exc
+
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip().splitlines()
+            tail = err[-1] if err else f"exit code {proc.returncode}"
+            raise AudioLipSyncError(f"Rhubarb failed to analyze “{src.name}”:\n{tail}")
+        return parse_rhubarb_json(proc.stdout or "")
+
+
+def analyze_rhubarb_cues(
+    cues: "tuple[VisemeCue, ...] | list[VisemeCue]",
+    duration_s: float,
+    sample_rate: int = ANALYSIS_RATE,
+    peaks: "tuple[float, ...] | None" = None,
+    *,
+    fps: float = 30.0,
+    gain: float = 1.0,
+    smoothing: float = 0.45,
+    add_blinks: bool = True,
+    add_head_emphasis: bool = True,
+) -> AudioLipSyncResult:
+    """Convert timed Preston Blair ``VisemeCue`` spans into smoothed ``rig_pose`` patches."""
+    if sample_rate <= 0:
+        raise AudioLipSyncError("Invalid sample rate.")
+    duration = max(0.0, float(duration_s))
+    fps = _clamp(float(fps), 5.0, 120.0)
+    g = _clamp(float(gain), 0.0, 2.5)
+    smooth = _clamp(float(smoothing), 0.0, 1.0)
+    ordered = tuple(sorted(cues, key=lambda c: (c.start_s, c.end_s)))
+    frame_count = int(math.floor(duration * fps)) + 1 if duration > 0.0 else 0
+
+    # Keep mouth transitions slightly snappier than biquad so bilabial A closures hit cleanly.
+    min_cutoff = 5.5 - smooth * 4.5
+    filters = {
+        key: fc.OneEuroFilter(min_cutoff=min_cutoff * scale, beta=0.35, d_cutoff=1.0)
+        for key, scale in (
+            ("jaw", 1.8), ("smile", 1.1), ("pucker", 1.2), ("sneer", 1.2),
+            ("tongue", 1.2), ("upper_lip", 1.4), ("lower_lip", 1.4),
+            ("brows", 0.6), ("squint", 0.7), ("pitch", 0.5), ("yaw", 0.35),
+        )
+    }
+    onsets = blink_times(duration) if add_blinks else []
+    slow = 0.0
+    slow_alpha = 1.0 - math.exp(-1.0 / (fps * 0.45))
+    phase = (duration * 7.31) % (2.0 * math.pi)
+    cue_idx = 0
+    out: list[tuple[float, _PatchT]] = []
+
+    for f in range(frame_count):
+        t = round(f / fps, 4)
+        while cue_idx < len(ordered) and ordered[cue_idx].end_s <= t + 1e-6:
+            cue_idx += 1
+        shape = "X"
+        if cue_idx < len(ordered) and ordered[cue_idx].start_s <= t + 1e-6:
+            shape = ordered[cue_idx].value
+        target = RHUBARB_VISEMES.get(shape, RHUBARB_VISEMES["X"])
+        act = target["activity"]
+        slow += slow_alpha * (act - slow)
+        stress = _clamp((act - slow) * 2.2, 0.0, 1.0) if act > 0.05 else 0.0
+
+        def sv(key: str, raw: float) -> float:
+            return filters[key].filter(raw, t)
+
+        jaw = sv("jaw", target["jaw"]) * g
+        smile = sv("smile", target["smile"]) * g
+        pucker = sv("pucker", target["pucker"]) * g
+        sneer = sv("sneer", target["sneer"]) * g
+        tongue = sv("tongue", target["tongue"]) * g
+        upper_lip = sv("upper_lip", target["upper_lip"]) * g
+        lower_lip = sv("lower_lip", target["lower_lip"]) * g
+        brows = sv("brows", stress * 28.0) * g
+        squint = sv("squint", stress * 16.0) * g
+
+        face = {
+            "jaw": _det("jaw", jaw),
+            "smile": _det("smile", smile),
+            "brows": _det("brows", brows),
+            "blink": _det("blink", _blink_value(t, onsets)),
+        }
+        expr = {
+            "pucker": _det("pucker", pucker),
+            "squint": _det("squint", squint),
+            "sneer": _det("sneer", sneer),
+            "tongue": _det("tongue", tongue),
+        }
+        face_lr = {
+            "upper_lip": _det("upper_lip", upper_lip),
+            "lower_lip": _det("lower_lip", lower_lip),
+        }
+        controls: dict[str, float] = {}
+        if add_head_emphasis:
+            head_act = _clamp(slow * 1.4, 0.0, 1.0)
+            pitch = sv("pitch", stress * 3.0 + head_act * 0.5)
+            yaw = sv("yaw", math.sin(2.0 * math.pi * t / 5.3 + phase) * 2.0 * head_act)
+            controls = {
+                "head_pitch": round(_clamp(pitch, *rig_pose.CONTROL_RANGES["head_pitch"]), 2),
+                "head_yaw": round(_clamp(yaw, *rig_pose.CONTROL_RANGES["head_yaw"]), 2),
+            }
+        out.append((t, {"controls": controls, "face": face, "face_expr": expr, "face_lr": face_lr}))
+
+    return AudioLipSyncResult(
+        duration_s=round(duration, 4),
+        sample_rate=int(sample_rate),
+        waveform_peaks=peaks if peaks is not None else tuple(0.0 for _ in range(WAVEFORM_BARS)),
+        samples=out,
+        backend="rhubarb",
+        viseme_cues=ordered,
+    )
+
+
 def analyze_audio_lipsync(
     path: "str | Path",
     *,
@@ -491,11 +806,28 @@ def analyze_audio_lipsync(
     gain: float = 1.0,
     smoothing: float = 0.45,
     ffmpeg: "str | Path | None" = None,
+    backend: str = "biquad",
+    rhubarb: "str | Path | None" = None,
+    transcript: "str | None" = None,
 ) -> AudioLipSyncResult:
-    """Read ``path`` and analyze it into a lip-sync take (see module docs)."""
+    """Read ``path`` and analyze it into a lip-sync take (``biquad`` or opt-in ``rhubarb``)."""
+    mode = str(backend or "biquad").strip().lower()
+    if mode not in BACKENDS:
+        raise AudioLipSyncError(f"Unsupported lip-sync backend: {backend!r}")
     samples, rate = load_audio_mono(path, ffmpeg=ffmpeg)
     if not samples:
         raise AudioLipSyncError(f"“{Path(path).name}” contains no audio samples.")
+    if mode == "rhubarb":
+        duration_s, cues = run_rhubarb_cues(
+            path, rhubarb=rhubarb, transcript=transcript,
+            samples=samples, sample_rate=rate, ffmpeg=ffmpeg,
+        )
+        duration = max(duration_s, len(samples) / float(rate))
+        return analyze_rhubarb_cues(
+            cues, duration, rate, waveform_peaks(samples),
+            fps=fps, gain=gain, smoothing=smoothing,
+            add_blinks=add_blinks, add_head_emphasis=add_head_emphasis,
+        )
     return analyze_samples(
         samples, rate, fps=fps, sensitivity=sensitivity, gain=gain, smoothing=smoothing,
         add_blinks=add_blinks, add_head_emphasis=add_head_emphasis,
@@ -504,11 +836,14 @@ def analyze_audio_lipsync(
 
 def route_patch(patch: _PatchT, *, drive_head: bool = True, drive_morphs: bool = True) -> _PatchT:
     """Drop the groups the Face Capture *Drive* checkboxes turned off."""
-    return {
+    out: _PatchT = {
         "controls": dict(patch.get("controls") or {}) if drive_head else {},
         "face": dict(patch.get("face") or {}) if drive_morphs else {},
         "face_expr": dict(patch.get("face_expr") or {}) if drive_morphs else {},
     }
+    if patch.get("face_lr") is not None:
+        out["face_lr"] = dict(patch.get("face_lr") or {}) if drive_morphs else {}
+    return out
 
 
 def write_audio_lipsync_to_timeline(
@@ -537,7 +872,10 @@ def write_audio_lipsync_to_timeline(
 
 
 __all__ = [
-    "AudioLipSyncError", "AudioLipSyncResult", "FILE_TYPES", "SUPPORTED_SUFFIXES",
-    "analyze_audio_lipsync", "analyze_samples", "blink_times", "find_ffmpeg", "load_audio_mono",
-    "route_patch", "waveform_peaks", "write_audio_lipsync_to_timeline",
+    "AudioLipSyncError", "AudioLipSyncResult", "BACKENDS", "FILE_TYPES",
+    "RHUBARB_SHAPES", "RHUBARB_VISEMES", "SUPPORTED_SUFFIXES", "VisemeCue",
+    "analyze_audio_lipsync", "analyze_rhubarb_cues", "analyze_samples", "blink_times",
+    "find_ffmpeg", "find_rhubarb", "load_audio_mono", "parse_rhubarb_json",
+    "route_patch", "run_rhubarb_cues", "viseme_to_facs24", "waveform_peaks",
+    "write_audio_lipsync_to_timeline",
 ]
