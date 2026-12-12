@@ -5,7 +5,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from .. import replay_fetch, ui_theme
+from .. import branding, replay_fetch, ui_theme
 from . import fonts
 from .chrome import style_title_bar
 from .scale import display_scale, px
@@ -30,7 +30,8 @@ def open_match_fetch_dialog(
     tokens = ui_theme.TOKENS
     dialog = tk.Toplevel(parent)
     style_title_bar(dialog)
-    dialog.title("Fetch Replay by Match ID")
+    branding.apply_window_icon(dialog)
+    dialog.title("Fetch replay")
     dialog.configure(bg=tokens["bg"])
     dialog.resizable(False, False)
     dialog.transient(parent)
@@ -58,39 +59,23 @@ def open_match_fetch_dialog(
     body.pack(fill="both", expand=True)
 
     tk.Label(
-        body, text="Fetch Replay by Match ID", bg=tokens["bg"], fg=tokens["text"],
-        font=fonts.font(dialog, "page_title"), anchor="w",
-    ).pack(fill="x", pady=dp((0, 15)))
+        body, text="Fetch replay", bg=tokens["bg"], fg=tokens["text"],
+        font=fonts.font(dialog, "page_title"), anchor="w", pady=dp(4),
+    ).pack(fill="x", pady=dp((0, 14)))
 
     card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=dp(20))
     card.pack(fill="both", expand=True)
     card.columnconfigure(0, weight=1)
 
-    tk.Label(
-        card, text="REPLAY FETCHER · LOCAL FIRST", bg=tokens["panel"], fg=tokens["muted"],
-        font=fonts.font(dialog, "small"), anchor="w",
+    ttk.Label(
+        card, text="Match ID", style="CardMuted.TLabel",
     ).grid(row=0, column=0, sticky="w")
-
-    ttk.Label(
-        card, text="Paste a Deadlock Match ID", style="CardTitle.TLabel",
-    ).grid(row=1, column=0, sticky="w", pady=dp((6, 8)))
-
-    ttk.Label(
-        card,
-        text=(
-            "Dolly checks your local replay folders first, then resolves the match "
-            "salt and extracts a read-only .dem ready for Replay Mode."
-        ),
-        style="Card.TLabel",
-        wraplength=wrap,
-        justify="left",
-    ).grid(row=2, column=0, sticky="w")
 
     match_id_var = tk.StringVar(dialog)
     entry_row = ttk.Frame(card, style="Card.TFrame")
-    entry_row.grid(row=3, column=0, sticky="ew", pady=dp((14, 0)))
+    entry_row.grid(row=1, column=0, sticky="ew", pady=dp((8, 0)))
     entry_row.columnconfigure(0, weight=1)
-    match_entry = ttk.Entry(entry_row, textvariable=match_id_var, style="Stage.Card.TEntry")
+    match_entry = ttk.Entry(entry_row, textvariable=match_id_var, width=38, style="Stage.Card.TEntry")
     match_entry.grid(row=0, column=0, sticky="ew")
 
     progress_frame = ttk.Frame(card, style="Card.TFrame")
@@ -110,13 +95,13 @@ def open_match_fetch_dialog(
     )
 
     actions = ttk.Frame(body)
-    actions.pack(fill="x", pady=dp((22, 0)))
+    actions.pack(fill="x", pady=dp((18, 0)))
     right_buttons = ttk.Frame(actions)
     right_buttons.pack(side="right")
 
     cancel_btn = ttk.Button(right_buttons, text="Cancel", style="TButton", command=close_dialog)
     cancel_btn.pack(side="left")
-    fetch_btn = ttk.Button(right_buttons, text="Fetch Replay", style="Primary.TButton")
+    fetch_btn = ttk.Button(right_buttons, text="Fetch", style="Primary.TButton")
     fetch_btn.pack(side="left", padx=dp((10, 0)))
 
     def _safe_after(callback) -> None:

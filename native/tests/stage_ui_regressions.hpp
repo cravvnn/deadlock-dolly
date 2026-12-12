@@ -500,6 +500,12 @@ static void stage_ui_captures(const char* output) {
         capture("stage_cinema_camera");
         activate(0, "Cinematography");
         activate(0, "Viewport guides");
+        activate(0, "Camera rig");
+        activate(0, "Orbit##cam-rig-3");
+        settle(4);
+        capture("stage_camera_rig");
+        activate(0, "Off##cam-rig-0");
+        activate(0, "Camera rig");
         settle(4);
 
         // Rack focus on Haze from the Effects drawer's Citadel DOF.

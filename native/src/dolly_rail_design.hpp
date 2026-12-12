@@ -824,7 +824,12 @@ struct RailDesignState {
     // Camera drawer disclosures (collapsed by default, so the drawer keeps its
     // height until one is opened) and the opacity Viewport guides remembers
     // while the guide is hidden.
-    bool viewport_guides = false, cinematography = false;
+    bool viewport_guides = false, cinematography = false, camera_rig = false;
+    int camera_rig_type = 0; // 0=Off, 1=Rail, 2=Crane, 3=Orbit, 4=Tripod
+    int camera_rig_ease = 1; // 0=Linear, 1=Ease In-Out, 2=Ease In, 3=Ease Out
+    double camera_rig_duration = 4.0, camera_rig_radius = 220.0;
+    double camera_rig_sweep = 360.0, camera_rig_lift = 0.0;
+    int camera_rig_samples = 24;
     std::uint32_t guide_opacity = 75;
     bool weather_timing = false, weather_haze = false, lens_detail = false; // Scene drawer disclosures
     // Look: Replay's closed Post-processing section and the Post-FX secondary disclosures.

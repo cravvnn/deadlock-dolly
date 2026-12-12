@@ -4696,24 +4696,25 @@ class DollyApp:
 
     def _open_camera_rigs(self):
         """Kara-styled desktop dialog for authoring and compiling physical camera rigs."""
-        from . import camera_rigs, editor_dispatch
+        from . import branding, camera_rigs, editor_dispatch
         if self.camera_rigs_dialog is not None and self.camera_rigs_dialog.winfo_exists():
             self.camera_rigs_dialog.lift()
             return
         dialog = tk.Toplevel(self.root)
         self.camera_rigs_dialog = dialog
         chrome.style_title_bar(dialog)
+        branding.apply_window_icon(dialog)
         dialog.title("Physical camera rigs")
         dialog.configure(bg=BG)
-        dialog.geometry(self._window_size(560, 520))
-        dialog.minsize(*self._window_dimensions(520, 460))
+        dialog.geometry(self._window_size(560, 480))
+        dialog.minsize(*self._window_dimensions(520, 440))
         dialog.transient(self.root)
         body = ttk.Frame(dialog, padding=self._px((24, 22, 24, 20)))
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)
         tk.Label(body, text="Physical camera rigs", bg=BG, fg=TEXT,
-                 font=fonts.font(dialog, "page_title"), anchor="w").grid(
-                     row=0, column=0, sticky="ew", pady=self._px((0, 15)))
+                 font=fonts.font(dialog, "page_title"), anchor="w", pady=self._px(4)).grid(
+                     row=0, column=0, sticky="ew", pady=self._px((0, 14)))
         card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=self._px(20))
         card.grid(row=1, column=0, sticky="ew")
         card.columnconfigure((0, 1), weight=1, uniform="rig_fields")
@@ -4823,12 +4824,14 @@ class DollyApp:
             except Exception as exc:
                 self.status_text.set(str(exc))
 
-        actions = ttk.Frame(card, style="Card.TFrame")
-        actions.grid(row=6, column=0, columnspan=2, sticky="w", pady=self._px((8, 0)))
-        ttk.Button(actions, text="Compile rig to keys", style="Card.TButton",
-                   command=_compile).pack(side="left", padx=self._px((0, 10)))
-        ttk.Button(actions, text="Close", style="Card.TButton",
+        actions = ttk.Frame(body)
+        actions.grid(row=2, column=0, sticky="ew", pady=self._px((18, 0)))
+        right_buttons = ttk.Frame(actions)
+        right_buttons.pack(side="right")
+        ttk.Button(right_buttons, text="Close", style="TButton",
                    command=dialog.destroy).pack(side="left")
+        ttk.Button(right_buttons, text="Compile rig to keys", style="Primary.TButton",
+                   command=_compile).pack(side="left", padx=self._px((10, 0)))
 
     def _open_coordinates(self):
         if self.coordinates_dialog is not None and self.coordinates_dialog.winfo_exists():

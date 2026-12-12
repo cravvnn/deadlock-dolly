@@ -8032,31 +8032,6 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
                     favorite ? kFxAmber : (star_hot ? t::text_primary : t::text_dim);
                 paint_star(ldl, star_centre, (star_hot ? 6.5f : 5.5f) * sc, t::U32(star_color),
                            favorite, sc);
-                // Cached 96x96 particle thumbnail (28x28 rounded Kara tile,
-                // with a category-tinted spark badge while warming).
-                const float thumb_sz = std::round(28 * sc);
-                const ImVec2 thumb_lo(std::round(lo.x + 34 * sc),
-                                      std::round(lo.y + (row_h - thumb_sz) * .5f));
-                const ImVec2 thumb_hi(thumb_lo.x + thumb_sz, thumb_lo.y + thumb_sz);
-                ID3D11ShaderResourceView* thumb =
-                    !b.dir.empty() && !row.thumb.empty()
-                        ? sc::textures::find(b.dir, row.thumb)
-                        : nullptr;
-                if (thumb) {
-                    ldl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb), thumb_lo, thumb_hi,
-                                         ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 5 * sc);
-                } else {
-                    const ImVec4 tint = fx_category_tint(row.category);
-                    ldl->AddRectFilled(thumb_lo, thumb_hi, t::U32(t::bg_field), 5 * sc);
-                    const ImVec2 tc((thumb_lo.x + thumb_hi.x) * .5f,
-                                    (thumb_lo.y + thumb_hi.y) * .5f);
-                    ldl->AddCircleFilled(tc, 7.5f * sc,
-                                         t::U32(ImVec4(tint.x, tint.y, tint.z, .26f)), 16);
-                    ldl->AddCircleFilled(tc, 3.6f * sc, t::U32(tint), 12);
-                    ldl->AddCircleFilled(tc, 1.5f * sc, t::U32(t::text_primary), 8);
-                }
-                ldl->AddRect(thumb_lo, thumb_hi,
-                             t::U32(hot ? kFxViolet : t::border_default), 5 * sc, 0, 1.0f * sc);
                 // The category tag, flush right.
                 const char* category = px::kCategories[row.category];
                 const float tag_w = (k::TextWidth(category, k::Role::Small) + 14) * sc;
@@ -8071,7 +8046,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
                              t::U32(t::text_muted));
                 // The name verbatim (no ## parsing), clipped before the tag.
                 const float font_px = ImGui::GetFontSize();
-                const float name_x = thumb_hi.x + 10 * sc;
+                const float name_x = lo.x + 36 * sc;
                 ldl->PushClipRect(ImVec2(name_x, lo.y),
                                   ImVec2(std::max(name_x, tag_lo.x - 8 * sc), hi.y), true);
                 ldl->AddText(ImVec2(name_x, lo.y + (row_h - font_px) * .5f),

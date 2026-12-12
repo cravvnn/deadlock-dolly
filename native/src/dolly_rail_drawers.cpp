@@ -4886,6 +4886,111 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
     }
 }
 
+// Camera drawer: collapsible Physical Camera Rig builder right under
+// Cinematography (collapsed by default so the drawer keeps its compact height).
+void draw_camera_rig(RailDesignState& d, const EditorSnapshot& snap, bool locked) {
+    static constexpr const char* kRigLabels[5] = {"Off", "Rail", "Crane", "Orbit", "Tripod"};
+    static constexpr const char* kEaseLabels[4] = {"Linear", "Ease in-out", "Ease in", "Ease out"};
+    char badge[40]{};
+    if (d.camera_rig_type > 0 && d.camera_rig_type < 5)
+        std::snprintf(badge, sizeof(badge), "%s \xC2\xB7 %.1f s", kRigLabels[d.camera_rig_type],
+                      d.camera_rig_duration);
+    else
+        std::snprintf(badge, sizeof(badge), "Off");
+    k::VGap(10);
+    k::BeginRow(18, 8);
+    k::Disclosure("Camera rig", &d.camera_rig);
+    const float badge_w = std::ceil(k::TextWidth(badge, k::Role::Small));
+    k::Spring(badge_w);
+    k::Text(badge, t::text_dim, k::Role::Small, 18, badge_w, k::Align::Right);
+    k::EndRow();
+    if (!d.camera_rig)
+        return;
+    k::VGap(10);
+    k::BeginRow(30, 6);
+    for (int kind = 0; kind < 5; ++kind) {
+        char id[36];
+        std::snprintf(id, sizeof(id), "%s##cam-rig-%d", kRigLabels[kind], kind);
+        if (k::Tab(id, d.camera_rig_type == kind, 70, locked))
+            d.camera_rig_type = kind;
+    }
+    k::EndRow();
+    if (d.camera_rig_type == 0)
+        return;
+    f::Greyed off(locked);
+    k::VGap(10);
+    k::BeginRow(30, 10);
+    k::Label("Ease", 90);
+    k::Dropdown("##cam-rig-ease", &d.camera_rig_ease, kEaseLabels, 4, 0, locked);
+    k::EndRow();
+    k::VGap(10);
+    const char* span_label = (d.camera_rig_type == 1) ? "Length"
+                           : (d.camera_rig_type == 2) ? "Boom"
+                                                      : "Radius";
+    const float col_w = std::floor((k::Avail() - 10.0f) * 0.5f);
+    k::BeginRow(30, 10);
+    {
+        auto& dur = d.number("##cam-rig-dur", d.camera_rig_duration);
+        const float lw = 60.0f;
+        k::Label("Duration", lw);
+        const auto e = f::DragField("##cam-rig-dur", &dur.value, 0.1, 0.1,
+                                    std::max(56.0f, col_w - lw - 6.0f), locked, 0.1);
+        dur.active = e.active;
+        if (e.released && !d.measuring)
+            d.camera_rig_duration = std::clamp(dur.value, 0.25, 120.0);
+    }
+    {
+        auto& rad = d.number("##cam-rig-rad", d.camera_rig_radius);
+        const float lw = 52.0f;
+        k::Label(span_label, lw);
+        const auto e = f::DragField("##cam-rig-rad", &rad.value, 5.0, 1.0,
+                                    std::max(56.0f, k::Avail() - lw - 6.0f), locked, 1.0);
+        rad.active = e.active;
+        if (e.released && !d.measuring)
+            d.camera_rig_radius = std::clamp(rad.value, 10.0, 5000.0);
+    }
+    k::EndRow();
+    k::VGap(8);
+    k::BeginRow(30, 10);
+    {
+        auto& swp = d.number("##cam-rig-sweep", d.camera_rig_sweep);
+        const float lw = 60.0f;
+        k::Label("Sweep", lw);
+        const auto e = f::DragField("##cam-rig-sweep", &swp.value, 5.0, 1.0,
+                                    std::max(56.0f, col_w - lw - 6.0f), locked, 1.0);
+        swp.active = e.active;
+        if (e.released && !d.measuring)
+            d.camera_rig_sweep = std::clamp(swp.value, -720.0, 720.0);
+    }
+    {
+        auto& lift = d.number("##cam-rig-lift", d.camera_rig_lift);
+        const float lw = 52.0f;
+        k::Label("Lift Z", lw);
+        const auto e = f::DragField("##cam-rig-lift", &lift.value, 4.0, 0.0,
+                                    std::max(56.0f, k::Avail() - lw - 6.0f), locked, 1.0);
+        lift.active = e.active;
+        if (e.released && !d.measuring)
+            d.camera_rig_lift = std::clamp(lift.value, -2000.0, 2000.0);
+    }
+    k::EndRow();
+    k::VGap(10);
+    k::BeginRow(30, 8);
+    const float reset_w = 78.0f;
+    if (k::Button("Reset##cam-rig-reset", reset_w, k::Btn::Secondary, locked) && !d.measuring) {
+        d.camera_rig_duration = 4.0;
+        d.camera_rig_radius = 220.0;
+        d.camera_rig_sweep = 360.0;
+        d.camera_rig_lift = 0.0;
+    }
+    if (k::Button("Build camera path##cam-rig-build", 0, k::Btn::Primary, locked || snap.playing) &&
+        !d.measuring) {
+        d.send(EditorAction::Capture);
+    }
+    k::ItemTooltip("Compile this rig into standard camera keyframes around the current view or "
+                   "Cinematography Look-At target.");
+    k::EndRow();
+}
+
 // Effects drawer, Citadel DOF: the rack-focus target right under Focus distance.
 void draw_focus_target(RailDesignState& d) {
     cinema::Settings c{};
@@ -5413,6 +5518,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 d.send(EditorAction::FramingGrid);
             k::EndRow();
             draw_camera_cinema(d, s, locked, sub == 1);
+            draw_camera_rig(d, s, locked);
             } // Guides
         }
         if (sub < 0)
