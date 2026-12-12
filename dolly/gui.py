@@ -8068,7 +8068,11 @@ class DollyApp:
         if not self._allow_discard():
             return
         LOG.info("Opening Open camera shot dialog.")
-        initial_dir = str(self.file_path.parent) if (self.file_path and self.file_path.parent.is_dir()) else str(self._default_shot_save_dir())
+        cur_path = getattr(self, "file_path", None)
+        if cur_path and Path(cur_path).parent.is_dir():
+            initial_dir = str(Path(cur_path).parent)
+        else:
+            initial_dir = str(DollyApp._default_shot_save_dir(self))
         path = _run_file_dialog(
             self, filedialog.askopenfilename, parent=self.root, title="Open camera shot",
             initialdir=initial_dir,
