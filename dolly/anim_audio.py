@@ -64,10 +64,12 @@ DEFAULT_BUS = "music"
 MAX_AUDIO_CLIPS = 64
 DUCK_RANGE_DB = (-24.0, -3.0)
 DUCK_DEFAULT_DB = -12.0
+DUCK_PRESETS_DB = (-6.0, -12.0, -18.0, -24.0)
 _CLIP_FIELDS = ("id", "path", "name", "bus", "start_s", "duration_s", "gain_db", "muted")
 _FIELDS = ("path", "name", "duration_s", "offset_s", "gain_db", "muted", "snap_beats",
            "include_in_export", "bpm", "beats", "markers", "waveform_peaks",
-           "bus", "clips", "export_stems", "auto_duck", "duck_amount_db")
+           "bus", "clips", "export_stems", "auto_duck", "duck_amount_db",
+           "bus_muted", "bus_solo")
 _FLAGS = ("muted", "snap_beats", "include_in_export")
 # Face detail values that read as expression (gaze and head follow do not).
 _FACE_ACTIVITY_SKIP = frozenset(("look_at", "head_follow", "eye_yaw", "eye_pitch", "preset"))
@@ -241,6 +243,18 @@ def validate(raw) -> dict | None:
         _clamped(raw.get("duck_amount_db", DUCK_DEFAULT_DB), *DUCK_RANGE_DB,
                  "Anim audio duck amount"), 1,
     ) + 0.0
+    raw_bus_muted = raw.get("bus_muted", [])
+    if raw_bus_muted is None:
+        raw_bus_muted = []
+    if not isinstance(raw_bus_muted, (list, tuple, set)):
+        raise ValueError("Anim audio bus_muted must be a list of bus names")
+    bus_muted = [b for b in AUDIO_BUSES if b in {_bus(x, "Bus mute") for x in raw_bus_muted}]
+    raw_bus_solo = raw.get("bus_solo", "")
+    if raw_bus_solo is None:
+        raw_bus_solo = ""
+    if not isinstance(raw_bus_solo, str):
+        raise ValueError("Anim audio bus_solo must be text")
+    bus_solo = _bus(raw_bus_solo, "Bus solo") if raw_bus_solo.strip() else ""
     duration = round(_clamped(raw.get("duration_s", 0.0), 0.0, DURATION_MAX, "Anim audio duration"), 4)
     bpm = _finite(raw.get("bpm", 0.0), "Anim audio BPM")
     bpm = round(min(BPM_RANGE[1], max(BPM_RANGE[0], bpm)), 2) if bpm > 0.0 else 0.0
@@ -272,6 +286,10 @@ def validate(raw) -> dict | None:
         result["auto_duck"] = True
     if duck_amount_db != DUCK_DEFAULT_DB:
         result["duck_amount_db"] = duck_amount_db
+    if bus_muted:
+        result["bus_muted"] = bus_muted
+    if bus_solo:
+        result["bus_solo"] = bus_solo
     return result
 
 
@@ -931,6 +949,61 @@ def set_duck_amount_db(track, duck_db: float) -> dict | None:
                     "duck_amount_db": _clamped(duck_db, *DUCK_RANGE_DB, "Duck amount")})
 
 
+def cycle_duck_amount_db(track) -> dict | None:
+    """Cycle auto-duck attenuation through ``-6 / -12 / -18 / -24 dB`` and enable ducking."""
+    value = _track(track)
+    cur = float(value.get("duck_amount_db", DUCK_DEFAULT_DB))
+    nxt = DUCK_PRESETS_DB[0]
+    for idx, preset in enumerate(DUCK_PRESETS_DB):
+        if abs(cur - preset) < 0.5:
+            nxt = DUCK_PRESETS_DB[(idx + 1) % len(DUCK_PRESETS_DB)]
+            break
+    return _finish({**value, "auto_duck": True, "duck_amount_db": nxt})
+
+
+def toggle_bus_mute(track, bus: str, muted: bool | None = None) -> dict | None:
+    """Toggle mute on one audio bus (``music``, ``voice``, or ``sfx``)."""
+    target = _bus(bus, "Bus mute")
+    value = _track(track)
+    cur = set(value.get("bus_muted", ()))
+    is_muted = target in cur
+    if target == "music" and value.get("bus", DEFAULT_BUS) == "music":
+        is_muted = is_muted or bool(value.get("muted", False))
+    want = (not is_muted) if muted is None else bool(muted)
+    if want:
+        cur.add(target)
+    else:
+        cur.discard(target)
+    updated = {**value, "bus_muted": [b for b in AUDIO_BUSES if b in cur]}
+    if target == "music" and value.get("bus", DEFAULT_BUS) == "music":
+        updated["muted"] = want
+    return _finish(updated)
+
+
+def toggle_bus_solo(track, bus: str) -> dict | None:
+    """Toggle solo on one audio bus (``music``, ``voice``, or ``sfx``)."""
+    target = _bus(bus, "Bus solo")
+    value = _track(track)
+    nxt = "" if value.get("bus_solo", "") == target else target
+    return _finish({**value, "bus_solo": nxt})
+
+
+def bus_effective_muted(track, bus: str) -> bool:
+    """True when ``bus`` is silenced either by explicit mute or another bus's solo."""
+    value = validate(track)
+    if not value:
+        return False
+    target = _bus(bus, "Bus")
+    solo = value.get("bus_solo", "")
+    if solo and solo != target:
+        return True
+    if target in value.get("bus_muted", ()):
+        return True
+    if target == "music" and value.get("bus", DEFAULT_BUS) == "music" and value.get("muted"):
+        return True
+    return False
+
+
 def add_clip(
     track,
     path: str | Path,
@@ -991,21 +1064,24 @@ def all_clips(track, *, include_muted: bool = False) -> list[dict]:
     if not value:
         return []
     out: list[dict] = []
-    if value["path"] and (include_muted or not value["muted"]):
+    primary_bus = value.get("bus", DEFAULT_BUS)
+    primary_silenced = value["muted"] or bus_effective_muted(value, primary_bus)
+    if value["path"] and (include_muted or not primary_silenced):
         out.append({
             "id": 0,
             "path": value["path"],
             "name": value["name"],
-            "bus": value.get("bus", DEFAULT_BUS),
+            "bus": primary_bus,
             "start_s": value["offset_s"],
             "duration_s": value["duration_s"],
             "gain_db": value["gain_db"],
-            "muted": value["muted"],
+            "muted": primary_silenced,
             "primary": True,
         })
     for clip in value.get("clips", ()):
-        if include_muted or not clip["muted"]:
-            out.append({**clip, "primary": False})
+        silenced = clip["muted"] or bus_effective_muted(value, clip["bus"])
+        if include_muted or not silenced:
+            out.append({**clip, "muted": silenced, "primary": False})
     return out
 
 
@@ -1473,13 +1549,13 @@ class AnimAudioPlayer:
 
 __all__ = [
     "AUDIO_BUSES", "AnimAudioError", "AnimAudioPlayer", "BUS_LABELS", "DEFAULT_BUS",
-    "DUCK_DEFAULT_DB", "DUCK_RANGE_DB", "MAX_AUDIO_CLIPS", "WinMMOutput",
+    "DUCK_DEFAULT_DB", "DUCK_PRESETS_DB", "DUCK_RANGE_DB", "MAX_AUDIO_CLIPS", "WinMMOutput",
     "add_clip", "add_marker", "all_clips", "analyze_anim_audio", "analyze_samples",
-    "beat_times_on_timeline", "clear_audio", "compute_face_activity_bars",
-    "compute_waveform_profile", "detect_beats", "energy_envelope", "export_ready",
+    "beat_times_on_timeline", "bus_effective_muted", "clear_audio", "compute_face_activity_bars",
+    "compute_waveform_profile", "cycle_duck_amount_db", "detect_beats", "energy_envelope", "export_ready",
     "has_multibus_features", "load_audio_playback", "load_track", "load_track_studio",
     "move_marker", "novelty_curve", "pick_onsets", "remove_clip", "remove_marker",
     "rename_marker", "set_bus", "set_duck_amount_db", "set_gain_db", "set_offset_s",
-    "shutdown_all_players", "snap_time", "toggle_auto_duck", "toggle_export",
-    "toggle_export_stems", "toggle_mute", "toggle_snap_beats", "update_clip", "validate",
+    "shutdown_all_players", "snap_time", "toggle_auto_duck", "toggle_bus_mute", "toggle_bus_solo",
+    "toggle_export", "toggle_export_stems", "toggle_mute", "toggle_snap_beats", "update_clip", "validate",
 ]

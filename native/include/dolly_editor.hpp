@@ -737,7 +737,12 @@ constexpr unsigned kAnimAudioImport = 0, kAnimAudioAddMarker = 1, kAnimAudioRemo
                    kAnimAudioToggleSnap = 3, kAnimAudioDetectBeats = 4, kAnimAudioSetGain = 5,
                    kAnimAudioToggleMute = 6, kAnimAudioToggleExport = 7, kAnimAudioClear = 8,
                    kAnimAudioPlayback = 9, kAnimAudioMoveMarker = 10,
-                   kAnimAudioRenameMarker = 11;
+                   kAnimAudioRenameMarker = 11, kAnimAudioToggleBusMute = 12,
+                   kAnimAudioToggleBusSolo = 13, kAnimAudioCycleDuck = 14,
+                   kAnimAudioToggleStems = 15, kAnimAudioScanSounds = 16,
+                   kAnimAudioDropSound = 17, kAnimAudioDropConvo = 18,
+                   kAnimAudioAuditionSound = 19, kAnimAudioRemoveClip = 20,
+                   kAnimAudioMoveClip = 21;
 // kAnimAudioRenameMarker: the label as four 48-bit chunks (6 bytes each, 24
 // bytes NUL-padded; DLYAUD01 keeps at most 23 so the label stays terminated).
 constexpr unsigned kAnimAudioRenameChunks = 4, kAnimAudioRenameChunkBytes = 6;
@@ -805,7 +810,7 @@ inline bool anim_audio_valid_request(double value, const double* pose) noexcept 
             return false;
     }
     const double op = pose[0];
-    if (op < 0 || op > kAnimAudioRenameMarker || op != double(unsigned(op)))
+    if (op < 0 || op > kAnimAudioMoveClip || op != double(unsigned(op)))
         return false;
     switch (unsigned(op)) {
     case kAnimAudioMoveMarker:
@@ -831,6 +836,27 @@ inline bool anim_audio_valid_request(double value, const double* pose) noexcept 
         return (pose[1] == 0 || pose[1] == 1) && pose[2] >= 0 && pose[2] <= kAnimAudioTimeLimit &&
                pose[3] >= 0 && pose[3] <= kAnimAudioTimeLimit && pose[4] >= 0 &&
                pose[4] <= kAnimAudioTimeLimit;
+    case kAnimAudioToggleBusMute:
+    case kAnimAudioToggleBusSolo:
+        return (pose[1] == 0 || pose[1] == 1 || pose[1] == 2);
+    case kAnimAudioCycleDuck:
+        return (pose[1] == 0 || pose[1] == 1);
+    case kAnimAudioDropSound:
+        return pose[1] >= 0 && pose[1] < 1000000 && pose[1] == double(unsigned(pose[1])) &&
+               pose[2] >= 0 && pose[2] <= kAnimAudioTimeLimit &&
+               (pose[3] == 0 || pose[3] == 1 || pose[3] == 2);
+    case kAnimAudioDropConvo:
+        return pose[1] >= 0 && pose[1] < 100000 && pose[1] == double(unsigned(pose[1])) &&
+               pose[2] >= 0 && pose[2] <= kAnimAudioTimeLimit &&
+               pose[3] >= 0 && pose[3] <= 5.0;
+    case kAnimAudioAuditionSound:
+        return pose[1] >= -1 && pose[1] < 1000000 && pose[1] == double(int(pose[1])) &&
+               pose[2] >= -1 && pose[2] < 100000 && pose[2] == double(int(pose[2]));
+    case kAnimAudioRemoveClip:
+        return pose[1] >= 1 && pose[1] <= 65535 && pose[1] == double(unsigned(pose[1]));
+    case kAnimAudioMoveClip:
+        return pose[1] >= 1 && pose[1] <= 65535 && pose[1] == double(unsigned(pose[1])) &&
+               pose[2] >= 0 && pose[2] <= kAnimAudioTimeLimit;
     default:
         return true;
     }
@@ -1485,6 +1511,88 @@ static_assert(kEditorAnimWaveOffset + sizeof(EditorAnimWaveConfig) <=
                   kEditorAnimWaveOffset + kEditorAnimWavePageBytes &&
                   kEditorAnimWaveOffset + sizeof(EditorAnimWaveConfig) <= kMappingBytes,
               "DLYWAV01 fits the Anim wave page");
+// Editor -> native multi-bus Anim audio stems (DLYBUS01, editor_wire.ANIM_BUS):
+// Voice and SFX clip pills, per-bus mute/solo flags, auto-ducking depth, and
+// desktop waveOut audition state. Sits in the unused tail of the 8 KiB Anim
+// waveform page after DLYTME01 (page + 5,824 .. + 8,056 <= 8,192), so
+// kMappingBytes does not change.
+constexpr std::size_t kEditorAnimBusPageOffset = 5824;
+constexpr std::size_t kEditorAnimBusOffset = kEditorAnimWaveOffset + kEditorAnimBusPageOffset;
+constexpr std::uint32_t kEditorAnimBusAbi = 1;
+constexpr std::size_t kAnimBusMaxClips = 36;
+constexpr std::size_t kAnimBusLabelBytes = 28;
+constexpr std::size_t kAnimBusPeaks = 16;
+constexpr std::size_t kAnimBusAuditionLabelBytes = 32;
+constexpr std::uint32_t kAnimBusAutoDuck = 1u, kAnimBusExportStems = 2u,
+                        kAnimBusMusicMuted = 4u, kAnimBusVoiceMuted = 8u,
+                        kAnimBusSfxMuted = 16u, kAnimBusMusicSolo = 32u,
+                        kAnimBusVoiceSolo = 64u, kAnimBusSfxSolo = 128u,
+                        kAnimBusAuditionPlaying = 256u;
+struct EditorAnimBusClip {
+    float start_s, duration_s, gain_db;
+    std::uint8_t bus;     // 0 = voice, 1 = sfx
+    std::uint8_t flags;   // 1 = clip muted
+    std::uint16_t clip_id;
+    char label[kAnimBusLabelBytes];
+    std::uint8_t peaks[kAnimBusPeaks];
+    bool is_voice() const noexcept { return bus == 0; }
+    bool is_sfx() const noexcept { return bus == 1; }
+    bool muted() const noexcept { return (flags & 1u) != 0; }
+};
+struct EditorAnimBusConfig {
+    char magic[8];  // "DLYBUS01"
+    std::uint32_t sequence, abi, flags, clip_count;
+    float duck_amount_db, audition_pos_s, audition_dur_s;
+    std::uint32_t audition_seq;
+    char audition_label[kAnimBusAuditionLabelBytes];
+    EditorAnimBusClip clips[kAnimBusMaxClips];
+    bool auto_duck() const noexcept { return (flags & kAnimBusAutoDuck) != 0; }
+    bool export_stems() const noexcept { return (flags & kAnimBusExportStems) != 0; }
+    bool music_muted() const noexcept { return (flags & kAnimBusMusicMuted) != 0; }
+    bool voice_muted() const noexcept { return (flags & kAnimBusVoiceMuted) != 0; }
+    bool sfx_muted() const noexcept { return (flags & kAnimBusSfxMuted) != 0; }
+    bool music_solo() const noexcept { return (flags & kAnimBusMusicSolo) != 0; }
+    bool voice_solo() const noexcept { return (flags & kAnimBusVoiceSolo) != 0; }
+    bool sfx_solo() const noexcept { return (flags & kAnimBusSfxSolo) != 0; }
+    bool any_solo() const noexcept {
+        return (flags & (kAnimBusMusicSolo | kAnimBusVoiceSolo | kAnimBusSfxSolo)) != 0;
+    }
+    bool bus_effective_muted(unsigned bus_id) const noexcept {
+        if (bus_id == 0)
+            return music_muted() || (any_solo() && !music_solo());
+        if (bus_id == 1)
+            return voice_muted() || (any_solo() && !voice_solo());
+        return sfx_muted() || (any_solo() && !sfx_solo());
+    }
+    bool audition_playing() const noexcept { return (flags & kAnimBusAuditionPlaying) != 0; }
+    unsigned voice_count() const noexcept {
+        unsigned n = 0;
+        for (unsigned i = 0; i < clip_count && i < kAnimBusMaxClips; ++i)
+            n += clips[i].is_voice() ? 1u : 0u;
+        return n;
+    }
+    unsigned sfx_count() const noexcept {
+        unsigned n = 0;
+        for (unsigned i = 0; i < clip_count && i < kAnimBusMaxClips; ++i)
+            n += clips[i].is_sfx() ? 1u : 0u;
+        return n;
+    }
+    void clamp_counts() noexcept {
+        if (clip_count > kAnimBusMaxClips)
+            clip_count = std::uint32_t(kAnimBusMaxClips);
+        audition_label[kAnimBusAuditionLabelBytes - 1] = 0;
+        for (auto& clip : clips)
+            clip.label[kAnimBusLabelBytes - 1] = 0;
+    }
+};
+static_assert(sizeof(EditorAnimBusClip) == 60, "Python Anim bus clip layout");
+static_assert(sizeof(EditorAnimBusConfig) == 2232, "Python Anim bus block layout");
+static_assert(offsetof(EditorAnimBusConfig, sequence) == 8, "Seqlocked bus layout");
+static_assert(kEditorAnimBusOffset == 2275008, "DLYBUS01 offset matches editor_wire.ANIM_BUS_OFFSET");
+static_assert(kEditorAnimBusOffset + sizeof(EditorAnimBusConfig) <=
+                  kEditorAnimWaveOffset + kEditorAnimWavePageBytes &&
+                  kEditorAnimBusOffset + sizeof(EditorAnimBusConfig) <= kMappingBytes,
+              "DLYBUS01 fits the Anim wave page tail");
 // Native -> editor object status, written after the config in the same page.
 // Reports that the runtime accepted the list and how many objects it holds.
 constexpr std::size_t kEditorObjectStatusOffset = kEditorObjectOffset + sizeof(EditorObjectConfig);
@@ -1797,6 +1905,9 @@ std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexce
 // The last accepted DLYWAV01 high-resolution waveform (null before the first
 // one, after an invalid block and once the session closes).
 std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept;
+// The last accepted DLYBUS01 multi-bus audio stems block (null before the first
+// one, after an invalid block and once the session closes).
+std::shared_ptr<const EditorAnimBusConfig> editor_anim_bus_snapshot() noexcept;
 // The last accepted DLYFXF01 live FX filter block (null before the first one,
 // after an invalid block and once the session closes).
 std::shared_ptr<const fx_filter::Snapshot> editor_fx_filter_snapshot() noexcept;

@@ -106,6 +106,8 @@ std::shared_ptr<const EditorAnimAudioConfig> gAnimAudioConfig;
 std::uint32_t gAnimAudioSequence = 0;
 std::shared_ptr<const EditorAnimWaveConfig> gAnimWaveConfig;
 std::uint32_t gAnimWaveSequence = 0;
+std::shared_ptr<const EditorAnimBusConfig> gAnimBusConfig;
+std::uint32_t gAnimBusSequence = 0;
 // DLYPER01: the Stage Collab room and peer presence page.
 std::shared_ptr<const CollabSnapshot> gCollabSnapshot;
 std::uint32_t gCollabSequence = 0;
@@ -1539,6 +1541,12 @@ std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexce
 }
 std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept {
     auto config = std::atomic_load(&gAnimWaveConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
+std::shared_ptr<const EditorAnimBusConfig> editor_anim_bus_snapshot() noexcept {
+    auto config = std::atomic_load(&gAnimBusConfig);
     if (!config || !gConnected.load())
         return {};
     return config;
@@ -3526,6 +3534,35 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYBUS01: multi-bus Anim audio stems (Voice/SFX clip pills,
+            // mute/solo, auto-duck, and audition status) in the wave page tail.
+            {
+                auto* bus_source = memory + kEditorAnimBusOffset;
+                auto* bus_sequence = reinterpret_cast<volatile LONG*>(bus_source + 8);
+                const LONG bus_first = InterlockedCompareExchange(bus_sequence, 0, 0);
+                if (!(bus_first & 1) && bus_first &&
+                    std::uint32_t(bus_first) != gAnimBusSequence) {
+                    try {
+                        auto bus_block = std::make_shared<EditorAnimBusConfig>();
+                        std::memcpy(bus_block.get(), bus_source, sizeof(EditorAnimBusConfig));
+                        MemoryBarrier();
+                        if (bus_first == InterlockedCompareExchange(bus_sequence, 0, 0)) {
+                            gAnimBusSequence = std::uint32_t(bus_first);
+                            if (std::memcmp(bus_block->magic, "DLYBUS01", 8) == 0 &&
+                                bus_block->abi == kEditorAnimBusAbi) {
+                                bus_block->clamp_counts();
+                                std::atomic_store(
+                                    &gAnimBusConfig,
+                                    std::shared_ptr<const EditorAnimBusConfig>(bus_block));
+                            } else {
+                                std::atomic_store(&gAnimBusConfig,
+                                                  std::shared_ptr<const EditorAnimBusConfig>{});
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             // DLYPER01: Stage Collab room state and up to eight peers in the
             // last appended page. A block that fails decode (wrong magic or
             // ABI, a bad row) clears the copy, so presence never shows stale.
@@ -3828,6 +3865,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gAnimAudioSequence = 0;
             std::atomic_store(&gAnimWaveConfig, std::shared_ptr<const EditorAnimWaveConfig>{});
             gAnimWaveSequence = 0;
+            std::atomic_store(&gAnimBusConfig, std::shared_ptr<const EditorAnimBusConfig>{});
+            gAnimBusSequence = 0;
             std::atomic_store(&gCollabSnapshot, std::shared_ptr<const CollabSnapshot>{});
             gCollabSequence = 0;
             std::atomic_store(&gFxFilterSnapshot, std::shared_ptr<const fx_filter::Snapshot>{});

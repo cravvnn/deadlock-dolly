@@ -652,7 +652,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         const float title_w = std::ceil(k::TextWidth("Library", k::Role::Title)) * s;
         const char* hint = swapping               ? "Pick the model to swap in"
                            : studio_library_open_ ? "Drag into world, or double-click"
-                                                  : "Heroes, props, lights";
+                                                  : "Heroes, props, lights, audio";
         const float hint_x = title_x + title_w + 9.0f * s;
         const float hint_room = (b.x - 38.0f * s - hint_x) / s;
         k::PaintText(dl, k::Role::Small, fit_text(hint, hint_room, k::Role::Small).c_str(),
@@ -669,7 +669,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         if (header.hovered)
             k::ShowTooltip(studio_library_open_
                                ? "Collapse the Library shelf."
-                               : "Open the Library: stock heroes, props, lights and plumes.");
+                               : "Open the Library: stock heroes, props, lights, voicelines and SFX.");
 
         if (studio_library_open_ && lib_h > lib_header + 24.0f * s) {
             hairline(dl, a.x + s, b.x - s, a.y + lib_header, s);

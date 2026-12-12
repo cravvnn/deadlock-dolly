@@ -1290,10 +1290,17 @@ private:
         bool cuts_expanded = false;
         int cut_cards_drawn = 0, cut_thumbs_drawn = 0;
         std::size_t cuts_seen = 0;
-        // Anim audio: the waveform drawer (Shift+M) and its Face bar, their
-        // eased 0..1 openness and the drawer height laid out this frame.
+        // Anim audio: the waveform drawer (Shift+M), multi-bus Voice/SFX lanes
+        // (collapsed to 0 px until the first clip lands), and Face bar.
         bool wave_open = false, face_bar_open = true;
-        float wave_anim = 0.0f, face_anim = 0.0f, drawer_h = 0.0f;
+        float wave_anim = 0.0f, voice_anim = 0.0f, sfx_anim = 0.0f, face_anim = 0.0f,
+              drawer_h = 0.0f;
+        unsigned bus_clips_seen = 0;
+        int bus_drag_clip_id = 0;
+        double bus_drag_start = 0.0, bus_drag_origin = 0.0;
+        bool bus_drag_moved = false;
+        int bus_menu_clip_id = 0;
+        char bus_menu_clip_label[32]{};
         bool audio_menu_open = false;
         // The M menu's Gain slider while it drags (one merged Undo step).
         float audio_gain_draft = 0.0f;
@@ -1305,7 +1312,7 @@ private:
         double audio_sync_loop_a = 0.0, audio_sync_loop_b = 0.0;
         bool audio_remote_seen = false;
         std::uint32_t audio_remote_seq = 0;
-        ImVec4 audio_button_rect{}, wave_rect{}, face_rect{};
+        ImVec4 audio_button_rect{}, wave_rect{}, voice_rect{}, sfx_rect{}, face_rect{};
         int beat_pins_drawn = 0, marker_flags_drawn = 0, beat_lines_drawn = 0;
         int wave_bars_drawn = 0, face_bars_drawn = 0;
         ImVec4 marker_rects[kAnimMarkerRects]{};

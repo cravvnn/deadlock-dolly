@@ -6256,7 +6256,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(15);
             k::BeginRow(30, 4);
             {
-                const float source_width = (k::Avail() - 8) / 3;
+                const float source_width = (k::Avail() - 12) / 4;
                 if (k::Tab("Props##sandbox-source", sandbox.source == 0, source_width) &&
                     sandbox.source != 0)
                     sandbox.source = 0;
@@ -6266,9 +6266,483 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (k::Tab("Lights##sandbox-source", sandbox.source == 1, source_width, swapping) &&
                     sandbox.source != 1)
                     sandbox.source = 1;
+                if (k::Tab("Audio##sandbox-source", sandbox.source == 3, source_width, swapping) &&
+                    sandbox.source != 3)
+                    sandbox.source = 3;
             }
             k::EndRow();
             k::VGap(10);
+            if (sandbox.source == 3 && !swapping) {
+                // Entry C: Unified + Library Audio tab (Convos / VO / Abilities / Weapons).
+                auto& sb = sandbox.sound;
+                const auto bus = editor_anim_bus_snapshot();
+                const double playhead_s = std::clamp(clip_popup_clock(), 0.0, kAnimAudioTimeLimit);
+                auto send_audio_op = [&](unsigned op, double a1 = 0.0, double a2 = 0.0,
+                                         double a3 = 0.0) {
+                    if (measuring)
+                        return;
+                    CameraPose p{};
+                    p[0] = double(op);
+                    p[1] = a1;
+                    p[2] = a2;
+                    p[3] = a3;
+                    d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+                };
+                // Lazy-load vpk_sounds.idx from the shared catalog cache dir; trigger a
+                // background Python scan once if the index hasn't been written yet.
+                const double now_t = ImGui::GetTime();
+                if (!measuring && (!sb.catalog.loaded || now_t - sb.last_poll > 1.0)) {
+                    if (!sb.catalog.loaded || now_t - sb.last_poll > 1.0) {
+                        sb.last_poll = now_t;
+                        const bool ok = sound_catalog::load_index(cache_dir, sb.catalog);
+                        if (!ok && !sb.scan_requested) {
+                            sb.scan_requested = true;
+                            send_audio_op(kAnimAudioScanSounds);
+                        }
+                    }
+                }
+                // Sub-tabs: Convos | VO | Abilities | Weapons
+                k::BeginRow(26, 4);
+                {
+                    constexpr const char* kSubTabs[]{"Convos", "VO", "Abilities", "Weapons"};
+                    const float sw = (k::Avail() - 12) / 4;
+                    for (int i = 0; i < 4; ++i) {
+                        char tid[32];
+                        std::snprintf(tid, sizeof(tid), "%s##sound-subtab", kSubTabs[i]);
+                        if (k::Tab(tid, sb.tab == i, sw) && sb.tab != i) {
+                            sb.tab = i;
+                            sb.selected_convo = -1;
+                        }
+                    }
+                }
+                k::EndRow();
+                k::VGap(8);
+                // Search + Hero filter row
+                k::BeginRow(30, 8);
+                {
+                    constexpr float hero_w = 128;
+                    k::InputField("##sound-search", sb.search, int(sizeof(sb.search)),
+                                  k::Avail() - hero_w - 8);
+                    if (!sb.search[0] && !ImGui::IsItemActive()) {
+                        auto* dl = ImGui::GetWindowDrawList();
+                        const ImVec2 min = ImGui::GetItemRectMin();
+                        k::PaintText(dl, k::Role::BodyMedium, "Search lines",
+                                     ImVec2(min.x + 13 * scale, min.y + 6 * scale), 18,
+                                     t::U32(t::text_dim));
+                    }
+                    k::Spring(hero_w);
+                    if (sb.catalog.loaded && !sb.catalog.hero_names.empty()) {
+                        if (sb.hero_idx < 0 || sb.hero_idx >= int(sb.catalog.hero_names.size()))
+                            sb.hero_idx = 0;
+                        std::vector<const char*> ptrs;
+                        ptrs.reserve(sb.catalog.hero_names.size());
+                        for (const auto& h : sb.catalog.hero_names)
+                            ptrs.push_back(h.c_str());
+                        const int picked = f::Combo(
+                            "##sound-hero", sb.hero_idx, ptrs.data(), int(ptrs.size()),
+                            ptrs[sb.hero_idx], hero_w, false);
+                        if (picked >= 0 && picked < int(ptrs.size()) && !measuring)
+                            sb.hero_idx = picked;
+                    } else {
+                        const char* dummy = "All heroes";
+                        f::Combo("##sound-hero", 0, &dummy, 1, dummy, hero_w, true);
+                    }
+                }
+                k::EndRow();
+                k::VGap(8);
+
+                if (!sb.catalog.loaded) {
+                    f::Wrapped("Indexing Deadlock stock voicelines and SFX from pak01_dir.vpk...",
+                               t::text_muted, k::Role::Small);
+                    k::VGap(8);
+                    if (k::Button("Refresh index##sound-rescan", k::HUG) && !measuring) {
+                        sb.scan_requested = true;
+                        send_audio_op(kAnimAudioScanSounds);
+                    }
+                } else {
+                    // Rebuild filtered indices only when query/tab/hero/catalog changes.
+                    char fkey[128];
+                    std::snprintf(fkey, sizeof(fkey), "%d|%d|%zu|%s", sb.tab, sb.hero_idx,
+                                  sb.catalog.rows.size(), sb.search);
+                    if (sb.filter_key != fkey) {
+                        sb.filter_key = fkey;
+                        sb.filtered_convos.clear();
+                        sb.filtered_rows.clear();
+                        const std::string hero_lo =
+                            (sb.hero_idx > 0 && sb.hero_idx < int(sb.catalog.hero_lowers.size()))
+                                ? sb.catalog.hero_lowers[sb.hero_idx]
+                                : std::string();
+                        const auto tokens = sound_catalog::split_query(sb.search);
+                        if (sb.tab == 0) {
+                            for (int i = 0; i < int(sb.catalog.conversations.size()); ++i) {
+                                const auto& c = sb.catalog.conversations[i];
+                                if (!hero_lo.empty() &&
+                                    std::find(c.hero_lowers.begin(), c.hero_lowers.end(), hero_lo) ==
+                                        c.hero_lowers.end())
+                                    continue;
+                                if (!tokens.empty() &&
+                                    !sound_catalog::matches_tokens(c.title_lower, tokens))
+                                    continue;
+                                sb.filtered_convos.push_back(i);
+                            }
+                        } else {
+                            const sound_catalog::Category want =
+                                sb.tab == 1   ? sound_catalog::Category::Voicelines
+                                : sb.tab == 2 ? sound_catalog::Category::Abilities
+                                              : sound_catalog::Category::Weapons;
+                            for (int i = 0; i < int(sb.catalog.rows.size()); ++i) {
+                                const auto& r = sb.catalog.rows[i];
+                                if (r.category != want)
+                                    continue;
+                                if (!hero_lo.empty() && r.hero_lower != hero_lo)
+                                    continue;
+                                if (!tokens.empty() &&
+                                    !sound_catalog::matches_tokens(r.name_lower, tokens) &&
+                                    !sound_catalog::matches_tokens(r.hero_lower, tokens))
+                                    continue;
+                                sb.filtered_rows.push_back(i);
+                            }
+                        }
+                    }
+
+                    // Drop-target status line: shows exact playhead drop time + count.
+                    {
+                        char meta[96];
+                        const char* target_bus = (sb.tab <= 1) ? "Voice" : "SFX";
+                        const std::size_t shown =
+                            sb.tab == 0 ? sb.filtered_convos.size() : sb.filtered_rows.size();
+                        std::snprintf(meta, sizeof(meta), "%zu %s  \xC2\xB7  + %.2f s (%s)",
+                                      shown, sb.tab == 0 ? "conversations" : "sounds",
+                                      playhead_s, target_bus);
+                        k::Text(meta, t::text_muted, k::Role::Small, 16, k::Avail());
+                    }
+                    k::VGap(6);
+
+                    // Dark recessed Kara list/script well (#070809, r 8)
+                    const float well_h = 264.0f;
+                    const ImVec2 well_min = ImGui::GetCursorScreenPos();
+                    const float well_w = k::Avail() * scale;
+                    const float well_px_h = well_h * scale;
+                    ImGui::GetWindowDrawList()->AddRectFilled(
+                        well_min, ImVec2(well_min.x + well_w, well_min.y + well_px_h),
+                        t::U32(t::bg_window), 8.0f * scale);
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+                    ImGui::BeginChild("##sound-well", ImVec2(well_w, well_px_h), false,
+                                      ImGuiWindowFlags_None);
+                    auto* dl = ImGui::GetWindowDrawList();
+
+                    auto mini_btn = [&](const char* id, const ImRect& r, bool accent,
+                                        bool is_play, const char* tip) -> bool {
+                        ImGui::SetCursorScreenPos(r.Min);
+                        ImGui::InvisibleButton(id, r.GetSize());
+                        const bool hov = ImGui::IsItemHovered();
+                        const bool clk = ImGui::IsItemClicked(0);
+                        const ImVec4 fill = accent ? (hov ? t::accent_hover : t::accent_default)
+                                                   : (hov ? t::button_hover : t::button_default);
+                        dl->AddRectFilled(r.Min, r.Max, t::U32(fill), 4.0f * scale);
+                        const ImVec2 c((r.Min.x + r.Max.x) * .5f, (r.Min.y + r.Max.y) * .5f);
+                        const ImU32 ink = t::U32(hov || accent ? t::text_primary : t::text_muted);
+                        if (is_play) {
+                            const float h = 4.2f * scale;
+                            const float w = 3.8f * scale;
+                            dl->AddTriangleFilled(ImVec2(c.x - w * .65f, c.y - h),
+                                                  ImVec2(c.x + w, c.y),
+                                                  ImVec2(c.x - w * .65f, c.y + h), ink);
+                        } else {
+                            const float a = 4.0f * scale;
+                            dl->AddLine(ImVec2(c.x - a, c.y), ImVec2(c.x + a, c.y), ink,
+                                        1.4f * scale);
+                            dl->AddLine(ImVec2(c.x, c.y - a), ImVec2(c.x, c.y + a), ink,
+                                        1.4f * scale);
+                        }
+                        if (hov && tip)
+                            k::ShowTooltip(tip);
+                        return clk && !measuring;
+                    };
+
+                    if (sb.tab == 0 && sb.selected_convo >= 0 &&
+                        sb.selected_convo < int(sb.catalog.conversations.size())) {
+                        // Inline conversation drill-down (voice-note turns inside the 378 px shelf)
+                        const auto& chain = sb.catalog.conversations[sb.selected_convo];
+                        const ImVec2 base = ImGui::GetCursorScreenPos();
+                        const float inner_w = ImGui::GetContentRegionAvail().x;
+                        const float pad = 8.0f * scale;
+                        // Top bar: Back + Play all + Add to Voice
+                        const float bh = 24.0f * scale;
+                        const ImRect back_r(ImVec2(base.x + pad, base.y + pad),
+                                            ImVec2(base.x + pad + 54 * scale, base.y + pad + bh));
+                        ImGui::SetCursorScreenPos(back_r.Min);
+                        ImGui::InvisibleButton("##convo-back", back_r.GetSize());
+                        const bool back_hov = ImGui::IsItemHovered();
+                        dl->AddRectFilled(back_r.Min, back_r.Max,
+                                          t::U32(back_hov ? t::button_hover : t::button_default),
+                                          4.0f * scale);
+                        k::PaintText(dl, k::Role::Small, "< Back",
+                                     ImVec2(back_r.Min.x + 8 * scale, back_r.Min.y + 5 * scale),
+                                     14, t::U32(t::text_primary));
+                        if (ImGui::IsItemClicked(0) && !measuring)
+                            sb.selected_convo = -1;
+
+                        const float add_w = 88.0f * scale;
+                        const float play_w = 58.0f * scale;
+                        const ImRect add_r(ImVec2(base.x + inner_w - pad - add_w, base.y + pad),
+                                           ImVec2(base.x + inner_w - pad, base.y + pad + bh));
+                        const ImRect play_r(ImVec2(add_r.Min.x - 4 * scale - play_w, base.y + pad),
+                                            ImVec2(add_r.Min.x - 4 * scale, base.y + pad + bh));
+
+                        ImGui::SetCursorScreenPos(play_r.Min);
+                        ImGui::InvisibleButton("##convo-play-all", play_r.GetSize());
+                        dl->AddRectFilled(play_r.Min, play_r.Max,
+                                          t::U32(ImGui::IsItemHovered() ? t::button_hover
+                                                                        : t::button_default),
+                                          4.0f * scale);
+                        k::PaintText(dl, k::Role::Small, "Play all",
+                                     ImVec2(play_r.Min.x + 10 * scale, play_r.Min.y + 5 * scale),
+                                     14, t::U32(t::text_primary));
+                        if (ImGui::IsItemClicked(0) && !measuring)
+                            send_audio_op(kAnimAudioAuditionSound, -1.0, double(chain.index));
+
+                        ImGui::SetCursorScreenPos(add_r.Min);
+                        ImGui::InvisibleButton("##convo-add-all", add_r.GetSize());
+                        dl->AddRectFilled(add_r.Min, add_r.Max,
+                                          t::U32(ImGui::IsItemHovered() ? t::accent_hover
+                                                                        : t::accent_default),
+                                          4.0f * scale);
+                        k::PaintText(dl, k::Role::Small, "Add to Voice",
+                                     ImVec2(add_r.Min.x + 10 * scale, add_r.Min.y + 5 * scale), 14,
+                                     t::U32(t::text_primary));
+                        if (ImGui::IsItemClicked(0) && !measuring)
+                            send_audio_op(kAnimAudioDropConvo, double(chain.index), playhead_s,
+                                          0.25);
+
+                        // Chain title
+                        const float title_y = base.y + pad + bh + 8 * scale;
+                        k::PaintText(dl, k::Role::BodyMedium,
+                                     sandbox_fit(chain.title, (inner_w - 2 * pad) / scale,
+                                                       k::Role::BodyMedium)
+                                         .c_str(),
+                                     ImVec2(base.x + pad, title_y), 18, t::U32(t::text_primary));
+                        dl->AddLine(ImVec2(base.x + pad, title_y + 21 * scale),
+                                    ImVec2(base.x + inner_w - pad, title_y + 21 * scale),
+                                    t::U32(t::border_soft), 1.0f);
+
+                        // Speaker turn bubbles
+                        float cy = title_y + 28 * scale;
+                        const std::string first_hero =
+                            chain.row_indices.empty()
+                                ? std::string()
+                                : sb.catalog.rows[chain.row_indices[0]].hero_key;
+                        for (int ti = 0; ti < int(chain.row_indices.size()); ++ti) {
+                            const auto& turn = sb.catalog.rows[chain.row_indices[ti]];
+                            const bool is_b = turn.hero_key != first_hero;
+                            const float row_h = 34.0f * scale;
+                            const ImVec2 bmin(base.x + pad + (is_b ? 18 * scale : 0.0f), cy);
+                            const ImVec2 bmax(base.x + inner_w - pad - (is_b ? 0.0f : 18 * scale),
+                                              cy + row_h);
+                            const ImVec4 bfill = is_b ? t::Rgb(0x121A2A) : t::bg_field;
+                            dl->AddRectFilled(bmin, bmax, t::U32(bfill), 6.0f * scale);
+                            char tlabel[64];
+                            std::snprintf(tlabel, sizeof(tlabel), "%s  %02d",
+                                          turn.hero_name.c_str(), turn.convo_turn);
+                            k::PaintText(dl, k::Role::Small, tlabel,
+                                         ImVec2(bmin.x + 10 * scale, bmin.y + 10 * scale), 14,
+                                         t::U32(t::text_primary));
+
+                            const float bsz = 22.0f * scale;
+                            const ImRect p_r(
+                                ImVec2(bmax.x - 6 * scale - bsz * 2 - 4 * scale, bmin.y + 6 * scale),
+                                ImVec2(bmax.x - 6 * scale - bsz - 4 * scale,
+                                       bmin.y + 6 * scale + bsz));
+                            const ImRect a_r(ImVec2(bmax.x - 6 * scale - bsz, bmin.y + 6 * scale),
+                                             ImVec2(bmax.x - 6 * scale, bmin.y + 6 * scale + bsz));
+                            ImGui::PushID(ti + 9000);
+                            if (mini_btn("##tplay", p_r, false, true, "Audition this turn"))
+                                send_audio_op(kAnimAudioAuditionSound, double(turn.id), -1.0);
+                            if (mini_btn("##tadd", a_r, false, false,
+                                         "Drop turn onto Voice lane at playhead"))
+                                send_audio_op(kAnimAudioDropSound, double(turn.id), playhead_s,
+                                              1.0);
+                            ImGui::PopID();
+                            cy += row_h + 6 * scale;
+                        }
+                        ImGui::SetCursorScreenPos(ImVec2(base.x, cy + 4 * scale));
+                        ImGui::Dummy(ImVec2(1, 1));
+                    } else if (sb.tab == 0) {
+                        // Virtualized Conversations list
+                        const float row_h = 36.0f * scale;
+                        const float inner_w = ImGui::GetContentRegionAvail().x;
+                        ImGuiListClipper clipper;
+                        clipper.Begin(int(sb.filtered_convos.size()), row_h);
+                        while (clipper.Step()) {
+                            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                                const auto& c = sb.catalog.conversations[sb.filtered_convos[i]];
+                                const ImVec2 rmin = ImGui::GetCursorScreenPos();
+                                const ImVec2 rmax(rmin.x + inner_w, rmin.y + row_h);
+                                ImGui::PushID(c.index);
+                                ImGui::InvisibleButton("##convo-row", ImVec2(inner_w, row_h));
+                                const bool hov = ImGui::IsItemHovered(
+                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                                const bool row_clicked = ImGui::IsItemClicked(0);
+                                if (hov) {
+                                    dl->AddRectFilled(
+                                        ImVec2(rmin.x + 4 * scale, rmin.y + 1 * scale),
+                                        ImVec2(rmax.x - 4 * scale, rmax.y - 1 * scale),
+                                        t::U32(t::bg_rail_hover), 4.0f * scale);
+                                } else if (i > 0) {
+                                    dl->AddLine(ImVec2(rmin.x + 8 * scale, rmin.y),
+                                                ImVec2(rmax.x - 8 * scale, rmin.y),
+                                                t::U32(t::border_soft), 1.0f);
+                                }
+                                const float text_max = (inner_w - 76 * scale) / scale;
+                                k::PaintText(
+                                    dl, k::Role::BodyMedium,
+                                    sandbox_fit(c.speakers, text_max, k::Role::BodyMedium)
+                                        .c_str(),
+                                    ImVec2(rmin.x + 10 * scale, rmin.y + 4 * scale), 16,
+                                    t::U32(t::text_primary));
+                                k::PaintText(dl, k::Role::Small, c.subtitle.c_str(),
+                                             ImVec2(rmin.x + 10 * scale, rmin.y + 19 * scale), 14,
+                                             t::U32(t::text_dim));
+                                if (hov) {
+                                    const float bsz = 22.0f * scale;
+                                    const ImRect a_r(
+                                        ImVec2(rmax.x - 10 * scale - bsz, rmin.y + 7 * scale),
+                                        ImVec2(rmax.x - 10 * scale, rmin.y + 7 * scale + bsz));
+                                    const ImRect p_r(
+                                        ImVec2(a_r.Min.x - 4 * scale - bsz, rmin.y + 7 * scale),
+                                        ImVec2(a_r.Min.x - 4 * scale, rmin.y + 7 * scale + bsz));
+                                    bool hit_btn = false;
+                                    if (mini_btn("##cplay", p_r, false, true,
+                                                 "Play full conversation")) {
+                                        send_audio_op(kAnimAudioAuditionSound, -1.0,
+                                                      double(c.index));
+                                        hit_btn = true;
+                                    }
+                                    if (mini_btn("##cadd", a_r, true, false,
+                                                 "Add all turns to Voice lane at playhead")) {
+                                        send_audio_op(kAnimAudioDropConvo, double(c.index),
+                                                      playhead_s, 0.25);
+                                        hit_btn = true;
+                                    }
+                                    if (row_clicked && !hit_btn && !measuring &&
+                                        !ImGui::IsMouseHoveringRect(p_r.Min, a_r.Max))
+                                        sb.selected_convo = c.index;
+                                } else {
+                                    char turns_s[24];
+                                    std::snprintf(turns_s, sizeof(turns_s), "%zu turns",
+                                                  c.row_indices.size());
+                                    const float tw = k::TextWidth(turns_s, k::Role::Small) * scale;
+                                    k::PaintText(
+                                        dl, k::Role::Small, turns_s,
+                                        ImVec2(rmax.x - 10 * scale - tw, rmin.y + 11 * scale), 14,
+                                        t::U32(t::text_muted));
+                                    if (row_clicked && !measuring)
+                                        sb.selected_convo = c.index;
+                                }
+                                ImGui::PopID();
+                            }
+                        }
+                    } else {
+                        // Virtualized VO / Abilities / Weapons rows
+                        const float row_h = 28.0f * scale;
+                        const float inner_w = ImGui::GetContentRegionAvail().x;
+                        const double bus_code = (sb.tab == 1) ? 1.0 : 2.0;
+                        ImGuiListClipper clipper;
+                        clipper.Begin(int(sb.filtered_rows.size()), row_h);
+                        while (clipper.Step()) {
+                            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                                const auto& r = sb.catalog.rows[sb.filtered_rows[i]];
+                                const ImVec2 rmin = ImGui::GetCursorScreenPos();
+                                const ImVec2 rmax(rmin.x + inner_w, rmin.y + row_h);
+                                ImGui::PushID(r.id + 50000);
+                                ImGui::InvisibleButton("##snd-row", ImVec2(inner_w, row_h));
+                                const bool hov = ImGui::IsItemHovered(
+                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                                if (hov) {
+                                    dl->AddRectFilled(
+                                        ImVec2(rmin.x + 4 * scale, rmin.y + 1 * scale),
+                                        ImVec2(rmax.x - 4 * scale, rmax.y - 1 * scale),
+                                        t::U32(t::bg_rail_hover), 4.0f * scale);
+                                } else if (i > 0) {
+                                    dl->AddLine(ImVec2(rmin.x + 8 * scale, rmin.y),
+                                                ImVec2(rmax.x - 8 * scale, rmin.y),
+                                                t::U32(t::border_soft), 1.0f);
+                                }
+                                const float text_max = (inner_w - 86 * scale) / scale;
+                                k::PaintText(
+                                    dl, k::Role::Small,
+                                    sandbox_fit(r.name, text_max, k::Role::Small).c_str(),
+                                    ImVec2(rmin.x + 10 * scale, rmin.y + 7 * scale), 14,
+                                    t::U32(t::text_primary));
+                                if (hov) {
+                                    const float bsz = 20.0f * scale;
+                                    const ImRect a_r(
+                                        ImVec2(rmax.x - 10 * scale - bsz, rmin.y + 4 * scale),
+                                        ImVec2(rmax.x - 10 * scale, rmin.y + 4 * scale + bsz));
+                                    const ImRect p_r(
+                                        ImVec2(a_r.Min.x - 4 * scale - bsz, rmin.y + 4 * scale),
+                                        ImVec2(a_r.Min.x - 4 * scale, rmin.y + 4 * scale + bsz));
+                                    if (mini_btn("##splay", p_r, false, true, "Audition sound"))
+                                        send_audio_op(kAnimAudioAuditionSound, double(r.id), -1.0);
+                                    if (mini_btn("##sadd", a_r, true, false,
+                                                 sb.tab == 1 ? "Add to Voice lane at playhead"
+                                                             : "Add to SFX lane at playhead"))
+                                        send_audio_op(kAnimAudioDropSound, double(r.id), playhead_s,
+                                                      bus_code);
+                                } else if (sb.hero_idx == 0) {
+                                    const float hw =
+                                        k::TextWidth(r.hero_name.c_str(), k::Role::Small) * scale;
+                                    k::PaintText(
+                                        dl, k::Role::Small, r.hero_name.c_str(),
+                                        ImVec2(rmax.x - 10 * scale - hw, rmin.y + 7 * scale), 14,
+                                        t::U32(t::text_dim));
+                                }
+                                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) &&
+                                    !measuring)
+                                    send_audio_op(kAnimAudioDropSound, double(r.id), playhead_s,
+                                                  bus_code);
+                                ImGui::PopID();
+                            }
+                        }
+                    }
+                    ImGui::EndChild();
+                    ImGui::PopStyleColor();
+                    // Compact bottom audition bar while desktop waveOut is playing
+                    if (bus && bus->audition_playing()) {
+                        k::VGap(6);
+                        const ImVec2 amin = ImGui::GetCursorScreenPos();
+                        const float aw = k::Avail() * scale;
+                        const float ah = 28.0f * scale;
+                        ImGui::GetWindowDrawList()->AddRectFilled(
+                            amin, ImVec2(amin.x + aw, amin.y + ah), t::U32(t::bg_field),
+                            6.0f * scale);
+                        char playing_s[64];
+                        std::snprintf(playing_s, sizeof(playing_s), "Playing: %s",
+                                      bus->audition_label[0] ? bus->audition_label : "Audio");
+                        k::PaintText(
+                            ImGui::GetWindowDrawList(), k::Role::Small,
+                            sandbox_fit(playing_s, (aw - 62 * scale) / scale, k::Role::Small)
+                                .c_str(),
+                            ImVec2(amin.x + 10 * scale, amin.y + 7 * scale), 14,
+                            t::U32(t::text_primary));
+                        const ImRect stop_r(ImVec2(amin.x + aw - 52 * scale, amin.y + 4 * scale),
+                                            ImVec2(amin.x + aw - 6 * scale, amin.y + ah - 4 * scale));
+                        ImGui::SetCursorScreenPos(stop_r.Min);
+                        ImGui::InvisibleButton("##sound-stop", stop_r.GetSize());
+                        ImGui::GetWindowDrawList()->AddRectFilled(
+                            stop_r.Min, stop_r.Max,
+                            t::U32(ImGui::IsItemHovered() ? t::button_hover : t::button_default),
+                            4.0f * scale);
+                        k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, "Stop",
+                                     ImVec2(stop_r.Min.x + 11 * scale, stop_r.Min.y + 3 * scale),
+                                     14, t::U32(t::text_primary));
+                        if (ImGui::IsItemClicked(0) && !measuring)
+                            send_audio_op(kAnimAudioAuditionSound, -1.0, -1.0);
+                        ImGui::SetCursorScreenPos(ImVec2(amin.x, amin.y + ah));
+                        ImGui::Dummy(ImVec2(1, 1));
+                    }
+                }
+            } else {
             // One row: search plus Kara's flat category dropdown (no tab wall).
             k::BeginRow(30, 8);
             {
@@ -6561,6 +7035,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(10);
                     k::Checkbox("Snap angle (15\xC2\xB0)##sandbox-snap", &sandbox.snap_angle);
                 }
+            }
             }
         } else if (sandbox.page == 2) {
             const float scale = k::Scale();

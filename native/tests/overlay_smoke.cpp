@@ -1120,6 +1120,10 @@ std::shared_ptr<const EditorAnimWaveConfig> anim_wave_stub;
 std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept {
     return anim_wave_stub;
 }
+std::shared_ptr<const EditorAnimBusConfig> anim_bus_stub;
+std::shared_ptr<const EditorAnimBusConfig> editor_anim_bus_snapshot() noexcept {
+    return anim_bus_stub;
+}
 // DLYPER01 Stage Collab presence (empty unless a test sets it).
 std::shared_ptr<const CollabSnapshot> collab_stub;
 std::shared_ptr<const CollabSnapshot> editor_collab_snapshot() noexcept {

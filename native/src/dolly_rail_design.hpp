@@ -5,6 +5,7 @@
 #include "dolly_rig_appearance.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_sandbox_catalog.hpp"
+#include "dolly_sound_catalog.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include <algorithm>
 #include <array>
@@ -98,10 +99,22 @@ struct SandboxUiState {
     bool mode_request_pending = false;
     double mode_request_until = 0;
     int mode_request = 0;
-    int source = 0; // 0 Props, 1 Lights, 2 Characters
+    int source = 0; // 0 Props, 1 Lights, 2 Characters, 3 Audio
     sandbox_catalog::Filter filter = sandbox_catalog::Filter::All;
     sandbox_catalog::CharFilter char_filter = sandbox_catalog::CharFilter::Heroes;
     char search[64]{};
+    struct SoundBrowserState {
+        sound_catalog::Catalog catalog;
+        int tab = 0;            // 0 Convos, 1 VO, 2 Abilities, 3 Weapons
+        int hero_idx = 0;       // 0 = All heroes
+        int selected_convo = -1;
+        char search[64]{};
+        bool scan_requested = false;
+        double last_poll = 0.0;
+        std::string filter_key;
+        std::vector<int> filtered_convos;
+        std::vector<int> filtered_rows;
+    } sound;
     int tool = 0;
     // Placement is presentation-local until an object is placed.
     bool ground = true;
