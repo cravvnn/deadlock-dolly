@@ -97,7 +97,8 @@ ATMO_FIELDS = {
 }
 _COLOR_FIELDS = ("fog_color", "sky_tint")
 # Anim timeline list -> key namespace.
-ANIM_LISTS = (("clips", "anim_strip"), ("poses", "anim_pose"), ("moves", "anim_move"), ("fx", "anim_fx"))
+ANIM_LISTS = (("clips", "anim_strip"), ("poses", "anim_pose"), ("moves", "anim_move"),
+              ("fx", "anim_fx"), ("constraints", "anim_con"))
 _ANIM_NAMESPACES = {ns: name for name, ns in ANIM_LISTS}
 _CAMERA_NAMESPACES = ("cam", "anim_cut")
 # Project fields one player's timeline holds (Anim timeline, shot cameras, cuts, cinema,
@@ -232,7 +233,7 @@ def _resolve_sky_path(remote: Any, current: str) -> str:
 
 def _anim_ident(name: str, item: Mapping, index: int) -> str:
     try:
-        if name == "fx":
+        if name in ("fx", "constraints"):
             return str(int(item["id"]))
         if name == "clips":
             return f"{int(item['uid'])}@{float(item['start_s']):.4f}"
@@ -260,7 +261,7 @@ def _anim_items(timeline) -> dict:
 
 def _anim_sort_key(name: str, item: Mapping):
     try:
-        if name == "fx":
+        if name in ("fx", "constraints"):
             return (int(item.get("id", 0)), 0.0)
         return (int(item.get("uid", 0)), float(item.get("start_s" if name == "clips" else "time_s", 0.0)))
     except (TypeError, ValueError):

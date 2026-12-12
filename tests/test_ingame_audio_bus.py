@@ -73,7 +73,7 @@ class TestAnimBusWire(unittest.TestCase):
     def test_dlybus01_layout_and_roundtrip(self):
         self.assertEqual(editor_wire.ANIM_BUS_OFFSET, 2275008)
         self.assertEqual(editor_wire.ANIM_BUS_BYTES, 2232)
-        self.assertEqual(native_bridge.MAPPING_BYTES, 2314240)
+        self.assertEqual(native_bridge.MAPPING_BYTES, 2330624)
 
         track = anim_audio.add_clip(None, "v1.wav", bus="voice", start_s=0.6, duration_s=2.3, name="Abrams 01")
         track = anim_audio.add_clip(track, "s1.wav", bus="sfx", start_s=2.0, duration_s=0.8, name="Siphon Life")

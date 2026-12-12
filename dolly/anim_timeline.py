@@ -51,7 +51,7 @@ import copy
 import math
 import struct
 
-from . import rig_pose, stage_fx
+from . import rig_pose, stage_constraints, stage_fx
 
 MAGIC = b"DLYANM01"
 # ABI 4: a key's easing word may carry Bezier handles (``EASING_BEZIER``). An
@@ -376,8 +376,10 @@ def validate(value, label: str = "Anim timeline") -> dict:
     if value is None or value == {}:
         return {}
     if not isinstance(value, dict) \
-            or set(value) - {"duration_s", "loop", "clips", "poses", "moves", "fx"}:
-        raise ValueError(f"{label} must hold only duration_s, loop, clips, poses, moves and fx")
+            or set(value) - {"duration_s", "loop", "clips", "poses", "moves", "fx", "constraints"}:
+        raise ValueError(
+            f"{label} must hold only duration_s, loop, clips, poses, moves, fx and constraints"
+        )
     duration = round(_ranged(value.get("duration_s", DURATION_DEFAULT), DURATION_MIN,
                              DURATION_MAX, f"{label} duration"), 4) + 0.0
     loop = _flag(value.get("loop"), True, f"{label} loop")
@@ -392,6 +394,9 @@ def validate(value, label: str = "Anim timeline") -> dict:
         lists[name] = [check(item, f"{label} {name[:-1]} {index}")
                        for index, item in enumerate(items)]
     lists["fx"] = stage_fx.validate(value.get("fx", []), f"{label} fx")
+    lists["constraints"] = stage_constraints.validate(
+        value.get("constraints", []), f"{label} constraints"
+    )
     _no_twins(lists["poses"], label)
     _no_twins(lists["moves"], label)
     if sum(rig_pose.row_count(key["pose"]) + ("cloth" in key)
@@ -400,7 +405,7 @@ def validate(value, label: str = "Anim timeline") -> dict:
     if not any(lists.values()):
         return {}
     result = {"duration_s": duration, "loop": loop}
-    for name in ("clips", "poses", "moves", "fx"):
+    for name in ("clips", "poses", "moves", "fx", "constraints"):
         if lists[name]:
             result[name] = lists[name]
     return result
@@ -451,6 +456,7 @@ def content_end(timeline) -> float:
         for key in timeline.get(name, ()):
             end = max(end, float(key["time_s"]))
     end = max(end, stage_fx.content_end(timeline.get("fx", ())))
+    end = max(end, stage_constraints.content_end(timeline.get("constraints", ())))
     return min(max(end, 0.0), duration)
 
 
@@ -522,6 +528,11 @@ def retime(timeline, factor) -> dict:
             result["fx"] = stage_fx.retime(result["fx"], factor)
         except ValueError as exc:
             raise ValueError(f"Retiming would break the animation timeline: {exc}") from exc
+    if result.get("constraints"):
+        try:
+            result["constraints"] = stage_constraints.retime(result["constraints"], factor)
+        except ValueError as exc:
+            raise ValueError(f"Retiming would break the animation timeline: {exc}") from exc
     try:
         return validate(result)
     except ValueError as exc:
@@ -539,6 +550,21 @@ def set_fx(timeline, cues) -> dict:
     else:
         result.pop("fx", None)
     end = stage_fx.content_end(cues)
+    if end > result["duration_s"]:
+        result["duration_s"] = max(DURATION_MIN,
+                                   min(DURATION_MAX, float(math.ceil(end - 1e-4))))
+    return _finish(result)
+
+
+def set_constraints(timeline, constraints) -> dict:
+    """The timeline with its Stage constraint list replaced."""
+    result = _base(timeline)
+    items = stage_constraints.validate(constraints)
+    if items:
+        result["constraints"] = items
+    else:
+        result.pop("constraints", None)
+    end = stage_constraints.content_end(items)
     if end > result["duration_s"]:
         result["duration_s"] = max(DURATION_MIN,
                                    min(DURATION_MAX, float(math.ceil(end - 1e-4))))
@@ -1178,6 +1204,8 @@ def prune(timeline, objects) -> dict:
             result[name] = [item for item in result[name] if item["uid"] in keep]
     if "fx" in result:
         result["fx"] = stage_fx.prune(result["fx"], uids, characters=characters)
+    if "constraints" in result:
+        result["constraints"] = stage_constraints.prune(result["constraints"], uids)
     return validate(result)
 
 

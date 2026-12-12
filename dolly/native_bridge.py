@@ -57,10 +57,10 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # page after the sandbox, the animation timeline (DLYANM01) a 64 KiB Anim
 # page after the rig page, the high-res waveform (DLYWAV01) an 8 KiB page
 # after that, Stage Collab presence (DLYPER01) a 4 KiB page, the live FX
-# filter (DLYFXF01) a 16 KiB page (whose unused tail holds DLYDWS01), and the
-# Stage FX multi-CP animation page (DLYFX002) a 16 KiB page last; no existing
-# offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384
+# filter (DLYFXF01) a 16 KiB page (whose unused tail holds DLYDWS01), the
+# Stage FX multi-CP animation page (DLYFX002) a 16 KiB page, and the Stage
+# Constraints page (DLYCON01) a 16 KiB page last; no existing offsets move.
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -1190,6 +1190,13 @@ class NativeBridge(MediaTransport):
             if len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES:
                 self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence",
                                     lambda odd: stage_fx.pack_cp(odd, cues))
+            # Keyframable Stage constraints ride in their own additive DLYCON01
+            # page strictly after DLYFX002.
+            from . import stage_constraints
+            constraints = (anim or {}).get("constraints", [])
+            if len(self._mapping) >= stage_constraints.OFFSET + stage_constraints.BLOCK_BYTES:
+                self._publish_block(stage_constraints.OFFSET, "_editor_stage_constraints_sequence",
+                                    lambda odd: stage_constraints.pack(odd, constraints))
             # The shot's cameras and cut strips (DLYCUT01) sit in the gap
             # between DLYANM01 and DLYFX001 of the same page. Remember the last
             # explicit project so callers that omit cameras= never wipe them.
@@ -1233,6 +1240,17 @@ class NativeBridge(MediaTransport):
             if len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES:
                 self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence",
                                     lambda odd: stage_fx.pack_cp(odd, cues))
+
+    def configure_stage_constraints(self, constraints):
+        """Optional Stage Constraints block (DLYCON01) in its additive 16 KiB
+        extension page strictly after DLYFX002."""
+        from . import stage_constraints
+        items = stage_constraints.validate(constraints)
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) >= stage_constraints.OFFSET + stage_constraints.BLOCK_BYTES:
+                self._publish_block(stage_constraints.OFFSET, "_editor_stage_constraints_sequence",
+                                    lambda odd: stage_constraints.pack(odd, items))
 
     def configure_anim_audio(self, values):
         """Optional Anim audio block (DLYAUD01) plus high-resolution waveform

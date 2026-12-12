@@ -2031,6 +2031,146 @@ def settle_actor_ragdoll(
     return result
 
 
+def _stage_base_transforms(app, time_s=None) -> dict:
+    """World ``(position, angles)`` of every placed Stage object at ``time_s``."""
+    from . import anim_timeline
+    timeline = _anim_of(app)
+    t = _anim_playhead(app) if time_s is None else float(time_s)
+    out = {}
+    for obj in getattr(app.project, "objects", None) or ():
+        uid = int(getattr(obj, "uid", 0) or 0)
+        if not uid:
+            continue
+        move = anim_timeline.evaluate_move(timeline, uid, t)
+        if move is not None:
+            pos = list(move["position"])
+            ang = list(move["angles"])
+        else:
+            raw_p = getattr(obj, "position", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)
+            raw_a = getattr(obj, "angles", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)
+            pos = [float(raw_p[0]), float(raw_p[1]), float(raw_p[2])]
+            ang = [float(raw_a[0]), float(raw_a[1]), float(raw_a[2])]
+        out[uid] = (pos, ang)
+    return out
+
+
+def add_stage_constraint(
+    app,
+    slave_uid,
+    target_uid,
+    *,
+    kind="parent",
+    target_anchor="origin",
+    target_bone="",
+    influence=1.0,
+    maintain_offset=True,
+    time_s=None,
+    anchor_resolver=None,
+    publish=None,
+):
+    """Add a keyframable Stage constraint as a single Undo-safe step."""
+    from . import anim_timeline, stage_constraints
+    timeline = _anim_of(app)
+    existing = timeline.get("constraints", [])
+    base = _stage_base_transforms(app, time_s=time_s) if maintain_offset else None
+    updated, created = stage_constraints.add_constraint(
+        existing,
+        slave_uid=int(slave_uid),
+        target_uid=int(target_uid),
+        kind=kind,
+        target_anchor=target_anchor,
+        target_bone=target_bone,
+        influence=influence,
+        maintain_offset=maintain_offset,
+        base_transforms=base,
+        anchor_resolver=anchor_resolver,
+    )
+    _anim_set(app, anim_timeline.set_constraints(timeline, updated))
+    pub = publish if callable(publish) else (lambda: None)
+    _scene_changed(app, pub, f"Added {kind} constraint #{created['id']} on object {slave_uid}.")
+    return created
+
+
+def handoff_stage_prop(
+    app,
+    prop_uid,
+    new_target_uid,
+    *,
+    time_s=None,
+    new_target_anchor="hand_r",
+    new_target_bone="",
+    kind="parent",
+    transition_s=0.0,
+    anchor_resolver=None,
+    publish=None,
+):
+    """1-Click Prop Hand-Off at ``time_s`` (or playhead) as a single Undo-safe step."""
+    from . import anim_timeline, stage_constraints
+    timeline = _anim_of(app)
+    t = _anim_playhead(app) if time_s is None else float(time_s)
+    base = _stage_base_transforms(app, time_s=t)
+    updated, created = stage_constraints.handoff_prop_constraint(
+        timeline.get("constraints", []),
+        prop_uid=int(prop_uid),
+        new_target_uid=int(new_target_uid),
+        time_s=t,
+        base_transforms=base,
+        new_target_anchor=new_target_anchor,
+        new_target_bone=new_target_bone,
+        kind=kind,
+        transition_s=transition_s,
+        anchor_resolver=anchor_resolver,
+    )
+    _anim_set(app, anim_timeline.set_constraints(timeline, updated))
+    pub = publish if callable(publish) else (lambda: None)
+    _scene_changed(app, pub, f"Handed off prop {prop_uid} to {new_target_uid} at {t:.2f} s.")
+    return created
+
+
+def bake_stage_constraints(
+    app,
+    slave_uid,
+    *,
+    t_start=0.0,
+    t_end=None,
+    fps=30.0,
+    remove_constraints=False,
+    easing="linear",
+    anchor_resolver=None,
+    publish=None,
+):
+    """Bake constrained transforms of ``slave_uid`` to standard Move keyframes
+    as a single Undo-safe step."""
+    from . import anim_timeline, stage_constraints
+    timeline = _anim_of(app)
+    duration, _ = anim_timeline.settings(timeline)
+    end_s = duration if t_end is None else float(t_end)
+    template = None
+    for obj in getattr(app.project, "objects", None) or ():
+        if int(getattr(obj, "uid", 0) or 0) == int(slave_uid):
+            template = anim_timeline.move_values(obj)
+            break
+    baked_tl, _updated_cons, keys_written = stage_constraints.bake_constraints_to_timeline(
+        timeline,
+        timeline.get("constraints", []),
+        slave_uid=int(slave_uid),
+        t_start=float(t_start),
+        t_end=end_s,
+        fps=float(fps),
+        base_transforms_fn=lambda ts: _stage_base_transforms(app, time_s=ts),
+        anchor_resolver=anchor_resolver,
+        remove_constraints=remove_constraints,
+        easing=easing,
+        object_template=template,
+    )
+    _anim_set(app, baked_tl)
+    pub = publish if callable(publish) else (lambda: None)
+    _scene_changed(
+        app, pub, f"Baked {keys_written} move keys for object {slave_uid} ({t_start:.2f}..{end_s:.2f} s)."
+    )
+    return keys_written
+
+
 def _scene_anim_timeline(app, event, publish):
     """Duration, playhead, loop and Auto-Key of the timeline. The playhead and
     Auto-Key are session state: published but never recorded in the shot
