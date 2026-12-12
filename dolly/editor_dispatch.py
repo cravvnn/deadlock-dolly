@@ -1954,6 +1954,83 @@ def stop_and_bake_hero_take(app, *, publish=None, cancel=False, available_clips=
     return summary
 
 
+def settle_actor_ragdoll(
+    app,
+    actor_uid=None,
+    *,
+    time_s=None,
+    surface=None,
+    impulse=(0.0, 0.0, 0.0),
+    angular_velocity=(0.0, 0.0, 0.0),
+    config=None,
+    easing=None,
+    publish=None,
+    apply_to_actor=True,
+    write_move_key=True,
+):
+    """Run deterministic capsule-chain ragdoll settle on a Stage hero actor and
+    commit the settled Pose + Move keyframes as a single Undo-safe step."""
+    from . import anim_timeline, object_picker as picks, ragdoll_settle
+    uid, _model_hint, label = _selected_hero_actor(app, actor_uid)
+    objects = list(getattr(app.project, "objects", None) or ())
+    actor_index = -1
+    actor_obj = None
+    for idx, obj in enumerate(objects):
+        if int(getattr(obj, "uid", 0) or 0) == uid:
+            actor_index = idx
+            actor_obj = obj
+            break
+    if actor_obj is None or actor_index < 0:
+        raise ValueError("Selected actor is no longer in the Stage scene.")
+
+    target_time = _anim_playhead(app) if time_s is None else float(time_s)
+    pos = getattr(actor_obj, "position", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)
+    angles = getattr(actor_obj, "angles", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)
+    origin = (float(pos[0]), float(pos[1]), float(pos[2]))
+    yaw = float(angles[1]) if len(angles) >= 2 else 0.0
+    scale = float(getattr(actor_obj, "scale", 1.0) or 1.0)
+    visible = bool(getattr(actor_obj, "visible", True))
+    base_pose = _shown_rig_pose(app, actor_obj, target_time)
+    key_easing = anim_timeline.DEFAULT_EASING if easing is None else easing
+
+    updated_timeline, result = ragdoll_settle.settle_ragdoll_to_timeline(
+        _anim_of(app),
+        uid,
+        target_time,
+        origin,
+        yaw=yaw,
+        surface=surface,
+        impulse=impulse,
+        angular_velocity=angular_velocity,
+        config=config,
+        easing=key_easing,
+        base_pose=base_pose,
+        actor_scale=scale,
+        actor_visible=visible,
+        write_move_key=write_move_key,
+    )
+
+    candidate = app.project
+    if apply_to_actor:
+        if getattr(actor_obj, "is_character", False):
+            candidate = picks.set_rig_pose(candidate, actor_index, result.rig_pose_patch)
+        if write_move_key:
+            candidate = picks.set_transform(
+                candidate,
+                actor_index,
+                position=list(result.root_position),
+                angles=[0.0, result.root_yaw, 0.0],
+                scale=scale,
+            )
+    app.project = replace(candidate, anim_timeline=updated_timeline)
+    pub = publish if callable(publish) else (lambda: None)
+    state_word = "settled" if result.settled else "captured"
+    msg = (f"Ragdoll {state_word} for {label} at {target_time:.2f} s "
+           f"({result.steps_run} steps, KE {result.final_kinetic_energy:.1f}).")
+    _scene_changed(app, pub, msg)
+    return result
+
+
 def _scene_anim_timeline(app, event, publish):
     """Duration, playhead, loop and Auto-Key of the timeline. The playhead and
     Auto-Key are session state: published but never recorded in the shot
