@@ -93,7 +93,11 @@ SPEED_BLEND_FORMAT_VERSION = 26
 # Written only while a shot holds at least one rig, so every other shot keeps
 # its older version and exact bytes.
 CAMERA_RIG_FORMAT_VERSION = 27
-LATEST_FORMAT_VERSION = CAMERA_RIG_FORMAT_VERSION
+# Replay-to-Stage frozen moment provenance (Project.replay_moment,
+# dolly.replay_to_stage). Written only when present, so every other shot keeps
+# its older version and exact bytes.
+REPLAY_MOMENT_FORMAT_VERSION = 28
+LATEST_FORMAT_VERSION = REPLAY_MOMENT_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -1098,6 +1102,8 @@ class Project:
     speed_keys: list[SpeedKey] = field(default_factory=list)
     # Parametric physical camera rigs (dolly.camera_rigs); [] keeps the saved file unchanged.
     camera_rigs: list[camera_rigs.CameraRig] = field(default_factory=list)
+    # Replay-to-Stage frozen moment provenance (dolly.replay_to_stage); None keeps the saved file unchanged.
+    replay_moment: dict[str, Any] | None = None
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -1186,6 +1192,9 @@ class Project:
         self._validate_cameras()
         _validate_speed_keys(self.speed_keys)
         self._validate_camera_rigs()
+        if self.replay_moment is not None:
+            from .replay_to_stage import validate_replay_moment_metadata
+            validate_replay_moment_metadata(self.replay_moment)
 
     def _validate_camera_rigs(self) -> None:
         if not isinstance(self.camera_rigs, list) or len(self.camera_rigs) > camera_rigs.MAX_CAMERA_RIGS:
@@ -1964,6 +1973,13 @@ class Project:
         if rigs_used:
             version = CAMERA_RIG_FORMAT_VERSION
             particles_used = True
+        replay_moment_data = None
+        if self.replay_moment is not None:
+            from .replay_to_stage import validate_replay_moment_metadata
+            replay_moment_data = validate_replay_moment_metadata(self.replay_moment)
+        if replay_moment_data:
+            version = REPLAY_MOMENT_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1989,6 +2005,7 @@ class Project:
                if self.speed_keys else {}),
             **({"camera_rigs": [camera_rigs.rig_to_dict(rig) for rig in self.camera_rigs]}
                if rigs_used else {}),
+            **({"replay_moment": replay_moment_data} if replay_moment_data else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -2067,6 +2084,8 @@ class Project:
             allowed += ("speed_keys",)
         if version >= CAMERA_RIG_FORMAT_VERSION:
             allowed += ("camera_rigs",)
+        if version >= REPLAY_MOMENT_FORMAT_VERSION:
+            allowed += ("replay_moment",)
         _members(obj, allowed, "project")
         keyframes = _parse_keyframes(obj.get("keyframes", []), version)
         tracks: list[CvarTrack] = []
@@ -2126,6 +2145,9 @@ class Project:
             camera_rigs.rig_from_dict(raw)
             for raw in _array(obj.get("camera_rigs", []), "Camera rigs")
         ]
+        if "replay_moment" in obj and obj["replay_moment"] is not None:
+            from .replay_to_stage import validate_replay_moment_metadata
+            project.replay_moment = validate_replay_moment_metadata(obj["replay_moment"])
         active = obj.get("active_camera", 0)
         if cameras or cuts or "active_camera" in obj:
             project.cameras = cameras

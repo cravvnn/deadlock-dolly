@@ -7416,6 +7416,64 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._message("Diagnostics exported to " + str(destination))
         return destination
 
+    def freeze_replay_moment_to_stage(
+        self,
+        *,
+        destination=None,
+        base_root=None,
+        save=True,
+        project_name=None,
+        stage_map=None,
+        include_dead=False,
+        hold_duration_s=5.0,
+        status=None,
+        roster=None,
+    ):
+        """Snapshot the active replay moment into an editable Stage Project (L2-01).
+
+        Reads only existing native bridge status and player roster state (zero
+        new engine hooks, zero ``.dem`` mutation) and returns
+        ``(project, saved_path)``.
+        """
+        from . import replay_to_stage
+
+        if status is None:
+            bridge = self._native_bridge()
+            if bridge is None:
+                raise RuntimeError(
+                    "Freeze Moment to Stage requires an active Native replay session."
+                )
+            status = bridge.status()
+            if roster is None:
+                try:
+                    roster = bridge.editor_roster()
+                except Exception:  # noqa: BLE001 - roster may be unavailable before match start
+                    roster = None
+
+        demo_path = str(self._demo) if getattr(self, "_demo", None) else ""
+        snapshot = replay_to_stage.snapshot_from_bridge_status(
+            status,
+            roster=roster,
+            demo_path=demo_path,
+            include_dead=include_dead,
+        )
+        project = replay_to_stage.build_stage_project_from_moment(
+            snapshot,
+            project_name=project_name,
+            stage_map=stage_map,
+            include_dead=include_dead,
+            hold_duration_s=hold_duration_s,
+        )
+        saved_path = None
+        if destination is not None:
+            saved_path = Path(destination)
+            project.save(saved_path)
+        elif save:
+            saved_path = replay_to_stage.save_stage_moment_project(
+                project, base_root=base_root
+            )
+        return project, saved_path
+
     def close(self):
         try:
             self.disconnect()
