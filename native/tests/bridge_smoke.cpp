@@ -4089,8 +4089,8 @@ void anim_wave_wire_checks() {
     // DLYWAV01: the appended 8 KiB high-resolution Anim waveform page sits
     // right after the Anim page; the Collab and FX filter pages follow it.
     static_assert(kEditorAnimWaveOffset == 2269184 && kEditorCollabOffset == 2277376 &&
-                      kEditorFxFilterOffset == 2281472 && kMappingBytes == 2297856 &&
-                      kEditorDemoWorkspaceOffset == 2294784,
+                      kEditorFxFilterOffset == 2281472 && kEditorStageFxCpOffset == 2297856 &&
+                      kMappingBytes == 2314240 && kEditorDemoWorkspaceOffset == 2294784,
                   "DLYWAV01 page offset and mapping size");
     static_assert(kEditorAnimAudioOffset == kEditorSceneSandboxOffset + 29184 &&
                       sizeof(EditorAnimAudioConfig) == 3312,

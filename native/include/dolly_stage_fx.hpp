@@ -257,6 +257,8 @@ std::string display_name(const char* path);
 // (value 0); unused values 0).
 inline constexpr std::uint32_t kEditMove = 0, kEditDelete = 1, kEditRetarget = 2;
 inline constexpr std::uint32_t kEditPlace = 3, kEditClipFx = 4, kEditMuzzle = 5;
+inline constexpr std::uint32_t kEditCpKey = 6, kEditCpTrack = 7;
+inline constexpr std::uint32_t kCpTrackSet = 0, kCpTrackDeleteKey = 1, kCpTrackClear = 2;
 inline constexpr std::uint32_t kPlaceOffset = 0, kPlaceAngles = 1, kPlaceReset = 2;
 // The Anim timeline's strip cap (anim_timeline.MAX_STRIPS).
 inline constexpr std::uint32_t kClipStripMax = 64;
@@ -264,6 +266,101 @@ inline constexpr std::uint32_t kTrackMax = 7;
 inline constexpr std::uint32_t kCueTrackShift = 8;
 inline constexpr std::uint32_t kCueTrackMask = 0x700u;
 bool valid_action(unsigned kind, double value, const double pose[7]) noexcept;
+
+// ----- DLYFX002 Multi-CP Animation Tracks (CP0-CP3) --------------------------------
+// Additive shared-memory extension page appended after kEditorFxFilterOffset +
+// kEditorFxFilterPageBytes (2,297,856). Keeps every DLYFX001 offset invariant.
+inline constexpr char kCpWireMagic[8] = {'D', 'L', 'Y', 'F', 'X', '0', '0', '2'};
+inline constexpr std::uint32_t kCpWireAbi = 1;
+inline constexpr std::uint32_t kCpCount = 4;
+inline constexpr std::size_t kMaxCpTracks = 128;
+inline constexpr std::size_t kMaxCpKeys = 512;
+inline constexpr float kCpTimeMax = 300.0f;
+inline constexpr float kCpValueLimit = kPositionLimit;
+inline constexpr float kCpKeySameTime = 1e-4f;
+
+enum class CpInterp : std::uint32_t {
+    Linear = 0,
+    Cubic = 1,
+    Count
+};
+inline constexpr std::uint32_t kCpInterpCount = std::uint32_t(CpInterp::Count);
+inline constexpr const char* kCpInterpLabels[kCpInterpCount] = {"Linear", "Cubic"};
+
+#pragma pack(push, 1)
+struct CpWireHeader {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::uint32_t track_count;
+    std::uint32_t key_count;
+    std::uint32_t reserved;
+};
+struct CpWireTrack {
+    std::uint32_t cue_id;
+    std::uint32_t cp_index;
+    std::uint32_t interp;
+    std::uint32_t target_uid;
+    std::uint32_t target_anchor;
+    std::uint32_t first_key;
+    std::uint32_t key_count;
+    std::uint32_t flags;
+};
+struct CpWireKey {
+    float t;
+    float value[3];
+};
+// Flat, so the seqlock sequence is a top-level member at offset 8.
+struct CpWireBlock {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::uint32_t track_count;
+    std::uint32_t key_count;
+    std::uint32_t reserved;
+    CpWireTrack tracks[kMaxCpTracks];
+    CpWireKey keys[kMaxCpKeys];
+};
+#pragma pack(pop)
+static_assert(sizeof(CpWireHeader) == 32, "DLYFX002 header is 32 bytes");
+static_assert(sizeof(CpWireTrack) == 32, "DLYFX002 track is 32 bytes");
+static_assert(sizeof(CpWireKey) == 16, "DLYFX002 key is 16 bytes");
+static_assert(sizeof(CpWireBlock) == 12320, "DLYFX002 block is 12,320 bytes");
+static_assert(sizeof(CpWireBlock) <= 16384, "DLYFX002 fits its 16 KiB extension page");
+static_assert(offsetof(CpWireBlock, sequence) == 8, "DLYFX002 seqlock sequence at offset 8");
+
+struct CpKey {
+    float t = 0.0f;
+    float value[3]{};
+};
+
+struct CpTrack {
+    std::uint32_t cue_id = 0;
+    std::uint32_t cp_index = 0;
+    CpInterp interp = CpInterp::Linear;
+    std::uint32_t target_uid = 0;
+    Anchor target_anchor = Anchor::Origin;
+    std::uint32_t first_key = 0;
+    std::uint32_t key_count = 0;
+};
+
+struct CpConfig {
+    std::uint32_t sequence = 0;
+    std::uint32_t track_count = 0;
+    std::uint32_t key_count = 0;
+    CpTrack tracks[kMaxCpTracks]{};
+    CpKey keys[kMaxCpKeys]{};
+    const CpTrack* find_track(std::uint32_t cue_id, std::uint32_t cp_index) const noexcept;
+};
+
+bool decode_cp(const CpWireBlock& block, CpConfig& out) noexcept;
+bool encode_cp(const CpConfig& config, std::uint32_t sequence, CpWireBlock& out) noexcept;
+// Evaluate a CP track's keyframe curve at cue-relative time `local_t`.
+// Returns false when `local_t` is non-finite or the track has no keys.
+bool evaluate_cp_track(const CpTrack& track, const CpConfig& config, double local_t,
+                       float out[3]) noexcept;
 
 // ----- Reconciler ------------------------------------------------------------------
 // The engine half the reconciler drives (Source 2 particles on Windows, a
@@ -290,6 +387,9 @@ using Resolve = bool (*)(void* context, const Cue& cue, double t, float origin[3
 // The size spec of an effect path (non-blocking). Loading delays a spawn so
 // its first burst is born at the authored size; Failed spawns it fixed size.
 using SpecLookup = SpecState (*)(void* context, const char* path, SizeSpec& out);
+// Resolve a CP track's target-object world anchor position at timeline time `t`.
+using ResolveTarget = bool (*)(void* context, std::uint32_t uid, Anchor anchor, double t,
+                               float origin[3]);
 
 struct Diagnostics {
     std::uint32_t active_count = 0;
@@ -313,7 +413,8 @@ public:
     // never has a control point written.
     void frame(Backend& backend, const Config* config, double t, bool active, bool seeking,
                Resolve resolve, void* context, SpecLookup lookup = nullptr,
-               void* lookup_context = nullptr) noexcept;
+               void* lookup_context = nullptr, const CpConfig* cp_config = nullptr,
+               ResolveTarget resolve_target = nullptr) noexcept;
     // Release every owned handle (cue exit, teardown, disconnect).
     void stop_all(Backend& backend) noexcept;
     Diagnostics diagnostics() const noexcept;

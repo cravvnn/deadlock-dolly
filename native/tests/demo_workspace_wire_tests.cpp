@@ -84,8 +84,8 @@ void test_layout() {
                   "row offsets");
     static_assert(kEditorDemoWorkspaceOffset == 2294784 &&
                       kEditorDemoWorkspaceOffset == kEditorFxFilterOffset + 13312 &&
-                      kMappingBytes == 2297856,
-                  "DLYDWS01 sits in the FX page tail; the mapping does not grow");
+                      kEditorStageFxCpOffset == 2297856 && kMappingBytes == 2314240,
+                  "DLYDWS01 sits in the FX page tail; DLYFX002 follows after 2,297,856");
     static_assert(kEditorDemoWorkspaceOffset + sizeof(dw::Wire) <= kMappingBytes,
                   "the block fits the mapping");
     static_assert(unsigned(EditorAction::SetLoopIn) == 233 &&

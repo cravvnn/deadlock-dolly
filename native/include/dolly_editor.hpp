@@ -1379,6 +1379,14 @@ static_assert(sizeof(EditorStageFxConfig) == 7704 &&
                       kEditorSceneAnimOffset + kEditorSceneAnimPageBytes &&
                   kEditorStageFxOffset + sizeof(EditorStageFxConfig) <= kMappingBytes,
               "DLYFX001 fits the Anim page's tail");
+// Editor -> native DLYFX002 Stage FX multi-CP animation tracks (CP0-CP3) in its
+// own 16 KiB extension page strictly after the FX filter page.
+using EditorStageFxCpConfig = stage_fx::CpWireBlock;
+static_assert(sizeof(EditorStageFxCpConfig) == 12320 &&
+                  kEditorStageFxCpOffset + sizeof(EditorStageFxCpConfig) <=
+                      kEditorStageFxCpOffset + kEditorStageFxCpPageBytes &&
+                  kEditorStageFxCpOffset + sizeof(EditorStageFxCpConfig) <= kMappingBytes,
+              "DLYFX002 fits its appended 16 KiB extension page");
 // DLYCUT01: the shot's cameras and cut strips, in the gap between DLYANM01
 // (56,624) and DLYFX001 (57,344) of the Anim page.
 using EditorCameraCutsConfig = camera_cuts::WireBlock;
@@ -1950,6 +1958,7 @@ std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept;
 std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept;
 // The last accepted DLYFX001 Stage FX cues (null before the first block).
 std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept;
+std::shared_ptr<const stage_fx::CpConfig> editor_stage_fx_cp_snapshot() noexcept;
 // The last accepted DLYCUT01 cameras and cut strips (null before the first).
 std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept;
 // The last accepted DLYTME01 cut blends and speed curve keys (null before the

@@ -1261,6 +1261,12 @@ private:
         // rest of the drag merges into it, so one release is one Undo step).
         float fx_menu_offset[3]{}, fx_menu_angles[3]{};
         bool fx_menu_placing = false;
+        // Multi-CP animation inspector (DLYFX002, CP0-CP3) inside the FX popup.
+        int fx_menu_cp_index = 0;
+        bool fx_menu_cp_open = false;
+        std::uint32_t fx_menu_cp_sync_cue = 0;
+        int fx_menu_cp_sync_idx = -1;
+        float fx_menu_cp_value[3]{};
         // Camera cut strips (sel_kind 8): a body drag moves, either edge
         // trims (hover shows the edge grip); drafts commit on release.
         float cut_origin_start = 0, cut_origin_length = 0;

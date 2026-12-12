@@ -56,10 +56,11 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # own 32 KiB page after that, the character poses (DLYRIG01) a 12 KiB rig
 # page after the sandbox, the animation timeline (DLYANM01) a 64 KiB Anim
 # page after the rig page, the high-res waveform (DLYWAV01) an 8 KiB page
-# after that, Stage Collab presence (DLYPER01) a 4 KiB page, and the live FX
-# filter (DLYFXF01) a 16 KiB page last, whose unused tail holds the replay
-# loop / bookmark block (DLYDWS01); no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384
+# after that, Stage Collab presence (DLYPER01) a 4 KiB page, the live FX
+# filter (DLYFXF01) a 16 KiB page (whose unused tail holds DLYDWS01), and the
+# Stage FX multi-CP animation page (DLYFX002) a 16 KiB page last; no existing
+# offsets move.
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -1186,6 +1187,9 @@ class NativeBridge(MediaTransport):
             cues = (anim or {}).get("fx", [])
             self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
                                 lambda odd: stage_fx.pack(odd, cues))
+            if len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES:
+                self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence",
+                                    lambda odd: stage_fx.pack_cp(odd, cues))
             # The shot's cameras and cut strips (DLYCUT01) sit in the gap
             # between DLYANM01 and DLYFX001 of the same page. Remember the last
             # explicit project so callers that omit cameras= never wipe them.
@@ -1217,14 +1221,18 @@ class NativeBridge(MediaTransport):
             self._sleep(min(0.02, remaining))
 
     def configure_stage_fx(self, fx_cues):
-        """Optional Stage FX block (DLYFX001) in the Anim page's tail: the
-        timeline's stock particle cues for the native spawner and the dock."""
+        """Optional Stage FX block (DLYFX001) in the Anim page's tail plus the
+        additive DLYFX002 multi-CP animation page: the timeline's stock particle
+        cues and CP0-CP3 curves for the native spawner and the dock."""
         from . import stage_fx
         cues = stage_fx.validate(fx_cues)
         with self._lock:
             self._check_open()
             self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
                                 lambda odd: stage_fx.pack(odd, cues))
+            if len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES:
+                self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence",
+                                    lambda odd: stage_fx.pack_cp(odd, cues))
 
     def configure_anim_audio(self, values):
         """Optional Anim audio block (DLYAUD01) plus high-resolution waveform

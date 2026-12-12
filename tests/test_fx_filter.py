@@ -180,12 +180,13 @@ class WireTests(unittest.TestCase):
         self.assertIn("sizeof(WireItem) == 204", header)
         protocol = PROTOCOL_HEADER.read_text(encoding="utf-8")
         self.assertIn(f"kEditorFxFilterOffset == {fx_filter.WIRE_OFFSET}", protocol)
-        self.assertIn("kMappingBytes == 2297856", protocol)
+        self.assertIn("kEditorStageFxCpOffset == 2297856", protocol)
+        self.assertIn("kMappingBytes == 2314240", protocol)
         self.assertEqual(fx_filter.WIRE_OFFSET, object_wire.SCENE_FX_FILTER_OFFSET)
         self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES,
+        self.assertEqual(object_wire.SCENE_FX_FILTER_MAPPING_BYTES,
                          fx_filter.WIRE_OFFSET + fx_filter.PAGE_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_FX_CP_MAPPING_BYTES)
 
     def test_pack_round_trips(self):
         items = [fx_filter.item_for(KELVIN, instances=3, emitting=True, last_tick=9),

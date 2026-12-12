@@ -3569,6 +3569,38 @@ def _scene_anim_fx_edit(app, event, publish):
         _scene_changed(app, publish, f"{cue['name']} plays {values[1]:.2f} s to "
                                      f"{values[1] + values[2]:.2f} s.")
         return
+    if op == stage_fx.EDIT_CP_KEY:
+        cp = int(values[1])
+        interp = stage_fx.CP_INTERP_MODES[int(values[6])]
+        updated = stage_fx.set_cp_key(
+            cues, index, cp, values[2], values[3:6], interp=interp)
+        if updated == cues:
+            return
+        _anim_set(app, anim_timeline.set_fx(timeline, updated))
+        _scene_changed(app, publish, f"{cue['name']} CP{cp} key set at {values[2]:.2f} s.")
+        return
+    if op == stage_fx.EDIT_CP_TRACK:
+        cp = int(values[1])
+        subop = int(values[2])
+        if subop == stage_fx.CP_TRACK_SET:
+            interp = stage_fx.CP_INTERP_MODES[int(values[3])]
+            tuid = int(values[4])
+            tobj = _stage_fx_target(app, tuid)
+            tanchor = _stage_fx_anchor(tobj, values[5])
+            updated = stage_fx.set_cp_track(
+                cues, index, cp, interp=interp, target_uid=tuid, target_anchor=tanchor)
+            msg = f"{cue['name']} CP{cp} updated."
+        elif subop == stage_fx.CP_TRACK_DELETE_KEY:
+            updated = stage_fx.delete_cp_key(cues, index, cp, values[3])
+            msg = f"Removed {cue['name']} CP{cp} key."
+        else:
+            updated = stage_fx.clear_cp_track(cues, index, cp)
+            msg = f"Cleared {cue['name']} CP{cp}."
+        if updated == cues:
+            return
+        _anim_set(app, anim_timeline.set_fx(timeline, updated))
+        _scene_changed(app, publish, msg)
+        return
     uid = int(values[1])
     obj = _stage_fx_target(app, uid)
     position = list(cue["position"])
