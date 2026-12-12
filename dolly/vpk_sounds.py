@@ -26,11 +26,13 @@ import threading
 
 from . import anim_audio, file_ops, panorama_assets, source2_assets, stage_sfx, vpk_models
 
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2
 INDEX_NAME = "vpk_sounds.idx"
 INDEX_HEADER_MAGIC = "DLYVSIDX"
 CATALOG_DIR_ENV = "DOLLY_SOUND_CATALOG_DIR"
 AUDIO_CACHE_SUBDIR = "vpk_audio"
+_VO_LOC_REL = ("resource", "localization", "citadel_generated_vo", "citadel_generated_vo_english.txt")
+_VDF_KV_RE = re.compile(r'^\s*"([^"]+)"\s+"((?:\\.|[^"\\])*)"')
 
 CATEGORIES = ("Voicelines", "Abilities", "Weapons")
 CATEGORY_FILTERS = ("All", "Conversations") + CATEGORIES
@@ -119,6 +121,7 @@ class SoundRow:
     convo_turn: int     # 1-based turn order inside convo_id or 0
     name: str           # human-readable line/sound label
     path: str           # compiled VPK path ("sounds/.../*.vsnd_c")
+    transcript: str = ""  # official offline VO script line from citadel_generated_vo_english.txt
 
     @property
     def default_bus(self) -> str:
@@ -249,6 +252,56 @@ def _finalize_catalog(vpk: str, size: int, mtime_ns: int, rows: list[SoundRow]) 
                         rows=row_tuple, heroes=heroes, conversations=chains)
 
 
+def load_vo_transcripts(vpk_path) -> dict[str, str]:
+    """Load official offline VO transcripts beside ``pak01_dir.vpk`` (zero network)."""
+    vpk = Path(vpk_path)
+    loc_file = vpk.parent.joinpath(*_VO_LOC_REL)
+    if not loc_file.is_file():
+        return {}
+    out: dict[str, str] = {}
+    try:
+        with loc_file.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                m = _VDF_KV_RE.match(line)
+                if not m:
+                    continue
+                key = m.group(1).strip().casefold()
+                if not key or key in ("lang", "language", "tokens"):
+                    continue
+                val = (
+                    m.group(2)
+                    .replace(r'\"', '"')
+                    .replace(r"\\", "\\")
+                    .replace(r"\n", " ")
+                    .replace(r"\t", " ")
+                    .strip()
+                )
+                if val:
+                    out[key] = val
+    except OSError:
+        return {}
+    return out
+
+
+def _lookup_transcript(transcripts: dict[str, str], stem: str) -> str:
+    if not transcripts or not stem:
+        return ""
+    cur = stem.casefold()
+    hit = transcripts.get(cur)
+    if hit:
+        return hit
+    # Strip trailing variant/spatialization suffixes (e.g. _hero_zipline_3d, _02, _alt_01).
+    for _ in range(6):
+        cut = cur.rfind("_")
+        if cut <= 0:
+            break
+        cur = cur[:cut]
+        hit = transcripts.get(cur)
+        if hit:
+            return hit
+    return ""
+
+
 def scan(vpk_path) -> SoundCatalog:
     """Walk the stock VPK directory tree and build the sound catalog (no payload reads)."""
     vpk = Path(vpk_path)
@@ -261,12 +314,19 @@ def scan(vpk_path) -> SoundCatalog:
         suffixes=(_COMPILED,),
         max_entries=_MAX_SOUNDS,
     )
+    transcripts = load_vo_transcripts(vpk)
     rows: list[SoundRow] = []
     for entry in sorted(entries):
         parsed = _classify_entry(entry)
         if parsed is None:
             continue
         category, hero_key, convo_id, label, turn = parsed
+        transcript = ""
+        if category == "Voicelines" and transcripts:
+            stem = PurePosixPath(entry).stem
+            if stem.endswith(".vsnd"):
+                stem = stem[:-5]
+            transcript = _lookup_transcript(transcripts, stem)
         rows.append(SoundRow(
             id=len(rows),
             category=category,
@@ -276,6 +336,7 @@ def scan(vpk_path) -> SoundCatalog:
             convo_turn=turn,
             name=label,
             path=entry,
+            transcript=transcript,
         ))
     return _finalize_catalog(str(vpk), size, mtime_ns, rows)
 
@@ -293,6 +354,7 @@ def _index_document(catalog: SoundCatalog) -> bytes:
         lines.append("\t".join((
             str(r.id), r.category, r.hero_key, _field(r.hero_name),
             r.convo_id, str(r.convo_turn), _field(r.name), r.path,
+            _field(r.transcript),
         )))
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -329,7 +391,7 @@ def read_index(cache_dir=None) -> SoundCatalog | None:
     rows: list[SoundRow] = []
     for i, line in enumerate(lines[1:]):
         cols = line.split("\t")
-        if len(cols) != 8:
+        if len(cols) != 9:
             return None
         try:
             row_id = int(cols[0])
@@ -347,6 +409,7 @@ def read_index(cache_dir=None) -> SoundCatalog | None:
             convo_turn=turn,
             name=cols[6],
             path=cols[7],
+            transcript=cols[8],
         ))
     return _finalize_catalog(vpk, size, mtime_ns, rows)
 
@@ -418,7 +481,7 @@ def search(
         if hkey and not _matches_hero(hkey, row.hero_key, row.hero_name):
             continue
         if tokens:
-            hay = f"{row.hero_name} {row.hero_key} {row.name} {row.convo_id} {row.path}".casefold()
+            hay = f"{row.hero_name} {row.hero_key} {row.name} {row.convo_id} {row.path} {row.transcript}".casefold()
             if not all(tok in hay for tok in tokens):
                 continue
         out.append(row)
@@ -442,7 +505,10 @@ def search_conversations(
         if hkey and not any(_matches_hero(hkey, hk, hn) for hk, hn in zip(chain.hero_keys, chain.heroes)):
             continue
         if tokens:
-            hay = " ".join((chain.title, chain.chain_id, *chain.heroes, *chain.hero_keys)).casefold()
+            hay = " ".join((
+                chain.title, chain.chain_id, *chain.heroes, *chain.hero_keys,
+                *(t.transcript for t in chain.turns if t.transcript),
+            )).casefold()
             if not all(tok in hay for tok in tokens):
                 continue
         out.append(chain)

@@ -651,7 +651,9 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                      t::U32(t::text_primary));
         const float title_w = std::ceil(k::TextWidth("Library", k::Role::Title)) * s;
         const char* hint = swapping               ? "Pick the model to swap in"
-                           : studio_library_open_ ? "Drag into world, or double-click"
+                           : studio_library_open_ ? (sandbox.source == 3
+                                                         ? "Preview or + add at playhead"
+                                                         : "Drag into world, or double-click")
                                                   : "Heroes, props, lights, audio";
         const float hint_x = title_x + title_w + 9.0f * s;
         const float hint_room = (b.x - 38.0f * s - hint_x) / s;

@@ -28,6 +28,8 @@ struct SoundRow {
     std::string name;
     std::string name_lower;
     std::string hero_lower;
+    std::string transcript;
+    std::string transcript_lower;
 };
 
 struct ConversationChain {
@@ -36,9 +38,26 @@ struct ConversationChain {
     std::string title;
     std::string speakers;
     std::string subtitle;
+    std::string first_quote;
     std::string title_lower;
+    std::string search_lower;
+    std::vector<std::string> hero_names;
     std::vector<std::string> hero_lowers;
     std::vector<int> row_indices;  // indices into Catalog::rows
+};
+
+struct ConvoPartnerGroup {
+    std::string partner_name;
+    std::string partner_lower;
+    std::string preview_quote;
+    std::vector<int> convo_indices;  // indices into Catalog::conversations
+};
+
+struct ConvoHeroGroup {
+    std::string hero_name;
+    std::string hero_lower;
+    int total_convos = 0;
+    std::vector<ConvoPartnerGroup> partners;
 };
 
 struct Catalog {
@@ -48,6 +67,7 @@ struct Catalog {
     std::int64_t file_mtime = 0;
     std::vector<SoundRow> rows;
     std::vector<ConversationChain> conversations;
+    std::vector<ConvoHeroGroup> convo_heroes;
     std::vector<std::string> hero_names;  // index 0 = "All heroes", then sorted display names
     std::vector<std::string> hero_lowers;
 };
@@ -84,8 +104,11 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
         return false;
     if (!line.empty() && line.back() == '\r')
         line.pop_back();
-    if (line.rfind("DLYVSIDX\t1\t", 0) != 0)
+    const bool is_v2 = (line.rfind("DLYVSIDX\t2\t", 0) == 0);
+    const bool is_v1 = (line.rfind("DLYVSIDX\t1\t", 0) == 0);
+    if (!is_v2 && !is_v1)
         return false;
+    const int expected_cols = is_v2 ? 9 : 8;
 
     Catalog fresh;
     fresh.loaded = true;
@@ -99,18 +122,20 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
-        // 8 tab-separated columns: id, category, hero_key, hero_name, convo_id, turn, name, path
+        // 9 tab-separated columns (v2) or 8 (v1):
+        // id, category, hero_key, hero_name, convo_id, turn, name, path[, transcript]
         std::string_view sv(line);
-        std::string_view cols[8];
+        std::string_view cols[9];
         std::size_t pos = 0;
         bool ok = true;
-        for (int c = 0; c < 8; ++c) {
-            const std::size_t tab = (c < 7) ? sv.find('\t', pos) : std::string_view::npos;
-            if (c < 7 && tab == std::string_view::npos) {
+        for (int c = 0; c < expected_cols; ++c) {
+            const std::size_t tab =
+                (c < expected_cols - 1) ? sv.find('\t', pos) : std::string_view::npos;
+            if (c < expected_cols - 1 && tab == std::string_view::npos) {
                 ok = false;
                 break;
             }
-            cols[c] = (c < 7) ? sv.substr(pos, tab - pos) : sv.substr(pos);
+            cols[c] = (c < expected_cols - 1) ? sv.substr(pos, tab - pos) : sv.substr(pos);
             pos = tab + 1;
         }
         if (!ok)
@@ -133,6 +158,10 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
         row.name = std::string(cols[6]);
         row.name_lower = to_lower_ascii(row.name);
         row.hero_lower = to_lower_ascii(row.hero_name);
+        if (is_v2) {
+            row.transcript = std::string(cols[8]);
+            row.transcript_lower = to_lower_ascii(row.transcript);
+        }
 
         if (!row.hero_lower.empty()) {
             auto it = hero_by_lower.find(row.hero_lower);
@@ -140,7 +169,7 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
                 hero_by_lower[row.hero_lower] = row.hero_name;
         }
         const int idx_in_rows = int(fresh.rows.size());
-        if (!row.convo_id.empty() && row.convo_turn > 0)
+        if (!row.convo_id.empty())
             groups[row.convo_id].push_back(idx_in_rows);
         fresh.rows.push_back(std::move(row));
     }
@@ -200,10 +229,11 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
             }
         }
         chain.subtitle = num_label;
+        chain.hero_names = seen_names;
         if (seen_names.size() > 1) {
             for (std::size_t i = 0; i < seen_names.size(); ++i) {
                 if (i)
-                    chain.speakers += " \xE2\x86\x94 ";
+                    chain.speakers += " & ";
                 chain.speakers += seen_names[i];
             }
         } else if (!seen_names.empty()) {
@@ -213,6 +243,16 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
         }
         chain.title = chain.speakers + " \xC2\xB7 " + num_label;
         chain.title_lower = to_lower_ascii(chain.title);
+        chain.search_lower = chain.title_lower;
+        for (int ri : indices) {
+            const auto& r = fresh.rows[ri];
+            if (chain.first_quote.empty() && !r.transcript.empty())
+                chain.first_quote = r.transcript;
+            if (!r.transcript_lower.empty()) {
+                chain.search_lower.push_back(' ');
+                chain.search_lower += r.transcript_lower;
+            }
+        }
         chain.row_indices = std::move(indices);
         fresh.conversations.push_back(std::move(chain));
     }
@@ -224,6 +264,71 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
               });
     for (int i = 0; i < int(fresh.conversations.size()); ++i)
         fresh.conversations[i].index = i;
+
+    // Build Character -> Partner Character -> Convo hierarchy (O(1) per-frame browse).
+    std::unordered_map<std::string, std::size_t> hero_group_idx;
+    for (int ci = 0; ci < int(fresh.conversations.size()); ++ci) {
+        const auto& c = fresh.conversations[ci];
+        if (c.hero_names.empty())
+            continue;
+        for (std::size_t hi = 0; hi < c.hero_names.size(); ++hi) {
+            const std::string& hname = c.hero_names[hi];
+            const std::string& hlow = c.hero_lowers[hi];
+            auto it = hero_group_idx.find(hlow);
+            std::size_t gi = 0;
+            if (it == hero_group_idx.end()) {
+                gi = fresh.convo_heroes.size();
+                hero_group_idx[hlow] = gi;
+                ConvoHeroGroup g;
+                g.hero_name = hname;
+                g.hero_lower = hlow;
+                fresh.convo_heroes.push_back(std::move(g));
+            } else {
+                gi = it->second;
+            }
+            auto& grp = fresh.convo_heroes[gi];
+            grp.total_convos += 1;
+
+            // Partner name is the other speaker (or "Solo" if single-speaker chain).
+            std::string pname = "Solo";
+            std::string plow = "solo";
+            if (c.hero_names.size() > 1) {
+                pname.clear();
+                for (std::size_t pj = 0; pj < c.hero_names.size(); ++pj) {
+                    if (pj == hi)
+                        continue;
+                    if (!pname.empty())
+                        pname += " & ";
+                    pname += c.hero_names[pj];
+                }
+                plow = to_lower_ascii(pname);
+            }
+            auto pit = std::find_if(grp.partners.begin(), grp.partners.end(),
+                                    [&](const ConvoPartnerGroup& p) { return p.partner_lower == plow; });
+            if (pit == grp.partners.end()) {
+                ConvoPartnerGroup pg;
+                pg.partner_name = std::move(pname);
+                pg.partner_lower = std::move(plow);
+                pg.preview_quote = c.first_quote;
+                pg.convo_indices.push_back(ci);
+                grp.partners.push_back(std::move(pg));
+            } else {
+                if (pit->preview_quote.empty() && !c.first_quote.empty())
+                    pit->preview_quote = c.first_quote;
+                pit->convo_indices.push_back(ci);
+            }
+        }
+    }
+    std::sort(fresh.convo_heroes.begin(), fresh.convo_heroes.end(),
+              [](const ConvoHeroGroup& a, const ConvoHeroGroup& b) {
+                  return a.hero_lower < b.hero_lower;
+              });
+    for (auto& g : fresh.convo_heroes) {
+        std::sort(g.partners.begin(), g.partners.end(),
+                  [](const ConvoPartnerGroup& a, const ConvoPartnerGroup& b) {
+                      return a.partner_lower < b.partner_lower;
+                  });
+    }
 
     out = std::move(fresh);
     return true;

@@ -165,7 +165,7 @@ static_assert(kAddFxX + kAddFxW + 6 == kDeleteX && kDeleteX + kDeleteW + 6 == kA
               "The toolbar's right groups keep 6..9 px of air");
 // The Anim audio drawer under the ruler: Music waveform, auto-collapsing
 // Voice and SFX bus lanes, and the thinner Face (mocap) bar beneath them.
-constexpr float kWaveDrawerH = 36, kVoiceDrawerH = 30, kSfxDrawerH = 24, kFaceBarH = 18;
+constexpr float kWaveDrawerH = 36, kVoiceDrawerH = 36, kSfxDrawerH = 30, kFaceBarH = 18;
 // Beat pins along the ruler's bottom edge (downbeats taller) and marker flags
 // along its top edge.
 constexpr float kBeatPinH = 3, kDownbeatPinH = 6, kMarkerHit = 5.5f;
@@ -5393,10 +5393,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                      o.y + wave_bottom * s);
             if (wave_h >= 16.0f) {
                 const float row_cy = (band_top + wave_bottom) * .5f;
-                k::PaintText(dl, k::Role::Small, "Music", screen(17, row_cy - 7.0f), 14,
+                k::PaintText(dl, k::Role::Label, "Music", screen(17, row_cy - 7.5f), 15,
                              t::U32(music_eff_muted ? t::text_dim : t::text_primary));
-                // Compact duck pill (x 56..114): left-click toggles auto-duck, right-click cycles depth
-                const ImRect duck_r(screen(56, row_cy - 8.0f), screen(114, row_cy + 8.0f));
+                // Compact duck pill (x 60..116): left-click toggles auto-duck, right-click cycles depth
+                const ImRect duck_r(screen(60, row_cy - 8.0f), screen(116, row_cy + 8.0f));
                 ImGui::SetCursorScreenPos(duck_r.Min);
                 ImGui::InvisibleButton("##bus-duck-pill", duck_r.GetSize());
                 const bool dh = ImGui::IsItemHovered();
@@ -5566,7 +5566,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             out_rect = ImVec4(o.x + kTrackX * s, o.y + ltop * s, o.x + track_end * s, o.y + lbot * s);
             const float cy = (ltop + lbot) * .5f;
             if (lh >= 16.0f) {
-                k::PaintText(dl, k::Role::Small, bus_name, screen(17, cy - 7.0f), 14,
+                k::PaintText(dl, k::Role::Label, bus_name, screen(17, cy - 7.5f), 15,
                              t::U32(eff_muted ? t::text_dim : t::text_primary));
                 draw_bus_micro(id_tag, cy, bus_id, solo_on, muted_flag);
             }
@@ -5619,37 +5619,77 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const ImVec4 ecol = dragging_this ? t::Rgb(0xDCE1EA, .75f)
                                                   : (cmuted ? t::Rgb(0x2C2D33) : pill_edge);
                 dl->AddRectFilled(pr.Min, pr.Max, t::U32(fcol), 4.0f * s);
-                dl->AddRect(pr.Min, pr.Max, t::U32(ecol), 4.0f * s, 0, s);
-                float wave_start = pr.Min.x + 6.0f * s;
+                // Slim 11 px tinted top header strip so clip titles NEVER obscure the waveform.
+                const float hdr_h = std::min(11.0f * s, pr.GetHeight() * .44f);
                 const float pw_design = x1 - x0;
-                if (pw_design >= 56.0f && c.label[0]) {
-                    const ImU32 ink = t::U32(cmuted ? t::Rgb(0x686B73) : label_ink);
-                    k::PaintText(dl, k::Role::Small, c.label,
-                                 ImVec2(pr.Min.x + 7.0f * s,
-                                        (pr.Min.y + pr.Max.y) * .5f - 7.0f * s),
-                                 14, ink);
-                    wave_start = pr.Min.x + (14.0f + k::TextWidth(c.label, k::Role::Small)) * s;
+                const ImVec2 hdr_max(pr.Max.x, pr.Min.y + hdr_h);
+                if (!cmuted) {
+                    dl->AddRectFilled(
+                        pr.Min, hdr_max,
+                        t::U32(ImVec4(edge_col.x, edge_col.y, edge_col.z, .14f)),
+                        4.0f * s, ImDrawFlags_RoundCornersTop);
                 }
-                const float wave_end = pr.Max.x - 5.0f * s;
-                const float pmid = (pr.Min.y + pr.Max.y) * .5f;
-                if (wave_end > wave_start + 4.0f * s) {
-                    const float pitch = std::max(2.0f, 3.0f * s);
-                    const float span_px = wave_end - wave_start;
-                    for (float bx = wave_start; bx < wave_end; bx += pitch) {
-                        const float u = (bx - wave_start) / span_px;
-                        const unsigned bi = std::min<unsigned>(
-                            unsigned(kAnimBusPeaks - 1), unsigned(u * float(kAnimBusPeaks)));
-                        const float norm =
-                            c.peaks[bi] ? float(c.peaks[bi]) / 255.0f
-                                        : (0.28f + 0.55f * std::sin(u * 3.14159f));
-                        const float bh = std::max(1.2f * s, norm * bar_max_h * s);
-                        const bool pl = time_of(bx) <= now;
-                        const ImU32 bcol = t::U32(
-                            cmuted ? t::Rgb(0x42454D) : (pl ? bar_played : bar_ahead));
-                        dl->AddRectFilled(ImVec2(bx, pmid - bh),
-                                          ImVec2(bx + std::max(1.0f, s), pmid + bh), bcol);
+                if (pw_design >= 24.0f && c.label[0]) {
+                    const ImU32 ink = t::U32(cmuted ? t::Rgb(0x686B73) : label_ink);
+                    dl->PushClipRect(ImVec2(pr.Min.x + 2.0f * s, pr.Min.y),
+                                     ImVec2(pr.Max.x - 2.0f * s, hdr_max.y), true);
+                    std::string shown(c.label);
+                    const float avail_lbl = std::max(8.0f, pw_design - 10.0f);
+                    if (k::TextWidth(shown.c_str(), k::Role::Chip) > avail_lbl) {
+                        while (shown.size() > 1 &&
+                               k::TextWidth((shown + "...").c_str(), k::Role::Chip) > avail_lbl)
+                            shown.pop_back();
+                        shown += "...";
+                    }
+                    k::PaintText(dl, k::Role::Chip, shown.c_str(),
+                                 ImVec2(pr.Min.x + 5.0f * s, pr.Min.y + .5f * s), 10, ink);
+                    dl->PopClipRect();
+                }
+                // Full-span 1px-per-column smooth envelope + RMS core + played rim
+                const float wave_top = hdr_max.y + 1.0f * s;
+                const float wave_bot = pr.Max.y - 2.0f * s;
+                const float wave_x0 = pr.Min.x + 2.0f * s;
+                const float wave_x1 = pr.Max.x - 2.0f * s;
+                if (wave_bot > wave_top + 4.0f && wave_x1 > wave_x0 + 3.0f) {
+                    const float pmid = (wave_top + wave_bot) * .5f;
+                    const float half_h = std::min((wave_bot - wave_top) * .46f, bar_max_h * s);
+                    const float span_px = wave_x1 - wave_x0;
+                    const ImVec4 col_lit = cmuted ? t::Rgb(0x4A4D55) : bar_played;
+                    const ImVec4 col_dim = cmuted ? t::Rgb(0x363840) : bar_ahead;
+                    const ImU32 env_lit = t::U32(ImVec4(col_lit.x, col_lit.y, col_lit.z, .44f));
+                    const ImU32 env_dim = t::U32(ImVec4(col_dim.x, col_dim.y, col_dim.z, .26f));
+                    const ImU32 core_lit = t::U32(ImVec4(col_lit.x, col_lit.y, col_lit.z, .88f));
+                    const ImU32 core_dim = t::U32(ImVec4(col_dim.x, col_dim.y, col_dim.z, .55f));
+                    const ImU32 rim_lit = t::U32(ImVec4(
+                        std::min(1.0f, col_lit.x + .18f), std::min(1.0f, col_lit.y + .18f),
+                        std::min(1.0f, col_lit.z + .18f), .90f));
+                    const float px_start = std::floor(wave_x0);
+                    const float px_end = std::ceil(wave_x1);
+                    for (float px = px_start; px < px_end; px += 1.0f) {
+                        const float u = std::clamp((px - wave_x0) / span_px, 0.0f, 1.0f);
+                        const float pos = u * float(kAnimBusPeaks - 1);
+                        const unsigned b0 = unsigned(pos);
+                        const unsigned b1 = std::min<unsigned>(unsigned(kAnimBusPeaks - 1), b0 + 1);
+                        const float frac = pos - float(b0);
+                        const float v0 = c.peaks[b0] ? float(c.peaks[b0]) / 255.0f
+                                                     : (0.28f + 0.55f * std::sin(u * 3.14159f));
+                        const float v1 = c.peaks[b1] ? float(c.peaks[b1]) / 255.0f
+                                                     : (0.28f + 0.55f * std::sin(u * 3.14159f));
+                        const float norm = v0 + (v1 - v0) * frac;
+                        const float hp = std::max(1.0f, norm * half_h);
+                        const float hr = std::max(0.6f, hp * .45f);
+                        const bool pl = !cmuted && (time_of(px) <= now);
+                        dl->AddRectFilled(ImVec2(px, pmid - hp), ImVec2(px + 1.0f, pmid + hp),
+                                          pl ? env_lit : env_dim);
+                        dl->AddRectFilled(ImVec2(px, pmid - hr), ImVec2(px + 1.0f, pmid + hr),
+                                          pl ? core_lit : core_dim);
+                        if (pl && hp >= 1.5f) {
+                            dl->AddRectFilled(ImVec2(px, pmid - hp),
+                                              ImVec2(px + 1.0f, pmid - hp + 1.0f), rim_lit);
+                        }
                     }
                 }
+                dl->AddRect(pr.Min, pr.Max, t::U32(ecol), 4.0f * s, 0, s);
                 if (hov) {
                     char tip[96];
                     std::snprintf(tip, sizeof(tip), "%s (%.2f s \xC2\xB7 %.2f s)\nDrag to move · Right-click to delete",
@@ -5667,21 +5707,21 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         };
 
-        // ---- 2. Voice row (30 px, auto-collapsed until clips land) ----
+        // ---- 2. Voice row (36 px, auto-collapsed until clips land) ----
         draw_bus_lane("Voice", "voice", 1u, true, voice_top, voice_bottom, voice_h,
                       voice_eff_muted, voice_solo, voice_muted_flag,
-                      ImGui::ColorConvertU32ToFloat4(kFaceGold), t::Rgb(0x323027),
-                      t::Rgb(0x655D42), t::Rgb(0xEBE1BF),
-                      ImGui::ColorConvertU32ToFloat4(kFaceGold), t::Rgb(0x8D8057), 6.5f,
+                      ImGui::ColorConvertU32ToFloat4(kFaceGold), t::Rgb(0x221D12),
+                      t::Rgb(0x655D42), t::Rgb(0xEFE1B2),
+                      ImGui::ColorConvertU32ToFloat4(kFaceGold), t::Rgb(0x8D8057), 9.0f,
                       anim_.voice_rect);
 
-        // ---- 3. SFX row (24 px, auto-collapsed until clips land) ----
+        // ---- 3. SFX row (30 px, auto-collapsed until clips land) ----
         draw_bus_lane("SFX", "sfx", 2u, false, sfx_top, sfx_bottom, sfx_h, sfx_eff_muted,
-                      sfx_solo, sfx_muted_flag, t::Rgb(0x74A89E), t::Rgb(0x232C2C),
-                      t::Rgb(0x3C524F), t::Rgb(0xBAD4CF), t::Rgb(0x74A89E), t::Rgb(0x4F706A),
-                      5.0f, anim_.sfx_rect);
+                      sfx_solo, sfx_muted_flag, t::Rgb(0x5CB8A5), t::Rgb(0x12201F),
+                      t::Rgb(0x3C524F), t::Rgb(0xBFECE2), t::Rgb(0x5CB8A5), t::Rgb(0x4F706A),
+                      7.0f, anim_.sfx_rect);
 
-        // ---- 4. Face row (18 px, solid bottom-anchored gold bars) ----
+        // ---- 4. Face row (20 px, smooth bottom-anchored gold activity contour) ----
         if (face_h > 2.0f && audio) {
             const ImVec4 gold = ImGui::ColorConvertU32ToFloat4(kFaceGold);
             dl->AddRectFilled(screen(kTrackX, face_top), screen(track_end, face_bottom),
@@ -5692,27 +5732,43 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.face_rect = ImVec4(o.x + kTrackX * s, o.y + face_top * s, o.x + track_end * s,
                                      o.y + face_bottom * s);
             if (face_h >= 14.0f)
-                k::PaintText(dl, k::Role::Small, "Face",
-                             screen(17, face_top + (face_bottom - face_top - 14) * .5f), 14,
+                k::PaintText(dl, k::Role::Label, "Face",
+                             screen(17, face_top + (face_bottom - face_top - 15) * .5f), 15,
                              t::U32(t::text_muted));
             const unsigned bars = unsigned(audio->face_peak_count);
             const double span_total = std::max(1e-3, double(duration));
             const float base = o.y + (face_bottom - 2.0f) * s;
             const float tall = std::max(1.0f, face_bottom - face_top - 4.0f) * s;
-            const ImU32 warm = t::U32(ImVec4(gold.x, gold.y, gold.z, .72f));
-            const ImU32 warm_dim = t::U32(ImVec4(gold.x, gold.y, gold.z, .34f));
-            for (unsigned i = 0; i < bars; ++i) {
-                const double t0 = span_total * double(i) / double(bars);
-                const double t1 = span_total * double(i + 1) / double(bars);
-                if (t1 < anim_.view_start || t0 > anim_.view_end || !audio->face_peaks[i])
-                    continue;
-                const float px0 = std::round(o.x + std::max(kTrackX + 3.0f, x_of(t0)) * s);
-                const float px1 = std::max(px0 + 1.0f,
-                                           std::round(o.x + std::min(track_end, x_of(t1)) * s) - 1.0f);
-                const float h = std::max(1.0f, tall * float(audio->face_peaks[i]) / 255.0f);
-                dl->AddRectFilled(ImVec2(px0, base - h), ImVec2(px1, base),
-                                  t0 <= now ? warm : warm_dim, 1.0f * s);
-                ++anim_.face_bars_drawn;
+            const ImU32 fill_lit = t::U32(ImVec4(gold.x, gold.y, gold.z, .46f));
+            const ImU32 fill_dim = t::U32(ImVec4(gold.x, gold.y, gold.z, .22f));
+            const ImU32 rim_lit = t::U32(ImVec4(
+                std::min(1.0f, gold.x + .14f), std::min(1.0f, gold.y + .14f),
+                std::min(1.0f, gold.z + .14f), .90f));
+            const ImU32 rim_dim = t::U32(ImVec4(gold.x, gold.y, gold.z, .58f));
+            if (bars > 0) {
+                const float px_start = std::floor(o.x + (kTrackX + 3.0f) * s);
+                const float px_end = std::ceil(o.x + track_end * s);
+                for (float px = px_start; px < px_end; px += 1.0f) {
+                    const double t_px = time_of(px);
+                    if (t_px < 0.0 || t_px > span_total)
+                        continue;
+                    const double fc = (t_px / span_total) * double(bars - 1);
+                    const unsigned i0 = unsigned(std::clamp(std::floor(fc), 0.0, double(bars - 1)));
+                    const unsigned i1 = std::min(bars - 1, i0 + 1);
+                    const float w = float(fc - double(i0));
+                    const float v = (float(audio->face_peaks[i0]) * (1.0f - w) +
+                                     float(audio->face_peaks[i1]) * w) *
+                                    (1.0f / 255.0f);
+                    if (v <= 0.01f)
+                        continue;
+                    const float h = std::max(1.0f, tall * v);
+                    const bool pl = t_px <= now;
+                    dl->AddRectFilled(ImVec2(px, base - h), ImVec2(px + 1.0f, base),
+                                      pl ? fill_lit : fill_dim);
+                    dl->AddRectFilled(ImVec2(px, base - h), ImVec2(px + 1.0f, base - h + 1.0f),
+                                      pl ? rim_lit : rim_dim);
+                    ++anim_.face_bars_drawn;
+                }
             }
         }
         dl->PopClipRect();

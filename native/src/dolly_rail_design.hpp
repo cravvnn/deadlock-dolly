@@ -107,7 +107,9 @@ struct SandboxUiState {
         sound_catalog::Catalog catalog;
         int tab = 0;            // 0 Convos, 1 VO, 2 Abilities, 3 Weapons
         int hero_idx = 0;       // 0 = All heroes
-        int selected_convo = -1;
+        int selected_hero_group = -1;     // Level 1 -> Level 2 index into catalog.convo_heroes
+        int selected_partner_group = -1;  // Level 2 -> Level 3 index into hero_group.partners
+        int selected_convo = -1;          // active ConversationChain index
         char search[64]{};
         bool scan_requested = false;
         double last_poll = 0.0;

@@ -99,6 +99,39 @@ class VpkSoundCatalogTests(unittest.TestCase):
         sfx_clips = [c for c in updated2["clips"] if c["bus"] == "sfx"]
         self.assertEqual(len(sfx_clips), 1)
 
+    def test_offline_vo_transcripts_roundtrip_and_quote_search(self):
+        with tempfile.TemporaryDirectory() as td:
+            citadel = Path(td) / "citadel"
+            loc = citadel / "resource" / "localization" / "citadel_generated_vo"
+            loc.mkdir(parents=True)
+            (loc / "citadel_generated_vo_english.txt").write_text(
+                '"lang"\n{\n  "Language" "English"\n  "Tokens"\n  {\n'
+                '    "atlas_match_start_atlas_bebop_convo01_01" "You\'re Mikhail\'s son, right?"\n'
+                '  }\n}\n',
+                encoding="utf-8",
+            )
+            fake_vpk = citadel / "pak01_dir.vpk"
+            fake_vpk.write_bytes(b"")
+            transcripts = vs.load_vo_transcripts(fake_vpk)
+            self.assertEqual(
+                vs._lookup_transcript(transcripts, "atlas_match_start_atlas_bebop_convo01_01_hero_zipline_3d"),
+                "You're Mikhail's son, right?",
+            )
+            row = vs.SoundRow(
+                id=0, category="Voicelines", hero_key="atlas", hero_name="Abrams",
+                convo_id="match_start_atlas_bebop_convo01", convo_turn=1,
+                name="Match Start Atlas Bebop Convo01 01",
+                path="sounds/vo/atlas/atlas_match_start_atlas_bebop_convo01_01.vsnd_c",
+                transcript="You're Mikhail's son, right?",
+            )
+            cat = vs._finalize_catalog(str(fake_vpk), 12, 34, [row])
+            vs.write_index(cat, cache_dir=td)
+            reloaded = vs.read_index(cache_dir=td)
+            self.assertIsNotNone(reloaded)
+            self.assertEqual(reloaded.rows[0].transcript, "You're Mikhail's son, right?")
+            self.assertEqual(len(vs.search(reloaded, "mikhail", category="Voicelines")), 1)
+            self.assertEqual(len(vs.search_conversations(reloaded, "mikhail")), 1)
+
 
 class SoundBrowserUiTests(unittest.TestCase):
     def test_window_and_multibus_canvas_build_in_kara_kit(self):
