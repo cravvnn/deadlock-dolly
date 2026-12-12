@@ -2,7 +2,7 @@
 
 - **Relay Rules:** Read `docs/collab/UI_RELAY.md` before editing.
 - **TURN:** `KARA`
-- **Last Handoff Commit:** `4ad387c4` (merged `origin/main` `0.8.24-beta` via `777bf90d`, then built preview app + Motion Guide fixes + Stage FX + cross-edge drag + checkbox contrast)
+- **Last Handoff Commit:** `e6572cad` (merged `origin/main` `0.8.24-beta` via `777bf90d`, built preview app + Motion Guide fixes + Stage FX + cross-edge drag + checkbox contrast in `4ad387c4`, then fixed Anim Voice/SFX clip-header clipping & added interactive `+ Library → Audio` + realistic waveforms in `e6572cad`)
 - **Needs Native DLL Rebuild:** `no` (already rebuilt on `0.8.24-beta` with Deadlock builds 6912 & 6913 support; `native/bin/win64/DollyNative.dll` + `native/build_info.json` + `docs/internal/FORMAL_COVERAGE.json` are all up to date)
 - **Active Surfaces:** In-game Stage / Replay overlay (`native/src/dolly_rail_*`, `dolly_overlay_panel.hpp`, `dolly_ui_layout.cpp`, `dolly_studio_panel.cpp`, `dolly_studio_kit.hpp`) + standalone preview (`docs/collab/preview/DollyOverlayPreview.exe`)
 
@@ -18,7 +18,8 @@
    - The **Anim** tab on the bottom transport now has auto-collapsing **Music**, **Voice**, **SFX**, and **Face** lanes with unified smooth waveforms, **Solo (`S`)** / **Mute** controls per bus, a **`-8 dB` auto-ducking** indicator (FFmpeg sidechain ducking when dialogue plays), clip blocks (`Voice` + `SFX`), and separate stem export.
    - **See it now:** `docs/collab/screenshots/07_new_0824_anim_multibus_audio.png` — and click the **`Anim`** tab inside `DollyOverlayPreview.exe` to inspect the live interactive timeline with sample Music/Voice/SFX/Face waveforms!
 2. **New `+ Library → Audio` (In-Game) & Voice & Sound Studio (Desktop) (`0.8.24-beta`):**
-   - Indexes Deadlock's stock VPK hero voicelines, abilities, weapons, and official offline VO transcripts with **Character › Partner › Convo** drill-down and spoken-quote search.
+   - Indexes Deadlock's stock VPK hero voicelines, abilities, weapons, and official offline VO transcripts with **Character › Partner › Convo** drill-down, spoken-quote search, single-tab filter bar (`Convos / VO / Abilities / Weapons`), inline play/stop, and Oracle typography (`k::Role::Title` / `k::Role::Label`).
+   - **See it now:** `docs/collab/screenshots/08_new_0824_library_audio.png` — and open the **Library** drawer → **`Audio`** tab inside `DollyOverlayPreview.exe` to click through sample Character › Partner › Convo transcripts, Abilities, and Weapons!
 3. **Face Capture Upgrades (`0.8.24-beta`):**
    - Opt-in local MIT Rhubarb phoneme lip-sync (with optional transcript guidance), 6-DoF head roll/XYZ tracking, spine lean, and a live webcam preview.
 4. **Portable `.dlypack` Shot Bundler, Tokenized Output Paths & Categorized Saves (`0.8.24-beta`):**
@@ -56,7 +57,8 @@ Screenshots and 60 Hz motion contact strips are committed in `docs/collab/screen
 | **Unchecked checkbox rim ≥ 3:1** | `02_replay_settings_open.png`, `04_stage_fx_open.png` | Shared `k::Checkbox` border raised to `#666972` (~3.46:1 against `#0f1012` card, ~3.30:1 against `#16171a` field). Visible in Settings, FX (`Enable particles`), and transport (`Pause after capture`). |
 | **Motion H-items (`A1`, `A2`, `A3`, `A4`)** | Live in `DollyOverlayPreview.exe` + `strip_02_fx_open_close.png` | **A1/A2:** Replay & Stage drawer heights now use critically-damped `Spring` (`omega 19.5`, no wall-clock cubic tween); scroll decided from target height. **A3:** Studio card heights use `Spring` (`omega 19.5`, clamped `dt`). **A4:** Kit widget hover/press colors (`Button`, `ChevronButton`, `DisclosureRow`, `InfoIcon`, `InfoButton`, `studio_kit` `icon_button`/`pill`) and rail icons use `k::Fade` (`35 ms` in / `100 ms` out, instant press); Checkbox & Tab keep zero hover fill. |
 | **Motion drag & polish (`A5`, `A7`, `A8` slot/drag, `A17`, `A18`, `A21`)** | Live in `DollyOverlayPreview.exe` + `strip_03_stage_drag_push_cross.png` | **A5:** Coupled contact push (`5->2 px` gap with `e*10/(10+e)` give) + half-pitch `35 px` hop + `rail wall` rubber band. **A7:** 100 ms `(time, pos)` ring-buffer throw velocity (`0` if idle > 40 ms) + `0.1 s * v` projection. **A8:** Slot make-room springs preserve velocity on retarget (`keep_velocity = true`). **A17:** `(i)` icon hover changed from blue to `text_dim -> text_primary`. **A18:** `slack` offset decay removes the 5 px jump on drag start. **A21:** Deleted unused legacy cubic `Motion`/`Height` tweens. |
-| **New `0.8.24-beta` Anim Multi-Bus Audio** | `07_new_0824_anim_multibus_audio.png` + `Anim` tab in `DollyOverlayPreview.exe` | Check the new Music / Voice / SFX / Face lanes, `-8 dB` duck pill, Solo/Mute controls, and clip blocks before polishing the timeline in Figma. |
+| **New `0.8.24-beta` Anim Multi-Bus Audio + Voice/SFX clipping fix** | `07_new_0824_anim_multibus_audio.png` + `Anim` tab in `DollyOverlayPreview.exe` | Check the Music / Voice / SFX / Face lanes, `-8 dB` duck pill, Solo/Mute controls, realistic waveforms, and the fixed `14 px` Voice/SFX clip headers (`smoke_bomb_cast` underscores and `y` descenders no longer clip; SFX lane raised to `36 px` so its waveform has full breathing room). |
+| **New `0.8.24-beta` `+ Library → Audio`** | `08_new_0824_library_audio.png` + Library → `Audio` tab in `DollyOverlayPreview.exe` | Check the single-row filter bar (`Search quotes...`, `Convos / VO / Abilities / Weapons`, `All heroes`), Character › Partner › Convo drill-down (try clicking **Haze → Seven → Convo 01**), and Oracle typography. |
 
 ### Skipped on Purpose (Waiting for Kara's Answers)
 Every item marked **ask Kara** in `docs/collab/KARA_MOTION_GUIDE.md` was intentionally left untouched:
@@ -87,6 +89,6 @@ Every item marked **ask Kara** in `docs/collab/KARA_MOTION_GUIDE.md` was intenti
 - **Not yet updated:** Legacy pre-spec tests inside `overlay_smoke --rail-check` that assume old Replay Campaths-on-right / Scene-in-Replay layout (still intentionally deferred until Kara signs off before merging PR #58 to `main`).
 
 ## Exact Next Step (Kara)
-1. Review the **"What's New From Main (`0.8.22`–`0.8.24-beta`)"** summary above — especially `07_new_0824_anim_multibus_audio.png` for your Figma timeline polishing.
+1. Review the **"What's New From Main (`0.8.22`–`0.8.24-beta`)"** summary above — especially `07_new_0824_anim_multibus_audio.png` and `08_new_0824_library_audio.png` before your Figma timeline polishing.
 2. Open **`docs/collab/preview/DollyOverlayPreview.exe`** and review the screenshots/motion strips in `docs/collab/screenshots/` against the **"Kara, please check"** table.
 3. Reply with your decisions on the **ask Kara** motion items (and any Figma timeline specs / tweaks), flip `TURN:` back to `ANDREW`, and push `collab/kara-ui`.
