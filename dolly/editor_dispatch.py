@@ -1865,6 +1865,95 @@ def _anim_label(app, uid):
     return "the object"
 
 
+def _selected_hero_actor(app, actor_uid=None):
+    """Resolve ``(uid, hero_id, label)`` for live Play-Hero take recording."""
+    objects = list(getattr(app.project, "objects", None) or ())
+    if actor_uid is not None:
+        uid = int(actor_uid)
+        for obj in objects:
+            if int(getattr(obj, "uid", 0) or 0) == uid:
+                return uid, str(getattr(obj, "model", "") or ""), obj.name or "the actor"
+        raise ValueError("Selected actor is no longer in the Stage scene.")
+    selected = int(getattr(app, "_scene_selected", -1))
+    if 0 <= selected < len(objects):
+        obj = objects[selected]
+        if getattr(obj, "is_character", False):
+            return int(obj.uid), str(getattr(obj, "model", "") or ""), obj.name or "the actor"
+    for obj in objects:
+        if getattr(obj, "is_character", False):
+            return int(obj.uid), str(getattr(obj, "model", "") or ""), obj.name or "the actor"
+    raise ValueError("Place or select a Stage hero actor before recording a live take.")
+
+
+def start_hero_take(app, actor_uid=None, *, publish=None, sample_hz=30.0,
+                    hero_id="", sampler=None):
+    """Start a live Stage Play-Hero take targeting ``actor_uid`` at the Anim playhead."""
+    uid, model_hint, label = _selected_hero_actor(app, actor_uid)
+    start_s = _anim_playhead(app)
+    resolved_hero = str(hero_id or "")
+    if not resolved_hero and model_hint:
+        # Extract hero folder slug from models/heroes_staging/<hero>/... if present.
+        parts = model_hint.replace("\\", "/").split("/")
+        for idx, part in enumerate(parts):
+            if part in ("heroes_staging", "heroes_wip", "heroes") and idx + 1 < len(parts):
+                resolved_hero = parts[idx + 1]
+                break
+    app.controller.start_hero_take_recording(
+        uid,
+        start_time_s=start_s,
+        hero_id=resolved_hero,
+        sample_hz=sample_hz,
+        sampler=sampler,
+    )
+    app.status_text.set(f"Recording live hero take for {label} from {start_s:.2f} s.")
+    if callable(publish):
+        publish()
+    return uid
+
+
+def stop_and_bake_hero_take(app, *, publish=None, cancel=False, available_clips=None,
+                            **bake_kwargs):
+    """Stop the live Play-Hero take and bake Move + Clip tracks onto the Anim timeline."""
+    from . import hero_take_recorder as htr
+    recorder = app.controller.stage_hero_take_recorder()
+    uid = recorder.actor_uid
+    start_s = recorder.start_time_s
+    hero_id = recorder.hero_id
+    samples = app.controller.stop_hero_take_recording(cancel=cancel)
+    pub = publish if callable(publish) else (lambda: None)
+    if cancel or not samples or uid <= 0:
+        app.status_text.set(
+            "Live hero take cancelled." if cancel else "Live hero take stopped (no samples captured)."
+        )
+        pub()
+        return None
+    label = _anim_label(app, uid)
+    vpk_path = bake_kwargs.pop("vpk_path", None)
+    if available_clips is None and vpk_path is None:
+        catalog = getattr(app, "_vpk_catalog", None)
+        if catalog is not None and getattr(catalog, "vpk", None):
+            vpk_path = catalog.vpk
+    updated, summary = htr.bake_hero_take_to_timeline(
+        _anim_of(app),
+        uid,
+        samples,
+        start_time_s=start_s,
+        hero_id=hero_id,
+        available_clips=available_clips,
+        vpk_path=vpk_path,
+        **bake_kwargs,
+    )
+    if summary.move_keys_written > 0 or summary.clip_strips_written > 0:
+        _anim_set(app, updated)
+        msg = (f"Baked live take onto {label}: {summary.move_keys_written} move keys, "
+               f"{summary.clip_strips_written} clip strips (from {summary.sample_count} samples).")
+        _scene_changed(app, pub, msg)
+    else:
+        app.status_text.set(f"Live hero take for {label} produced no timeline tracks.")
+        pub()
+    return summary
+
+
 def _scene_anim_timeline(app, event, publish):
     """Duration, playhead, loop and Auto-Key of the timeline. The playhead and
     Auto-Key are session state: published but never recorded in the shot

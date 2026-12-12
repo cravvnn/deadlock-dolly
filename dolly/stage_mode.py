@@ -524,6 +524,84 @@ class StageModeMixin:
                       "camera bind to return to Native Camera.", playing=False, paused_flight=False)
         return self.status()
 
+    # -- live Play-Hero take recorder (L2-13) ---------------------------------
+
+    def stage_hero_take_recorder(self):
+        """Return this controller's lazy :class:`HeroTakeRecorder` instance."""
+        recorder = getattr(self, "_hero_take_recorder", None)
+        if recorder is None:
+            from .hero_take_recorder import HeroTakeRecorder
+            recorder = self._hero_take_recorder = HeroTakeRecorder()
+        return recorder
+
+    def hero_take_recording_active(self) -> bool:
+        """True while a live Play-Hero take is actively sampling."""
+        recorder = getattr(self, "_hero_take_recorder", None)
+        return bool(recorder is not None and recorder.is_recording)
+
+    def _stage_sample_playable_hero(self):
+        """Read one live Play-Hero ``(x, y, z, yaw)`` sample from the active Stage."""
+        from .hero_take_recorder import HeroTakeSample
+        bridge = self._native_bridge() if hasattr(self, "_native_bridge") else None
+        pose = None
+        if bridge is not None:
+            try:
+                status = bridge.status() or {}
+                raw_pose = status.get("original_pose")
+                if raw_pose and len(raw_pose) >= 5 and all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                    for v in raw_pose[:5]
+                ):
+                    pose = (float(raw_pose[0]), float(raw_pose[1]), float(raw_pose[2]), float(raw_pose[4]))
+            except Exception:
+                pose = None
+        if pose is None:
+            return None
+        recorder = self.stage_hero_take_recorder()
+        return HeroTakeSample(
+            t=time.monotonic(),
+            x=pose[0],
+            y=pose[1],
+            z=pose[2],
+            yaw=pose[3],
+            speed=0.0,
+            grounded=True,
+            crouch=False,
+            hero_id=recorder.hero_id or STAGE_HERO,
+        )
+
+    def start_hero_take_recording(self, actor_uid, *, start_time_s=0.0, hero_id="",
+                                  sample_hz=30.0, sampler=None):
+        """Start sampling live Play-Hero motion for Stage actor ``actor_uid``."""
+        if not self._stage_map:
+            raise RuntimeError("Live hero take recording is a Stage feature.")
+        resolved_hero = str(hero_id or "")
+        if not resolved_hero and self._alive() and getattr(self, "_console", None) is not None:
+            resolved_hero = self._stage_player_hero() or STAGE_HERO
+        recorder = self.stage_hero_take_recorder()
+        recorder.start(
+            int(actor_uid),
+            hero_id=resolved_hero or STAGE_HERO,
+            start_time_s=float(start_time_s),
+            sample_hz=float(sample_hz),
+            sampler=sampler if sampler is not None else self._stage_sample_playable_hero,
+        )
+        self._message("Recording live hero take. Walk in Stage and stop to bake onto timeline.")
+        return self.status()
+
+    def stop_hero_take_recording(self, *, cancel=False):
+        """Stop (or cancel) the active Play-Hero take and return captured samples."""
+        recorder = getattr(self, "_hero_take_recorder", None)
+        if recorder is None:
+            return []
+        if cancel:
+            recorder.cancel()
+            self._message("Live hero take recording cancelled.")
+            return []
+        samples = recorder.stop()
+        self._message(f"Live hero take stopped ({len(samples)} samples captured).")
+        return samples
+
     def _stage_enter_camera_view(self):
         """A shot started while walking hides the playable HUD first."""
         if self._game_ui_visible:
@@ -531,6 +609,9 @@ class StageModeMixin:
             self._game_ui_visible = False
 
     def _restore_stage_settings(self):
+        recorder = getattr(self, "_hero_take_recorder", None)
+        if recorder is not None and recorder.is_recording:
+            recorder.cancel()
         journal = getattr(self, "_stage_restore", None)
         if not journal or not self._alive() or self._console is None:
             if not self._alive():
