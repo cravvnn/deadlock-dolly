@@ -1023,6 +1023,10 @@ class DollyApp:
         file_menu.add_command(label="Open shot / scene…", accelerator="Ctrl+O", command=defer(self.open))
         file_menu.add_command(label="Save", accelerator="Ctrl+S", command=defer(self.save))
         file_menu.add_command(label="Save as…", command=defer(lambda: self.save(save_as=True)))
+        file_menu.add_command(label="Export shot pack (.dlypack)…",
+                              command=defer(self.export_shot_pack))
+        file_menu.add_command(label="Import shot pack (.dlypack)…",
+                              command=defer(self.import_shot_pack))
         file_menu.add_command(label="Rename…", command=defer(self.rename))
         file_menu.add_separator()
         file_menu.add_command(label="Controls…", command=defer(self._show_keybinds))
@@ -7949,9 +7953,15 @@ class DollyApp:
         LOG.info("Opening Open camera shot dialog.")
         path = _run_file_dialog(
             self, filedialog.askopenfilename, parent=self.root, title="Open camera shot",
-            filetypes=(("Dolly shot", "*.json"), ("All files", "*.*")))
+            filetypes=(("Dolly shot or pack", "*.json *.dlypack"),
+                       ("Dolly shot", "*.json"),
+                       ("Dolly shot pack", "*.dlypack"),
+                       ("All files", "*.*")))
         if not path:
             LOG.info("Open shot cancelled.")
+            return
+        if Path(path).suffix.casefold() == ".dlypack":
+            DollyApp.import_shot_pack_path(self, path)
             return
         DollyApp.open_path(self, path)
 
@@ -8031,6 +8041,122 @@ class DollyApp:
             return False
         finally:
             self._saving_shot = False
+
+    def export_shot_pack(self):
+        """Bundle the current shot and its non-Valve assets into a portable ``.dlypack``."""
+        from . import shot_bundle
+
+        if getattr(self, "_saving_shot", False):
+            return False
+        self._saving_shot = True
+        try:
+            self._sync_options()
+            project = copy.deepcopy(self.project)
+            filename = safe_stem(project.name)
+            chosen = _run_file_dialog(
+                self, filedialog.asksaveasfilename, parent=self.root,
+                title="Export portable shot pack",
+                defaultextension=shot_bundle.PACK_EXTENSION,
+                initialfile=filename + shot_bundle.PACK_EXTENSION,
+                filetypes=(("Dolly shot pack", "*.dlypack"),))
+            if not chosen:
+                return False
+            path = Path(chosen)
+            stage_map = getattr(getattr(self, "controller", None), "_stage_map", None) or None
+            replay_name = None
+            if hasattr(self, "replay_var"):
+                raw_replay = (self.replay_var.get() or "").strip()
+                if raw_replay:
+                    replay_name = Path(raw_replay).name
+            result = shot_bundle.pack_shot(
+                project, path, replay_name=replay_name, stage_map=stage_map,
+                include_user_poses=True,
+            )
+            note = f"Exported {result.path.name} ({result.member_count} files, SHA-256 verified)."
+            if result.warnings:
+                note += " " + result.warnings[0]
+            self.status_text.set(note)
+            LOG.info("Exported shot pack: %s (%d members, sha256=%s)",
+                     result.path, result.member_count, result.sha256[:12])
+            return True
+        except Exception as exc:
+            LOG.exception("Export shot pack failed")
+            self._error("Export shot pack", exc)
+            return False
+        finally:
+            self._saving_shot = False
+
+    def import_shot_pack(self):
+        """Choose a ``.dlypack`` and unpack/open it in one click."""
+        from . import shot_bundle
+
+        if not self._allow_discard():
+            return
+        chosen = _run_file_dialog(
+            self, filedialog.askopenfilename, parent=self.root,
+            title="Import portable shot pack",
+            filetypes=(("Dolly shot pack", "*.dlypack"), ("All files", "*.*")))
+        if not chosen:
+            return
+        DollyApp.import_shot_pack_path(self, chosen)
+
+    def import_shot_pack_path(self, pack_path, destination_dir=None):
+        """Verify, unpack, and open a ``.dlypack`` (syncing Stage Collab when connected)."""
+        from . import shot_bundle
+
+        def operation():
+            src = Path(pack_path)
+            if destination_dir is None:
+                base_dir = src.parent / f"{safe_stem(src.stem)}_unpacked"
+                target_dir = base_dir
+                for suffix in range(2, 100):
+                    if not target_dir.exists():
+                        break
+                    target_dir = src.parent / f"{safe_stem(src.stem)}_unpacked_{suffix}"
+            else:
+                target_dir = Path(destination_dir)
+            result = shot_bundle.unpack_shot(src, target_dir, import_poses=True)
+            from .editor_dispatch import anim_audio_stop
+            anim_audio_stop(self)
+            self._anim_audio_wave_cache = None
+            self.project = result.project
+            self.shot_history.reset(self.project)
+            self._native_camera_page = 0
+            self._scene_selected = -1
+            self._anim_playhead = 0.0
+            self._anim_playhead_epoch = (int(getattr(self, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
+            self._anim_idle = {}
+            self._anim_clipboard = None
+            self._anim_clip_staged = None
+            self._fx_solo = ""
+            self.file_path = result.shot_path
+            self.dirty = False
+            self._session_origin = None
+            self._refresh_project()
+            self._set_time(0)
+            session = getattr(self, "collab_session", None)
+            if session is not None and session.connected:
+                session.sync_local_project(self.project)
+            if self.full_editor.get():
+                self._select_page(self.camera_tab)
+            details = []
+            if result.imported_lut:
+                details.append("LUT")
+            if any(k.startswith("assets/audio/") for k in result.assets):
+                details.append("audio")
+            if any(k.startswith("assets/sky/") for k in result.assets):
+                details.append("sky")
+            if result.imported_poses:
+                details.append(f"{result.imported_poses} pose{'s' if result.imported_poses != 1 else ''}")
+            if result.prefabs:
+                details.append(f"{len(result.prefabs)} prefab{'s' if len(result.prefabs) != 1 else ''}")
+            extra = f" ({', '.join(details)})" if details else ""
+            self.status_text.set(f"Imported {src.name}{extra}.")
+            LOG.info("Imported shot pack: %s -> %s", src, result.extracted_dir)
+            DollyApp._link_opened_shot_to_demo(self, result.shot_path, result.project)
+            self._offer_replay_tick_rate()
+
+        self._guard("Import shot pack", operation)
 
     def _link_opened_shot_to_demo(self, path, project):
         """An opened shot anchored inside the open replay joins its recent shots."""
