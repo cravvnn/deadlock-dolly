@@ -1846,6 +1846,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._message("Replay loaded and paused. Checking camera controls…", startup_stage="checking_camera")
         self.probe()
         self._check_startup_cancelled(cancel_event)
+        if self._classic_map_no_snow:
+            self._apply_seasonal_snow_disabled(best_effort=True)
         self._message("Opening the paused camera editor…", startup_stage="entering_editor")
         if bridge is not None:
             # -console preserves access but can leave the console
@@ -2259,6 +2261,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._write_look_values(dict.fromkeys(self._near_opacity_restore, 1))
             if self._no_pop_in_restore:
                 self._write_look_values({name: NO_POP_IN_CVARS[name] for name in self._no_pop_in_restore})
+            if self._classic_map_no_snow:
+                self._apply_seasonal_snow_disabled(best_effort=True)
             if self._ae_lock_restore:
                 self._write_look_values({name: EXPOSURE_LOCK_CVARS[name] for name in self._ae_lock_restore})
             if self._exposure_pin_restore and self._exposure_pin_value > 0.0:

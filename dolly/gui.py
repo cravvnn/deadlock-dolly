@@ -2084,6 +2084,8 @@ class DollyApp:
                 "Seasonal snow will be turned off with the dusk skybox on the next launch. "
                 "Click Full map to download the pre-winter maps once (~1.5 GB) and save them locally."
             )
+            if not ready:
+                self._open_seasonal_map_dialog()
         else:
             self.status_text.set("The next launch will use Deadlock's current seasonal map as usual.")
 

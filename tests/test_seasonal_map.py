@@ -191,5 +191,65 @@ class HomeHeaderAndToggleUiTests(unittest.TestCase):
             root.destroy()
 
 
+class ClassicMapDialogAndRecoveryTests(unittest.TestCase):
+    def test_save_classic_map_auto_opens_dialog_only_when_enabled_and_uncached(self):
+        from types import SimpleNamespace
+        from dolly.gui import DollyApp
+
+        class _Var:
+            def __init__(self, val):
+                self._val = val
+
+            def get(self):
+                return self._val
+
+            def set(self, val):
+                self._val = val
+
+        def _make_stub(enabled: bool):
+            opened = []
+            stub = SimpleNamespace(
+                classic_map_no_snow=_Var(enabled),
+                game_path=_Var(""),
+                status_text=_Var(""),
+                app_settings=SimpleNamespace(classic_map_no_snow=False),
+                _commit_settings=lambda **kw: None,
+                _refresh_seasonal_map_status=lambda: None,
+                _open_seasonal_map_dialog=lambda: opened.append(True),
+                _error=lambda title, exc: self.fail(f"unexpected error: {title}: {exc}"),
+            )
+            return stub, opened
+
+        # Checked + cache missing -> auto-opens Pre-winter maps dialog.
+        stub, opened = _make_stub(True)
+        with patch.object(seasonal_map, "cache_status", return_value={"ready": False}):
+            DollyApp._save_classic_map_no_snow(stub)
+        self.assertEqual(len(opened), 1)
+
+        # Checked + cache ready -> stays silent (no popup).
+        stub_ready, opened_ready = _make_stub(True)
+        with patch.object(seasonal_map, "cache_status", return_value={"ready": True}):
+            DollyApp._save_classic_map_no_snow(stub_ready)
+        self.assertEqual(opened_ready, [])
+
+        # Unchecked -> stays silent (no popup).
+        stub_off, opened_off = _make_stub(False)
+        with patch.object(seasonal_map, "cache_status", return_value={"ready": False}):
+            DollyApp._save_classic_map_no_snow(stub_off)
+        self.assertEqual(opened_off, [])
+
+    def test_controller_reapplies_seasonal_snow_after_replay_load_and_recovery(self):
+        import inspect
+        from dolly.controller import Controller
+
+        start_src = inspect.getsource(Controller._finish_replay_startup)
+        self.assertIn("self._classic_map_no_snow", start_src)
+        self.assertIn("_apply_seasonal_snow_disabled(best_effort=True)", start_src)
+
+        recover_src = inspect.getsource(Controller._recover_replay_for_shot)
+        self.assertIn("self._classic_map_no_snow", recover_src)
+        self.assertIn("_apply_seasonal_snow_disabled(best_effort=True)", recover_src)
+
+
 if __name__ == "__main__":
     unittest.main()
