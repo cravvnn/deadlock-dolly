@@ -10,7 +10,6 @@
 .github/ISSUE_TEMPLATE/bug_report.yml
 .github/ISSUE_TEMPLATE/config.yml
 .github/ISSUE_TEMPLATE/feature_request.yml
-.github/dependabot.yml
 .github/pull_request_template.md
 .github/renovate.json
 .github/workflows/ci-checks.yml
