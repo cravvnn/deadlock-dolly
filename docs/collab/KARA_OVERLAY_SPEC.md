@@ -83,7 +83,7 @@ Kara: "Keep them visible."
   - **Same feel:** the held button follows the hand 1:1, with no carrier and no shadow. Contact and push work like the top rail, and so do click-or-drag, Esc to cancel and the throw.
 - **Persistence:** the order is kept per mode across switches and restarts.
 - **Fit:** the "keep them visible" fit (2) still holds after a reorder.
-- **Open:** whether a button may move to the other edge, as the top rail allows a side change.
+- **Between edges (12-12, Kara: "sidebars can be rearranged"; she chose "also between edges"):** a side button can also be dragged from the left edge to the right edge and back, like the top rail allows a side change. Every Stage drawer, FX included, opens sideways from whichever edge it sits on, and both edges keep the "keep them visible" fit (2).
 
 ## Kara's general rules for this UI
 
