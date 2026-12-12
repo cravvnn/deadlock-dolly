@@ -12,6 +12,7 @@
 .github/ISSUE_TEMPLATE/feature_request.yml
 .github/dependabot.yml
 .github/pull_request_template.md
+.github/renovate.json
 .github/workflows/ci-checks.yml
 .github/workflows/windows.yml
 .gitignore
