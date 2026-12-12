@@ -35,6 +35,11 @@ def unpack(data, game_pid):
 
 
 def available(report, feature):
+    if feature == 'native_fog_volume':
+        if not isinstance(report, dict) or 'error' in report:
+            return False
+        entry = report.get('native_fog_volume')
+        return isinstance(entry, dict) and entry.get('state') == 'ready'
     if feature not in ('camera', 'follow'):
         raise ValueError('Unknown native capability: ' + str(feature))
     if report is None:
@@ -45,6 +50,64 @@ def available(report, feature):
     effects = report['camera_effects']['state'] in ('ready', 'not_required')
     follow = report['follow_anchor']['state'] in ('ready', 'not_required')
     return core and effects and (feature == 'camera' or follow)
+
+
+FOG_VOLUME_BACKENDS = ('native', 'dx11_sdf')
+
+
+def select_fog_volume_backend(
+    report,
+    *,
+    client_sha256=None,
+    scenesystem_sha256=None,
+    definitions=None,
+    force_fallback=False,
+):
+    """Choose the localized fog volume backend: native env_volumetric_fog_volume first,
+    falling back gracefully to DX11 SDF volume raymarching whenever the active build is
+    not pinned/verified or the native capability is unavailable.
+    """
+    from .definitions import fog_volume_profile_for
+
+    if force_fallback:
+        return {
+            'backend': 'dx11_sdf',
+            'reason': 'fallback_forced',
+            'build': None,
+            'entity_class': 'env_volumetric_fog_volume',
+        }
+    profile = fog_volume_profile_for(
+        client_sha256,
+        scenesystem_sha256=scenesystem_sha256,
+        document=definitions,
+    )
+    if profile is None:
+        return {
+            'backend': 'dx11_sdf',
+            'reason': 'build_not_pinned',
+            'build': None,
+            'entity_class': 'env_volumetric_fog_volume',
+        }
+    if not profile.live_verified:
+        return {
+            'backend': 'dx11_sdf',
+            'reason': 'unverified_build',
+            'build': profile.build,
+            'entity_class': profile.entity_class,
+        }
+    if not available(report, 'native_fog_volume'):
+        return {
+            'backend': 'dx11_sdf',
+            'reason': 'native_unavailable',
+            'build': profile.build,
+            'entity_class': profile.entity_class,
+        }
+    return {
+        'backend': 'native',
+        'reason': 'verified_native',
+        'build': profile.build,
+        'entity_class': profile.entity_class,
+    }
 
 
 # Live replay stream swap results, written by the bridge into the replay ring's

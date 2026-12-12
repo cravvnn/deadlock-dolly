@@ -856,7 +856,7 @@ def _is_light(obj) -> bool:
     """A light, or a volumetric plume: both key their look (color, intensity,
     radius, cones, softness) on Move keys."""
     kind = obj.get("kind", "") if isinstance(obj, dict) else getattr(obj, "kind", "")
-    return kind in ("light", "plume") or _flag_of(obj, "is_light") or _flag_of(obj, "is_plume")
+    return kind in ("light", "plume", "fog_volume") or _flag_of(obj, "is_light") or _flag_of(obj, "is_plume") or _flag_of(obj, "is_fog_volume")
 
 
 def move_values(obj) -> dict:

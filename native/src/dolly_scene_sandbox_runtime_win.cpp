@@ -5648,37 +5648,75 @@ double stage_timescale() noexcept {
     return gStageTimescale.load(std::memory_order_acquire);
 }
 
-// Game thread: the plumes last handed to the weather pass (count ~0u forces
-// the next publish).
+// Game thread: the plumes and localized fog volumes last handed to the weather
+// pass (count ~0u forces the next publish).
 std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> gPlumes{};
 std::uint32_t gPlumeCount = ~0u;
+std::array<fog::FogVolume, fog::kMaxFogVolumes> gFogVolumes{};
+std::uint32_t gFogVolumeCount = ~0u;
+std::array<fog::StageLightScatter, fog::kMaxFogScatterLights> gFogScatterLights{};
+std::uint32_t gFogScatterLightCount = ~0u;
 
 bool same_emitter(const env::DirectionalEmitter& a, const env::DirectionalEmitter& b) noexcept {
     return std::memcmp(&a, &b, sizeof(a)) == 0;
 }
 
-// Hands the visible plumes of `config` (none when null) to the weather pass,
-// only when they changed, so a still scene costs a 16-row scan per frame.
+template <typename T, std::size_t N>
+bool same_array(const std::array<T, N>& a, std::uint32_t count_a, const std::array<T, N>& b,
+                std::uint32_t count_b) noexcept {
+    if (count_a != count_b)
+        return false;
+    for (std::uint32_t i = 0; i < count_a; ++i)
+        if (std::memcmp(&a[i], &b[i], sizeof(T)) != 0)
+            return false;
+    return true;
+}
+
+// Hands the visible plumes, localized fog volumes, and Stage scatter lights of
+// `config` (none when null) to the weather pass, only when they changed.
 void publish_plumes(const Config* config) noexcept {
     std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> next{};
     const std::uint32_t count = config ? scene_sandbox::collect_plume_emitters(
                                              *config, next.data(), std::uint32_t(next.size()))
                                        : 0u;
-    if (count == gPlumeCount) {
-        bool same = true;
-        for (std::uint32_t i = 0; i < count && same; ++i)
-            same = same_emitter(next[i], gPlumes[i]);
-        if (same)
-            return;
+    if (!same_array(next, count, gPlumes, gPlumeCount)) {
+        gPlumes = next;
+        gPlumeCount = count;
+        weather_runtime::set_emitters(count ? gPlumes.data() : nullptr, count);
     }
-    gPlumes = next;
-    gPlumeCount = count;
-    weather_runtime::set_emitters(count ? gPlumes.data() : nullptr, count);
+
+    std::array<fog::FogVolume, fog::kMaxFogVolumes> next_fog{};
+    const std::uint32_t fog_count =
+        config ? scene_sandbox::collect_fog_volumes(*config, next_fog.data(),
+                                                    std::uint32_t(next_fog.size()))
+               : 0u;
+    if (!same_array(next_fog, fog_count, gFogVolumes, gFogVolumeCount)) {
+        gFogVolumes = next_fog;
+        gFogVolumeCount = fog_count;
+        weather_runtime::set_fog_volumes(fog_count ? gFogVolumes.data() : nullptr, fog_count);
+    }
+
+    std::array<fog::StageLightScatter, fog::kMaxFogScatterLights> next_lights{};
+    const std::uint32_t light_count =
+        (config && fog_count > 0)
+            ? scene_sandbox::collect_fog_scatter_lights(*config, next_lights.data(),
+                                                        std::uint32_t(next_lights.size()))
+            : 0u;
+    if (!same_array(next_lights, light_count, gFogScatterLights, gFogScatterLightCount)) {
+        gFogScatterLights = next_lights;
+        gFogScatterLightCount = light_count;
+        weather_runtime::set_fog_scatter_lights(
+            light_count ? gFogScatterLights.data() : nullptr, light_count);
+    }
 }
 
 void clear_plumes() noexcept {
     gPlumeCount = 0;
+    gFogVolumeCount = 0;
+    gFogScatterLightCount = 0;
     weather_runtime::clear_emitters();
+    weather_runtime::clear_fog_volumes();
+    weather_runtime::clear_fog_scatter_lights();
 }
 
 void tick_on_game_thread() noexcept {

@@ -38,6 +38,9 @@ OBJECTS = (
     # A volumetric plume: a GPU smoke / steam emitter the weather pass draws.
     # It never becomes an engine entity (scene_sandbox::spawnable is false).
     ("plume", "Volumetric plume", "Atmosphere", "arrow", 32.0, 32.0, 32.0, ""),
+    # A localized fog volume (L3-11): box or sphere fog sculpted in world space.
+    # Prefers native env_volumetric_fog_volume when verified, else DX11 SDF.
+    ("fog_volume", "Fog volume", "Atmosphere", "box", 64.0, 64.0, 48.0, ""),
 )
 PROXY_SHAPES = ("box", "sphere", "cylinder", "arrow")
 MAX_OBJECTS = 64
@@ -82,6 +85,9 @@ STOCK_PROP_ID = "stock_prop"
 # directional emitter slots, env::kMaxFluidEmitters).
 PLUME_ID = "plume"
 MAX_PLUMES = 16
+# Localized fog volumes (L3-11): at most MAX_FOG_VOLUMES per shot.
+FOG_VOLUME_ID = "fog_volume"
+MAX_FOG_VOLUMES = 16
 
 
 def object_index(name: str) -> int:
@@ -117,6 +123,11 @@ def is_plume_id(name: str) -> bool:
     return name == PLUME_ID
 
 
+def is_fog_volume_id(name: str) -> bool:
+    """True for the library entry that places a localized fog volume."""
+    return name == FOG_VOLUME_ID
+
+
 def light_type_for(name: str) -> str:
     """The native light type a library id places; props fall back to ``spot``."""
     return LIGHT_LIBRARY_TYPES.get(name, "spot")
@@ -134,6 +145,7 @@ def catalog() -> list[dict]:
     return [{"id": item[0], "label": item[1], "category": item[2], "shape": item[3],
              "size": [item[4], item[5], item[6]], "model": item[7],
              "kind": ("light" if item[0] in LIGHT_LIBRARY_TYPES
-                      else "plume" if item[0] == PLUME_ID else "prop"),
+                      else "plume" if item[0] == PLUME_ID
+                      else "fog_volume" if item[0] == FOG_VOLUME_ID else "prop"),
              "light_type": LIGHT_LIBRARY_TYPES.get(item[0], "")}
             for item in OBJECTS]

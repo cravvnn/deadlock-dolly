@@ -50,6 +50,21 @@ MAX_TIER0_PROFILES = 64
 MAX_LAYOUTS = 16
 MAX_MODULE_PINS = 64
 MAX_STOCK_FILES = 256
+MAX_FOG_VOLUME_PROFILES = 32
+
+FOG_VOLUME_SCHEMA_FIELDS = (
+    "m_bActive",
+    "m_vBoxMins",
+    "m_vBoxMaxs",
+    "m_flFogStrength",
+    "m_flFalloffExponent",
+    "m_flHeightFogDepth",
+    "m_fHeightFogEdgeWidth",
+    "m_nFalloffShape",
+    "m_bOverrideTintColor",
+    "m_fIndirectLightStrength",
+    "m_fSunLightStrength",
+)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _SHA1 = re.compile(r"[0-9a-f]{40}\Z")
@@ -124,6 +139,36 @@ class Tier0Profile:
 
 
 @dataclass(frozen=True)
+class FogVolumeProfile:
+    """Build-pinned native env_volumetric_fog_volume schema and verification gate."""
+
+    build: int
+    client_sha256: str
+    scenesystem_sha256: str
+    entity_class: str = "env_volumetric_fog_volume"
+    client_class: str = "C_EnvVolumetricFogVolume"
+    live_verified: bool = False
+    schema_fields: tuple[str, ...] = FOG_VOLUME_SCHEMA_FIELDS
+
+
+# Offline read-only probe against retail Deadlock build 6913 (SourceRevision 11337474):
+# client.dll contains env_volumetric_fog_volume / C_EnvVolumetricFogVolume and all
+# schema fields above; scenesystem.dll hosts CVolumetricFog / IVolumetricFog.
+# live_verified stays False until an in-game spawn/update probe passes on build 6913.
+BUNDLED_FOG_VOLUME_PROFILES: tuple[FogVolumeProfile, ...] = (
+    FogVolumeProfile(
+        build=6913,
+        client_sha256="64f021e1dbead528f175ee20504493d6788c31566e536c9e2df93ef4942a940d",
+        scenesystem_sha256="b52a47c7a3184b7b614944390631bae4c8cbea468900472d07356cdbd837e769",
+        entity_class="env_volumetric_fog_volume",
+        client_class="C_EnvVolumetricFogVolume",
+        live_verified=False,
+        schema_fields=FOG_VOLUME_SCHEMA_FIELDS,
+    ),
+)
+
+
+@dataclass(frozen=True)
 class Definitions:
     """A validated definitions document. Empty sections mean "bundled only"."""
 
@@ -137,12 +182,13 @@ class Definitions:
     client_profiles: tuple[ClientProfile, ...]
     editing_modules: dict[str, tuple[str, ...]]
     stock_provenance_files: dict[str, tuple[tuple[int, str], ...]]
+    fog_volume_profiles: tuple[FogVolumeProfile, ...] = ()
 
     @property
     def empty(self) -> bool:
         return not (self.modules or self.client_profiles or self.engine_profiles
                     or self.tier0_profiles or self.editing_modules
-                    or self.stock_provenance_files)
+                    or self.stock_provenance_files or self.fog_volume_profiles)
 
     def describe(self) -> str:
         pieces = []
@@ -156,6 +202,8 @@ class Definitions:
             pieces.append(f"{len(self.modules)} module")
         if self.editing_modules:
             pieces.append("editing")
+        if self.fog_volume_profiles:
+            pieces.append(f"{len(self.fog_volume_profiles)} fog_volume")
         return ", ".join(pieces) or "empty"
 
 
@@ -302,11 +350,32 @@ def _module_hash_list(value, field: str) -> tuple[str, ...]:
     return hashes
 
 
+def _fog_volume_profile(value, field: str) -> FogVolumeProfile:
+    data = _object(value, field)
+    required = {"build", "client_sha256", "scenesystem_sha256"}
+    optional = {"entity_class", "client_class", "live_verified"}
+    if not required <= set(data) or set(data) - required - optional:
+        raise DefinitionsError(f"definitions: {field} has unexpected fields")
+    live_verified = data.get("live_verified", False)
+    if type(live_verified) is not bool:
+        raise DefinitionsError(f"definitions: {field}.live_verified must be boolean")
+    return FogVolumeProfile(
+        build=_number(data["build"], f"{field}.build", 999999),
+        client_sha256=_sha256(data["client_sha256"], f"{field}.client_sha256"),
+        scenesystem_sha256=_sha256(data["scenesystem_sha256"], f"{field}.scenesystem_sha256"),
+        entity_class=_text(data.get("entity_class", "env_volumetric_fog_volume"),
+                           f"{field}.entity_class", 64),
+        client_class=_text(data.get("client_class", "C_EnvVolumetricFogVolume"),
+                           f"{field}.client_class", 64),
+        live_verified=live_verified,
+    )
+
+
 def parse(document, *, native_abi: int = 4) -> Definitions:
     """Validate one decoded definitions document. Never repairs bad input."""
     data = _object(document, "document")
     if set(data) - {"format", "native_abi", "updated", "notes", "modules", "engine",
-                    "tier0", "client", "editing"}:
+                    "tier0", "client", "editing", "fog_volume"}:
         raise DefinitionsError("definitions: document has unexpected fields")
     if data.get("format") != FORMAT or type(data.get("format")) is not int:
         raise DefinitionsError("definitions: unsupported format")
@@ -409,6 +478,15 @@ def parse(document, *, native_abi: int = 4) -> Definitions:
     if len(stock) > MAX_STOCK_FILES:
         raise DefinitionsError("definitions: too many stock provenance entries")
 
+    fog_volume = _object(data.get("fog_volume", {}), "fog_volume")
+    if set(fog_volume) - {"profiles"}:
+        raise DefinitionsError("definitions: fog_volume has unexpected fields")
+    fog_volume_profiles = tuple(
+        _fog_volume_profile(item, f"fog_volume.profiles[{index}]")
+        for index, item in enumerate(
+            _list(fog_volume.get("profiles", []), "fog_volume.profiles", MAX_FOG_VOLUME_PROFILES))
+    )
+
     _check_references(engine_layouts, engine_profiles, "engine")
     _check_references(tier0_layouts, tier0_profiles, "tier0")
     return Definitions(
@@ -417,7 +495,29 @@ def parse(document, *, native_abi: int = 4) -> Definitions:
         tier0_layouts=tier0_layouts, tier0_profiles=tier0_profiles,
         client_profiles=client_profiles, editing_modules=editing_modules,
         stock_provenance_files=stock,
+        fog_volume_profiles=fog_volume_profiles,
     )
+
+
+def fog_volume_profile_for(
+    client_sha256: str | None,
+    scenesystem_sha256: str | None = None,
+    document: Definitions | None = None,
+) -> FogVolumeProfile | None:
+    """Return the build-pinned env_volumetric_fog_volume profile for the active DLLs."""
+    if not isinstance(client_sha256, str) or not client_sha256:
+        return None
+    client_key = client_sha256.casefold()
+    scene_key = scenesystem_sha256.casefold() if isinstance(scenesystem_sha256, str) and scenesystem_sha256 else None
+    data = current() if document is None else document
+    candidates = data.fog_volume_profiles + BUNDLED_FOG_VOLUME_PROFILES
+    for profile in candidates:
+        if profile.client_sha256 != client_key:
+            continue
+        if scene_key is not None and profile.scenesystem_sha256 != scene_key:
+            continue
+        return profile
+    return None
 
 
 def _check_references(layouts: dict, profiles: tuple, field: str) -> None:

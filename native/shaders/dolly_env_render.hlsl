@@ -36,6 +36,8 @@
 #endif
 
 #define EMITTERS 16
+#define FOG_VOLUMES 16
+#define FOG_LIGHTS 8
 static const float kNoFloor = -5.0e5;
 static const float kVolumeTop = 1.86; // global volume extent above the floor, in multiples of heightCeiling
 
@@ -44,6 +46,20 @@ struct EmitterGPU {
     float4 dirSpeed;         // xyz normalized aim direction, w jet speed (u/s)
     float4 colorDensity;     // rgb tint, w density
     float4 coneHeightActive; // x coneCos, y heightMin, z heightMax, w activeWeight
+};
+
+struct FogVolumeGPU {
+    float4 centerShape;    // xyz world center, w = 0 (box) or 1 (sphere)
+    float4 axisXDensity;   // xyz orthonormal local X, w = density * activeWeight
+    float4 axisYEdge;      // xyz orthonormal local Y, w = edgeFalloff
+    float4 axisZHeight;    // xyz orthonormal local Z, w = heightFalloff
+    float4 halfExtentsPad; // xyz scaled half-extents, w = bounding radius
+    float4 colorPad;       // rgb scatter albedo, w reserved
+};
+
+struct FogLightGPU {
+    float4 posRadius;      // xyz world position, w radius
+    float4 colorIntensity; // rgb tint, w intensity
 };
 
 cbuffer EnvConstants : register(b0) {
@@ -75,6 +91,9 @@ cbuffer EnvConstants : register(b0) {
                           // z 1 = the kick map holds water splashes, w reserved
     float4 ripples[32];   // xyz footstep centre (world), w birth time (s)
     float4 rippleStyle[32]; // x strength 0..1, yzw reserved
+    float4 fogInfo;       // x fog volume count, y stage scatter light count, zw reserved
+    FogVolumeGPU fogVolumes[FOG_VOLUMES];
+    FogLightGPU fogLights[FOG_LIGHTS];
 };
 
 Texture2D<float4> sceneColor : register(t0);
@@ -1503,8 +1522,8 @@ float SampleVolumeAt(float3 q, float floorZ, bool noisy, out float3 outTint, out
     int preset = int(styleA.x + 0.5);
     float4 air = fluidState.SampleLevel(linearClamp, uv, 0);
     // Do not render global weather fog/sand inside solid building interiors;
-    // standalone plumes (preset == 0) stay independent of leftover fluid state.
-    if (preset > 0 && air.w > 0.65) return 0.0;
+    // standalone plumes (preset == 0) and localized fog volumes stay independent.
+    bool solidInterior = preset > 0 && air.w > 0.65;
 
     float intensity = styleA.y;
     float ceilH = max(styleA.z, 24.0);
@@ -1518,7 +1537,7 @@ float SampleVolumeAt(float3 q, float floorZ, bool noisy, out float3 outTint, out
 
     // 1) Global wind-fluid volume (Sandstorm / DustHaze / GroundFog / Ash / Rain / Snow)
     // Every profile below fades to zero by kVolumeTop * ceilH, so this cull never cuts visible density.
-    if (h >= -18.0 && h <= ceilH * kVolumeTop) {
+    if (!solidInterior && h >= -18.0 && h <= ceilH * kVolumeTop) {
         float carried = max(air.z, 0.0);
         float open = SampleOpenness(uv);
         bool clearIndoors = qualityInfo.y > 0.5;
@@ -1576,7 +1595,7 @@ float SampleVolumeAt(float3 q, float floorZ, bool noisy, out float3 outTint, out
 
     // 2) First-class World-Placed 3D Directional Emitter Plumes (EMITTERS = 16)
 #if ENV_PLUMES
-    if (sunColor.w > 0.5) {
+    if (!solidInterior && sunColor.w > 0.5) {
         int eCount = min(int(styleB.w + 0.5), EMITTERS);
         [loop] for (int i = 0; i < eCount; ++i) {
             float aw = emitters[i].coneHeightActive.w;
@@ -1617,6 +1636,48 @@ float SampleVolumeAt(float3 q, float floorZ, bool noisy, out float3 outTint, out
                 tintWeight += eSigma;
                 outLoad = max(outLoad, plume * 1.8);
             }
+        }
+    }
+
+    // 3) Localized SDF Fog Volumes (L3-11: oriented box / sphere, edge & height falloff)
+    int fvCount = min(int(fogInfo.x + 0.5), FOG_VOLUMES);
+    [loop] for (int fi = 0; fi < fvCount; ++fi) {
+        float fvDens = fogVolumes[fi].axisXDensity.w;
+        if (fvDens <= 1e-4) continue;
+        float3 rel = q - fogVolumes[fi].centerShape.xyz;
+        float boundR = fogVolumes[fi].halfExtentsPad.w;
+        if (dot(rel, rel) > boundR * boundR) continue;
+
+        float3 local = float3(
+            dot(rel, fogVolumes[fi].axisXDensity.xyz),
+            dot(rel, fogVolumes[fi].axisYEdge.xyz),
+            dot(rel, fogVolumes[fi].axisZHeight.xyz));
+        float3 he = max(fogVolumes[fi].halfExtentsPad.xyz, float3(1.0, 1.0, 1.0));
+        float minExt = min(he.x, min(he.y, he.z));
+        float signedDist;
+        if (fogVolumes[fi].centerShape.w > 0.5) {
+            float3 n = local / he;
+            signedDist = (length(n) - 1.0) * minExt;
+        } else {
+            float3 bq = abs(local) - he;
+            signedDist = length(max(bq, 0.0)) + min(max(bq.x, max(bq.y, bq.z)), 0.0);
+        }
+        if (signedDist >= 0.0) continue;
+
+        float feather = max(saturate(fogVolumes[fi].axisYEdge.w) * minExt, 1e-3);
+        float edgeW = smoothstep(0.0, feather, -signedDist);
+        float hf = saturate(fogVolumes[fi].axisZHeight.w);
+        float hNorm = saturate((local.z + he.z) / (2.0 * he.z));
+        float heightW = hf > 0.0 ? exp(-hf * 4.0 * hNorm) : 1.0;
+
+        float n3 = noisy ? SampleGustNoise3D(q, float2(0.0, 0.0), 420.0, 0.6) : 0.5;
+        float wispMod = lerp(0.85, 1.15, n3);
+        float fSigma = fvDens * edgeW * heightW * wispMod * densScale * 0.012;
+        if (fSigma > 1e-5) {
+            sigma += fSigma;
+            tintAccum += fogVolumes[fi].colorPad.rgb * fSigma;
+            tintWeight += fSigma;
+            outLoad = max(outLoad, saturate(fvDens * edgeW * heightW));
         }
     }
 #endif
@@ -1979,6 +2040,22 @@ float4 MarchRay(float2 px, float3 rayDir, float hitDist, float stepScale) {
 
         float3 light = ambientColor.rgb * lerp(0.55, 1.0, roofShadow) +
                        sunColor.rgb * phase * sunTrans * roofShadow;
+#if ENV_PLUMES
+        int flCount = min(int(fogInfo.y + 0.5), FOG_LIGHTS);
+        [loop] for (int li = 0; li < flCount; ++li) {
+            float3 toLight = fogLights[li].posRadius.xyz - q;
+            float lDist = length(toLight);
+            float lRad = max(fogLights[li].posRadius.w, 16.0);
+            if (lDist < lRad) {
+                float fall = 1.0 - smoothstep(0.0, lRad, lDist);
+                float atten = fall * fall;
+                float3 lDir = toLight / max(lDist, 1e-3);
+                float lPhase = 0.55 + 0.45 * saturate(PhaseHG(dot(rayDir, lDir), 0.45) * 2.5);
+                light += fogLights[li].colorIntensity.rgb * fogLights[li].colorIntensity.w *
+                         atten * lPhase * 0.65;
+            }
+        }
+#endif
         float alpha = 1.0 - exp(-sigma * dt);
         scatter += trans * alpha * albedo * light;
         trans *= (1.0 - alpha);
@@ -1994,7 +2071,7 @@ float4 MarchRay(float2 px, float3 rayDir, float hitDist, float stepScale) {
 // Stage plume shows with the weather off.
 bool PlumesOn() {
 #if ENV_PLUMES
-    return sunColor.w > 0.5 && styleB.w > 0.5;
+    return (sunColor.w > 0.5 && styleB.w > 0.5) || (fogInfo.x > 0.5);
 #else
     return false;
 #endif

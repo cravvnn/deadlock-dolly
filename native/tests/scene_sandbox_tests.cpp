@@ -578,7 +578,7 @@ void test_drag_override() {
 // diffuse, specular and transmissive together.
 void test_light_mode() {
     require(kRowFlagMask == (31u | kRowPlume | kRowVolumetricFog | kRowAttachCamera |
-                             kRowNaturalFalloff) &&
+                             kRowNaturalFalloff | kRowFogVolume) &&
                 kRowRetiredLightMode == 96 && (kRowFlagMask & kRowRetiredLightMode) == 0,
             "bits 5..6 are retired and never reused");
     alignas(16) unsigned char desc[kLightDescBytes]{};
@@ -655,8 +655,9 @@ std::uint32_t desc_u32(const unsigned char* desc, std::size_t offset) {
 }
 
 void test_plumes() {
-    require(kPlumeIndex == kLibraryCount - 1 && kPlacePlume == 5 && kMaxPlumes == 16,
-            "the plume is the last library entry, placed by PlaceLight 5, 16 at most");
+    require(kPlumeIndex == 15 && kFogVolumeIndex == kLibraryCount - 1 && kPlacePlume == 5 &&
+                kMaxPlumes == 16 && kMaxFogVolumes == 16,
+            "plume is index 15, fog_volume is the last library entry, 16 at most each");
     const Item plume = decoded_item(plume_row(5));
     require(plume.plume() && !plume.is_light && !plume.rig(), "a plume row decodes as a plume");
     require(!spawnable(plume), "a plume never spawns an engine object");

@@ -24,8 +24,12 @@ import math
 from dataclasses import dataclass, field
 
 from . import rig_pose
-from .object_library import (MAX_PLUMES, OBJECT_IDS, SCALE_MAX, SCALE_MIN,
-                             is_light_id, is_plume_id, light_type_for)
+from .fog_volumes import (FOG_ASPECT_MAX, FOG_ASPECT_MIN, FOG_DEFAULT_HEIGHT_FALLOFF,
+                          FOG_DENSITY_MAX, FOG_DENSITY_MIN, FOG_EXTENT_MAX,
+                          FOG_EXTENT_MIN, FOG_FALLOFF_MAX, FOG_FALLOFF_MIN)
+from .object_library import (MAX_FOG_VOLUMES, MAX_PLUMES, OBJECT_IDS, SCALE_MAX,
+                             SCALE_MIN, is_fog_volume_id, is_light_id,
+                             is_plume_id, light_type_for)
 
 POSITION_LIMIT = 1_000_000.0
 ANGLE_LIMIT = 100_000.0
@@ -41,7 +45,7 @@ DEFAULT_RADIUS = 640.0
 DEFAULT_INNER_CONE = 22.0
 DEFAULT_OUTER_CONE = 42.0
 DEFAULT_SOFTNESS = 0.0
-KINDS = ("prop", "light", "plume")
+KINDS = ("prop", "light", "plume", "fog_volume")
 LIGHT_TYPES = ("omni", "spot", "directional", "ortho", "barn")
 # A retired directional / ortho "light_mode" (Both | Reflections | Diffuse):
 # Source 2's dynamic light binner ignores that split on live lights. Shots
@@ -77,7 +81,7 @@ _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "inner_cone", "outer_cone", "cast_shadows", "include_in_players",
                    "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness",
                    "volumetric_fog", "soft_y", "luminaire_scale", "attach_camera",
-                   "natural_falloff")
+                   "natural_falloff", "fog_height_falloff")
 # Stock model folders whose skinned models are posable characters (heroes, their
 # work-in-progress and staging variants, NPCs). A model here that turns out to
 # carry no character skeleton is spawned as an ordinary static prop.
@@ -154,6 +158,8 @@ class PlacedObject:
     # each omitted from saved JSON while False so older shots stay byte-identical.
     attach_camera: bool = False
     natural_falloff: bool = False
+    # Localized fog volume height falloff (0..1); omitted for non-fog objects.
+    fog_height_falloff: float = FOG_DEFAULT_HEIGHT_FALLOFF
 
     @property
     def resolved_kind(self) -> str:
@@ -171,6 +177,10 @@ class PlacedObject:
         return self.resolved_kind == "plume"
 
     @property
+    def is_fog_volume(self) -> bool:
+        return self.resolved_kind == "fog_volume"
+
+    @property
     def is_attached(self) -> bool:
         return bool(self.attach_uid)
 
@@ -178,7 +188,7 @@ class PlacedObject:
     def is_character(self) -> bool:
         # Characters stay riggable even when parented onto another object (e.g. a
         # hero riding a car); curated held hero props are excluded by is_character_model.
-        return not self.is_light and not self.is_plume and is_character_model(self.model)
+        return not self.is_light and not self.is_plume and not self.is_fog_volume and is_character_model(self.model)
 
     def validate(self, label: str = "Object") -> None:
         if not isinstance(self.library_id, str) or self.library_id not in OBJECT_IDS:
@@ -196,7 +206,7 @@ class PlacedObject:
                 or not math.isfinite(self.scale) or not SCALE_MIN <= self.scale <= SCALE_MAX:
             raise ValueError(f"{label} scale must be between {SCALE_MIN:g} and {SCALE_MAX:g}")
         if self.kind not in ("",) + KINDS:
-            raise ValueError(f"{label} kind must be prop, light or plume")
+            raise ValueError(f"{label} kind must be prop, light, plume or fog_volume")
         inferred = _inferred_kind(self.library_id)
         if self.kind and self.kind != inferred:
             raise ValueError(f"{label} kind does not match its library entry")
@@ -207,10 +217,20 @@ class PlacedObject:
         _color(self.color, label + ".color")
         _number(self.intensity, INTENSITY_MIN, INTENSITY_MAX, label + " intensity")
         _number(self.radius, RADIUS_MIN, RADIUS_MAX, label + " radius")
-        inner = _number(self.inner_cone, INNER_CONE_MIN, INNER_CONE_MAX, label + " inner cone")
-        outer = _number(self.outer_cone, OUTER_CONE_MIN, OUTER_CONE_MAX, label + " outer cone")
-        if outer < inner:
-            raise ValueError(f"{label} outer cone must be at least its inner cone")
+        if self.is_fog_volume:
+            _number(self.intensity, FOG_DENSITY_MIN, FOG_DENSITY_MAX, label + " density")
+            _number(self.radius, FOG_EXTENT_MIN, FOG_EXTENT_MAX, label + " extent x")
+            _number(self.inner_cone, FOG_ASPECT_MIN, FOG_ASPECT_MAX, label + " extent y ratio")
+            _number(self.outer_cone, FOG_ASPECT_MIN, FOG_ASPECT_MAX, label + " extent z ratio")
+            _number(self.fog_height_falloff, FOG_FALLOFF_MIN, FOG_FALLOFF_MAX,
+                    label + " height falloff")
+            if self.model:
+                raise ValueError(f"{label} fog volume cannot name a model")
+        else:
+            inner = _number(self.inner_cone, INNER_CONE_MIN, INNER_CONE_MAX, label + " inner cone")
+            outer = _number(self.outer_cone, OUTER_CONE_MIN, OUTER_CONE_MAX, label + " outer cone")
+            if outer < inner:
+                raise ValueError(f"{label} outer cone must be at least its inner cone")
         _number(self.softness, SOFTNESS_MIN, SOFTNESS_MAX, label + " softness")
         if type(self.volumetric_fog) is not bool:
             raise ValueError(f"{label} volumetric fog must be true or false")
@@ -301,6 +321,8 @@ class PlacedObject:
             result["soft_y"] = float(self.soft_y)
         if self.luminaire_scale != DEFAULT_LUMINAIRE_SCALE:
             result["luminaire_scale"] = float(self.luminaire_scale)
+        if self.is_fog_volume:
+            result["fog_height_falloff"] = float(self.fog_height_falloff)
         return result
 
     @classmethod
@@ -341,7 +363,11 @@ class PlacedObject:
 def _inferred_kind(library_id) -> str:
     if is_light_id(library_id):
         return "light"
-    return "plume" if is_plume_id(library_id) else "prop"
+    if is_plume_id(library_id):
+        return "plume"
+    if is_fog_volume_id(library_id):
+        return "fog_volume"
+    return "prop"
 
 
 def _vec(value, label: str) -> None:
@@ -395,6 +421,8 @@ def validate_objects(objects, label: str = "Objects") -> None:
             seen.add(obj.uid)
     if sum(1 for obj in objects if obj.is_plume) > MAX_PLUMES:
         raise ValueError(f"{label} can hold at most {MAX_PLUMES} volumetric plumes")
+    if sum(1 for obj in objects if obj.is_fog_volume) > MAX_FOG_VOLUMES:
+        raise ValueError(f"{label} can hold at most {MAX_FOG_VOLUMES} localized fog volumes")
     uids = {obj.uid for obj in objects if obj.uid}
     by_uid = {obj.uid: obj for obj in objects if obj.uid}
     for index, obj in enumerate(objects):

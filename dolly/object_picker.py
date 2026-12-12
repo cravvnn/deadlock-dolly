@@ -15,9 +15,15 @@ from copy import deepcopy
 import math
 import re
 
-from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, MAX_PLUMES, OBJECT_IDS,
-                             OBJECT_LABELS, PLUME_ID, STOCK_PROP_ID, is_light_id,
-                             is_plume_id, light_library_id, light_type_for)
+from .fog_volumes import (FOG_DEFAULT_COLOR, FOG_DEFAULT_DENSITY,
+                          FOG_DEFAULT_EDGE_FALLOFF, FOG_DEFAULT_EXTENTS,
+                          FOG_DEFAULT_HEIGHT_FALLOFF, FOG_DEFAULT_SHAPE,
+                          FOG_SHAPE_LIGHT_TYPES, FOG_SHAPES)
+from .object_library import (FOG_VOLUME_ID, LIGHT_TYPE_IDS, MAX_FOG_VOLUMES,
+                             MAX_OBJECTS, MAX_PLUMES, OBJECT_IDS, OBJECT_LABELS,
+                             PLUME_ID, STOCK_PROP_ID, is_fog_volume_id,
+                             is_light_id, is_plume_id, light_library_id,
+                             light_type_for)
 from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
                            DEFAULT_OUTER_CONE, DEFAULT_RADIUS, NAME_MAX,
                            PLUME_DEFAULT_COLOR, PLUME_DEFAULT_CONE, PLUME_DEFAULT_DENSITY,
@@ -62,6 +68,17 @@ def _check_plume_room(items, adding: int = 1) -> None:
                          "delete one before adding another")
 
 
+def fog_volume_count(project) -> int:
+    """How many localized fog volumes the shot holds (at most MAX_FOG_VOLUMES)."""
+    return sum(1 for obj in objects(project) if obj.is_fog_volume)
+
+
+def _check_fog_volume_room(items, adding: int = 1) -> None:
+    if sum(1 for obj in items if obj.is_fog_volume) + adding > MAX_FOG_VOLUMES:
+        raise ValueError(f"A shot holds at most {MAX_FOG_VOLUMES} localized fog volumes; "
+                         "delete one before adding another")
+
+
 # Stage Collab: while a room is joined each peer allocates new uids in its own
 # lane (``uid % modulus == lane``) so two peers placing at the same moment
 # never mint the same uid (the room keys objects by uid). None: plain +1.
@@ -100,19 +117,25 @@ def place(project, library_id, position, *, angles=None, scale=1.0, model="", na
     if not isinstance(position, (list, tuple)) or len(position) != 3:
         raise ValueError("Placement needs a world position")
     plume = is_plume_id(library_id)
+    fog_vol = is_fog_volume_id(library_id)
     if plume:
         _check_plume_room(current)
+    if fog_vol:
+        _check_fog_volume_room(current)
     candidate = deepcopy(project)
     existing = list(getattr(candidate, "objects", None) or [])
     assign_uids(existing)
     light = is_light_id(library_id)
-    item = PlacedObject(library_id=library_id, model="" if light or plume else str(model),
+    item = PlacedObject(library_id=library_id,
+                        model="" if light or plume or fog_vol else str(model),
                         position=[float(v) for v in position],
                         angles=[float(v) for v in (angles or (0.0, 0.0, 0.0))],
                         scale=float(scale),
-                        kind="light" if light else "plume" if plume else "prop",
+                        kind=("light" if light else "plume" if plume
+                              else "fog_volume" if fog_vol else "prop"),
                         name=str(name), uid=_next_uid(existing),
-                        light_type=str(light_type or light_type_for(library_id)))
+                        light_type=str(light_type or (FOG_SHAPE_LIGHT_TYPES[FOG_DEFAULT_SHAPE]
+                                                      if fog_vol else light_type_for(library_id))))
     if plume:
         item.color = list(PLUME_DEFAULT_COLOR)
         item.intensity = PLUME_DEFAULT_DENSITY
@@ -120,6 +143,16 @@ def place(project, library_id, position, *, angles=None, scale=1.0, model="", na
         item.inner_cone = 0.0
         item.outer_cone = PLUME_DEFAULT_CONE
         item.softness = PLUME_DEFAULT_SOFTNESS
+        item.cast_shadows = False
+    elif fog_vol:
+        hx, hy, hz = FOG_DEFAULT_EXTENTS
+        item.color = list(FOG_DEFAULT_COLOR)
+        item.intensity = FOG_DEFAULT_DENSITY
+        item.radius = hx
+        item.inner_cone = hy / hx
+        item.outer_cone = hz / hx
+        item.softness = FOG_DEFAULT_EDGE_FALLOFF
+        item.fog_height_falloff = FOG_DEFAULT_HEIGHT_FALLOFF
         item.cast_shadows = False
     candidate.objects = existing + [item]
     candidate.validate()
@@ -195,6 +228,31 @@ def place_plume(project, position, *, name="", angles=None):
     label = name or _unique_light_name(OBJECT_LABELS[PLUME_ID], taken)
     return place(project, PLUME_ID, position,
                  angles=angles if angles is not None else (-90.0, 0.0, 0.0), name=label)
+
+
+def place_fog_volume(project, position, *, shape=FOG_DEFAULT_SHAPE,
+                     half_extents=FOG_DEFAULT_EXTENTS, density=FOG_DEFAULT_DENSITY,
+                     color=FOG_DEFAULT_COLOR, edge_falloff=FOG_DEFAULT_EDGE_FALLOFF,
+                     height_falloff=FOG_DEFAULT_HEIGHT_FALLOFF, name="", angles=None,
+                     scale=1.0):
+    """Place one localized fog volume (box or sphere) in Stage space."""
+    if shape not in FOG_SHAPES:
+        raise ValueError("Fog volume shape must be box or sphere")
+    taken = {obj.name for obj in objects(project) if obj.name}
+    label = name or _unique_light_name(OBJECT_LABELS[FOG_VOLUME_ID], taken)
+    candidate = place(project, FOG_VOLUME_ID, position, angles=angles, scale=scale,
+                      name=label, light_type=FOG_SHAPE_LIGHT_TYPES[shape])
+    item = candidate.objects[-1]
+    hx, hy, hz = (float(v) for v in half_extents)
+    item.radius = hx
+    item.inner_cone = hy / hx
+    item.outer_cone = hz / hx
+    item.intensity = float(density)
+    item.color = [float(v) for v in color]
+    item.softness = float(edge_falloff)
+    item.fog_height_falloff = float(height_falloff)
+    candidate.validate()
+    return candidate
 
 
 def plume_preset_changes(preset: str) -> dict:
