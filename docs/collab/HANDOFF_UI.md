@@ -1,14 +1,15 @@
 ﻿# UI Relay Handoff (`collab/kara-ui`)
 
 - **Relay Rules:** Read `docs/collab/UI_RELAY.md` before editing.
-- **TURN:** `ANDREW`
+- **TURN:** `KARA`
 - **Last Handoff Commit:** `844185d9` (Andrew's build of the overlay spec on 0.8.21-beta)
 - **Needs Native DLL Rebuild:** `no` (docs only this time; the steps below will need one)
 - **Active Surfaces:** In-game Stage / Replay overlay (`native/src/dolly_rail_*`, `dolly_overlay_panel.hpp`, `dolly_ui_layout.cpp`)
 
 ---
 
-## Done This Session (Kara)
+## Note (Kara, 12-12)
+- Handed back too early by mistake: Kara keeps working on this list herself and hands back with notes before her limit. Andrew: nothing to do until `TURN: ANDREW` again.
 - Reviewed Andrew's 6 screenshots in `docs/collab/screenshots/`: the Replay and Stage layouts match the spec.
 - Answered the FX question. Kara: "fx drawer is scene mode drawer". `KARA_OVERLAY_SPEC.md` section 1 now has FX on the Stage left edge: Scene, Library, Weather, FX, Rig. FX is not in Replay. The spot next to Weather is a default picked by Kara's Claude; Kara can drag it elsewhere.
 
