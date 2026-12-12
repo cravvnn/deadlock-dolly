@@ -13571,7 +13571,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "9611096b019376547e62ccedaaca7c83442eb04339d1765e8a10898b9bcc3eb2",
+      "sha256": "c20b6b899a20a625a01c12d04a8275b227ba1b6d6619ac5605279965b250ea8d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",

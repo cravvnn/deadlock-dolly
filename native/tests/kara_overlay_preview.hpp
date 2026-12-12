@@ -76,6 +76,36 @@ static void populate_kara_sample_data(bool stage_mode) {
 
     auto& sb = dolly::scene_sandbox_stub;
     std::memset(&sb, 0, sizeof(sb));
+    // Write a tiny sample vpk_sounds.idx (DLYVSIDX v2) into a temp preview cache dir so
+    // + Library -> Audio showcases the 0.8.24-beta Character > Partner > Convo browser,
+    // offline VO transcripts, and SFX catalog with zero Deadlock installation needed.
+    {
+        std::error_code ec;
+        const auto cache_dir = std::filesystem::temp_directory_path(ec) / "dolly_kara_preview_cache";
+        std::filesystem::create_directories(cache_dir, ec);
+        const auto idx_path = cache_dir / "vpk_sounds.idx";
+        std::ofstream out(idx_path, std::ios::binary | std::ios::trunc);
+        if (out) {
+            out << "DLYVSIDX\t2\tpreview\n"
+                << "101\tVoicelines\thaze\tHaze\thaze_seven_convo01\t1\tHaze -> Seven (1)\tsounds/vo/haze/haze_match_start_haze_seven_convo01_01.vsnd\tYou draw too much attention, Seven. Try keeping the lightning in check.\n"
+                << "102\tVoicelines\tseven\tSeven\thaze_seven_convo01\t2\tSeven -> Haze (2)\tsounds/vo/seven/seven_match_start_haze_seven_convo01_02.vsnd\tSubtlety is for people who can be stopped. Stay out of the arc.\n"
+                << "103\tVoicelines\thaze\tHaze\thaze_seven_convo01\t3\tHaze -> Seven (3)\tsounds/vo/haze/haze_match_start_haze_seven_convo01_03.vsnd\tNoted. I'll clean up whatever you miss.\n"
+                << "104\tVoicelines\thaze\tHaze\thaze_abrams_convo01\t1\tHaze -> Abrams (1)\tsounds/vo/haze/haze_match_start_haze_abrams_convo01_01.vsnd\tStill carrying that tome around Midtown, Detective?\n"
+                << "105\tVoicelines\tabrams\tAbrams\thaze_abrams_convo01\t2\tAbrams -> Haze (2)\tsounds/vo/abrams/abrams_match_start_haze_abrams_convo01_02.vsnd\tIt's saved my neck twice today. Watch the flank.\n"
+                << "106\tVoicelines\tivy\tIvy\tivy_kelvin_convo01\t1\tIvy -> Kelvin (1)\tsounds/vo/ivy/ivy_match_start_ivy_kelvin_convo01_01.vsnd\tReady to freeze the lane, Kelvin? I've got the rooftops!\n"
+                << "107\tVoicelines\tkelvin\tKelvin\tivy_kelvin_convo01\t2\tKelvin -> Ivy (2)\tsounds/vo/kelvin/kelvin_match_start_ivy_kelvin_convo01_02.vsnd\tAlways ready, my friend. Lead the way!\n"
+                << "108\tVoicelines\tlash\tLash\tlash_bebop_convo01\t1\tLash -> Bebop (1)\tsounds/vo/lash/lash_match_start_lash_bebop_convo01_01.vsnd\tTry not to embarrass yourself out there, scrap heap.\n"
+                << "109\tVoicelines\tbebop\tBebop\tlash_bebop_convo01\t2\tBebop -> Lash (2)\tsounds/vo/bebop/bebop_match_start_lash_bebop_convo01_02.vsnd\tKeep talking, mate. My uppercut's got your name on it.\n"
+                << "201\tAbilities\thaze\tHaze\t\t0\tsmoke_bomb_cast\tsounds/abilities/haze/smoke_bomb_cast.vsnd\t\n"
+                << "202\tAbilities\thaze\tHaze\t\t0\tbullet_dance_loop\tsounds/abilities/haze/bullet_dance_loop.vsnd\t\n"
+                << "203\tAbilities\tseven\tSeven\t\t0\tstorm_cloud_activate\tsounds/abilities/seven/storm_cloud_activate.vsnd\t\n"
+                << "204\tAbilities\tkelvin\tKelvin\t\t0\tice_beam_channel\tsounds/abilities/kelvin/ice_beam_channel.vsnd\t\n"
+                << "301\tWeapons\thaze\tHaze\t\t0\thaze_smg_burst\tsounds/weapons/haze/haze_smg_burst.vsnd\t\n"
+                << "302\tWeapons\tabrams\tAbrams\t\t0\tabrams_shotgun_fire\tsounds/weapons/abrams/abrams_shotgun_fire.vsnd\t\n";
+        }
+        const std::string dir_utf8 = cache_dir.u8string();
+        std::snprintf(sb.cache_dir.data(), sb.cache_dir.size(), "%s", dir_utf8.c_str());
+    }
     sb.sequence = 12;
     sb.flags = ss::kHeaderActive;
     sb.count = 2;
@@ -165,17 +195,43 @@ static void populate_kara_sample_data(bool stage_mode) {
     aud->peak_count = 180;
     aud->face_peak_count = 90;
     std::snprintf(aud->name, sizeof(aud->name), "midtown_score.wav");
+    // Deterministic pseudo-random organic audio peak generator (real beat/speech/SFX texture
+    // instead of smooth sine lobes).
+    auto hash01 = [](unsigned n) -> float {
+        n = (n ^ 61u) ^ (n >> 16);
+        n *= 9u;
+        n = n ^ (n >> 4);
+        n *= 0x27d4eb2du;
+        n = n ^ (n >> 15);
+        return float(n & 0xFFFFu) / 65535.0f;
+    };
     for (std::uint16_t i = 0; i < aud->peak_count; ++i) {
-        const float t = float(i) / float(aud->peak_count);
-        const float env = 0.35f + 0.55f * std::abs(std::sin(t * 28.f)) *
-                                      (0.6f + 0.4f * std::sin(t * 6.28f));
-        aud->peaks[i] = std::uint8_t(std::clamp(env * 235.f, 18.f, 245.f));
+        const float t_s = (float(i) / float(aud->peak_count)) * aud->duration_s;
+        const float beat_phase = std::fmod(t_s * 2.0f, 1.0f); // 120 BPM
+        const float kick = std::exp(-beat_phase * 7.5f) * 0.55f;
+        const float snare_phase = std::fmod(t_s * 1.0f + 0.5f, 1.0f);
+        const float snare = std::exp(-snare_phase * 11.0f) * 0.45f;
+        const float body = 0.24f + 0.34f * hash01(i * 17u + 3u) + 0.16f * hash01(i * 31u + 9u);
+        const float phrase = 0.72f + 0.28f * std::sin(t_s * 1.15f);
+        const float v = std::clamp((body + kick + snare) * phrase, 0.08f, 0.96f);
+        aud->peaks[i] = std::uint8_t(v * 250.f);
     }
+    // Speech-aligned Face jaw envelope directly under Voice clip (0.85 s .. 2.75 s).
     for (std::uint16_t i = 0; i < aud->face_peak_count; ++i) {
-        const float t = float(i) / float(aud->face_peak_count);
-        const float v = (t > 0.14f && t < 0.46f) ? (0.3f + 0.65f * std::abs(std::sin(t * 44.f)))
-                                                 : 0.05f;
-        aud->face_peaks[i] = std::uint8_t(std::clamp(v * 220.f, 8.f, 235.f));
+        const float t_s = (float(i) / float(aud->face_peak_count)) * aud->duration_s;
+        float v = 0.03f;
+        if (t_s >= 0.88f && t_s <= 2.68f) {
+            const float u = (t_s - 0.88f) / 1.80f;
+            // 4 spoken syllable bursts ("Stay | in the | sha- | dows")
+            const float syl = std::max({
+                std::exp(-std::pow((u - 0.14f) / 0.09f, 2.0f)) * 0.90f,
+                std::exp(-std::pow((u - 0.38f) / 0.10f, 2.0f)) * 0.72f,
+                std::exp(-std::pow((u - 0.64f) / 0.11f, 2.0f)) * 0.95f,
+                std::exp(-std::pow((u - 0.86f) / 0.09f, 2.0f)) * 0.68f,
+            });
+            v = std::clamp(syl * (0.75f + 0.25f * hash01(i * 13u + 5u)), 0.04f, 0.95f);
+        }
+        aud->face_peaks[i] = std::uint8_t(v * 235.f);
     }
     dolly::anim_audio_stub = aud;
 
@@ -194,9 +250,16 @@ static void populate_kara_sample_data(bool stage_mode) {
     voice.duration_s = 1.9f;
     std::snprintf(voice.label, sizeof(voice.label), "Haze: Stay in the shadows");
     for (std::size_t i = 0; i < dolly::kAnimBusPeaks; ++i) {
-        const float t = float(i) / float(dolly::kAnimBusPeaks);
-        const float env = std::sin(t * 3.14159f) * (0.35f + 0.65f * std::abs(std::sin(t * 19.f)));
-        voice.peaks[i] = std::uint8_t(std::clamp(env * 230.f, 12.f, 240.f));
+        const float u = float(i) / float(dolly::kAnimBusPeaks - 1);
+        const float syl = std::max({
+            std::exp(-std::pow((u - 0.14f) / 0.09f, 2.0f)) * 0.95f,
+            std::exp(-std::pow((u - 0.38f) / 0.10f, 2.0f)) * 0.78f,
+            std::exp(-std::pow((u - 0.64f) / 0.11f, 2.0f)) * 0.98f,
+            std::exp(-std::pow((u - 0.86f) / 0.09f, 2.0f)) * 0.72f,
+        });
+        const float tex = 0.45f + 0.55f * hash01(unsigned(i) * 23u + 7u);
+        const float v = std::clamp(0.06f + syl * tex, 0.05f, 0.96f);
+        voice.peaks[i] = std::uint8_t(v * 245.f);
     }
     auto& sfx = bus->clips[1];
     sfx.bus = 1; // SFX
@@ -205,9 +268,14 @@ static void populate_kara_sample_data(bool stage_mode) {
     sfx.duration_s = 0.95f;
     std::snprintf(sfx.label, sizeof(sfx.label), "smoke_bomb_cast");
     for (std::size_t i = 0; i < dolly::kAnimBusPeaks; ++i) {
-        const float t = float(i) / float(dolly::kAnimBusPeaks);
-        const float env = std::exp(-t * 2.4f) * (0.4f + 0.6f * std::abs(std::cos(t * 29.f)));
-        sfx.peaks[i] = std::uint8_t(std::clamp(env * 235.f, 10.f, 242.f));
+        const float u = float(i) / float(dolly::kAnimBusPeaks - 1);
+        // Pop impact + dense smoke burst + airy swoosh tail (stays textured across the clip)
+        const float pop = std::exp(-std::pow((u - 0.06f) / 0.06f, 2.0f)) * 0.95f;
+        const float burst = std::exp(-std::pow((u - 0.36f) / 0.24f, 2.0f)) * 0.72f;
+        const float hiss = (1.0f - u * 0.75f) * (0.28f + 0.48f * hash01(unsigned(i) * 41u + 11u));
+        const float v = std::clamp(std::max(pop, burst * (0.6f + 0.4f * hash01(unsigned(i) * 19u)) + hiss * 0.5f),
+                                   0.10f, 0.96f);
+        sfx.peaks[i] = std::uint8_t(v * 245.f);
     }
     dolly::anim_bus_stub = bus;
 }

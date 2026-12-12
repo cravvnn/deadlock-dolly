@@ -364,6 +364,26 @@ static void kara_overlay_spec_regressions(const char* output) {
             settle(25);
         }
         capture("07_new_0824_anim_multibus_audio");
+
+        // Also capture + Library -> Audio (Character > Partner > Convo + transcripts)
+        // so Kara sees both new 0.8.24-beta Stage Mode audio surfaces.
+        click_tab(10); // Library drawer on Stage left edge
+        settle(55);
+        ImGuiWindow* lib_target = nullptr;
+        for (auto* w : ctx->Windows) {
+            if (w->Active && std::strstr(w->Name, "##drawer-scroll"))
+                lib_target = w;
+        }
+        if (!lib_target)
+            lib_target = ImGui::FindWindowByName("##rail-tab10");
+        if (lib_target) {
+            ctx->NavNextActivateId = lib_target->GetID("Audio##sandbox-source");
+            frame();
+            settle(30);
+        }
+        capture("08_new_0824_library_audio");
+        click_tab(10);
+        settle(50);
     }
 
     // ---- Switch back to Replay via Camera button (13) ----
