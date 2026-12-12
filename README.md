@@ -254,6 +254,7 @@ replay names.
 
 ## Contributors
 
+- [@zero-r3x1](https://github.com/zero-r3x1) — faster After Effects and USD camera exports, Unicode USD shot names ([PR #32](https://github.com/cravvnn/deadlock-dolly/pull/32)), and the Circle/Orbit camera rig idea ([PR #51](https://github.com/cravvnn/deadlock-dolly/pull/51)).
 - [@ExoCalibra](https://github.com/ExoCalibra) — Bone and Weapon vertical-aim lock and camera-relative movement in attached preview ([PR #29](https://github.com/cravvnn/deadlock-dolly/pull/29)).
 - [@SamuelCurrid](https://github.com/SamuelCurrid) — After Effects and USD camera exports, camera tracks and forward-seek undershoot recovery ([PR #25](https://github.com/cravvnn/deadlock-dolly/pull/25), [PR #28](https://github.com/cravvnn/deadlock-dolly/pull/28)).
 - [@paralin](https://github.com/paralin) — Linux/Proton Steam discovery, Wine mount-point handling and interrupted plugin-cleanup recovery.
