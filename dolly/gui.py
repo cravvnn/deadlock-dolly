@@ -1038,6 +1038,7 @@ class DollyApp:
         file_menu.add_separator()
         file_menu.add_command(label="Controls…", command=defer(self._show_keybinds))
         file_menu.add_command(label="Face Capture…", command=defer(self._open_face_capture))
+        file_menu.add_command(label="Voiceline & Audio Studio…", command=defer(self._open_sound_browser))
         file_menu.add_command(label="Stage Collab…", command=defer(self._open_stage_collab))
         file_menu.add_command(label="Import Anim Audio…", command=defer(self._browse_anim_audio))
         file_menu.add_command(label="Export diagnostics…", command=defer(self._diagnostics))
@@ -8368,6 +8369,10 @@ class DollyApp:
     def _open_face_capture(self):
         from . import face_capture_ui
         face_capture_ui.open_face_capture_window(self)
+
+    def _open_sound_browser(self):
+        from . import sound_browser_ui
+        sound_browser_ui.open_sound_browser_window(self)
 
     # -- Stage Collab ------------------------------------------------------------
 
