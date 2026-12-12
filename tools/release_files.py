@@ -1,6 +1,7 @@
 """Explicit source export: runtime logs, demos and personal files never enter it."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -89,6 +90,13 @@ def _check_update_manifest(archive: zipfile.ZipFile) -> None:
             raise OSError(f"Update manifest hash differs in the Windows archive: {relative}")
 
 
+def _zip_compress_level() -> int:
+    level = int(os.environ.get("DOLLY_ZIP_LEVEL", "6"))
+    if not 0 <= level <= 9:
+        raise ValueError("DOLLY_ZIP_LEVEL must be between 0 and 9")
+    return level
+
+
 def bundle_zip(bundle: Path, output: Path) -> Path:
     bundle = Path(bundle).resolve()
     files = bundle_files(bundle)
@@ -96,7 +104,7 @@ def bundle_zip(bundle: Path, output: Path) -> Path:
     # Build beside the final name so a failure never leaves a partial release ZIP.
     partial = _partial(output)
     try:
-        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=_zip_compress_level()) as archive:
             for file in files:
                 archive.write(file, "DeadlockDolly/" + file.relative_to(bundle).as_posix())
         with zipfile.ZipFile(partial) as archive:
@@ -119,7 +127,7 @@ def source_zip(root: Path, output: Path) -> Path:
     output.parent.mkdir(parents=True, exist_ok=True)
     partial = _partial(output)
     try:
-        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=_zip_compress_level()) as archive:
             for file in files:
                 archive.write(file, file.relative_to(root).as_posix())
         with zipfile.ZipFile(partial) as archive:
@@ -142,8 +150,12 @@ def release_set(bundle: Path, root: Path, dist: Path, version: str) -> tuple[Pat
     dist.mkdir(parents=True, exist_ok=True)
     sums = dist / "SHA256SUMS.txt"
     sums.unlink(missing_ok=True)
-    windows_zip = bundle_zip(bundle, dist / f"Deadlock_Dolly_{version}_Windows_x64.zip")
-    sources = source_zip(root, dist / f"Deadlock_Dolly_{version}_Source.zip")
+    # zlib releases the GIL, so both archives compress concurrently across cores.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        win_future = pool.submit(bundle_zip, bundle, dist / f"Deadlock_Dolly_{version}_Windows_x64.zip")
+        src_future = pool.submit(source_zip, root, dist / f"Deadlock_Dolly_{version}_Source.zip")
+        windows_zip = win_future.result()
+        sources = src_future.result()
     partial = _partial(sums)
     try:
         partial.write_text("".join(f"{sha256(path)}  {path.name}\n" for path in (windows_zip, sources)),

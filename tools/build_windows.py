@@ -1,6 +1,7 @@
 """Build, inspect and smoke-test a portable Windows application. No publication."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from collections import deque
 import argparse
@@ -203,25 +204,91 @@ def stage_user_guides(root: Path, bundle: Path) -> None:
                  bundle / "Supported_Camera_Cvars.json")
 
 
+def _test_modules(tests_dir: Path) -> list[str]:
+    """Return dotted unittest module names for every test_*.py under tests_dir."""
+    modules = []
+    for path in sorted(tests_dir.rglob("test_*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        rel = path.relative_to(tests_dir.parent).with_suffix("")
+        modules.append(".".join(rel.parts))
+    return modules
+
+
 def run_regression_tests(root: Path, log_path: Path) -> None:
     """Keep the complete test log and expose failures in the Actions job output."""
     environment = os.environ.copy()
     environment["PYTHONIOENCODING"] = "utf-8"
-    try:
-        with log_path.open("w", encoding="utf-8") as log:
-            subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
-                           cwd=root, stdout=log, stderr=subprocess.STDOUT, check=True,
-                           env=environment)
-    except subprocess.CalledProcessError:
-        # Read after closing the writer, including when the child exits early.
-        with log_path.open(encoding="utf-8", errors="replace") as log:
-            tail = "".join(deque(log, maxlen=150))
-        print("Source regression tests failed. Last 150 log lines:\n" + tail,
-              file=sys.stderr, flush=True)
+    jobs = int(os.environ.get("DOLLY_TEST_JOBS", "1"))
+    if not 1 <= jobs <= 32:
+        raise ValueError("DOLLY_TEST_JOBS must be between 1 and 32")
+    if jobs == 1:
+        try:
+            with log_path.open("w", encoding="utf-8") as log:
+                subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
+                               cwd=root, stdout=log, stderr=subprocess.STDOUT, check=True,
+                               env=environment)
+        except subprocess.CalledProcessError:
+            # Read after closing the writer, including when the child exits early.
+            with log_path.open(encoding="utf-8", errors="replace") as log:
+                tail = "".join(deque(log, maxlen=150))
+            print("Source regression tests failed. Last 150 log lines:\n" + tail,
+                  file=sys.stderr, flush=True)
+            print(f"Complete test log: {log_path}\n"
+                  "On GitHub Actions, download the Windows-build-diagnostics artifact for tests.log.",
+                  file=sys.stderr, flush=True)
+            raise
+        return
+
+    # Match `unittest discover -s tests`, which puts tests/ on sys.path so test
+    # modules can import sibling fixtures directly.
+    tests_dir = root / "tests"
+    existing_pypath = environment.get("PYTHONPATH", "")
+    path_parts = [str(root), str(tests_dir)]
+    if existing_pypath:
+        path_parts.append(existing_pypath)
+    environment["PYTHONPATH"] = os.pathsep.join(path_parts)
+
+    # Schedule largest test modules first so slow suites do not become a tail.
+    modules = _test_modules(tests_dir)
+    modules.sort(key=lambda m: (root / (m.replace(".", "/") + ".py")).stat().st_size, reverse=True)
+
+    def _run_module(module: str) -> tuple[str, int, str]:
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest", module, "-q"],
+            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", env=environment,
+        )
+        return module, proc.returncode, proc.stdout
+
+    failures: list[tuple[str, int, str]] = []
+    results: list[tuple[str, int, str]] = []
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(_run_module, mod) for mod in modules]
+        for fut in as_completed(futures):
+            res = fut.result()
+            results.append(res)
+            if res[1] != 0:
+                failures.append(res)
+
+    results.sort(key=lambda r: r[0])
+    with log_path.open("w", encoding="utf-8") as log:
+        for module, rc, out in results:
+            log.write(f"=== {module} (exit {rc}) ===\n")
+            log.write(out)
+            if out and not out.endswith("\n"):
+                log.write("\n")
+
+    if failures:
+        failures.sort(key=lambda r: r[0])
+        for module, rc, out in failures:
+            tail = "".join(deque(out.splitlines(keepends=True), maxlen=150))
+            print(f"Source regression test module {module} failed (exit {rc}). Last 150 lines:\n{tail}",
+                  file=sys.stderr, flush=True)
         print(f"Complete test log: {log_path}\n"
               "On GitHub Actions, download the Windows-build-diagnostics artifact for tests.log.",
               file=sys.stderr, flush=True)
-        raise
+        raise subprocess.CalledProcessError(failures[0][1], [sys.executable, "-m", "unittest", failures[0][0], "-q"])
 
 
 def distribution_dir(output_dir: Path | None, version: str) -> Path:

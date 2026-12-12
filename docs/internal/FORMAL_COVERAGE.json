@@ -17748,7 +17748,7 @@
     },
     {
       "path": "tools/build_native.py",
-      "sha256": "01dacf58004d8308600fe2f21d4f54291cc94e9aa43ddf63f955d996b6b2c0c3",
+      "sha256": "fabd1c074ae8af1edabe07ab424601e967ca3633731e31355c5face331924eb0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -17959,7 +17959,7 @@
     },
     {
       "path": "tools/build_windows.py",
-      "sha256": "5c871d05cf1a231a535c3350e606813ad03a308940d005e1fdba517e089ead39",
+      "sha256": "ff0c3fcd3582cf7ff95db502f47a8d23343d993bc7193ffd7da5242eb279c21e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18069,7 +18069,7 @@
     },
     {
       "path": "tools/check_tla.py",
-      "sha256": "e344efb43eb05ef05f960dc6f064a252071558ba7987450a200ae533234a9810",
+      "sha256": "11b5dc619f31ec843f4b72b742e526754c6ba1ec05f60875bfda8d27e9008918",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18640,7 +18640,7 @@
     },
     {
       "path": "tools/release_files.py",
-      "sha256": "4ea1e643fe7003321df14ec1584e62e7868fbe374067c3093e7efccd96b2b8bd",
+      "sha256": "24f52f4f7d232313e7c4f50e7d2728c0e227ccd9624a38bfe6e81280a2a7b313",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19910,7 +19910,7 @@
       "instances": [
         "ReleasePublishOrderApi"
       ],
-      "owner_utf8_lf_sha256": "4ea1e643fe7003321df14ec1584e62e7868fbe374067c3093e7efccd96b2b8bd"
+      "owner_utf8_lf_sha256": "24f52f4f7d232313e7c4f50e7d2728c0e227ccd9624a38bfe6e81280a2a7b313"
     },
     "tools/VoiceWindowReuse.tla": {
       "path": "tools/filter_captured_audio_window.py",

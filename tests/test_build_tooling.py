@@ -521,5 +521,64 @@ class TwoStageSigningTests(unittest.TestCase):
                 build_windows.apply_signed_files(bundle, signed_dir, meta, require_signed=False)
 
 
+class BuildSpeedupTests(unittest.TestCase):
+    def test_native_build_supports_ninja_sccache_and_parallel_ctest(self):
+        helper = NativeBuildResults()
+        declared = helper.declared()
+        _, calls = helper.build(declared, env={
+            'DOLLY_CMAKE_GENERATOR': 'Ninja',
+            'DOLLY_COMPILER_LAUNCHER': 'sccache',
+            'DOLLY_BUILD_JOBS': '4',
+            'DOLLY_TEST_JOBS': '4',
+        })
+        configure, build_cmd, _, ctest_cmd = calls
+        self.assertIn('-G', configure)
+        self.assertEqual(configure[configure.index('-G') + 1], 'Ninja')
+        self.assertIn('-DCMAKE_BUILD_TYPE=Release', configure)
+        self.assertIn('-DCMAKE_C_COMPILER_LAUNCHER=sccache', configure)
+        self.assertIn('-DCMAKE_CXX_COMPILER_LAUNCHER=sccache', configure)
+        self.assertNotIn('-A', configure)
+        self.assertEqual(build_cmd[-2:], ['--parallel', '4'])
+        self.assertNotIn('/nodeReuse:false', build_cmd)
+        self.assertIn('--parallel', ctest_cmd)
+        self.assertEqual(ctest_cmd[ctest_cmd.index('--parallel') + 1], '4')
+
+    def test_tla_shard_targets_expand_directory_by_spec_file(self):
+        import check_tla
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dolly = root / 'dolly'
+            dolly.mkdir()
+            (dolly / 'Alpha.tla').write_text('---- MODULE Alpha ----\n====\n', encoding='utf-8')
+            (dolly / 'Alpha.cfg').write_text('INIT Init\n', encoding='utf-8')
+            (dolly / 'Alpha-extra.cfg').write_text('INIT Init\n', encoding='utf-8')
+            (dolly / 'Helper.tla').write_text('---- MODULE Helper ----\n====\n', encoding='utf-8')
+            (dolly / 'Beta.tla').write_text('---- MODULE Beta ----\n====\n', encoding='utf-8')
+            (dolly / 'Beta.cfg').write_text('INIT Init\n', encoding='utf-8')
+            units = check_tla._shard_targets(root, [dolly])
+            self.assertEqual([p.name for p in units], ['Alpha.tla', 'Beta.tla'])
+
+    def test_parallel_regression_runner_executes_all_modules(self):
+        import build_windows
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tests = root / 'tests'
+            tests.mkdir()
+            (tests / 'test_one.py').write_text(
+                'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n',
+                encoding='utf-8',
+            )
+            (tests / 'test_two.py').write_text(
+                'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(1 + 1, 2)\n',
+                encoding='utf-8',
+            )
+            log_path = root / 'tests.log'
+            with patch.dict(os.environ, {'DOLLY_TEST_JOBS': '2'}):
+                build_windows.run_regression_tests(root, log_path)
+            log_text = log_path.read_text(encoding='utf-8')
+            self.assertIn('=== tests.test_one (exit 0) ===', log_text)
+            self.assertIn('=== tests.test_two (exit 0) ===', log_text)
+
+
 if __name__ == '__main__':
     unittest.main()
