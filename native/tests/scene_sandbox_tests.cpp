@@ -1910,12 +1910,185 @@ void test_camera_attach_and_natural_falloff() {
     close_to(desc_f32(spot_lin, 0x20), 1.0, "linear falloff keeps local desc falloff at 1.0");
 }
 
+void test_shadow_light_debounce_refresh() {
+    Item spot = decoded_item(light_row(801, kWireSpot));
+    require(light_needs_shadow_refresh(spot), "visible shadowed spot is eligible");
+
+    Item hidden = spot;
+    hidden.flags &= ~kRowVisible;
+    require(!light_needs_shadow_refresh(hidden), "hidden light is not eligible");
+
+    Item unshadowed = spot;
+    unshadowed.flags &= ~kRowShadows;
+    require(!light_needs_shadow_refresh(unshadowed), "unshadowed light is not eligible");
+
+    Item cam_light = spot;
+    cam_light.flags |= kRowAttachCamera;
+    require(!light_needs_shadow_refresh(cam_light), "camera-attached light skips respawn");
+
+    Item prop = decoded_item(prop_row(802, "models/props_street/crate.vmdl_c"));
+    require(!light_needs_shadow_refresh(prop), "props do not use light shadow refresh");
+
+    LiveItem live{};
+    live.uid = spot.uid;
+    live.flags = spot.flags;
+    live.light_type = spot.light_type;
+    for (int i = 0; i < 3; ++i) {
+        live.position[i] = spot.position[i];
+        live.angles[i] = spot.angles[i];
+        live.color[i] = spot.color[i];
+    }
+    live.scale = spot.scale;
+    live.intensity = spot.intensity;
+    live.radius = spot.radius;
+    live.inner_cone = spot.inner_cone;
+    live.outer_cone = spot.outer_cone;
+    live.softness = spot.softness;
+    live.soft_y = spot.soft_y;
+    live.luminaire_scale = spot.luminaire_scale;
+    live.is_light = true;
+    live.state = LiveState::Spawned;
+
+    // Pure color/intensity/fog tweaks do not alter shadow geometry.
+    Item tint_only = spot;
+    tint_only.color[0] = 0.25f;
+    tint_only.intensity = 9.0f;
+    tint_only.flags |= kRowVolumetricFog | kRowPlayers | kRowNaturalFalloff;
+    require(!light_shadow_geometry_changed(live, tint_only),
+            "color/intensity/fog edits do not trigger shadow respawn");
+
+    // Moving, rotating, resizing, or reshaping cone/softness does.
+    Item moved = spot;
+    moved.position[0] += 12.0f;
+    require(light_shadow_geometry_changed(live, moved), "position move triggers shadow refresh");
+
+    Item turned = spot;
+    turned.angles[1] += 15.0f;
+    require(light_shadow_geometry_changed(live, turned), "angle change triggers shadow refresh");
+
+    Item wider = spot;
+    wider.outer_cone = 60.0f;
+    require(light_shadow_geometry_changed(live, wider), "cone change triggers shadow refresh");
+
+    Item longer = spot;
+    longer.radius = 900.0f;
+    require(light_shadow_geometry_changed(live, longer), "radius change triggers shadow refresh");
+
+    LiveItem was_unshadowed = live;
+    was_unshadowed.flags &= ~kRowShadows;
+    require(light_shadow_geometry_changed(was_unshadowed, spot),
+            "enabling shadows triggers shadow refresh");
+
+    // Debounce timing: never fires early, postpones while dragging or playing, fires 150ms after settle.
+    ShadowRefreshState state{};
+    require(!advance_shadow_refresh(state, 10.0, false, false), "unarmed state never fires");
+
+    arm_shadow_refresh(state, 10.0);
+    require(state.pending, "arm sets pending");
+    require(!advance_shadow_refresh(state, 10.100, false, false), "does not fire before 150ms");
+    require(!advance_shadow_refresh(state, 10.149, false, false), "still waiting at 149ms");
+
+    // Holding a gizmo drag postpones the deadline past release.
+    require(!advance_shadow_refresh(state, 10.500, true, false),
+            "active drag suppresses respawn even past initial deadline");
+    require(!advance_shadow_refresh(state, 10.600, false, false),
+            "post-drag settle waits full 150ms after drag ends");
+    require(advance_shadow_refresh(state, 10.650, false, false),
+            "fires once 150ms after drag release");
+
+    // Playback/scrubbing/shot capture also suppresses and postpones cleanly.
+    arm_shadow_refresh(state, 20.0);
+    require(!advance_shadow_refresh(state, 21.0, false, true),
+            "playback/capture suppresses respawn");
+    require(!advance_shadow_refresh(state, 21.100, false, false),
+            "waits 150ms after playback stops");
+    require(advance_shadow_refresh(state, 21.150, false, false),
+            "fires 150ms after playback stops");
+
+    // Re-arming on continuous slider edits pushes deadline forward.
+    arm_shadow_refresh(state, 30.0);
+    arm_shadow_refresh(state, 30.100);
+    require(!advance_shadow_refresh(state, 30.200, false, false),
+            "re-arming resets the 150ms window");
+    require(advance_shadow_refresh(state, 30.250, false, false),
+            "fires 150ms after final slider edit");
+
+    // Clearing cancels immediately.
+    clear_shadow_refresh(state);
+    require(!state.pending && !advance_shadow_refresh(state, 99.0, false, false),
+            "clear cancels pending refresh");
+
+    // Non-finite times fail closed.
+    arm_shadow_refresh(state, std::numeric_limits<double>::quiet_NaN());
+    require(!state.pending, "NaN timestamp does not arm");
+}
+
+void test_decal_shadow_sanity_checks() {
+    auto write_u32 = [](unsigned char* buf, std::size_t off, std::uint32_t value) {
+        buf[off + 0] = static_cast<unsigned char>(value & 0xFFu);
+        buf[off + 1] = static_cast<unsigned char>((value >> 8) & 0xFFu);
+        buf[off + 2] = static_cast<unsigned char>((value >> 16) & 0xFFu);
+        buf[off + 3] = static_cast<unsigned char>((value >> 24) & 0xFFu);
+    };
+    std::array<unsigned char, kDropUpdateOffsetScanBytes> body{};
+    write_u32(body.data(), 0xA9, std::uint32_t(kDecalOwner));
+    write_u32(body.data(), 0x1A6, std::uint32_t(kDecalTransformHash));
+    write_u32(body.data(), 0x1AC, std::uint32_t(kDecalDirty));
+    write_u32(body.data(), 0x1E5, std::uint32_t(kDecalBox1Mins));
+    write_u32(body.data(), 0x2BF, std::uint32_t(kDecalBox1Maxs));
+    require(drop_update_offsets_sane(body.data(), body.size()),
+            "valid 6905/6909/6912-like drop_update body passes offset check");
+    require(!drop_update_offsets_sane(body.data(), body.size() - 1),
+            "short drop_update buffer is rejected");
+    require(!drop_update_offsets_sane(nullptr, body.size()), "null body is rejected");
+
+    // Missing dirty pair proximity fails closed.
+    auto broken = body;
+    write_u32(broken.data(), 0x1AC, 0);
+    write_u32(broken.data(), 0x3F0, std::uint32_t(kDecalDirty));
+    require(!drop_update_offsets_sane(broken.data(), broken.size()),
+            "unpaired hash/dirty offsets fail closed");
+
+    // Missing box1 maxs fails closed.
+    auto no_maxs = body;
+    write_u32(no_maxs.data(), 0x2BF, 0);
+    require(!drop_update_offsets_sane(no_maxs.data(), no_maxs.size()),
+            "missing box1 maxs offset fails closed");
+
+    // Runtime CShadowDecalSceneObject field validation.
+    const float box_mins[3] = {-32.0f, -32.0f, 0.0f};
+    const float box_maxs[3] = {32.0f, 32.0f, 80.0f};
+    const float owner_mins[3] = {-24.0f, -24.0f, 0.0f};
+    const float owner_maxs[3] = {24.0f, 24.0f, 72.0f};
+    require(drop_shadow_decal_sane(box_mins, box_maxs, 0, owner_mins, owner_maxs),
+            "valid decal with dirty=0 passes");
+    require(drop_shadow_decal_sane(box_mins, box_maxs, 1, owner_mins, owner_maxs),
+            "valid decal with dirty=1 passes");
+    require(!drop_shadow_decal_sane(box_mins, box_maxs, 2, owner_mins, owner_maxs),
+            "non-boolean dirty byte fails closed");
+
+    const float bad_order[3] = {40.0f, -32.0f, 0.0f};
+    require(!drop_shadow_decal_sane(bad_order, box_maxs, 0, owner_mins, owner_maxs),
+            "inverted decal AABB fails closed");
+
+    const float nan_box[3] = {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f};
+    require(!drop_shadow_decal_sane(nan_box, box_maxs, 0, owner_mins, owner_maxs),
+            "NaN decal bounds fail closed");
+
+    const float far_mins[3] = {5000.0f, 5000.0f, 0.0f};
+    const float far_maxs[3] = {5064.0f, 5064.0f, 80.0f};
+    require(!drop_shadow_decal_sane(far_mins, far_maxs, 0, owner_mins, owner_maxs),
+            "decal box far from owner bounds fails closed");
+}
+
 int main() {
     try {
         test_wire_layout();
         test_kelvin();
         test_light_softness();
         test_camera_attach_and_natural_falloff();
+        test_shadow_light_debounce_refresh();
+        test_decal_shadow_sanity_checks();
         test_decode();
         test_model_paths();
         test_light_type_mapping();

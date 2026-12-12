@@ -1607,4 +1607,152 @@ float srgb_to_linear(float channel) noexcept {
     return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
 
+namespace {
+bool has_disp32(const unsigned char* body, std::size_t size, std::uint32_t disp,
+                std::size_t* first_offset = nullptr) noexcept {
+    if (!body || size < 4)
+        return false;
+    const unsigned char needle[4] = {
+        static_cast<unsigned char>(disp & 0xFFu),
+        static_cast<unsigned char>((disp >> 8) & 0xFFu),
+        static_cast<unsigned char>((disp >> 16) & 0xFFu),
+        static_cast<unsigned char>((disp >> 24) & 0xFFu),
+    };
+    for (std::size_t i = 0; i + 4 <= size; ++i) {
+        if (body[i] == needle[0] && body[i + 1] == needle[1] && body[i + 2] == needle[2] &&
+            body[i + 3] == needle[3]) {
+            if (first_offset)
+                *first_offset = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_hash_dirty_pair(const unsigned char* body, std::size_t size) noexcept {
+    if (!body || size < 12)
+        return false;
+    const unsigned char hash_disp[4] = {
+        static_cast<unsigned char>(kDecalTransformHash & 0xFFu),
+        static_cast<unsigned char>((kDecalTransformHash >> 8) & 0xFFu),
+        static_cast<unsigned char>((kDecalTransformHash >> 16) & 0xFFu),
+        static_cast<unsigned char>((kDecalTransformHash >> 24) & 0xFFu),
+    };
+    const unsigned char dirty_disp[4] = {
+        static_cast<unsigned char>(kDecalDirty & 0xFFu),
+        static_cast<unsigned char>((kDecalDirty >> 8) & 0xFFu),
+        static_cast<unsigned char>((kDecalDirty >> 16) & 0xFFu),
+        static_cast<unsigned char>((kDecalDirty >> 24) & 0xFFu),
+    };
+    for (std::size_t i = 0; i + 4 <= size; ++i) {
+        if (body[i] != hash_disp[0] || body[i + 1] != hash_disp[1] ||
+            body[i + 2] != hash_disp[2] || body[i + 3] != hash_disp[3])
+            continue;
+        const std::size_t window_end = std::min(size, i + 20);
+        for (std::size_t j = i + 4; j + 4 <= window_end; ++j) {
+            if (body[j] == dirty_disp[0] && body[j + 1] == dirty_disp[1] &&
+                body[j + 2] == dirty_disp[2] && body[j + 3] == dirty_disp[3])
+                return true;
+        }
+    }
+    return false;
+}
+
+bool valid_aabb(const float mins[3], const float maxs[3], float max_extent) noexcept {
+    if (!mins || !maxs)
+        return false;
+    for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(mins[i]) || !std::isfinite(maxs[i]))
+            return false;
+        if (std::abs(mins[i]) > kPositionLimit || std::abs(maxs[i]) > kPositionLimit)
+            return false;
+        if (mins[i] > maxs[i])
+            return false;
+        if (maxs[i] - mins[i] > max_extent)
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+bool drop_update_offsets_sane(const unsigned char* body, std::size_t size) noexcept {
+    if (!body || size < kDropUpdateOffsetScanBytes)
+        return false;
+    return has_disp32(body, size, std::uint32_t(kDecalOwner)) &&
+           has_disp32(body, size, std::uint32_t(kDecalBox1Mins)) &&
+           has_disp32(body, size, std::uint32_t(kDecalBox1Maxs)) &&
+           has_hash_dirty_pair(body, size);
+}
+
+bool drop_shadow_decal_sane(const float box_mins[3], const float box_maxs[3],
+                            std::uint8_t dirty_byte, const float* owner_mins,
+                            const float* owner_maxs) noexcept {
+    if (dirty_byte > 1u)
+        return false;
+    if (!valid_aabb(box_mins, box_maxs, kDropShadowMaxBoxExtent))
+        return false;
+    if (owner_mins && owner_maxs) {
+        if (!valid_aabb(owner_mins, owner_maxs, kDropShadowMaxBoxExtent))
+            return false;
+        for (int i = 0; i < 3; ++i) {
+            const float decal_center = 0.5f * (box_mins[i] + box_maxs[i]);
+            const float owner_center = 0.5f * (owner_mins[i] + owner_maxs[i]);
+            if (std::abs(decal_center - owner_center) > kDropShadowMaxBoxExtent)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool light_needs_shadow_refresh(const Item& item) noexcept {
+    return item.is_light && !item.plume() && item.visible() && item.cast_shadows() &&
+           !item.attach_camera();
+}
+
+bool light_shadow_geometry_changed(const LiveItem& live, const Item& desired) noexcept {
+    if (!live.is_light || !desired.is_light)
+        return false;
+    if (live.light_type != desired.light_type)
+        return true;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (live.position[axis] != desired.position[axis] ||
+            live.angles[axis] != desired.angles[axis])
+            return true;
+    }
+    if (live.scale != desired.scale || live.radius != desired.radius ||
+        live.inner_cone != desired.inner_cone || live.outer_cone != desired.outer_cone ||
+        live.softness != desired.softness || live.soft_y != desired.soft_y ||
+        live.luminaire_scale != desired.luminaire_scale)
+        return true;
+    const bool was_shadowing =
+        ((live.flags & kRowVisible) != 0) && ((live.flags & kRowShadows) != 0);
+    const bool now_shadowing = desired.visible() && desired.cast_shadows();
+    return !was_shadowing && now_shadowing;
+}
+
+void arm_shadow_refresh(ShadowRefreshState& state, double now_s, double delay_s) noexcept {
+    if (!std::isfinite(now_s) || !std::isfinite(delay_s) || delay_s < 0.0)
+        return;
+    state.pending = true;
+    state.deadline_s = now_s + delay_s;
+}
+
+void clear_shadow_refresh(ShadowRefreshState& state) noexcept {
+    state.pending = false;
+    state.deadline_s = 0.0;
+}
+
+bool advance_shadow_refresh(ShadowRefreshState& state, double now_s, bool dragging_light,
+                            bool suppress_playback, double delay_s) noexcept {
+    if (!state.pending)
+        return false;
+    if (!std::isfinite(now_s) || !std::isfinite(delay_s) || delay_s < 0.0)
+        return false;
+    if (dragging_light || suppress_playback) {
+        state.deadline_s = now_s + delay_s;
+        return false;
+    }
+    return now_s >= state.deadline_s;
+}
+
 } // namespace dolly::scene_sandbox
