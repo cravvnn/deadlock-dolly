@@ -174,7 +174,7 @@ class EditorInputBusyTests(unittest.TestCase):
 
 class BlockPublishTests(unittest.TestCase):
     def cases(self):
-        from dolly import lite_mode, object_wire, replay_event_wire
+        from dolly import lite_mode, object_wire, replay_event_wire, stage_constraints
         from dolly.follow_camera import FollowSettings
         from dolly.path import Project
         project = Project()
@@ -242,7 +242,15 @@ class BlockPublishTests(unittest.TestCase):
              # DLYTME01 (no blends, no speed keys, 4) sits in the Anim
              # waveform page's tail.
              + bytes(shot_timing.WIRE_OFFSET - stage_fx.FX_OFFSET - len(stage_fx.pack(4, [])))
-             + shot_timing.pack(4, None)),
+             + shot_timing.pack(4, None)
+             # Additive DLYFX002 multi-CP FX page and DLYCON01 constraints page
+             # follow SCENE_FX_FILTER_MAPPING_BYTES (both empty, sequence 4).
+             + bytes(object_wire.SCENE_FX_CP_OFFSET - shot_timing.WIRE_OFFSET
+                     - len(shot_timing.pack(4, None)))
+             + stage_fx.pack_cp(4, [])
+             + bytes(object_wire.SCENE_CONSTRAINTS_OFFSET - object_wire.SCENE_FX_CP_OFFSET
+                     - len(stage_fx.pack_cp(4, [])))
+             + stage_constraints.pack(4, [])),
             ("attach", lambda b: b.configure_editor_attach(offsets), editor_wire.ATTACH_OFFSET,
              lambda odd: editor_wire.pack_attach(odd, offsets)),
             ("prop_probe", lambda b: b.set_prop_probe("create"), editor_wire.PROP_PROBE_OFFSET,
