@@ -384,6 +384,7 @@ def build_settings(app):
 
 
 def build_export(app):
+    from .file_ops import OUTPUT_TEMPLATE_PRESETS
     from .ui.export_page import ExportActions, ExportPage, ExportState
     from .video_export import CODEC_CHOICES, CONTAINER_CHOICES, BITRATE_PRESETS
 
@@ -418,6 +419,10 @@ def build_export(app):
         video_shutter_samples=getattr(app, "video_shutter_samples", None),
         video_shutter_angle=getattr(app, "video_shutter_angle", None),
         motion_blur_limit=getattr(app, "_motion_blur_limit_text", None),
+        video_output_template=getattr(app, "video_output_template", None),
+        output_template_choices=tuple(label for label, _tpl in OUTPUT_TEMPLATE_PRESETS),
+        video_timing_sidecar=getattr(app, "video_timing_sidecar", None),
+        video_save_project=getattr(app, "video_save_project", None),
         codec_choices=tuple(c[1] for c in CODEC_CHOICES),
         format_choices=tuple(label for _key, label in CONTAINER_CHOICES),
         bitrate_choices=tuple(BITRATE_PRESETS),
@@ -439,6 +444,7 @@ def build_export(app):
         export_renderlock=app._export_renderlock,
         cancel_renderlock=app._cancel_renderlock_export,
         export_loop_range_changed=getattr(app, "_export_loop_range_changed", None),
+        output_template_changed=getattr(app, "_output_template_changed", None),
     )
     view = ExportPage(app.export_tab, state, commands)
     app.export_view = view
@@ -488,6 +494,9 @@ def build_export(app):
     app.video_ae_camera_check = view.video_ae_camera_check
     app.video_usd_camera_check = view.video_usd_camera_check
     app.video_sfx_ref_check = view.video_sfx_ref_check
+    app.video_output_template_combo = getattr(view, "video_output_template_combo", None)
+    app.video_timing_sidecar_check = getattr(view, "video_timing_sidecar_check", None)
+    app.video_save_project_check = getattr(view, "video_save_project_check", None)
     app.video_source_combo = view.video_source_combo
     app.video_speed_combo = view.video_speed_combo
     app.video_start_button = view.video_start_button
