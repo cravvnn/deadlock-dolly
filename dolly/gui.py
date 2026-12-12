@@ -1047,8 +1047,6 @@ class DollyApp:
         file_menu.add_command(label="Face Capture…", command=defer(self._open_face_capture))
         file_menu.add_command(label="Voiceline & Audio Studio…", command=defer(self._open_sound_browser))
         file_menu.add_command(label="Stage Collab…", command=defer(self._open_stage_collab))
-        file_menu.add_command(label="Blender Live-Sync (Dolly Link)…",
-                              command=defer(self._open_blender_link))
         file_menu.add_command(label="Import Anim Audio…", command=defer(self._browse_anim_audio))
         file_menu.add_command(label="Export diagnostics…", command=defer(self._diagnostics))
         file_menu.add_command(label="Check Native DOF support", command=defer(self._check_dof))
@@ -8718,171 +8716,6 @@ class DollyApp:
         finally:
             self._saving_shot = False
 
-    def _ensure_blender_link_host(self):
-        host = getattr(self, "_blender_link_host", None)
-        if host is not None:
-            return host
-        from . import __version__, blender_link
-
-        def _snapshot():
-            bridge = self.controller._native_bridge() if hasattr(self.controller, "_native_bridge") else None
-            st = bridge.status() if bridge is not None else {}
-            pose = None
-            if isinstance(st, dict):
-                raw_pose = st.get("applied_pose") or st.get("original_pose")
-                fov = st.get("applied_fov") or st.get("original_fov") or 90.0
-                if isinstance(raw_pose, (list, tuple)) and len(raw_pose) >= 6:
-                    pose = (raw_pose[0], raw_pose[1], raw_pose[2],
-                            raw_pose[3], raw_pose[4], raw_pose[5], float(fov))
-            return blender_link.build_scene_snapshot(
-                self.project,
-                camera_pose=pose,
-                time_s=float((st or {}).get("phase", 0.0) or 0.0),
-                fps=60.0,
-                playing=bool((st or {}).get("playing", False)),
-            )
-
-        def _on_camera(payload):
-            pos = payload.get("position")
-            ang = payload.get("angles")
-            fov = payload.get("fov")
-            if pos and ang and len(pos) >= 3 and len(ang) >= 3:
-                try:
-                    self.root.after(0, lambda: self.status_text.set(
-                        f"Dolly Link: received Blender camera ({pos[0]:.0f}, {pos[1]:.0f}, {pos[2]:.0f}) FOV {float(fov or 90):.1f}°"
-                    ))
-                except Exception:
-                    pass
-
-        host = blender_link.DollyLinkHost(
-            app_version=__version__,
-            snapshot_provider=_snapshot,
-            on_camera=_on_camera,
-        )
-        self._blender_link_host = host
-        return host
-
-    def _open_blender_link(self):
-        """Open the Kara-styled Blender Live-Sync (Dolly Link) dialog."""
-        from . import blender_link
-
-        host = self._ensure_blender_link_host()
-        existing = getattr(self, "_blender_link_dialog", None)
-        if existing is not None:
-            try:
-                if existing.winfo_exists():
-                    existing.deiconify()
-                    existing.lift()
-                    return
-            except Exception:
-                pass
-
-        dialog = tk.Toplevel(self.root)
-        self._blender_link_dialog = dialog
-        dialog.title("Blender Live-Sync (Dolly Link)")
-        dialog.configure(bg=theme.SURFACE_BASE)
-        dialog.resizable(False, False)
-        dialog.transient(self.root)
-        try:
-            branding.apply_window_icon(dialog)
-            theme.style_title_bar(dialog)
-        except Exception:
-            pass
-
-        outer = ttk.Frame(dialog, style="TFrame", padding=(20, 16, 20, 18))
-        outer.pack(fill="both", expand=True)
-
-        title_font = getattr(self, "_fonts", {}).get("page_title") or ("Segoe UI", 16, "bold")
-        title_canvas = tk.Canvas(
-            outer, height=34, bg=theme.SURFACE_BASE, highlightthickness=0, bd=0
-        )
-        title_canvas.pack(fill="x", pady=(0, 6))
-        title_canvas.create_text(
-            0, 4, anchor="nw", text="Blender Live-Sync (Dolly Link)",
-            fill=theme.TEXT_PRIMARY, font=title_font,
-        )
-
-        card = ttk.Frame(outer, style="Rounded.Card.TFrame", padding=(14, 12))
-        card.pack(fill="x", pady=(0, 12))
-
-        state_var = tk.StringVar(value=host.state.capitalize())
-        ttk.Label(card, text="Transport", style="FieldLabel.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 12), pady=(0, 6)
-        )
-        ttk.Label(
-            card, text=f"Local Named Pipe ({blender_link.DEFAULT_PIPE_NAME}) · No open ports",
-            style="Card.TLabel",
-        ).grid(row=0, column=1, sticky="w", pady=(0, 6))
-
-        ttk.Label(card, text="Status", style="FieldLabel.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(0, 12), pady=(0, 8)
-        )
-        ttk.Label(card, textvariable=state_var, style="Card.TLabel").grid(
-            row=1, column=1, sticky="w", pady=(0, 8)
-        )
-
-        cam_var = tk.BooleanVar(value=host.sync_camera)
-        tl_var = tk.BooleanVar(value=host.sync_timeline)
-        lt_var = tk.BooleanVar(value=host.sync_lights)
-        pose_var = tk.BooleanVar(value=host.sync_poses)
-
-        def _apply_toggles():
-            host.sync_camera = bool(cam_var.get())
-            host.sync_timeline = bool(tl_var.get())
-            host.sync_lights = bool(lt_var.get())
-            host.sync_poses = bool(pose_var.get())
-
-        ttk.Label(card, text="Channels", style="FieldLabel.TLabel").grid(
-            row=2, column=0, sticky="w", padx=(0, 12)
-        )
-        ch_row = ttk.Frame(card, style="Card.TFrame")
-        ch_row.grid(row=2, column=1, sticky="w")
-        for label, var in (("Camera", cam_var), ("Timeline", tl_var), ("Lights", lt_var), ("Poses", pose_var)):
-            ttk.Checkbutton(
-                ch_row, text=label, variable=var, command=_apply_toggles, style="Card.TCheckbutton"
-            ).pack(side="left", padx=(0, 10))
-
-        toggle_btn = ttk.Button(outer, style="Primary.TButton")
-
-        def _refresh_ui():
-            st = host.state
-            state_var.set("Connected to Blender" if st == "connected" else ("Listening for Blender…" if st == "listening" else "Stopped"))
-            toggle_btn.configure(text="Stop Host" if host.running else "Start Dolly Link Host")
-
-        def _toggle_host():
-            try:
-                if host.running:
-                    host.stop()
-                else:
-                    host.start()
-            except Exception as exc:
-                self._error("Blender Live-Sync", exc)
-            _refresh_ui()
-
-        def _export_addon():
-            chosen = _run_file_dialog(
-                self, filedialog.asksaveasfilename, parent=dialog,
-                title="Export Blender Add-on (.zip)",
-                defaultextension=".zip",
-                initialfile="dolly_link_blender_addon.zip",
-                filetypes=(("Blender Add-on ZIP", "*.zip"),),
-            )
-            if not chosen:
-                return
-            try:
-                out = blender_link.export_blender_addon_zip(chosen)
-                self.status_text.set(f"Exported Blender add-on: {out.name}")
-            except Exception as exc:
-                self._error("Export Blender Add-on", exc)
-
-        toggle_btn.configure(command=_toggle_host)
-        btns = ttk.Frame(outer, style="TFrame")
-        btns.pack(fill="x")
-        ttk.Button(btns, text="Export Blender Add-on (.zip)…", command=_export_addon).pack(side="left")
-        ttk.Button(btns, text="Close", command=dialog.destroy).pack(side="right", padx=(8, 0))
-        toggle_btn.pack(in_=btns, side="right")
-        _refresh_ui()
-
     def import_shot_pack(self):
         """Choose a ``.dlypack`` and unpack/open it in one click."""
         from . import shot_bundle
@@ -9204,12 +9037,6 @@ class DollyApp:
         self.log_dialog.withdraw()
 
     def _on_close(self, discard_confirmed=False):
-        link_host = getattr(self, "_blender_link_host", None)
-        if link_host is not None:
-            try:
-                link_host.stop()
-            except Exception:
-                pass
         collab_win = getattr(self, "_stage_collab_window", None)
         if collab_win is not None:
             try:

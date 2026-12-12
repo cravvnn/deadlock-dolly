@@ -26,8 +26,6 @@ SECURITY.md
 SOURCE_FILES.txt
 SPECS.md
 Start_Here.txt
-addons/blender/dolly_link/README.md
-addons/blender/dolly_link/__init__.py
 assets/README.md
 assets/dolly-demo.gif
 assets/dolly.ico
@@ -657,7 +655,6 @@ dolly/assert_watcher.py
 dolly/attach_camera.py
 dolly/audio_lipsync.py
 dolly/bindings.py
-dolly/blender_link.py
 dolly/bone_picker.py
 dolly/bootstrap.py
 dolly/branding.py
@@ -1560,7 +1557,6 @@ tests/test_audio_inventory.py
 tests/test_audio_lipsync.py
 tests/test_audio_stems.py
 tests/test_authoring_audit_boundaries.py
-tests/test_blender_link.py
 tests/test_bone_picker_editor_loss.py
 tests/test_bone_picker_recovery.py
 tests/test_bridge_close.py
