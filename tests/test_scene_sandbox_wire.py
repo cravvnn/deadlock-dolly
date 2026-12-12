@@ -70,12 +70,13 @@ class WireLayoutTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_ANIM_WAVE_OFFSET,
                          object_wire.SCENE_ANIM_OFFSET + object_wire.SCENE_ANIM_PAGE_BYTES)
         # The Stage Collab page (DLYPER01) follows the wave page; the live FX filter
-        # page (DLYFXF01) follows it and ends the mapping.
+        # page (DLYFXF01) follows it, followed by the multi-CP FX page (DLYFX002).
         self.assertEqual(object_wire.SCENE_COLLAB_OFFSET, object_wire.SCENE_ANIM_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
+        self.assertEqual(object_wire.SCENE_FX_CP_OFFSET, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_FX_CP_MAPPING_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES,
-                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384)
+                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384)
 
     def test_anim_audio_block_sits_in_the_sandbox_page_tail_without_overlap(self):
         from dolly import editor_wire as wire
