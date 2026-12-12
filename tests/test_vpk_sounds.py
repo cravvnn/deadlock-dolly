@@ -141,13 +141,16 @@ class SoundBrowserUiTests(unittest.TestCase):
             win.window.update_idletasks()
 
             self.assertEqual(len(win._visible_chains), 1)
-            self.assertIn("Music: 1", win._mix_summary_var.get())
-            self.assertIn("Voice: 2", win._mix_summary_var.get())
-            self.assertIn("SFX: 1", win._mix_summary_var.get())
+            self.assertEqual(win._active_category, "Conversations")
 
-            # Select a clip on the canvas & verify inspector populates cleanly.
+            # Select a clip on the canvas & verify live inspector populates cleanly.
             win._on_clip_selected(1)
-            self.assertEqual(win._clip_bus_var.get(), "Voice")
+            self.assertIn("Abrams", win._clip_label_var.get())
+            self.assertEqual(win._clip_start_var.get(), "1.50")
+
+            # Switch category via segmented switch & confirm Voicelines render.
+            win._set_category("Voicelines")
+            self.assertGreaterEqual(len(win._visible_rows), 1)
             win.close()
         finally:
             root.destroy()
