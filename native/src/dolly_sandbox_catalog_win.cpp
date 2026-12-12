@@ -119,7 +119,9 @@ void check_refresh_stamp(std::string_view cache_dir, double now) noexcept {
                               rel.find("lights/") != std::string_view::npos;
         const bool is_portrait = rel.find("portraits\\") != std::string_view::npos ||
                                  rel.find("portraits/") != std::string_view::npos;
-        if (!is_light && !is_portrait) {
+        const bool is_particle = rel.find("particles\\") != std::string_view::npos ||
+                                 rel.find("particles/") != std::string_view::npos;
+        if (!is_light && !is_portrait && !is_particle) {
             if (it->second.view)
                 retired.push_back(it->second.view);
             it = loaded.erase(it);

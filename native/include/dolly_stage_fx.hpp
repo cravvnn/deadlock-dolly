@@ -336,6 +336,49 @@ private:
     void release(Backend& backend, Slot& slot, bool soft = false) noexcept;
 };
 
+// ----- Isolated 3D Hover Preview (L3-12) -------------------------------------------
+// Single reserved preview handle for Browse FX hover preview. Completely
+// isolated from Reconciler, DLYFX001 cues, Project.anim_timeline and Undo.
+struct PreviewRequest {
+    bool active = false;
+    float origin[3]{};
+    float angles[3]{};
+    char path[kPathBytes]{};
+};
+
+struct PreviewDiagnostics {
+    bool active = false;
+    std::uint32_t starts = 0;
+    std::uint32_t switches = 0;
+    std::uint32_t stops = 0;
+    std::uint32_t failures = 0;
+};
+
+class PreviewController {
+public:
+    // Reconcile the single reserved preview handle for one frame.
+    // Inactive, invalid or non-finite requests immediately destroy any live
+    // handle. Switching paths destroys the old handle before spawning the new
+    // one. A missing or changed particle manager forgets stale handles safely.
+    void frame(Backend& backend, const PreviewRequest& request) noexcept;
+    // Immediately destroy any live preview handle (hover exit, tab change,
+    // panel close, session teardown).
+    void clear(Backend& backend) noexcept;
+    bool has_live_handle() const noexcept { return handle_ >= 0; }
+    int live_handle() const noexcept { return handle_; }
+    const char* active_path() const noexcept { return active_path_; }
+    PreviewDiagnostics diagnostics() const noexcept;
+
+private:
+    int handle_ = -1;
+    bool failed_ = false;
+    char active_path_[kPathBytes]{};
+    std::uintptr_t manager_token_ = 0;
+    PreviewDiagnostics counts_{};
+    void forget() noexcept;
+    void release(Backend& backend) noexcept;
+};
+
 }  // namespace dolly::stage_fx
 
 // Windows only (dolly_stage_fx_runtime_win.cpp): the owned Source 2 particle
@@ -351,6 +394,11 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept;
 // thread: the engine calls run on the next rendered frame.
 void disable() noexcept;
 stage_fx::Diagnostics diagnostics() noexcept;
+// Any thread: set or clear the isolated Browse FX 3D hover preview target.
+// Reconciled on the game thread in on_frame(); never touches saved cues.
+void set_preview(const char* path, const float origin[3], const float angles[3]) noexcept;
+void clear_preview() noexcept;
+stage_fx::PreviewDiagnostics preview_diagnostics() noexcept;
 // Any thread: the size spec of stock effect `path` from the clip worker's
 // cache (dolly_clip_service.hpp); Loading queues the read, never blocks.
 stage_fx::SpecState size_spec(const char* path, stage_fx::SizeSpec& out) noexcept;

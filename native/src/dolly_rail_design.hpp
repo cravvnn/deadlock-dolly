@@ -668,6 +668,8 @@ struct SandboxUiState {
         int rows_filter = -1;
         std::uint64_t rows_generation = ~std::uint64_t(0);
         bool scroll_reset = false;
+        // True while this popup owns the isolated 3D hover preview handle.
+        bool preview_active = false;
         // A star clicked since the index last reloaded: shown at once while
         // the desktop rewrites vpk_particles.idx (dropped on the reload or
         // after a few seconds).

@@ -316,6 +316,7 @@ private:
 // The row id is the line order and is what SceneAnimFxAdd sends.
 namespace particles {
 inline constexpr char kIndexFile[] = "vpk_particles.idx";
+inline constexpr char kParticleThumbDir[] = "thumbs/particles";
 inline constexpr char kMagic[] = "DLYVPIDX";
 inline constexpr std::uint32_t kFormatMin = 1;
 inline constexpr std::uint32_t kFormat = 2;
@@ -335,8 +336,12 @@ struct ParticleRow {
     std::uint8_t category = 0;  // index into kCategories
     bool favorite = false;
     std::string name;
-    std::string path;  // "particles/....vpcf"
+    std::string path;   // "particles/....vpcf"
+    std::string thumb;  // "thumbs/particles/<sha1_16>.png"
 };
+// Relative thumbnail path ("thumbs/particles/<sha1_16>.png") matching
+// dolly/vpk_particle_thumbs.py; empty if vpcf_path is empty.
+std::string thumb_relpath(std::string_view vpcf_path);
 struct ParticleCatalog {
     std::uint64_t vpk_bytes = 0;
     std::int64_t vpk_mtime_ns = 0;

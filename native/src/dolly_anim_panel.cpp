@@ -7491,7 +7491,22 @@ void anim_sync_playhead(EditorAction action) noexcept {
 namespace {
 namespace px = sandbox_catalog::particles;
 constexpr float kFxBrowserW = 560, kFxBrowserH = 500;
-constexpr float kFxRowH = 30;
+constexpr float kFxRowH = 38;
+
+ImVec4 fx_category_tint(std::uint8_t category) noexcept {
+    switch (category) {
+    case 0:  // Abilities
+        return kFxViolet;
+    case 1:  // Weapons
+        return kFxAmber;
+    case 2:  // Environment
+        return ImVec4(0.26f, 0.77f, 0.66f, 1.0f);
+    case 3:  // Items
+        return ImVec4(0.91f, 0.78f, 0.47f, 1.0f);
+    default:  // NPC
+        return ImVec4(0.85f, 0.36f, 0.43f, 1.0f);
+    }
+}
 
 ImVec4 fx_rect4(const ImRect& r) {
     return ImVec4(r.Min.x, r.Min.y, r.Max.x, r.Max.y);
@@ -7566,8 +7581,13 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
         ImVec4();
     for (auto& r : b.filter_rect)
         r = ImVec4();
-    if (!b.open)
+    if (!b.open) {
+        if (b.preview_active) {
+            stage_fx_runtime::clear_preview();
+            b.preview_active = false;
+        }
         return;
+    }
     // Stage Collab: while the Anim clock mirrors the followed peer's timeline
     // the dock only watches (no Play, scrub, key, clip or cue edits of its own).
     const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
@@ -7575,6 +7595,10 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
                           !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
     if (!editable || rail_picker_mode_) {
+        if (b.preview_active) {
+            stage_fx_runtime::clear_preview();
+            b.preview_active = false;
+        }
         b.open = false;
         anim_.fx_add_override = false;
         anim_.fx_add_time = -1.0;
@@ -7745,6 +7769,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     }
 
     // Search, the category pills and where a pick lands.
+    bool tab_changed = false;
     const float inner_w = b.w / sc - 40;
     k::BeginRegion(ImVec2(win.Min.x + 20 * sc, win.Min.y + 52 * sc), inner_w);
     {
@@ -7761,8 +7786,11 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
         for (std::size_t i = 0; i < px::kFilterCount; ++i) {
             char label[48];
             std::snprintf(label, sizeof(label), "%s##fx-cat-%zu", px::kFilters[i], i);
-            if (k::Tab(label, b.filter == int(i)))
+            if (k::Tab(label, b.filter == int(i))) {
+                if (b.filter != int(i))
+                    tab_changed = true;
                 b.filter = int(i);
+            }
             const ImVec2 tlo = ImGui::GetItemRectMin(), thi = ImGui::GetItemRectMax();
             b.filter_rect[i] = ImVec4(tlo.x, tlo.y, thi.x, thi.y);
         }
@@ -7810,6 +7838,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
                          ImVec2(list.Min.x + 16 * sc, list.Min.y + 14 * sc), 18,
                          t::U32(t::text_dim));
         }
+        const px::ParticleRow* hovered_row = nullptr;
         ImGuiListClipper clipper;
         clipper.Begin(int(b.rows.size()), row_h);
         while (clipper.Step()) {
@@ -7830,6 +7859,8 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
                                        ImVec2(lo.x + 32 * sc, hi.y - 1 * sc));
                 const bool star_hot =
                     hot && ImGui::IsMouseHoveringRect(star_rect.Min, star_rect.Max);
+                if (hot && !star_hot)
+                    hovered_row = &row;
                 if (at == 0) {
                     b.first_row_rect = ImVec4(lo.x, lo.y, hi.x, hi.y);
                     b.first_star_rect =
@@ -7847,21 +7878,49 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
                     favorite ? kFxAmber : (star_hot ? t::text_primary : t::text_dim);
                 paint_star(ldl, star_centre, (star_hot ? 6.5f : 5.5f) * sc, t::U32(star_color),
                            favorite, sc);
+                // Cached 96x96 particle thumbnail (28x28 rounded Kara tile,
+                // with a category-tinted spark badge while warming).
+                const float thumb_sz = std::round(28 * sc);
+                const ImVec2 thumb_lo(std::round(lo.x + 34 * sc),
+                                      std::round(lo.y + (row_h - thumb_sz) * .5f));
+                const ImVec2 thumb_hi(thumb_lo.x + thumb_sz, thumb_lo.y + thumb_sz);
+                ID3D11ShaderResourceView* thumb =
+                    !b.dir.empty() && !row.thumb.empty()
+                        ? sc::textures::find(b.dir, row.thumb)
+                        : nullptr;
+                if (thumb) {
+                    ldl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb), thumb_lo, thumb_hi,
+                                         ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 5 * sc);
+                } else {
+                    const ImVec4 tint = fx_category_tint(row.category);
+                    ldl->AddRectFilled(thumb_lo, thumb_hi, t::U32(t::bg_field), 5 * sc);
+                    const ImVec2 tc((thumb_lo.x + thumb_hi.x) * .5f,
+                                    (thumb_lo.y + thumb_hi.y) * .5f);
+                    ldl->AddCircleFilled(tc, 7.5f * sc,
+                                         t::U32(ImVec4(tint.x, tint.y, tint.z, .26f)), 16);
+                    ldl->AddCircleFilled(tc, 3.6f * sc, t::U32(tint), 12);
+                    ldl->AddCircleFilled(tc, 1.5f * sc, t::U32(t::text_primary), 8);
+                }
+                ldl->AddRect(thumb_lo, thumb_hi,
+                             t::U32(hot ? kFxViolet : t::border_default), 5 * sc, 0, 1.0f * sc);
                 // The category tag, flush right.
                 const char* category = px::kCategories[row.category];
                 const float tag_w = (k::TextWidth(category, k::Role::Small) + 14) * sc;
-                const ImVec2 tag_lo(std::round(hi.x - 12 * sc - tag_w), lo.y + 7 * sc);
-                const ImVec2 tag_hi(std::round(hi.x - 12 * sc), hi.y - 7 * sc);
+                const ImVec2 tag_lo(std::round(hi.x - 12 * sc - tag_w),
+                                    std::round(lo.y + (row_h - 18 * sc) * .5f));
+                const ImVec2 tag_hi(std::round(hi.x - 12 * sc),
+                                    std::round(tag_lo.y + 18 * sc));
                 ldl->AddRectFilled(tag_lo, tag_hi, t::U32(t::Mix(t::bg_field, kFxViolet, .14f)),
                                    4 * sc);
                 k::PaintText(ldl, k::Role::Small, category,
-                             ImVec2(tag_lo.x + 7 * sc, tag_lo.y + 1 * sc), 14,
+                             ImVec2(tag_lo.x + 7 * sc, tag_lo.y + 2 * sc), 14,
                              t::U32(t::text_muted));
                 // The name verbatim (no ## parsing), clipped before the tag.
                 const float font_px = ImGui::GetFontSize();
-                ldl->PushClipRect(ImVec2(lo.x + 32 * sc, lo.y),
-                                  ImVec2(std::max(lo.x + 32 * sc, tag_lo.x - 8 * sc), hi.y), true);
-                ldl->AddText(ImVec2(lo.x + 32 * sc, lo.y + (row_h - font_px) * .5f),
+                const float name_x = thumb_hi.x + 10 * sc;
+                ldl->PushClipRect(ImVec2(name_x, lo.y),
+                                  ImVec2(std::max(name_x, tag_lo.x - 8 * sc), hi.y), true);
+                ldl->AddText(ImVec2(name_x, lo.y + (row_h - font_px) * .5f),
                              t::U32(hot ? t::text_primary : t::Mix(t::text_muted, t::text_primary, .7f)),
                              row.name.c_str(), row.name.c_str() + row.name.size());
                 ldl->PopClipRect();
@@ -7891,6 +7950,38 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
             }
         }
         clipper.End();
+        // Isolated 3D hover preview: spawn/update a single reserved preview
+        // handle while hovering a row, and destroy it immediately on hover
+        // exit, tab switch, or browser close.
+        if (hovered_row && !close_now && !tab_changed) {
+            float origin[3]{};
+            float angles[3]{};
+            if (chosen) {
+                origin[0] = chosen->position[0];
+                origin[1] = chosen->position[1];
+                origin[2] = chosen->position[2] + (chosen->rig() ? 48.0f : 0.0f);
+                angles[0] = chosen->angles[0];
+                angles[1] = chosen->angles[1];
+                angles[2] = chosen->angles[2];
+            } else {
+                constexpr double kAhead = 180.0, kRad = 3.14159265358979323846 / 180.0;
+                const double pitch = state.pose[3] * kRad, yaw = state.pose[4] * kRad;
+                const double forward[3]{std::cos(pitch) * std::cos(yaw),
+                                        std::cos(pitch) * std::sin(yaw), -std::sin(pitch)};
+                for (int axis = 0; axis < 3; ++axis) {
+                    const double v = state.pose[std::size_t(axis)] + forward[axis] * kAhead;
+                    origin[axis] = std::isfinite(v)
+                                       ? float(std::clamp(v, -double(stage_fx::kPositionLimit),
+                                                          double(stage_fx::kPositionLimit)))
+                                       : 0.0f;
+                }
+            }
+            stage_fx_runtime::set_preview(hovered_row->path.c_str(), origin, angles);
+            b.preview_active = true;
+        } else if (b.preview_active) {
+            stage_fx_runtime::clear_preview();
+            b.preview_active = false;
+        }
     }
     ImGui::EndChild();
     ImGui::PopStyleColor();
@@ -7900,6 +7991,10 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     if (focused && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
         close_now = true;
     if (close_now) {
+        if (b.preview_active) {
+            stage_fx_runtime::clear_preview();
+            b.preview_active = false;
+        }
         b.open = false;
         anim_.fx_add_override = false;
         anim_.fx_add_time = -1.0;

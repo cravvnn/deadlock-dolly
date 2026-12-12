@@ -1489,9 +1489,28 @@ bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) no
 namespace dolly::stage_fx_runtime {
 stage_fx::SpecState size_spec_state_stub = stage_fx::SpecState::Ready;
 stage_fx::SizeSpec size_spec_stub;
+stage_fx::PreviewRequest preview_stub;
 stage_fx::SpecState size_spec(const char*, stage_fx::SizeSpec& out) noexcept {
     out = size_spec_stub;
     return size_spec_state_stub;
+}
+void set_preview(const char* path, const float origin[3], const float angles[3]) noexcept {
+    if (!path || !origin || !angles) {
+        preview_stub = stage_fx::PreviewRequest{};
+        return;
+    }
+    preview_stub.active = true;
+    for (int i = 0; i < 3; ++i) {
+        preview_stub.origin[i] = origin[i];
+        preview_stub.angles[i] = angles[i];
+    }
+    std::snprintf(preview_stub.path, sizeof(preview_stub.path), "%s", path);
+}
+void clear_preview() noexcept { preview_stub = stage_fx::PreviewRequest{}; }
+stage_fx::PreviewDiagnostics preview_diagnostics() noexcept {
+    stage_fx::PreviewDiagnostics diag;
+    diag.active = preview_stub.active;
+    return diag;
 }
 } // namespace dolly::stage_fx_runtime
 

@@ -640,6 +640,102 @@ void test_size() {
     require(table.calls >= 16, "every cue's spec is asked for each frame");
 }
 
+void test_preview_lifecycle() {
+    Recorder backend;
+    PreviewController preview;
+
+    auto req = [](bool active, const char* path, float x, float y, float z) {
+        PreviewRequest r{};
+        r.active = active;
+        r.origin[0] = x;
+        r.origin[1] = y;
+        r.origin[2] = z;
+        r.angles[0] = 0.0f;
+        r.angles[1] = 45.0f;
+        r.angles[2] = 0.0f;
+        if (path)
+            std::snprintf(r.path, sizeof(r.path), "%s", path);
+        return r;
+    };
+
+    // 1. Hover enter spawns one reserved preview handle.
+    preview.frame(backend, req(true, "particles/abilities/dynamo/dynamo_singularity.vpcf",
+                               100.0f, 200.0f, 50.0f));
+    require(preview.has_live_handle(), "hover enter creates live handle");
+    const int h1 = preview.live_handle();
+    require(backend.count("create particles/abilities/dynamo/dynamo_singularity.vpcf") == 1,
+            "single create on hover enter");
+    require(backend.count("move ") == 1, "transform applied on hover enter");
+
+    // 2. Hover stay updates transform without re-creating.
+    preview.frame(backend, req(true, "particles/abilities/dynamo/dynamo_singularity.vpcf",
+                               110.0f, 205.0f, 52.0f));
+    require(preview.live_handle() == h1, "hover stay reuses handle");
+    require(backend.count("create") == 1 && backend.count("release") == 0,
+            "no churn on hover stay");
+    require(backend.count("move ") == 2, "transform updates on hover stay");
+
+    // 3. Hover switch immediately destroys old handle and spawns new handle.
+    preview.frame(backend, req(true, "particles/environment/creep_campfire.vpcf",
+                               120.0f, 210.0f, 54.0f));
+    require(preview.has_live_handle() && preview.live_handle() != h1,
+            "hover switch replaces handle");
+    const int h2 = preview.live_handle();
+    require(backend.count("release " + std::to_string(h1)) == 1,
+            "old handle released on hover switch");
+    require(backend.count("create particles/environment/creep_campfire.vpcf") == 1,
+            "new handle created on hover switch");
+    require(preview.diagnostics().switches == 1 && preview.diagnostics().starts == 2 &&
+                preview.diagnostics().stops == 1,
+            "diagnostics track switch");
+
+    // 4. Hover exit immediately destroys handle (zero leaks).
+    preview.frame(backend, req(false, nullptr, 0.0f, 0.0f, 0.0f));
+    require(!preview.has_live_handle(), "hover exit leaves no live handle");
+    require(backend.count("release " + std::to_string(h2)) == 1,
+            "handle released on hover exit");
+    require(preview.diagnostics().stops == 2 && !preview.diagnostics().active,
+            "diagnostics inactive after hover exit");
+
+    // 5. Panel close / tab switch teardown via clear().
+    preview.frame(backend, req(true, "particles/environment/candle_flame.vpcf", 1.0f, 2.0f, 3.0f));
+    require(preview.has_live_handle(), "re-enter creates handle");
+    const int h3 = preview.live_handle();
+    preview.clear(backend);
+    require(!preview.has_live_handle(), "clear destroys live handle");
+    require(backend.count("release " + std::to_string(h3)) == 1, "clear releases handle");
+
+    // 6. Invalid path or non-finite origin tears down active handle and refuses spawn.
+    preview.frame(backend, req(true, "particles/environment/candle_flame.vpcf", 1.0f, 2.0f, 3.0f));
+    const int h4 = preview.live_handle();
+    preview.frame(backend, req(true, "particles/environment/candle_flame.vpcf", NAN, 0.0f, 0.0f));
+    require(!preview.has_live_handle() && backend.count("release " + std::to_string(h4)) == 1,
+            "non-finite origin releases live handle");
+    preview.frame(backend, req(true, "models/not_a_particle.vmdl", 0.0f, 0.0f, 0.0f));
+    require(!preview.has_live_handle(), "invalid path never spawns");
+
+    // 7. Create failure is recorded once without per-frame spam.
+    backend.refuse = true;
+    preview.frame(backend, req(true, "particles/environment/altar_portal.vpcf", 0.0f, 0.0f, 0.0f));
+    preview.frame(backend, req(true, "particles/environment/altar_portal.vpcf", 0.0f, 0.0f, 0.0f));
+    require(!preview.has_live_handle() && preview.diagnostics().failures == 1,
+            "failed path is not spammed every frame");
+    backend.refuse = false;
+
+    // 8. Map reload (manager token swap) forgets stale handle without releasing on dead manager.
+    preview.frame(backend, req(true, "particles/environment/candle_flame.vpcf", 5.0f, 6.0f, 7.0f));
+    const int h5 = preview.live_handle();
+    const std::size_t releases_before = backend.count("release");
+    backend.token = 2u;
+    preview.frame(backend, req(true, "particles/environment/candle_flame.vpcf", 5.0f, 6.0f, 7.0f));
+    require(preview.has_live_handle() && preview.live_handle() != h5,
+            "map reload respawns cleanly on new manager");
+    require(backend.count("release") == releases_before,
+            "stale handle from old manager is forgotten, never released");
+    preview.clear(backend);
+    require(!preview.has_live_handle(), "final teardown leaves zero leaked handles");
+}
+
 }  // namespace
 
 int main() {
@@ -652,6 +748,7 @@ int main() {
         test_body_anchor_rotation();
         test_reconciler();
         test_size();
+        test_preview_lifecycle();
     } catch (const std::exception& error) {
         std::cerr << "stage_fx_tests: " << error.what() << "\n";
         return 1;
