@@ -115,6 +115,10 @@ bool derived_plume(const SceneSandboxWireRow& row) noexcept {
     return row.library_index == kPlumeIndex;
 }
 
+bool derived_fog_volume(const SceneSandboxWireRow& row) noexcept {
+    return row.library_index == kFogVolumeIndex;
+}
+
 // Store the row's model text into `out` after normalization. Lights never carry
 // a model; a prop may be proxy-only (empty text), which the overlay draws. The
 // exact published text is kept in `wire_model` for the thumbnail cache.
@@ -127,8 +131,8 @@ bool accept_model(const SceneSandboxWireRow& row, Item& out, const char** error)
     const std::size_t length = std::strlen(row.model);
     if (!length)
         return true;
-    if (derived_light(row) || derived_plume(row))
-        return true; // a light or plume cannot name a model; ignore the text
+    if (derived_light(row) || derived_plume(row) || derived_fog_volume(row))
+        return true; // a light, plume or fog volume cannot name a model; ignore the text
     if (!normalize_vmdl_source_path(std::string_view(row.model, length), out.model)) {
         if (error)
             *error = "model is not a stock models/.../*.vmdl path";
@@ -209,8 +213,11 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
             *error = "row uid is zero";
         return false;
     }
+    const bool fog_vol = derived_fog_volume(row);
+    const std::uint32_t allowed_flags =
+        kRowFlagMask | kRowRetiredLightMode | (fog_vol ? kRowFogHeightMask : 0u);
     // Retired light-mode bits (5..6) are tolerated and dropped below.
-    if (row.flags & ~(kRowFlagMask | kRowRetiredLightMode)) {
+    if (row.flags & ~allowed_flags) {
         if (error)
             *error = "row flags are unknown";
         return false;
@@ -247,6 +254,16 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
             *error = "a plume row cannot be a rig";
         return false;
     }
+    if (((row.flags & kRowFogVolume) != 0) != fog_vol) {
+        if (error)
+            *error = "row fog volume bit does not match its library entry";
+        return false;
+    }
+    if (fog_vol && (row.flags & kRowRig)) {
+        if (error)
+            *error = "a fog volume row cannot be a rig";
+        return false;
+    }
     if (!light && (row.flags & (kRowVolumetricFog | kRowAttachCamera | kRowNaturalFalloff))) {
         if (error)
             *error = "only a light row supports fog, camera-mount, or falloff flags";
@@ -278,12 +295,23 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
             return false;
         }
     if (!in_range(row.scale, kScaleMin, kScaleMax) ||
-        !in_range(row.intensity, kIntensityMin, kIntensityMax) ||
+        !in_range(row.intensity, kIntensityMin, fog_vol ? fog::kDensityMax : kIntensityMax) ||
         !in_range(row.radius, kRadiusMin, kRadiusMax) ||
-        !in_range(row.inner_cone, kInnerConeMin, kInnerConeMax) ||
-        !in_range(row.outer_cone, kOuterConeMin, kOuterConeMax) ||
-        row.outer_cone < row.inner_cone ||
         !in_range(row.softness, kSoftnessMin, kSoftnessMax)) {
+        if (error)
+            *error = "row light parameters are outside the reviewed range";
+        return false;
+    }
+    if (fog_vol) {
+        if (!in_range(row.inner_cone, fog::kAspectMin, fog::kAspectMax) ||
+            !in_range(row.outer_cone, fog::kAspectMin, fog::kAspectMax)) {
+            if (error)
+                *error = "fog volume aspect ratios are outside the reviewed range";
+            return false;
+        }
+    } else if (!in_range(row.inner_cone, kInnerConeMin, kInnerConeMax) ||
+               !in_range(row.outer_cone, kOuterConeMin, kOuterConeMax) ||
+               row.outer_cone < row.inner_cone) {
         if (error)
             *error = "row light parameters are outside the reviewed range";
         return false;
@@ -296,6 +324,9 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
     Item item{};
     item.uid = row.uid;
     item.flags = row.flags & kRowFlagMask;
+    item.fog_height_falloff =
+        fog_vol ? static_cast<float>((row.flags & kRowFogHeightMask) >> kRowFogHeightShift) / 255.0f
+                : 0.0f;
     item.library_index = row.library_index;
     item.light_type = row.light_type;
     for (int index = 0; index < 3; ++index) {
@@ -1377,7 +1408,7 @@ bool set_inline_int_attribute(unsigned char* table, std::uint32_t key,
 }
 
 bool spawnable(const Item& item) noexcept {
-    if (item.plume())
+    if (item.plume() || item.fog_volume())
         return false;
     return item.is_light || item.has_model();
 }
@@ -1429,6 +1460,79 @@ std::uint32_t collect_plume_emitters(const Config& config, env::DirectionalEmitt
          index < std::min<std::uint32_t>(config.count, kMaxItems) && count < capacity; ++index)
         if (build_directional_emitter(config.items[index], 0.0f, out[count]))
             ++count;
+    return count;
+}
+
+bool build_fog_volume(const Item& item, fog::FogVolume& out) noexcept {
+    if (!item.fog_volume() || !item.visible() || !finite3(item.position) || !finite3(item.angles) ||
+        !finite3(item.color) || !finite(item.scale) || !finite(item.intensity) ||
+        !finite(item.radius) || !finite(item.inner_cone) || !finite(item.outer_cone) ||
+        !finite(item.softness) || !finite(item.fog_height_falloff))
+        return false;
+    Item unit = item;
+    unit.scale = 1.0f;
+    Transform transform{};
+    if (!build_transform(unit, transform))
+        return false;
+    fog::FogVolume vol{};
+    vol.uid = item.uid;
+    vol.shape = (item.light_type == kWireSpot) ? fog::Shape::Sphere : fog::Shape::Box;
+    for (int axis = 0; axis < 3; ++axis) {
+        vol.center[axis] = item.position[axis];
+        // Source transform.matrix columns 0, 1, 2 are orthonormal forward, left, up.
+        vol.axis_x[axis] = transform.matrix[axis][0];
+        vol.axis_y[axis] = transform.matrix[axis][1];
+        vol.axis_z[axis] = transform.matrix[axis][2];
+        vol.color[axis] = std::clamp(item.color[axis], 0.0f, 1.0f);
+    }
+    const float sc = std::clamp(item.scale, kScaleMin, kScaleMax);
+    const float hx = std::clamp(item.radius, fog::kExtentMin, fog::kExtentMax) * sc;
+    const float ay = std::clamp(item.inner_cone, fog::kAspectMin, fog::kAspectMax);
+    const float az = std::clamp(item.outer_cone, fog::kAspectMin, fog::kAspectMax);
+    vol.half_extents[0] = hx;
+    vol.half_extents[1] = std::max(hx * ay, 1.0f);
+    vol.half_extents[2] = std::max(hx * az, 1.0f);
+    vol.density = std::clamp(item.intensity, fog::kDensityMin, fog::kDensityMax);
+    vol.edge_falloff = std::clamp(item.softness, fog::kFalloffMin, fog::kFalloffMax);
+    vol.height_falloff = std::clamp(item.fog_height_falloff, fog::kFalloffMin, fog::kFalloffMax);
+    vol.active_weight = 1.0f;
+    out = vol;
+    return true;
+}
+
+std::uint32_t collect_fog_volumes(const Config& config, fog::FogVolume* out,
+                                  std::uint32_t capacity) noexcept {
+    if (!out)
+        return 0;
+    capacity = std::min<std::uint32_t>(capacity, fog::kMaxFogVolumes);
+    std::uint32_t count = 0;
+    for (std::uint32_t index = 0;
+         index < std::min<std::uint32_t>(config.count, kMaxItems) && count < capacity; ++index)
+        if (build_fog_volume(config.items[index], out[count]))
+            ++count;
+    return count;
+}
+
+std::uint32_t collect_fog_scatter_lights(const Config& config, fog::StageLightScatter* out,
+                                         std::uint32_t capacity) noexcept {
+    if (!out)
+        return 0;
+    capacity = std::min<std::uint32_t>(capacity, fog::kMaxFogScatterLights);
+    std::uint32_t count = 0;
+    for (std::uint32_t index = 0;
+         index < std::min<std::uint32_t>(config.count, kMaxItems) && count < capacity; ++index) {
+        const Item& item = config.items[index];
+        if (!item.is_light || !item.visible() || !(item.intensity > 0.001f))
+            continue;
+        fog::StageLightScatter light{};
+        for (int axis = 0; axis < 3; ++axis) {
+            light.position[axis] = item.position[axis];
+            light.color[axis] = std::clamp(item.color[axis], 0.0f, 1.0f);
+        }
+        light.radius = std::clamp(item.radius, kRadiusMin, kRadiusMax);
+        light.intensity = std::clamp(item.intensity, 0.0f, kIntensityMax);
+        out[count++] = light;
+    }
     return count;
 }
 

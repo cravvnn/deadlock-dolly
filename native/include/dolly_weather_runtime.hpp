@@ -18,6 +18,10 @@ struct Projection;
 namespace dolly::env {
 struct DirectionalEmitter;
 }
+namespace dolly::fog {
+struct FogVolume;
+struct StageLightScatter;
+}
 #include "dolly_atmosphere.hpp"
 #include "dolly_weather_state.hpp"
 
@@ -55,6 +59,13 @@ void set_emitters(const env::DirectionalEmitter* emitters, uint32_t count) noexc
 void clear_emitters() noexcept;
 // Any thread: how many plumes are published now.
 uint32_t emitter_count() noexcept;
+
+// Game thread: localized SDF fog volumes (L3-11) and Stage lights that scatter inside them.
+void set_fog_volumes(const fog::FogVolume* volumes, uint32_t count) noexcept;
+void clear_fog_volumes() noexcept;
+uint32_t fog_volume_count() noexcept;
+void set_fog_scatter_lights(const fog::StageLightScatter* lights, uint32_t count) noexcept;
+void clear_fog_scatter_lights() noexcept;
 
 // The shot's weather as last published by the editor, for the in-game Scene drawer.
 // False before the editor has published any weather.

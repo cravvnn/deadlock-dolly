@@ -48,6 +48,20 @@ struct EmitterGPU {
     float cone_height_active[4];
 };
 
+struct FogVolumeGPU {
+    float center_shape[4];     // xyz world center, w = 0 (box) or 1 (sphere)
+    float axis_x_density[4];   // xyz orthonormal local X, w = density * active_weight
+    float axis_y_edge[4];      // xyz orthonormal local Y, w = edge_falloff
+    float axis_z_height[4];    // xyz orthonormal local Z, w = height_falloff
+    float half_extents_pad[4]; // xyz scaled half-extents, w = bounding radius
+    float color_pad[4];        // rgb scatter albedo, w = reserved
+};
+
+struct FogLightGPU {
+    float pos_radius[4];      // xyz world position, w = radius
+    float color_intensity[4]; // rgb tint, w = intensity
+};
+
 struct EnvConstants {
     float inv_view_proj[16];
     float view_proj[16];
@@ -73,6 +87,9 @@ struct EnvConstants {
     float wet_info[4];
     float ripples[kMaxFootRipples][4];
     float ripple_style[kMaxFootRipples][4];
+    float fog_info[4]; // x fog volume count, y stage scatter light count, zw reserved
+    FogVolumeGPU fog_volumes[fog::kMaxFogVolumes];
+    FogLightGPU fog_lights[fog::kMaxFogScatterLights];
 };
 static_assert(sizeof(EnvConstants) % 16 == 0, "EnvConstants must be 16-byte aligned");
 
@@ -182,6 +199,10 @@ struct EnvRendererDX11::Impl {
     // The footstep segments among the trails (is_footstep), sorted by time_b: the wet
     // ground's ripple rings come from here.
     std::vector<TrailSegment> steps;
+    std::array<fog::FogVolume, fog::kMaxFogVolumes> fog_volumes{};
+    uint32_t fog_volume_count = 0;
+    std::array<fog::StageLightScatter, fog::kMaxFogScatterLights> fog_lights{};
+    uint32_t fog_light_count = 0;
     bool forced = false;
     EnvShaderSelection forced_selection{};
     EnvShaderSelection last_selection{};
@@ -267,13 +288,17 @@ bool EnvRendererDX11::precompiled() noexcept {
 }
 
 EnvShaderSelection select_env_shaders(const EnvRenderParams& params, uint32_t emitter_count,
-                                      bool has_trails_gpu) noexcept {
+                                      bool has_trails_gpu,
+                                      uint32_t fog_volume_count) noexcept {
     const bool weather_marches =
         params.preset != AtmospherePreset::Off && params.intensity > 0.001f;
     const uint32_t clamped_emitters = (params.enable_emitter_plumes && emitter_count > 0)
                                           ? std::min(emitter_count, kMaxFluidEmitters)
                                           : 0u;
-    const bool plumes = clamped_emitters > 0 && (weather_marches || params.standalone_plumes);
+    const uint32_t clamped_fog = std::min(fog_volume_count, fog::kMaxFogVolumes);
+    const bool plumes =
+        (clamped_emitters > 0 && (weather_marches || params.standalone_plumes)) ||
+        clamped_fog > 0;
     // The shader's coat test: styleB.y * coatingInfo.x > 0.001 with sunDir.w (enable_coating).
     const float coat = params.enable_coating ? std::clamp(params.coating_strength, 0.0f, 1.0f) *
                                                    std::clamp(params.coating_growth, 0.0f, 1.0f)
@@ -604,6 +629,18 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
                 z_hi = std::max(z_hi, emitters[i].world_pos[2] + r * 3.2f + 24.0f);
             }
         }
+        const uint32_t fog_n = std::min(impl_->fog_volume_count, fog::kMaxFogVolumes);
+        for (uint32_t i = 0; i < fog_n; ++i) {
+            const auto& fv = impl_->fog_volumes[i];
+            if (fv.active_weight > 0.001f && fv.density > 0.001f) {
+                const float br = std::sqrt(fv.half_extents[0] * fv.half_extents[0] +
+                                           fv.half_extents[1] * fv.half_extents[1] +
+                                           fv.half_extents[2] * fv.half_extents[2]);
+                reach = std::max(reach, (fv.center[2] - mg.floor_min) + br + 48.0f);
+                z_lo = std::min(z_lo, fv.center[2] - br - 24.0f);
+                z_hi = std::max(z_hi, fv.center[2] + br + 24.0f);
+            }
+        }
         z_hi = std::max(z_hi, mg.floor_max + reach + 24.0f);
         cb.volume_bounds[0] = z_lo;
         cb.volume_bounds[1] = z_hi;
@@ -723,6 +760,55 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     cb.quality_info[0] = params.high_quality ? 1.0f : 0.0f;
     cb.quality_info[1] = params.clear_indoors ? 1.0f : 0.0f;
     cb.quality_info[2] = params.allow_color_guided_edge ? 1.0f : 0.0f;
+    {
+        const uint32_t fog_n = std::min(impl_->fog_volume_count, fog::kMaxFogVolumes);
+        const uint32_t light_n = std::min(impl_->fog_light_count, fog::kMaxFogScatterLights);
+        cb.fog_info[0] = static_cast<float>(fog_n);
+        cb.fog_info[1] = static_cast<float>(light_n);
+        for (uint32_t i = 0; i < fog_n; ++i) {
+            const auto& src = impl_->fog_volumes[i];
+            auto& dst = cb.fog_volumes[i];
+            dst.center_shape[0] = src.center[0];
+            dst.center_shape[1] = src.center[1];
+            dst.center_shape[2] = src.center[2];
+            dst.center_shape[3] = src.shape == fog::Shape::Sphere ? 1.0f : 0.0f;
+            dst.axis_x_density[0] = src.axis_x[0];
+            dst.axis_x_density[1] = src.axis_x[1];
+            dst.axis_x_density[2] = src.axis_x[2];
+            dst.axis_x_density[3] = src.density * src.active_weight;
+            dst.axis_y_edge[0] = src.axis_y[0];
+            dst.axis_y_edge[1] = src.axis_y[1];
+            dst.axis_y_edge[2] = src.axis_y[2];
+            dst.axis_y_edge[3] = std::clamp(src.edge_falloff, 0.0f, 1.0f);
+            dst.axis_z_height[0] = src.axis_z[0];
+            dst.axis_z_height[1] = src.axis_z[1];
+            dst.axis_z_height[2] = src.axis_z[2];
+            dst.axis_z_height[3] = std::clamp(src.height_falloff, 0.0f, 1.0f);
+            dst.half_extents_pad[0] = std::max(src.half_extents[0], 1.0f);
+            dst.half_extents_pad[1] = std::max(src.half_extents[1], 1.0f);
+            dst.half_extents_pad[2] = std::max(src.half_extents[2], 1.0f);
+            dst.half_extents_pad[3] = std::sqrt(
+                dst.half_extents_pad[0] * dst.half_extents_pad[0] +
+                dst.half_extents_pad[1] * dst.half_extents_pad[1] +
+                dst.half_extents_pad[2] * dst.half_extents_pad[2]);
+            dst.color_pad[0] = std::clamp(src.color[0], 0.0f, 1.0f);
+            dst.color_pad[1] = std::clamp(src.color[1], 0.0f, 1.0f);
+            dst.color_pad[2] = std::clamp(src.color[2], 0.0f, 1.0f);
+            dst.color_pad[3] = 0.0f;
+        }
+        for (uint32_t i = 0; i < light_n; ++i) {
+            const auto& src = impl_->fog_lights[i];
+            auto& dst = cb.fog_lights[i];
+            dst.pos_radius[0] = src.position[0];
+            dst.pos_radius[1] = src.position[1];
+            dst.pos_radius[2] = src.position[2];
+            dst.pos_radius[3] = std::max(src.radius, 16.0f);
+            dst.color_intensity[0] = std::clamp(src.color[0], 0.0f, 1.0f);
+            dst.color_intensity[1] = std::clamp(src.color[1], 0.0f, 1.0f);
+            dst.color_intensity[2] = std::clamp(src.color[2], 0.0f, 1.0f);
+            dst.color_intensity[3] = std::max(src.intensity, 0.0f);
+        }
+    }
     ctx->UpdateSubresource(impl_->constants.Get(), 0, nullptr, &cb, 0, 0);
     ID3D11Buffer* stamp_cbs[1] = {impl_->constants.Get()};
     if (trails || splashes) {
@@ -823,8 +909,9 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
 
     // The specialized shaders for this frame (the same conditions the constants carry).
     EnvShaderSelection sel =
-        select_env_shaders(params, emitters ? emitter_count : 0u, impl_->trail_count > 0 &&
-                                                                     impl_->trail_buf_srv);
+        select_env_shaders(params, emitters ? emitter_count : 0u,
+                           impl_->trail_count > 0 && impl_->trail_buf_srv,
+                           impl_->fog_volume_count);
     if (impl_->forced)
         sel = impl_->forced_selection;
     if (sel.composite_index >= kEnvCompositePermutations && sel.composite_index != kEnvPassthrough)
@@ -1095,6 +1182,25 @@ bool EnvRendererDX11::set_drift_map(uint32_t n, const float* values) {
         return false;
     }
     return true;
+}
+
+void EnvRendererDX11::set_fog_volumes(const fog::FogVolume* volumes, uint32_t count) noexcept {
+    const uint32_t n = volumes ? std::min(count, fog::kMaxFogVolumes) : 0u;
+    for (uint32_t i = 0; i < n; ++i)
+        impl_->fog_volumes[i] = volumes[i];
+    impl_->fog_volume_count = n;
+}
+
+void EnvRendererDX11::set_fog_scatter_lights(const fog::StageLightScatter* lights,
+                                             uint32_t count) noexcept {
+    const uint32_t n = lights ? std::min(count, fog::kMaxFogScatterLights) : 0u;
+    for (uint32_t i = 0; i < n; ++i)
+        impl_->fog_lights[i] = lights[i];
+    impl_->fog_light_count = n;
+}
+
+uint32_t EnvRendererDX11::fog_volume_count() const noexcept {
+    return impl_->fog_volume_count;
 }
 
 } // namespace dolly::env

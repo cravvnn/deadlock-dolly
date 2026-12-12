@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 
+#include "dolly_fog_volume.hpp"
 #include "dolly_wind_fluid_dx11.hpp"
 
 namespace dolly::scene_sandbox {
@@ -62,18 +63,23 @@ inline constexpr std::uint32_t kRowPlume = 128;
 inline constexpr std::uint32_t kRowVolumetricFog = 256;
 inline constexpr std::uint32_t kRowAttachCamera = 512;
 inline constexpr std::uint32_t kRowNaturalFalloff = 1024;
+inline constexpr std::uint32_t kRowFogVolume = 2048;
+inline constexpr std::uint32_t kRowFogHeightShift = 16;
+inline constexpr std::uint32_t kRowFogHeightMask = 0x00FF0000u;
 inline constexpr std::uint32_t kRowFlagMask =
-    31 | kRowPlume | kRowVolumetricFog | kRowAttachCamera | kRowNaturalFalloff;
+    31 | kRowPlume | kRowVolumetricFog | kRowAttachCamera | kRowNaturalFalloff | kRowFogVolume;
 inline constexpr std::uint32_t kRowRetiredLightMode = 96;
 static_assert((kRowFlagMask & kRowRetiredLightMode) == 0, "retired bits are never reused");
+static_assert((kRowFlagMask & kRowFogHeightMask) == 0, "fog height bits never overlap row flags");
 
 // Library order from dolly/object_library.py; light types from
 // dolly/object_model.py LIGHT_TYPES. Both are protocol-stable.
-inline constexpr std::uint32_t kLibraryCount = 16;
+inline constexpr std::uint32_t kLibraryCount = 17;
 inline constexpr std::uint32_t kFirstLightIndex = 7;
 inline constexpr std::uint32_t kLastLightIndex = 13;
 inline constexpr std::uint32_t kStockPropIndex = 14;
 inline constexpr std::uint32_t kPlumeIndex = 15;
+inline constexpr std::uint32_t kFogVolumeIndex = 16;
 // SceneSandboxPlaceLight `value`: 0..4 the wire light types, kPlacePlume a
 // volumetric plume (dolly/editor_dispatch.py SCENE_SANDBOX_PLACE_PLUME).
 inline constexpr std::uint32_t kPlacePlume = 5;
@@ -132,6 +138,7 @@ inline constexpr float kPlumeConeMin = 5.0f;
 inline constexpr float kPlumeConeMax = 89.5f; // and up: omnidirectional
 inline constexpr float kPlumeJetMax = 2000.0f;
 inline constexpr std::uint32_t kMaxPlumes = env::kMaxFluidEmitters;
+inline constexpr std::uint32_t kMaxFogVolumes = fog::kMaxFogVolumes;
 // The plume preset pills (SceneSandboxSetSoftness pose[4] = 1 + index), in
 // dolly/object_picker.py PLUME_PRESET_IDS order. The editor owns the values.
 inline constexpr std::uint32_t kPlumePresetCount = 4;
@@ -259,6 +266,8 @@ struct Item {
     // keep every desc bit-identical when the block is absent.
     float soft_y = kSoftYLinked;
     float luminaire_scale = 1.0f;
+    // Localized fog volume height falloff (0..1), unpacked from row flags bits 16..23.
+    float fog_height_falloff = 0.25f;
 
     bool visible() const noexcept { return (flags & kRowVisible) != 0; }
     bool cast_shadows() const noexcept { return (flags & kRowShadows) != 0; }
@@ -266,6 +275,7 @@ struct Item {
     bool has_model() const noexcept { return model[0] != '\0'; }
     bool rig() const noexcept { return (flags & kRowRig) != 0; }
     bool plume() const noexcept { return (flags & kRowPlume) != 0; }
+    bool fog_volume() const noexcept { return (flags & kRowFogVolume) != 0; }
     bool volumetric_fog() const noexcept { return (flags & kRowVolumetricFog) != 0; }
     bool attach_camera() const noexcept { return (flags & kRowAttachCamera) != 0; }
     bool natural_falloff() const noexcept { return (flags & kRowNaturalFalloff) != 0; }
@@ -852,6 +862,16 @@ bool build_directional_emitter(const Item& item, float local_floor_z,
 // re-bases them on the floor under each plume with rebase_emitter_floor).
 std::uint32_t collect_plume_emitters(const Config& config, env::DirectionalEmitter* out,
                                      std::uint32_t capacity) noexcept;
+
+// ----- Localized fog volumes (L3-11) --------------------------------------------
+// Converts one visible fog_volume row into a world-space SDF FogVolume.
+bool build_fog_volume(const Item& item, fog::FogVolume& out) noexcept;
+// Collects every visible localized fog volume (up to capacity and fog::kMaxFogVolumes).
+std::uint32_t collect_fog_volumes(const Config& config, fog::FogVolume* out,
+                                  std::uint32_t capacity) noexcept;
+// Collects visible Stage lights for volumetric scattering inside localized fog volumes.
+std::uint32_t collect_fog_scatter_lights(const Config& config, fog::StageLightScatter* out,
+                                         std::uint32_t capacity) noexcept;
 // Re-base an emitter built at local floor 0 onto the floor `floor_z` under it.
 inline void rebase_emitter_floor(env::DirectionalEmitter& emitter, float floor_z) noexcept {
     if (!(floor_z == floor_z) || floor_z < -kPositionLimit || floor_z > kPositionLimit)

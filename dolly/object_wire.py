@@ -100,8 +100,8 @@ from __future__ import annotations
 import math
 import struct
 
-from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS, is_light_id,
-                             is_plume_id)
+from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS,
+                             is_fog_volume_id, is_light_id, is_plume_id)
 from . import rig_pose
 from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
                            DEFAULT_OUTER_CONE, DEFAULT_RADIUS, LIGHT_TYPES,
@@ -171,7 +171,10 @@ SCENE_SANDBOX_ROW_FLAG_PLUME = 128
 SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG = 256
 SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA = 512
 SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF = 1024
-SCENE_SANDBOX_ROW_FLAGS = 0b11110011111
+SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME = 2048
+SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT = 16
+SCENE_SANDBOX_ROW_FOG_HEIGHT_MASK = 0x00FF0000
+SCENE_SANDBOX_ROW_FLAGS = 0b111110011111
 # Retired light-mode bits (scene_sandbox.hpp kRowRetiredLightMode).
 SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE = 0b1100000
 
@@ -273,6 +276,10 @@ def scene_row_flags(obj) -> int:
             flags |= SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF
     elif kind == "plume" or is_plume_id(library_id):
         flags |= SCENE_SANDBOX_ROW_FLAG_PLUME
+    elif kind == "fog_volume" or is_fog_volume_id(library_id):
+        flags |= SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME
+        hf = _finite(_attr(obj, "fog_height_falloff", 0.25), 0.0, 1.0, "fog height falloff")
+        flags |= (int(round(hf * 255.0)) & 0xFF) << SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT
     elif is_character_model(_attr(obj, "model", "") or ""):
         flags |= SCENE_SANDBOX_ROW_FLAG_RIG
     return flags
@@ -491,15 +498,18 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
         if library_id not in _OBJECT_INDEX:
             raise ValueError("Object names an entry outside the library")
         kind = obj.kind if hasattr(obj, "kind") else obj.get("kind", "")
-        if kind and kind not in ("prop", "light", "plume"):
-            raise ValueError("Object kind must be prop, light or plume")
+        if kind and kind not in ("prop", "light", "plume", "fog_volume"):
+            raise ValueError("Object kind must be prop, light, plume or fog_volume")
         library_light = is_light_id(library_id)
         library_plume = is_plume_id(library_id)
+        library_fog = is_fog_volume_id(library_id)
         if kind and ((kind == "light") != library_light
-                     or (kind == "plume") != library_plume):
+                     or (kind == "plume") != library_plume
+                     or (kind == "fog_volume") != library_fog):
             raise ValueError("Object kind does not match its library entry")
         light = kind == "light" or library_light
         plume = kind == "plume" or library_plume
+        fog_vol = kind == "fog_volume" or library_fog
         uid = _uint(_attr(obj, "uid", 0) or index + 1, "uid")
         if not uid or uid in seen_uids:
             raise ValueError("Object uids must be distinct and non-zero")
@@ -511,22 +521,26 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
             raise ValueError("Object transform is outside the reviewed range")
         scale = _finite(_attr(obj, "scale", 1.0), SCALE_MIN, SCALE_MAX, "scale")
         color = _color(_attr(obj, "color", DEFAULT_COLOR))
-        intensity = _finite(_attr(obj, "intensity", DEFAULT_INTENSITY), 0.0, 100.0,
-                            "intensity")
+        intensity = _finite(_attr(obj, "intensity", DEFAULT_INTENSITY), 0.0,
+                            4.0 if fog_vol else 100.0, "intensity")
         radius = _finite(_attr(obj, "radius", DEFAULT_RADIUS), 16.0, 16384.0, "radius")
-        inner = _finite(_attr(obj, "inner_cone", DEFAULT_INNER_CONE), 0.0, 89.0,
-                        "inner cone")
-        outer = _finite(_attr(obj, "outer_cone", DEFAULT_OUTER_CONE), 1.0, 89.5,
-                        "outer cone")
-        if outer < inner:
-            raise ValueError("Object outer cone must be at least its inner cone")
+        if fog_vol:
+            inner = _finite(_attr(obj, "inner_cone", 1.0), 0.05, 20.0, "fog extent y ratio")
+            outer = _finite(_attr(obj, "outer_cone", 0.5), 0.05, 20.0, "fog extent z ratio")
+        else:
+            inner = _finite(_attr(obj, "inner_cone", DEFAULT_INNER_CONE), 0.0, 89.0,
+                            "inner cone")
+            outer = _finite(_attr(obj, "outer_cone", DEFAULT_OUTER_CONE), 1.0, 89.5,
+                            "outer cone")
+            if outer < inner:
+                raise ValueError("Object outer cone must be at least its inner cone")
         softness = _finite(_attr(obj, "softness", 0.0), 0.0, 1.0, "softness")
         light_type = _attr(obj, "light_type", "spot")
         if light_type not in LIGHT_TYPE_IDS:
             raise ValueError("Object light type is unknown")
         model = _attr(obj, "model", "") or ""
-        if (light or plume) and model:
-            raise ValueError("A light or plume cannot name a model")
+        if (light or plume or fog_vol) and model:
+            raise ValueError("A light, plume or fog volume cannot name a model")
         if model:
             _model(model)
         name = str(_attr(obj, "name", "") or "")
@@ -535,7 +549,7 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
             LIGHT_TYPE_IDS[light_type], *position, *angles, scale, *color,
             intensity, radius, inner, outer, model.encode("utf-8"),
             _text(name, SCENE_SANDBOX_NAME_BYTES, "name"),
-            softness if light or plume else 0.0)
+            softness if light or plume or fog_vol else 0.0)
         offset += SCENE_SANDBOX_ROW.size
     return bytes(data)
 
@@ -559,7 +573,10 @@ def unpack_sandbox(data):
         values = SCENE_SANDBOX_ROW.unpack_from(data, offset)
         uid, row_flags, library_index, light_type = values[:4]
         row_flags &= ~SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE
-        if not uid or row_flags & ~SCENE_SANDBOX_ROW_FLAGS \
+        allowed_flags = SCENE_SANDBOX_ROW_FLAGS | (
+            SCENE_SANDBOX_ROW_FOG_HEIGHT_MASK
+            if row_flags & SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME else 0)
+        if not uid or row_flags & ~allowed_flags \
                 or library_index >= len(OBJECT_IDS) or light_type >= len(LIGHT_TYPES):
             raise ValueError("Scene sandbox row is invalid")
         position, angles = values[4:7], values[7:10]

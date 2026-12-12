@@ -128,6 +128,13 @@ std::mutex gEmittersMutex;
 std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> gEmitters{};
 std::atomic<uint32_t> gEmitterCount{0};
 
+// ---- Localized fog volumes & scatter lights (L3-11) ----
+std::mutex gFogVolumesMutex;
+std::array<fog::FogVolume, fog::kMaxFogVolumes> gFogVolumes{};
+std::atomic<uint32_t> gFogVolumeCount{0};
+std::array<fog::StageLightScatter, fog::kMaxFogScatterLights> gFogScatterLights{};
+std::atomic<uint32_t> gFogScatterLightCount{0};
+
 // ---- Present-thread state ----
 std::filesystem::path cache_directory();
 void set_status(const char* text) noexcept;
@@ -2138,6 +2145,61 @@ uint32_t emitter_count() noexcept {
     return gEmitterCount.load(std::memory_order_relaxed);
 }
 
+void set_fog_volumes(const fog::FogVolume* volumes, uint32_t count) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(gFogVolumesMutex);
+        const uint32_t n = volumes ? std::min<uint32_t>(count, fog::kMaxFogVolumes) : 0u;
+        if (n)
+            std::copy_n(volumes, n, gFogVolumes.begin());
+        gFogVolumeCount.store(n, std::memory_order_relaxed);
+    } catch (...) {
+        gFogVolumeCount.store(0, std::memory_order_relaxed);
+    }
+}
+
+void clear_fog_volumes() noexcept {
+    set_fog_volumes(nullptr, 0);
+}
+
+uint32_t fog_volume_count() noexcept {
+    return gFogVolumeCount.load(std::memory_order_relaxed);
+}
+
+void set_fog_scatter_lights(const fog::StageLightScatter* lights, uint32_t count) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(gFogVolumesMutex);
+        const uint32_t n = lights ? std::min<uint32_t>(count, fog::kMaxFogScatterLights) : 0u;
+        if (n)
+            std::copy_n(lights, n, gFogScatterLights.begin());
+        gFogScatterLightCount.store(n, std::memory_order_relaxed);
+    } catch (...) {
+        gFogScatterLightCount.store(0, std::memory_order_relaxed);
+    }
+}
+
+void clear_fog_scatter_lights() noexcept {
+    set_fog_scatter_lights(nullptr, 0);
+}
+
+namespace {
+uint32_t take_fog_volumes(std::array<fog::FogVolume, fog::kMaxFogVolumes>& out) {
+    std::lock_guard<std::mutex> lock(gFogVolumesMutex);
+    const uint32_t count =
+        std::min<uint32_t>(gFogVolumeCount.load(std::memory_order_relaxed), fog::kMaxFogVolumes);
+    std::copy_n(gFogVolumes.begin(), count, out.begin());
+    return count;
+}
+
+uint32_t take_fog_scatter_lights(
+    std::array<fog::StageLightScatter, fog::kMaxFogScatterLights>& out) {
+    std::lock_guard<std::mutex> lock(gFogVolumesMutex);
+    const uint32_t count = std::min<uint32_t>(
+        gFogScatterLightCount.load(std::memory_order_relaxed), fog::kMaxFogScatterLights);
+    std::copy_n(gFogScatterLights.begin(), count, out.begin());
+    return count;
+}
+} // namespace
+
 namespace {
 // Present thread: copies the published plumes and widens each emitter's floor-relative
 // height band across the map's floor span so a plume's 3D sphere is never sliced off at
@@ -2170,8 +2232,8 @@ bool wants_scene_depth() noexcept {
     // has no weather; the probe itself costs one 1x1 copy while dragging.
     if (wants_surface_probe())
         return true;
-    // Stage plumes draw over the scene depth, weather on or off.
-    if (emitter_count() > 0)
+    // Stage plumes and localized fog volumes draw over the scene depth, weather on or off.
+    if (emitter_count() > 0 || fog_volume_count() > 0)
         return true;
     // A drag-start surface snapshot needs exactly one depth frame; once it is
     // Ready (or given up) the scene target is no longer requested for it.
@@ -2292,7 +2354,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         const bool wet_on = wet_amount > 0.0f;
         const bool weather_on = settings && settings->enabled();
         const bool atmo_on = atmo && atmo->active();
-        const bool plumes_on = emitter_count() > 0;
+        const bool plumes_on = emitter_count() > 0 || fog_volume_count() > 0;
         if (!pip && gGpu && !gGpu->sky_key.empty() && (!atmo || !atmo->sky_on())) {
             gGpu->atmo.clear_sky();
             gGpu->sky_key.clear();
@@ -2467,6 +2529,14 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         const env::FluidGridInfo plume_mg = gpu.solver.map_grid_info();
         const uint32_t plume_count =
             draw_plumes ? take_emitters(plumes, gpu.solver.has_grid() ? &plume_mg : nullptr) : 0u;
+        std::array<fog::FogVolume, fog::kMaxFogVolumes> fog_volumes{};
+        std::array<fog::StageLightScatter, fog::kMaxFogScatterLights> fog_lights{};
+        const uint32_t fog_vol_count = draw_plumes ? take_fog_volumes(fog_volumes) : 0u;
+        const uint32_t fog_light_count =
+            (draw_plumes && fog_vol_count > 0) ? take_fog_scatter_lights(fog_lights) : 0u;
+        gpu.env.set_fog_volumes(fog_vol_count ? fog_volumes.data() : nullptr, fog_vol_count);
+        gpu.env.set_fog_scatter_lights(fog_light_count ? fog_lights.data() : nullptr,
+                                       fog_light_count);
         env::EnvCamera camera{};
         camera.width = copies.color_desc.Width;
         camera.height = copies.color_desc.Height;
@@ -2507,8 +2577,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             ctx->CopyResource(color_tex, target_res ? target_res.Get() : back_buffer.Get());
         };
         if (!draw_weather) {
-            if (draw_wet || plume_count) {
-                // Wet ground or Stage plumes with Weather Off: draw puddles, ripples,
+            if (draw_wet || plume_count || fog_vol_count) {
+                // Wet ground, Stage plumes, or localized fog volumes with Weather Off.
                 // splashes and plumes in calm air, without stepping the fluid or drawing
                 // precipitation.
                 refresh_color_after_sky();
@@ -2520,7 +2590,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 wet_render.wisp_strength = 0.7f;
                 wet_render.enable_coating = false;
                 wet_render.enable_emitter_plumes = plume_count > 0;
-                wet_render.standalone_plumes = plume_count > 0;
+                wet_render.standalone_plumes = plume_count > 0 || fog_vol_count > 0;
                 wet_render.wet_ground = draw_wet ? wet_amount : 0.0f;
                 wet_render.march_steps = pip ? 32 : (exporting ? 128 : 64);
                 // Plumes drift on the replay clock, or on the wall clock with no replay.
@@ -2534,8 +2604,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 wet_render.hero_trails = !settings || settings->hero_tracks;
                 wet_render.hero_kickup = true;
                 wet_render.high_quality = !settings || settings->quality == weather::Quality::High;
-                // Wet ground alone keeps its full-size pass; plumes march like the weather.
-                wet_render.allow_half_res = plume_count > 0 && !exporting && !pip;
+                // Wet ground alone keeps its full-size pass; plumes and fog volumes march like weather.
+                wet_render.allow_half_res = (plume_count > 0 || fog_vol_count > 0) && !exporting && !pip;
                 wet_render.puddle_reflections =
                     plate == video::Plate::Unspecified || plate == video::Plate::Color;
                 // The Effects plates' black / white difference must not see the scene colour.

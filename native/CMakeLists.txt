@@ -500,11 +500,18 @@ endif()
 # The animation timeline (DLYANM01 decode, clip-strip crossfades, pose and move
 # key interpolation, the dock's action payload rules) is pure math too, and so
 # are the Stage FX cues (DLYFX001 decode and the spawn reconciler).
+add_library(dolly_fog_volume STATIC src/dolly_fog_volume.cpp)
+target_include_directories(dolly_fog_volume PUBLIC include)
+if(MSVC)
+    target_compile_options(dolly_fog_volume PRIVATE /W4 /EHsc /permissive-)
+endif()
+
 add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
     src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp
     src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_stage_fx.cpp
     src/dolly_rig_morphs.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
+target_link_libraries(dolly_scene_sandbox PUBLIC dolly_fog_volume)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
 endif()
@@ -827,7 +834,7 @@ if(WIN32)
     add_library(dolly_env_dx11 STATIC src/dolly_wind_fluid_dx11.cpp src/dolly_env_render_dx11.cpp
                                src/dolly_precip_dx11.cpp src/dolly_weather_view_dx11.cpp)
     target_include_directories(dolly_env_dx11 PUBLIC include)
-    target_link_libraries(dolly_env_dx11 PUBLIC dolly_map_grid dolly_shader_cache d3d11 d3dcompiler
+    target_link_libraries(dolly_env_dx11 PUBLIC dolly_fog_volume dolly_map_grid dolly_shader_cache d3d11 d3dcompiler
                           bcrypt)
     if(MSVC)
         target_compile_options(dolly_env_dx11 PRIVATE /W4 /EHsc /permissive-)
@@ -840,6 +847,13 @@ if(WIN32)
         endif()
         add_test(NAME native_wind_fluid_warp_tests COMMAND wind_fluid_warp_tests)
         set_tests_properties(native_wind_fluid_warp_tests PROPERTIES TIMEOUT 300)
+        add_executable(fog_volume_tests tests/fog_volume_tests.cpp)
+        target_link_libraries(fog_volume_tests PRIVATE dolly_env_dx11 dolly_scene_sandbox dolly_fog_volume)
+        if(MSVC)
+            target_compile_options(fog_volume_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_fog_volume_tests COMMAND fog_volume_tests)
+        set_tests_properties(native_fog_volume_tests PROPERTIES TIMEOUT 120)
     endif()
 
     add_library(dolly_lens_rain_dx11 STATIC src/dolly_lens_rain_dx11.cpp)

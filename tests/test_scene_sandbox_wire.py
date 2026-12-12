@@ -1021,7 +1021,8 @@ class PlumeAndLightUnlockTests(unittest.TestCase):
     def test_catalog_flags_and_layout(self):
         from dolly.object_model import PLUME_DEFAULT_CONE
         self.assertEqual(object_library.PLUME_ID, "plume")
-        self.assertEqual(object_library.OBJECT_IDS[-1], "plume")
+        self.assertEqual(object_library.OBJECT_IDS.index("plume"), 15)
+        self.assertEqual(object_library.OBJECT_IDS[-1], "fog_volume")
         self.assertTrue(object_library.is_plume_id("plume"))
         self.assertIn("Atmosphere", object_library.CATEGORY_ORDER)
         self.assertEqual(object_library.MAX_PLUMES, 16)

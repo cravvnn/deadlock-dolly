@@ -5,6 +5,7 @@
 // and edge-preserving depth normal reconstruction are adapted from SourceMVM
 // (MIT License, Copyright (c) 2021 advancedfx.org, Copyright (c) 2026 Wockstajit (SOURCE:MVM)).
 
+#include "dolly_fog_volume.hpp"
 #include "dolly_wind_fluid_dx11.hpp"
 
 #include <cstdint>
@@ -170,9 +171,11 @@ struct EnvShaderSelection {
     bool needs_sun_bake = true;
 };
 // Mirrors EnvRendererDX11::render's own conditions exactly. `emitter_count` counts emitters
-// actually passed (0 with a null array); `has_trails_gpu`: hero trail segments are resident.
+// actually passed (0 with a null array); `has_trails_gpu`: hero trail segments are resident;
+// `fog_volume_count`: active localized SDF fog volumes (L3-11).
 EnvShaderSelection select_env_shaders(const EnvRenderParams& params, uint32_t emitter_count,
-                                      bool has_trails_gpu) noexcept;
+                                      bool has_trails_gpu,
+                                      uint32_t fog_volume_count = 0) noexcept;
 // The superset (composite 8, half 3, bake 1): every permutation must draw what it draws.
 constexpr EnvShaderSelection kEnvSupersetSelection{8, 3, 1, true};
 
@@ -229,6 +232,13 @@ public:
     // buffer has no room left: set them all again instead.
     bool append_hero_trails(ID3D11DeviceContext* ctx, const TrailSegment* segments,
                             uint32_t count);
+
+    // Localized SDF fog volumes (L3-11) and Stage lights that scatter inside them.
+    // Rendered in the DX11 volumetric march alongside weather/plumes, depth-tested against
+    // scene depth, and active even when global weather is Off.
+    void set_fog_volumes(const fog::FogVolume* volumes, uint32_t count) noexcept;
+    void set_fog_scatter_lights(const fog::StageLightScatter* lights, uint32_t count) noexcept;
+    uint32_t fog_volume_count() const noexcept;
 
 private:
     struct Impl;
