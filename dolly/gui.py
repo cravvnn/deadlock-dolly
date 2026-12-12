@@ -2091,6 +2091,30 @@ class DollyApp:
         if ready:
             self.status_text.set("Pre-winter Midtown & Hideout maps saved locally and ready for every launch.")
 
+    def _open_match_fetch_dialog(self):
+        from .ui.match_fetch_dialog import open_match_fetch_dialog
+        game = self.game_path.get().strip() if hasattr(self, "game_path") else ""
+        folder = self.replay_folder.get().strip() if hasattr(self, "replay_folder") else ""
+
+        def on_fetched(result):
+            self.demo_path.set(str(result.path))
+            if not folder:
+                self.replay_folder.set(str(result.path.parent))
+            self._refresh_replays()
+            if result.from_cache:
+                self.status_text.set(f"Found local replay for match {result.match_id}. Press START to begin.")
+            else:
+                self.status_text.set(
+                    f"Fetched replay for match {result.match_id} ({result.path.name}). Press START to begin."
+                )
+
+        open_match_fetch_dialog(
+            self.root,
+            game_path=game or None,
+            replay_folder=folder or None,
+            on_fetched=on_fetched,
+        )
+
     def _open_fast_replay_panel(self):
         """Live replay controls: entity filters, loop region, stepping."""
         from .ui.fast_replay_panel import FastReplayActions, FastReplayPanel
