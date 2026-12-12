@@ -535,6 +535,8 @@ class BuildSpeedupTests(unittest.TestCase):
         self.assertIn('-G', configure)
         self.assertEqual(configure[configure.index('-G') + 1], 'Ninja')
         self.assertIn('-DCMAKE_BUILD_TYPE=Release', configure)
+        self.assertIn('-DCMAKE_C_COMPILER=cl', configure)
+        self.assertIn('-DCMAKE_CXX_COMPILER=cl', configure)
         self.assertIn('-DCMAKE_C_COMPILER_LAUNCHER=sccache', configure)
         self.assertIn('-DCMAKE_CXX_COMPILER_LAUNCHER=sccache', configure)
         self.assertNotIn('-A', configure)

@@ -17748,7 +17748,7 @@
     },
     {
       "path": "tools/build_native.py",
-      "sha256": "fabd1c074ae8af1edabe07ab424601e967ca3633731e31355c5face331924eb0",
+      "sha256": "db42d3e3307a86db2b6ce62bc0d2ee2423911a955fb0237762956257e0f96cb5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",

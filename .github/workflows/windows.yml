@@ -210,10 +210,12 @@ jobs:
         run: python tools/build_windows.py
       - name: Show sccache statistics
         if: always()
+        continue-on-error: true
         shell: pwsh
         run: |
           sccache --show-stats
-          sccache --stop-server | Out-Null
+          sccache --stop-server 2>$null | Out-Null
+          $global:LASTEXITCODE = 0
       - name: Downloadable release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

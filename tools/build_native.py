@@ -279,6 +279,7 @@ def build_native(root: Path = ROOT) -> dict:
     if use_ninja:
         configure_cmd = [
             "cmake", "-S", str(native), "-B", str(build), "-G", "Ninja",
+            "-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl",
             "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=ON",
             # The weather shader generator runs on this interpreter, not whatever is on PATH.
             f"-DPython3_EXECUTABLE={sys.executable}",
