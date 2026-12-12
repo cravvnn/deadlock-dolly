@@ -8138,7 +8138,7 @@ class DollyApp:
             path = self.file_path
             if save_as or path is None:
                 initial_name = file_ops.suggest_shot_filename(project.name, pack=False)
-                initial_dir = str(path.parent) if (path and path.parent.is_dir()) else str(self._default_shot_save_dir())
+                initial_dir = str(path.parent) if (path and path.parent.is_dir()) else str(DollyApp._default_shot_save_dir(self))
                 LOG.info("Opening Save camera shot dialog.")
                 chosen = _run_file_dialog(
                     self, filedialog.asksaveasfilename, parent=self.root, title="Save camera shot",
@@ -8181,7 +8181,7 @@ class DollyApp:
             chosen = _run_file_dialog(
                 self, filedialog.asksaveasfilename, parent=self.root,
                 title="Export portable shot pack",
-                initialdir=str(self._default_shot_save_dir(pack=True)),
+                initialdir=str(DollyApp._default_shot_save_dir(self, pack=True)),
                 defaultextension=shot_bundle.PACK_EXTENSION,
                 initialfile=initial_name,
                 filetypes=(("Dolly shot pack", "*.dlypack"),))

@@ -558,8 +558,8 @@ class ExportHardeningTests(unittest.TestCase):
         self.assertEqual(video_export.safe_stem('', 'Dolly'), 'Dolly')
 
     def test_save_suggests_the_shot_name_as_a_safe_filename(self):
-        for name, expected in (('Cafe\u0301 \U0001f304', 'Cafe\u0301 \U0001f304.json'),
-                               ('COM1', '_COM1.json'), ('a/b', 'a_b.json')):
+        for name, expected in (('Cafe\u0301 \U0001f304', 'Cafe\u0301 \U0001f304.dolly.json'),
+                               ('COM1', '_COM1.dolly.json'), ('a/b', 'a_b.dolly.json')):
             with self.subTest(name=name):
                 app = NS(project=gui.Project(name=name), file_path=None, busy=False, root=None,
                          _sync_options=lambda: None)
