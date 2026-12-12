@@ -330,59 +330,51 @@ FaceCalibration face_calibration(std::string_view model_path) noexcept {
     } catch (...) {
         return c;
     }
-    // Eye limits, jaw range, and verified skin-weight flags per hero model
+    // Jaw range and verified skin-weight flags per hero model
     // (audited against pak01_dir.vpk m_remappingTable + MDAT bone spheres).
+    // Eye limits use FaceCalibration's uniform anatomical defaults.
     struct Entry {
         const char* model;
-        float up, down, in, out, jaw;
+        float jaw;
         bool bone_jaw = true;
         bool bone_eyes = true;
         bool bone_tongue = true;
     };
     static constexpr float kKeep = -1.0f;
     static constexpr Entry kHeroes[] = {
-        {"models/heroes_wip/lash/lash.vmdl", 10, 10, 15, 15, 20, false, false, true},
-        {"models/heroes_wip/vampirebat/vampirebat.vmdl", 10, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/necro/necro.vmdl", 10, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/bookworm/bookworm.vmdl", 10, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/nurse/nurse.vmdl", 10, 14, 18, 18, 22},
-        {"models/heroes_wip/geist/geist.vmdl", 12, 14, 18, 18, kKeep},
-        {"models/heroes_wip/fencer/fencer.vmdl", 14, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/unicorn/unicorn.vmdl", 14, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/drifter/drifter.vmdl", 14, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/werewolf/werewolf.vmdl", 14, 14, 18, 18, 22},
-        {"models/heroes_wip/werewolf/transform/werewolf_transform.vmdl", 12, 12, 16, 16, 28},
-        {"models/heroes_wip/abrams/abrams.vmdl", 15, 15, 22, 22, 22},
-        {"models/heroes_wip/mcginnis/mcginnis.vmdl", 15, 15, 22, 22, 22},
-        {"models/heroes_wip/punkgoat/punkgoat.vmdl", 12, 14, 18, 18, 22},
-        {"models/heroes_wip/frank/frank.vmdl", 12, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/doorman_v2/doorman.vmdl", 12, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/priest/priest.vmdl", 12, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/artist/artist.vmdl", 12, 14, 18, 18, 22, false, true, true},
-        {"models/heroes_wip/wraith/wraith.vmdl", 12, 14, 18, 18, 22, true, false, true},
-        {"models/heroes_wip/wraith/wraith_gen_man.vmdl", 12, 14, 18, 18, 22, true, false, true},
-        {"models/heroes_wip/deadpack/deadpack.vmdl", 12, 14, 18, 18, 22},
-        {"models/heroes_wip/ivy/ivy.vmdl", kKeep, kKeep, kKeep, kKeep, 28},
-        {"models/heroes_staging/tengu/tengu_v2/tengu.vmdl", kKeep, kKeep, kKeep, kKeep, 28},
-        {"models/heroes_staging/viper/viper.vmdl", kKeep, kKeep, kKeep, kKeep, 24},
-        {"models/heroes_wip/ratking/ratking.vmdl", kKeep, kKeep, kKeep, kKeep, 20},
-        {"models/heroes_wip/familiar/familiar_wip.vmdl", kKeep, kKeep, kKeep, kKeep, 20, false,
-         false, true},
-        {"models/heroes_wip/familiar/familiar.vmdl", kKeep, kKeep, kKeep, kKeep, 20, false, false,
-         true},
+        {"models/heroes_wip/lash/lash.vmdl", 20, false, false, true},
+        {"models/heroes_wip/vampirebat/vampirebat.vmdl", 22, false, true, true},
+        {"models/heroes_wip/necro/necro.vmdl", 22, false, true, true},
+        {"models/heroes_wip/bookworm/bookworm.vmdl", 22, false, true, true},
+        {"models/heroes_wip/nurse/nurse.vmdl", 22},
+        {"models/heroes_wip/geist/geist.vmdl", kKeep},
+        {"models/heroes_wip/fencer/fencer.vmdl", 22, false, true, true},
+        {"models/heroes_wip/unicorn/unicorn.vmdl", 22, false, true, true},
+        {"models/heroes_wip/drifter/drifter.vmdl", 22, false, true, true},
+        {"models/heroes_wip/werewolf/werewolf.vmdl", 22},
+        {"models/heroes_wip/werewolf/transform/werewolf_transform.vmdl", 28},
+        {"models/heroes_wip/abrams/abrams.vmdl", 22},
+        {"models/heroes_wip/mcginnis/mcginnis.vmdl", 22},
+        {"models/heroes_wip/punkgoat/punkgoat.vmdl", 22},
+        {"models/heroes_wip/frank/frank.vmdl", 22, false, true, true},
+        {"models/heroes_wip/doorman_v2/doorman.vmdl", 22, false, true, true},
+        {"models/heroes_wip/priest/priest.vmdl", 22, false, true, true},
+        {"models/heroes_wip/artist/artist.vmdl", 22, false, true, true},
+        {"models/heroes_wip/wraith/wraith.vmdl", 22, true, false, true},
+        {"models/heroes_wip/wraith/wraith_gen_man.vmdl", 22, true, false, true},
+        {"models/heroes_wip/deadpack/deadpack.vmdl", 22},
+        {"models/heroes_wip/ivy/ivy.vmdl", 28},
+        {"models/heroes_staging/tengu/tengu_v2/tengu.vmdl", 28},
+        {"models/heroes_staging/viper/viper.vmdl", 24},
+        {"models/heroes_wip/ratking/ratking.vmdl", 20},
+        {"models/heroes_wip/familiar/familiar_wip.vmdl", 20, false, false, true},
+        {"models/heroes_wip/familiar/familiar.vmdl", 20, false, false, true},
     };
     for (const Entry& e : kHeroes) {
         if (path != e.model)
             continue;
-        const auto set = [](float& field, float value) {
-            if (value >= 0.0f)
-                field = value;
-        };
-        set(c.max_pitch_up, e.up);
-        set(c.max_pitch_down, e.down);
-        set(c.max_yaw_in, e.in);
-        set(c.max_yaw_out, e.out);
-        set(c.jaw_max_deg, e.jaw);
+        if (e.jaw >= 0.0f)
+            c.jaw_max_deg = e.jaw;
         c.bone_jaw = e.bone_jaw;
         c.bone_eyes = e.bone_eyes;
         c.bone_tongue = e.bone_tongue;

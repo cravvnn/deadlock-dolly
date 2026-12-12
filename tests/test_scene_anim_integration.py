@@ -458,8 +458,10 @@ class MidbossPresetTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         doc = json.loads((root / "assets" / "rig_presets" / "idle_poses.json").read_text("utf-8"))
         bones = next(p for p in doc["presets"] if p["slug"] == "midboss")["bones"]
+        # Every tongue bone the stand-idle clip drives (the tongue_end tips are
+        # not in the clip; they ride tongue_6 from their bind offset).
         for side in "LR":
-            for name in (["tongue_end_edge_", "tongue_end_"] + [f"tongue_{i}_" for i in range(7)]
+            for name in (["tongue_end_edge_"] + [f"tongue_{i}_" for i in range(7)]
                          + [f"tongue_{i}_edge_" for i in range(4)]):
                 self.assertIn(name + side, bones)
         self.assertIn("jaw_0", bones)

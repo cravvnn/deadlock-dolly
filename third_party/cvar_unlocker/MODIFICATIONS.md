@@ -1,5 +1,22 @@
 # Bundled cvar unlocker modifications
 
+- `unlocker-build-6912.patch` (apply after 6911): adds the exact reviewed 6912
+  server paired with the unchanged reviewed 6897/6899/6905/6909/6911 Tier0 binary. The 6912
+  `server.dll` code, data, exception and relocation sections are byte-identical to 6911 (only
+  seven debug-directory/PDB identity bytes and the PE timestamp changed), so the Config001 table
+  and methods are unchanged (`0x2be7b20`; slots `0x9c3134`/`0x9c3140`/`0x9c7a70`), proven by
+  RTTI/vtable/method verification against the retained 6911 review. The Tier0 CCvar table
+  (`0x313208`) and all fourteen adapter slots (`cvar_slots_6864.inc`) are unchanged from 6866-6911.
+  Earlier accepted pairs, secure-mode rejection and owned-command shutdown
+  behavior remain intact. Also wraps `ICvar` slot 43 (`GetConVarData`) with
+  `DollySafeGetConVarData`, bounds-checking against the reviewed `tier6897`
+  `CCvar` `CUtlLinkedList` (`+0x48` total elements, `+0x4a` capacity, `+0x50`
+  16-byte nodes), skipping freed slots cleanly, and rejecting non-pointer
+  sentinels (`0xffffffff` / `< 0x10000`) so `cvar_unhide` cannot read past the
+  end of the ConVar table and crash during hideout startup. Three compiled
+  ABI/lifecycle suites, 1415 actual-function pair checks, the 6911 predecessor
+  rejection and the static-CRT/export/Tier0 import audit pass.
+
 - `unlocker-build-6911.patch` (apply after 6909): adds the exact reviewed 6911
   server paired with the unchanged reviewed 6897/6899/6905/6909 Tier0 binary. The 6911
   `server.dll` code, data, exception and relocation sections are byte-identical to 6909, so the

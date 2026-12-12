@@ -523,6 +523,8 @@ bool read_movie_audio(std::uintptr_t base, MovieAudioSample& sample) noexcept {
                                base + movie_audio_layout(false, false, false, true).host_cvar;
         const bool build6905 = reinterpret_cast<std::uintptr_t>(host_framerate_cvar) ==
                                base + movie_audio_layout(false, false, false, false, true).host_cvar;
+        // Build 6912 keeps the 6905 host_framerate registration and recorder RVAs,
+        // so the 6905 selection reads the same recorder object.
         const auto p = reinterpret_cast<const char*>(
             base + movie_audio_layout(season2, build6861, build6864, build6866, build6905).recorder);
         if ((*reinterpret_cast<const unsigned short*>(p + 0xec) & 2) == 0 ||
@@ -577,7 +579,7 @@ float __fastcall movie_get_framerate_hook(void* self) noexcept {
 } // namespace
 
 bool movie_audio_install(void* engine_module, void* sound_module, bool exact_pcm_pair, bool season2, bool build6861,
-                         bool build6864, bool build6866, bool build6905) noexcept {
+                         bool build6864, bool build6866, bool build6905, bool build6912) noexcept {
     // A second call only adds the sample map: soundsystem.dll can load after
     // the accessor was redirected, and the map needs the reviewed pair.
     const bool installed_before = movie_installed.load(std::memory_order_acquire);
@@ -588,8 +590,8 @@ bool movie_audio_install(void* engine_module, void* sound_module, bool exact_pcm
     if (!engine_module)
         return false;
     const auto base = reinterpret_cast<std::uintptr_t>(engine_module);
-    const auto layout = movie_audio_layout(season2, build6861, build6864, build6866, build6905);
-    const auto framerate_rva = movie_framerate_getter_rva(build6866, build6905);
+    const auto layout = movie_audio_layout(season2, build6861, build6864, build6866, build6905, build6912);
+    const auto framerate_rva = movie_framerate_getter_rva(build6866, build6905, build6912);
     const auto slot = reinterpret_cast<void**>(base + layout.table + 0x38);
     const auto target = reinterpret_cast<void*>(base + framerate_rva);
     // Exact reviewed accessor: movss xmm0, [rcx+0xf4]; ret.
@@ -609,7 +611,7 @@ bool movie_audio_install(void* engine_module, void* sound_module, bool exact_pcm
         const auto time_slot = reinterpret_cast<void**>(base + layout.audio_table);
         const auto frame_slot = reinterpret_cast<void**>(base + layout.table + 6 * 8);
         constexpr unsigned char frame_getter[] = {0x48, 0x8b, 0x81, 0xd8, 0, 0, 0, 0xc3};
-        const auto reader = movie_reader_rvas(build6866, build6905);
+        const auto reader = movie_reader_rvas(build6866, build6905, build6912);
         if (*time_slot != reinterpret_cast<void*>(base + reader.time) ||
             *frame_slot != reinterpret_cast<void*>(base + reader.frame) ||
             std::memcmp(reinterpret_cast<void*>(base + reader.frame), frame_getter,

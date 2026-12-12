@@ -25,6 +25,68 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 11 build 6912 review
+
+Build 6912 (VersionDate Dec 11 2026 15:30:39, BuildID 27330758) changes only
+`client.dll` (`38989611...`, `SizeOfImage` `0x447f000`), `engine2.dll`
+(`eabdb5dd...`, `SizeOfImage` `0x907000`), `server.dll` (`283a9509...`), and
+Steam depot manifests (`1422451: 9124335252375476361`,
+`1422452: 3137941280295824074`, `1422456: 8191908533236768133`). All other
+reviewed binaries (`tier0.dll`, `scenesystem.dll`, `soundsystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll`,
+`filesystem_stdio.dll`), stock `gameinfo.gi`, `cfg/video_defaults_0..3.txt`,
+and Stock Panorama UI (`pak01_dir.vpk`) are byte-identical to build 6911.
+
+The 6912 client gains one `.pdata` function, so relocation aligned the 6911 and
+6912 function tables (99.8% of functions matched by length/prologue) before
+mapping; most code moved by `+0x1e0`/`+0x330`, and several `.rdata` RTTI tables
+moved by `+0x8`/`+0x10` (re-found by RTTI name and COL offset with slot
+cross-checks). Camera wrapper `0x1a43140`, matrix `0x1a3cb40`, producer
+`0x5f8390`, globals pointer `0x34cbce0`, and the `m_pObserverServices` record
+(`0x3428cb0`; getters `0x82b520`/`0x82b540`, still `0xe98`) were verified. All
+client camera/preload/follow/attach/minimap contracts and Follow anchor spans
+were relocated with masked whole-span verification, and every FollowTarget
+predicate was re-proven as its named vtable slot. Gameplay-effects filter
+(`0x33e5380`, `0x8b8f50`, `0x8c82f5`, `0x5de030`, `0x645a2f`), confetti
+particle table (create `0xc49aa0`), and Scene Builder light/shadow normalizers
+(`0x22FE9D0`, `0x65E890`, `0x65E0B0`) were relocated and verified.
+
+`engine2.dll` was relocated against the retained 6905 image (same image size).
+The demo pointer `0x5ba440`, the `CDemoPlayer`/`CDemoFile` tables, and the
+globals did not move. `CEngineClient` (`0x4e4818` -> `0x4e4820`) and
+`CNetworkClientService` (`0x521db0` -> `0x521e18`) tables moved, and all twelve
+named slot accessors were re-proven by slot plus masked whole body. The new
+`EngineLayout` is `{0x5ba440, 0x4d9ed8, 0x4e4820, 0x2d460, 0x731a0, 0x34c40,
+0x28b30, 0x34c80, 0x731f0}`. For `engine.replay_stream`, the
+`CDiskDemoBuffer`/`CRealMemoryDemoBuffer` tables are `0x528248`/`0x5282c8`
+(seven slots masked-equal) and `read_header_fn` is `0x2c960` (masked-equal
+apart from 21 rebased jump-table RVAs; the 89 `+0x30` proof bytes are
+identical). The read-queue consumer at `CDemoPlayer` slot 24 is unchanged, and
+the restructured playback-start routine still resets `+0x1f8` and writes
+end_tick `+0x224`. Both `CMovieRecorder` tables moved and swapped order
+(`0x4f8ca8`/`0x4f8c50`). The framerate/frame/time getters are now
+`0xfdd70`/`0xfdd60`/`0xffb6c` and the ConVar float accessor is `0x3b900`;
+host_framerate `0x8b5fc8` and the recorder `0x5bb750` did not move.
+
+The 6912 `server.dll` `.text`/`.data`/`.pdata`/`.reloc` sections are
+byte-identical to 6911. Only seven debug-directory/PDB identity bytes and the PE
+timestamp changed, so the `CCitadelGameConfiguration` secondary vtable
+(`0x2be7b20`; slots `0x9c3134`/`0x9c3140`/`0x9c7a70`) is unchanged. The unlocker
+was rebuilt for the new server hash (`1415` pair checks plus rejection by the
+6911 predecessor mutant) and also wraps `ICvar` slot 43 (`GetConVarData`) with
+`DollySafeGetConVarData` to bounds-check the reviewed `tier6897` `CCvar`
+`CUtlLinkedList` (`+0x48` total elements, `+0x4a` capacity, `+0x50` 16-byte
+nodes), skip freed slots cleanly, and reject non-pointer sentinels
+(`0xffffffff`), eliminating the intermittent `cvar_unhide` access violation
+during hideout startup.
+
+Offline-verified (`tools/generate_compatibility.py --verify-game-dir`,
+`tools/check_game_update.py`, unlocker CTests, native CTests) and live-verified
+on build 6912 Stage Midtown (`cvar_unhide` confirmed 682 concommands / 2999
+cvars, `r_citadel_snow=0`, native bridge frames advancing, Native Camera armed,
+Scene Sandbox `world_ready=True`, clean quit, exact `gameinfo.gi` restoration
+with zero leftover overlays).
+
 ## December 11 build 6911 review
 
 Build 6911 (VersionDate Dec 11 2026 13:26:19, BuildID 27328434) changes only

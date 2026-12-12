@@ -726,9 +726,9 @@ Skeleton from_reference(const RefBone (&bones)[N]) {
     return skeleton;
 }
 
-// The bundled DeadlockRigs idle preset, applied to a hero's real VPK bind
-// skeleton, must reproduce the game's own stand-idle clip, frame 0, bone by
-// bone (rotation and position, Source units).
+// The bundled idle preset (extracted from the hero's own stand-idle clip in
+// pak01_dir.vpk), applied to the hero's real VPK bind skeleton, must reproduce
+// that clip's frame 0 bone by bone (rotation and position, Source units).
 template <std::size_t B, std::size_t C>
 void real_idle(const char* label, const char* model, const RefBone (&bind)[B],
                const RefLocal (&clip)[C]) {

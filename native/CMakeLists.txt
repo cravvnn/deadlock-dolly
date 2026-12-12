@@ -722,6 +722,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_vnmclip_tests COMMAND vnmclip_tests)
     set_tests_properties(native_vnmclip_tests PROPERTIES TIMEOUT 60)
+    # Offline helper for tools/rig_presets.py extract (not a test): the stand-idle
+    # clip's first frame and the bind skeleton of each preset model, from pak01.
+    add_executable(idle_preset_extract tests/idle_preset_extract.cpp)
+    target_include_directories(idle_preset_extract PRIVATE src)
+    target_link_libraries(idle_preset_extract PRIVATE dolly_rig_constraints dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(idle_preset_extract PRIVATE /W4 /EHsc /permissive-)
+    endif()
 endif()
 
 # Self-contained compiled-model thumbnail renderer: Source 2 resource blocks,

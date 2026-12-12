@@ -8,7 +8,7 @@
     "citadel/bin/win64/client.dll": {
       "role": "client",
       "reviewed_utc": "2026-12-11",
-      "latest_timestamp": 1797015073,
+      "latest_timestamp": 1797031289,
       "accepted": [
         "c7d068857c617c9c41d2c501865a94d93c52f3081864623ae23146e495f3021b",
         "769bf1e74afd67ab0aa02fa94c0c7eb3c133991d32c43e099289210511551a2b",
@@ -94,19 +94,20 @@
         "79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87",
         "c0e68c05a4270f2dc35127465f9a45b508a9687a80c2872066a508a01c3f6380",
         "9e03e0fbee0e16d7775f146ef56e5bbd933a6e822038baf69e873da6856da355",
-        "2b603027b603aabf052072979b9a0ce7b37c43967c9816e021619f59ec5c6b24"
+        "2b603027b603aabf052072979b9a0ce7b37c43967c9816e021619f59ec5c6b24",
+        "38989611a06d0ebc30da95234a3f380474d48d3e136fc4a14070ee7cb05e9246"
       ],
       "feature_pins": {
         "automatic preload": [
-          "2b603027b603aabf052072979b9a0ce7b37c43967c9816e021619f59ec5c6b24"
+          "38989611a06d0ebc30da95234a3f380474d48d3e136fc4a14070ee7cb05e9246"
         ]
       },
       "review_basis": " Build6861: complete/scoped camera consumers, named observer/schema and indexed global/minimap references; changed stock call slots reviewed separately."
     },
     "bin/win64/engine2.dll": {
       "role": "engine",
-      "reviewed_utc": "2026-12-10",
-      "latest_timestamp": 1796922741,
+      "reviewed_utc": "2026-12-11",
+      "latest_timestamp": 1797031279,
       "accepted": [
         "887201acec33837fdb18d73c04f8e0894971d26eebafe992a28a12fada118afb",
         "301d042c7443090241d7b83244747bf8a32916f61df60aea5d8a1799f432ef8d",
@@ -127,7 +128,8 @@
         "761acbbdeb00fbd16fb4749c9b8e7848db14477432c04bc966d1b43b2d65387f",
         "bba0ad33349fe9fc67034e45e4966e97648f73bed51935f3916d07e81ab586a7",
         "b229deb4240fe5cf5ea5a21fc00e462b9a848bf0c7052e078c9a2bf9f4ce6b9b",
-        "529f1916552d1b8d608a49f48beed6c14dcd7097306e4c1909e9c7cdcf83fc62"
+        "529f1916552d1b8d608a49f48beed6c14dcd7097306e4c1909e9c7cdcf83fc62",
+        "eabdb5ddfd809a772ef5623247780eba87ccbaca52c94ede56903759832f8790"
       ],
       "review_basis": " Build6861: named getters, objects and movie-recorder layouts reviewed independently."
     },
@@ -371,6 +373,7 @@
     "scenesystem-2026-12-10-6905.json",
     "soundsystem-2026-12-10-6905.json",
     "deadlock-2026-12-10-6909-complete.json",
-    "deadlock-2026-12-11-6911-complete.json"
+    "deadlock-2026-12-11-6911-complete.json",
+    "deadlock-2026-12-11-6912-complete.json"
   ]
 }

@@ -106,7 +106,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "444f702c4edb490f35f8396d74a3923599d65f5952ddc4c2da11123471310aeb",
+      "sha256": "f963d9f808e1454e9c1ece3fafe750ced3e52d307b6354ccf27df54b9e663ff0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -196,7 +196,7 @@
     },
     {
       "path": "dolly/_runtime_generated.py",
-      "sha256": "27e6f442228b05f84e8ae9758fe5734c4b0caa6115544110ecfdad8d4a70ad7c",
+      "sha256": "007389825930a506d7a267994f4256395cb4c82a5751bf3d379f727222edf4a0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -2525,7 +2525,7 @@
       "reconciliation_20261123": "2026-11-23: cinematic prepare cleanup keeps the original error",
       "reconciliation_20261123weather": "2026-11-23 weather branch: Scene weather and Look particle preset/intensity actions update the shot, refresh the desktop Scene page and apply it live.",
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201clothfe": "2026-12-01 Cloth v2: the model's Source 2 FE cloth description (PhysFeModelDesc_t in the PHYS block or the referenced vphys DATA) parsed once per model on the clip worker with the constraints (control names bound to bones, tapered capsules and spheres with node collision masks, node radii, rods, hard and soft control offsets), anatomical fallback capsules (pelvis, thighs, shins) for models without authored shapes; each solve places the shapes in the pose, shows driven sheet nodes at their FE goals, pushes them out with bind and idle clearance (a panel that crossed a shape leaves by its goal side or the buried panel's common side) and relaxes the rods within their range. Covered by native/tests/rig_cloth_tests.cpp (56-character FE audit, Abrams item_run_n stride, Pin feet crouch and melee_quick_1 gale clearance and link bounds) and native/tests/vnmclip_tests.cpp (untracked root carry against the clip skeleton's bind).",
@@ -2788,7 +2788,7 @@
       "reconciliation_20261121snapfail": "2026-11-21: 2026-11-21 Attach here reports why it could not keep the view",
       "reconciliation_20261123weather": "2026-11-23 weather branch: WEATHER_ACTIONS (IDs 125-136) and set_particle_preset/intensity (137-138); pack_config carries the particle preset and intensity.",
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201clothfe": "2026-12-01 Cloth v2: the model's Source 2 FE cloth description (PhysFeModelDesc_t in the PHYS block or the referenced vphys DATA) parsed once per model on the clip worker with the constraints (control names bound to bones, tapered capsules and spheres with node collision masks, node radii, rods, hard and soft control offsets), anatomical fallback capsules (pelvis, thighs, shins) for models without authored shapes; each solve places the shapes in the pose, shows driven sheet nodes at their FE goals, pushes them out with bind and idle clearance (a panel that crossed a shape leaves by its goal side or the buried panel's common side) and relaxes the rods within their range. Covered by native/tests/rig_cloth_tests.cpp (56-character FE audit, Abrams item_run_n stride, Pin feet crouch and melee_quick_1 gale clearance and link bounds) and native/tests/vnmclip_tests.cpp (untracked root carry against the clip skeleton's bind).",
@@ -4848,7 +4848,7 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201clothfe": "2026-12-01 Cloth v2: the model's Source 2 FE cloth description (PhysFeModelDesc_t in the PHYS block or the referenced vphys DATA) parsed once per model on the clip worker with the constraints (control names bound to bones, tapered capsules and spheres with node collision masks, node radii, rods, hard and soft control offsets), anatomical fallback capsules (pelvis, thighs, shins) for models without authored shapes; each solve places the shapes in the pose, shows driven sheet nodes at their FE goals, pushes them out with bind and idle clearance (a panel that crossed a shape leaves by its goal side or the buried panel's common side) and relaxes the rods within their range. Covered by native/tests/rig_cloth_tests.cpp (56-character FE audit, Abrams item_run_n stride, Pin feet crouch and melee_quick_1 gale clearance and link bounds) and native/tests/vnmclip_tests.cpp (untracked root carry against the clip skeleton's bind).",
@@ -5967,7 +5967,7 @@
     },
     {
       "path": "dolly/rig_pose.py",
-      "sha256": "76278c0382cff520a864d5872ab1fd29bb83abf3f77ccb0ba6edf9d52363a6f2",
+      "sha256": "fc8999ee05479bc4f2daa72150f59331623ae487edb4cae5a6dcf63e97c0795e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -6001,7 +6001,7 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201clothfe": "2026-12-01 Cloth v2: the model's Source 2 FE cloth description (PhysFeModelDesc_t in the PHYS block or the referenced vphys DATA) parsed once per model on the clip worker with the constraints (control names bound to bones, tapered capsules and spheres with node collision masks, node radii, rods, hard and soft control offsets), anatomical fallback capsules (pelvis, thighs, shins) for models without authored shapes; each solve places the shapes in the pose, shows driven sheet nodes at their FE goals, pushes them out with bind and idle clearance (a panel that crossed a shape leaves by its goal side or the buried panel's common side) and relaxes the rods within their range. Covered by native/tests/rig_cloth_tests.cpp (56-character FE audit, Abrams item_run_n stride, Pin feet crouch and melee_quick_1 gale clearance and link bounds) and native/tests/vnmclip_tests.cpp (untracked root carry against the clip skeleton's bind).",
@@ -10008,7 +10008,7 @@
       "reconciliation_20261121snapfail": "2026-11-21: 2026-11-21 Attach here reports why it could not keep the view",
       "reconciliation_20261123weather": "2026-11-23 weather branch: SetWeatherPreset..SetWeatherIncludeEffects (125-136) and SetParticlePreset/Intensity (137-138); snapshot carries the particle preset and intensity.",
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201clothfe": "2026-12-01 Cloth v2: the model's Source 2 FE cloth description (PhysFeModelDesc_t in the PHYS block or the referenced vphys DATA) parsed once per model on the clip worker with the constraints (control names bound to bones, tapered capsules and spheres with node collision masks, node radii, rods, hard and soft control offsets), anatomical fallback capsules (pelvis, thighs, shins) for models without authored shapes; each solve places the shapes in the pose, shows driven sheet nodes at their FE goals, pushes them out with bind and idle clearance (a panel that crossed a shape leaves by its goal side or the buried panel's common side) and relaxes the rods within their range. Covered by native/tests/rig_cloth_tests.cpp (56-character FE audit, Abrams item_run_n stride, Pin feet crouch and melee_quick_1 gale clearance and link bounds) and native/tests/vnmclip_tests.cpp (untracked root carry against the clip skeleton's bind).",
@@ -11091,7 +11091,7 @@
     },
     {
       "path": "native/include/dolly_replay_stream_generated.hpp",
-      "sha256": "fec9c45d3599e2ebb2d7a190e64a8e8a147760c940e65702d8b520f1d60fcb1f",
+      "sha256": "ae471829f64ac2ca8194430d11023764314eb87baea713f1cb8655cd01cab905",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -11319,7 +11319,7 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
@@ -11331,7 +11331,7 @@
     },
     {
       "path": "native/include/dolly_runtime_generated.hpp",
-      "sha256": "b209d0a609b4a7e2abb46f25ed251c4947ae27f35c929cf0886fc9e19f40d3d3",
+      "sha256": "f4ac3dedde79db3314032a9e11032ab788f7456043559380a91dde56c1c48248",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -11438,7 +11438,7 @@
         "persistent_state_signals": []
       },
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
@@ -11562,7 +11562,7 @@
     },
     {
       "path": "native/include/dolly_sound_capture.hpp",
-      "sha256": "497bfb4ef89360084a4c12c3975e3633bb67f535f51a1f59ec4ffdd2b30d9c77",
+      "sha256": "be6ce1462c44cf91162134d4d5eb2114700dd01c359ef4adb1252e72165089ee",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -13370,7 +13370,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "d995e85be82bb3e310095457e867fea2debf59c4c5bbe3dc2ef46ec065fe754d",
+      "sha256": "48af67f5f1b11c0b0906f3621dbb895ef75e7a4bfade0731d1e8d6aa123b7a09",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14013,7 +14013,7 @@
     },
     {
       "path": "native/src/dolly_compat_generated.hpp",
-      "sha256": "3cb97daf15ef0184bb11f163481be11190452283d073c09f2503137a4c459736",
+      "sha256": "66892914d52e163a9c5a5f4bc56db6bb566c44d6c1135e6a99d6163c96bdb631",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -14068,7 +14068,7 @@
     },
     {
       "path": "native/src/dolly_confetti.cpp",
-      "sha256": "b2176a1e593f1b1f2fafe7c0a1789daf5c73c955d4b5562b8c96a2b874d3fa5e",
+      "sha256": "3d9e5b4d4190eedfe933aeef8923e9d5689af6ebac858aa0fcd90c3ec690ce91",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14458,7 +14458,7 @@
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log; Escape closes an open picker before drawers or the panel",
       "reconciliation_20261123weather": "2026-11-23 weather branch: editor_enqueue validates Scene weather values with weather::valid_panel_value.",
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201clothfe": "2026-12-01 Cloth v2: the model's Source 2 FE cloth description (PhysFeModelDesc_t in the PHYS block or the referenced vphys DATA) parsed once per model on the clip worker with the constraints (control names bound to bones, tapered capsules and spheres with node collision masks, node radii, rods, hard and soft control offsets), anatomical fallback capsules (pelvis, thighs, shins) for models without authored shapes; each solve places the shapes in the pose, shows driven sheet nodes at their FE goals, pushes them out with bind and idle clearance (a panel that crossed a shape leaves by its goal side or the buried panel's common side) and relaxes the rods within their range. Covered by native/tests/rig_cloth_tests.cpp (56-character FE audit, Abrams item_run_n stride, Pin feet crouch and melee_quick_1 gale clearance and link bounds) and native/tests/vnmclip_tests.cpp (untracked root carry against the clip skeleton's bind).",
@@ -14546,7 +14546,7 @@
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
-      "sha256": "a6bb31d5904fb4464336af50c97961e7529d3ce098499bf22b16258f9638efba",
+      "sha256": "7eb3cde79345cbd0d57e831278ad71fbf5a9793f7db687e656cac0de9124aa40",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -15056,7 +15056,7 @@
       "reconciliation_20261120e": "2026-11-20: Remembers the camera range the Shot timeline view was fitted to.",
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log",
       "reconciliation_20261123weather": "2026-11-23 weather branch: rail tab arrays sized for seven tabs.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
@@ -15424,7 +15424,7 @@
       "reconciliation_20261123weather": "2026-11-23 weather branch: per-tab state sized for seven tabs.",
       "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp.",
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
@@ -15491,7 +15491,7 @@
       "reconciliation_20261123capwait": "2026-11-23: Export drawer shows the take estimate under Export speed and frames/time-left progress while recording, two-line reserved height",
       "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp.",
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
@@ -16097,7 +16097,7 @@
     },
     {
       "path": "native/src/dolly_rig_expressions.cpp",
-      "sha256": "848e6969e1f5334dabe69796bb80c818ed0b00291983238217ad26434456f6fb",
+      "sha256": "ada2c8135c681c583ffd8cdf253ae6ab93887b6a3947f5960414bb8964ff392c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16192,7 +16192,7 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
@@ -16204,7 +16204,7 @@
     },
     {
       "path": "native/src/dolly_rig_presets_generated.hpp",
-      "sha256": "c48e453e9ab70d5fb3f0c478637cd5fe5dfb27b94ee52828ca07a1a36baecb7f",
+      "sha256": "926b5a5e81f2d4067f994f9ee28ba869b7688ec829cd7c4b8584f9938af75a7e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -16223,7 +16223,7 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261130idle": "2026-11-30: added. 2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
+      "reconciliation_20261130idle": "2026-11-30: added (replaced 2026-12-11 with clean-room VPK extraction). Hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_sandbox_catalog.cpp",
@@ -16318,7 +16318,7 @@
       },
       "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp.",
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
@@ -16365,7 +16365,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "651f494b4c06fbe08d1fa5f21b9309e8552471097627c8999ebf127c3911c854",
+      "sha256": "16c0d86b08c835ec26f08905717f358cfeefeb59659bd6c86fc42ae53a172a26",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16409,7 +16409,7 @@
       "reconciliation_20261129_6889": "2026-11-29: reviewed Deadlock build 6889 compatibility data; see commit log",
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
       "reconciliation_20261130barn": "2026-11-30 barn lights (stage 5): spot, omni and barn rows build CSceneBarnLightObject frusta through scene slot 37 with the light_omni2 desc generator, castshadows/count attributes and barn type flags; legacy CreateLightObject fallback. Pure generator covered by native/tests/scene_sandbox_tests.cpp against emulator golden vectors.",
-      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6; replaced 2026-12-11 with clean-room VPK extraction): hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
@@ -16543,7 +16543,7 @@
     },
     {
       "path": "native/src/dolly_sound_capture_win.cpp",
-      "sha256": "65dc91f195e49ac6af6e51209d4cfc046ec6644275ed43a2da9a5a55d6d4e838",
+      "sha256": "b45a5c6deebbb3bc645eac45118b5648ebd65f925af64b2a848a996e7d98a52d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -17388,7 +17388,7 @@
     },
     {
       "path": "native/src/native_gameplay_effects_win.hpp",
-      "sha256": "57082f9f19e3643c1d8c173d2a0986b3f49b483c50c15c2fc01f9dcf1ea18e96",
+      "sha256": "d8d06fe27c27f420c3e82609de0b6f8a1b4ba231c025235233af0be5a55047d9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -18638,7 +18638,7 @@
     },
     {
       "path": "tools/rig_presets.py",
-      "sha256": "8b9258be0e15e5446a230567f679072eabbdfffaa33f125fde3d9a287d9b9eca",
+      "sha256": "dc7aae11ee5579e08e4c87c4d26f13d6dece1108e6e2882ae62781eefb81692c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -18649,7 +18649,7 @@
       ],
       "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
       "source_structure": {
-        "module_purpose": "Convert DeadlockRigs idle poses into Dolly's bundled rig presets.",
+        "module_purpose": "Extract clean-room stand-idle rig presets directly from Deadlock VPKs into Dolly's bundled rig presets.",
         "classes": [],
         "functions": [
           "qmul",
@@ -18690,7 +18690,7 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261130idle": "2026-11-30: added. 2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
+      "reconciliation_20261130idle": "2026-11-30: added (replaced 2026-12-11 with clean-room VPK extraction). Hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "tools/stage_ci_release.py",
@@ -19731,7 +19731,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "d995e85be82bb3e310095457e867fea2debf59c4c5bbe3dc2ef46ec065fe754d"
+      "owner_utf8_lf_sha256": "48af67f5f1b11c0b0906f3621dbb895ef75e7a4bfade0731d1e8d6aa123b7a09"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -19779,7 +19779,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "d995e85be82bb3e310095457e867fea2debf59c4c5bbe3dc2ef46ec065fe754d"
+      "owner_utf8_lf_sha256": "48af67f5f1b11c0b0906f3621dbb895ef75e7a4bfade0731d1e8d6aa123b7a09"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -21293,6 +21293,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.8.2-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "docs/RELEASE_NOTES_0.8.20-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -21303,7 +21308,7 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "docs/RELEASE_NOTES_0.8.2-beta.md",
+      "path": "docs/RELEASE_NOTES_0.8.22-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -25556,6 +25561,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/profiles/deadlock-2026-12-11-6912-complete.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/profiles/deadlock-client-2026-09-07-engine-2026-08-13.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -27260,6 +27270,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/tests/idle_preset_extract.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/tests/lens_rain_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -28832,6 +28847,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "third_party/cvar_unlocker/unlocker-build-6912.patch",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "third_party/cvar_unlocker/unlocker-shutdown.patch",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -29654,18 +29674,18 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 673,
-    "implementation/tool": 539,
     "asset/compiled helper input": 30,
-    "formal spec/interface": 169,
-    "test/support input": 194,
-    "external dependency/resource": 223,
     "documentation": 1,
-    "formal model / mutant suite": 3,
+    "external dependency/resource": 224,
     "first-party implementation unit": 13,
-    "verification/test asset": 9,
+    "formal model / mutant suite": 3,
+    "formal spec/interface": 169,
+    "implementation/tool": 539,
+    "metadata/configuration/documentation input": 675,
     "runtime implementation": 2,
-    "test suite": 1
+    "test suite": 1,
+    "test/support input": 195,
+    "verification/test asset": 9
   },
   "unclassified": 0,
   "full_program_formal_verified": false,

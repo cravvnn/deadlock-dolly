@@ -8,9 +8,10 @@ A placed character carries an optional ``rig_pose``::
 
 ``preset`` is the Rig drawer's Posed | Bind mode. ``"idle"`` is Posed: the
 character's active pose, built on the hero's bundled stand-idle base
-(assets/rig_presets, from DeadlockRigs; the bind skeleton on a model without
-one) with every clip, control, override, Root, limb IK, hands / face /
-extras and cloth applied. ``"bind"`` is Bind: a non-destructive preview of
+(assets/rig_presets: frame 0 of its own stand-idle clip, extracted offline
+from Deadlock's pak01_dir.vpk; the bind skeleton on a model without one)
+with every clip, control, override, Root, limb IK, hands / face / extras and
+cloth applied. ``"bind"`` is Bind: a non-destructive preview of
 the raw rest rig with none of those applied and none of them cleared, so
 switching back to Posed shows everything again. Toggling Bind stores
 ``"preset": "bind"`` explicitly, so the mode survives save and reload. A

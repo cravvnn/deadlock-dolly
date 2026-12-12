@@ -828,13 +828,25 @@ class IdlePresetTests(unittest.TestCase):
 class IdlePresetAssetTests(unittest.TestCase):
     ASSET = ROOT / "assets" / "rig_presets" / "idle_poses.json"
 
-    def test_asset_shape_and_credit(self):
+    @staticmethod
+    def tool():
+        import sys
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import rig_presets
+        finally:
+            sys.path.remove(str(ROOT / "tools"))
+        return rig_presets
+
+    def test_asset_shape_and_provenance(self):
         import json
         import math
-        document = json.loads(self.ASSET.read_text(encoding="utf-8"))
+        text = self.ASSET.read_text(encoding="utf-8")
+        document = json.loads(text)
         self.assertEqual(document["format"], 1)
-        self.assertIn("Sirsyorrz/deadlockrigs", document["source"])
-        self.assertRegex(document["commit"], r"^[0-9a-f]{40}$")
+        self.assertIn("pak01_dir.vpk", document["source"])
+        self.assertRegex(document["game_build"], r"^\d+$")
+        self.assertNotIn("commit", document)
         presets = document["presets"]
         self.assertGreaterEqual(len(presets), 50)
         models = [preset["model"] for preset in presets]
@@ -847,6 +859,7 @@ class IdlePresetAssetTests(unittest.TestCase):
                 self.assertTrue(is_character_model(preset["model"]))
                 self.assertTrue(preset["model"].endswith(".vmdl"))
                 self.assertEqual(preset["model"], preset["model"].lower())
+                self.assertRegex(preset["clip"], r"^[a-z0-9_]+$")
                 self.assertTrue(0 < len(preset["bones"]) <= 400)
                 keys = {rig_pose.bone_key(name) for name in preset["bones"]}
                 self.assertEqual(len(keys), len(preset["bones"]))
@@ -854,99 +867,159 @@ class IdlePresetAssetTests(unittest.TestCase):
                     self.assertFalse(name.startswith("$"))
                     self.assertEqual(len(values), 7)
                     self.assertTrue(all(math.isfinite(v) for v in values))
+                    self.assertGreaterEqual(values[3], 0.0)
                     self.assertAlmostEqual(math.sqrt(sum(v * v for v in values[:4])), 1.0,
                                            places=3)
-        credits = (ROOT / "CREDITS.md").read_text(encoding="utf-8")
-        self.assertIn("Sirsyorzz", credits)
-        self.assertIn("deadlockrigs", credits.lower())
+        # The presets come from the game's own clips: no third-party rig data,
+        # converter or credit anywhere in the pipeline. (The names are split so
+        # this guard does not match a repository-wide search for them.)
+        banned = ("sirs" + "yor", "deadlock" + "rigs", "elag" + "rimm", "rig" + "data",
+                  "heroes" + ".json")
+        for path in (self.ASSET, ROOT / "CREDITS.md", ROOT / "tools" / "rig_presets.py",
+                     ROOT / "native" / "src" / "dolly_rig_presets_generated.hpp",
+                     ROOT / "assets" / "rig_presets" / "README.md"):
+            lowered = path.read_text(encoding="utf-8").lower()
+            for word in banned:
+                self.assertNotIn(word, lowered, f"{path.name}: {word}")
 
     def test_native_table_is_generated_from_the_asset(self):
-        import sys
-        sys.path.insert(0, str(ROOT / "tools"))
-        try:
-            import rig_presets
-        finally:
-            sys.path.remove(str(ROOT / "tools"))
+        rig_presets = self.tool()
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(rig_presets.main(["header", "--check"]), 0)
         self.assertEqual(rig_presets.bone_key("head"), rig_pose.bone_key("head"))
 
-    def test_rigdata_tuple_conversion(self):
-        """DeadlockRigs keys a bone as Blender pose channels relative to rest:
-        (loc, quat w-first, scale), metres; a mirror-turned right bone stores
-        C^-1 D C. Rebuild both from a known Source delta and convert back."""
+    def test_transform_helpers(self):
         import math
-        import sys
-        sys.path.insert(0, str(ROOT / "tools"))
-        try:
-            import rig_presets as rp
-        finally:
-            sys.path.remove(str(ROOT / "tools"))
+        rp = self.tool()
         half = math.sqrt(0.5)
-        # Mirror pair: arm_L bind identity; arm_R turned 180 degrees about local X
-        # so its rest frame is not the mirror of the left one.
-        skeleton = {
-            "names": ["pelvis", "arm_L", "arm_R"],
-            "parents": [-1, 0, 0],
-            "positions": [(0.0, 0.0, 40.0), (0.0, 8.0, 10.0), (0.0, -8.0, 10.0)],
-            "rotations": [(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, 0.0)],
-            "scales": [1.0, 1.0, 1.0],
-        }
-        turns = rp.mirror_turns(skeleton)
-        self.assertEqual(set(turns), {"arm_R"})
-        delta_q = (0.0, 0.0, half, half)       # 90 degrees about local Z
-        delta_t = (2.0, 0.0, 0.0)              # Source units
-        c = turns["arm_R"]
-        cq = rp.m2q(c)
-        stored_q = rp.qmul(rp.qmul(rp.qconj(cq), delta_q), cq)
-        stored_t = rp.mvec(rp.mtrans(c), delta_t)
-
-        def tuple_of(q, t):
-            return [*(v * rp.METRES_PER_UNIT for v in t), q[3], q[0], q[1], q[2], 1, 1, 1]
-
-        bones, skipped = rp.convert_bones(skeleton, {
-            "arm_L": tuple_of(delta_q, delta_t),
-            "arm_R": tuple_of(stored_q, stored_t),
-            "missing_bone": tuple_of(delta_q, delta_t),
-        })
-        self.assertEqual(skipped, ["missing_bone"])
-        left_q, left_t = bones["arm_L"]
-        for got, want in zip(left_q, delta_q):
-            self.assertAlmostEqual(got, want, places=6)
-        for got, want in zip(left_t, (2.0, 8.0, 10.0)):
-            self.assertAlmostEqual(got, want, places=5)
-        right_q, right_t = bones["arm_R"]
-        want_q = rp.qmul((1.0, 0.0, 0.0, 0.0), delta_q)
-        sign = 1 if sum(a * b for a, b in zip(right_q, want_q)) >= 0 else -1
-        for got, want in zip(right_q, want_q):
-            self.assertAlmostEqual(got, sign * want, places=6)
-        want_t = rp.qrot((1.0, 0.0, 0.0, 0.0), delta_t)
-        for got, want in zip(right_t, (want_t[0], -8.0 + want_t[1], 10.0 + want_t[2])):
-            self.assertAlmostEqual(got, want, places=5)
-
-    def test_skeleton_dump_parser(self):
-        import sys
-        sys.path.insert(0, str(ROOT / "tools"))
-        try:
-            import rig_presets as rp
-        finally:
-            sys.path.remove(str(ROOT / "tools"))
-        text = """
-        m_modelSkeleton =
-        {
-            m_boneName = [ "root", "pelvis" ]
-            m_nParent = [ -1, 0 ]
-            m_bonePosParent = [ [ 0.0, 0.0, 0.0 ], [ 1.5, -2.0, 3e1 ] ]
-            m_boneRotParent = [ [ 0.0, 0.0, 0.0, 1.0 ], [ 0.0, 0.0, 0.0, 2.0 ] ]
-            m_boneScaleParent = [ 1.0, 1.0 ]
-        }
-        """
-        skeleton = rp.parse_skeleton(text)
-        self.assertEqual(skeleton["names"], ["root", "pelvis"])
-        self.assertEqual(skeleton["positions"][1], (1.5, -2.0, 30.0))
-        self.assertEqual(skeleton["rotations"][1], (0.0, 0.0, 0.0, 1.0))
+        turn = (0.0, 0.0, half, half)  # 90 degrees about Z
+        for got, want in zip(rp.qrot(turn, (1.0, 0.0, 0.0)), (0.0, 1.0, 0.0)):
+            self.assertAlmostEqual(got, want, places=9)
+        for got, want in zip(rp.qmul(turn, rp.qconj(turn)), (0.0, 0.0, 0.0, 1.0)):
+            self.assertAlmostEqual(got, want, places=9)
+        skeleton = {"names": ["root", "arm"], "parents": [-1, 0],
+                    "positions": [(1.0, 2.0, 3.0), (4.0, 0.0, 0.0)],
+                    "rotations": [turn, (0.0, 0.0, 0.0, 1.0)], "scales": [1.0, 1.0]}
+        model = rp.model_transforms(skeleton, {})
+        for got, want in zip(model[1][1], (1.0, 6.0, 3.0)):
+            self.assertAlmostEqual(got, want, places=9)
+        self.assertEqual(rp.qcanon((0.0, 0.0, 0.0, -2.0)), (-0.0, -0.0, -0.0, 1.0))
+        self.assertEqual(rp.stored((0.0, 0.0, -half, -half), (1.23456, -0.0, 2.0)),
+                         [0.0, 0.0, 0.70711, 0.70711, 1.235, 0.0, 2.0])
         with self.assertRaises(ValueError):
-            rp.parse_skeleton(text.replace("[ -1, 0 ]", "[ 1, 0 ]"))
+            rp.qnorm((0.0, 0.0, 0.0, 0.0))
+
+    @staticmethod
+    def frame(model="models/heroes_wip/test/test.vmdl"):
+        """An extractor record: a still clip root (root_motion, bind turned
+        like the game's), the pelvis and an arm under it, a head with a face
+        bone, a cloth bone, an undriven helper on the root, a weapon chain and a
+        driven bone the clip leaves at its bind."""
+        import math
+        half = math.sqrt(0.5)
+        third = (0.5, 0.5, 0.5, 0.5)
+        ident = (0.0, 0.0, 0.0, 1.0)
+
+        def row(name, parent, bind, posed=None, driven=True, moves=True, clip_root=False):
+            b = list(bind[0]) + list(bind[1]) + [1.0]
+            p = b if posed is None else list(posed[0]) + list(posed[1]) + [1.0]
+            return [name, parent, b, p, driven, moves, clip_root, p, ""]
+
+        # The clip poses root_motion at identity (its model space) and the
+        # pelvis in that space; the model's bind turns root_motion by `third`.
+        return {"slug": "test", "model": model, "clip": "weapon_stand_idle", "bones": [
+            row("root_motion", -1, (third, (0, 0, 0)), (ident, (0, 0, 0)), moves=False,
+                clip_root=True),
+            row("pelvis", 0, (third, (0.0, 40.0, 0.0)), ((0.0, 0.0, half, half), (0, 0, 40))),
+            row("head", 1, (ident, (20.0, 0.0, 0.0)), ((0.0, 0.0, 0.1, 0.995), (20, 0, 0))),
+            row("eye_L", 2, (ident, (3.0, 1.0, 0.0)), ((0.1, 0.0, 0.0, 0.995), (3, 1, 0))),
+            row("$cloth_0", 1, (ident, (1.0, 0.0, 0.0)), ((0.2, 0.0, 0.0, 0.98), (1, 0, 0))),
+            row("hand_R", 1, (ident, (10.0, -8.0, 0.0)), ((0.0, 0.3, 0.0, 0.954), (10, -8, 0))),
+            row("hand_L", 1, (ident, (10.0, 8.0, 0.0)), ((0.0, -0.3, 0.0, 0.954), (10, 8, 0))),
+            row("attachWorld", 0, (ident, (0.0, 0.0, 0.0)), driven=False),
+            row("weaponPivot", 0, (ident, (0.0, 0.0, 0.0)), (ident, (0.0, 0.0, 0.0))),
+            row("weapon", 8, (ident, (0.0, 0.0, 0.0)), (ident, (8.0, 10.0, 43.0))),
+            row("still", 1, (ident, (5.0, 0.0, 0.0)), (ident, (5.0, 0.0, 0.00001))),
+        ]}
+
+    def test_idle_bones_from_the_clip_frame(self):
+        rp = self.tool()
+        frame = self.frame()
+        skeleton, posed, driven = rp.posed_locals(frame)
+        model_clip = rp.model_transforms(skeleton, {
+            name: (tuple(b[3][:4]), tuple(b[3][4:7])) for name, b in
+            zip(skeleton["names"], frame["bones"]) if b[4]})
+        bones = rp.idle_bones(frame)
+        # Every driven bone but the face and cloth, in the clip player's
+        # conventions (root_motion at the clip's identity).
+        self.assertEqual(set(bones), {"root_motion", "pelvis", "head", "hand_R", "hand_L",
+                                      "weaponPivot", "weapon", "still"})
+        self.assertEqual(bones["root_motion"], [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+        model_idle = rp.model_transforms(skeleton, rp._absolute(bones))
+        index = {name: i for i, name in enumerate(skeleton["names"])}
+        for name in ("pelvis", "head", "hand_R", "weapon"):
+            for got, want in zip(model_idle[index[name]][1], model_clip[index[name]][1]):
+                self.assertAlmostEqual(got, want, places=2)
+        self.assertEqual(model_idle[index["attachWorld"]][1], (0.0, 0.0, 0.0))
+        self.assertEqual(posed[0], ((0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0)))
+        self.assertFalse(driven[index["attachWorld"]])
+        # An NPC keeps its head subtree from the clip.
+        npc = rp.idle_bones(self.frame("models/npc/test/test.vmdl"))
+        self.assertIn("eye_L", npc)
+        self.assertNotIn("$cloth_0", npc)
+
+    def test_attachments_from_geometry_alone(self):
+        rp = self.tool()
+        frame = self.frame()
+        skeleton = rp.skeleton_of(frame)
+        bones = rp.moved_bones(skeleton, rp.idle_bones(frame))
+        self.assertNotIn("still", bones)
+        attach = rp.derive_attachments(skeleton, rp._absolute(bones))
+        # The weapon sits in the right hand (nearest; no grip socket).
+        self.assertEqual(attach, {"weapon": "hand_R"})
+        # Out of both hands' reach it rests on the body: pelvis.
+        far = dict(bones, weapon=bones["weapon"][:4] + [8.0, 10.0, 160.0])
+        self.assertEqual(rp.derive_attachments(skeleton, rp._absolute(far)),
+                         {"weapon": "pelvis"})
+        # A grip socket names the hand.
+        socket = dict(frame, bones=frame["bones"] + [
+            ["weapon_hand_L", 9, [0, 0, 0, 1, 0, 0, 0, 1], [0, 0, 0, 1, 0, 0, 0, 1], False,
+             False, False, None, ""]])
+        self.assertEqual(rp.derive_attachments(rp.skeleton_of(socket), rp._absolute(bones)),
+                         {"weapon": "hand_L"})
+        # No hands, nothing to carry.
+        self.assertEqual(rp.derive_attachments({"names": ["root"], "parents": [-1],
+                                                "positions": [(0, 0, 0)],
+                                                "rotations": [(0, 0, 0, 1)],
+                                                "scales": [1.0]}, {}), {})
+
+    def test_clip_candidates_and_header_render(self):
+        rp = self.tool()
+        self.assertEqual(rp.clip_candidates("game_primary_stand_idle")[:3],
+                         ["game_primary_stand_idle", "primary_stand_idle", "weapon_stand_idle"])
+        self.assertEqual(rp.clip_candidates("weapon_stand_idle")[0], "weapon_stand_idle")
+        self.assertEqual(len(set(rp.clip_candidates("idle"))), len(rp.clip_candidates("idle")))
+        document = {"format": 1, "presets": [
+            {"slug": "b", "model": "models/npc/b/b.vmdl", "clip": "idle",
+             "bones": {"head": [0, 0, 0, 1, 1, 2, 3]}},
+            {"slug": "a", "model": "models/npc/a/a.vmdl", "clip": "idle",
+             "bones": {"pelvis": [0, 0, 0.70711, 0.70711, 0, 0, 40]},
+             "attach": {"weapon": "hand_R"}},
+        ]}
+        rp.check_document(document)
+        text = rp.render_header(document)
+        self.assertIn("kIdlePresetCount = 2;", text)
+        self.assertIn("kIdleAttachCount = 1;", text)
+        self.assertLess(text.index('"models/npc/a/a.vmdl", "a", 1u, 1u, 0u, 1u'),
+                        text.index('"models/npc/b/b.vmdl", "b", 0u, 1u, 0u, 0u'))
+        self.assertIn(f"{{0x{rp.bone_key('weapon'):08x}u, 0x{rp.bone_key('hand_R'):08x}u}}",
+                      text)
+        bad = {"format": 1, "presets": [dict(document["presets"][0],
+                                             attach={"hand_R": "hand_R"})]}
+        with self.assertRaises(ValueError):
+            rp.check_document(bad)
+        with self.assertRaises(ValueError):
+            rp.check_document({"format": 2, "presets": []})
 
 
 class ClothTests(unittest.TestCase):
