@@ -1,3 +1,15 @@
+### Deadlock Dolly v0.8.26-beta
+
+**0.8.26-beta**
+
+- **Stage Bone Camera & Inline Stage Bone Picker.** *Before:* Stage Mode had no in-game way to ride a placed hero's bone for a set camera segment, and picking arbitrary skeleton joints meant scrolling long dropdown lists. *After:* Unified Studio enables the `Bone` tool on the upper mini-bar (and Quick Search) with a two-column Kara drawer (Hero, `Eyes` / `Weapon` / `Pick bone...`, Duration span readout, `Lock vertical aim`, and 6-DoF offsets) that appends editable bone-following camera keyframes straight onto the Stage camera track, backed by a searchable inline Stage Bone Picker with live 3D joint highlighting.
+
+- **Upgraded Replay-to-Stage Span Lift (`Open in Stage`, Camera Capture & Fast Replay Parity).** *Before:* lifting a replay span only saved a static camera snapshot, required closing and relaunching Stage manually, and did not drive Fast Replay stream sessions or preserve seasonal snow-off settings on transition. *After:* `Lift to Stage` samples moving F9/follow camera views or copies an existing Replay camera path, supports Fast Replay (no-scrub) sessions, displays a Kara loading and one-click `Open in Stage` modal that switches in-place across both Classic (no snow) and winter maps, and automatically targets the followed hero for `Selected` scope.
+
+- **Complete In-Game Kara UI & Runtime Wiring for Camera Rigs, SDF Fog Volumes, Constraints, Live Hero Takes & Ragdoll Settle.** *Before:* the in-game Camera Rig drawer did not dispatch rig builds, Localized SDF Fog Volumes lacked Library/Outliner/Inspector controls and 3D wireframes, Stage Constraints (`DLYCON01`) had no native game-thread solver or inspector UI, and Live Hero Take / Ragdoll Settle had no in-game Rig controls. *After:* all five systems are wired end-to-end into Unified Studio and `DollyNative.dll` — including flush edge-to-edge Camera Rig controls, `+ Library → Lights` Fog Volumes with an Outliner `Fog` badge and full Kara Inspector, game-thread Constraints with row checkboxes and inline Weight keyframe diamonds, and Rig drawer controls for Live Hero Take recording and Ragdoll Pose Settle.
+
+- **Fix Replay Timeline Auto-Follow & Center Player Name Clicks in Fast Replay.** *Before:* scrubbing the built-in Replay timeline in Fast Replay dropped automatic player follow, and clicking the center player name pill after a scrub could be ignored while unpaused or with special characters in player names. *After:* followed timeline scrubs route cleanly through `seek_replay_tick` so participant follow re-attaches after every seek, and clicking the center player name pill settles any active scrub, pauses automatically, and locks onto the selected hero reliably.
+
 ### Deadlock Dolly v0.8.25-beta
 
 **0.8.25-beta**
