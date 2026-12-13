@@ -725,10 +725,22 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         else:
             reason = f"Deadlock crashed (exit code {exit_code}, 0x{exit_code & 0xFFFFFFFF:08X})"
         fatal = None
-        if exit_code:
-            from .game_logging import fatal_error
-            directory = getattr(self._session, "session_dir", None)
-            fatal = fatal_error(directory) if directory else None
+        steam_failed = False
+        directory = getattr(self._session, "session_dir", None)
+        if directory:
+            from .game_logging import fatal_error, steam_startup_failure
+            if exit_code:
+                fatal = fatal_error(directory)
+            if not fatal and (not self._replay_requested or context in (
+                    "waiting for the game console", "waiting for hideout readiness")):
+                steam_failed = steam_startup_failure(directory)
+        if steam_failed:
+            return (f"{reason} while {context}. Deadlock reported 'Steam needs to be running' "
+                    "while initializing the game client. Fully exit Steam (Steam > Exit, and end "
+                    "any remaining steam.exe in Task Manager), reopen Steam signed in, make sure "
+                    "Steam and Dolly run at the same permission level (neither mismatched as "
+                    "Administrator), and launch Deadlock once from Steam if needed before retrying."
+                    + self._crash_suffix())
         if fatal and "Source2ServerConfig001" in fatal:
             # Dolly's own DLL stands in for the game's server module. This
             # engine message means it could not hand over the cvar unlocker.

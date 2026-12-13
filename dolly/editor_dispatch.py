@@ -3245,6 +3245,18 @@ def _anim_audio_commit(app, publish, track, message, *, merge_key=None):
         return False
     app.project = replace(app.project, anim_audio=track)
     _scene_changed(app, publish, message, merge_key=merge_key)
+    if getattr(app, "_anim_playing", False):
+        player = anim_audio_player(app, create=False)
+        pos = player.position_s() if player is not None else None
+        loop = getattr(app, "_anim_audio_last_loop", (0.0, 0.0))
+        if pos is None:
+            anchor = getattr(app, "_anim_audio_play_anchor", None)
+            if anchor is not None:
+                pos = max(0.0, anchor[0] + max(0.0, time.monotonic() - anchor[1]))
+                if loop[1] - loop[0] > 0.05 and pos >= loop[1]:
+                    pos = loop[0] + ((pos - loop[0]) % (loop[1] - loop[0]))
+        if pos is not None:
+            _anim_audio_playback(app, (ANIM_AUDIO_PLAYBACK, 1.0, float(pos), float(loop[0]), float(loop[1]), 0.0, 0.0))
     return True
 
 
@@ -3254,13 +3266,79 @@ def _anim_audio_playback(app, values):
     from . import anim_audio
     playing, playhead, loop_start, loop_end = values[1] >= 0.5, values[2], values[3], values[4]
     app._anim_playing = bool(playing)
+    app._anim_audio_last_loop = (float(loop_start), float(loop_end))
+    if playing:
+        app._anim_audio_play_anchor = (max(0.0, float(playhead)), time.monotonic())
+    else:
+        app._anim_audio_play_anchor = None
     track = anim_audio.validate(getattr(app.project, "anim_audio", None))
-    if not playing or not track or not track.get("path"):
+    has_clips = bool(track and track.get("clips"))
+    has_primary = bool(track and track.get("path"))
+    if not playing or not track or (not has_primary and not has_clips):
         anim_audio_stop(app)
         return
-    path = track["path"]
     player = anim_audio_player(app)
     looping = loop_end - loop_start > 0.05
+
+    if has_clips:
+        mix_key = anim_audio.playback_mix_key(track)
+
+        def start_mixed():
+            current = anim_audio.validate(getattr(app.project, "anim_audio", None))
+            if not current or anim_audio.playback_mix_key(current) != mix_key or not getattr(app, "_anim_playing", False):
+                return
+            player.play(
+                max(0.0, playhead), offset_s=0.0, gain_db=0.0, muted=False,
+                loop_start=loop_start if looping else None,
+                loop_end=loop_end if looping else None)
+
+        if player.loaded and player.path == mix_key:
+            start_mixed()
+            return
+
+        clip_cache = getattr(app, "_anim_audio_clip_cache", None)
+        if not isinstance(clip_cache, dict):
+            clip_cache = app._anim_audio_clip_cache = {}
+        ffmpeg = anim_audio_ffmpeg(app)
+        root = getattr(app, "root", None)
+        after = getattr(root, "after", None) if root is not None else None
+        if not callable(after):
+            pcm, rate, ch = anim_audio.mix_track_playback(track, ffmpeg=ffmpeg, clip_cache=clip_cache)
+            if len(pcm) > 0:
+                player.load_pcm(pcm, rate, channels=ch, path=mix_key)
+                start_mixed()
+            else:
+                anim_audio_stop(app)
+            return
+
+        gen = int(getattr(app, "_anim_audio_play_gen", 0) or 0) + 1
+        app._anim_audio_play_gen = gen
+
+        def mix_bg():
+            try:
+                pcm, rate, ch = anim_audio.mix_track_playback(track, ffmpeg=ffmpeg, clip_cache=clip_cache)
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("Anim multi-bus audio mix failed: %s", exc)
+                return
+
+            def finish_mix():
+                if getattr(app, "_anim_audio_play_gen", 0) != gen or getattr(app, "closed", False):
+                    return
+                if len(pcm) > 0:
+                    player.load_pcm(pcm, rate, channels=ch, path=mix_key)
+                    start_mixed()
+                else:
+                    player.stop()
+
+            try:
+                after(0, finish_mix)
+            except Exception:
+                pass
+
+        threading.Thread(target=mix_bg, name="dolly-anim-audio-mix", daemon=True).start()
+        return
+
+    path = track["path"]
 
     def start_loaded():
         current = anim_audio.validate(getattr(app.project, "anim_audio", None))
@@ -3417,7 +3495,7 @@ def _scene_anim_audio(app, event, publish):
         if _anim_audio_commit(app, publish, updated, f"Audio gain {updated['gain_db']:+.1f} dB.",
                               merge_key="anim_audio:gain"):
             player = anim_audio_player(app, create=False)
-            if player is not None:
+            if player is not None and not updated.get("clips"):
                 player.set_gain_db(updated["gain_db"])
     elif op == ANIM_AUDIO_TOGGLE_MUTE:
         if not track or not track.get("path"):
@@ -3426,10 +3504,10 @@ def _scene_anim_audio(app, event, publish):
         if _anim_audio_commit(app, publish, updated,
                               "Audio muted." if updated["muted"] else "Audio unmuted."):
             player = anim_audio_player(app, create=False)
-            if player is not None:
+            if player is not None and not updated.get("clips"):
                 player.set_muted(updated["muted"])
     elif op == ANIM_AUDIO_TOGGLE_EXPORT:
-        if not track or not track.get("path"):
+        if not track or (not track.get("path") and not track.get("clips")):
             raise ValueError("Import audio on the Anim timeline first")
         updated = anim_audio.toggle_export(track)
         _anim_audio_commit(app, publish, updated,
@@ -3467,7 +3545,7 @@ def _scene_anim_audio(app, event, publish):
         if _anim_audio_commit(app, publish, updated,
                               f"{anim_audio.BUS_LABELS[bus]} bus {'muted' if muted_now else 'unmuted'}."):
             player = anim_audio_player(app, create=False)
-            if player is not None and updated:
+            if player is not None and updated and not updated.get("clips"):
                 player.set_muted(anim_audio.bus_effective_muted(
                     updated, updated.get("bus", anim_audio.DEFAULT_BUS)))
     elif op == ANIM_AUDIO_TOGGLE_BUS_SOLO:
@@ -3480,7 +3558,7 @@ def _scene_anim_audio(app, event, publish):
         msg = f"Soloing {anim_audio.BUS_LABELS[solo_now]} bus." if solo_now else "Audio bus solo cleared."
         if _anim_audio_commit(app, publish, updated, msg):
             player = anim_audio_player(app, create=False)
-            if player is not None and updated:
+            if player is not None and updated and not updated.get("clips"):
                 player.set_muted(anim_audio.bus_effective_muted(
                     updated, updated.get("bus", anim_audio.DEFAULT_BUS)))
     elif op == ANIM_AUDIO_CYCLE_DUCK:
@@ -3550,17 +3628,30 @@ def _anim_audio_post_ui(app, fn):
     fn()
 
 
+def _resolve_sound_vpk(app):
+    """Resolve the user's configured stock pak01_dir.vpk before falling back to auto-discovery."""
+    from . import vpk_models
+    game = getattr(app, "game_path", None)
+    raw = game.get().strip() if hasattr(game, "get") else (str(game).strip() if game else "")
+    if raw:
+        found = vpk_models.resolve_vpk(raw)
+        if found is not None:
+            return found
+    return None
+
+
 def _anim_audio_scan_sounds(app, publish):
     """Op 16: ensure stock VPK sound index (vpk_sounds.idx) is written to disk."""
     import threading
     if getattr(app, "_vpk_sounds_scanning", False):
         return
     app._vpk_sounds_scanning = True
+    vpk_hint = _resolve_sound_vpk(app)
 
     def work():
         try:
             from . import vpk_sounds
-            vpk_sounds.load_or_scan()
+            vpk_sounds.load_or_scan(vpk_hint)
         except Exception:
             LOG.debug("Background VPK sound scan failed", exc_info=True)
         finally:
@@ -3577,11 +3668,12 @@ def _anim_audio_drop_sound(app, publish, sound_id: int, start_s: float, bus_code
     if sound_id < 0 or not 0.0 <= start_s <= anim_audio.TIME_LIMIT:
         raise ValueError("Invalid sound drop payload")
     bus_override = None if bus_code == 0 else ("voice" if bus_code == 1 else "sfx")
+    vpk_hint = _resolve_sound_vpk(app)
 
     def work():
         try:
             from . import vpk_sounds
-            catalog = vpk_sounds.load_or_scan()
+            catalog = vpk_sounds.load_or_scan(vpk_hint)
             row = catalog.by_id(sound_id)
             wav, dur = vpk_sounds.extract_sound_wav(
                 catalog.vpk, row.path, ffmpeg=anim_audio_ffmpeg(app),
@@ -3601,7 +3693,10 @@ def _anim_audio_drop_sound(app, publish, sound_id: int, start_s: float, bus_code
             _anim_audio_post_ui(app, commit)
         except Exception as exc:
             err = str(exc)
-            _anim_audio_post_ui(app, lambda: app.status_text.set(f"Could not add sound: {err}"))
+            def report_err():
+                app.status_text.set(f"Could not add sound: {err}")
+                publish()
+            _anim_audio_post_ui(app, report_err)
 
     threading.Thread(target=work, name="dolly-vpk-sound-drop", daemon=True).start()
 
@@ -3613,11 +3708,12 @@ def _anim_audio_drop_convo(app, publish, convo_idx: int, start_s: float, gap_s: 
     if convo_idx < 0 or not 0.0 <= start_s <= anim_audio.TIME_LIMIT:
         raise ValueError("Invalid conversation drop payload")
     gap = max(0.0, min(5.0, float(gap_s)))
+    vpk_hint = _resolve_sound_vpk(app)
 
     def work():
         try:
             from . import vpk_sounds
-            catalog = vpk_sounds.load_or_scan()
+            catalog = vpk_sounds.load_or_scan(vpk_hint)
             if convo_idx >= len(catalog.conversations):
                 return
             convo = catalog.conversations[convo_idx]
@@ -3646,7 +3742,10 @@ def _anim_audio_drop_convo(app, publish, convo_idx: int, start_s: float, gap_s: 
             _anim_audio_post_ui(app, commit)
         except Exception as exc:
             err = str(exc)
-            _anim_audio_post_ui(app, lambda: app.status_text.set(f"Could not add conversation: {err}"))
+            def report_err():
+                app.status_text.set(f"Could not add conversation: {err}")
+                publish()
+            _anim_audio_post_ui(app, report_err)
 
     threading.Thread(target=work, name="dolly-vpk-convo-drop", daemon=True).start()
 
@@ -3675,10 +3774,12 @@ def _anim_audio_audition(app, publish, sound_id: int, convo_idx: int):
         set_state(False)
         return
 
+    vpk_hint = _resolve_sound_vpk(app)
+
     def work():
         try:
             from . import vpk_sounds
-            catalog = vpk_sounds.load_or_scan()
+            catalog = vpk_sounds.load_or_scan(vpk_hint)
             queue: list[tuple[object, str]] = []
             if convo_idx >= 0:
                 if convo_idx >= len(catalog.conversations):

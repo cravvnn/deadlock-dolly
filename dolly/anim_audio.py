@@ -1322,6 +1322,192 @@ def _resample_int16(samples, rate: int) -> tuple[array, int]:
     return pcm, target
 
 
+def playback_mix_key(track) -> str:
+    """Stable key describing the audible multi-bus mix of ``track`` (Music + Voice + SFX)."""
+    validated = validate(track)
+    if not validated:
+        return ""
+    parts: list[str] = [
+        f"duck={int(bool(validated.get('auto_duck')))}:{validated.get('duck_amount_db', DUCK_DEFAULT_DB):.1f}",
+    ]
+    if validated.get("path"):
+        pbus = validated.get("bus", DEFAULT_BUS)
+        pmuted = bool(validated.get("muted")) or bus_effective_muted(validated, pbus)
+        parts.append(
+            f"main={validated['path']}|{pbus}|{validated.get('offset_s', 0.0):.4f}|"
+            f"{validated.get('gain_db', 0.0):.2f}|{int(pmuted)}"
+        )
+    for c in validated.get("clips", ()):
+        cmuted = bool(c.get("muted")) or bus_effective_muted(validated, c["bus"])
+        parts.append(
+            f"clip={c['id']}|{c['path']}|{c['bus']}|{c['start_s']:.4f}|"
+            f"{c['gain_db']:.2f}|{int(cmuted)}"
+        )
+    return "multibus::" + ";".join(parts)
+
+
+def _cached_clip_pcm(path: str, *, ffmpeg=None, clip_cache: dict | None = None) -> tuple[array, int, int] | None:
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    cache_key = (str(p), st.st_size, st.st_mtime_ns)
+    if clip_cache is not None and cache_key in clip_cache:
+        return clip_cache[cache_key]
+    try:
+        pcm, rate, channels = load_audio_playback(str(p), ffmpeg=ffmpeg)
+    except Exception:  # noqa: BLE001 - skip unreadable clip without blocking siblings
+        return None
+    val = (pcm, int(rate), int(channels))
+    if clip_cache is not None:
+        if len(clip_cache) > 96:
+            clip_cache.clear()
+        clip_cache[cache_key] = val
+    return val
+
+
+def _to_stereo_48k_float(pcm: array, rate: int, channels: int):
+    """Convert int16 PCM at ``rate``/``channels`` into float32 (N, 2) at PLAYBACK_TARGET_RATE."""
+    import numpy as np
+    arr = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    ch = max(1, int(channels))
+    frames = len(arr) // ch
+    if frames <= 0:
+        return np.zeros((0, 2), dtype=np.float32)
+    arr = arr[:frames * ch].reshape(frames, ch)
+    if ch == 1:
+        stereo = np.repeat(arr, 2, axis=1)
+    else:
+        stereo = arr[:, :2]
+    if rate != PLAYBACK_TARGET_RATE and rate > 0:
+        out_frames = max(1, int(round(frames * PLAYBACK_TARGET_RATE / float(rate))))
+        xs = np.linspace(0.0, frames - 1, out_frames, dtype=np.float32)
+        idx = np.arange(frames, dtype=np.float32)
+        left = np.interp(xs, idx, stereo[:, 0]).astype(np.float32)
+        right = np.interp(xs, idx, stereo[:, 1]).astype(np.float32)
+        stereo = np.stack((left, right), axis=1)
+    return stereo
+
+
+def mix_track_playback(
+    track,
+    *,
+    ffmpeg=None,
+    clip_cache: dict | None = None,
+) -> tuple[array, int, int]:
+    """Mix all unmuted Music, Voice, and SFX sources into one 48 kHz stereo PCM buffer.
+
+    Returned PCM starts at timeline ``t = 0.0 s`` with all offsets, clip gains,
+    bus mute/solo flags, and Music auto-ducking under Voice clips baked in.
+    """
+    validated = validate(track)
+    if not validated:
+        return array("h"), PLAYBACK_TARGET_RATE, 2
+    entries: list[tuple[str, str, float, float]] = []  # (path, bus, start_s, gain_db)
+    if validated.get("path"):
+        pbus = validated.get("bus", DEFAULT_BUS)
+        if not validated.get("muted") and not bus_effective_muted(validated, pbus):
+            entries.append((
+                validated["path"], pbus,
+                float(validated.get("offset_s", 0.0)),
+                float(validated.get("gain_db", 0.0)),
+            ))
+    for c in validated.get("clips", ()):
+        if not c.get("muted") and not bus_effective_muted(validated, c["bus"]):
+            entries.append((c["path"], c["bus"], float(c["start_s"]), float(c["gain_db"])))
+    if not entries:
+        return array("h"), PLAYBACK_TARGET_RATE, 2
+
+    decoded: list[tuple[str, float, float, array, int, int]] = []
+    max_end_s = 0.0
+    voice_spans: list[tuple[float, float]] = []
+    for path, bus, start_s, gain_db in entries:
+        item = _cached_clip_pcm(path, ffmpeg=ffmpeg, clip_cache=clip_cache)
+        if item is None:
+            continue
+        pcm, rate, ch = item
+        dur_s = (len(pcm) // max(1, ch)) / float(max(1, rate))
+        end_s = start_s + dur_s
+        if end_s <= 0.0:
+            continue
+        max_end_s = max(max_end_s, min(end_s, float(MAX_RENDER_S)))
+        if bus == "voice":
+            voice_spans.append((max(0.0, start_s), min(end_s, float(MAX_RENDER_S))))
+        decoded.append((bus, start_s, gain_db, pcm, rate, ch))
+    if not decoded or max_end_s <= 0.0:
+        return array("h"), PLAYBACK_TARGET_RATE, 2
+
+    total_frames = max(1, int(math.ceil(max_end_s * PLAYBACK_TARGET_RATE)))
+    auto_duck = bool(validated.get("auto_duck")) and bool(voice_spans)
+    duck_scale = 10.0 ** (float(validated.get("duck_amount_db", DUCK_DEFAULT_DB)) / 20.0) if auto_duck else 1.0
+
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+
+    if np is not None:
+        mix = np.zeros((total_frames, 2), dtype=np.float32)
+        duck_env = None
+        if auto_duck:
+            duck_env = np.ones(total_frames, dtype=np.float32)
+            att = int(round(0.04 * PLAYBACK_TARGET_RATE))
+            rel = int(round(0.24 * PLAYBACK_TARGET_RATE))
+            for s0, s1 in voice_spans:
+                f0 = max(0, int(round(s0 * PLAYBACK_TARGET_RATE)))
+                f1 = min(total_frames, int(round(s1 * PLAYBACK_TARGET_RATE)))
+                if f1 > f0:
+                    duck_env[f0:f1] = np.minimum(duck_env[f0:f1], duck_scale)
+                a0 = max(0, f0 - att)
+                if f0 > a0:
+                    u = np.linspace(0.0, 1.0, f0 - a0, dtype=np.float32)
+                    g = 1.0 - (1.0 - duck_scale) * (u * u * (3.0 - 2.0 * u))
+                    duck_env[a0:f0] = np.minimum(duck_env[a0:f0], g)
+                r1 = min(total_frames, f1 + rel)
+                if r1 > f1:
+                    u = np.linspace(0.0, 1.0, r1 - f1, dtype=np.float32)
+                    g = duck_scale + (1.0 - duck_scale) * (u * u * (3.0 - 2.0 * u))
+                    duck_env[f1:r1] = np.minimum(duck_env[f1:r1], g)
+        for bus, start_s, gain_db, pcm, rate, ch in decoded:
+            stereo = _to_stereo_48k_float(pcm, rate, ch)
+            if len(stereo) == 0:
+                continue
+            dst_start = int(round(start_s * PLAYBACK_TARGET_RATE))
+            src_start = 0
+            if dst_start < 0:
+                src_start = -dst_start
+                dst_start = 0
+            take = min(len(stereo) - src_start, total_frames - dst_start)
+            if take <= 0:
+                continue
+            chunk = stereo[src_start:src_start + take] * float(10.0 ** (gain_db / 20.0))
+            if bus == "music" and duck_env is not None:
+                chunk = chunk * duck_env[dst_start:dst_start + take, None]
+            mix[dst_start:dst_start + take] += chunk
+        np.clip(mix, -32767.0, 32767.0, out=mix)
+        out = array("h")
+        out.frombytes(mix.astype("<i2").tobytes())
+        return out, PLAYBACK_TARGET_RATE, 2
+
+    # Pure-Python fallback when NumPy is absent.
+    mix_buf = [0.0] * (total_frames * 2)
+    for bus, start_s, gain_db, pcm, rate, ch in decoded:
+        k = 10.0 ** (gain_db / 20.0)
+        ch_n = max(1, int(ch))
+        src_frames = len(pcm) // ch_n
+        dst_start = int(round(start_s * PLAYBACK_TARGET_RATE))
+        for i in range(src_frames):
+            df = dst_start + int(round(i * PLAYBACK_TARGET_RATE / float(max(1, rate))))
+            if 0 <= df < total_frames:
+                l = pcm[i * ch_n] * k
+                r = pcm[i * ch_n + (1 if ch_n > 1 else 0)] * k
+                mix_buf[df * 2] += l
+                mix_buf[df * 2 + 1] += r
+    out = array("h", (max(-32767, min(32767, int(v))) for v in mix_buf))
+    return out, PLAYBACK_TARGET_RATE, 2
+
+
 class AnimAudioPlayer:
     """Plays the Anim audio track in sync with the timeline playhead.
 
@@ -1554,7 +1740,8 @@ __all__ = [
     "beat_times_on_timeline", "bus_effective_muted", "clear_audio", "compute_face_activity_bars",
     "compute_waveform_profile", "cycle_duck_amount_db", "detect_beats", "energy_envelope", "export_ready",
     "has_multibus_features", "load_audio_playback", "load_track", "load_track_studio",
-    "move_marker", "novelty_curve", "pick_onsets", "remove_clip", "remove_marker",
+    "mix_track_playback", "move_marker", "novelty_curve", "pick_onsets", "playback_mix_key",
+    "remove_clip", "remove_marker",
     "rename_marker", "set_bus", "set_duck_amount_db", "set_gain_db", "set_offset_s",
     "shutdown_all_players", "snap_time", "toggle_auto_duck", "toggle_bus_mute", "toggle_bus_solo",
     "toggle_export", "toggle_export_stems", "toggle_mute", "toggle_snap_beats", "update_clip", "validate",

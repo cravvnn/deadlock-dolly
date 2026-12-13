@@ -539,3 +539,22 @@ class ChosenSpeedTests(unittest.TestCase):
         self.assertFalse(c._demo_speed_changed)
         self.assertTrue(c._speed_owned)
         self.assertIsNone(c._export_timing)
+
+    def test_steam_startup_clean_exit_reports_steam_reason(self):
+        with tempfile.TemporaryDirectory() as td:
+            session_dir = Path(td)
+            (session_dir / "engine_console.log").write_text(
+                "12/13 18:34:13 Steam needs to be running\n"
+                "12/13 18:34:13 [Client] ProcessServerInfo: Failed to initialize the game client!\n",
+                encoding="utf-8",
+            )
+            c, _ = make_controller(SimpleNamespace(is_connected=False))
+            c._session = SimpleNamespace(
+                process=SimpleNamespace(poll=lambda: 0),
+                session_dir=session_dir,
+                native=object(),
+            )
+            c._replay_requested = False
+            msg = c._game_death_message("waiting for hideout readiness")
+            self.assertIn("Steam needs to be running", msg)
+            self.assertNotIn("U.GG", msg)

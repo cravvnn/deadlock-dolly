@@ -132,6 +132,22 @@ def fatal_error(session_dir, *, tail=256_000, limit=300):
     return None
 
 
+def steam_startup_failure(session_dir, *, tail=256_000):
+    """Return True when the game exited cleanly because client.dll lost Steam."""
+    for name in SESSION_LOGS:
+        try:
+            with (Path(session_dir) / name).open("rb") as stream:
+                size = stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, size - tail))
+                text = stream.read(tail).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        if ("Steam needs to be running" in text
+                or "ProcessServerInfo: Failed to initialize the game client!" in text):
+            return True
+    return False
+
+
 UNLOCKER_REPORT = "dolly_unlocker_load.txt"
 # Windows errors that mean a security policy or product refused the file.
 _BLOCKED_BY_POLICY = {

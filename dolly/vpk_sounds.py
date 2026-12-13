@@ -26,13 +26,20 @@ import threading
 
 from . import anim_audio, file_ops, panorama_assets, source2_assets, stage_sfx, vpk_models
 
-CACHE_FORMAT = 2
+CACHE_FORMAT = 3
 INDEX_NAME = "vpk_sounds.idx"
 INDEX_HEADER_MAGIC = "DLYVSIDX"
 CATALOG_DIR_ENV = "DOLLY_SOUND_CATALOG_DIR"
 AUDIO_CACHE_SUBDIR = "vpk_audio"
 _VO_LOC_REL = ("resource", "localization", "citadel_generated_vo", "citadel_generated_vo_english.txt")
 _VDF_KV_RE = re.compile(r'^\s*"([^"]+)"\s+"((?:\\.|[^"\\])*)"')
+# Deadlock's citadel_generated_vo_english.txt appends spatialization/role tags
+# (e.g. _hero_3d, _hero_zipline_3d, _ping_2d, _announcer) that the compiled
+# .vsnd_c stems do not carry.
+_VO_LOC_SUFFIX_RE = re.compile(
+    r"_(?:hero_zipline_3d|hero_3d|zipline_3d|ability_3d|ult_3d|ping_2d|"
+    r"hero_announcer|announcer_tutorial|announcer|shopkeeper|idol|2d|3d)$"
+)
 
 CATEGORIES = ("Voicelines", "Abilities", "Weapons")
 CATEGORY_FILTERS = ("All", "Conversations") + CATEGORIES
@@ -54,6 +61,7 @@ _EXTRA_HERO_LABELS: dict[str, str] = {
     "male_patron": "Amber Patron",
     "patron": "Patron",
     "shopkeeper": "Curiosity Shop",
+    "mokrill": "Mo & Krill",
     "neutral_gremlin": "Neutral Gremlin",
     "artist": "Artist",
     "baba": "Baba",
@@ -206,6 +214,16 @@ def _classify_entry(entry: str) -> tuple[str, str, str, str, int] | None:
     return category, hero_key, convo_id, _clean_line_label(stem, hero_key), turn
 
 
+def _convo_sort_key(chain: ConversationChain) -> tuple[str, str]:
+    """Deterministic ASCII sort key shared 1-to-1 with native/src/dolly_sound_catalog.hpp."""
+    speakers = " & ".join(chain.heroes) if len(chain.heroes) > 1 else (
+        chain.heroes[0] if chain.heroes else "Voiceline"
+    )
+    num_match = re.search(r"convo(\d+)$", chain.chain_id)
+    num_label = f"Convo {int(num_match.group(1)):02d}" if num_match else chain.chain_id
+    return (f"{speakers} \u00b7 {num_label}".casefold(), chain.chain_id.casefold())
+
+
 def _build_chains(rows: tuple[SoundRow, ...]) -> tuple[ConversationChain, ...]:
     grouped: dict[str, list[SoundRow]] = {}
     for row in rows:
@@ -213,8 +231,8 @@ def _build_chains(rows: tuple[SoundRow, ...]) -> tuple[ConversationChain, ...]:
             grouped.setdefault(row.convo_id, []).append(row)
     chains: list[ConversationChain] = []
     for chain_id, members in sorted(grouped.items()):
-        # Sort by turn number then path so alternate takes stay deterministic.
-        ordered = tuple(sorted(members, key=lambda r: (r.convo_turn, r.path)))
+        # Sort identically to native/src/dolly_sound_catalog.hpp so chain indices match 1-to-1.
+        ordered = tuple(sorted(members, key=lambda r: (r.convo_turn, r.hero_key, r.id)))
         seen_keys: list[str] = []
         seen_names: list[str] = []
         for r in ordered:
@@ -232,7 +250,7 @@ def _build_chains(rows: tuple[SoundRow, ...]) -> tuple[ConversationChain, ...]:
             hero_keys=tuple(seen_keys),
             turns=ordered,
         ))
-    chains.sort(key=lambda c: (c.title.casefold(), c.chain_id))
+    chains.sort(key=_convo_sort_key)
     return tuple(chains)
 
 
@@ -258,9 +276,10 @@ def load_vo_transcripts(vpk_path) -> dict[str, str]:
     loc_file = vpk.parent.joinpath(*_VO_LOC_REL)
     if not loc_file.is_file():
         return {}
-    out: dict[str, str] = {}
+    exact: dict[str, str] = {}
+    stripped: dict[str, str] = {}
     try:
-        with loc_file.open("r", encoding="utf-8", errors="replace") as fh:
+        with loc_file.open("r", encoding="utf-8-sig", errors="replace") as fh:
             for line in fh:
                 m = _VDF_KV_RE.match(line)
                 if not m:
@@ -276,10 +295,16 @@ def load_vo_transcripts(vpk_path) -> dict[str, str]:
                     .replace(r"\t", " ")
                     .strip()
                 )
-                if val:
-                    out[key] = val
+                if not val:
+                    continue
+                exact[key] = val
+                base = _VO_LOC_SUFFIX_RE.sub("", key)
+                if base and base != key and base not in stripped:
+                    stripped[base] = val
     except OSError:
         return {}
+    out = stripped
+    out.update(exact)
     return out
 
 
@@ -290,7 +315,13 @@ def _lookup_transcript(transcripts: dict[str, str], stem: str) -> str:
     hit = transcripts.get(cur)
     if hit:
         return hit
-    # Strip trailing variant/spatialization suffixes (e.g. _hero_zipline_3d, _02, _alt_01).
+    base = _VO_LOC_SUFFIX_RE.sub("", cur)
+    if base != cur:
+        hit = transcripts.get(base)
+        if hit:
+            return hit
+        cur = base
+    # Strip trailing variant/alt suffixes (e.g. _alt_01, _02) only when the base stem exists.
     for _ in range(6):
         cut = cur.rfind("_")
         if cut <= 0:

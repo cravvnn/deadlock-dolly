@@ -726,11 +726,20 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const double raw_content_end = timeline ? anim::content_end(*timeline) : 0.0;
     const double cuts_end =
         timeline ? std::clamp(camera_cuts::content_end(cameras), 0.0, double(duration)) : 0.0;
-    const bool has_content =
-        raw_content_end > anim::kPlaybackEndMin || cuts_end > anim::kPlaybackEndMin;
+    double bus_clips_end = 0.0;
+    if (bus) {
+        const unsigned n = std::min<unsigned>(bus->clip_count, kAnimBusMaxClips);
+        for (unsigned i = 0; i < n; ++i)
+            bus_clips_end = std::max(
+                bus_clips_end, double(bus->clips[i].start_s) + double(bus->clips[i].duration_s));
+        bus_clips_end = std::clamp(bus_clips_end, 0.0, double(duration));
+    }
+    const bool has_content = raw_content_end > anim::kPlaybackEndMin ||
+                             cuts_end > anim::kPlaybackEndMin ||
+                             bus_clips_end > anim::kPlaybackEndMin;
     double play_end = timeline ? anim::playback_end(*timeline) : double(duration);
-    if (timeline && cuts_end > anim::kPlaybackEndMin)
-        play_end = std::max(raw_content_end, cuts_end);
+    if (timeline && (cuts_end > anim::kPlaybackEndMin || bus_clips_end > anim::kPlaybackEndMin))
+        play_end = std::max({raw_content_end, cuts_end, bus_clips_end});
     const double loop_min_span = std::min(0.05, std::max(0.01, double(duration) * 0.25));
     double eff_loop_in = 0.0;
     // On a fresh empty 15 s timeline, default the loop range to 0..10 s so the
@@ -765,7 +774,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // non-looping take, a scrub) or the playhead jumps while playing (a
     // seek); a loop wrap it already plays seamlessly. Never an Undo step.
     {
-        const bool want = clock.playing && !clock.scrubbing && audio_loaded;
+        const bool want =
+            clock.playing && !clock.scrubbing && (audio_loaded || total_bus_clips > 0);
         const double t = std::clamp(clock.time, 0.0, kAnimAudioTimeLimit);
         const double loop_a = loop ? std::clamp(eff_loop_in, 0.0, kAnimAudioTimeLimit) : 0.0;
         const double loop_b = loop ? std::clamp(eff_loop_out, 0.0, kAnimAudioTimeLimit) : 0.0;
@@ -2090,13 +2100,6 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
 
     // ----- Hit testing and gestures (resolved before painting so the ruler,
     // lanes, tracks, playhead and zoom bar share one consistent view) -----------
-    const float hit_top = marker_count ? kMarkerStripY : kRulerY;
-    ImGui::SetCursorScreenPos(screen(17, hit_top));
-    ImGui::InvisibleButton("##anim-tracks",
-                           ImVec2((track_end - 17) * s, (lanes_bottom - hit_top) * s),
-                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
-                               ImGuiButtonFlags_MouseButtonMiddle);
-    const bool hovered = ImGui::IsItemHovered();
     const ImVec2 mouse = io.MousePos;
     const float mouse_y = (mouse.y - o.y) / s;
     const float mouse_x = (mouse.x - o.x) / s;
@@ -2105,9 +2108,50 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // markers exist) scrubs and zooms like the ruler wherever no pin sits.
     const bool in_marker_strip = marker_count > 0 && mouse_y >= kMarkerStripY &&
                                  mouse_y < kRulerY && mouse_x >= kTrackX && mouse_x <= track_end;
-    // The open audio drawer (waveform + Face bar) scrubs like the ruler.
-    const bool in_drawer = drawer_h > 0.0f && mouse_y >= kRulerY + kRulerH + 2 &&
+    // The open audio drawer (waveform + Face bar) scrubs like the ruler outside
+    // interactive Voice/SFX clip pills and gutter Solo/Mute/Duck controls.
+    const float drawer_band_top = kRulerY + kRulerH + 2.0f;
+    const bool in_drawer = drawer_h > 0.0f && mouse_y >= drawer_band_top &&
                            mouse_y < kLanesY && mouse_x >= kTrackX;
+    const bool in_drawer_gutter =
+        drawer_h > 0.0f && mouse_y >= drawer_band_top && mouse_y < kLanesY && mouse_x < kTrackX;
+    bool drawer_clip_hit = false;
+    if (drawer_h > 0.0f && bus && mouse_x >= kTrackX && mouse_x <= track_end) {
+        const float v_top = drawer_band_top + wave_h;
+        const float v_bot = v_top + std::max(0.0f, voice_h - 2.0f);
+        const float s_top = v_top + voice_h;
+        const float s_bot = s_top + std::max(0.0f, sfx_h - 2.0f);
+        const bool in_v = voice_h > 2.0f && mouse_y >= v_top && mouse_y <= v_bot;
+        const bool in_s = sfx_h > 2.0f && mouse_y >= s_top && mouse_y <= s_bot;
+        if (in_v || in_s) {
+            for (unsigned ci = 0; ci < bus->clip_count && ci < kAnimBusMaxClips; ++ci) {
+                const auto& c = bus->clips[ci];
+                if (in_v ? !c.is_voice() : !c.is_sfx())
+                    continue;
+                const bool dragging_this = anim_.bus_drag_clip_id == int(c.clip_id);
+                const double c0 = dragging_this ? anim_.bus_drag_start : double(c.start_s);
+                const double c1 = c0 + std::max(0.15, double(c.duration_s));
+                if (c1 < anim_.view_start || c0 > anim_.view_end)
+                    continue;
+                const float x0 = std::max(kTrackX + 3.0f, x_of(c0));
+                const float x1 = std::min(track_end, x_of(c1));
+                if (x1 - x0 >= 3.0f && mouse_x >= x0 && mouse_x <= x1) {
+                    drawer_clip_hit = true;
+                    break;
+                }
+            }
+        }
+    }
+    const bool over_drawer_widget = in_drawer_gutter || drawer_clip_hit || anim_.bus_drag_clip_id != 0;
+    const float hit_top = marker_count ? kMarkerStripY : kRulerY;
+    ImGui::SetCursorScreenPos(screen(17, hit_top));
+    if (over_drawer_widget)
+        ImGui::SetNextItemAllowOverlap();
+    ImGui::InvisibleButton("##anim-tracks",
+                           ImVec2((track_end - 17) * s, (lanes_bottom - hit_top) * s),
+                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
+                               ImGuiButtonFlags_MouseButtonMiddle);
+    const bool hovered = !over_drawer_widget && ImGui::IsItemHovered();
     // The marker pin under the pointer (-1 none): its shield in the marker
     // strip, down to the seam with the ruler. A left drag retimes it, a click
     // jumps the playhead there, a right click opens its menu. Markers never
@@ -2197,7 +2241,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // overflowing lanes, both at once. A right click that never moves 4 px
     // opens the strip / key menu on release instead.
     if (hovered && anim_.drag == DragNone && anim_.pan_button < 0 && anim_.bar_drag == 0 &&
-        !anim_.vbar_drag && marker_hit < 0) {
+        !anim_.vbar_drag && marker_hit < 0 && !drawer_clip_hit && !in_drawer_gutter &&
+        anim_.bus_drag_clip_id == 0) {
         const bool middle = ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
         if (middle || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
             anim_.pan_button = middle ? 2 : 1;
@@ -2765,8 +2810,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.drag = loop_hover == 1 ? DragLoopIn
                          : loop_hover == 2 ? DragLoopOut
                                            : DragLoopMove;
-        } else if (transport && !collab_tl_.mirroring &&
-                   (in_ruler || in_drawer || in_marker_strip)) {
+        } else if (transport && !collab_tl_.mirroring && anim_.bus_drag_clip_id == 0 &&
+                   (in_ruler || (in_drawer && !drawer_clip_hit) || in_marker_strip)) {
             // The ruler (and the open audio drawer under it) scrubs the
             // playhead everywhere outside the loop handles.
             anim_.drag = DragScrub;
@@ -4419,10 +4464,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 ImGui::EndDisabled();
             }
             if (kara_menu_check("Include in MP4 export", nullptr,
-                                audio_loaded && audio->include_in_export(), audio_loaded))
+                                (audio_loaded || total_bus_clips > 0) && audio &&
+                                    audio->include_in_export(),
+                                audio_loaded || total_bus_clips > 0))
                 send_audio(kAnimAudioToggleExport);
             ImGui::Separator();
-            if (kara_menu_item("Clear audio", false, audio_loaded || marker_count != 0))
+            if (kara_menu_item("Clear audio", false,
+                               audio_loaded || total_bus_clips > 0 || marker_count != 0))
                 send_audio(kAnimAudioClear);
         }
         ImGui::EndPopup();
@@ -5731,13 +5779,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const bool dragging_this = anim_.bus_drag_clip_id == int(c.clip_id);
                 const double c0 = dragging_this ? anim_.bus_drag_start : double(c.start_s);
                 const double c1 = c0 + std::max(0.15, double(c.duration_s));
-                if (c1 < anim_.view_start || c0 > anim_.view_end)
+                if (!dragging_this && (c1 < anim_.view_start || c0 > anim_.view_end))
                     continue;
                 const float x0 = std::max(kTrackX + 3.0f, x_of(c0));
                 const float x1 = std::min(track_end, x_of(c1));
-                if (x1 - x0 < 3.0f)
+                if (!dragging_this && x1 - x0 < 3.0f)
                     continue;
-                const ImRect pr(screen(x0, ltop + 2.0f), screen(x1, lbot - 2.0f));
+                const ImRect pr(screen(x0, ltop + 2.0f),
+                                screen(std::max(x0 + 3.0f, x1), lbot - 2.0f));
                 ImGui::PushID(int(c.clip_id) + 30000);
                 ImGui::SetCursorScreenPos(pr.Min);
                 ImGui::InvisibleButton("##bus-clip", pr.GetSize());
@@ -5747,22 +5796,35 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     anim_.bus_drag_origin = anim_.bus_drag_start = double(c.start_s);
                     anim_.bus_drag_moved = false;
                 }
-                if (dragging_this && ImGui::IsMouseDragging(0, 2.0f)) {
-                    const double dt = (io.MouseDelta.x / std::max(1.0f, (track_end - kTrackX) * s)) *
-                                      std::max(0.1, anim_.view_end - anim_.view_start);
-                    anim_.bus_drag_start =
-                        std::clamp(anim_.bus_drag_start + dt, 0.0, kAnimAudioTimeLimit);
-                    anim_.bus_drag_moved = true;
-                }
-                if (dragging_this && ImGui::IsMouseReleased(0)) {
-                    if (anim_.bus_drag_moved) {
-                        send_bus_op(kAnimAudioMoveClip, double(c.clip_id),
-                                    std::round(anim_.bus_drag_start * 100.0) / 100.0);
+                if (dragging_this) {
+                    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                        anim_.bus_drag_start = anim_.bus_drag_origin;
+                        anim_.bus_drag_clip_id = 0;
+                        anim_.bus_drag_moved = false;
+                    } else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                        if (io.MouseDelta.x != 0.0f) {
+                            const double dt =
+                                (io.MouseDelta.x / std::max(1.0f, (track_end - kTrackX) * s)) *
+                                std::max(0.1, anim_.view_end - anim_.view_start);
+                            anim_.bus_drag_start =
+                                std::clamp(anim_.bus_drag_start + dt, 0.0, kAnimAudioTimeLimit);
+                            if (std::abs(anim_.bus_drag_start - anim_.bus_drag_origin) > 1e-4)
+                                anim_.bus_drag_moved = true;
+                        }
+                    } else {
+                        if (anim_.bus_drag_moved) {
+                            send_bus_op(kAnimAudioMoveClip, double(c.clip_id),
+                                        std::round(anim_.bus_drag_start * 100.0) / 100.0);
+                        }
+                        anim_.bus_drag_clip_id = 0;
+                        anim_.bus_drag_moved = false;
                     }
-                    anim_.bus_drag_clip_id = 0;
-                    anim_.bus_drag_moved = false;
+                } else if (editable && transport && hov) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 }
-                if (editable && transport && hov && ImGui::IsMouseClicked(1)) {
+                if (editable && transport && !dragging_this && hov && ImGui::IsMouseClicked(1)) {
                     anim_.bus_menu_clip_id = int(c.clip_id);
                     std::snprintf(anim_.bus_menu_clip_label, sizeof(anim_.bus_menu_clip_label),
                                   "%s", c.label);
@@ -5874,6 +5936,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                       sfx_solo, sfx_muted_flag, t::Rgb(0x5CB8A5), t::Rgb(0x12201F),
                       t::Rgb(0x3C524F), t::Rgb(0xBFECE2), t::Rgb(0x5CB8A5), t::Rgb(0x4F706A),
                       7.0f, anim_.sfx_rect);
+        if (anim_.bus_drag_clip_id != 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            anim_.bus_drag_clip_id = 0;
+            anim_.bus_drag_moved = false;
+        }
 
         // ---- 4. Face row (20 px, smooth bottom-anchored gold activity contour) ----
         if (face_h > 2.0f && audio) {

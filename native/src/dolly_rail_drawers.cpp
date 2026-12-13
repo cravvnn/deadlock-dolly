@@ -6784,6 +6784,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         if (sb.tab == 0) {
                             for (int i = 0; i < int(sb.catalog.conversations.size()); ++i) {
                                 const auto& c = sb.catalog.conversations[i];
+                                if (c.row_indices.size() < 2)
+                                    continue;
                                 if (!hero_lo.empty() &&
                                     std::find(c.hero_lowers.begin(), c.hero_lowers.end(), hero_lo) ==
                                         c.hero_lowers.end())
@@ -7301,9 +7303,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             const ImVec2 rmax(base.x + inner_w - pad, py + row_h);
                             ImGui::PushID(20000 + pi);
                             ImGui::SetCursorScreenPos(rmin);
+                            ImGui::SetNextItemAllowOverlap();
                             ImGui::InvisibleButton("##partner-row", ImVec2(rmax.x - rmin.x, row_h));
-                            const bool hov = ImGui::IsItemHovered(
-                                ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                            const bool hov =
+                                ImGui::IsWindowHovered(
+                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                                ImGui::IsMouseHoveringRect(rmin, rmax, true);
                             const bool clk = ImGui::IsItemClicked(0);
                             dl->AddRectFilled(
                                 rmin, rmax,
@@ -7445,10 +7450,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 const ImVec2 cmin(rmin.x + pad, rmin.y + 2 * scale);
                                 const ImVec2 cmax(rmin.x + inner_w - pad, rmin.y + 2 * scale + row_h);
                                 ImGui::PushID(c.index);
+                                ImGui::SetNextItemAllowOverlap();
                                 ImGui::InvisibleButton("##convo-row",
                                                        ImVec2(inner_w, row_h + 4 * scale));
-                                const bool hov = ImGui::IsItemHovered(
-                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                                const bool hov =
+                                    ImGui::IsWindowHovered(
+                                        ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                                    ImGui::IsMouseHoveringRect(cmin, cmax, true);
                                 const bool row_clicked = ImGui::IsItemClicked(0);
                                 dl->AddRectFilled(
                                     cmin, cmax,
@@ -7526,9 +7534,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 const ImVec2 rmin = ImGui::GetCursorScreenPos();
                                 const ImVec2 rmax(rmin.x + inner_w, rmin.y + row_h);
                                 ImGui::PushID(r.id + 50000);
+                                ImGui::SetNextItemAllowOverlap();
                                 ImGui::InvisibleButton("##snd-row", ImVec2(inner_w, row_h));
-                                const bool hov = ImGui::IsItemHovered(
-                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                                const bool hov =
+                                    ImGui::IsWindowHovered(
+                                        ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                                    ImGui::IsMouseHoveringRect(rmin, rmax, true);
+                                const bool row_dbl =
+                                    ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
                                 if (hov) {
                                     dl->AddRectFilled(
                                         ImVec2(rmin.x + 4 * scale, rmin.y + 1 * scale),
@@ -7562,6 +7575,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                         14, t::U32(t::text_primary));
                                 }
                                 const float cy = (rmin.y + rmax.y) * .5f;
+                                bool hit_btn = false;
                                 if (hov) {
                                     const float bsz = 20.0f * scale;
                                     const ImRect a_r(
@@ -7570,13 +7584,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     const ImRect p_r(
                                         ImVec2(a_r.Min.x - 4 * scale - bsz, cy - bsz * .5f),
                                         ImVec2(a_r.Min.x - 4 * scale, cy + bsz * .5f));
-                                    if (mini_btn("##splay", p_r, false, 0, "Audition sound"))
+                                    if (mini_btn("##splay", p_r, false, 0, "Audition sound")) {
                                         send_audio_op(kAnimAudioAuditionSound, double(r.id), -1.0);
+                                        hit_btn = true;
+                                    }
                                     if (mini_btn("##sadd", a_r, true, 1,
                                                  sb.tab == 1 ? "Add to Voice lane at playhead"
-                                                             : "Add to SFX lane at playhead"))
+                                                             : "Add to SFX lane at playhead")) {
                                         send_audio_op(kAnimAudioDropSound, double(r.id), playhead_s,
                                                       bus_code);
+                                        hit_btn = true;
+                                    }
                                 } else if (!show_quotes && sb.hero_idx == 0) {
                                     const float hw =
                                         k::TextWidth(r.hero_name.c_str(), k::Role::Small) * scale;
@@ -7585,8 +7603,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                         ImVec2(rmax.x - 10 * scale - hw, cy - 7 * scale), 14,
                                         t::U32(t::text_dim));
                                 }
-                                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) &&
-                                    !measuring)
+                                if (row_dbl && !hit_btn && !measuring)
                                     send_audio_op(kAnimAudioDropSound, double(r.id), playhead_s,
                                                   bus_code);
                                 ImGui::PopID();

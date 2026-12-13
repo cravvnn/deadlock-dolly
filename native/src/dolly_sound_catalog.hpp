@@ -104,11 +104,12 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
         return false;
     if (!line.empty() && line.back() == '\r')
         line.pop_back();
-    const bool is_v2 = (line.rfind("DLYVSIDX\t2\t", 0) == 0);
-    const bool is_v1 = (line.rfind("DLYVSIDX\t1\t", 0) == 0);
-    if (!is_v2 && !is_v1)
+    // Require format 3 (populated offline VO transcripts) so stale v1/v2 caches
+    // automatically trigger a fast background rescan from Python.
+    const bool is_v3 = (line.rfind("DLYVSIDX\t3\t", 0) == 0);
+    if (!is_v3)
         return false;
-    const int expected_cols = is_v2 ? 9 : 8;
+    const int expected_cols = 9;
 
     Catalog fresh;
     fresh.loaded = true;
@@ -158,10 +159,8 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
         row.name = std::string(cols[6]);
         row.name_lower = to_lower_ascii(row.name);
         row.hero_lower = to_lower_ascii(row.hero_name);
-        if (is_v2) {
-            row.transcript = std::string(cols[8]);
-            row.transcript_lower = to_lower_ascii(row.transcript);
-        }
+        row.transcript = std::string(cols[8]);
+        row.transcript_lower = to_lower_ascii(row.transcript);
 
         if (!row.hero_lower.empty()) {
             auto it = hero_by_lower.find(row.hero_lower);
@@ -187,10 +186,12 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
     }
 
     // Stitch conversations identically to dolly/vpk_sounds.py::_build_chains
+    // Keep every chain (including single-turn) in fresh.conversations so chain.index
+    // matches Python's catalog.conversations[convo_idx] 1-to-1.
     fresh.conversations.reserve(groups.size());
     for (auto& kv : groups) {
         auto& indices = kv.second;
-        if (indices.size() < 2)
+        if (indices.empty())
             continue;
         std::sort(indices.begin(), indices.end(), [&](int a, int b) {
             const auto& ra = fresh.rows[a];
@@ -260,16 +261,18 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
               [](const ConversationChain& a, const ConversationChain& b) {
                   if (a.title_lower != b.title_lower)
                       return a.title_lower < b.title_lower;
-                  return a.chain_id < b.chain_id;
+                  return to_lower_ascii(a.chain_id) < to_lower_ascii(b.chain_id);
               });
     for (int i = 0; i < int(fresh.conversations.size()); ++i)
         fresh.conversations[i].index = i;
 
     // Build Character -> Partner Character -> Convo hierarchy (O(1) per-frame browse).
+    // Only multi-turn chains (2+ lines) populate the Conversation browser tree while
+    // chain.index stays aligned with Python's full catalog.conversations list.
     std::unordered_map<std::string, std::size_t> hero_group_idx;
     for (int ci = 0; ci < int(fresh.conversations.size()); ++ci) {
         const auto& c = fresh.conversations[ci];
-        if (c.hero_names.empty())
+        if (c.hero_names.empty() || c.row_indices.size() < 2)
             continue;
         for (std::size_t hi = 0; hi < c.hero_names.size(); ++hi) {
             const std::string& hname = c.hero_names[hi];

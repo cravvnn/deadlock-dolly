@@ -1123,6 +1123,11 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
             with external_program_environment() as environment:
                 environment = dict(os.environ if environment is None else environment)
                 environment.update(settings["environment"])
+                # Direct deadlock.exe launches outside Steam's launcher need
+                # SteamAppId/SteamGameId so client.dll's SteamAPI handshake in
+                # ProcessServerInfo never drops with "Steam needs to be running".
+                environment.setdefault("SteamAppId", STEAM_APP_ID)
+                environment.setdefault("SteamGameId", STEAM_APP_ID)
                 # Dolly owns the one graphics callback for its optional manual
                 # ReShade runtime. Never install a second automatic DXGI hook.
                 # This environment belongs only to the launched development game.

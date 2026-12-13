@@ -67,6 +67,10 @@ class ResolveParticipantTests(unittest.TestCase):
         self.assertNotIsInstance(error, ReplayPlayerUnavailable)
         self.assertIn('controller changed', str(error))
 
+    def test_follow_target_client_pin_matches_reviewed_replay_camera_build(self):
+        from dolly import follow_target, replay_camera
+        self.assertEqual(follow_target.REVIEWED_CLIENT_SHA256, replay_camera.CLIENT_SHA256)
+
 
 if __name__ == '__main__':
     unittest.main()

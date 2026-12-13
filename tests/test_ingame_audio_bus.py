@@ -159,6 +159,47 @@ class TestAnimBusDispatchAndPublication(unittest.TestCase):
             self.assertEqual(len(peaks), 16)
             self.assertGreater(max(peaks), 0.5)
 
+    def test_multibus_playback_plays_voice_clips_without_music_and_respects_mute(self):
+        with tempfile.TemporaryDirectory() as td:
+            wav = _write_test_wav(Path(td) / "vo_line.wav", freq=440.0, duration_s=0.4)
+            track = anim_audio.add_clip(None, str(wav), bus="voice", start_s=0.25, duration_s=0.4, name="Abrams 01")
+            pcm, rate, ch = anim_audio.mix_track_playback(track)
+            self.assertEqual(rate, anim_audio.PLAYBACK_TARGET_RATE)
+            self.assertEqual(ch, 2)
+            # Silence before 0.25 s, audible tone after 0.25 s.
+            self.assertEqual(max(abs(s) for s in pcm[:int(0.2 * rate) * 2]), 0)
+            self.assertGreater(max(abs(s) for s in pcm[int(0.3 * rate) * 2:]), 1000)
+
+            # Dispatching Op 9 (playback) starts the player even with no primary Music track.
+            written = []
+            class FakeOutput:
+                def write(self, data, loops=1):
+                    written.append(len(data))
+                def close(self):
+                    pass
+            app = self._fake_app(track)
+            app._anim_audio_player = anim_audio.AnimAudioPlayer(output_factory=lambda _r, _c=1: FakeOutput())
+            editor_dispatch._anim_audio_playback(app, (editor_dispatch.ANIM_AUDIO_PLAYBACK, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+            self.assertTrue(app._anim_audio_player.playing)
+            self.assertTrue(any(n > 0 for n in written))
+
+            # Muting Voice bus yields an empty mix and stops playback cleanly,
+            # and unmuting while still playing resumes via _anim_audio_commit.
+            muted_track = anim_audio.toggle_bus_mute(track, "voice", True)
+            pcm_muted, _, _ = anim_audio.mix_track_playback(muted_track)
+            self.assertEqual(len(pcm_muted), 0)
+            editor_dispatch._scene_anim_audio(
+                app, {"value": 0.0, "pose": [editor_dispatch.ANIM_AUDIO_TOGGLE_BUS_MUTE, 1.0, 0, 0, 0, 0, 0]},
+                lambda: None,
+            )
+            self.assertFalse(app._anim_audio_player.playing)
+            editor_dispatch._scene_anim_audio(
+                app, {"value": 0.0, "pose": [editor_dispatch.ANIM_AUDIO_TOGGLE_BUS_MUTE, 1.0, 0, 0, 0, 0, 0]},
+                lambda: None,
+            )
+            self.assertTrue(app._anim_audio_player.playing)
+            app._anim_audio_player.close()
+
 
 if __name__ == "__main__":
     unittest.main()

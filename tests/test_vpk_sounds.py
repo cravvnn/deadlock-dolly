@@ -105,8 +105,10 @@ class VpkSoundCatalogTests(unittest.TestCase):
             loc = citadel / "resource" / "localization" / "citadel_generated_vo"
             loc.mkdir(parents=True)
             (loc / "citadel_generated_vo_english.txt").write_text(
-                '"lang"\n{\n  "Language" "English"\n  "Tokens"\n  {\n'
-                '    "atlas_match_start_atlas_bebop_convo01_01" "You\'re Mikhail\'s son, right?"\n'
+                '\ufeff"lang"\n{\n  "Language" "English"\n  "Tokens"\n  {\n'
+                '    "atlas_match_start_atlas_bebop_convo01_01_hero_zipline_3d" "You\'re Mikhail\'s son, right?"\n'
+                '    "atlas_ally_astro_bounce_pad_01_hero_3d" "Let\'s go!"\n'
+                '    "patron_female_ally_atlas_start_01_announcer" "Detective Abrams..."\n'
                 '  }\n}\n',
                 encoding="utf-8",
             )
@@ -114,9 +116,22 @@ class VpkSoundCatalogTests(unittest.TestCase):
             fake_vpk.write_bytes(b"")
             transcripts = vs.load_vo_transcripts(fake_vpk)
             self.assertEqual(
+                vs._lookup_transcript(transcripts, "atlas_match_start_atlas_bebop_convo01_01"),
+                "You're Mikhail's son, right?",
+            )
+            self.assertEqual(
                 vs._lookup_transcript(transcripts, "atlas_match_start_atlas_bebop_convo01_01_hero_zipline_3d"),
                 "You're Mikhail's son, right?",
             )
+            self.assertEqual(
+                vs._lookup_transcript(transcripts, "atlas_ally_astro_bounce_pad_01"),
+                "Let's go!",
+            )
+            self.assertEqual(
+                vs._lookup_transcript(transcripts, "patron_female_ally_atlas_start_01"),
+                "Detective Abrams...",
+            )
+            self.assertEqual(vs.hero_label("mokrill"), "Mo & Krill")
             row = vs.SoundRow(
                 id=0, category="Voicelines", hero_key="atlas", hero_name="Abrams",
                 convo_id="match_start_atlas_bebop_convo01", convo_turn=1,

@@ -2688,7 +2688,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                pose_override) {
         return false;
     }
-    if (action == EditorAction::SeekReplayTick && (!state.ready || !state.paused || state.busy || state.playing || state.attach_preview || !valid_lite_seek_tick(value)))return false;
+    if (action == EditorAction::SeekReplayTick && (!state.ready || state.busy || state.playing || state.attach_preview || !valid_lite_seek_tick(value)))return false;
     if (action == EditorAction::SaveShot && (value != 0 || state.busy || state.playing))return false;
     if (action == EditorAction::SetFraming) {
         // The pose override carries the wheel scale factor (Python owns the
