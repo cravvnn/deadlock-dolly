@@ -318,6 +318,78 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         self.assertGreaterEqual(len(app.bridge.calls), 4)
         self.assertEqual(editor_wire.LAST_ACTION, 256)
 
+    def test_shader_curve_named_pin_and_single_key_ops(self):
+        from dolly import editor_dispatch, wave2_wire
+
+        class _Bridge:
+            def __init__(self):
+                self.curves = []
+
+            def configure_wave2_shader_curves(self, curves):
+                self.curves = list(curves)
+
+        class _App:
+            def __init__(self):
+                self.bridge = _Bridge()
+                self._wave2_shader_curves = []
+
+        app = _App()
+        pub = lambda: None
+
+        # Pack arbitrary ReShade uniform name "ApertureFNumber" across pose[1..6] (5 bytes/double).
+        name = b"ApertureFNumber"
+        pose = [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for slot in range(6):
+            chunk = 0
+            for b in range(5):
+                idx = slot * 5 + b
+                if idx < len(name):
+                    chunk |= name[idx] << (b * 8)
+            pose[1 + slot] = float(chunk)
+
+        # 1. Pin arbitrary named uniform with live value 2.80.
+        editor_dispatch.dispatch(
+            app, {"action": "set_shader_curve", "value": 2.80, "pose": pose}, app.bridge, publish=pub
+        )
+        self.assertEqual(len(app._wave2_shader_curves), 1)
+        self.assertEqual(app._wave2_shader_curves[0]["uniform_name"], "ApertureFNumber")
+        self.assertAlmostEqual(app._wave2_shader_curves[0]["base_value"], 2.80, places=2)
+        self.assertEqual(app._wave2_shader_curves[0]["keys"], [])
+
+        # 2. Adjust constant value (op 5) without dropping an unwanted keyframe.
+        editor_dispatch.dispatch(
+            app, {"action": "set_shader_curve", "value": 0.0, "pose": [5.0, 3.20, 0, 0, 0, 0, 0]}, app.bridge, publish=pub
+        )
+        self.assertAlmostEqual(app._wave2_shader_curves[0]["base_value"], 3.20, places=2)
+        self.assertEqual(app._wave2_shader_curves[0]["keys"], [])
+
+        # 3. Key at t = 0.0 s (2.80) and t = 4.0 s (5.60), then verify midpoint interpolation via pack/unpack.
+        editor_dispatch.dispatch(
+            app, {"action": "set_shader_curve", "value": 0.0, "pose": [1.0, 0.0, 2.80, 0, 0, 0, 0]}, app.bridge, publish=pub
+        )
+        editor_dispatch.dispatch(
+            app, {"action": "set_shader_curve", "value": 0.0, "pose": [1.0, 4.0, 5.60, 0, 0, 0, 0]}, app.bridge, publish=pub
+        )
+        self.assertEqual(len(app._wave2_shader_curves[0]["keys"]), 2)
+        raw = wave2_wire.pack_shader_curves(app._wave2_shader_curves, sequence=2)
+        unpacked = wave2_wire.unpack_shader_curves(raw)
+        self.assertEqual(unpacked[0]["uniform_name"], "ApertureFNumber")
+        self.assertEqual(len(unpacked[0]["keys"]), 2)
+
+        # 4. Delete ONLY the key at t = 4.0 s (op 3); t = 0.0 s key stays intact and uniform stays pinned.
+        editor_dispatch.dispatch(
+            app, {"action": "set_shader_curve", "value": 0.0, "pose": [3.0, 4.0, 0, 0, 0, 0, 0]}, app.bridge, publish=pub
+        )
+        self.assertEqual(len(app._wave2_shader_curves), 1)
+        self.assertEqual(len(app._wave2_shader_curves[0]["keys"]), 1)
+        self.assertAlmostEqual(app._wave2_shader_curves[0]["keys"][0][0], 0.0, places=2)
+
+        # 5. Unpin uniform (op 2).
+        editor_dispatch.dispatch(
+            app, {"action": "set_shader_curve", "value": 0.0, "pose": [2.0, 0, 0, 0, 0, 0, 0]}, app.bridge, publish=pub
+        )
+        self.assertEqual(len(app._wave2_shader_curves), 0)
+
     def test_studio_tools_page_and_trimmed_file_menu(self):
         import tkinter as tk
         from dolly.ui import studio_tools_page
@@ -330,7 +402,7 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         self.assertLessEqual(menu_block.count("file_menu.add_command("), 10)
         self.assertIn('("Tools", "tools", self.tools_tab)', gui_src)
 
-        # Instantiate StudioToolsPage in a hidden Tk root and verify all 4 Kara cards & refresh hooks.
+        # Instantiate StudioToolsPage in a hidden Tk root and verify all 3 segmented modes & details.
         root = tk.Tk()
         root.withdraw()
         try:
@@ -355,18 +427,22 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
                 ],
                 recall_render_take=noop,
                 reveal_render_take=noop,
-                export_diagnostics=noop,
-                check_dof=noop,
-                refresh_previews=noop,
-                recover_game_config=noop,
             )
             page = studio_tools_page.StudioToolsPage(root, actions)
+            self.assertEqual(page.mode(), studio_tools_page.MODE_CATALOG)
             page.refresh_moments()
             page.refresh_history()
             self.assertEqual(page.moment_list.size(), 1)
             self.assertEqual(page.history_list.size(), 1)
             self.assertIn("Haze", page.moment_list.get(0))
+            self.assertIn("match_101.dem", page.moment_sel_demo.get())
             self.assertIn("haze_edit.mp4", page.history_list.get(0))
+
+            page.set_mode(studio_tools_page.MODE_STAGE)
+            self.assertEqual(page.mode(), studio_tools_page.MODE_STAGE)
+            page.set_mode(studio_tools_page.MODE_HISTORY)
+            self.assertEqual(page.mode(), studio_tools_page.MODE_HISTORY)
+            self.assertIn("haze_edit.mp4", page.history_sel_file.get())
         finally:
             root.destroy()
 

@@ -361,6 +361,8 @@ def build_settings(app):
         select_reshade_runtime=app._select_reshade_runtime,
         toggle_log=app._toggle_log,
         show_reshade_keybinds=lambda: app._show_keybinds("reshade"),
+        check_dof=getattr(app, "_check_dof", None),
+        refresh_previews=getattr(app, "_refresh_character_previews", None),
     )
     view = SettingsPage(app.settings_tab, state, commands, root=app.root, on_error=app._error)
     app.settings_view = view

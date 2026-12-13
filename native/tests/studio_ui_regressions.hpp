@@ -1146,8 +1146,10 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
             panel.set_studio_deck_page(0, 0);
             settle(8);
 
-            // (ii) Look -> Post-FX (subpage 2) with balanced columns, God rays + packed Shader curves picker
+            // (ii) Look -> Post-FX (subpage 2, clean & balanced) and Look -> Shaders (subpage 3, inline catalog + keyframing)
             const auto saved_cat = dolly::reshade_uniform_catalog();
+            const double saved_ph = snapshot.playhead;
+            const double saved_dur = snapshot.duration;
             {
                 static constexpr struct {
                     const char* u;
@@ -1180,10 +1182,35 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
                 }
                 dolly::reshade_set_uniform_catalog_for_test(std::move(sample_cat));
             }
+            // Populate realistic multi-key curves: Exposure has keys at 0.0 s and 4.0 s (between keys at 1.5 s);
+            // BloomIntensity has keys at 1.5 s and 5.0 s (directly ON key at 1.5 s).
+            snapshot.playhead = 1.50;
+            snapshot.duration = 6.0;
+            {
+                auto sc_ptr = std::make_shared<::wave2::ShaderCurvesWire>();
+                auto& sc_demo = *sc_ptr;
+                sc_demo.count = 2;
+                std::snprintf(sc_demo.curves[0].uniform_name, sizeof(sc_demo.curves[0].uniform_name),
+                              "%s", "Exposure");
+                sc_demo.curves[0].key_count = 2;
+                sc_demo.curves[0].base_value = 0.55f;
+                sc_demo.curves[0].key_times[0] = 0.0f;
+                sc_demo.curves[0].key_values[0] = 0.20f;
+                sc_demo.curves[0].key_times[1] = 4.0f;
+                sc_demo.curves[0].key_values[1] = 1.00f;
+
+                std::snprintf(sc_demo.curves[1].uniform_name, sizeof(sc_demo.curves[1].uniform_name),
+                              "%s", "BloomIntensity");
+                sc_demo.curves[1].key_count = 2;
+                sc_demo.curves[1].base_value = 0.42f;
+                sc_demo.curves[1].key_times[0] = 1.5f;
+                sc_demo.curves[1].key_values[0] = 0.42f;
+                sc_demo.curves[1].key_times[1] = 5.0f;
+                sc_demo.curves[1].key_values[1] = 0.95f;
+                dolly::wave2_shader_curves_stub = sc_ptr;
+            }
             panel.set_studio_drawer_tab(3);
             panel.set_studio_deck_page(3, 2);
-            settle(20);
-            activate_in("##studio-up-scroll3-2", "Shader curves##pfx-shc-disc");
             settle(20);
             capture("studio_wave2_postfx_godrays_shcurves");
             {
@@ -1192,15 +1219,78 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
                 require(gr_act && gr_act->value == 0.0,
                         "Studio Wave 2: God rays checkbox did not send SetWave2PostFx (251)");
             }
-            activate_in("##studio-up-scroll3-2", "+ Pin ReShade uniform (14)...##shc-pick");
-            settle(16);
+
+            // Switch to Look -> Shaders (sub-tab 3): inline 2-column catalog + keyframed curves (ZERO popup).
+            panel.set_studio_deck_page(3, 3);
+            settle(20);
+            require(find("##shc-uniform-picker") == nullptr,
+                    "Studio Wave 2: legacy floating ReShade popup must not exist");
             capture("studio_wave2_shader_curves_packed");
-            io.AddKeyEvent(ImGuiKey_Escape, true);
-            frame();
-            io.AddKeyEvent(ImGuiKey_Escape, false);
-            frame();
-            settle(6);
-            activate_in("##studio-up-scroll3-2", "Shader curves##pfx-shc-disc");
+
+            // Interactive keyframing UX checks:
+            // 1. Clicking an unpinned discovered uniform ("ApertureFNumber", row 8) packs exact name via op 4.
+            {
+                const auto acts = activate_in("##shc-inline-catalog", "##shc-cat-row-8");
+                const auto* pin = find_act(acts, dolly::EditorAction::SetShaderCurve);
+                require(pin && std::fabs(pin->pose[0] - 4.0) < 0.01 &&
+                            std::fabs(pin->value - 2.80) < 0.05,
+                        "Studio Wave 2: inline catalog click did not send op 4 pin with live value");
+                std::string decoded;
+                for (int sl = 0; sl < 6; ++sl) {
+                    const auto chunk = std::uint64_t(std::llround(pin->pose[1 + sl]));
+                    bool stop = false;
+                    for (int b = 0; b < 5; ++b) {
+                        const char ch = char((chunk >> (b * 8)) & 0xFFu);
+                        if (!ch) {
+                            stop = true;
+                            break;
+                        }
+                        decoded.push_back(ch);
+                    }
+                    if (stop)
+                        break;
+                }
+                require(decoded == "ApertureFNumber",
+                        "Studio Wave 2: op 4 packed uniform name mismatch");
+            }
+            // 2. Clicking hollow diamond on Exposure (playhead 1.5 s is between keys 0.0 s & 4.0 s) ADDS key (op 1).
+            {
+                const auto acts = activate_in("##studio-up-scroll3-3", "##shc-key-0");
+                const auto* ka = find_act(acts, dolly::EditorAction::SetShaderCurve);
+                require(ka && std::fabs(ka->pose[0] - 1.0) < 0.01 &&
+                            std::fabs(ka->value - 0.0) < 0.01 && std::fabs(ka->pose[1] - 1.50) < 0.02,
+                        "Studio Wave 2: hollow key diamond did not add key (op 1) at current playhead");
+            }
+            // 3. Clicking filled diamond on BloomIntensity (playhead 1.5 s IS on key 1.5 s) REMOVES ONLY that key (op 3).
+            {
+                const auto acts = activate_in("##studio-up-scroll3-3", "##shc-key-1");
+                const auto* kd = find_act(acts, dolly::EditorAction::SetShaderCurve);
+                require(kd && std::fabs(kd->pose[0] - 3.0) < 0.01 &&
+                            std::fabs(kd->value - 1.0) < 0.01 && std::fabs(kd->pose[1] - 1.50) < 0.02,
+                        "Studio Wave 2: filled key diamond did not delete single key (op 3)");
+            }
+            // 4. Prev key / Next key Kara buttons jump to 0.0 s and 4.0 s via SeekShot.
+            {
+                const auto acts_prev = activate_in("##studio-up-scroll3-3", "Prev key##shc-prev-key");
+                const auto* sp = find_act(acts_prev, dolly::EditorAction::SeekShot);
+                require(sp && std::fabs(sp->value - 0.0) < 0.02,
+                        "Studio Wave 2: Prev key button did not SeekShot to 0.0 s");
+                const auto acts_next = activate_in("##studio-up-scroll3-3", "Next key##shc-next-key");
+                const auto* sn = find_act(acts_next, dolly::EditorAction::SeekShot);
+                require(sn && std::fabs(sn->value - 4.0) < 0.02,
+                        "Studio Wave 2: Next key button did not SeekShot to 4.0 s");
+            }
+            // 5. Clicking quiet x unpins BloomIntensity (op 2).
+            {
+                const auto acts = activate_in("##studio-up-scroll3-3", "##shc-del-1");
+                const auto* del = find_act(acts, dolly::EditorAction::SetShaderCurve);
+                require(del && std::fabs(del->pose[0] - 2.0) < 0.01 &&
+                            std::fabs(del->value - 1.0) < 0.01,
+                        "Studio Wave 2: unpin x button did not send op 2");
+            }
+
+            snapshot.playhead = saved_ph;
+            snapshot.duration = saved_dur;
             dolly::reshade_set_uniform_catalog_for_test(saved_cat);
             panel.set_studio_drawer_tab(-1);
             panel.set_studio_deck_page(3, 0);

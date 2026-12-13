@@ -101,6 +101,8 @@ class SettingsActions:
     select_reshade_runtime: Callable[..., object]
     toggle_log: Callable[..., object]
     show_reshade_keybinds: Callable[..., object]
+    check_dof: Callable[..., object] | None = None
+    refresh_previews: Callable[..., object] | None = None
 
 
 class SettingsPage:
@@ -127,9 +129,16 @@ class SettingsPage:
 
         # Always open (it was a closed disclosure); one button per row, as the frame draws it.
         tools = self.tools_card = page.add_card("Troubleshooting & Recovery")
-        for text, command in (("Startup controls...", commands.open_advanced_startup),
-                              ("Recover configuration...", commands.recover_game_config),
-                              ("Export diagnostics", commands.diagnostics)):
+        trouble_buttons = [
+            ("Startup controls...", commands.open_advanced_startup),
+            ("Recover configuration...", commands.recover_game_config),
+            ("Export diagnostics", commands.diagnostics),
+        ]
+        if commands.check_dof is not None:
+            trouble_buttons.append(("Check Native DOF support", commands.check_dof))
+        if commands.refresh_previews is not None:
+            trouble_buttons.append(("Refresh 3D character previews", commands.refresh_previews))
+        for text, command in trouble_buttons:
             self._buttons(tools, ((text, command),))
         row = tools.row(height=18)
         self.show_log_checkbox = row.widget(ttk.Checkbutton(

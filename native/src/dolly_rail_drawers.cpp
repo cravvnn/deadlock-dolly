@@ -5650,20 +5650,15 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
                 send_w2p(1, double(w2p.god_rays_intensity), double(w2p.god_rays_decay), double(tint));
         }
     }
-    // XG-L3-03: Keyframable ReShade Uniform Curves ("Shader Curves") with searchable Kara uniform picker.
-    {
+    // Classic Rail compact inline Shader Curves summary (no floating popup).
+    // Unified Studio gives Shader Curves its own dedicated 2-column Look > Shaders sub-tab.
+    if (!two_columns) {
         const auto sc = editor_wave2_shader_curves();
         const unsigned sc_count =
             sc ? (std::min)(unsigned(sc->count), unsigned(wave2::kMaxShaderCurves)) : 0u;
-        const auto catalog = reshade_uniform_catalog();
-        char sc_badge[48];
-        if (sc_count > 0 && !catalog.empty())
-            std::snprintf(sc_badge, sizeof(sc_badge), "%u pinned \xC2\xB7 %u live", sc_count,
-                          unsigned(catalog.size()));
-        else if (sc_count > 0)
+        char sc_badge[32];
+        if (sc_count > 0)
             std::snprintf(sc_badge, sizeof(sc_badge), "%u pinned", sc_count);
-        else if (!catalog.empty())
-            std::snprintf(sc_badge, sizeof(sc_badge), "%u live", unsigned(catalog.size()));
         else
             std::snprintf(sc_badge, sizeof(sc_badge), "Off");
         k::VGap(kPostFxGap + 2);
@@ -5675,20 +5670,38 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
         k::EndRow();
         if (d.shader_curves_open) {
             const double cur_t = double(s.playhead);
+            if (sc_count == 0) {
+                k::VGap(6);
+                k::Notice("Switch to Unified Studio > Look > Shaders to browse and pin ReShade uniforms.");
+            }
             for (unsigned ci = 0; ci < sc_count; ++ci) {
                 const auto& c = sc->curves[ci];
                 float val = wave2::evaluate_shader_curve(c, cur_t);
+                bool on_key = false;
+                for (unsigned kidx = 0; kidx < c.key_count && kidx < wave2::kMaxShaderCurveKeys; ++kidx) {
+                    if (std::fabs(double(c.key_times[kidx]) - cur_t) <= 0.05) {
+                        on_key = true;
+                        break;
+                    }
+                }
+                const float lo = (val < -2.f) ? std::floor(val * 1.5f) : -2.f;
+                const float hi = (val > 4.f) ? std::ceil(val * 2.0f) : 4.f;
                 k::VGap(6);
                 k::BeginColumns(6, (std::max)(40.0f, k::Avail() - 36.0f));
                 char sid[64];
-                std::snprintf(sid, sizeof(sid), "%.16s###shc-val-%u",
+                std::snprintf(sid, sizeof(sid), "%.16s###shc-rail-val-%u",
                               c.uniform_name[0] ? c.uniform_name : "Uniform", ci);
-                const auto ev = f::SliderLine(sid, &val, -2.f, 4.f, "%.2f", 84, 0);
+                const auto ev = f::SliderLine(sid, &val, lo, hi, "%.2f", 84, 0);
                 if (ev.released && !d.measuring) {
                     CameraPose kp{};
-                    kp[0] = 1.0;
-                    kp[1] = cur_t;
-                    kp[2] = double(val);
+                    if (c.key_count > 0) {
+                        kp[0] = 1.0;
+                        kp[1] = cur_t;
+                        kp[2] = double(val);
+                    } else {
+                        kp[0] = 5.0;
+                        kp[1] = double(val);
+                    }
                     d.send(EditorAction::SetShaderCurve, double(ci), &kp);
                 }
                 k::NextColumn();
@@ -5698,7 +5711,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
                     const ImRect cell = k::Place(14, 18);
                     ImGui::SetCursorScreenPos(cell.Min);
                     char kid[32];
-                    std::snprintf(kid, sizeof(kid), "##shc-key-%u", ci);
+                    std::snprintf(kid, sizeof(kid), "##shc-rail-key-%u", ci);
                     const ImGuiID gid = ImGui::GetID(kid);
                     ImGui::ItemAdd(cell, gid);
                     bool hov = false, held = false;
@@ -5708,18 +5721,19 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
                     const float r = (hov ? 6.5f : 6.0f) * sc_s;
                     const ImVec2 pts[4]{ImVec2(cc.x, cc.y - r), ImVec2(cc.x + r, cc.y),
                                         ImVec2(cc.x, cc.y + r), ImVec2(cc.x - r, cc.y)};
-                    if (c.key_count > 0)
+                    if (on_key)
                         dl->AddConvexPolyFilled(pts, 4, t::U32(t::accent_default));
                     else
                         dl->AddPolyline(pts, 4, t::U32(hov ? t::text_muted : t::text_dim),
                                         ImDrawFlags_Closed, 1.2f * sc_s);
                     if (hov) {
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        k::ShowTooltip("Key this ReShade uniform on the timeline at the current playhead.");
+                        k::ShowTooltip(on_key ? "Remove key at current playhead."
+                                              : "Add key at current playhead.");
                     }
                     if (pressed) {
                         CameraPose kp{};
-                        kp[0] = 1.0;
+                        kp[0] = on_key ? 3.0 : 1.0;
                         kp[1] = cur_t;
                         kp[2] = double(val);
                         d.send(EditorAction::SetShaderCurve, double(ci), &kp);
@@ -5729,7 +5743,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
                     const ImRect xcell = k::Place(14, 18);
                     ImGui::SetCursorScreenPos(xcell.Min);
                     char xid[32];
-                    std::snprintf(xid, sizeof(xid), "##shc-del-%u", ci);
+                    std::snprintf(xid, sizeof(xid), "##shc-rail-del-%u", ci);
                     const ImGuiID xgid = ImGui::GetID(xid);
                     ImGui::ItemAdd(xcell, xgid);
                     bool xhov = false, xheld = false;
@@ -5753,141 +5767,6 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
                 k::EndRow();
                 k::EndColumns();
             }
-            k::VGap(8);
-            k::BeginRow(28, 6);
-            char pick_lbl[64];
-            if (!catalog.empty())
-                std::snprintf(pick_lbl, sizeof(pick_lbl), "+ Pin ReShade uniform (%u)...##shc-pick",
-                              unsigned(catalog.size()));
-            else
-                std::snprintf(pick_lbl, sizeof(pick_lbl), "+ Pin ReShade uniform...##shc-pick");
-            const bool open_pick = k::Button(pick_lbl, 0.0f, k::Btn::Secondary, locked);
-            const ImRect pick_btn(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-            k::ItemTooltip("Browse and search every float uniform from your active ReShade effects.");
-            k::EndRow();
-            if (open_pick && !d.measuring)
-                ImGui::OpenPopup("##shc-uniform-picker");
-
-            // Kara searchable uniform picker popup (mirrors Pick bone / Pose Library popup style).
-            const float scale = k::Scale();
-            constexpr float kPopW = 324.0f;
-            const float max_h = 330.0f * scale;
-            place_kara_popup(pick_btn, kPopW * scale, max_h, scale);
-            ImGui::SetNextWindowSizeConstraints(ImVec2(kPopW * scale, 0), ImVec2(kPopW * scale, max_h));
-            push_kara_popup_style(scale);
-            if (ImGui::BeginPopup("##shc-uniform-picker")) {
-                ImGui::SetWindowFontScale(
-                    k::ExactWindowFontScale(k::fonts::Get(k::Role::Body), 12.0f * scale));
-                clamp_kara_popup(scale);
-                const float inner = (kPopW - 20.0f) * scale;
-                ImGui::PushFont(k::fonts::Get(k::Role::Title));
-                ImGui::TextUnformatted("Pick ReShade uniform");
-                ImGui::PopFont();
-                ImGui::SameLine();
-                char sub[48];
-                std::snprintf(sub, sizeof(sub), "%u active",
-                              unsigned(catalog.empty() ? 3u : catalog.size()));
-                ImGui::TextColored(t::text_dim, "%s", sub);
-                ImGui::Dummy(ImVec2(1, 4 * scale));
-                ImGui::SetNextItemWidth(inner);
-                ImGui::InputTextWithHint("##shc-search", "Search uniforms or .fx shaders...",
-                                         d.shader_curve_search, sizeof(d.shader_curve_search));
-                ImGui::Dummy(ImVec2(1, 4 * scale));
-                static constexpr const char* kCatLabels[4]{"All", "Color", "Bloom", "DOF"};
-                const float pw = std::floor((inner - 12.0f * scale) * 0.25f);
-                for (int ci = 0; ci < 4; ++ci) {
-                    if (ci > 0)
-                        ImGui::SameLine(0.0f, 4.0f * scale);
-                    const bool active_cat = (d.shader_curve_cat == ci);
-                    ImGui::PushStyleColor(ImGuiCol_Button, active_cat ? t::accent_default : t::bg_surface);
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active_cat ? t::accent_hover : t::bg_field);
-                    ImGui::PushStyleColor(ImGuiCol_Text, active_cat ? t::text_on_accent : t::text_muted);
-                    char cid[32];
-                    std::snprintf(cid, sizeof(cid), "%s##shc-cat-%d", kCatLabels[ci], ci);
-                    if (ImGui::Button(cid, ImVec2(pw, 22.0f * scale)))
-                        d.shader_curve_cat = ci;
-                    ImGui::PopStyleColor(3);
-                }
-                ImGui::Dummy(ImVec2(1, 4 * scale));
-                auto matches_filter = [&](const char* uname, const char* ename) {
-                    auto icontains = [](const char* hay, const char* needle) {
-                        if (!needle || !needle[0])
-                            return true;
-                        for (const char* p = hay; *p; ++p) {
-                            const char *a = p, *b = needle;
-                            while (*a && *b && std::tolower(unsigned char(*a)) == std::tolower(unsigned char(*b))) {
-                                ++a;
-                                ++b;
-                            }
-                            if (!*b)
-                                return true;
-                        }
-                        return false;
-                    };
-                    if (d.shader_curve_cat == 1 && !icontains(ename, "color") && !icontains(ename, "tint") &&
-                        !icontains(ename, "hdr") && !icontains(uname, "exp"))
-                        return false;
-                    if (d.shader_curve_cat == 2 && !icontains(ename, "bloom") && !icontains(uname, "bloom"))
-                        return false;
-                    if (d.shader_curve_cat == 3 && !icontains(ename, "dof") && !icontains(uname, "focal") &&
-                        !icontains(uname, "aperture") && !icontains(uname, "blur"))
-                        return false;
-                    if (d.shader_curve_search[0] &&
-                        !icontains(uname, d.shader_curve_search) && !icontains(ename, d.shader_curve_search))
-                        return false;
-                    return true;
-                };
-                std::vector<ReShadeUniformInfo> rows = catalog;
-                if (rows.empty()) {
-                    static constexpr struct {
-                        const char* u;
-                        const char* e;
-                        float v;
-                    } kFallback[3]{{"Exposure", "ColorGrading.fx", 0.50f},
-                                   {"BloomIntensity", "qUINT_bloom.fx", 0.35f},
-                                   {"DOF_Blur", "CinematicDOF.fx", 0.25f}};
-                    for (const auto& fb : kFallback) {
-                        ReShadeUniformInfo ri{};
-                        std::snprintf(ri.uniform_name, sizeof(ri.uniform_name), "%s", fb.u);
-                        std::snprintf(ri.effect_name, sizeof(ri.effect_name), "%s", fb.e);
-                        ri.current_value = fb.v;
-                        rows.push_back(ri);
-                    }
-                }
-                if (ImGui::BeginChild("##shc-uniform-list", ImVec2(inner, 204.0f * scale),
-                                      ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
-                    const float row_w = (std::max)(80.0f * scale, ImGui::GetContentRegionAvail().x);
-                    for (std::size_t ri = 0; ri < rows.size(); ++ri) {
-                        const auto& u = rows[ri];
-                        if (!matches_filter(u.uniform_name, u.effect_name))
-                            continue;
-                        char row_id[96];
-                        std::snprintf(row_id, sizeof(row_id), "%s##shc-row-%zu", u.uniform_name, ri);
-                        if (ImGui::Selectable(row_id, false, ImGuiSelectableFlags_None,
-                                              ImVec2(row_w, 24.0f * scale))) {
-                            CameraPose kp{};
-                            kp[0] = 0.0;
-                            kp[1] = double(ri % 3);
-                            kp[2] = double(u.current_value);
-                            d.send(EditorAction::SetShaderCurve, double(ri), &kp);
-                            ImGui::CloseCurrentPopup();
-                        }
-                        const ImVec2 rmin = ImGui::GetItemRectMin();
-                        const ImVec2 rmax = ImGui::GetItemRectMax();
-                        char right_txt[64];
-                        std::snprintf(right_txt, sizeof(right_txt), "%s \xC2\xB7 %.2f",
-                                      u.effect_name[0] ? u.effect_name : "ReShade", double(u.current_value));
-                        const ImVec2 tw = ImGui::CalcTextSize(right_txt);
-                        ImGui::GetWindowDrawList()->AddText(
-                            ImVec2(rmax.x - tw.x - 10.0f * scale,
-                                   rmin.y + (rmax.y - rmin.y - tw.y) * 0.5f),
-                            t::U32(t::text_dim), right_txt);
-                    }
-                }
-                ImGui::EndChild();
-                ImGui::EndPopup();
-            }
-            pop_kara_popup_style();
         }
     }
 
@@ -5977,6 +5856,432 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
     }
     if (two_columns)
         k::EndColumns();
+}
+
+// Pack up to 30 ASCII bytes of a ReShade uniform name across pose[1..6] (5 bytes per double,
+// exact inside IEEE-754's 53-bit integer mantissa) for SetShaderCurve op 4 (pin named uniform).
+void pack_shader_uniform_name(const char* name, CameraPose& kp) noexcept {
+    kp[0] = 4.0;
+    for (int slot = 0; slot < 6; ++slot) {
+        std::uint64_t chunk = 0;
+        for (int b = 0; b < 5; ++b) {
+            const int idx = slot * 5 + b;
+            unsigned char ch = 0;
+            if (name) {
+                // Stop scanning once NUL is reached so tail bytes stay zero.
+                bool ended = false;
+                for (int k = 0; k <= idx; ++k) {
+                    if (name[k] == '\0') {
+                        ended = true;
+                        break;
+                    }
+                }
+                if (!ended)
+                    ch = static_cast<unsigned char>(name[idx]);
+            }
+            chunk |= (std::uint64_t(ch) << (b * 8));
+        }
+        kp[1 + slot] = double(chunk);
+    }
+}
+
+// Unified Studio Look > Shaders (sub-tab 3): Kara-native 2-column ReShade catalog and flat
+// SliderLine keyframable curves directly on the glass drawer (zero pop-out windows or sub-cards).
+void draw_shader_curves_page(RailDesignState& d, const EditorSnapshot& s, bool locked) {
+    const auto sc = editor_wave2_shader_curves();
+    const unsigned sc_count =
+        sc ? (std::min)(unsigned(sc->count), unsigned(wave2::kMaxShaderCurves)) : 0u;
+    const auto catalog = reshade_uniform_catalog();
+    const float scale = k::Scale();
+
+    std::vector<ReShadeUniformInfo> rows = catalog;
+    const bool using_fallback = rows.empty();
+    if (using_fallback) {
+        static constexpr struct {
+            const char* u;
+            const char* e;
+            float v;
+        } kFallback[3]{{"Exposure", "ColorGrading.fx", 0.50f},
+                       {"BloomIntensity", "qUINT_bloom.fx", 0.35f},
+                       {"DOF_Blur", "CinematicDOF.fx", 0.25f}};
+        for (const auto& fb : kFallback) {
+            ReShadeUniformInfo ri{};
+            std::snprintf(ri.uniform_name, sizeof(ri.uniform_name), "%s", fb.u);
+            std::snprintf(ri.effect_name, sizeof(ri.effect_name), "%s", fb.e);
+            ri.current_value = fb.v;
+            ri.components = 1;
+            rows.push_back(ri);
+        }
+    }
+
+    auto find_pinned_index = [&](const char* uname) -> int {
+        if (!sc || !uname || !uname[0])
+            return -1;
+        for (unsigned i = 0; i < sc_count; ++i) {
+            if (std::strcmp(sc->curves[i].uniform_name, uname) == 0)
+                return int(i);
+        }
+        return -1;
+    };
+
+    k::BeginColumns(30);
+
+    // ---- Left column: Kara-native searchable ReShade uniform list (flat, borderless rows) ----
+    char cat_badge[32];
+    if (using_fallback)
+        std::snprintf(cat_badge, sizeof(cat_badge), "Presets");
+    else
+        std::snprintf(cat_badge, sizeof(cat_badge), "%u active", unsigned(rows.size()));
+    k::SectionTitle("ReShade uniforms",
+                    "Float uniforms from your active ReShade effects. Check a row to pin it on the right.",
+                    cat_badge);
+    k::VGap(12);
+    {
+        const float avail = k::Avail();
+        const ImRect sbox = k::Place(avail, 28);
+        ImGui::SetCursorScreenPos(sbox.Min);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, t::bg_field);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, t::bg_field);
+        ImGui::PushStyleColor(ImGuiCol_Border, t::border_soft);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f * scale, 6.0f * scale));
+        ImGui::SetNextItemWidth(avail * scale);
+        ImGui::InputTextWithHint("##shc-inline-search", "Search uniforms or .fx shaders...",
+                                 d.shader_curve_search, sizeof(d.shader_curve_search));
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(4);
+    }
+    k::VGap(8);
+    {
+        static constexpr const char* kCatLabels[4]{"All##shc-cat-0", "Color##shc-cat-1",
+                                                   "Bloom##shc-cat-2", "DOF##shc-cat-3"};
+        k::BeginRow(26, 4);
+        const float w = (k::Avail() - 12.0f) * 0.25f;
+        for (int ci = 0; ci < 4; ++ci) {
+            if (k::Tab(kCatLabels[ci], d.shader_curve_cat == ci, w))
+                d.shader_curve_cat = ci;
+        }
+        k::EndRow();
+    }
+    k::VGap(8);
+    {
+        auto icontains = [](const char* hay, const char* needle) {
+            if (!needle || !needle[0])
+                return true;
+            for (const char* p = hay; *p; ++p) {
+                const char *a = p, *b = needle;
+                while (*a && *b &&
+                       std::tolower(unsigned char(*a)) == std::tolower(unsigned char(*b))) {
+                    ++a;
+                    ++b;
+                }
+                if (!*b)
+                    return true;
+            }
+            return false;
+        };
+        auto matches_filter = [&](const char* uname, const char* ename) {
+            if (d.shader_curve_cat == 1 && !icontains(ename, "color") && !icontains(ename, "tint") &&
+                !icontains(ename, "hdr") && !icontains(uname, "exp"))
+                return false;
+            if (d.shader_curve_cat == 2 && !icontains(ename, "bloom") && !icontains(uname, "bloom"))
+                return false;
+            if (d.shader_curve_cat == 3 && !icontains(ename, "dof") && !icontains(uname, "focal") &&
+                !icontains(uname, "aperture") && !icontains(uname, "blur"))
+                return false;
+            if (d.shader_curve_search[0] &&
+                !icontains(uname, d.shader_curve_search) && !icontains(ename, d.shader_curve_search))
+                return false;
+            return true;
+        };
+
+        const float list_w = k::Avail();
+        const ImRect box = k::Place(list_w, 156);
+        ImGui::SetCursorScreenPos(box.Min);
+        if (ImGui::BeginChild("##shc-inline-catalog",
+                              ImVec2(list_w * scale, 156.0f * scale),
+                              ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
+            const float row_w = (std::max)(80.0f * scale, ImGui::GetContentRegionAvail().x - 4.0f * scale);
+            const float row_h = 26.0f * scale;
+            int shown = 0;
+            for (std::size_t ri = 0; ri < rows.size(); ++ri) {
+                const auto& u = rows[ri];
+                if (!matches_filter(u.uniform_name, u.effect_name))
+                    continue;
+                ++shown;
+                const int pinned_idx = find_pinned_index(u.uniform_name);
+                const bool is_pinned = pinned_idx >= 0;
+                const bool is_full = !is_pinned && sc_count >= wave2::kMaxShaderCurves;
+                const ImVec2 rpos = ImGui::GetCursorScreenPos();
+                const ImRect rr(rpos, ImVec2(rpos.x + row_w, rpos.y + row_h));
+                char row_id[48];
+                std::snprintf(row_id, sizeof(row_id), "##shc-cat-row-%zu", ri);
+                const ImGuiID rid = ImGui::GetID(row_id);
+                ImGui::ItemSize(rr.GetSize());
+                bool hov = false, held = false;
+                bool clicked = false;
+                if (ImGui::ItemAdd(rr, rid))
+                    clicked = !d.measuring && !locked && !is_full &&
+                              ImGui::ButtonBehavior(rr, rid, &hov, &held);
+                auto* dl = ImGui::GetWindowDrawList();
+                if (hov && !is_full) {
+                    dl->AddRectFilled(rr.Min, rr.Max, t::U32(t::button_hover), 4.0f * scale);
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                }
+
+                // Kara-native 14 px checkbox on the left of every uniform row.
+                const float cb_sz = 14.0f * scale;
+                const float cb_x = rr.Min.x + 2.0f * scale;
+                const float cb_y = (rr.Min.y + rr.Max.y - cb_sz) * 0.5f;
+                const ImVec2 cba(cb_x, cb_y), cbb(cb_x + cb_sz, cb_y + cb_sz);
+                if (is_pinned) {
+                    dl->AddRectFilled(cba, cbb, t::U32(t::accent_default), 3.0f * scale);
+                    dl->AddLine(ImVec2(cba.x + 3.2f * scale, cba.y + 7.2f * scale),
+                                ImVec2(cba.x + 5.8f * scale, cba.y + 10.0f * scale),
+                                t::U32(t::text_on_accent), 1.6f * scale);
+                    dl->AddLine(ImVec2(cba.x + 5.8f * scale, cba.y + 10.0f * scale),
+                                ImVec2(cba.x + 10.8f * scale, cba.y + 4.0f * scale),
+                                t::U32(t::text_on_accent), 1.6f * scale);
+                } else {
+                    dl->AddRectFilled(cba, cbb, t::U32(t::bg_field), 3.0f * scale);
+                    dl->AddRect(cba, cbb, t::U32(hov ? t::text_muted : t::border_default),
+                                3.0f * scale);
+                }
+
+                const float text_y = rr.Min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f;
+                k::PaintText(dl, is_pinned ? k::Role::BodyMedium : k::Role::Body,
+                             u.uniform_name, ImVec2(cbb.x + 9.0f * scale, text_y), 18.0f,
+                             t::U32(is_pinned || hov ? t::text_primary
+                                                     : (is_full ? t::text_dim : t::text_muted)));
+
+                char meta_txt[64];
+                std::snprintf(meta_txt, sizeof(meta_txt), "%s \xC2\xB7 %.2f",
+                              u.effect_name[0] ? u.effect_name : "ReShade", double(u.current_value));
+                const float meta_w = k::TextWidth(meta_txt, k::Role::Small) * scale;
+                const float meta_x = rr.Max.x - meta_w - 6.0f * scale;
+                if (meta_x > cbb.x + 115.0f * scale) {
+                    k::PaintText(dl, k::Role::Small, meta_txt, ImVec2(meta_x, text_y + 1.0f * scale),
+                                 16.0f, t::U32(t::text_dim));
+                }
+
+                if (hov) {
+                    if (is_full)
+                        k::ShowTooltip("Up to 8 uniforms can be pinned at once. Uncheck one first.");
+                    else if (is_pinned)
+                        k::ShowTooltip("Pinned on the right. Click to unpin.");
+                    else
+                        k::ShowTooltip("Pin this ReShade uniform to adjust and keyframe it.");
+                }
+                if (clicked) {
+                    if (is_pinned) {
+                        CameraPose kp{};
+                        kp[0] = 2.0;
+                        d.send(EditorAction::SetShaderCurve, double(pinned_idx), &kp);
+                    } else {
+                        CameraPose kp{};
+                        pack_shader_uniform_name(u.uniform_name, kp);
+                        d.send(EditorAction::SetShaderCurve, double(u.current_value), &kp);
+                    }
+                }
+            }
+            if (shown == 0) {
+                ImGui::Dummy(ImVec2(1, 8 * scale));
+                ImGui::TextColored(t::text_dim, "No ReShade uniforms match this filter.");
+            }
+        }
+        ImGui::EndChild();
+    }
+
+    // ---- Right column: flat Kara SliderLine rows directly on the glass drawer ----
+    k::NextColumn();
+    const double cur_t = double(s.playhead);
+    char pin_badge[48];
+    std::snprintf(pin_badge, sizeof(pin_badge), "At %.2f s \xC2\xB7 %u / %u",
+                  cur_t, sc_count, unsigned(wave2::kMaxShaderCurves));
+    k::SectionTitle("Pinned curves",
+                    "Drag a slider to adjust. Click the diamond to add or remove a key at the current playhead.",
+                    pin_badge);
+    k::VGap(14);
+
+    bool any_prev = false, any_next = false;
+    double global_prev_t = 0.0, global_next_t = 0.0;
+    unsigned total_keys = 0;
+
+    if (sc_count == 0) {
+        k::Notice("Check any ReShade uniform on the left to pin and keyframe it across your shot.");
+    } else {
+        for (unsigned ci = 0; ci < sc_count; ++ci) {
+            const auto& c = sc->curves[ci];
+            const float eval_val = wave2::evaluate_shader_curve(c, cur_t);
+            const unsigned kc = (std::min)(unsigned(c.key_count), unsigned(wave2::kMaxShaderCurveKeys));
+            total_keys += kc;
+
+            bool on_key = false;
+            for (unsigned kidx = 0; kidx < kc; ++kidx) {
+                const double kt = double(c.key_times[kidx]);
+                if (std::fabs(kt - cur_t) <= 0.05) {
+                    on_key = true;
+                } else if (kt < cur_t - 0.05) {
+                    if (!any_prev || kt > global_prev_t) {
+                        any_prev = true;
+                        global_prev_t = kt;
+                    }
+                } else if (kt > cur_t + 0.05) {
+                    if (!any_next || kt < global_next_t) {
+                        any_next = true;
+                        global_next_t = kt;
+                    }
+                }
+            }
+
+            // Adaptive slider bounds so large uniforms (e.g. FocalLength = 50.0) never clip.
+            float lo = -2.0f, hi = 4.0f;
+            float max_abs = std::fabs(eval_val);
+            for (unsigned kidx = 0; kidx < kc; ++kidx)
+                max_abs = (std::max)(max_abs, std::fabs(c.key_values[kidx]));
+            if (max_abs > 4.0f) {
+                lo = (eval_val < 0.0f) ? -std::ceil(max_abs * 1.5f) : 0.0f;
+                hi = std::ceil(max_abs * 2.0f);
+            } else if (eval_val < -2.0f) {
+                lo = std::floor(eval_val * 1.5f);
+            }
+
+            if (ci > 0)
+                k::VGap(12);
+
+            char nid[32];
+            std::snprintf(nid, sizeof(nid), "##shc-num-%u", ci);
+            auto& num = d.number(nid, double(eval_val));
+            float fval = float(num.value);
+
+            k::BeginColumns(6, (std::max)(80.0f, k::Avail() - 38.0f));
+            char sid[64];
+            std::snprintf(sid, sizeof(sid), "%.16s###shc-sl-%u",
+                          c.uniform_name[0] ? c.uniform_name : "Uniform", ci);
+            const auto ev = f::SliderLine(sid, &fval, lo, hi, "%.2f", 104, 0);
+            num.value = double(fval);
+            num.active = ev.active;
+            if (ev.released && !d.measuring && !locked) {
+                CameraPose kp{};
+                if (kc > 0) {
+                    kp[0] = 1.0;
+                    kp[1] = cur_t;
+                    kp[2] = double(fval);
+                } else {
+                    kp[0] = 5.0;
+                    kp[1] = double(fval);
+                }
+                if (d.send(EditorAction::SetShaderCurve, double(ci), &kp))
+                    num.pending_until = ImGui::GetTime() + 1.0;
+            }
+            k::NextColumn();
+            k::BeginRow(18, 6);
+            // Playhead-aware 12 px Kara keyframe diamond (exact Constraints / Transform pattern).
+            {
+                const ImRect cell = k::Place(14, 18);
+                ImGui::SetCursorScreenPos(cell.Min);
+                char kid[32];
+                std::snprintf(kid, sizeof(kid), "##shc-key-%u", ci);
+                const ImGuiID gid = ImGui::GetID(kid);
+                ImGui::ItemAdd(cell, gid);
+                bool hov = false, held = false;
+                const bool pressed = !d.measuring && !locked && ImGui::ButtonBehavior(cell, gid, &hov, &held);
+                auto* dl = ImGui::GetWindowDrawList();
+                const ImVec2 cc((cell.Min.x + cell.Max.x) * 0.5f, (cell.Min.y + cell.Max.y) * 0.5f);
+                const float r = (hov ? 6.5f : 5.8f) * scale;
+                const ImVec2 pts[4]{ImVec2(cc.x, cc.y - r), ImVec2(cc.x + r, cc.y),
+                                    ImVec2(cc.x, cc.y + r), ImVec2(cc.x - r, cc.y)};
+                if (on_key)
+                    dl->AddConvexPolyFilled(pts, 4, t::U32(t::accent_default));
+                else
+                    dl->AddPolyline(pts, 4, t::U32(hov ? t::text_primary : t::text_dim),
+                                    ImDrawFlags_Closed, 1.25f * scale);
+                if (hov) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    char ktip[160];
+                    if (on_key)
+                        std::snprintf(ktip, sizeof(ktip), "Keyed at %.2f s (%u total) — click to remove this key.",
+                                      cur_t, kc);
+                    else if (kc >= wave2::kMaxShaderCurveKeys)
+                        std::snprintf(ktip, sizeof(ktip), "Max %u keys reached — jump to a key to edit or remove.",
+                                      unsigned(wave2::kMaxShaderCurveKeys));
+                    else if (kc > 0)
+                        std::snprintf(ktip, sizeof(ktip), "%u key%s on curve — click to add a key at %.2f s.",
+                                      kc, kc == 1 ? "" : "s", cur_t);
+                    else
+                        std::snprintf(ktip, sizeof(ktip), "Constant — click to add first key at %.2f s.", cur_t);
+                    k::ShowTooltip(ktip);
+                }
+                if (pressed) {
+                    if (on_key) {
+                        CameraPose kp{};
+                        kp[0] = 3.0;
+                        kp[1] = cur_t;
+                        d.send(EditorAction::SetShaderCurve, double(ci), &kp);
+                    } else if (kc < wave2::kMaxShaderCurveKeys) {
+                        CameraPose kp{};
+                        kp[0] = 1.0;
+                        kp[1] = cur_t;
+                        kp[2] = double(fval);
+                        d.send(EditorAction::SetShaderCurve, double(ci), &kp);
+                    }
+                }
+            }
+            // Quiet borderless vector x cross (exact Constraints unpin/remove pattern).
+            {
+                const ImRect xcell = k::Place(14, 18);
+                ImGui::SetCursorScreenPos(xcell.Min);
+                char xid[32];
+                std::snprintf(xid, sizeof(xid), "##shc-del-%u", ci);
+                const ImGuiID xgid = ImGui::GetID(xid);
+                ImGui::ItemAdd(xcell, xgid);
+                bool xhov = false, xheld = false;
+                const bool xpressed = !d.measuring && !locked && ImGui::ButtonBehavior(xcell, xgid, &xhov, &xheld);
+                auto* dl = ImGui::GetWindowDrawList();
+                const ImVec2 xc((xcell.Min.x + xcell.Max.x) * 0.5f, (xcell.Min.y + xcell.Max.y) * 0.5f);
+                const float xr = 3.5f * scale;
+                const ImU32 xcol = t::U32(xhov ? t::text_primary : t::text_dim);
+                dl->AddLine(ImVec2(xc.x - xr, xc.y - xr), ImVec2(xc.x + xr, xc.y + xr), xcol, 1.3f * scale);
+                dl->AddLine(ImVec2(xc.x + xr, xc.y - xr), ImVec2(xc.x - xr, xc.y + xr), xcol, 1.3f * scale);
+                if (xhov) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    k::ShowTooltip("Unpin uniform.");
+                }
+                if (xpressed) {
+                    CameraPose kp{};
+                    kp[0] = 2.0;
+                    d.send(EditorAction::SetShaderCurve, double(ci), &kp);
+                }
+            }
+            k::EndRow();
+            k::EndColumns();
+        }
+
+        // Calm Kara key navigation footer (only shown once at least one key exists).
+        if (total_keys > 0) {
+            k::VGap(16);
+            k::Divider();
+            k::VGap(12);
+            k::BeginRow(28, 6);
+            char ksum[48];
+            std::snprintf(ksum, sizeof(ksum), "%u key%s on shot", total_keys, total_keys == 1 ? "" : "s");
+            const float kw = std::ceil(k::TextWidth(ksum, k::Role::Small));
+            k::Text(ksum, t::text_dim, k::Role::Small, 28, kw);
+            const float bw_prev = std::ceil(k::TextWidth("Prev key") + 20.0f);
+            const float bw_next = std::ceil(k::TextWidth("Next key") + 20.0f);
+            k::Spring(bw_prev + bw_next + 6.0f);
+            if (k::Button("Prev key##shc-prev-key", bw_prev, k::Btn::Quiet, locked || !any_prev) &&
+                any_prev)
+                d.send(EditorAction::SeekShot, global_prev_t);
+            if (k::Button("Next key##shc-next-key", bw_next, k::Btn::Quiet, locked || !any_next) &&
+                any_next)
+                d.send(EditorAction::SeekShot, global_next_t);
+            k::EndRow();
+        }
+    }
+    k::EndColumns();
 }
 } // namespace
 bool OverlayPanel::export_files_open() const noexcept {
@@ -6790,6 +7095,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         // Stage Look > Post-FX: Color & film | Lens & grain.
         f::Greyed dim(!live);
         draw_post_fx(d, s, true, locked);
+    } else if (tab == 3 && studio_deck_sub_ == 3) {
+        // Unified Studio Look > Shaders: inline ReShade uniform catalog | pinned keyframable curves.
+        f::Greyed dim(!live);
+        draw_shader_curves_page(d, s, locked);
     } else if (tab == 3) {
         {
             f::Greyed dim(!live);

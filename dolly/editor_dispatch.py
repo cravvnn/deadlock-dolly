@@ -6718,7 +6718,7 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
             if 0 <= ci < len(curves):
                 kt = round(max(0.0, float(pose[1])), 3)
                 kv = float(pose[2])
-                ks = [(t, v) for (t, v) in (curves[ci].get("keys") or ()) if abs(t - kt) > 0.02]
+                ks = [(t, v) for (t, v) in (curves[ci].get("keys") or ()) if abs(t - kt) > 0.05]
                 ks.append((kt, kv))
                 ks.sort(key=lambda item: item[0])
                 curves[ci]["keys"] = ks[:wave2_wire.MAX_SHADER_CURVE_KEYS]
@@ -6727,6 +6727,34 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
             ci = int(round(val))
             if 0 <= ci < len(curves):
                 curves.pop(ci)
+        elif op == 3:
+            # Delete a single keyframe near pose[1] without unpinning the uniform.
+            ci = int(round(val))
+            if 0 <= ci < len(curves):
+                kt = round(max(0.0, float(pose[1])), 3)
+                ks = [(t, v) for (t, v) in (curves[ci].get("keys") or ()) if abs(t - kt) > 0.05]
+                curves[ci]["keys"] = ks
+        elif op == 4:
+            # Pin an arbitrary discovered ReShade uniform name packed across pose[1..6] (5 bytes/double).
+            raw = bytearray()
+            for slot in range(6):
+                chunk = int(round(float(pose[1 + slot])))
+                for b in range(5):
+                    ch = (chunk >> (b * 8)) & 0xFF
+                    if ch == 0:
+                        break
+                    raw.append(ch)
+                else:
+                    continue
+                break
+            uname = raw.decode("ascii", errors="ignore").strip()[:31]
+            if uname and not any(c.get("uniform_name") == uname for c in curves) and len(curves) < wave2_wire.MAX_SHADER_CURVES:
+                curves.append({"uniform_name": uname, "component_mask": 1, "base_value": float(val), "keys": []})
+        elif op == 5:
+            # Update a pinned uniform's constant base_value without adding a keyframe.
+            ci = int(round(val))
+            if 0 <= ci < len(curves):
+                curves[ci]["base_value"] = float(pose[1])
         app._wave2_shader_curves = curves
         if bridge is not None and hasattr(bridge, "configure_wave2_shader_curves"):
             bridge.configure_wave2_shader_curves(curves)
