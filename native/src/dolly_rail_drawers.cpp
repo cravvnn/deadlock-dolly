@@ -5001,67 +5001,68 @@ void draw_camera_rig(RailDesignState& d, const EditorSnapshot& snap, bool locked
     if (!d.camera_rig)
         return;
     k::VGap(10);
-    k::BeginRow(30, 6);
-    for (int kind = 0; kind < 5; ++kind) {
-        char id[36];
-        std::snprintf(id, sizeof(id), "%s##cam-rig-%d", kRigLabels[kind], kind);
-        if (k::Tab(id, d.camera_rig_type == kind, 70, locked))
-            d.camera_rig_type = kind;
+    {
+        const float tab_gap = 6.0f;
+        const float tab_w = std::floor((k::Avail() - 4.0f * tab_gap) / 5.0f);
+        k::BeginRow(30, tab_gap);
+        for (int kind = 0; kind < 5; ++kind) {
+            char id[36];
+            std::snprintf(id, sizeof(id), "%s##cam-rig-%d", kRigLabels[kind], kind);
+            if (k::Tab(id, d.camera_rig_type == kind, kind == 4 ? 0.0f : tab_w, locked))
+                d.camera_rig_type = kind;
+        }
+        k::EndRow();
     }
-    k::EndRow();
     if (d.camera_rig_type == 0)
         return;
     f::Greyed off(locked);
+    constexpr float kRigGap = 10.0f;
+    constexpr float kRigLabelW = 60.0f;
     k::VGap(10);
-    k::BeginRow(30, 10);
-    k::Label("Ease", 90);
+    k::BeginRow(30, kRigGap);
+    k::Label("Ease", kRigLabelW);
     k::Dropdown("##cam-rig-ease", &d.camera_rig_ease, kEaseLabels, 4, 0, locked);
     k::EndRow();
     k::VGap(10);
     const char* span_label = (d.camera_rig_type == 1) ? "Length"
                            : (d.camera_rig_type == 2) ? "Boom"
                                                       : "Radius";
-    const float col_w = std::floor((k::Avail() - 10.0f) * 0.5f);
-    k::BeginRow(30, 10);
+    const float col_w = std::floor((k::Avail() - kRigGap) * 0.5f);
+    const float left_field_w = std::max(56.0f, col_w - kRigLabelW - kRigGap);
+    k::BeginRow(30, kRigGap);
     {
         auto& dur = d.number("##cam-rig-dur", d.camera_rig_duration);
-        const float lw = 60.0f;
-        k::Label("Duration", lw);
-        const auto e = f::DragField("##cam-rig-dur", &dur.value, 0.1, 0.1,
-                                    std::max(56.0f, col_w - lw - 6.0f), locked, 0.1);
+        k::Label("Duration", kRigLabelW);
+        const auto e = f::DragField("##cam-rig-dur", &dur.value, 0.1, 0.1, left_field_w, locked,
+                                    0.1);
         dur.active = e.active;
         if (e.released && !d.measuring)
             d.camera_rig_duration = std::clamp(dur.value, 0.25, 120.0);
     }
     {
         auto& rad = d.number("##cam-rig-rad", d.camera_rig_radius);
-        const float lw = 52.0f;
-        k::Label(span_label, lw);
-        const auto e = f::DragField("##cam-rig-rad", &rad.value, 5.0, 1.0,
-                                    std::max(56.0f, k::Avail() - lw - 6.0f), locked, 1.0);
+        k::Label(span_label, kRigLabelW);
+        const auto e = f::DragField("##cam-rig-rad", &rad.value, 5.0, 1.0, 0.0f, locked, 1.0);
         rad.active = e.active;
         if (e.released && !d.measuring)
             d.camera_rig_radius = std::clamp(rad.value, 10.0, 5000.0);
     }
     k::EndRow();
     k::VGap(8);
-    k::BeginRow(30, 10);
+    k::BeginRow(30, kRigGap);
     {
         auto& swp = d.number("##cam-rig-sweep", d.camera_rig_sweep);
-        const float lw = 60.0f;
-        k::Label("Sweep", lw);
-        const auto e = f::DragField("##cam-rig-sweep", &swp.value, 5.0, 1.0,
-                                    std::max(56.0f, col_w - lw - 6.0f), locked, 1.0);
+        k::Label("Sweep", kRigLabelW);
+        const auto e = f::DragField("##cam-rig-sweep", &swp.value, 5.0, 1.0, left_field_w, locked,
+                                    1.0);
         swp.active = e.active;
         if (e.released && !d.measuring)
             d.camera_rig_sweep = std::clamp(swp.value, -720.0, 720.0);
     }
     {
         auto& lift = d.number("##cam-rig-lift", d.camera_rig_lift);
-        const float lw = 52.0f;
-        k::Label("Lift Z", lw);
-        const auto e = f::DragField("##cam-rig-lift", &lift.value, 4.0, 0.0,
-                                    std::max(56.0f, k::Avail() - lw - 6.0f), locked, 1.0);
+        k::Label("Lift Z", kRigLabelW);
+        const auto e = f::DragField("##cam-rig-lift", &lift.value, 4.0, 0.0, 0.0f, locked, 1.0);
         lift.active = e.active;
         if (e.released && !d.measuring)
             d.camera_rig_lift = std::clamp(lift.value, -2000.0, 2000.0);
