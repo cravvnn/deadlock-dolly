@@ -444,6 +444,44 @@ struct SandboxUiState {
     int constraint_anchor = 5;     // 0 Origin..5 Hand R (default Hand R for prop handoff)
     bool constraint_maintain = true;
     double constraint_handoff_s = 0.0;
+    std::uint32_t constraint_bone_key = 0;
+    char constraint_bone_name[64]{};
+    // Stage Bone Camera target bone (Cinematography Look-At / Bone Camera).
+    std::uint32_t stage_cam_bone_uid = 0;
+    std::uint32_t stage_cam_bone_key = 0;
+    char stage_cam_bone_name[64]{};
+    // Unified Studio inline Stage Bone Picker popover (Rig Pose, Constraints,
+    // Prop Attachment, and Stage Bone Camera).
+    enum class BonePickerMode : int {
+        None = 0,
+        RigPose = 1,
+        PropAttach = 2,
+        ConstraintAnchor = 3,
+        StageBoneCamera = 4,
+    };
+    struct StageBonePicker {
+        BonePickerMode mode = BonePickerMode::None;
+        std::uint32_t target_uid = 0;
+        unsigned target_scene_idx = 0;
+        unsigned slave_scene_idx = 0;
+        bool keep_world = true;
+        char search[64]{};
+        bool common_only = true;
+        int region = -1; // -1 All, 0 Head, 1 Torso, 2 Arms, 3 Legs
+        std::uint32_t hovered_key = 0;
+        std::uint32_t viewport_picked_key = 0;
+        char viewport_picked_name[64]{};
+        ImVec2 anchor_screen{};
+        int opened_frame = -1;
+        bool open() const noexcept { return mode != BonePickerMode::None && target_uid != 0; }
+        void close() noexcept {
+            mode = BonePickerMode::None;
+            target_uid = 0;
+            hovered_key = 0;
+            viewport_picked_key = 0;
+            viewport_picked_name[0] = '\0';
+        }
+    } bone_picker;
     // Ragdoll pose settle disclosure (L2-14) in the Rig drawer Pose page.
     bool ragdoll_open = false;
     int ragdoll_preset = 0;        // 0 Drop, 1 Forward, 2 Back, 3 Left, 4 Right

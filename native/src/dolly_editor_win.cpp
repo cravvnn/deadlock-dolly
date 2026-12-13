@@ -1074,6 +1074,7 @@ EditorSnapshot editor_snapshot() noexcept {
         result.busy = (c->playback_flags & 2) != 0;
         result.pause_after_capture = (c->playback_flags & kEditorPauseAfterCapture) != 0;
         result.hero_take_recording = (c->playback_flags & kEditorHeroTakeRecording) != 0;
+        result.replay_lift_state = (c->playback_flags & kEditorLiftStateMask) >> kEditorLiftStateShift;
         result.scene_appearance_flags = c->scene_appearance_flags;
         std::memcpy(result.shot_name, c->shot_name, sizeof(result.shot_name));
         std::memcpy(result.message, c->message, sizeof(result.message));
@@ -3871,7 +3872,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                 std::isfinite(c.duration) && c.duration >= 0 && std::isfinite(c.playhead) &&
                 c.playhead >= 0 && c.camera_count <= 4096 &&
                 (c.playback_flags & ~(kEditorPlaybackStateMask | kEditorPauseAfterCapture |
-                                      kEditorHeroTakeRecording)) == 0 &&
+                                      kEditorHeroTakeRecording | kEditorLiftStateMask)) == 0 &&
+                ((c.playback_flags & kEditorLiftStateMask) >> kEditorLiftStateShift) <=
+                    kEditorLiftError &&
                 (c.video_fps == 0 || c.video_fps == 30 || c.video_fps == 60 || c.video_fps == 120 ||
                  c.video_fps == 300 || c.video_fps == 600) &&
                 (c.video_bitrate_mbps == 0 || c.video_bitrate_mbps == 10 ||

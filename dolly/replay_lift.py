@@ -17,7 +17,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from . import anim_timeline, replay_to_stage, rig_pose
-from .path import Project
+from .path import Keyframe, Project, STANDARD_ASPECT
 
 FORMAT_VERSION = 1
 DEFAULT_SPAN_SECONDS = 3.0
@@ -44,6 +44,24 @@ HERO_FILTER_TO_ID = {
     "all": 2,
 }
 HERO_FILTER_FROM_ID = {v: k for k, v in HERO_FILTER_TO_ID.items()}
+
+CAMERA_SOURCES = ("live_f9", "campath")
+CAMERA_SOURCE_TO_ID = {
+    "live_f9": 0,
+    "campath": 1,
+}
+CAMERA_SOURCE_FROM_ID = {v: k for k, v in CAMERA_SOURCE_TO_ID.items()}
+
+
+def normalize_camera_source(source: object) -> str:
+    if isinstance(source, int) and not isinstance(source, bool):
+        return CAMERA_SOURCE_FROM_ID.get(source, "live_f9")
+    text = str(source or "").strip().casefold().replace(" ", "_")
+    if text in CAMERA_SOURCE_TO_ID:
+        return text
+    if text in ("path", "camera_path", "replay_path", "replay_campath"):
+        return "campath"
+    return "live_f9"
 
 
 def default_cache_dir() -> Path:
@@ -347,6 +365,173 @@ def _uniform_sample_indices(count: int, max_keys: int) -> set[int]:
     return {min(count - 1, int(round(i * step))) for i in range(max_keys)}
 
 
+def rdp_decimate_camera_samples(
+    samples: Sequence[Mapping[str, Any]],
+    *,
+    pos_epsilon: float = 2.0,
+    angle_epsilon: float = 0.75,
+    fov_epsilon: float = 0.5,
+    max_keys: int = 96,
+) -> list[int]:
+    """RDP-decimate moving camera samples (position + angles + FOV) to key indices."""
+    n = len(samples)
+    if n <= 2:
+        return list(range(n))
+
+    pts: list[tuple[float, float, float, float, float, float, float, float]] = []
+    for s in samples:
+        t = float(s.get("time_s", 0.0) or 0.0)
+        p = s.get("position") or (0.0, 0.0, 0.0)
+        a = s.get("angles") or (0.0, 0.0, 0.0)
+        fov = float(s.get("fov", replay_to_stage.DEFAULT_CAMERA_FOV) or replay_to_stage.DEFAULT_CAMERA_FOV)
+        pts.append((
+            t,
+            float(p[0]), float(p[1]), float(p[2]),
+            float(a[0]), float(a[1]), float(a[2]),
+            fov,
+        ))
+
+    def _ang_diff(a: float, b: float) -> float:
+        d = (b - a + 180.0) % 360.0 - 180.0
+        return abs(d)
+
+    def _lerp_ang(a: float, b: float, u: float) -> float:
+        d = (b - a + 180.0) % 360.0 - 180.0
+        return a + d * u
+
+    keep: set[int] = {0, n - 1}
+    stack: list[tuple[int, int]] = [(0, n - 1)]
+    while stack:
+        lo, hi = stack.pop()
+        if hi <= lo + 1:
+            continue
+        p0 = pts[lo]
+        p1 = pts[hi]
+        dt = p1[0] - p0[0]
+        worst_idx = -1
+        worst_score = 1.0
+        for i in range(lo + 1, hi):
+            pi = pts[i]
+            u = ((pi[0] - p0[0]) / dt) if dt > 1e-6 else ((i - lo) / float(hi - lo))
+            ex = pi[1] - (p0[1] + (p1[1] - p0[1]) * u)
+            ey = pi[2] - (p0[2] + (p1[2] - p0[2]) * u)
+            ez = pi[3] - (p0[3] + (p1[3] - p0[3]) * u)
+            pos_err = math.sqrt(ex * ex + ey * ey + ez * ez) / max(0.1, pos_epsilon)
+            ang_err = max(
+                _ang_diff(pi[4], _lerp_ang(p0[4], p1[4], u)),
+                _ang_diff(pi[5], _lerp_ang(p0[5], p1[5], u)),
+                _ang_diff(pi[6], _lerp_ang(p0[6], p1[6], u)),
+            ) / max(0.05, angle_epsilon)
+            fov_err = abs(pi[7] - (p0[7] + (p1[7] - p0[7]) * u)) / max(0.05, fov_epsilon)
+            score = max(pos_err, ang_err, fov_err)
+            if score > worst_score:
+                worst_score = score
+                worst_idx = i
+        if worst_idx >= 0:
+            keep.add(worst_idx)
+            stack.append((lo, worst_idx))
+            stack.append((worst_idx, hi))
+
+    ordered = sorted(keep)
+    if len(ordered) > max_keys:
+        subset = _uniform_sample_indices(len(ordered), max_keys)
+        ordered = [ordered[i] for i in sorted(subset)]
+    return ordered
+
+
+def _apply_lifted_camera_track(
+    project: Project,
+    *,
+    camera_source: str,
+    camera_samples: Sequence[Mapping[str, Any]],
+    replay_keyframes: Sequence[Keyframe] | None,
+    t0: float,
+    span_s: float,
+) -> None:
+    """Populate Stage camera keyframes from either the Replay campath or live F9 samples."""
+    if camera_source == "campath" and replay_keyframes and len(replay_keyframes) >= 2:
+        src = sorted(replay_keyframes, key=lambda k: float(k.time))
+        src_t0 = float(src[0].time)
+        src_span = max(1e-4, float(src[-1].time) - src_t0)
+        lifted: list[Keyframe] = []
+        for idx, k in enumerate(src):
+            u = (float(k.time) - src_t0) / src_span
+            t_out = round(max(0.0, min(span_s, u * span_s)), 4)
+            if lifted and t_out <= lifted[-1].time + 1e-4:
+                if idx == len(src) - 1:
+                    t_out = round(max(span_s, lifted[-1].time + 0.01), 4)
+                else:
+                    continue
+            lifted.append(
+                Keyframe(
+                    time=t_out,
+                    x=float(k.x),
+                    y=float(k.y),
+                    z=float(k.z),
+                    pitch=float(k.pitch),
+                    yaw=float(k.yaw),
+                    roll=float(k.roll),
+                    fov=float(k.fov),
+                    aspect_ratio=float(getattr(k, "aspect_ratio", STANDARD_ASPECT) or STANDARD_ASPECT),
+                    source="free",
+                    ease=getattr(k, "ease", None),
+                    ease_bezier=getattr(k, "ease_bezier", None),
+                )
+            )
+        if len(lifted) >= 2:
+            project.keyframes = lifted
+            if isinstance(project.replay_moment, dict):
+                project.replay_moment["camera_source"] = "campath"
+            return
+
+    valid_samples: list[Mapping[str, Any]] = []
+    for s in camera_samples:
+        if not isinstance(s, Mapping):
+            continue
+        pos = s.get("position")
+        ang = s.get("angles")
+        if (isinstance(pos, (list, tuple)) and len(pos) >= 3
+                and isinstance(ang, (list, tuple)) and len(ang) >= 3
+                and all(math.isfinite(float(v)) for v in (*pos[:3], *ang[:3]))):
+            valid_samples.append(s)
+    if len(valid_samples) < 2:
+        return
+
+    indices = rdp_decimate_camera_samples(valid_samples)
+    cam_t0 = min(t0, float(valid_samples[0].get("time_s", t0) or t0))
+    lifted = []
+    for idx in indices:
+        s = valid_samples[idx]
+        rel_t = round(max(0.0, min(span_s, float(s.get("time_s", cam_t0) or cam_t0) - cam_t0)), 4)
+        if lifted and rel_t <= lifted[-1].time + 1e-4:
+            if idx == indices[-1]:
+                rel_t = round(max(span_s, lifted[-1].time + 0.01), 4)
+            else:
+                continue
+        pos = s["position"]
+        ang = s["angles"]
+        fov = float(s.get("fov", replay_to_stage.DEFAULT_CAMERA_FOV) or replay_to_stage.DEFAULT_CAMERA_FOV)
+        fov = max(1.0, min(179.0, fov)) if math.isfinite(fov) else replay_to_stage.DEFAULT_CAMERA_FOV
+        lifted.append(
+            Keyframe(
+                time=rel_t,
+                x=float(pos[0]),
+                y=float(pos[1]),
+                z=float(pos[2]),
+                pitch=float(ang[0]),
+                yaw=float(ang[1]),
+                roll=float(ang[2]),
+                fov=fov,
+                aspect_ratio=STANDARD_ASPECT,
+                source="free",
+            )
+        )
+    if len(lifted) >= 2:
+        project.keyframes = lifted
+        if isinstance(project.replay_moment, dict):
+            project.replay_moment["camera_source"] = "live_f9"
+
+
 def build_stage_project_from_lift(
     payload: Mapping[str, Any],
     *,
@@ -356,6 +541,8 @@ def build_stage_project_from_lift(
     stage_map: str | None = None,
     pos_epsilon: float = DEFAULT_POS_EPSILON,
     yaw_epsilon: float = DEFAULT_YAW_EPSILON,
+    camera_source: str | int = "live_f9",
+    replay_keyframes: Sequence[Keyframe] | None = None,
 ) -> Project:
     """Convert a ``.dlylift`` capture into an editable Stage :class:`Project`."""
     cam = payload.get("camera") if isinstance(payload.get("camera"), Mapping) else {}
@@ -497,15 +684,29 @@ def build_stage_project_from_lift(
         stage_map=stage_map,
         hold_duration_s=span_s,
     )
-    return replay_to_stage.attach_bone_strips_to_stage_project(
+    project = replay_to_stage.attach_bone_strips_to_stage_project(
         base_project,
         strips,
         source_start_tick=start_tick,
         source_end_tick=end_tick,
     )
+    cam_src = normalize_camera_source(camera_source)
+    raw_cam_samples = payload.get("camera_samples") if isinstance(payload.get("camera_samples"), list) else []
+    _apply_lifted_camera_track(
+        project,
+        camera_source=cam_src,
+        camera_samples=raw_cam_samples,
+        replay_keyframes=replay_keyframes,
+        t0=t0,
+        span_s=span_s,
+    )
+    return project
 
 
 __all__ = [
+    "CAMERA_SOURCES",
+    "CAMERA_SOURCE_FROM_ID",
+    "CAMERA_SOURCE_TO_ID",
     "DEFAULT_NEAR_CAMERA_RADIUS",
     "DEFAULT_POS_EPSILON",
     "DEFAULT_SAMPLE_HZ",
@@ -526,7 +727,9 @@ __all__ = [
     "default_cache_dir",
     "filter_lifted_heroes",
     "load_lift_file",
+    "normalize_camera_source",
     "normalize_filter_mode",
+    "rdp_decimate_camera_samples",
     "rdp_decimate_move_samples",
     "resolve_lift_span",
     "validate_lift_oracle",

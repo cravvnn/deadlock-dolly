@@ -748,6 +748,7 @@ def validate_replay_moment_metadata(value: Any, label: str = "Replay moment") ->
         "bone_strips_attached",
         "source_start_tick",
         "source_end_tick",
+        "camera_source",
     }
     extra = set(value) - allowed
     if extra:
@@ -833,6 +834,11 @@ def validate_replay_moment_metadata(value: Any, label: str = "Replay moment") ->
         if isinstance(et, bool) or not isinstance(et, int) or et < 0:
             raise ValueError(f"{label} source_end_tick must be a nonnegative integer")
         result["source_end_tick"] = et
+    if "camera_source" in value and value["camera_source"] is not None:
+        cs = value["camera_source"]
+        if cs not in ("live_f9", "campath", "static"):
+            raise ValueError(f"{label} camera_source must be live_f9, campath, or static")
+        result["camera_source"] = cs
     return result
 
 

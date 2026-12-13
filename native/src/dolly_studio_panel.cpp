@@ -2971,4 +2971,367 @@ void viewport_settings_save(const SandboxUiState& sandbox) {
     }
 }
 
+void OverlayPanel::draw_replay_lift_modal(const EditorSnapshot& state) {
+    if (state.replay_lift_state == kEditorLiftIdle || !rail_design_)
+        return;
+    auto& d = *rail_design_;
+    const auto& io = ImGui::GetIO();
+    const float s = panel_scale;
+    const float font_scale = s / rail_font_dpi_;
+    const float dw = io.DisplaySize.x, dh = io.DisplaySize.y;
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                   ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoBackground;
+
+    // Dimmed stage backdrop matching Quick Search & Settings modals.
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(dw, dh));
+    ImGui::Begin("##replay-lift-backdrop", nullptr, flags | ImGuiWindowFlags_NoFocusOnAppearing);
+    auto* bdl = ImGui::GetWindowDrawList();
+    bdl->AddRectFilled(ImVec2(0, 0), ImVec2(dw, dh), ImGui::GetColorU32(ImVec4(0.03f, 0.04f, 0.06f, 0.56f)));
+    ImGui::End();
+
+    const bool loading = state.replay_lift_state == kEditorLiftSampling ||
+                         state.replay_lift_state == kEditorLiftOpeningStage;
+    const bool ready = state.replay_lift_state == kEditorLiftReady;
+    const bool is_err = state.replay_lift_state == kEditorLiftError;
+
+    constexpr float kCardW = 420.0f;
+    constexpr float kPad = 20.0f;
+    const float body_h = loading ? 116.0f : (ready ? 136.0f : 124.0f);
+    const float card_w = std::round(kCardW * s);
+    const float card_h = std::round(body_h * s);
+    const ImVec2 ca(std::round((dw - card_w) * 0.5f), std::round((dh - card_h) * 0.44f));
+    const ImVec2 cb(ca.x + card_w, ca.y + card_h);
+
+    ImGui::SetNextWindowPos(ca);
+    ImGui::SetNextWindowSize(ImVec2(card_w, card_h));
+    ImGui::Begin("##replay-lift-modal", nullptr, flags);
+    ImGui::SetWindowFontScale(font_scale);
+    auto* dl = ImGui::GetWindowDrawList();
+    glass(dl, rail_background_, ca, cb, s, 12.0f);
+
+    const char* heading =
+        state.replay_lift_state == kEditorLiftSampling       ? "Lifting replay span to Stage"
+        : state.replay_lift_state == kEditorLiftOpeningStage ? "Opening in Stage"
+        : ready                                              ? "Stage shot ready"
+                                                             : "Lift to Stage failed";
+    const char* badge_txt =
+        state.replay_lift_state == kEditorLiftSampling       ? "Sampling"
+        : state.replay_lift_state == kEditorLiftOpeningStage ? "Loading"
+        : ready                                              ? "Saved"
+                                                             : "Error";
+    const char* detail =
+        state.message[0]
+            ? state.message
+            : (state.replay_lift_state == kEditorLiftSampling
+                   ? "Sampling animated heroes and camera motion across the replay span..."
+               : state.replay_lift_state == kEditorLiftOpeningStage
+                   ? "Loading Midtown and spawning lifted heroes onto the Stage..."
+               : ready ? "Saved to DeadlockDolly/Shots/Stage. Open directly in Stage mode?"
+                       : "Unable to complete Replay-to-Stage capture.");
+
+    const float content_w = kCardW - 2.0f * kPad;
+    k::BeginRegion(ImVec2(ca.x + kPad * s, ca.y + 18.0f * s), content_w);
+    k::BeginRow(20, 8);
+    k::Text(heading, t::text_primary, k::Role::Title, 20);
+    const float bw = std::ceil(k::TextWidth(badge_txt, k::Role::Small));
+    k::Spring(bw);
+    k::Text(badge_txt,
+            is_err ? t::status_error : (ready ? t::accent_hover : t::text_dim),
+            k::Role::Small, 20, bw, k::Align::Right);
+    k::EndRow();
+    k::VGap(10);
+    k::Text(fit_text(detail, content_w, k::Role::Body).c_str(), t::text_muted, k::Role::Body, 18,
+            content_w);
+    if (loading) {
+        k::VGap(18);
+        const ImVec2 bar_a(ca.x + kPad * s, ca.y + (body_h - 24.0f) * s);
+        const ImVec2 bar_b(cb.x - kPad * s, bar_a.y + 5.0f * s);
+        dl->AddRectFilled(bar_a, bar_b, t::U32(t::bg_field), 3.0f * s);
+        const float span = bar_b.x - bar_a.x;
+        const float seg_w = span * 0.34f;
+        const float t_phase = std::fmod(float(ImGui::GetTime()) * 0.75f, 1.0f);
+        const float sx = bar_a.x + (span - seg_w) * (0.5f - 0.5f * std::cos(t_phase * 6.2831853f));
+        dl->AddRectFilled(ImVec2(sx, bar_a.y), ImVec2(sx + seg_w, bar_b.y),
+                          t::U32(t::accent_default), 3.0f * s);
+    } else if (ready) {
+        k::VGap(18);
+        k::BeginRow(32, 8);
+        const float stay_w = 132.0f;
+        if (k::Button("Stay in Replay##lift-modal-stay", stay_w, k::Btn::Secondary))
+            d.send(EditorAction::ReplayLiftToStage, double(kReplayLiftOpDismiss));
+        if (k::Button("Open in Stage##lift-modal-open", 0.0f, k::Btn::Primary))
+            d.send(EditorAction::ReplayLiftToStage, double(kReplayLiftOpOpenInStage));
+        k::EndRow();
+    } else {
+        k::VGap(18);
+        k::BeginRow(32, 8);
+        k::Spring(110.0f);
+        if (k::Button("Dismiss##lift-modal-dismiss", 110.0f, k::Btn::Secondary))
+            d.send(EditorAction::ReplayLiftToStage, double(kReplayLiftOpDismiss));
+        k::EndRow();
+    }
+    k::EndRegion();
+    if (!loading && ImGui::IsKeyPressed(ImGuiKey_Escape))
+        d.send(EditorAction::ReplayLiftToStage, double(kReplayLiftOpDismiss));
+    ImGui::End();
+}
+
+void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
+    if (!rail_design_ || !state.stage)
+        return;
+    auto& d = *rail_design_;
+    auto& sandbox = d.sandbox;
+    auto& bp = sandbox.bone_picker;
+    if (!bp.open())
+        return;
+
+    const auto info = sr::rig_info(bp.target_uid);
+    if (!info || info->names.empty()) {
+        bp.close();
+        return;
+    }
+
+    auto commit_bone = [&](std::uint32_t key, const char* bname) {
+        if (bp.mode == SandboxUiState::BonePickerMode::RigPose) {
+            sandbox.rig_bone_key = key;
+            sandbox.rig_region = int(rig::Region::Count); // All so picked bone stays visible
+            sandbox.pose_section = 4;
+        } else if (bp.mode == SandboxUiState::BonePickerMode::ConstraintAnchor) {
+            sandbox.constraint_bone_key = key;
+            std::snprintf(sandbox.constraint_bone_name, sizeof(sandbox.constraint_bone_name), "%s",
+                          bname ? bname : "");
+        } else if (bp.mode == SandboxUiState::BonePickerMode::StageBoneCamera) {
+            sandbox.stage_cam_bone_uid = bp.target_uid;
+            sandbox.stage_cam_bone_key = key;
+            std::snprintf(sandbox.stage_cam_bone_name, sizeof(sandbox.stage_cam_bone_name), "%s",
+                          bname ? bname : "");
+            // Aim Look-At at the hero right away (Head/Chest/Pelvis approximation + bone highlight).
+            cinema::Settings c{};
+            editor_cinema_config(c);
+            CameraPose p{};
+            p[0] = double(c.look_at_anchor);
+            p[1] = c.look_at_weight > 0.0 ? c.look_at_weight : 1.0;
+            p[2] = c.look_at_offset[0];
+            p[3] = c.look_at_offset[1];
+            p[4] = c.look_at_offset[2];
+            d.send(EditorAction::SetCameraLookAt, double(bp.target_uid), &p);
+        }
+        bp.close();
+    };
+
+    // If the user clicked a 3D bone dot directly on the hero, commit immediately.
+    if (bp.viewport_picked_key != 0) {
+        commit_bone(bp.viewport_picked_key, bp.viewport_picked_name);
+        return;
+    }
+
+    const auto& io = ImGui::GetIO();
+    const float s = panel_scale;
+    const float font_scale = s / rail_font_dpi_;
+    const float dw = io.DisplaySize.x, dh = io.DisplaySize.y;
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                   ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoBackground;
+
+    // Resolve hero name from current scene snapshot.
+    const char* hero_name = "Hero";
+    if (const auto scene_ptr = editor_scene_sandbox_snapshot()) {
+        const unsigned count = std::min<unsigned>(scene_ptr->count, unsigned(ss::kMaxItems));
+        for (unsigned i = 0; i < count; ++i) {
+            if (scene_ptr->items[i].uid == bp.target_uid) {
+                hero_name = item_display_name(scene_ptr->items[i]);
+                break;
+            }
+        }
+    }
+    const char* mode_label =
+        bp.mode == SandboxUiState::BonePickerMode::RigPose            ? "Pose"
+        : bp.mode == SandboxUiState::BonePickerMode::ConstraintAnchor ? "Constraint"
+        : bp.mode == SandboxUiState::BonePickerMode::StageBoneCamera  ? "Bone camera"
+                                                                      : "Attach";
+
+    // Filter joints by search, Common/All, and region.
+    static constexpr const char* kRegionLabels[5] = {"All", "Head", "Torso", "Arms", "Legs"};
+    const std::size_t known = std::min(info->names.size(), info->classes.size());
+    std::vector<std::size_t> matches;
+    matches.reserve(known);
+    for (std::size_t b = 0; b < known; ++b) {
+        const auto& cls = info->classes[b];
+        if (bp.common_only && cls.helper)
+            continue;
+        if (bp.region >= 0) {
+            const rig::Region r = cls.region;
+            const bool reg_ok =
+                (bp.region == 0 && r == rig::Region::Head) ||
+                (bp.region == 1 && r == rig::Region::Torso) ||
+                (bp.region == 2 && (r == rig::Region::LeftArm || r == rig::Region::RightArm)) ||
+                (bp.region == 3 && (r == rig::Region::LeftLeg || r == rig::Region::RightLeg));
+            if (!reg_ok)
+                continue;
+        }
+        if (bp.search[0] && !icontains(info->names[b].c_str(), bp.search))
+            continue;
+        matches.push_back(b);
+    }
+
+    constexpr float kPopW = 316.0f;
+    constexpr float kPad = 14.0f;
+    constexpr float kListRowH = 26.0f;
+    const float list_h = std::clamp(float(std::max<std::size_t>(matches.size(), 1)) * kListRowH + 6.0f,
+                                    72.0f, 224.0f);
+    const float pop_h = 44.0f + 10.0f + 30.0f + 8.0f + 26.0f + 6.0f + 24.0f + 10.0f + list_h + kPad;
+    const float w_px = std::round(kPopW * s);
+    const float h_px = std::round(std::min(pop_h * s, dh - 140.0f * s));
+
+    // Anchor cleanly beside the Right Inspector card (to its left), or beside
+    // the upward Camera drawer when launched from StageBoneCamera.
+    float px = dw - w_px - 18.0f * s;
+    float py = 12.0f * s;
+    if (bp.mode == SandboxUiState::BonePickerMode::StageBoneCamera &&
+        studio_rects_[4].z > studio_rects_[4].x) {
+        px = studio_rects_[4].z + 8.0f * s;
+        if (px + w_px > dw - 10.0f * s)
+            px = studio_rects_[4].x - w_px - 8.0f * s;
+        py = studio_rects_[4].y;
+    } else if (studio_rects_[2].z > studio_rects_[2].x) {
+        px = studio_rects_[2].x - w_px - 8.0f * s;
+        py = bp.anchor_screen.y > 0.0f ? (bp.anchor_screen.y - 44.0f * s) : studio_rects_[2].y;
+    } else if (bp.anchor_screen.x > 0.0f) {
+        px = bp.anchor_screen.x + 12.0f * s;
+        py = bp.anchor_screen.y;
+    }
+    const float max_bottom = (studio_rects_[3].w > studio_rects_[3].y)
+                                 ? (studio_rects_[3].y - 8.0f * s)
+                                 : (dh - 80.0f * s);
+    px = std::round(std::clamp(px, 10.0f * s, std::max(10.0f * s, dw - w_px - 10.0f * s)));
+    py = std::round(std::clamp(py, 10.0f * s, std::max(10.0f * s, max_bottom - h_px)));
+
+    ImGui::SetNextWindowPos(ImVec2(px, py));
+    ImGui::SetNextWindowSize(ImVec2(w_px, h_px));
+    ImGui::Begin("##stage-bone-picker", nullptr, flags);
+    ImGui::SetWindowFontScale(font_scale);
+    auto* dl = ImGui::GetWindowDrawList();
+    const ImVec2 a = ImGui::GetWindowPos();
+    const ImVec2 b(a.x + ImGui::GetWindowWidth(), a.y + ImGui::GetWindowHeight());
+    glass(dl, rail_background_, a, b, s, 10.0f);
+
+    // Header: "Pick bone" + hero/mode badge + close.
+    const float head_cy = a.y + 22.0f * s;
+    k::PaintText(dl, k::Role::Title, "Pick bone", ImVec2(a.x + kPad * s, head_cy - 9.0f * s), 18,
+                 t::U32(t::text_primary));
+    char tag_buf[64];
+    std::snprintf(tag_buf, sizeof(tag_buf), "%s \xC2\xB7 %s", hero_name, mode_label);
+    const float title_w = std::ceil(k::TextWidth("Pick bone", k::Role::Title)) * s;
+    const float close_x = b.x - kPad * s - 24.0f * s;
+    const float tag_x = a.x + kPad * s + title_w + 8.0f * s;
+    const float tag_room = std::max(40.0f, (close_x - 6.0f * s - tag_x) / s);
+    k::PaintText(dl, k::Role::Small, fit_text(tag_buf, tag_room, k::Role::Small).c_str(),
+                 ImVec2(tag_x, head_cy - 7.0f * s), 16, t::U32(t::text_muted));
+    if (icon_button("##stage-bp-close", Ico::Close, ImVec2(close_x, head_cy - 12.0f * s), s,
+                    "Close Stage Bone Picker (Esc).", 24.0f, false, 14.0f)) {
+        bp.close();
+        ImGui::End();
+        return;
+    }
+    hairline(dl, a.x + s, b.x - s, a.y + 44.0f * s, s);
+
+    // Search + Common/All + Region tabs.
+    const float inner_w = kPopW - 2.0f * kPad;
+    float y = a.y + 54.0f * s;
+    search_field("##stage-bp-search", bp.search, int(sizeof(bp.search)),
+                 ImRect(ImVec2(a.x + kPad * s, y), ImVec2(b.x - kPad * s, y + 30.0f * s)), s,
+                 "Search joints or click a bone in 3D");
+    y += 38.0f * s;
+
+    k::BeginRegion(ImVec2(a.x + kPad * s, y), inner_w);
+    {
+        const float half = std::floor((inner_w - 4.0f) * 0.5f);
+        k::BeginRow(26, 4);
+        if (k::Tab("Common##stage-bp-common", bp.common_only, half))
+            bp.common_only = true;
+        if (k::Tab("All joints##stage-bp-all", !bp.common_only, 0.0f))
+            bp.common_only = false;
+        k::EndRow();
+    }
+    k::VGap(6);
+    {
+        const float rw = std::floor((inner_w - 16.0f) / 5.0f);
+        k::BeginRow(24, 4);
+        for (int ri = 0; ri < 5; ++ri) {
+            char rid[36];
+            std::snprintf(rid, sizeof(rid), "%s##stage-bp-reg-%d", kRegionLabels[ri], ri);
+            if (k::Tab(rid, bp.region == (ri - 1), ri == 4 ? 0.0f : rw))
+                bp.region = ri - 1;
+        }
+        k::EndRow();
+    }
+    k::EndRegion();
+    y += (26.0f + 6.0f + 24.0f + 10.0f) * s;
+
+    // Scrollable joint list synced with live 3D bone halo ring.
+    const float child_h = std::max(48.0f * s, b.y - kPad * s - y);
+    ImGui::SetCursorScreenPos(ImVec2(a.x + kPad * s, y));
+    ImGui::BeginChild("##stage-bp-list", ImVec2(inner_w * s, child_h), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoBackground);
+    ImGui::SetWindowFontScale(font_scale);
+    bp.hovered_key = 0;
+    const std::uint32_t active_key =
+        bp.mode == SandboxUiState::BonePickerMode::RigPose            ? sandbox.rig_bone_key
+        : bp.mode == SandboxUiState::BonePickerMode::ConstraintAnchor ? sandbox.constraint_bone_key
+        : bp.mode == SandboxUiState::BonePickerMode::StageBoneCamera  ? sandbox.stage_cam_bone_key
+                                                                      : 0u;
+    if (matches.empty()) {
+        k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, "No matching joints.",
+                     ImGui::GetCursorScreenPos(), 16, t::U32(t::text_dim));
+    } else {
+        auto* ldl = ImGui::GetWindowDrawList();
+        const float lw = ImGui::GetContentRegionAvail().x;
+        for (std::size_t idx : matches) {
+            const char* bname = info->names[idx].c_str();
+            const std::uint32_t bkey = rig::bone_key(bname);
+            const rig::Region r = info->classes[idx].region;
+            const char* rtag = r == rig::Region::Head     ? "Head"
+                             : r == rig::Region::Torso    ? "Torso"
+                             : (r == rig::Region::LeftArm || r == rig::Region::RightArm) ? "Arm"
+                             : (r == rig::Region::LeftLeg || r == rig::Region::RightLeg) ? "Leg"
+                                                                                         : "Other";
+            const ImVec2 p0 = ImGui::GetCursorScreenPos();
+            const ImVec2 p1(p0.x + lw, p0.y + kListRowH * s);
+            char row_id[80];
+            std::snprintf(row_id, sizeof(row_id), "##stage-bp-row-%u", bkey);
+            const Press pr = press(row_id, p0, ImVec2(lw, kListRowH * s));
+            const bool is_sel = bkey == active_key;
+            if (is_sel) {
+                ldl->AddRectFilled(p0, p1, t::U32(t::bg_rail_selected), 4.0f * s);
+                ldl->AddRect(p0, p1, tint(t::accent_default, 0.85f), 4.0f * s, 0, s);
+            } else if (pr.hovered) {
+                ldl->AddRectFilled(p0, p1, t::U32(t::button_default), 4.0f * s);
+            }
+            if (pr.hovered)
+                bp.hovered_key = bkey;
+            const float rtag_w = std::ceil(k::TextWidth(rtag, k::Role::Small)) * s;
+            const float name_room = std::max(40.0f, (lw - rtag_w - 22.0f * s) / s);
+            k::PaintText(ldl, k::Role::BodyMedium,
+                         fit_text(bname, name_room, k::Role::BodyMedium).c_str(),
+                         ImVec2(p0.x + 8.0f * s, p0.y + 4.0f * s), 18,
+                         t::U32(is_sel || pr.hovered ? t::text_primary : t::text_muted));
+            k::PaintText(ldl, k::Role::Small, rtag,
+                         ImVec2(p1.x - rtag_w - 8.0f * s, p0.y + 5.0f * s), 16,
+                         t::U32(t::text_dim));
+            ImGui::SetCursorScreenPos(ImVec2(p0.x, p1.y + 1.0f * s));
+            if (pr.clicked) {
+                commit_bone(bkey, bname);
+                break;
+            }
+        }
+    }
+    ImGui::EndChild();
+
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+        bp.close();
+    ImGui::End();
+}
+
 }  // namespace dolly

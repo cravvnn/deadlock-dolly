@@ -4761,16 +4761,97 @@ def dispatch(app, event, bridge, *, publish):
         _dispatch_ragdoll_settle(app, event, publish)
         return
     if action == "replay_lift_to_stage":
+        from . import replay_lift
+        raw_val = _whole(event.get("value", 0), 0, 11, "replay lift op")
+        # 11 = Dismiss / Stay in Replay modal.
+        if raw_val == 11:
+            app.controller._replay_lift_state = 0
+            app._replay_lift_pending_path = None
+            app._replay_lift_pending_project = None
+            publish()
+            return
+        # 10 = Open the freshly lifted Stage shot in-place without restarting Deadlock.
+        if raw_val == 10:
+            pending_proj = getattr(app, "_replay_lift_pending_project", None)
+            pending_path = getattr(app, "_replay_lift_pending_path", None)
+            if pending_proj is None and pending_path is None:
+                app.controller._replay_lift_state = 0
+                app.status_text.set("No lifted Stage shot is waiting to open.")
+                publish()
+                return
+            app.controller._replay_lift_state = 3  # OpeningStage
+            app.status_text.set("Loading Midtown & spawning lifted heroes...")
+            publish()
+
+            def run_open_stage():
+                try:
+                    stage_map = (
+                        getattr(pending_proj, "stage_map", None)
+                        or (getattr(pending_proj, "replay_moment", None) or {}).get("stage_map")
+                        or "dl_midtown"
+                    )
+                    app.controller.transition_replay_to_stage_in_place(stage_map=stage_map)
+                    return ("ok", pending_proj, pending_path)
+                except Exception as exc:  # noqa: BLE001
+                    return ("err", str(exc), None)
+
+            def finish_open_stage(outcome=None):
+                kind = outcome[0] if isinstance(outcome, tuple) and outcome else "err"
+                if kind == "ok":
+                    proj_obj, saved_p = outcome[1], outcome[2]
+                    if proj_obj is not None and hasattr(app, "_load_project"):
+                        try:
+                            app._load_project(proj_obj, path=saved_p)
+                        except TypeError:
+                            app.project = proj_obj
+                            app.project_path = saved_p
+                    elif proj_obj is not None:
+                        app.project = proj_obj
+                        app.project_path = saved_p
+                    app.controller._replay_lift_state = 0
+                    app._replay_lift_pending_path = None
+                    app._replay_lift_pending_project = None
+                    app.status_text.set("Stage ready with lifted replay shot.")
+                else:
+                    err = outcome[1] if isinstance(outcome, tuple) and len(outcome) > 1 else "Failed to open Stage."
+                    app.controller._replay_lift_state = 4  # Error
+                    app.status_text.set(f"Open in Stage failed: {err}")
+                publish()
+
+            _native_operation(
+                app,
+                "Opening lifted shot in Stage",
+                run_open_stage,
+                bridge,
+                complete=finish_open_stage,
+            )
+            return
+
         if app.controller.stage_session is not None:
             app.status_text.set("Lift to Stage is available only in Replay sessions.")
             return
-        from . import replay_lift
-        mode_id = _whole(event.get("value", 0), 0, 2, "hero filter")
+        mode_id = _whole(raw_val, 0, 2, "hero filter")
         pose = event.get("pose") or ()
         s_tick = int(pose[0]) if len(pose) > 0 and pose[0] > 0 else None
         e_tick = int(pose[1]) if len(pose) > 1 and pose[1] > 0 else None
         sel_handle = int(pose[2]) if len(pose) > 2 and pose[2] > 0 else 0
+        cam_src_id = int(pose[3]) if len(pose) > 3 and pose[3] >= 0 else 0
         filter_mode = replay_lift.normalize_filter_mode(mode_id)
+        camera_source = replay_lift.normalize_camera_source(cam_src_id)
+        if filter_mode == "selected" and sel_handle <= 0:
+            try:
+                cur_status = app.controller.status() or {}
+                sel_handle = int(cur_status.get("attach_player_handle") or 0)
+            except Exception:  # noqa: BLE001
+                sel_handle = 0
+        replay_keys = (
+            list(getattr(app.project, "keyframes", ()) or ())
+            if camera_source == "campath"
+            else None
+        )
+        app.controller._replay_lift_state = 1  # Sampling
+        app.status_text.set("Sampling replay span & camera motion...")
+        publish()
 
         def run_lift():
             try:
@@ -4780,18 +4861,42 @@ def dispatch(app, event, bridge, *, publish):
                     end_tick=e_tick,
                     selected_handle=sel_handle,
                     save=True,
+                    camera_source=camera_source,
+                    replay_keyframes=replay_keys,
                 )
                 heroes = sum(1 for o in proj.objects if o.is_character)
-                return f"Lifted {heroes} hero(es) to Stage: {saved.name}" if saved else "Lifted span to Stage."
+                cam_note = "camera path" if camera_source == "campath" else "live F9 camera"
+                msg = (
+                    f"Lifted {heroes} hero(es) + {cam_note}: {saved.name}"
+                    if saved
+                    else f"Lifted {heroes} hero(es) + {cam_note} to Stage."
+                )
+                return ("ok", proj, saved, msg)
             except Exception as exc:  # noqa: BLE001
-                return f"Lift to Stage failed: {exc}"
+                return ("err", None, None, f"Lift to Stage failed: {exc}")
+
+        def finish_lift(outcome=None):
+            if isinstance(outcome, tuple) and len(outcome) >= 4 and outcome[0] == "ok":
+                app._replay_lift_pending_project = outcome[1]
+                app._replay_lift_pending_path = outcome[2]
+                app.controller._replay_lift_state = 2  # Ready
+                app.status_text.set(outcome[3])
+            else:
+                err_msg = (
+                    outcome[3]
+                    if isinstance(outcome, tuple) and len(outcome) >= 4
+                    else "Lift to Stage failed."
+                )
+                app.controller._replay_lift_state = 4  # Error
+                app.status_text.set(err_msg)
+            publish()
 
         _native_operation(
             app,
             "Lifting replay span to Stage",
             run_lift,
             bridge,
-            complete=lambda msg=None: (app.status_text.set(msg) if msg else None, publish()),
+            complete=finish_lift,
         )
         return
 

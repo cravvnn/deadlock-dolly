@@ -962,6 +962,17 @@ static void sample_replay_lift_view(const DemoState& demo, bool demo_ok, bool st
         }
         session->capture.camera.fov = (cam_fov >= 1.0f && cam_fov <= 179.0f) ? double(cam_fov) : 90.0;
     }
+    if (session->capture.camera_samples.size() < replay_lift::kMaxSamples) {
+        replay_lift::CameraSample cs{};
+        cs.tick = demo.tick;
+        cs.time_s = demo.time;
+        for (int i = 0; i < 3; ++i) {
+            cs.position[i] = cam_xyz[i];
+            cs.angles[i] = cam_ang[i];
+        }
+        cs.fov = (cam_fov >= 1.0f && cam_fov <= 179.0f) ? double(cam_fov) : 90.0;
+        session->capture.camera_samples.push_back(cs);
+    }
 
     AttachSegment seg{};
     seg.point = AttachPoint::bone;

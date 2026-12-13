@@ -5187,17 +5187,20 @@ void run() {
                 "Unknown scene appearance flags replaced a valid publication");
         config.scene_appearance_flags = 7;
         config.sequence += 2;
-        config.playback_flags = kEditorPauseAfterCapture | 2 | kEditorHeroTakeRecording;
+        config.playback_flags =
+            kEditorPauseAfterCapture | 2 | kEditorHeroTakeRecording | (kEditorLiftReady << kEditorLiftStateShift);
         std::memcpy(f.mapping.data() + kEditorConfigOffset, &config, sizeof(config));
         editor_worker_tick(f.mapping.data(), true);
-        require(editor_snapshot().hero_take_recording,
-                "Hero take recording playback flag was not published");
+        require(editor_snapshot().hero_take_recording &&
+                    editor_snapshot().replay_lift_state == kEditorLiftReady,
+                "Hero take recording or lift state playback flag was not published");
         config.sequence += 2;
-        config.playback_flags = 16;
+        config.playback_flags = 128;
         std::memcpy(f.mapping.data() + kEditorConfigOffset, &config, sizeof(config));
         editor_worker_tick(f.mapping.data(), true);
         require(editor_snapshot().pause_after_capture && editor_snapshot().busy &&
-                    editor_snapshot().hero_take_recording,
+                    editor_snapshot().hero_take_recording &&
+                    editor_snapshot().replay_lift_state == kEditorLiftReady,
                 "Unknown playback flag replaced a valid publication");
         const auto next_sequence = config.sequence + 2;
         config = saved_config;

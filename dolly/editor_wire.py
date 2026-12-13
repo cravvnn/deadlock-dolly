@@ -1358,6 +1358,9 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     hero_take_recording = values.get("hero_take_recording", False)
     if type(hero_take_recording) is not bool:
         raise ValueError("Hero take recording flag must be a boolean")
+    replay_lift_state = _uint(values.get("replay_lift_state", 0), "replay lift state")
+    if replay_lift_state > 4:
+        raise ValueError("Unknown replay lift state")
     scene_appearance_flags = _uint(values.get("scene_appearance_flags", 0), "scene appearance flags")
     if scene_appearance_flags > 127:
         raise ValueError("Unknown scene appearance flags")
@@ -1467,7 +1470,8 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         _finite(values.get("duration", 0), 0, 1e9, "duration"),
         _finite(values.get("playhead", 0), 0, 1e9, "playhead"), tick,
         int(bool(values.get("playing", False))) | int(bool(values.get("busy", False))) << 1
-        | int(pause_after_capture) << 2 | int(hero_take_recording) << 3,
+        | int(pause_after_capture) << 2 | int(hero_take_recording) << 3
+        | (replay_lift_state & 0x7) << 4,
         _finite(values.get("playback_speed", 1.0), .05, 4, "playback speed"),
         playback_rate, 0 if reshade is None else reshade.vk,
         0 if reshade is None else reshade.modifiers,

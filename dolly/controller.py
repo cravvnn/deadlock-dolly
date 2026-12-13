@@ -561,6 +561,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         state["native_dof_unavailable"] = bool(self._native_dof_unavailable)
         state["game_follow_active"] = self._follow_active
         state["hero_take_recording"] = self.hero_take_recording_active()
+        state["replay_lift_state"] = int(getattr(self, "_replay_lift_state", 0) or 0)
         participant = self._participant_follow_current() if self._alive() else None
         state["participant_follow_player_id"] = participant['identifier'] if participant is not None else None
         state["game_running"] = self._alive()
@@ -7493,6 +7494,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         project_name=None,
         stage_map=None,
         timeout_s=22.0,
+        camera_source="live_f9",
+        replay_keyframes=None,
     ):
         """Capture an animated multi-second replay span into an editable Stage Project (L2-02).
 
@@ -7588,6 +7591,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             filter_mode=filter_mode,
             selected_handle=selected_handle,
             stage_map=stage_map,
+            camera_source=camera_source,
+            replay_keyframes=replay_keyframes,
         )
         saved_path = None
         if destination is not None:
@@ -7598,6 +7603,27 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 project, base_root=base_root
             )
         return project, saved_path
+
+    def transition_replay_to_stage_in_place(self, stage_map="dl_midtown", cancel_event=None):
+        """Switch the already-running Deadlock Replay session into Stage mode in-place."""
+        from . import stage_mode
+
+        bridge = self._native_bridge()
+        if bridge is None or not self._alive():
+            raise RuntimeError("Open in Stage requires an active Deadlock session.")
+        resolved_map = stage_mode.validate_stage_map(stage_map)
+        try:
+            self._request("demo_stop", timeout=4.0, allow_error=True)
+        except Exception:  # noqa: BLE001 - best-effort stop before map load
+            pass
+        self._stage_map = resolved_map
+        self._enter_stage_map(bridge, cancel_event)
+        self._publish_stage_weather_map(bridge)
+        self._native_active = self._native_manual = False
+        self._game_ui_visible = True
+        bridge.configure_editor(enabled=True, stage=True, owner="panel")
+        self.probe()
+        return self.status()
 
     def close(self):
         try:

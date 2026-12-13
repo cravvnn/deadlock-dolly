@@ -33,6 +33,15 @@ constexpr std::uint32_t kEditorAbi = 2;
 constexpr std::uint32_t kEditorPlaybackStateMask = 3;
 constexpr std::uint32_t kEditorPauseAfterCapture = 4;
 constexpr std::uint32_t kEditorHeroTakeRecording = 8;
+constexpr std::uint32_t kEditorLiftStateShift = 4;
+constexpr std::uint32_t kEditorLiftStateMask = 0x70u;
+constexpr std::uint32_t kEditorLiftIdle = 0;
+constexpr std::uint32_t kEditorLiftSampling = 1;
+constexpr std::uint32_t kEditorLiftReady = 2;
+constexpr std::uint32_t kEditorLiftOpeningStage = 3;
+constexpr std::uint32_t kEditorLiftError = 4;
+constexpr std::uint32_t kReplayLiftOpOpenInStage = 10;
+constexpr std::uint32_t kReplayLiftOpDismiss = 11;
 constexpr std::size_t kEditorBindingCount = 26, kEditorEventCount = 16;
 enum class EditorOwner : std::uint32_t {
     Disabled = 0,
@@ -1829,6 +1838,7 @@ struct EditorSnapshot {
     double speed = 400, sensitivity = .08, phase = 0, duration = 0, playhead = 0;
     std::int32_t tick = 0;
     bool playing = false, busy = false, pause_after_capture = false, hero_take_recording = false;
+    std::uint32_t replay_lift_state = 0;
     std::uint8_t scene_appearance_flags = 0;
     double exposure_pin = 0.0; // 0 = auto, else 0.1..4.0 (from EditorDebugViewConfig::flags bits 8..19)
     std::uint32_t debug_view = 0;

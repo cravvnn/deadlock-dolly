@@ -3121,8 +3121,11 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     };
     std::vector<RigShapeControl> rig_shapes;
     int rig_picked = -1;
-    if (sandbox.rig_show_bone && sandbox.selected < scene_count &&
-        scene.items[sandbox.selected].rig())
+    const bool picker_rig_active = sandbox.bone_picker.open();
+    if (picker_rig_active)
+        rig_live = scene_sandbox_runtime::rig_info(sandbox.bone_picker.target_uid);
+    else if (sandbox.rig_show_bone && sandbox.selected < scene_count &&
+             scene.items[sandbox.selected].rig())
         rig_live = scene_sandbox_runtime::rig_info(scene.items[sandbox.selected].uid);
     // Bind previews the raw rest rig: no bone dots, shape controls, rotate
     // rings or IK diamonds to grab (Posed brings them back).
@@ -3608,6 +3611,35 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     dl->AddLine(from, at, tint(t::accent_default, 0.7f), 2 * scale);
                 dl->AddCircle(at, 7 * dscale, accent, 20, 2 * scale);
                 dl->AddCircleFilled(at, 2.5f * dscale, accent);
+            }
+        }
+        // While the Unified Studio Stage Bone Picker popover is open, draw a
+        // cyan halo ring and joint name tag on the hovered (or active) bone.
+        if (picker_rig_active && rig_live) {
+            const std::uint32_t hi_key =
+                sandbox.bone_picker.hovered_key ? sandbox.bone_picker.hovered_key
+                                                : sandbox.rig_bone_key;
+            for (std::size_t b = 0; b < rig_bones && hi_key != 0; ++b) {
+                if (rig::bone_key(rig_live->names[b]) != hi_key)
+                    continue;
+                ImVec2 at{};
+                if (project_world(view, rig_origin(b), at)) {
+                    const ImU32 glow = IM_COL32(56, 189, 248, 245);
+                    const ImU32 halo = IM_COL32(56, 189, 248, 72);
+                    dl->AddCircleFilled(at, 13.0f * scale, halo, 24);
+                    dl->AddCircle(at, 9.5f * scale, glow, 24, 2.0f * scale);
+                    dl->AddCircleFilled(at, 3.2f * scale, glow, 16);
+                    const char* bname = rig_live->names[b].c_str();
+                    const float tw = std::ceil(k::TextWidth(bname, k::Role::Small)) * scale;
+                    const ImVec2 p0(at.x + 12.0f * scale, at.y - 11.0f * scale);
+                    const ImVec2 p1(p0.x + tw + 14.0f * scale, p0.y + 22.0f * scale);
+                    dl->AddRectFilled(p0, p1, IM_COL32(16, 18, 24, 235), 5.0f * scale);
+                    dl->AddRect(p0, p1, glow, 5.0f * scale, 0, 1.0f * scale);
+                    k::PaintText(dl, k::Role::Small, bname,
+                                 ImVec2(p0.x + 7.0f * scale, p0.y + 3.0f * scale), 16,
+                                 IM_COL32(236, 242, 248, 255));
+                }
+                break;
             }
         }
     }
@@ -4592,18 +4624,27 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 ring.override_active = false;
             }
         } else if (click == rig::ViewportClick::Bone && std::size_t(bone_hit) < rig_bones) {
-            // Pick the bone for the Bone control sliders. Its region stays when
-            // the dot came from it ("All" lists every main joint).
+            // Pick the bone: if the Stage Bone Picker popover is open, route the
+            // 3D viewport click directly into the active picker workflow; otherwise
+            // select it for the Rig Pose sliders.
             sandbox_pointer_consumed_ = true;
-            sandbox.rig_bone_key = rig::bone_key(rig_live->names[std::size_t(bone_hit)]);
-            sandbox.rig_bone_viewport_uid = scene.items[sandbox.selected].uid;
-            sandbox.pose_section = 4;  // Selected bone opens on its own
-            const auto& cls = rig_live->classes[std::size_t(bone_hit)];
-            const bool in_all = sandbox.rig_region == int(rig::Region::Count) &&
-                                rig::all_bone(rig_live->classes, rig_live->parents,
-                                              std::size_t(bone_hit));
-            if (!in_all && sandbox.rig_region != int(cls.region))
-                sandbox.rig_region = int(cls.region);
+            const std::uint32_t hit_key = rig::bone_key(rig_live->names[std::size_t(bone_hit)]);
+            if (sandbox.bone_picker.open()) {
+                sandbox.bone_picker.viewport_picked_key = hit_key;
+                std::snprintf(sandbox.bone_picker.viewport_picked_name,
+                              sizeof(sandbox.bone_picker.viewport_picked_name), "%s",
+                              rig_live->names[std::size_t(bone_hit)].c_str());
+            } else {
+                sandbox.rig_bone_key = hit_key;
+                sandbox.rig_bone_viewport_uid = scene.items[sandbox.selected].uid;
+                sandbox.pose_section = 4;  // Selected bone opens on its own
+                const auto& cls = rig_live->classes[std::size_t(bone_hit)];
+                const bool in_all = sandbox.rig_region == int(rig::Region::Count) &&
+                                    rig::all_bone(rig_live->classes, rig_live->parents,
+                                                  std::size_t(bone_hit));
+                if (!in_all && sandbox.rig_region != int(cls.region))
+                    sandbox.rig_region = int(cls.region);
+            }
         } else if (object_gizmo && selected_movable && (axis_hit >= 0 || centre_hit)) {
             sandbox_pointer_consumed_ = true;
             sandbox.rig_bone_viewport_uid = 0;

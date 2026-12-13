@@ -86,6 +86,14 @@ struct CameraSnapshot {
     double fov = 90.0;
 };
 
+struct CameraSample {
+    int tick = 0;
+    double time_s = 0.0;
+    double position[3]{};
+    double angles[3]{};
+    double fov = 90.0;
+};
+
 struct RawValidationStats {
     std::size_t total_samples = 0;
     std::size_t finite_samples = 0;
@@ -100,6 +108,7 @@ struct ReplayLiftCapture {
     std::string demo_name;
     double tick_rate = 64.0;
     CameraSnapshot camera;
+    std::vector<CameraSample> camera_samples;
     std::vector<HeroTrack> heroes;
     std::string error;
 };

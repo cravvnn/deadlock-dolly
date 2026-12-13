@@ -967,6 +967,17 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
             require(ho && ho->pose[0] == double(dolly::kConstraintOpHandoff),
                     "Studio: Hand off here did not send SceneStageConstraint (248)");
         }
+        // Inline Stage Bone Picker from Constraints -> Anchor Pick... (targeting Haze)
+        activate_in("##studio-insp-scroll", "Pick...##con-bone-pick");
+        settle(8);
+        require(find("##stage-bone-picker") != nullptr,
+                "Studio: Constraints Pick... did not open inline Stage Bone Picker");
+        capture("studio_bone_picker_constraints");
+        if (auto* bp_win = find("##stage-bone-picker")) {
+            ctx->NavNextActivateId = bp_win->GetID("##stage-bp-close");
+            frame();
+            settle(4);
+        }
         activate_in("##studio-insp-scroll", "Constraints");
         settle(4);
 
@@ -974,6 +985,17 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
         select(1);
         panel.set_studio_right_tab(1);
         settle(24);
+        // Inline Stage Bone Picker from Rig Pose -> Selected bone Pick...
+        activate_in("##studio-insp-scroll", "Pick...##rig-bone-pick");
+        settle(8);
+        require(find("##stage-bone-picker") != nullptr,
+                "Studio: Rig Pose Pick... did not open inline Stage Bone Picker");
+        capture("studio_bone_picker_rig");
+        if (auto* bp_win = find("##stage-bone-picker")) {
+            ctx->NavNextActivateId = bp_win->GetID("##stage-bp-close");
+            frame();
+            settle(4);
+        }
         activate_in("##studio-insp-scroll", "Ragdoll settle");
         settle(12);
         activate_in("##studio-insp-scroll", "Fwd##ragdoll-pre-1");

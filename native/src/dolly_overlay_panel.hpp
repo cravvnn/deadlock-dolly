@@ -1689,6 +1689,10 @@ private:
     void draw_collab_followers_banner(const EditorSnapshot& state);
     // The modal's inline settings page inside the card ca .. cb.
     void draw_studio_collab_settings(const EditorSnapshot& state);
+    // Replay-to-Stage (L2-02) Kara glass loading / "Open in Stage" modal.
+    void draw_replay_lift_modal(const EditorSnapshot& state);
+    // Unified Studio inline Stage Bone Picker popover (Rig Pose, Constraints, Stage Bone Camera).
+    void draw_stage_bone_picker_popover(const EditorSnapshot& state);
     // Drops every live viewport gesture (drop preview, gizmo, rings, IK
     // diamonds, bone modal) without committing (dolly_sandbox_scene_ui.cpp).
     // `camera` also ends the RMB flight and the F8 orbit (and their Dolly

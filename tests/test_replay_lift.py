@@ -177,6 +177,58 @@ class ReplayLiftTests(unittest.TestCase):
             self.assertIn("anim_timeline", data)
             self.assertIn("replay_moment", data)
 
+    def test_build_stage_project_lifts_moving_f9_camera_samples(self) -> None:
+        payload = _make_sample_payload(25, moving=True)
+        payload["camera_samples"] = [
+            {
+                "tick": 1000 + i * 4,
+                "time_s": 10.0 + i * 0.1,
+                "position": [i * 15.0, math.sin(i * 0.3) * 80.0, 120.0 + i * 2.0],
+                "angles": [8.0, i * 4.5, 0.0],
+                "fov": 85.0 + i * 0.5,
+            }
+            for i in range(25)
+        ]
+        project = replay_lift.build_stage_project_from_lift(
+            payload,
+            filter_mode="near_camera",
+            camera_source="live_f9",
+        )
+        project.validate()
+        self.assertGreaterEqual(len(project.keyframes), 3)
+        self.assertLess(len(project.keyframes), 25)
+        self.assertEqual(project.replay_moment["camera_source"], "live_f9")
+        self.assertAlmostEqual(project.keyframes[0].fov, 85.0, places=2)
+        self.assertAlmostEqual(project.keyframes[-1].fov, 97.0, places=2)
+
+    def test_build_stage_project_copies_replay_campath_when_selected(self) -> None:
+        from dolly.path import Keyframe
+        payload = _make_sample_payload(20, moving=True)
+        replay_keys = [
+            Keyframe(time=2.0, x=10.0, y=20.0, z=100.0, pitch=5.0, yaw=45.0, roll=2.0, fov=70.0),
+            Keyframe(time=5.0, x=200.0, y=50.0, z=140.0, pitch=12.0, yaw=90.0, roll=-3.0, fov=60.0),
+            Keyframe(time=8.0, x=400.0, y=-10.0, z=110.0, pitch=4.0, yaw=135.0, roll=0.0, fov=75.0),
+        ]
+        project = replay_lift.build_stage_project_from_lift(
+            payload,
+            filter_mode="near_camera",
+            camera_source="campath",
+            replay_keyframes=replay_keys,
+        )
+        project.validate()
+        self.assertEqual(len(project.keyframes), 3)
+        self.assertEqual(project.replay_moment["camera_source"], "campath")
+        self.assertAlmostEqual(project.keyframes[0].time, 0.0, places=3)
+        self.assertAlmostEqual(project.keyframes[1].roll, -3.0, places=2)
+        self.assertAlmostEqual(project.keyframes[2].fov, 75.0, places=2)
+
+    def test_editor_wire_packs_replay_lift_state_without_abi_shift(self) -> None:
+        from dolly import editor_wire
+        packed = editor_wire.pack_config(2, 0, 0, {"replay_lift_state": 2})
+        self.assertEqual(len(packed), editor_wire.CONFIG.size)
+        with self.assertRaises(ValueError):
+            editor_wire.pack_config(2, 0, 0, {"replay_lift_state": 5})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -656,6 +656,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                           state.shot_name[0] ? state.shot_name : "Untitled shot", state.message);
     }
     ImGui::End();
+    if (state.replay_lift_state != kEditorLiftIdle)
+        draw_replay_lift_modal(state);
+    draw_stage_bone_picker_popover(state);
     // Clicking empty stage keeps a left drawer (Scene or Rig) open so its pages
     // stay put while staging, tuning and posing; Escape or its handle closes it.
     if (!hovered_ui && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive() &&

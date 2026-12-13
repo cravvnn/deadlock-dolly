@@ -753,12 +753,34 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
     for (std::size_t index = 0; index < bones.size(); ++index)
         if (rig::bone_key(names[index]) == sandbox.rig_bone_key)
             current = int(index);
-    k::BeginRow(30, 10);
+    k::BeginRow(30, 8);
     k::Label("Bone", 76);
+    const float pick_w = 50.0f;
+    const float combo_w = std::max(80.0f, k::Avail() - pick_w - 8.0f);
     const int picked = f::Combo("##sandbox-rig-bone", current, names.data(), int(names.size()),
-                                names[current]);
+                                names[current], combo_w);
     if (picked >= 0)
         current = picked;
+    const ImVec2 pick_anchor = ImGui::GetItemRectMin();
+    const bool bp_here = sandbox.bone_picker.open() &&
+                         sandbox.bone_picker.mode == SandboxUiState::BonePickerMode::RigPose &&
+                         sandbox.bone_picker.target_uid == item.uid;
+    if (k::Button("Pick...##rig-bone-pick", 0.0f, bp_here ? k::Btn::Primary : k::Btn::Secondary) &&
+        !d.measuring) {
+        if (bp_here) {
+            sandbox.bone_picker.close();
+        } else {
+            sandbox.bone_picker.mode = SandboxUiState::BonePickerMode::RigPose;
+            sandbox.bone_picker.target_uid = item.uid;
+            sandbox.bone_picker.target_scene_idx = selected_index;
+            sandbox.bone_picker.slave_scene_idx = selected_index;
+            sandbox.bone_picker.search[0] = '\0';
+            sandbox.bone_picker.hovered_key = 0;
+            sandbox.bone_picker.anchor_screen = pick_anchor;
+            sandbox.bone_picker.opened_frame = ImGui::GetFrameCount();
+        }
+    }
+    k::ItemTooltip("Open the inline Stage Bone Picker (searchable joints + live 3D highlight).");
     k::EndRow();
     const std::uint32_t key = rig::bone_key(names[current]);
     sandbox.rig_bone_key = key;
@@ -4808,6 +4830,47 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
             auto next = c;
             next.look_at_anchor = anchor;
             send_look_at(d, next);
+        }
+        if (snap.stage && !cinema::is_replay_hero_uid(c.look_at_uid) &&
+            scene_sandbox_runtime::rig_info(c.look_at_uid)) {
+            k::VGap(8);
+            k::BeginRow(28, 8);
+            k::Label("Bone", 56);
+            const bool has_bone = d.sandbox.stage_cam_bone_uid == c.look_at_uid &&
+                                  d.sandbox.stage_cam_bone_key != 0 &&
+                                  d.sandbox.stage_cam_bone_name[0] != '\0';
+            const bool bp_here =
+                d.sandbox.bone_picker.open() &&
+                d.sandbox.bone_picker.mode == SandboxUiState::BonePickerMode::StageBoneCamera &&
+                d.sandbox.bone_picker.target_uid == c.look_at_uid;
+            const char* bone_btn = has_bone ? d.sandbox.stage_cam_bone_name : "Pick bone...";
+            char btn_id[96];
+            std::snprintf(btn_id, sizeof(btn_id), "%s##cam-bone-pick", bone_btn);
+            const ImVec2 cam_anchor = ImGui::GetCursorScreenPos();
+            if (k::Button(btn_id, has_bone ? -(56.0f + 8.0f) : 0.0f,
+                          bp_here ? k::Btn::Primary : k::Btn::Secondary, locked) &&
+                !d.measuring) {
+                if (bp_here) {
+                    d.sandbox.bone_picker.close();
+                } else {
+                    d.sandbox.bone_picker.mode = SandboxUiState::BonePickerMode::StageBoneCamera;
+                    d.sandbox.bone_picker.target_uid = c.look_at_uid;
+                    d.sandbox.bone_picker.search[0] = '\0';
+                    d.sandbox.bone_picker.hovered_key = 0;
+                    d.sandbox.bone_picker.anchor_screen = cam_anchor;
+                    d.sandbox.bone_picker.opened_frame = ImGui::GetFrameCount();
+                }
+            }
+            k::ItemTooltip("Pick a specific hero bone for Stage Bone Camera tracking.");
+            if (has_bone) {
+                if (k::Button("Clear##cam-bone-clear", 0.0f, k::Btn::Secondary, locked) &&
+                    !d.measuring) {
+                    d.sandbox.stage_cam_bone_uid = 0;
+                    d.sandbox.stage_cam_bone_key = 0;
+                    d.sandbox.stage_cam_bone_name[0] = '\0';
+                }
+            }
+            k::EndRow();
         }
         k::VGap(10);
         cinema_slider(d, "Blend###cam-look-blend", c.look_at_weight * 100.0, 0, 100, "%.0f %%",
@@ -9543,20 +9606,56 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             k::EndRow();
                             const bool target_char =
                                 tgt_is_char[std::size_t(sandbox.constraint_target_idx)];
+                            const unsigned target_scene_idx =
+                                tgt_indices[std::size_t(sandbox.constraint_target_idx)];
+                            const std::uint32_t target_uid = scene.items[target_scene_idx].uid;
                             if (target_char) {
                                 k::VGap(6);
                                 k::BeginRow(30, 8);
                                 k::Label("Anchor", 56);
+                                const float pick_w = 50.0f;
+                                const float dd_w = std::max(80.0f, k::Avail() - pick_w - 8.0f);
                                 k::Dropdown("##con-anchor", &sandbox.constraint_anchor,
-                                            kAnchorLabels, 6);
+                                            kAnchorLabels, 6, dd_w);
+                                const ImVec2 con_anchor = ImGui::GetItemRectMin();
+                                const bool bp_here =
+                                    sandbox.bone_picker.open() &&
+                                    sandbox.bone_picker.mode ==
+                                        SandboxUiState::BonePickerMode::ConstraintAnchor &&
+                                    sandbox.bone_picker.target_uid == target_uid;
+                                if (k::Button("Pick...##con-bone-pick", 0.0f,
+                                              bp_here ? k::Btn::Primary : k::Btn::Secondary) &&
+                                    !measuring) {
+                                    if (bp_here) {
+                                        sandbox.bone_picker.close();
+                                    } else {
+                                        sandbox.bone_picker.mode =
+                                            SandboxUiState::BonePickerMode::ConstraintAnchor;
+                                        sandbox.bone_picker.target_uid = target_uid;
+                                        sandbox.bone_picker.target_scene_idx = target_scene_idx;
+                                        sandbox.bone_picker.slave_scene_idx = selected_index;
+                                        sandbox.bone_picker.search[0] = '\0';
+                                        sandbox.bone_picker.hovered_key = 0;
+                                        sandbox.bone_picker.anchor_screen = con_anchor;
+                                        sandbox.bone_picker.opened_frame = ImGui::GetFrameCount();
+                                    }
+                                }
+                                k::ItemTooltip(
+                                    "Open the inline Stage Bone Picker to pick any joint on Target.");
                                 k::EndRow();
+                                if (sandbox.constraint_bone_key != 0 &&
+                                    sandbox.constraint_bone_name[0] != '\0') {
+                                    k::VGap(4);
+                                    char bone_note[96];
+                                    std::snprintf(bone_note, sizeof(bone_note), "Picked bone: %s",
+                                                  sandbox.constraint_bone_name);
+                                    k::Text(bone_note, t::accent_hover, k::Role::Small, 16);
+                                }
                             }
                             k::VGap(8);
                             k::Checkbox("Maintain world offset##con-offset",
                                         &sandbox.constraint_maintain);
                             k::VGap(8);
-                            const unsigned target_scene_idx =
-                                tgt_indices[std::size_t(sandbox.constraint_target_idx)];
                             const int eff_anchor = target_char ? sandbox.constraint_anchor : 0;
                             k::BeginRow(30, 6);
                             const float bw = std::floor((k::Avail() - 6.0f) * 0.5f);
@@ -9568,6 +9667,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 p[3] = double(eff_anchor);
                                 p[4] = sandbox.constraint_maintain ? 1.0 : 0.0;
                                 p[5] = 1.0;
+                                p[6] = target_char ? double(sandbox.constraint_bone_key) : 0.0;
                                 d.send(EditorAction::SceneStageConstraint, double(selected_index),
                                        &p);
                             }
@@ -10849,6 +10949,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(14);
                 static bool lift_open = false;
                 static int lift_filter = 0;  // 0 Near camera, 1 Selected, 2 All
+                static int lift_cam_src = 0; // 0 Live / F9 view, 1 Camera path
+                const bool has_campath = s.camera_count >= 2;
+                if (!has_campath)
+                    lift_cam_src = 0;
                 char lift_badge[64];
                 if (loop_region && loop_rate) {
                     std::snprintf(lift_badge, sizeof(lift_badge), "In\xE2\x80\x93Out \xC2\xB7 %.1f s",
@@ -10861,17 +10965,31 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(6);
                     k::Text(lift_badge, t::text_primary, k::Role::Small, 16);
                     k::VGap(4);
-                    k::Text("Captures animated hero Move + Pose strips into an editable Stage shot.",
+                    k::Text("Captures animated heroes and camera motion into an editable Stage shot.",
                             t::text_muted, k::Role::Small, 16);
                     k::VGap(8);
-                    k::BeginRow(26, 4);
-                    if (k::Tab("Near camera##lift-near", lift_filter == 0))
-                        lift_filter = 0;
-                    if (k::Tab("Selected##lift-sel", lift_filter == 1))
-                        lift_filter = 1;
-                    if (k::Tab("All##lift-all", lift_filter == 2))
-                        lift_filter = 2;
-                    k::EndRow();
+                    {
+                        const float sw = std::floor((k::Avail() - 8.0f) / 3.0f);
+                        k::BeginRow(26, 4);
+                        if (k::Tab("Near camera##lift-near", lift_filter == 0, sw))
+                            lift_filter = 0;
+                        if (k::Tab("Selected##lift-sel", lift_filter == 1, sw))
+                            lift_filter = 1;
+                        if (k::Tab("All##lift-all", lift_filter == 2, 0.0f))
+                            lift_filter = 2;
+                        k::EndRow();
+                    }
+                    if (has_campath) {
+                        k::VGap(8);
+                        k::BeginRow(26, 8);
+                        k::Label("Camera", 56);
+                        const float cw = std::floor((k::Avail() - 4.0f) * 0.5f);
+                        if (k::Tab("Live / F9 view##lift-cam-f9", lift_cam_src == 0, cw))
+                            lift_cam_src = 0;
+                        if (k::Tab("Camera path##lift-cam-path", lift_cam_src == 1, 0.0f))
+                            lift_cam_src = 1;
+                        k::EndRow();
+                    }
                     k::VGap(10);
                     const bool lift_disabled = !live || locked || recording || finishing || s.busy;
                     if (k::Button("Lift to Stage##replay-lift-go", 0, k::Btn::Primary,
@@ -10882,10 +11000,19 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             pose[0] = double(loop_ws->in_tick);
                             pose[1] = double(loop_ws->out_tick);
                         }
+                        if (lift_filter == 1) {
+                            EditorRoster roster{};
+                            if (editor_roster_snapshot(roster) && roster.count > 0) {
+                                const unsigned idx =
+                                    std::min<unsigned>(s.attach_target_index, roster.count - 1);
+                                pose[2] = double(roster.players[idx].handle);
+                            }
+                        }
+                        pose[3] = double(has_campath ? lift_cam_src : 0);
                         d.send(EditorAction::ReplayLiftToStage, double(lift_filter), &pose);
                     }
                     k::ItemTooltip(
-                        "Saves animated hero tracks to DeadlockDolly/Shots/Stage as a .dolly.json.");
+                        "Samples animated hero tracks + camera motion and offers Open in Stage.");
                 }
             }
             } // Camera source

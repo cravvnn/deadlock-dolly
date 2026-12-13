@@ -351,7 +351,24 @@ std::string serialize_lift_json(const ReplayLiftCapture& capture) {
     append_json_vec3d(out, capture.camera.angles, 3);
     out += ",\"fov\":";
     append_json_double(out, capture.camera.fov, 3);
-    out += "},\"heroes\":[";
+    out += "},\"camera_samples\":[";
+    for (std::size_t ci = 0; ci < capture.camera_samples.size(); ++ci) {
+        if (ci > 0)
+            out.push_back(',');
+        const auto& cs = capture.camera_samples[ci];
+        out += "{\"tick\":";
+        out += std::to_string(cs.tick);
+        out += ",\"time_s\":";
+        append_json_double(out, cs.time_s, 4);
+        out += ",\"position\":";
+        append_json_vec3d(out, cs.position, 3);
+        out += ",\"angles\":";
+        append_json_vec3d(out, cs.angles, 3);
+        out += ",\"fov\":";
+        append_json_double(out, cs.fov, 3);
+        out.push_back('}');
+    }
+    out += "],\"heroes\":[";
 
     for (std::size_t hi = 0; hi < capture.heroes.size(); ++hi) {
         if (hi > 0)

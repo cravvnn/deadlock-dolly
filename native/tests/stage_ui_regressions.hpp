@@ -1078,16 +1078,47 @@ static void stage_ui_captures(const char* output) {
         settle(4);
         activate(4, "Selected##lift-sel");
         settle(2);
+        activate(4, "Camera path##lift-cam-path");
+        settle(2);
         capture("replay_lift_stage");
         const auto lift_acts = activate(4, "Lift to Stage##replay-lift-go");
         bool saw_lift = false;
         for (const auto& act : lift_acts) {
-            if (act.action == dolly::EditorAction::ReplayLiftToStage && act.value == 1.0)
+            if (act.action == dolly::EditorAction::ReplayLiftToStage && act.value == 1.0 &&
+                act.pose[3] == 1.0)
                 saw_lift = true;
         }
         require(saw_lift,
-                "Replay UI: Lift to Stage did not send ReplayLiftToStage (246)");
+                "Replay UI: Lift to Stage did not send ReplayLiftToStage (246) with camera_source");
         activate(4, "Lift to Stage##replay-lift");
+        panel.close_rail_drawers();
+        // Kara glass Loading & "Stage shot ready -> Open in Stage" modals.
+        snapshot.replay_lift_state = dolly::kEditorLiftSampling;
+        std::snprintf(snapshot.message, sizeof(snapshot.message),
+                      "Sampling 3 heroes and live F9 camera motion (3.0 s)...");
+        settle(6);
+        capture("replay_lift_modal_loading");
+        snapshot.replay_lift_state = dolly::kEditorLiftReady;
+        std::snprintf(snapshot.message, sizeof(snapshot.message),
+                      "Lifted 3 heroes + live F9 camera: midtown_fight.dolly.json");
+        settle(6);
+        capture("replay_lift_modal_ready");
+        {
+            auto* mw = find("##replay-lift-modal");
+            require(mw != nullptr, "Replay UI: Lift to Stage Ready modal did not draw");
+            const std::size_t before = observed_actions.size();
+            ctx->NavNextActivateId = mw->GetID("Open in Stage##lift-modal-open");
+            frame();
+            frame();
+            bool saw_open = false;
+            for (std::size_t i = before; i < observed_actions.size(); ++i)
+                if (observed_actions[i].action == dolly::EditorAction::ReplayLiftToStage &&
+                    observed_actions[i].value == double(dolly::kReplayLiftOpOpenInStage))
+                    saw_open = true;
+            require(saw_open, "Replay UI: Open in Stage button did not send op 10");
+        }
+        snapshot.replay_lift_state = dolly::kEditorLiftIdle;
+        std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Stage ready.");
         snapshot.stage = was_stage;
         settle(2);
     }
