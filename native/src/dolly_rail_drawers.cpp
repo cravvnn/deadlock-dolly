@@ -5266,9 +5266,9 @@ void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/,
         k::VGap(8);
         k::BeginRow(18, 8);
         bool clip = w2c.clip_override();
-        if (k::Checkbox("Near / Far clip override##cam-clip-on", &clip, locked))
+        if (k::Checkbox("Near clip override##cam-clip-on", &clip, locked))
             send_w2c(2, clip ? 1.0 : 0.0);
-        k::ItemTooltip("Override projection near/far clip planes (clamped to Source 2 minimum 1 u).");
+        k::ItemTooltip("Override near clip distance for close-up collision clearance and focus peaking (min 1 u).");
         k::EndRow();
         if (clip) {
             k::VGap(6);
@@ -5277,12 +5277,6 @@ void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/,
                                           0, f::Resets(4.f));
             if (en.released && !d.measuring)
                 send_w2c(3, double(nclip), double(w2c.far_clip));
-            k::VGap(6);
-            float fclip = w2c.far_clip;
-            const auto ef = f::SliderLine("Far clip###cam-far", &fclip, 512.f, 65536.f, "%.0f u",
-                                          82, 0, f::Resets(24000.f));
-            if (ef.released && !d.measuring)
-                send_w2c(3, double(w2c.near_clip), double(fclip));
         }
     }
 
