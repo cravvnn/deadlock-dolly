@@ -9651,43 +9651,20 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 p[1] = active ? 0.0 : 1.0;
                                 d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
                             }
-                            k::ItemTooltip(c->muted ? "Enable this constraint."
-                                                    : "Mute this constraint.");
-                            k::Spring(16);
-                            {
-                                const float s = k::Scale();
-                                const ImRect cell = k::Place(16, 18);
-                                ImGui::SetCursorScreenPos(cell.Min);
-                                char del_id[40];
-                                std::snprintf(del_id, sizeof(del_id), "##con-del-%u", c->id);
-                                const ImGuiID gid = ImGui::GetID(del_id);
-                                ImGui::ItemAdd(cell, gid);
-                                bool hov = false, held = false;
-                                const bool pressed =
-                                    !measuring && ImGui::ButtonBehavior(cell, gid, &hov, &held);
-                                auto* dl = ImGui::GetWindowDrawList();
-                                const ImVec2 cc((cell.Min.x + cell.Max.x) * 0.5f,
-                                                (cell.Min.y + cell.Max.y) * 0.5f);
-                                if (hov) {
-                                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                                    const ImVec2 hb0(cc.x - 8.0f * s, cc.y - 8.0f * s);
-                                    const ImVec2 hb1(cc.x + 8.0f * s, cc.y + 8.0f * s);
-                                    dl->AddRectFilled(hb0, hb1,
-                                                      t::U32(ImVec4(1.0f, 1.0f, 1.0f, 0.08f)),
-                                                      4.0f * s);
-                                    k::ShowTooltip("Remove this constraint.");
-                                }
-                                const float arm = 3.8f * s;
-                                const ImU32 ink =
-                                    t::U32(hov ? t::text_primary : t::text_dim);
-                                dl->AddLine(ImVec2(cc.x - arm, cc.y - arm),
-                                            ImVec2(cc.x + arm, cc.y + arm), ink, 1.3f * s);
-                                dl->AddLine(ImVec2(cc.x + arm, cc.y - arm),
-                                            ImVec2(cc.x - arm, cc.y + arm), ink, 1.3f * s);
-                                if (pressed) {
-                                    CameraPose p{};
-                                    p[0] = double(kConstraintOpRemove);
-                                    d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
+                            k::ItemTooltip(c->muted
+                                               ? "Enable this constraint (right-click to remove)."
+                                               : "Mute this constraint (right-click to remove).");
+                            if (!measuring) {
+                                char ctx_id[40];
+                                std::snprintf(ctx_id, sizeof(ctx_id), "##con-ctx-%u", c->id);
+                                if (ImGui::BeginPopupContextItem(ctx_id)) {
+                                    if (ImGui::MenuItem("Remove constraint")) {
+                                        CameraPose p{};
+                                        p[0] = double(kConstraintOpRemove);
+                                        d.send(EditorAction::SceneStageConstraint, double(c->id),
+                                               &p);
+                                    }
+                                    ImGui::EndPopup();
                                 }
                             }
                             k::EndRow();
