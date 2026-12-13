@@ -1839,7 +1839,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     }
     if (action == EditorAction::FocusReplayPlayer) {
         EditorReplayEvents events{};
-        if (!state.ready || !state.paused || state.busy || state.playing || state.attach_preview ||
+        if (!state.ready || state.busy || state.playing || state.attach_preview ||
             state.owner != EditorOwner::Panel || pose_override ||
             value != std::floor(value) || value <= 0 || value >= 0x7fff ||
             !editor_replay_events(events) || events.status != 2)

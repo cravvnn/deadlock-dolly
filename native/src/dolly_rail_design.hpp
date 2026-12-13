@@ -446,7 +446,12 @@ struct SandboxUiState {
     double constraint_handoff_s = 0.0;
     std::uint32_t constraint_bone_key = 0;
     char constraint_bone_name[64]{};
-    // Stage Bone Camera target bone (Cinematography Look-At / Bone Camera).
+    // Stage Bone Camera (Unified Studio upper mini-bar Bone tool, tab 2).
+    int stage_bone_cam_hero_idx = 0;
+    int stage_bone_cam_point = 0; // 0 Eyes, 1 Weapon, 2 Custom bone
+    double stage_bone_cam_duration = 3.0;
+    bool stage_bone_cam_lock_aim = false;
+    float stage_bone_cam_offsets[6]{-95.0f, 0.0f, 12.0f, 0.0f, 0.0f, 0.0f};
     std::uint32_t stage_cam_bone_uid = 0;
     std::uint32_t stage_cam_bone_key = 0;
     char stage_cam_bone_name[64]{};

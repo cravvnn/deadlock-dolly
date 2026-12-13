@@ -2350,9 +2350,22 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             require_capability = getattr(bridge, 'require_capability', None)
             if callable(require_capability):
                 require_capability('follow')
+            if self._fast_active():
+                # A recent live scrub may still be settling and re-pausing the stream.
+                self._fast.settle_scrub(paused=True)
             before = bridge.status()
             self._require_native_demo(before, allow_idle=True)
-            if not before.get('paused') or self._recorder_active():
+            if self._recorder_active():
+                raise RuntimeError('Finish recording before selecting a player.')
+            if not before.get('paused'):
+                if self._fast_active():
+                    self._fast.pause()
+                else:
+                    self._request('demo_pause', timeout=2.0, allow_error=True)
+                self._wait_paused_native_view(bridge, int(before.get('frame_count', 0)))
+                before = bridge.status()
+                self._require_native_demo(before, allow_idle=True)
+            if not before.get('paused'):
                 raise RuntimeError('Pause the replay and finish recording before selecting a player.')
             held_pose = self._native_pose(before, 'applied_pose' if self._native_active else 'original_pose')
             previous = self._participant_follow_current()
@@ -7558,23 +7571,37 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         )
 
         # Seek just before start_tick and resume so the native sampler captures cleanly.
+        # Support both the Fast Replay stream server (no scrub time) and classic demos.
+        used_fast = callable(getattr(self, "_fast_active", None)) and self._fast_active()
         try:
-            if abs(cur_tick - s_tick) > 32 or cur_tick > s_tick:
-                self._request(f"demo_gototick {max(0, s_tick - 8)}", timeout=5.0, allow_error=True)
-            self._request("demo_resume", timeout=2.0, allow_error=True)
+            if used_fast:
+                self._fast.settle_scrub(paused=True)
+                self._fast.seek(max(0, s_tick - 8))
+                self._fast.resume()
+            else:
+                if abs(cur_tick - s_tick) > 32 or cur_tick > s_tick:
+                    self._request(f"demo_gototick {max(0, s_tick - 8)}", timeout=5.0, allow_error=True)
+                self._request("demo_resume", timeout=2.0, allow_error=True)
         except Exception:  # noqa: BLE001 - best-effort seek; native still samples live ticks
             pass
 
         deadline = time.monotonic() + max(5.0, float(timeout_s))
-        while time.monotonic() < deadline:
-            if hasattr(bridge, "heartbeat"):
+        try:
+            while time.monotonic() < deadline:
+                if hasattr(bridge, "heartbeat"):
+                    try:
+                        bridge.heartbeat()
+                    except Exception:
+                        pass
+                if out_file.exists() and out_file.stat().st_size > 20:
+                    break
+                time.sleep(0.15)
+        finally:
+            if used_fast and self._fast_active():
                 try:
-                    bridge.heartbeat()
-                except Exception:
+                    self._fast.pause()
+                except Exception:  # noqa: BLE001
                     pass
-            if out_file.exists() and out_file.stat().st_size > 20:
-                break
-            time.sleep(0.15)
 
         if not out_file.exists():
             raise RuntimeError(
@@ -7605,19 +7632,31 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         return project, saved_path
 
     def transition_replay_to_stage_in_place(self, stage_map="dl_midtown", cancel_event=None):
-        """Switch the already-running Deadlock Replay session into Stage mode in-place."""
+        """Switch the already-running Deadlock Replay session into Stage mode in-place.
+
+        Supports Fast Replay stream sessions (closes the local stream server cleanly
+        first), classic demos, both Midtown/Hideout maps, and Classic map (no snow)
+        seasonal ConVars.
+        """
         from . import stage_mode
 
         bridge = self._native_bridge()
         if bridge is None or not self._alive():
             raise RuntimeError("Open in Stage requires an active Deadlock session.")
         resolved_map = stage_mode.validate_stage_map(stage_map)
+        if callable(getattr(self, "_fast_active", None)) and self._fast_active():
+            try:
+                self._close_fast_replay()
+            except Exception:  # noqa: BLE001 - continue cleanly into stage map load
+                pass
         try:
             self._request("demo_stop", timeout=4.0, allow_error=True)
         except Exception:  # noqa: BLE001 - best-effort stop before map load
             pass
         self._stage_map = resolved_map
         self._enter_stage_map(bridge, cancel_event)
+        if self._classic_map_no_snow:
+            self._apply_seasonal_snow_disabled(best_effort=True)
         self._publish_stage_weather_map(bridge)
         self._native_active = self._native_manual = False
         self._game_ui_visible = True

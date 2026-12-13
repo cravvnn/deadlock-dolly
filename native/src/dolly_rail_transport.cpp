@@ -261,8 +261,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 replay_player_filter_ = players[0];
             }
             auto focus = [&]() {
-                if (state.ready && !state.busy && state.paused && !state.playing &&
-                    !state.attach_preview)
+                if (state.ready && !state.busy && !state.playing && !state.attach_preview)
                     d.send(EditorAction::FocusReplayPlayer, replay_player_filter_);
             };
             const char* nav_hint = "Wheel: zoom  |  Right-drag: pan";
@@ -283,8 +282,10 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     std::max(96.f, 1103.f - nav_hint_w - 20.f - (kNameX + 5.f + 30.f));
                 const float name_width =
                     std::min({260.f, max_name_w, std::ceil(k::TextWidth(name) + 26.f)});
+                char focus_btn[160];
+                std::snprintf(focus_btn, sizeof(focus_btn), "%s###replay-player-focus", name);
                 k::At(kNameX, 17);
-                if (k::Button(name, name_width, k::Btn::Field, players.empty(), k::Align::Left))
+                if (k::Button(focus_btn, name_width, k::Btn::Field, players.empty(), k::Align::Left))
                     focus();
                 if (ImGui::IsItemHovered()) {
                     char tooltip[512];

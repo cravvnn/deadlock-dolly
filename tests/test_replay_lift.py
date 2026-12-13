@@ -229,6 +229,67 @@ class ReplayLiftTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             editor_wire.pack_config(2, 0, 0, {"replay_lift_state": 5})
 
+    def test_stage_bone_camera_appends_bone_following_keyframes(self) -> None:
+        from dolly import camera_rigs
+        payload = _make_sample_payload(20, moving=True)
+        project = replay_lift.build_stage_project_from_lift(payload, filter_mode="near_camera")
+        hero_uid = project.objects[0].uid
+        keys = camera_rigs.build_stage_bone_camera_keyframes(
+            project,
+            hero_uid=hero_uid,
+            start_s=0.5,
+            duration_s=2.0,
+            offsets=(-80.0, 10.0, 14.0, 5.0, 0.0, 0.0),
+            lock_vertical_aim=True,
+            bone_z_offset=64.0,
+            sample_hz=10.0,
+        )
+        self.assertGreaterEqual(len(keys), 10)
+        self.assertAlmostEqual(keys[0].time, 0.5, places=3)
+        self.assertAlmostEqual(keys[-1].time, 2.5, places=3)
+        self.assertNotAlmostEqual(keys[0].x, keys[-1].x, places=1)
+        self.assertAlmostEqual(keys[0].pitch, 5.0, places=2)
+
+    def test_transition_replay_to_stage_in_place_handles_fast_replay_and_no_snow(self) -> None:
+        from dolly.controller import Controller
+
+        for no_snow in (True, False):
+            ctrl = Controller.__new__(Controller)
+            calls: list[str] = []
+            ctrl._classic_map_no_snow = no_snow
+            ctrl._stage_map = None
+            ctrl._native_active = True
+            ctrl._native_manual = True
+            ctrl._game_ui_visible = False
+
+            class _FakeBridge:
+                def configure_editor(self, **kw):
+                    calls.append(f"configure_editor:{kw.get('stage')}")
+
+            bridge = _FakeBridge()
+            ctrl._native_bridge = lambda: bridge
+            ctrl._alive = lambda: True
+            ctrl._fast_active = lambda: True
+            ctrl._close_fast_replay = lambda: calls.append("close_fast_replay")
+            ctrl._request = lambda cmd, **kw: calls.append(f"req:{cmd}")
+            ctrl._enter_stage_map = lambda b, ce=None: calls.append(f"enter_stage_map:{ctrl._stage_map}")
+            ctrl._apply_seasonal_snow_disabled = lambda **kw: calls.append("apply_no_snow")
+            ctrl._publish_stage_weather_map = lambda b: calls.append("publish_weather")
+            ctrl.probe = lambda: calls.append("probe")
+            ctrl.status = lambda: {"stage": True, "stage_map": ctrl._stage_map}
+
+            res = ctrl.transition_replay_to_stage_in_place(stage_map="dl_midtown")
+            self.assertEqual(res["stage_map"], "dl_midtown")
+            self.assertIn("close_fast_replay", calls)
+            self.assertIn("req:demo_stop", calls)
+            self.assertIn("enter_stage_map:dl_midtown", calls)
+            self.assertLess(calls.index("close_fast_replay"), calls.index("enter_stage_map:dl_midtown"))
+            if no_snow:
+                self.assertIn("apply_no_snow", calls)
+                self.assertGreater(calls.index("apply_no_snow"), calls.index("enter_stage_map:dl_midtown"))
+            else:
+                self.assertNotIn("apply_no_snow", calls)
+
 
 if __name__ == "__main__":
     unittest.main()

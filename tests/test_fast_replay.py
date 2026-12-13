@@ -1451,6 +1451,27 @@ class DispatchAndPanel(unittest.TestCase):
         app._submit.assert_not_called()
         controller.seek_replay_tick.assert_not_called()
 
+    def test_in_game_timeline_seek_resumes_follow_when_player_selected(self):
+        from dolly.editor_dispatch import _dispatch
+        controller = SimpleNamespace(
+            _fast_active=lambda: True,
+            scrub_replay_tick=Mock(),
+            seek_replay_tick=Mock(),
+            status=lambda: {"playing": False, "participant_follow_player_id": 7},
+        )
+        submitted = []
+        app = SimpleNamespace(
+            busy=False,
+            controller=controller,
+            preview_attach=False,
+            _submit=lambda label, fn, **kw: submitted.append((label, fn)),
+        )
+        _dispatch(app, {"action": "seek_replay_tick", "value": 888.0}, Mock(), publish=lambda: None)
+        controller.scrub_replay_tick.assert_not_called()
+        self.assertEqual(len(submitted), 1)
+        submitted[0][1]()
+        controller.seek_replay_tick.assert_called_once_with(888)
+
     def test_panel_values(self):
         self.assertEqual(filter_mask({"troopers": True, "neutrals": False, "soul_orbs": True}), 10)
         self.assertEqual(filter_mask({}), 0)

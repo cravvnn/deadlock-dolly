@@ -929,6 +929,126 @@ def build_quick_rig(
     )
 
 
+def build_stage_bone_camera_keyframes(
+    project: Project,
+    *,
+    hero_uid: int,
+    start_s: float,
+    duration_s: float,
+    offsets: Sequence[float] = (-95.0, 0.0, 12.0, 0.0, 0.0, 0.0),
+    lock_vertical_aim: bool = False,
+    bone_z_offset: float = 64.0,
+    sample_hz: float = 12.0,
+    fov: float = 90.0,
+    aspect_ratio: float | None = None,
+) -> list[Keyframe]:
+    """Sample bone-following Stage camera keyframes for ``[start_s, start_s + duration_s]``.
+
+    Evaluates the Stage hero's ``anim_timeline`` Move keys (falling back to its
+    static placed transform), adds the bone height plus local 6-DoF offsets
+    ``(forward, right, up, pitch, yaw, roll)``, and returns editable ``Keyframe``s
+    compatible with Curves, multi-cam cuts, and AE/USD export.
+    """
+    uid = int(hero_uid)
+    obj = next((o for o in (getattr(project, "objects", None) or ()) if int(getattr(o, "uid", 0) or 0) == uid), None)
+    if obj is None:
+        raise ValueError("Choose a placed Stage hero before appending a bone camera.")
+    t0 = max(0.0, float(start_s))
+    dur = max(0.25, min(60.0, float(duration_s)))
+    hz = max(2.0, min(30.0, float(sample_hz or 12.0)))
+    steps = max(2, min(180, int(round(dur * hz)) + 1))
+
+    base_pos = tuple(float(v) for v in (getattr(obj, "position", None) or (0.0, 0.0, 0.0))[:3])
+    base_ang = tuple(float(v) for v in (getattr(obj, "angles", None) or (0.0, 0.0, 0.0))[:3])
+    scale = float(getattr(obj, "scale", 1.0) or 1.0)
+    off = list(offsets[:6]) + [0.0] * max(0, 6 - len(offsets))
+    fwd_off, right_off, up_off, dpitch, dyaw, droll = (float(v) for v in off[:6])
+
+    tl = getattr(project, "anim_timeline", None) or {}
+    def _move_t(m: dict[str, Any]) -> float:
+        raw = m.get("time_s")
+        if raw is None:
+            raw = m.get("time", 0.0)
+        return float(raw or 0.0)
+
+    moves = sorted(
+        [m for m in (tl.get("moves") or ()) if int(m.get("uid", 0) or 0) == uid],
+        key=_move_t,
+    )
+
+    def _lerp_angle(a: float, b: float, u: float) -> float:
+        d = (b - a + 180.0) % 360.0 - 180.0
+        return a + d * u
+
+    def _sample_hero(t: float) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        if not moves:
+            return base_pos, base_ang
+        if t <= _move_t(moves[0]):
+            p = moves[0].get("position") or base_pos
+            a = moves[0].get("angles") or base_ang
+            return (float(p[0]), float(p[1]), float(p[2])), (float(a[0]), float(a[1]), float(a[2]))
+        if t >= _move_t(moves[-1]):
+            p = moves[-1].get("position") or base_pos
+            a = moves[-1].get("angles") or base_ang
+            return (float(p[0]), float(p[1]), float(p[2])), (float(a[0]), float(a[1]), float(a[2]))
+        for i in range(len(moves) - 1):
+            t_a = _move_t(moves[i])
+            t_b = _move_t(moves[i + 1])
+            if t_a <= t <= t_b:
+                u = (t - t_a) / max(1e-6, t_b - t_a)
+                pa = moves[i].get("position") or base_pos
+                pb = moves[i + 1].get("position") or base_pos
+                aa = moves[i].get("angles") or base_ang
+                ab = moves[i + 1].get("angles") or base_ang
+                pos = tuple(float(pa[k]) + (float(pb[k]) - float(pa[k])) * u for k in range(3))
+                ang = tuple(_lerp_angle(float(aa[k]), float(ab[k]), u) for k in range(3))
+                return pos, ang  # type: ignore[return-value]
+        return base_pos, base_ang
+
+    from .path import Keyframe
+
+    aspect = float(aspect_ratio if aspect_ratio is not None else getattr(project, "standard_aspect", 16.0 / 9.0))
+    clamped_fov = max(1.0, min(179.0, float(fov)))
+    keys: list[Keyframe] = []
+    for i in range(steps):
+        u = i / float(steps - 1)
+        t = round(t0 + u * dur, 4)
+        pos, ang = _sample_hero(t)
+        pitch = 0.0 if lock_vertical_aim else ang[0]
+        yaw = ang[1]
+        yr = math.radians(yaw)
+        pr = math.radians(pitch)
+        cp, sp = math.cos(pr), math.sin(pr)
+        cy, sy = math.cos(yr), math.sin(yr)
+        fwd = (cp * cy, cp * sy, -sp)
+        right = (sy, -cy, 0.0)
+        up = (sp * cy, sp * sy, cp)
+        bx = pos[0]
+        by = pos[1]
+        bz = pos[2] + float(bone_z_offset) * scale
+        cx = bx + fwd[0] * fwd_off + right[0] * right_off + up[0] * up_off
+        cy_pos = by + fwd[1] * fwd_off + right[1] * right_off + up[1] * up_off
+        cz = bz + fwd[2] * fwd_off + right[2] * right_off + up[2] * up_off
+        out_pitch = max(-89.0, min(89.0, pitch + dpitch))
+        out_yaw = ((yaw + dyaw + 180.0) % 360.0) - 180.0
+        out_roll = max(-180.0, min(180.0, (0.0 if lock_vertical_aim else ang[2]) + droll))
+        keys.append(
+            Keyframe(
+                time=t,
+                x=round(cx, 3),
+                y=round(cy_pos, 3),
+                z=round(cz, 3),
+                pitch=round(out_pitch, 3),
+                yaw=round(out_yaw, 3),
+                roll=round(out_roll, 3),
+                fov=clamped_fov,
+                aspect_ratio=aspect,
+                source="free",
+            )
+        )
+    return keys
+
+
 __all__ = [
     "AIM_MODES", "COORD_LIMIT", "DEFAULT_SAMPLES", "MAX_ANGLE_STEP_DEG",
     "MAX_BANK_GAIN", "MAX_BANK_LIMIT", "MAX_BOOM", "MAX_CAMERA_RIGS",
@@ -936,7 +1056,8 @@ __all__ = [
     "MAX_SAMPLES", "MAX_SWEEP_DEGREES", "MAX_TIME", "MIN_DURATION",
     "MIN_SAMPLES", "RAIL_MODES", "RIG_EASES", "RIG_LABELS", "RIG_TYPES",
     "CameraRig", "add_rig", "aim_angles", "apply_rig_to_project",
-    "build_quick_rig", "compile_project_rig", "compile_rig_to_keys", "remove_rig",
+    "build_quick_rig", "build_stage_bone_camera_keyframes",
+    "compile_project_rig", "compile_rig_to_keys", "remove_rig",
     "rig_ease_progress", "rig_from_dict", "rig_gizmo_points",
     "rig_to_dict", "validate_rig",
 ]

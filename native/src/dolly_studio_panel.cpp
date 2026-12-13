@@ -190,7 +190,7 @@ struct Tool {
 constexpr Tool kTools[] = {
     {0, Ico::Camera, "Camera", "Camera: stage and shot, cinematography, free camera.", false},
     {1, Ico::Follow, "Follow", "Follow a player (Replay).", true},
-    {2, Ico::Bone, "Bone", "Bone camera (Replay).", true},
+    {2, Ico::Bone, "Bone", "Bone camera: ride a hero's bone for a set duration.", false},
     {3, Ico::Look, "Look", "Look: depth of field, particles and scene appearance.", false},
     {6, Ico::Weather, "Weather", "Weather: wind, precipitation, ground and haze, sky, lens.",
      false},
@@ -445,8 +445,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
     }
     for (auto& rect : studio_rects_)
         rect = ImVec4();
-    if (!is_replay && (studio_drawer_tab_ == 1 || studio_drawer_tab_ == 2 ||
-                       studio_drawer_tab_ == 5)) {
+    if (!is_replay && (studio_drawer_tab_ == 1 || studio_drawer_tab_ == 5)) {
         studio_drawer_tab_ = -1;
     }
     if (studio_drawer_tab_ > 6)
@@ -1986,9 +1985,12 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
         push(Ico::Plume, "FX", "Live FX filter, ambient particles, Stage FX", 0, 8);
     push(Ico::Weather, "Weather", "Wind, precipitation, ground and haze, sky, lens", 0, 6);
     push(Ico::Export, "Export", "Video, capture layers, stills, camera files", 0, 4);
+    push(Ico::Bone, "Bone camera",
+         state.stage ? "Ride a Stage hero's bone for a set duration"
+                     : "Ride a player's bone (Replay)",
+         0, 2);
     if (!state.stage) {
         push(Ico::Follow, "Follow", "Follow a player (Replay)", 0, 1);
-        push(Ico::Bone, "Bone camera", "Ride a player's bone (Replay)", 0, 2);
         push(Ico::Campaths, "Campaths", "Saved camera keyframes (Replay)", 0, 5);
     }
     push(Ico::Outliner, "Scene Outliner", "Show or hide the hierarchy", 1, 0, outliner_key);
@@ -3103,20 +3105,11 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
             std::snprintf(sandbox.constraint_bone_name, sizeof(sandbox.constraint_bone_name), "%s",
                           bname ? bname : "");
         } else if (bp.mode == SandboxUiState::BonePickerMode::StageBoneCamera) {
+            sandbox.stage_bone_cam_point = 2;
             sandbox.stage_cam_bone_uid = bp.target_uid;
             sandbox.stage_cam_bone_key = key;
             std::snprintf(sandbox.stage_cam_bone_name, sizeof(sandbox.stage_cam_bone_name), "%s",
                           bname ? bname : "");
-            // Aim Look-At at the hero right away (Head/Chest/Pelvis approximation + bone highlight).
-            cinema::Settings c{};
-            editor_cinema_config(c);
-            CameraPose p{};
-            p[0] = double(c.look_at_anchor);
-            p[1] = c.look_at_weight > 0.0 ? c.look_at_weight : 1.0;
-            p[2] = c.look_at_offset[0];
-            p[3] = c.look_at_offset[1];
-            p[4] = c.look_at_offset[2];
-            d.send(EditorAction::SetCameraLookAt, double(bp.target_uid), &p);
         }
         bp.close();
     };

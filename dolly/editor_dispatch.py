@@ -5442,12 +5442,20 @@ def _dispatch(app, event, bridge, *, publish):
         if (isinstance(value, bool) or not math.isfinite(value) or value != int(value)
                 or not 0 <= value <= 2147483647):
             raise ValueError("Choose a valid replay tick")
-        if getattr(app, "preview_attach", False) or app.controller.status().get("playing"):
+        status = app.controller.status() or {}
+        if getattr(app, "preview_attach", False) or status.get("playing"):
             raise ValueError("Pause the shot and detach the camera before seeking")
         active = getattr(app.controller, "_fast_active", None)
-        if callable(active) and active():
-            # Fast Replay Engine: a timeline drag sends every tick; the stream keeps the
-            # newest one and the operation queue stays free.
+        following_player = (
+            status.get("participant_follow_player_id") is not None
+            or bool(status.get("game_follow_active"))
+            or (callable(getattr(app.controller, "_participant_follow_current", None))
+                and app.controller._participant_follow_current() is not None)
+        )
+        if callable(active) and active() and not following_player:
+            # Fast Replay Engine free-cam scrub: keep the newest tick without blocking.
+            # When following a player, fall through to seek_replay_tick so _fast_seek_replay
+            # settles the post-seek frame and re-attaches Follow onto the selected hero.
             app.controller.scrub_replay_tick(int(value))
             return True
         _native_operation(app, "Seeking replay tick", lambda: app.controller.seek_replay_tick(int(value)), bridge)
@@ -6273,10 +6281,53 @@ def apply_camera_rig(app, rig, *, publish=None, replace_existing=True,
 
 
 def _dispatch_apply_camera_rig(app, event, publish):
-    """Compile a physical camera rig from the in-game Camera Rig drawer (action 247)."""
+    """Compile a physical camera rig or Stage bone-camera segment (action 247)."""
     from . import camera_rigs
     vals = _scene_pose_values(event, 7)
     type_idx = int(vals[0])
+    # Op 10: Stage Bone Camera 6-DoF offsets paired with op 11.
+    if vals[0] == 10.0:
+        app._stage_bone_cam_offsets = tuple(float(vals[i]) for i in range(1, 7))
+        return
+    # Op 11: Append sampled bone-following keyframes for [start_s, start_s + duration_s].
+    if vals[0] == 11.0:
+        hero_uid = int(event.get("value", 0) or 0)
+        start_s = max(0.0, float(vals[1]))
+        dur_s = max(0.25, min(60.0, float(vals[2])))
+        lock_aim = bool(vals[4])
+        sample_hz = float(vals[5]) if vals[5] >= 2.0 else 12.0
+        bone_z = float(vals[6]) if vals[6] != 0.0 else 64.0
+        offsets = getattr(app, "_stage_bone_cam_offsets", (-95.0, 0.0, 12.0, 0.0, 0.0, 0.0))
+        seed = app.project.keyframes[-1] if getattr(app.project, "keyframes", None) else None
+        fov = float(seed.fov) if seed is not None else 90.0
+        aspect = float(seed.aspect_ratio) if seed is not None else float(app.project.standard_aspect)
+        new_keys = camera_rigs.build_stage_bone_camera_keyframes(
+            app.project,
+            hero_uid=hero_uid,
+            start_s=start_s,
+            duration_s=dur_s,
+            offsets=offsets,
+            lock_vertical_aim=lock_aim,
+            bone_z_offset=bone_z,
+            sample_hz=sample_hz,
+            fov=fov,
+            aspect_ratio=aspect,
+        )
+        end_s = start_s + dur_s
+        existing = [k for k in (app.project.keyframes or []) if not (start_s - 1e-4 <= k.time <= end_s + 1e-4)]
+        merged = sorted(existing + new_keys, key=lambda k: float(k.time))
+        record = getattr(app, "_record_history", None)
+        if callable(record):
+            record("Append Stage bone camera")
+        app.project.keyframes = merged
+        if hasattr(app, "_refresh"):
+            app._refresh()
+        app.status_text.set(
+            f"Appended bone camera ({len(new_keys)} keys, {start_s:.2f}s–{end_s:.2f}s)."
+        )
+        publish()
+        return
+
     ease_idx = int(vals[1])
     if vals[0] != type_idx or not 1 <= type_idx <= len(camera_rigs.RIG_TYPES):
         raise ValueError("Choose a camera rig type (Rail, Crane, Orbit, or Tripod).")

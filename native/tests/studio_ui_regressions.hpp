@@ -967,17 +967,6 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
             require(ho && ho->pose[0] == double(dolly::kConstraintOpHandoff),
                     "Studio: Hand off here did not send SceneStageConstraint (248)");
         }
-        // Inline Stage Bone Picker from Constraints -> Anchor Pick... (targeting Haze)
-        activate_in("##studio-insp-scroll", "Pick...##con-bone-pick");
-        settle(8);
-        require(find("##stage-bone-picker") != nullptr,
-                "Studio: Constraints Pick... did not open inline Stage Bone Picker");
-        capture("studio_bone_picker_constraints");
-        if (auto* bp_win = find("##stage-bone-picker")) {
-            ctx->NavNextActivateId = bp_win->GetID("##stage-bp-close");
-            frame();
-            settle(4);
-        }
         activate_in("##studio-insp-scroll", "Constraints");
         settle(4);
 
@@ -985,17 +974,6 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
         select(1);
         panel.set_studio_right_tab(1);
         settle(24);
-        // Inline Stage Bone Picker from Rig Pose -> Selected bone Pick...
-        activate_in("##studio-insp-scroll", "Pick...##rig-bone-pick");
-        settle(8);
-        require(find("##stage-bone-picker") != nullptr,
-                "Studio: Rig Pose Pick... did not open inline Stage Bone Picker");
-        capture("studio_bone_picker_rig");
-        if (auto* bp_win = find("##stage-bone-picker")) {
-            ctx->NavNextActivateId = bp_win->GetID("##stage-bp-close");
-            frame();
-            settle(4);
-        }
         activate_in("##studio-insp-scroll", "Ragdoll settle");
         settle(12);
         activate_in("##studio-insp-scroll", "Fwd##ragdoll-pre-1");
@@ -1027,6 +1005,22 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
         snapshot.hero_take_recording = false;
         activate_in("##studio-insp-scroll", "Ragdoll settle");
         panel.set_studio_right_tab(0);
+        settle(8);
+
+        // 10c2. Unified Studio mini-bar -> Bone tool (Stage Bone Camera 2-column drawer
+        //       + Append bone camera action + inline Stage Bone Picker popover).
+        select(-1);
+        panel.set_studio_drawer_tab(2);
+        settle(24);
+        capture("studio_stage_bone_camera");
+        {
+            const auto acts =
+                activate_in("##studio-up-scroll2--1", "Append bone camera##stage-bone-cam-append");
+            const auto* app_act = find_act(acts, dolly::EditorAction::ApplyCameraRig);
+            require(app_act && (app_act->pose[0] == 10.0 || app_act->pose[0] == 11.0),
+                    "Studio: Append bone camera did not send ApplyCameraRig op 10/11");
+        }
+        panel.set_studio_drawer_tab(-1);
         settle(8);
 
         // 10d. Unified Studio mini-bar -> Camera upward drawer -> Guides -> Camera rig

@@ -462,10 +462,17 @@ class FastReplayMixin:
     # Replay controls -------------------------------------------------------------------
 
     def scrub_replay_tick(self, tick):
-        """Live scrub: send the newest tick to the stream without waiting for it."""
+        """Live scrub: send the newest tick to the stream without waiting for it.
+
+        When a replay participant is actively followed, route through ``seek_replay_tick``
+        so the post-seek camera re-resolves and follows that player instead of stranding
+        the spectator view on a stale pre-seek pawn.
+        """
         self._drop_resume_offer()
         if isinstance(tick, bool) or not isinstance(tick, (int, float)) or not math.isfinite(tick):
             raise ValueError("Choose a valid replay tick.")
+        if self._participant_follow_current() is not None or self._follow_active:
+            return self.seek_replay_tick(int(tick))
         fast = self._require_fast()
         try:
             fast.scrub(int(tick))
