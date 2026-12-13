@@ -1547,6 +1547,40 @@ static void shape_with_cinema(const cinema::Settings& cine, double time, CameraP
     }
     if (cine.shake_enabled())
         cinema::apply_shake(xyz_d, pyr, cinema::evaluate_shake_at(cine, time));
+    if (const auto w2cam = editor_wave2_camera()) {
+        if (w2cam->mod_count > 0)
+            wave2::apply_camera_modifiers(*w2cam, time, xyz_d, pyr);
+        if (w2cam->collision_guard()) {
+            float floor_z = 0.0f;
+            const bool has_floor = weather_runtime::ground_height_at(
+                float(xyz_d[0]), float(xyz_d[1]), float(xyz_d[2]), floor_z);
+            const auto probe = weather_runtime::surface_probe_result();
+            double hit_pos[3]{};
+            double hit_n[3]{};
+            bool has_wall = false;
+            if (probe.valid) {
+                hit_pos[0] = probe.world_pos[0];
+                hit_pos[1] = probe.world_pos[1];
+                hit_pos[2] = probe.world_pos[2];
+                const double dx = xyz_d[0] - hit_pos[0];
+                const double dy = xyz_d[1] - hit_pos[1];
+                const double dz = xyz_d[2] - hit_pos[2];
+                const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (len > 1e-4 && len < double(w2cam->collision_cushion) * 2.0) {
+                    hit_n[0] = dx / len;
+                    hit_n[1] = dy / len;
+                    hit_n[2] = dz / len;
+                    has_wall = true;
+                }
+            }
+            if (has_floor || has_wall) {
+                wave2::apply_camera_collision_guard(
+                    xyz_d, double(floor_z), has_floor, has_wall ? hit_pos : nullptr,
+                    has_wall ? hit_n : nullptr, w2cam->collision_cushion,
+                    w2cam->floor_clearance);
+            }
+        }
+    }
     CameraPose shaped = pose;
     for (int i = 0; i < 3; ++i) {
         shaped[std::size_t(i)] = xyz_d[i];
@@ -2717,6 +2751,40 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         }
         if (cine.shake_enabled())
             cinema::apply_shake(xyz_d, pyr, cinema::evaluate_shake_at(cine, phase));
+        if (const auto w2cam = editor_wave2_camera()) {
+            if (w2cam->mod_count > 0)
+                wave2::apply_camera_modifiers(*w2cam, phase, xyz_d, pyr);
+            if (w2cam->collision_guard()) {
+                float floor_z = 0.0f;
+                const bool has_floor = weather_runtime::ground_height_at(
+                    float(xyz_d[0]), float(xyz_d[1]), float(xyz_d[2]), floor_z);
+                const auto probe = weather_runtime::surface_probe_result();
+                double hit_pos[3]{};
+                double hit_n[3]{};
+                bool has_wall = false;
+                if (probe.valid) {
+                    hit_pos[0] = probe.world_pos[0];
+                    hit_pos[1] = probe.world_pos[1];
+                    hit_pos[2] = probe.world_pos[2];
+                    const double dx = xyz_d[0] - hit_pos[0];
+                    const double dy = xyz_d[1] - hit_pos[1];
+                    const double dz = xyz_d[2] - hit_pos[2];
+                    const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (len > 1e-4 && len < double(w2cam->collision_cushion) * 2.0) {
+                        hit_n[0] = dx / len;
+                        hit_n[1] = dy / len;
+                        hit_n[2] = dz / len;
+                        has_wall = true;
+                    }
+                }
+                if (has_floor || has_wall) {
+                    wave2::apply_camera_collision_guard(
+                        xyz_d, double(floor_z), has_floor, has_wall ? hit_pos : nullptr,
+                        has_wall ? hit_n : nullptr, w2cam->collision_cushion,
+                        w2cam->floor_clearance);
+                }
+            }
+        }
         CameraPose shaped = applied;
         for (int i = 0; i < 3; ++i) {
             shaped[std::size_t(i)] = xyz_d[i];

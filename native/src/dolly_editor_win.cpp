@@ -106,6 +106,15 @@ std::uint32_t gStageFxCpSequence = 0;
 // DLYCON01: additive Stage constraints page strictly after DLYFX002.
 std::shared_ptr<const stage_constraints::Config> gStageConstraintsConfig;
 std::uint32_t gStageConstraintsSequence = 0;
+// Wave 2 additive blocks in the unused FX filter page tail (zero mapping growth).
+std::shared_ptr<const wave2::PostFxExt> gWave2PostFx;
+std::uint32_t gWave2PostFxSeq = 0;
+std::shared_ptr<const wave2::CameraExt> gWave2Camera;
+std::uint32_t gWave2CameraSeq = 0;
+std::shared_ptr<const wave2::ShaderCurvesWire> gWave2ShaderCurves;
+std::uint32_t gWave2ShaderCurvesSeq = 0;
+std::shared_ptr<const wave2::CutAttachBlockWire> gWave2CutAttach;
+std::uint32_t gWave2CutAttachSeq = 0;
 // DLYCUT01: the shot's cameras and cut strips, between DLYANM01 and DLYFX001.
 std::shared_ptr<const camera_cuts::Config> gCameraCutsConfig;
 std::shared_ptr<const EditorAnimAudioConfig> gAnimAudioConfig;
@@ -1537,6 +1546,22 @@ std::shared_ptr<const stage_constraints::Config> editor_stage_constraints_snapsh
         return {};
     return config;
 }
+std::shared_ptr<const wave2::PostFxExt> editor_wave2_post_fx() noexcept {
+    auto s = std::atomic_load(&gWave2PostFx);
+    return (s && gConnected.load()) ? s : std::shared_ptr<const wave2::PostFxExt>{};
+}
+std::shared_ptr<const wave2::CameraExt> editor_wave2_camera() noexcept {
+    auto s = std::atomic_load(&gWave2Camera);
+    return (s && gConnected.load()) ? s : std::shared_ptr<const wave2::CameraExt>{};
+}
+std::shared_ptr<const wave2::ShaderCurvesWire> editor_wave2_shader_curves() noexcept {
+    auto s = std::atomic_load(&gWave2ShaderCurves);
+    return (s && gConnected.load()) ? s : std::shared_ptr<const wave2::ShaderCurvesWire>{};
+}
+std::shared_ptr<const wave2::CutAttachBlockWire> editor_wave2_cut_attach() noexcept {
+    auto s = std::atomic_load(&gWave2CutAttach);
+    return (s && gConnected.load()) ? s : std::shared_ptr<const wave2::CutAttachBlockWire>{};
+}
 std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept {
     auto config = std::atomic_load(&gCameraCutsConfig);
     if (!config || !gConnected.load())
@@ -1803,6 +1828,15 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             p[0] != std::floor(p[0]) || !std::isfinite(p[1]) || p[1] < 0.0 || p[1] > 1200.0)
             return false;
     }
+    if (action == EditorAction::SetWave2PostFx || action == EditorAction::SetWave2Camera ||
+        action == EditorAction::MoveSplineNode || action == EditorAction::SetShaderCurve ||
+        action == EditorAction::SetCutAttach || action == EditorAction::ScenePoseLibraryV2) {
+        if (!pose_override || !std::isfinite(value))
+            return false;
+        for (double v : *pose_override)
+            if (!std::isfinite(v))
+                return false;
+    }
     const bool camera_mutation =
         action == EditorAction::Capture || action == EditorAction::Replace ||
         action == EditorAction::ResetCameraPath || action == EditorAction::ClearCameraPath ||
@@ -1815,7 +1849,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         (action >= EditorAction::SetAttachTarget && action <= EditorAction::AttachReset) ||
         action == EditorAction::AttachSnap || action == EditorAction::SetAttachBone ||
         action == EditorAction::SetSourceBlend || action == EditorAction::SetAttachVerticalAimLock ||
-        action == EditorAction::PipCameraEdit || action == EditorAction::ApplyCameraRig;
+        action == EditorAction::PipCameraEdit || action == EditorAction::ApplyCameraRig ||
+        action == EditorAction::MoveSplineNode || action == EditorAction::SetCutAttach;
     if ((camera_mutation || preview_action) && editor_recording_locks_cameras(editor_recording_status().state))
         return false;
     if(clear_preview && (!pose_override || (*pose_override)[1]!=0 || (*pose_override)[2]!=0 ||
@@ -3537,6 +3572,73 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // Wave 2 additive blocks in unused FX filter tail (DLYPFX02, DLYCAM02, DLYSHC01, DLYCUT02).
+            {
+                auto* src = memory + wave2::kPostFxExtOffset;
+                auto* seqp = reinterpret_cast<volatile LONG*>(src + 8);
+                const LONG s0 = InterlockedCompareExchange(seqp, 0, 0);
+                if (!(s0 & 1) && s0 && std::uint32_t(s0) != gWave2PostFxSeq) {
+                    wave2::PostFxExtWire w{};
+                    std::memcpy(&w, src, sizeof(w));
+                    MemoryBarrier();
+                    if (s0 == InterlockedCompareExchange(seqp, 0, 0)) {
+                        gWave2PostFxSeq = std::uint32_t(s0);
+                        auto dec = std::make_shared<wave2::PostFxExt>();
+                        if (wave2::decode_post_fx_ext(w, *dec))
+                            std::atomic_store(&gWave2PostFx, std::shared_ptr<const wave2::PostFxExt>(dec));
+                    }
+                }
+            }
+            {
+                auto* src = memory + wave2::kCameraExtOffset;
+                auto* seqp = reinterpret_cast<volatile LONG*>(src + 8);
+                const LONG s0 = InterlockedCompareExchange(seqp, 0, 0);
+                if (!(s0 & 1) && s0 && std::uint32_t(s0) != gWave2CameraSeq) {
+                    wave2::CameraExtWire w{};
+                    std::memcpy(&w, src, sizeof(w));
+                    MemoryBarrier();
+                    if (s0 == InterlockedCompareExchange(seqp, 0, 0)) {
+                        gWave2CameraSeq = std::uint32_t(s0);
+                        auto dec = std::make_shared<wave2::CameraExt>();
+                        if (wave2::decode_camera_ext(w, *dec))
+                            std::atomic_store(&gWave2Camera, std::shared_ptr<const wave2::CameraExt>(dec));
+                    }
+                }
+            }
+            {
+                auto* src = memory + wave2::kShaderCurvesOffset;
+                auto* seqp = reinterpret_cast<volatile LONG*>(src + 8);
+                const LONG s0 = InterlockedCompareExchange(seqp, 0, 0);
+                if (!(s0 & 1) && s0 && std::uint32_t(s0) != gWave2ShaderCurvesSeq) {
+                    auto w = std::make_shared<wave2::ShaderCurvesWire>();
+                    std::memcpy(w.get(), src, sizeof(*w));
+                    MemoryBarrier();
+                    if (s0 == InterlockedCompareExchange(seqp, 0, 0)) {
+                        gWave2ShaderCurvesSeq = std::uint32_t(s0);
+                        if (std::memcmp(w->magic, wave2::kShaderCurvesMagic, 8) == 0 &&
+                            w->abi == wave2::kShaderCurvesAbi && w->count <= wave2::kMaxShaderCurves)
+                            std::atomic_store(&gWave2ShaderCurves,
+                                              std::shared_ptr<const wave2::ShaderCurvesWire>(w));
+                    }
+                }
+            }
+            {
+                auto* src = memory + wave2::kCutAttachOffset;
+                auto* seqp = reinterpret_cast<volatile LONG*>(src + 8);
+                const LONG s0 = InterlockedCompareExchange(seqp, 0, 0);
+                if (!(s0 & 1) && s0 && std::uint32_t(s0) != gWave2CutAttachSeq) {
+                    auto w = std::make_shared<wave2::CutAttachBlockWire>();
+                    std::memcpy(w.get(), src, sizeof(*w));
+                    MemoryBarrier();
+                    if (s0 == InterlockedCompareExchange(seqp, 0, 0)) {
+                        gWave2CutAttachSeq = std::uint32_t(s0);
+                        if (std::memcmp(w->magic, wave2::kCutAttachMagic, 8) == 0 &&
+                            w->abi == wave2::kCutAttachAbi)
+                            std::atomic_store(&gWave2CutAttach,
+                                              std::shared_ptr<const wave2::CutAttachBlockWire>(w));
+                    }
+                }
+            }
             // DLYCUT01: the shot's cameras and cut strips (dock only).
             {
                 auto* cut_source = memory + kEditorCameraCutsOffset;
@@ -3982,6 +4084,14 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                               std::shared_ptr<const stage_constraints::Config>{});
             scene_sandbox_runtime::submit_constraints({});
             gStageConstraintsSequence = 0;
+            std::atomic_store(&gWave2PostFx, std::shared_ptr<const wave2::PostFxExt>{});
+            gWave2PostFxSeq = 0;
+            std::atomic_store(&gWave2Camera, std::shared_ptr<const wave2::CameraExt>{});
+            gWave2CameraSeq = 0;
+            std::atomic_store(&gWave2ShaderCurves, std::shared_ptr<const wave2::ShaderCurvesWire>{});
+            gWave2ShaderCurvesSeq = 0;
+            std::atomic_store(&gWave2CutAttach, std::shared_ptr<const wave2::CutAttachBlockWire>{});
+            gWave2CutAttachSeq = 0;
             std::atomic_store(&gCameraCutsConfig, std::shared_ptr<const camera_cuts::Config>{});
             std::atomic_store(&gShotTimingConfig, std::shared_ptr<const shot_timing::Config>{});
             scene_sandbox_runtime::submit_speed_curve({});

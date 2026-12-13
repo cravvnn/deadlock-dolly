@@ -168,22 +168,33 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
     frames = []
     # Look-At and handheld shake apply after the path at each frame's shot
     # time, exactly like native playback (dolly.cinema / dolly_cinema.hpp).
-    from . import cinema
+    from . import cinema, wave2_wire
     settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
     shaped = settings.look_at_enabled or settings.shake_enabled
+    w2_cam = getattr(project, "wave2_camera", None)
+    w2_mods = list(w2_cam.get("modifiers", ())) if isinstance(w2_cam, dict) else []
+    use_output_time = isinstance(w2_cam, dict) and (
+        w2_cam.get("time_domain", "output_time") != "game_ticks"
+        and not w2_cam.get("time_domain_ticks", False)
+    )
     offset = _center_offset(shutter_plan, fps)
 
     for index in range(count):
         time = index / fps
         phase = _frame_phase(time, offset, speed, speed_map)
-        lens_scale = lens.evaluate(phase) if lens is not None else DEFAULT_LENS
-        xyz = tuple(channel.evaluate(phase) for channel in position)
-        pitch_yaw_roll = tuple(channel.evaluate(phase) for channel in angles)
+        eval_t = (time + offset) if (use_output_time and w2_cam is not None) else phase
+        lens_scale = lens.evaluate(eval_t) if lens is not None else DEFAULT_LENS
+        xyz = tuple(channel.evaluate(eval_t) for channel in position)
+        pitch_yaw_roll = tuple(channel.evaluate(eval_t) for channel in angles)
         if shaped:
-            xyz, pitch_yaw_roll = cinema.apply_camera(project, settings, phase, xyz,
+            xyz, pitch_yaw_roll = cinema.apply_camera(project, settings, eval_t, xyz,
                                                       pitch_yaw_roll)
+        if w2_mods:
+            xyz, pitch_yaw_roll = wave2_wire.apply_camera_modifiers_py(
+                w2_cam, eval_t, xyz, pitch_yaw_roll
+            )
         frames.append(Frame(index, time, xyz, pitch_yaw_roll,
-                            horizontal_fov(lens_scale, aspect.evaluate(phase)), phase))
+                            horizontal_fov(lens_scale, aspect.evaluate(eval_t)), phase))
 
     warnings = []
     if any(key.source == "attach" for key in project.keyframes):
@@ -971,6 +982,72 @@ def export_usda(project: Project, path: str | Path, fps: float, **options) -> li
     stage, warnings = build_usda(project, fps, **options)
     write_script(path, stage)
     return warnings
+
+
+def export_camera_track_json(
+    project: Project,
+    path: str | Path,
+    fps: float,
+    *,
+    speed: float = 1.0,
+    video_frames: int | None = None,
+    width: int = DEFAULT_COMP,
+    height: int | None = None,
+) -> dict:
+    """Export an offline ``.camera-track.json`` file including Wave 2 metadata.
+
+    Preserves standard ``deadlock-dolly-camera-track`` v2 fields alongside
+    backward-compatible ``cut_attach`` (L1-08 / ``DLYCUT02``) and
+    ``time_domain`` (XG-L1-01 / ``DLYCAM02``) metadata blocks.
+    """
+    take = sample_camera(project, fps, speed, video_frames)
+    w, h = width, height or comp_size(project.standard_aspect, width)[1]
+    rows = [
+        [
+            f.frame,
+            round(f.time, 6),
+            round(f.phase, 6),
+            round(f.position[0], 4),
+            round(f.position[1], 4),
+            round(f.position[2], 4),
+            round(f.angles[0], 4),
+            round(f.angles[1], 4),
+            round(f.angles[2], 4),
+            round(f.fov, 4),
+            round(f.time, 6),
+        ]
+        for f in take.frames
+    ]
+    w2_cam = getattr(project, "wave2_camera", None)
+    w2_cut_attach = getattr(project, "cut_attach", None) or getattr(project, "wave2_cut_attach", None)
+    payload: dict = {
+        "format": "deadlock-dolly-camera-track",
+        "version": 2,
+        "source": "authored",
+        "complete": True,
+        "fixed_step": True,
+        "depth": False,
+        "fps": float(fps),
+        "width": int(w),
+        "height": int(h),
+        "frames_written": len(rows),
+        "fields": list(CAMERA_FIELDS_V2),
+        "frames": rows,
+        "time_domain": (
+            "game_ticks"
+            if isinstance(w2_cam, dict)
+            and (w2_cam.get("time_domain") == "game_ticks" or w2_cam.get("time_domain_ticks"))
+            else "output_seconds"
+        ),
+    }
+    if take.cuts:
+        payload["cuts"] = [[frame, name] for frame, name in take.cuts]
+    if isinstance(w2_cut_attach, dict) and w2_cut_attach:
+        payload["cut_attach"] = {str(k): dict(v) for k, v in w2_cut_attach.items()}
+    elif isinstance(w2_cut_attach, list) and w2_cut_attach:
+        payload["cut_attach"] = [dict(slot) for slot in w2_cut_attach]
+    write_script(path, json.dumps(payload, indent=2) + "\n")
+    return payload
 
 
 # Helpers

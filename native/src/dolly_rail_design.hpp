@@ -889,6 +889,14 @@ struct RailDesignState {
     bool weather_timing = false, weather_haze = false, lens_detail = false; // Scene drawer disclosures
     // Look: Replay's closed Post-processing section and the Post-FX secondary disclosures.
     bool post_fx = false, post_fx_halation_more = false, post_fx_flare_more = false;
+    // Wave 2 collapsed disclosures & local UI state (zero resting height impact).
+    bool cam_guard_open = false, cam_mods_open = false, cam_cut_attach_open = false;
+    bool shader_curves_open = false;
+    int pose_lib_mask = 0;       // 0 Full, 1 Upper, 2 Face, 3 Hands (L2-09)
+    int shader_curve_preset = 0; // 0 Exposure, 1 BloomIntensity, 2 DOF_Blur (XG-L3-03)
+    int cut_attach_role = 0;     // 0 Off, 1 Selected, 2 Victim, 3 Killer, 4 Hero slot (L1-08)
+    int cut_attach_point = 0;    // 0 Eyes, 1 Weapon, 2 Bone
+    bool cut_attach_lock = false;
     // Weather drawer accordion (-1 all collapsed, 0 Wind, 1 Precipitation, 2 Ground and haze,
     // 3 Sky and fog, 4 Lens), matching the Rig drawer's SectionDisclosure rhythm.
     int weather_section = -1;

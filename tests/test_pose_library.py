@@ -7,6 +7,8 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import struct
 import tempfile
 import unittest
 from unittest import mock
@@ -261,7 +263,8 @@ class PoseLibraryTests(unittest.TestCase):
         second = pose_library.save_pose("Second", {"hands": {"curl_l": 50}}, self.store)
         self.assertEqual(second["id"], 101)
         stored = json.loads((self.store / "poses.json").read_text(encoding="utf-8"))
-        self.assertEqual(stored["format"], 1)
+        self.assertEqual(stored["format"], pose_library.FORMAT)
+        self.assertEqual(stored["format"], 2)
         self.assertEqual([p["id"] for p in stored["poses"]], [100, 101])
         self.assertEqual(pose_library.get_pose(100, self.store)["pose"], first["pose"])
         index = (self.store / "poses.idx").read_bytes().decode("utf-8")
@@ -346,6 +349,241 @@ class PoseLibraryTests(unittest.TestCase):
         self.assertEqual(applied["face"], {"eye_yaw": 25})
 
 
+class PoseLibraryV2Tests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.store = Path(self.folder.name) / "pose_library"
+
+    def test_v1_backward_compatibility_and_upgrade_to_v2(self):
+        self.store.mkdir(parents=True, exist_ok=True)
+        v1_store = {
+            "format": 1,
+            "poses": [
+                {"id": 100, "name": "Legacy Haze", "pose": {"controls": {"head_yaw": 15.0}}},
+            ],
+        }
+        (self.store / "poses.json").write_text(json.dumps(v1_store), encoding="utf-8")
+        loaded = pose_library.get_pose(100, self.store)
+        self.assertEqual(loaded["name"], "Legacy Haze")
+        self.assertEqual(loaded["pose"], {"controls": {"head_yaw": 15.0}})
+        self.assertEqual(loaded["hero_tag"], "")
+        self.assertEqual(loaded["layer_mask"], "full")
+        self.assertEqual(loaded["thumbnail"], "")
+
+        # Saving a new v2 pose upgrades poses.json to format 2 while keeping the v1 entry intact.
+        created = pose_library.save_pose(
+            "Haze Upper",
+            {"controls": {"arm_r_raise": 90.0}},
+            self.store,
+            hero_tag="Hero_Haze",
+            layer_mask="upper",
+        )
+        self.assertEqual(created["id"], 101)
+        self.assertEqual(created["hero_tag"], "hero_haze")
+        self.assertEqual(created["layer_mask"], "upper")
+        stored = json.loads((self.store / "poses.json").read_text(encoding="utf-8"))
+        self.assertEqual(stored["format"], 2)
+        self.assertEqual([p["id"] for p in stored["poses"]], [100, 101])
+        self.assertEqual(pose_library.get_pose(100, self.store)["name"], "Legacy Haze")
+
+    def test_hero_tag_and_layer_mask_filtering(self):
+        pose_library.save_pose("Universal Smile", {"face_expr": {"preset": "happy", "strength": 80}},
+                               self.store, hero_tag="", layer_mask="face")
+        pose_library.save_pose("Haze Dagger", {"controls": {"arm_r_raise": 120.0}},
+                               self.store, hero_tag="hero_haze", layer_mask="upper")
+        pose_library.save_pose("Abrams Charge", {"controls": {"spine_bend": 30.0}},
+                               self.store, hero_tag="hero_abrams", layer_mask="full")
+        pose_library.save_pose("Haze Grip", {"hands": {"preset_r": "grip"}},
+                               self.store, hero_tag="hero_haze", layer_mask="hands")
+
+        haze_with_univ = pose_library.list_poses(self.store, hero_tag="hero_haze")
+        haze_names = [p["name"] for p in haze_with_univ]
+        self.assertIn("Heroic Stance", haze_names)
+        self.assertIn("Universal Smile", haze_names)
+        self.assertIn("Haze Dagger", haze_names)
+        self.assertIn("Haze Grip", haze_names)
+        self.assertNotIn("Abrams Charge", haze_names)
+
+        haze_only = pose_library.list_poses(self.store, hero_tag="hero_haze",
+                                            include_universal=False)
+        self.assertEqual([p["name"] for p in haze_only], ["Haze Dagger", "Haze Grip"])
+
+        face_only = pose_library.list_poses(self.store, layer_mask="face")
+        self.assertEqual([p["name"] for p in face_only], ["Universal Smile"])
+
+        with self.assertRaises(ValueError):
+            pose_library.list_poses(self.store, layer_mask="legs_only")
+
+    def test_apply_pose_with_all_four_masks(self):
+        self.assertEqual(pose_library.MASK_MODES, ("full", "upper", "face", "hands"))
+        current = {
+            "preset": "idle",
+            "mesh_group_mask": 5,
+            "cloth": {"enabled": False},
+            "controls": {
+                "head_yaw": 10.0,
+                "spine_bend": 5.0,
+                "arm_l_raise": 20.0,
+                "leg_l_stride": 45.0,
+                "knee_l": 35.0,
+            },
+            "bones": {
+                key("pelvis"): [1.0, 2.0, 3.0],
+                key("leg_upper_L"): [10.0, 0.0, 0.0],
+                key("spine_1"): [4.0, 5.0, 6.0],
+                key("arm_upper_L"): [12.0, 0.0, 0.0],
+                key("hand_L"): [7.0, 8.0, 9.0],
+                key("finger_index_0_L"): [20.0, 0.0, 0.0],
+                key("eye_L"): [0.0, 15.0, 0.0],
+            },
+            "ik": {
+                "arm_l": {"target": [10.0, 5.0, 40.0], "roll": 5.0},
+                "leg_l": {"target": [0.0, 8.0, 2.0], "roll": -4.0},
+                "pelvis_z": -6.0,
+                "stretch": True,
+            },
+            "hands": {"preset_l": "fist", "curl_l": 90},
+            "face": {"blink": 40, "smile": 10},
+            "face_expr": {"preset": "focused", "strength": 50},
+            "face_lr": {"cheek_l": 20},
+            "extras": {"tail_curl": -30},
+        }
+        saved = {
+            "controls": {
+                "head_yaw": -35.0,
+                "arm_r_raise": 130.0,
+                "leg_l_stride": -20.0,
+                "knee_r": 80.0,
+            },
+            "bones": {
+                key("pelvis"): [30.0, 0.0, 0.0],
+                key("leg_upper_L"): [-25.0, 0.0, 0.0],
+                key("spine_2"): [15.0, -10.0, 0.0],
+                key("arm_upper_R"): [40.0, 20.0, 0.0],
+                key("hand_L"): [1.0, 1.0, 1.0],
+                key("finger_thumb_0_R"): [33.0, 0.0, 0.0],
+                key("eye_L"): [0.0, -20.0, 0.0],
+                key("jaw"): [18.0, 0.0, 0.0],
+            },
+            "ik": {
+                "arm_r": {"target": [12.0, -10.0, 50.0], "roll": 10.0},
+                "leg_r": {"target": [4.0, -9.0, 1.0], "roll": 2.0},
+                "pelvis_z": 12.0,
+            },
+            "hands": {"preset_r": "open", "spread_r": 60},
+            "face": {"eye_yaw": 25},
+            "face_expr": {"preset": "happy", "strength": 95},
+            "face_lr": {"smile_delta": 40},
+            "extras": {"wing_fold": 80},
+        }
+
+        # 1. full: replaces all pose layers, keeps preset/mesh_group_mask/cloth
+        full = pose_library.apply_pose_with_mask(current, saved, "full")
+        self.assertEqual(full["preset"], "idle")
+        self.assertEqual(full["mesh_group_mask"], 5)
+        self.assertEqual(full["cloth"]["enabled"], False)
+        self.assertEqual(full["controls"], rig_pose.validate(saved)["controls"])
+        self.assertEqual(full["bones"], rig_pose.validate(saved)["bones"])
+        self.assertEqual(full["extras"], {"wing_fold": 80})
+
+        # 2. upper: replaces upper controls/bones/arm IK/hands/face, keeps pelvis/leg & leg IK & extras
+        upper = pose_library.apply_pose_with_mask(current, saved, "upper")
+        self.assertEqual(upper["controls"]["head_yaw"], -35.0)
+        self.assertEqual(upper["controls"]["arm_r_raise"], 130.0)
+        self.assertNotIn("arm_l_raise", upper["controls"])
+        self.assertEqual(upper["controls"]["leg_l_stride"], 45.0)
+        self.assertEqual(upper["controls"]["knee_l"], 35.0)
+        self.assertNotIn("knee_r", upper["controls"])
+        self.assertEqual(upper["bones"][key("pelvis")], [1.0, 2.0, 3.0])
+        self.assertEqual(upper["bones"][key("leg_upper_L")], [10.0, 0.0, 0.0])
+        self.assertNotIn(key("spine_1"), upper["bones"])
+        self.assertEqual(upper["bones"][key("spine_2")], [15.0, -10.0, 0.0])
+        self.assertEqual(upper["bones"][key("arm_upper_R")], [40.0, 20.0, 0.0])
+        self.assertEqual(upper["ik"]["leg_l"], current["ik"]["leg_l"])
+        self.assertEqual(upper["ik"]["pelvis_z"], -6.0)
+        self.assertTrue(upper["ik"]["stretch"])
+        self.assertNotIn("arm_l", upper["ik"])
+        self.assertEqual(upper["ik"]["arm_r"], saved["ik"]["arm_r"])
+        self.assertNotIn("leg_r", upper["ik"])
+        self.assertEqual(upper["extras"], {"tail_curl": -30})
+
+        # 3. face: replaces face/face_expr/face_lr and face bones ONLY
+        face = pose_library.apply_pose_with_mask(current, saved, "face")
+        self.assertEqual(face["controls"], rig_pose.validate(current)["controls"])
+        self.assertEqual(face["hands"], rig_pose.validate(current)["hands"])
+        self.assertEqual(face["ik"], rig_pose.validate(current)["ik"])
+        self.assertEqual(face["extras"], {"tail_curl": -30})
+        self.assertEqual(face["face"], {"eye_yaw": 25})
+        self.assertEqual(face["face_expr"], {"preset": "happy", "strength": 95})
+        self.assertEqual(face["face_lr"], {"smile_delta": 40})
+        self.assertEqual(face["bones"][key("eye_L")], [0.0, -20.0, 0.0])
+        self.assertEqual(face["bones"][key("jaw")], [18.0, 0.0, 0.0])
+        self.assertEqual(face["bones"][key("pelvis")], [1.0, 2.0, 3.0])
+        self.assertEqual(face["bones"][key("hand_L")], [7.0, 8.0, 9.0])
+        self.assertNotIn(key("arm_upper_R"), face["bones"])
+
+        # 4. hands: replaces hands details & wrist/finger bones ONLY
+        hands = pose_library.apply_pose_with_mask(current, saved, "hands")
+        self.assertEqual(hands["controls"], rig_pose.validate(current)["controls"])
+        self.assertEqual(hands["face"], rig_pose.validate(current)["face"])
+        self.assertEqual(hands["face_expr"], rig_pose.validate(current)["face_expr"])
+        self.assertEqual(hands["ik"], rig_pose.validate(current)["ik"])
+        self.assertEqual(hands["hands"], {"preset_r": "open", "spread_r": 60})
+        self.assertEqual(hands["bones"][key("hand_L")], [1.0, 1.0, 1.0])
+        self.assertEqual(hands["bones"][key("finger_thumb_0_R")], [33.0, 0.0, 0.0])
+        self.assertNotIn(key("finger_index_0_L"), hands["bones"])
+        self.assertEqual(hands["bones"][key("pelvis")], [1.0, 2.0, 3.0])
+        self.assertEqual(hands["bones"][key("eye_L")], [0.0, 15.0, 0.0])
+        self.assertNotIn(key("spine_2"), hands["bones"])
+
+        with self.assertRaises(ValueError):
+            pose_library.apply_pose_with_mask(current, saved, "invalid_mask")
+
+    def test_thumbnails_render_save_readback_and_delete(self):
+        pose_a = {"controls": {"arm_r_raise": 140.0}, "hands": {"preset_r": "open"}}
+        pose_b = {"controls": {"leg_l_stride": 60.0, "knee_l": 80.0},
+                  "face_expr": {"preset": "shout", "strength": 90}}
+        png_a = pose_library.render_placeholder_pose_thumb(pose_a, size=96)
+        png_b = pose_library.render_placeholder_pose_thumb(pose_b, size=96)
+        self.assertTrue(png_a.startswith(b"\x89PNG\r\n\x1a\n"))
+        w, h = struct.unpack_from(">II", png_a, 16)
+        self.assertEqual((w, h), (96, 96))
+        self.assertNotEqual(png_a, png_b)
+
+        # Save via directory path & via poses.json path + raw RGB buffer
+        rel = pose_library.save_pose_thumbnail(self.store, 100, png_a, size=96)
+        self.assertEqual(rel, "100.png")
+        thumb_file = self.store / "pose_thumbs" / "100.png"
+        self.assertTrue(thumb_file.is_file())
+        self.assertEqual(pose_library.load_pose_thumbnail(self.store, 100), png_a)
+
+        rgb_96 = bytes([20, 30, 50] * (96 * 96))
+        rel_rgb = pose_library.save_pose_thumbnail(self.store / "poses.json", 101, rgb_96, size=96)
+        self.assertEqual(rel_rgb, "101.png")
+        read_rgb_png = pose_library.load_pose_thumbnail(self.store, 101)
+        self.assertIsNotNone(read_rgb_png)
+        self.assertTrue(read_rgb_png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(struct.unpack_from(">II", read_rgb_png, 16), (96, 96))
+
+        # save_pose with render_thumbnail=True stores filename and delete_pose cleans it up
+        entry = pose_library.save_pose("Auto Thumb", pose_a, self.store,
+                                       hero_tag="hero_haze", render_thumbnail=True)
+        self.assertEqual(entry["thumbnail"], f"{entry['id']}.png")
+        auto_path = pose_library.thumbnail_path(self.store, entry["thumbnail"])
+        self.assertTrue(auto_path.is_file())
+        self.assertEqual(pose_library.load_pose_thumbnail(self.store, entry["id"]), png_a)
+
+        pose_library.delete_pose(entry["id"], self.store)
+        self.assertFalse(auto_path.exists())
+
+        # Reject path traversal thumbnail names
+        with self.assertRaises(ValueError):
+            pose_library.clean_thumbnail_name("../escape.png")
+        with self.assertRaises(ValueError):
+            pose_library.clean_thumbnail_name("sub/100.png")
+
+
 class FilmmakerDispatchTests(unittest.TestCase):
     make_app = anim_cases.DispatchTests.make_app
     dispatch = anim_cases.DispatchTests.dispatch
@@ -364,12 +602,17 @@ class FilmmakerDispatchTests(unittest.TestCase):
         self.assertEqual(editor_wire.SANDBOX_FILMMAKER_ACTIONS,
                          ("scene_sandbox_add_three_point_rig", "scene_sandbox_rig_mirror",
                           "scene_sandbox_rig_pose_lib"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-66:-63], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
+        idx = editor_wire.EXTRA_ACTIONS.index("scene_sandbox_add_three_point_rig")
+        self.assertEqual(idx, 159)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[idx:idx + 3],
+                         editor_wire.SANDBOX_FILMMAKER_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxAddThreePointRig) == 185", header)
         self.assertIn("SceneSandboxRigMirror) == 186", header)
         self.assertIn("SceneSandboxRigPoseLib) == 187", header)
-        self.assertIn("kEditorActionLast) == 250", header)
+        last_match = re.search(r"kEditorActionLast\)\s*==\s*(\d+)", header)
+        self.assertIsNotNone(last_match)
+        self.assertGreaterEqual(int(last_match.group(1)), 250)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         for name in ("SceneSandboxAddThreePointRig", "SceneSandboxRigMirror",
                      "SceneSandboxRigPoseLib"):

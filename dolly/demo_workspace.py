@@ -29,6 +29,13 @@ from typing import Any, NamedTuple
 from .fast_replay import FILTER_MASK
 from .file_ops import publish_new, replace_retrying, retry_locked
 from .fx_filter import FX_FILTER_DEFAULT, MAX_HIDDEN, FxFilter, valid_path
+from .render_history import (
+    MAX_ENTRIES as MAX_RENDER_HISTORY,
+    RenderTakeEntry,
+    add_entry as _add_render_history_entry,
+    parse_history as _parse_render_history,
+    validate_history as _validate_render_history,
+)
 from .settings import _unique_object, settings_path
 
 LOG = logging.getLogger("dolly.demo_workspace")
@@ -62,7 +69,9 @@ _KEY_RE = re.compile(r"[0-9a-f]{24}(?:-[0-9a-f]{8})?")
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 _UPDATED_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 _TOP_KEYS = frozenset(("format", "version", "demo", "updated", "loop", "markers", "last_tick",
-                       "hide_mask", "fx_filter", "recent_shots", "notes", "hero_renames"))
+                       "hide_mask", "fx_filter", "recent_shots", "notes", "hero_renames",
+                       "render_history"))
+_REQUIRED_TOP_KEYS = _TOP_KEYS - frozenset(("render_history",))
 _DEMO_KEYS = frozenset(("key", "name", "size", "sha256", "total_ticks", "tick_rate"))
 
 
@@ -160,6 +169,7 @@ class DemoWorkspace:
     recent_shots: tuple[str, ...] = ()
     notes: str = ""
     hero_renames: tuple[tuple[str, str], ...] = ()
+    render_history: tuple[RenderTakeEntry, ...] = ()
 
     # Derived ---------------------------------------------------------------------
 
@@ -178,7 +188,8 @@ class DemoWorkspace:
         return (self.loop_in is None and self.loop_out is None and not self.loop_enabled
                 and not self.markers and self.last_tick is None and self.hide_mask == 0
                 and self.fx_filter == FX_FILTER_DEFAULT and not self.recent_shots
-                and not self.notes.strip() and not self.hero_renames)
+                and not self.notes.strip() and not self.hero_renames
+                and not self.render_history)
 
     def content(self) -> dict:
         """``to_dict`` without the ``updated`` stamp (what decides a save)."""
@@ -205,6 +216,7 @@ class DemoWorkspace:
             "recent_shots": list(self.recent_shots),
             "notes": self.notes,
             "hero_renames": dict(self.hero_renames),
+            "render_history": [entry.to_dict() for entry in self.render_history],
         }
 
     @classmethod
@@ -212,7 +224,8 @@ class DemoWorkspace:
         """Strict v1 parse: any violation raises ``ValueError`` (no salvage)."""
         if not isinstance(data, dict):
             raise ValueError("A replay workspace must be a JSON object.")
-        if set(data) != _TOP_KEYS:
+        keys = set(data)
+        if not (_REQUIRED_TOP_KEYS <= keys <= _TOP_KEYS):
             raise ValueError("The replay workspace has missing or unknown fields.")
         if data["format"] != FORMAT or not _is_int(data["version"]) or data["version"] != VERSION:
             raise ValueError("The replay workspace format is not supported.")
@@ -242,6 +255,8 @@ class DemoWorkspace:
         shots = data["recent_shots"]
         if not isinstance(shots, list):
             raise ValueError("Recent shots must be a list.")
+        parsed_history = (_parse_render_history(data["render_history"])
+                          if "render_history" in data else ())
         rate = demo["tick_rate"]
         workspace = cls(
             key=demo["key"], name=demo["name"], size=demo["size"], sha256=demo["sha256"],
@@ -253,7 +268,8 @@ class DemoWorkspace:
             fx_filter=FxFilter(fx["hide_all"], tuple(hidden)) if all(isinstance(p, str) for p in hidden)
             else FxFilter(fx["hide_all"], ("",)),
             recent_shots=tuple(shots), notes=data["notes"],
-            hero_renames=tuple(renames.items()))
+            hero_renames=tuple(renames.items()),
+            render_history=parsed_history)
         if not isinstance(data["updated"], str) or not _UPDATED_RE.fullmatch(data["updated"]):
             raise ValueError("The replay workspace timestamp is invalid.")
         workspace.validate(key=key)
@@ -331,6 +347,7 @@ class DemoWorkspace:
                 raise ValueError("Hero renames are invalid.")
         if len({k for k, _ in self.hero_renames}) != len(self.hero_renames):
             raise ValueError("Hero renames are invalid.")
+        _validate_render_history(self.render_history)
         return self
 
 
@@ -695,6 +712,17 @@ def with_hide_mask(ws: DemoWorkspace, mask: int) -> DemoWorkspace:
     if not _is_int(mask) or mask & ~FILTER_MASK or mask < 0:
         raise ValueError("Unknown entity filter.")
     return replace(ws, hide_mask=int(mask)).validate()
+
+
+def with_render_take(ws: DemoWorkspace, entry: RenderTakeEntry | dict[str, Any]) -> DemoWorkspace:
+    """Append a completed render take with FIFO cap 20 (L1-06)."""
+    updated = _add_render_history_entry(ws.render_history, entry, max_entries=MAX_RENDER_HISTORY)
+    return replace(ws, render_history=updated).validate()
+
+
+def without_render_history(ws: DemoWorkspace) -> DemoWorkspace:
+    """Clear all saved render takes for this replay workspace."""
+    return replace(ws, render_history=()).validate()
 
 
 def with_demo(ws: DemoWorkspace, *, total_ticks: Any = None, tick_rate: Any = None,

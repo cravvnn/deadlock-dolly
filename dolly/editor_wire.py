@@ -602,9 +602,25 @@ HERO_TAKE_OPS = ("start", "stop_bake", "cancel")
 RAGDOLL_SETTLE_ACTIONS = ("scene_ragdoll_settle",)
 EXTRA_ACTIONS += RAGDOLL_SETTLE_ACTIONS
 RAGDOLL_PRESETS = ("drop", "forward", "back", "left", "right")
+# Wave 2 actions (strictly after 250):
+#   251 set_wave2_post_fx: L3-16 God Rays + L3-04 Focus Peaking & Zebras
+#   252 set_wave2_camera: XG-L3-04 Collision/Clip + XG-L1-01 Time Domain + XG-L3-01 Modifiers
+#   253 move_spline_node: XG-L1-02 Direct 3D viewport camera spline node drag commit
+#   254 set_shader_curve: XG-L3-03 Keyframable ReShade Uniform Curves
+#   255 set_cut_attach: L1-08 Attach-Camera config per ShotCamera slot (DLYCUT02)
+#   256 scene_pose_library_v2: L2-09 Pose Library v2 partial-mask apply & save
+WAVE2_ACTIONS = (
+    "set_wave2_post_fx",
+    "set_wave2_camera",
+    "move_spline_node",
+    "set_shader_curve",
+    "set_cut_attach",
+    "scene_pose_library_v2",
+)
+EXTRA_ACTIONS += WAVE2_ACTIONS
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 250
+LAST_ACTION = 256
 # EditorConfig.flags: bit 0 invert Y, bits 8..10 the motion-blur samples code,
 # bits 11..12 the shutter angle code (dolly.shutter; dolly_editor.hpp
 # kEditorConfigShutterSamplesShift / kEditorConfigShutterAngleShift).

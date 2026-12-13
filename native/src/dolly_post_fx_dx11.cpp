@@ -32,6 +32,8 @@ cbuffer Params : register(b0) {
     float4 g_gain;    // streak gain, dirt gain, dirt threshold lift, 0
     float4 g_grain;   // on, amount, size, frame
     float4 g_vig;     // on, amount, softness, 0
+    float4 g_w2_a;    // god_rays: sun_x, sun_y, intensity, decay  | viewfinder: focus_dist, focus_band, peak_str, zebra_thresh
+    float4 g_w2_b;    // god_rays: tint, has_depth, 0, 0           | viewfinder: flags (bit0 peak, bit1 zebra), color_idx, has_depth, near_clip
 };
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
@@ -242,6 +244,97 @@ float4 ps_composite(VOut i) : SV_Target {
     float3 result = g_src.w > 0.5 ? to_linear(c) : saturate(c);
     return float4(result, raw.a);
 }
+
+// L3-16: Depth-occluded radial crepuscular god rays (48 jittered taps toward sun screen UV).
+float4 ps_god_rays(VOut i) : SV_Target {
+    float2 uv = i.uv;
+    float4 raw = t0.SampleLevel(linear_clamp, uv, 0.0);
+    float3 base_lin = decode(raw.rgb);
+    float2 sun_uv = g_w2_a.xy;
+    float intensity = g_w2_a.z;
+    float decay = g_w2_a.w;
+    bool has_depth = g_w2_b.y > 0.5;
+    float jitter = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715))));
+    float2 delta = (sun_uv - uv) * (1.0 / 48.0) * 0.90;
+    float2 cur = uv + delta * jitter;
+    float illum = 1.0;
+    float3 acc = 0.0;
+    [unroll] for (int s = 0; s < 48; ++s) {
+        cur += delta;
+        if (cur.x < 0.0 || cur.x > 1.0 || cur.y < 0.0 || cur.y > 1.0)
+            break;
+        float3 sc = decode(t0.SampleLevel(linear_clamp, cur, 0.0).rgb);
+        float sky_mask = 1.0;
+        if (has_depth) {
+            float d = t1.SampleLevel(linear_clamp, cur, 0.0).r;
+            // Reversed-Z (0 = far sky) or standard-Z (1 = far sky): accept clear sky/far pixels only.
+            sky_mask = (d < 0.0020 || d > 0.9980) ? 1.0 : 0.0;
+        }
+        float luma = dot(sc, LUMA);
+        float bright = saturate((luma - 0.18) * 1.9) * sky_mask;
+        acc += sc * bright * illum;
+        illum *= decay;
+    }
+    float3 ray_tint = lerp(float3(1.0, 0.84, 0.55), float3(0.72, 0.86, 1.0), g_w2_b.x);
+    float radial_falloff = saturate(1.25 - length((uv - sun_uv) * float2(g_view.z, 1.0)));
+    float3 rays = (acc / 48.0) * ray_tint * intensity * 3.0 * radial_falloff;
+    float3 out_lin = base_lin + rays;
+    float3 disp = to_display(out_lin);
+    return float4(g_src.w > 0.5 ? to_linear(disp) : saturate(disp), raw.a);
+}
+
+// L3-04: Non-recorded live focus peaking + highlight zebra viewfinder overlay.
+float4 ps_viewfinder(VOut i) : SV_Target {
+    float2 uv = i.uv;
+    float2 tx = g_src.xy;
+    float4 raw = t0.SampleLevel(linear_clamp, uv, 0.0);
+    float3 c = g_src.w > 0.5 ? to_display(max(raw.rgb, 0.0)) : saturate(raw.rgb);
+    float flags = g_w2_b.x;
+    bool peak_on = fmod(flags, 2.0) >= 0.5;
+    bool zebra_on = flags >= 1.5;
+    bool has_depth = g_w2_b.z > 0.5;
+
+    if (peak_on) {
+        // Sobel edge detector on display luma.
+        float tl = dot(t0.SampleLevel(linear_clamp, uv + tx * float2(-1, -1), 0.0).rgb, LUMA);
+        float tc = dot(t0.SampleLevel(linear_clamp, uv + tx * float2( 0, -1), 0.0).rgb, LUMA);
+        float tr = dot(t0.SampleLevel(linear_clamp, uv + tx * float2( 1, -1), 0.0).rgb, LUMA);
+        float ml = dot(t0.SampleLevel(linear_clamp, uv + tx * float2(-1,  0), 0.0).rgb, LUMA);
+        float mr = dot(t0.SampleLevel(linear_clamp, uv + tx * float2( 1,  0), 0.0).rgb, LUMA);
+        float bl = dot(t0.SampleLevel(linear_clamp, uv + tx * float2(-1,  1), 0.0).rgb, LUMA);
+        float bc = dot(t0.SampleLevel(linear_clamp, uv + tx * float2( 0,  1), 0.0).rgb, LUMA);
+        float br = dot(t0.SampleLevel(linear_clamp, uv + tx * float2( 1,  1), 0.0).rgb, LUMA);
+        float gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
+        float gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+        float edge = saturate(sqrt(gx * gx + gy * gy) * 2.6 - 0.18);
+
+        float in_band = 1.0;
+        if (has_depth) {
+            float d = max(t1.SampleLevel(linear_clamp, uv, 0.0).r, 1e-6);
+            // Reversed-Z linear distance: dist = near / d.
+            float near_z = max(g_w2_b.w, 1.0);
+            float dist = near_z / d;
+            float target = max(g_w2_a.x, 10.0);
+            float half_w = max(target * g_w2_a.y, 4.0);
+            in_band = 1.0 - smoothstep(half_w * 0.5, half_w * 1.4, abs(dist - target));
+        }
+        float ci = g_w2_b.y;
+        float3 pcol = ci < 0.5 ? float3(0.22, 0.85, 1.00)
+                    : ci < 1.5 ? float3(1.00, 0.24, 0.24)
+                    : ci < 2.5 ? float3(0.24, 0.95, 0.42)
+                               : float3(1.00, 0.78, 0.18);
+        c = lerp(c, pcol, edge * in_band * g_w2_a.z);
+    }
+
+    if (zebra_on) {
+        float luma = dot(c, LUMA);
+        if (luma >= g_w2_a.w) {
+            float stripe = step(0.5, frac((i.pos.x + i.pos.y) / 10.0));
+            c = lerp(c, stripe > 0.5 ? float3(0.06, 0.06, 0.08) : float3(1.0, 0.98, 0.94), 0.72);
+        }
+    }
+    return float4(g_src.w > 0.5 ? to_linear(c) : saturate(c), raw.a);
+}
 )";
 
 // Streak and dirt gains: the back buffer is tonemapped, so the hottest pixels sit
@@ -262,6 +355,8 @@ struct Constants {
     float gain[4];
     float grain[4];
     float vig[4];
+    float w2_a[4];
+    float w2_b[4];
 };
 static_assert(sizeof(Constants) % 16 == 0, "Constant buffer size");
 
@@ -504,7 +599,9 @@ bool Renderer::ensure_shaders(ID3D11Device* device) {
                    {"ps_down", &down_ps_},
                    {"ps_up", &up_ps_},
                    {"ps_streak", &streak_ps_},
-                   {"ps_composite", &composite_ps_}};
+                   {"ps_composite", &composite_ps_},
+                   {"ps_god_rays", &god_rays_ps_},
+                   {"ps_viewfinder", &viewfinder_ps_}};
     for (const auto& e : entries) {
         code.Reset();
         if (!compile(e.name, "ps_5_0", code) ||
@@ -900,6 +997,157 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     }
     context->PSSetShaderResources(0, kSrvSlots, no_views);
     return ok ? true : fail("post-fx: map constants");
+}
+
+bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* context,
+                               ID3D11Texture2D* back_buffer,
+                               ID3D11ShaderResourceView* depth_srv,
+                               const wave2::PostFxExt& ext) {
+    error_ = "";
+    if (!ext.god_rays())
+        return false;
+    if (!device || !context || !back_buffer)
+        return fail("god-rays: missing device or back buffer");
+    D3D11_TEXTURE2D_DESC desc{};
+    back_buffer->GetDesc(&desc);
+    const DXGI_FORMAT format = view_format(desc.Format);
+    if (desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || format == DXGI_FORMAT_UNKNOWN ||
+        !(desc.BindFlags & D3D11_BIND_RENDER_TARGET) || desc.Width < 16 || desc.Height < 16)
+        return fail("god-rays: unsupported back buffer");
+    if (!ensure_shaders(device) || !ensure_scene(device, desc))
+        return false;
+    D3D11_RENDER_TARGET_VIEW_DESC rt{};
+    rt.Format = format;
+    rt.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    Ptr<ID3D11RenderTargetView> back_target;
+    if (FAILED(device->CreateRenderTargetView(back_buffer, &rt, &back_target)))
+        return fail("god-rays: back buffer RTV");
+
+    StateScope saved(context);
+    context->CopyResource(scene_.Get(), back_buffer);
+
+    Constants k{};
+    const float w = float(desc.Width), h = float(desc.Height);
+    k.src[0] = 1.0f / w;
+    k.src[1] = 1.0f / h;
+    k.src[2] = 1.0f;
+    k.src[3] = linear_view(format) ? 1.0f : 0.0f;
+    k.view[0] = w;
+    k.view[1] = h;
+    k.view[2] = w / h;
+    k.w2_a[0] = ext.god_rays_sun_x;
+    k.w2_a[1] = ext.god_rays_sun_y;
+    k.w2_a[2] = ext.god_rays_intensity;
+    k.w2_a[3] = ext.god_rays_decay;
+    k.w2_b[0] = ext.god_rays_tint;
+    k.w2_b[1] = depth_srv ? 1.0f : 0.0f;
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        return fail("god-rays: map constants");
+    std::memcpy(mapped.pData, &k, sizeof(k));
+    context->Unmap(constants_.Get(), 0);
+
+    ID3D11ShaderResourceView* no_views[kSrvSlots]{};
+    context->PSSetShaderResources(0, kSrvSlots, no_views);
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->RSSetState(raster_.Get());
+    context->OMSetDepthStencilState(no_depth_.Get(), 0);
+    context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+    context->VSSetShader(vs_.Get(), nullptr, 0);
+    context->GSSetShader(nullptr, nullptr, 0);
+    ID3D11Buffer* cbuf = constants_.Get();
+    context->PSSetConstantBuffers(0, 1, &cbuf);
+    ID3D11SamplerState* smp = linear_.Get();
+    context->PSSetSamplers(0, 1, &smp);
+    ID3D11RenderTargetView* back = back_target.Get();
+    context->OMSetRenderTargets(1, &back, nullptr);
+    const D3D11_VIEWPORT vp{0.0f, 0.0f, w, h, 0.0f, 1.0f};
+    context->RSSetViewports(1, &vp);
+    ID3D11ShaderResourceView* srvs[2]{scene_view_.Get(), depth_srv};
+    context->PSSetShaderResources(0, 2, srvs);
+    context->PSSetShader(god_rays_ps_.Get(), nullptr, 0);
+    context->Draw(3, 0);
+    context->PSSetShaderResources(0, kSrvSlots, no_views);
+    return true;
+}
+
+bool Renderer::render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
+                                 ID3D11Texture2D* back_buffer,
+                                 ID3D11ShaderResourceView* depth_srv,
+                                 const wave2::PostFxExt& ext, float near_clip,
+                                 float /*far_clip*/) {
+    error_ = "";
+    if (!ext.viewfinder_active())
+        return false;
+    if (!device || !context || !back_buffer)
+        return fail("viewfinder: missing device or back buffer");
+    D3D11_TEXTURE2D_DESC desc{};
+    back_buffer->GetDesc(&desc);
+    const DXGI_FORMAT format = view_format(desc.Format);
+    if (desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || format == DXGI_FORMAT_UNKNOWN ||
+        !(desc.BindFlags & D3D11_BIND_RENDER_TARGET) || desc.Width < 16 || desc.Height < 16)
+        return fail("viewfinder: unsupported back buffer");
+    if (!ensure_shaders(device) || !ensure_scene(device, desc))
+        return false;
+    D3D11_RENDER_TARGET_VIEW_DESC rt{};
+    rt.Format = format;
+    rt.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    Ptr<ID3D11RenderTargetView> back_target;
+    if (FAILED(device->CreateRenderTargetView(back_buffer, &rt, &back_target)))
+        return fail("viewfinder: back buffer RTV");
+
+    StateScope saved(context);
+    context->CopyResource(scene_.Get(), back_buffer);
+
+    Constants k{};
+    const float w = float(desc.Width), h = float(desc.Height);
+    k.src[0] = 1.0f / w;
+    k.src[1] = 1.0f / h;
+    k.src[2] = 1.0f;
+    k.src[3] = linear_view(format) ? 1.0f : 0.0f;
+    k.view[0] = w;
+    k.view[1] = h;
+    k.view[2] = w / h;
+    k.w2_a[0] = ext.focus_distance;
+    k.w2_a[1] = ext.focus_band;
+    k.w2_a[2] = ext.peaking_strength;
+    k.w2_a[3] = ext.zebra_threshold;
+    k.w2_b[0] = float((ext.peaking() ? 1 : 0) + (ext.zebras() ? 2 : 0));
+    k.w2_b[1] = float(ext.peaking_color);
+    k.w2_b[2] = depth_srv ? 1.0f : 0.0f;
+    k.w2_b[3] = (std::max)(1.0f, near_clip);
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        return fail("viewfinder: map constants");
+    std::memcpy(mapped.pData, &k, sizeof(k));
+    context->Unmap(constants_.Get(), 0);
+
+    ID3D11ShaderResourceView* no_views[kSrvSlots]{};
+    context->PSSetShaderResources(0, kSrvSlots, no_views);
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->RSSetState(raster_.Get());
+    context->OMSetDepthStencilState(no_depth_.Get(), 0);
+    context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+    context->VSSetShader(vs_.Get(), nullptr, 0);
+    context->GSSetShader(nullptr, nullptr, 0);
+    ID3D11Buffer* cbuf = constants_.Get();
+    context->PSSetConstantBuffers(0, 1, &cbuf);
+    ID3D11SamplerState* smp = linear_.Get();
+    context->PSSetSamplers(0, 1, &smp);
+    ID3D11RenderTargetView* back = back_target.Get();
+    context->OMSetRenderTargets(1, &back, nullptr);
+    const D3D11_VIEWPORT vp{0.0f, 0.0f, w, h, 0.0f, 1.0f};
+    context->RSSetViewports(1, &vp);
+    ID3D11ShaderResourceView* srvs[2]{scene_view_.Get(), depth_srv};
+    context->PSSetShaderResources(0, 2, srvs);
+    context->PSSetShader(viewfinder_ps_.Get(), nullptr, 0);
+    context->Draw(3, 0);
+    context->PSSetShaderResources(0, kSrvSlots, no_views);
+    return true;
 }
 
 } // namespace post_fx

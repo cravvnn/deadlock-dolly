@@ -650,6 +650,85 @@ void gpu_tests() {
                    mean < 80,
                "lens dirt is deterministic and sparse");
     }
+    // Wave 2 DX11 WARP shader verification: L3-16 God Rays + L3-04 Focus Peaking & Zebras.
+    {
+        auto make_depth_srv = [&](const std::vector<float>& depth_vals, UINT dw, UINT dh,
+                                  ComPtr<ID3D11ShaderResourceView>& out_srv) {
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = dw;
+            td.Height = dh;
+            td.MipLevels = 1;
+            td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R32_FLOAT;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_IMMUTABLE;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA sd{depth_vals.data(), dw * sizeof(float), 0};
+            ComPtr<ID3D11Texture2D> tex;
+            if (FAILED(gpu.device->CreateTexture2D(&td, &sd, &tex)))
+                return false;
+            return SUCCEEDED(gpu.device->CreateShaderResourceView(tex.Get(), nullptr, &out_srv));
+        };
+        // Synthetic twilight sky with bright sun disc + dark foreground pillar occluder.
+        Image scene(std::size_t(w) * h, 0xff1a1612u);
+        std::vector<float> depth(std::size_t(w) * h, 0.0005f); // reversed-Z far sky
+        for (UINT y = 0; y < h; ++y) {
+            for (UINT x = 0; x < w; ++x) {
+                const float u = float(x) / float(w), v = float(y) / float(h);
+                const float dx = u - 0.72f, dy = v - 0.24f;
+                const float d2 = dx * dx + dy * dy;
+                float r = 0.08f + 0.12f * (1.0f - v), g = 0.10f + 0.12f * (1.0f - v),
+                      b = 0.16f + 0.16f * (1.0f - v);
+                if (d2 < 0.012f) {
+                    r = 1.0f;
+                    g = 0.96f;
+                    b = 0.88f;
+                }
+                // Foreground building silhouette blocking lower-left of sun + sharp focus edge.
+                if (x >= w / 3 && x <= (w * 2) / 3 && y >= h / 4) {
+                    r = 0.12f;
+                    g = 0.13f;
+                    b = 0.15f;
+                    depth[std::size_t(y) * w + x] = 0.0125f; // ~320 units linear depth
+                }
+                const auto ch = [](float c) -> std::uint32_t {
+                    return std::uint32_t(std::clamp(c, 0.0f, 1.0f) * 255.0f + 0.5f);
+                };
+                scene[std::size_t(y) * w + x] =
+                    0xff000000u | ch(r) | (ch(g) << 8) | (ch(b) << 16);
+            }
+        }
+        ComPtr<ID3D11ShaderResourceView> depth_srv;
+        expect(make_depth_srv(depth, w, h, depth_srv), "Wave 2 synthetic depth SRV created");
+
+        wave2::PostFxExt gr{};
+        gr.flags = wave2::kPfx2GodRays;
+        gr.god_rays_intensity = 1.1f;
+        gr.god_rays_decay = 0.94f;
+        gr.god_rays_sun_x = 0.72f;
+        gr.god_rays_sun_y = 0.24f;
+        gr.god_rays_tint = 0.25f;
+        auto gr_tex = upload(gpu, scene, w, h);
+        const bool gr_ok = renderer.render_god_rays(gpu.device.Get(), gpu.context.Get(),
+                                                    gr_tex.Get(), depth_srv.Get(), gr);
+        const auto gr_out = download(gpu, gr_tex.Get());
+        expect(gr_ok && compare(gr_out, scene).mean > 0.5,
+               "L3-16 DX11 WARP crepuscular god rays illuminate sky around occluder");
+
+        wave2::PostFxExt vf{};
+        vf.flags = wave2::kPfx2FocusPeaking | wave2::kPfx2Zebras;
+        vf.peaking_color = 0; // Cyan
+        vf.focus_distance = 320.0f;
+        vf.focus_band = 0.25f;
+        vf.peaking_strength = 0.90f;
+        vf.zebra_threshold = 0.90f;
+        auto vf_tex = upload(gpu, scene, w, h);
+        const bool vf_ok = renderer.render_viewfinder(gpu.device.Get(), gpu.context.Get(),
+                                                      vf_tex.Get(), depth_srv.Get(), vf);
+        const auto vf_out = download(gpu, vf_tex.Get());
+        expect(vf_ok && compare(vf_out, scene).mean > 0.5,
+               "L3-04 DX11 WARP focus peaking & zebra viewfinder draws onto target");
+    }
 }
 
 // ---------------------------------------------------------------- PNG (WIC)
@@ -800,6 +879,135 @@ int reference_luts(const char* dir) {
     return bad ? 1 : 0;
 }
 
+// Render high-res side-by-side DX11 WARP proof PNGs for L3-16 God Rays and
+// L3-04 Focus Peaking + Zebras into `out_dir`.
+int capture_wave2_renders(const char* out_dir) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Gpu gpu;
+    if (!make_gpu(gpu)) {
+        std::printf("FAIL: WARP device unavailable\n");
+        return 1;
+    }
+    const UINT w = 480, h = 270;
+    Image src(std::size_t(w) * h, 0xff0e1218u);
+    std::vector<float> depth(std::size_t(w) * h, 0.0004f); // far sky (reversed-Z)
+    auto px = [](float r, float g, float b) -> std::uint32_t {
+        const auto ch = [](float c) -> std::uint32_t {
+            return std::uint32_t(std::clamp(c, 0.0f, 1.0f) * 255.0f + 0.5f);
+        };
+        return 0xff000000u | ch(r) | (ch(g) << 8) | (ch(b) << 16);
+    };
+    for (UINT y = 0; y < h; ++y) {
+        const float v = float(y) / float(h);
+        for (UINT x = 0; x < w; ++x) {
+            const float u = float(x) / float(w);
+            // Warm twilight gradient sky with bright sun disc at (0.68, 0.24)
+            float r = 0.08f + 0.22f * (1.0f - v);
+            float g = 0.11f + 0.20f * (1.0f - v);
+            float b = 0.20f + 0.26f * (1.0f - v);
+            const float dx = (u - 0.68f) * (float(w) / float(h));
+            const float dy = v - 0.24f;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            if (dist < 0.14f) {
+                const float glow = std::pow(1.0f - dist / 0.14f, 1.5f);
+                r += 0.95f * glow;
+                g += 0.85f * glow;
+                b += 0.62f * glow;
+            }
+            // Midtown gothic arches / skyline pillars + mid-ground hero silhouette (focus band)
+            const bool left_tower = (u < 0.22f && v > 0.20f);
+            const bool mid_arch_l = (u > 0.34f && u < 0.44f && v > 0.16f);
+            const bool mid_arch_r = (u > 0.54f && u < 0.62f && v > 0.24f);
+            const bool right_roof = (u > 0.80f && v > 0.32f);
+            const bool street = (v > 0.78f);
+            const bool hero_torso = (u > 0.45f && u < 0.53f && v > 0.42f && v < 0.78f);
+            const bool hero_head =
+                ((u - 0.49f) * (u - 0.49f) * 3.1f + (v - 0.36f) * (v - 0.36f) < 0.0024f);
+            if (street) {
+                r = 0.10f + 0.06f * (u > 0.40f && u < 0.76f ? 1.0f : 0.0f);
+                g = 0.11f + 0.05f * (u > 0.40f && u < 0.76f ? 1.0f : 0.0f);
+                b = 0.14f;
+                depth[std::size_t(y) * w + x] = 0.008f + 0.015f * (v - 0.78f);
+            }
+            if (left_tower || mid_arch_l || mid_arch_r || right_roof) {
+                const bool lit_win =
+                    ((x % 18) > 5 && (x % 18) < 12 && (y % 24) > 7 && (y % 24) < 16 && v < 0.70f);
+                r = lit_win ? 0.96f : 0.12f;
+                g = lit_win ? 0.86f : 0.13f;
+                b = lit_win ? 0.58f : 0.18f;
+                depth[std::size_t(y) * w + x] = 0.006f; // mid-far buildings (~660 u)
+            }
+            if (hero_torso || hero_head) {
+                const bool rim = (u > 0.505f);
+                r = rim ? 0.62f : 0.22f;
+                g = rim ? 0.58f : 0.25f;
+                b = rim ? 0.54f : 0.33f;
+                depth[std::size_t(y) * w + x] = 0.0125f; // exact focus plane (~320 u)
+            }
+            src[std::size_t(y) * w + x] = px(r, g, b);
+        }
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R32_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd{depth.data(), w * sizeof(float), 0};
+    ComPtr<ID3D11Texture2D> dtex;
+    ComPtr<ID3D11ShaderResourceView> dsrv;
+    if (FAILED(gpu.device->CreateTexture2D(&td, &sd, &dtex)) ||
+        FAILED(gpu.device->CreateShaderResourceView(dtex.Get(), nullptr, &dsrv)))
+        return 1;
+
+    auto write_pair = [&](const char* filename, const Image& right_img) -> bool {
+        constexpr UINT gap = 8;
+        const UINT sw = w * 2 + gap;
+        Image sheet(std::size_t(sw) * h, 0xff101114u);
+        for (UINT y = 0; y < h; ++y) {
+            std::memcpy(&sheet[std::size_t(y) * sw], &src[std::size_t(y) * w], w * 4u);
+            std::memcpy(&sheet[std::size_t(y) * sw + w + gap], &right_img[std::size_t(y) * w],
+                        w * 4u);
+        }
+        return save_png(std::filesystem::u8path(out_dir) / filename, sheet, sw, h);
+    };
+
+    pfx::Renderer renderer;
+    {
+        wave2::PostFxExt gr{};
+        gr.flags = wave2::kPfx2GodRays;
+        gr.god_rays_intensity = 1.25f;
+        gr.god_rays_decay = 0.955f;
+        gr.god_rays_sun_x = 0.68f;
+        gr.god_rays_sun_y = 0.24f;
+        gr.god_rays_tint = 0.20f;
+        auto tex = upload(gpu, src, w, h);
+        if (!renderer.render_god_rays(gpu.device.Get(), gpu.context.Get(), tex.Get(), dsrv.Get(),
+                                      gr) ||
+            !write_pair("wave2_god_rays_warp.png", download(gpu, tex.Get())))
+            return 1;
+    }
+    {
+        wave2::PostFxExt vf{};
+        vf.flags = wave2::kPfx2FocusPeaking | wave2::kPfx2Zebras;
+        vf.peaking_color = 0; // Cyan
+        vf.focus_distance = 320.0f;
+        vf.focus_band = 0.22f;
+        vf.peaking_strength = 0.95f;
+        vf.zebra_threshold = 0.88f;
+        auto tex = upload(gpu, src, w, h);
+        if (!renderer.render_viewfinder(gpu.device.Get(), gpu.context.Get(), tex.Get(), dsrv.Get(),
+                                        vf) ||
+            !write_pair("wave2_viewfinder_warp.png", download(gpu, tex.Get())))
+            return 1;
+    }
+    std::printf("Wave 2 DX11 WARP renders saved to %s\n", out_dir);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -808,6 +1016,8 @@ int main(int argc, char** argv) {
         return render_sample(argv[2], argv[3], argc == 5 ? argv[4] : "cinema");
     if (argc == 3 && std::strcmp(argv[1], "--reference-luts") == 0)
         return reference_luts(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--capture-wave2") == 0)
+        return capture_wave2_renders(argv[2]);
     parser_tests();
     basename_tests();
     preset_tests();

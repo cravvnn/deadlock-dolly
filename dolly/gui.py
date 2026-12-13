@@ -1039,6 +1039,12 @@ class DollyApp:
                               command=defer(self.freeze_replay_moment_to_stage))
         file_menu.add_command(label="Lift Replay Span to Stage…",
                               command=defer(self.lift_replay_span_to_stage))
+        file_menu.add_command(label="Import Mocap (.bvh / .glb)…",
+                              command=defer(self.import_mocap_to_stage))
+        file_menu.add_command(label="Moment Finder (Replay Catalog)…",
+                              command=defer(self.open_moment_finder))
+        file_menu.add_command(label="Render Take History…",
+                              command=defer(self.open_render_history))
         file_menu.add_command(label="Import shot pack (.dlypack)…",
                               command=defer(self.import_shot_pack))
         file_menu.add_command(label="Rename…", command=defer(self.rename))
@@ -8898,6 +8904,84 @@ class DollyApp:
             )
 
         self._guard("Ragdoll Pose Settle", operation)
+
+    def import_mocap_to_stage(self, path=None):
+        """Retarget an external .bvh or .glb/.gltf clip onto the selected Stage hero (L2-08)."""
+        from . import mocap_retarget
+
+        def operation():
+            objects = list(getattr(self.project, "objects", None) or ())
+            idx = int(getattr(self, "_scene_selected", -1))
+            actor = objects[idx] if (0 <= idx < len(objects) and getattr(objects[idx], "is_character", False)) else next(
+                (o for o in objects if getattr(o, "is_character", False)), None
+            )
+            if actor is None:
+                raise ValueError("Place or select a Stage hero actor before importing mocap.")
+            chosen = path
+            if chosen is None:
+                chosen = _run_file_dialog(
+                    self, filedialog.askopenfilename, parent=self.root,
+                    title="Import Mocap (.bvh / .glb)",
+                    filetypes=(("Mocap files", "*.bvh *.glb *.gltf"), ("BVH", "*.bvh"), ("glTF", "*.glb *.gltf")),
+                )
+            if not chosen:
+                return
+            playhead = float(getattr(self, "_anim_playhead_s", 0.0) or 0.0)
+            updated_tl = mocap_retarget.import_mocap_to_stage_project(
+                self.project, int(actor.uid), Path(chosen), start_s=playhead, foot_lock=True,
+            )
+            self.project.anim_timeline = updated_tl
+            self._commit_shot_edit(f"Import mocap onto {actor.name or 'Hero'}")
+            self._publish_native_editor()
+            self.status_text.set(f"Imported mocap {Path(chosen).name} onto {actor.name or 'Hero'}.")
+
+        self._guard("Import Mocap", operation)
+
+    def open_moment_finder(self, *, query=""):
+        """Search indexed cross-demo moments via SQLite ReplayCatalog (L1-01)."""
+        from . import replay_catalog
+
+        def operation():
+            folder = (self.replay_folder.get() or "").strip() if hasattr(self, "replay_folder") else ""
+            with replay_catalog.ReplayCatalog() as cat:
+                if folder and Path(folder).is_dir():
+                    summary = cat.index_folder(Path(folder))
+                    indexed_msg = f"Indexed {summary.indexed} new / {summary.skipped} cached demos."
+                else:
+                    indexed_msg = "Showing cached replay catalog."
+                matches = cat.search_moments(query, limit=50)
+                stats = cat.stats()
+            self.status_text.set(
+                f"Moment Finder: {len(matches)} moments across {stats.demo_count} demos. {indexed_msg}"
+            )
+            return matches
+
+        return self._guard("Moment Finder", operation)
+
+    def open_render_history(self, *, recall_index=None):
+        """Inspect bounded 20-entry Render Take History and optionally 1-click recall settings (L1-06)."""
+        from . import render_history
+
+        def operation():
+            ws = getattr(self, "_demo_workspace", None)
+            entries = list(getattr(ws, "render_history", ()) or ()) if ws is not None else []
+            if not entries:
+                self.status_text.set("Render Take History: no recorded takes in this workspace yet.")
+                return None
+            if recall_index is not None and 0 <= int(recall_index) < len(entries):
+                recalled = render_history.recall_settings(entries[int(recall_index)])
+                self._last_recalled_render_settings = recalled
+                self.status_text.set(
+                    f"Recalled render settings: {recalled.get('preset_summary') or recalled.get('codec')}."
+                )
+                return recalled
+            latest = entries[0]
+            self.status_text.set(
+                f"Render Take History: {len(entries)} saved takes (latest: {latest.preset_summary or latest.codec})."
+            )
+            return entries
+
+        return self._guard("Render Take History", operation)
 
     # -- Stage Collab ------------------------------------------------------------
 

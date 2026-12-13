@@ -4189,6 +4189,7 @@ _COLLAB_CAMERA_ACTIONS = frozenset({
     "attach_snap", "set_attach_bone", "set_source_blend", "set_attach_vertical_aim_lock",
     "set_camera_look_at", "set_camera_focus_target", "set_camera_shake",
     "pip_camera_edit", "apply_camera_rig",
+    "set_wave2_camera", "move_spline_node", "set_cut_attach",
 })
 # Upward-drawer controls (Export, Look, Camera guides/targets) refused for a
 # read-only Viewer so a guest cannot start an export or mutate look settings.
@@ -4206,6 +4207,7 @@ _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "set_confetti_spawn_height", "set_confetti_despawn_on_ground", "set_debug_view",
     "toggle_citadel_glow", "toggle_healthbars", "near_player_opacity_fix",
     "destroy_ragdolls", "reshade",
+    "set_wave2_post_fx", "set_shader_curve", "scene_pose_library_v2",
 }) | frozenset(DOF_ACTIONS) | frozenset(CINEMA_ACTIONS) | frozenset(LENS_ACTIONS) \
    | frozenset(STAGE_SETTING_ACTIONS) | frozenset(SCENE_APPEARANCE_EXTRA_ACTIONS) \
    | frozenset(EXPOSURE_AND_PLATE_ACTIONS) | frozenset(POST_FX_ACTIONS) \
@@ -4860,6 +4862,10 @@ def dispatch(app, event, bridge, *, publish):
         return
     if action == "scene_ragdoll_settle":
         _dispatch_ragdoll_settle(app, event, publish)
+        return
+    if action in ("set_wave2_post_fx", "set_wave2_camera", "move_spline_node",
+                  "set_shader_curve", "set_cut_attach", "scene_pose_library_v2"):
+        _dispatch_wave2_action(app, action, event, bridge, publish)
         return
     if action == "replay_lift_to_stage":
         from . import replay_lift
@@ -6595,6 +6601,196 @@ def _dispatch_hero_take(app, event, publish):
         stop_and_bake_hero_take(app, publish=publish, cancel=True)
         return
     raise ValueError(f"Unknown hero take operation {op}.")
+
+
+def _dispatch_wave2_action(app, action, event, bridge, publish):
+    """Handle Wave 2 in-game actions (IDs 251..256): God Rays/Viewfinder, Camera
+    Guard/Clip/TimeDomain/Modifiers, 3D Spline Node Drag, ReShade Shader Curves,
+    Multi-Cam Cut Attach, and Pose Library v2 partial-mask apply/save."""
+    from . import pose_library, wave2_wire
+
+    pose = list(event.get("pose") or (0.0,) * 7)
+    pose += [0.0] * max(0, 7 - len(pose))
+    val = float(event.get("value", 0.0) or 0.0)
+
+    if action == "set_wave2_post_fx":
+        cfg = dict(getattr(app, "_wave2_post_fx", None) or wave2_wire.default_post_fx_ext())
+        op = int(round(pose[0]))
+        if op == 0:
+            cfg["god_rays"] = bool(pose[1] >= 0.5)
+        elif op == 1:
+            cfg["god_rays_intensity"] = float(pose[1])
+            cfg["god_rays_decay"] = float(pose[2])
+            cfg["god_rays_tint"] = float(pose[3])
+        elif op == 2:
+            cfg["focus_peaking"] = bool(pose[1] >= 0.5)
+        elif op == 3:
+            cfg["zebras"] = bool(pose[1] >= 0.5)
+        elif op == 4:
+            cfg["peaking_color"] = max(0, min(3, int(round(pose[1]))))
+        elif op == 5:
+            cfg["focus_distance"] = float(pose[1])
+            cfg["focus_band"] = float(pose[2])
+            cfg["peaking_strength"] = float(pose[3])
+        elif op == 6:
+            cfg["zebra_threshold"] = float(pose[1])
+        app._wave2_post_fx = cfg
+        if bridge is not None and hasattr(bridge, "configure_wave2_post_fx"):
+            bridge.configure_wave2_post_fx(cfg)
+        publish()
+        return
+
+    if action == "set_wave2_camera":
+        cfg = dict(getattr(app, "_wave2_camera", None) or wave2_wire.default_camera_ext())
+        op = int(round(pose[0]))
+        if op == 0:
+            cfg["collision_guard"] = bool(pose[1] >= 0.5)
+        elif op == 1:
+            cfg["collision_cushion"] = float(pose[1])
+            cfg["floor_clearance"] = float(pose[2])
+        elif op == 2:
+            cfg["clip_override"] = bool(pose[1] >= 0.5)
+        elif op == 3:
+            cfg["near_clip"] = max(1.0, min(128.0, float(pose[1])))
+            cfg["far_clip"] = max(512.0, min(65536.0, float(pose[2])))
+        elif op == 4:
+            cfg["time_domain"] = "game_ticks" if pose[1] >= 0.5 else "output_time"
+            if hasattr(app, "project") and app.project is not None:
+                setattr(app.project, "camera_time_domain", cfg["time_domain"])
+        elif op == 5:
+            cfg["spline_drag"] = bool(pose[1] >= 0.5)
+        elif op == 6:
+            kind_id = int(round(pose[1]))
+            kind_name = wave2_wire.MOD_KIND_NAMES.get(kind_id, "none")
+            if kind_name != "none":
+                mods = [dict(m) for m in (cfg.get("modifiers") or ())]
+                found = next((m for m in mods if m.get("kind") == kind_name), None)
+                if found is None:
+                    found = {"kind": kind_name, "enabled": False, "weight": 1.0,
+                             "p0": 0.0, "p1": 0.0, "p2": 0.0, "p3": 0.0, "seed": 1}
+                    mods.append(found)
+                found["enabled"] = bool(pose[2] >= 0.5)
+                found["weight"] = max(0.0, min(1.0, float(pose[3])))
+                cfg["modifiers"] = mods[:wave2_wire.MAX_CAMERA_MODS]
+        app._wave2_camera = cfg
+        if bridge is not None and hasattr(bridge, "configure_wave2_camera"):
+            bridge.configure_wave2_camera(cfg)
+        publish()
+        return
+
+    if action == "move_spline_node":
+        idx = int(round(val))
+        keys = getattr(app.project, "keyframes", None)
+        if not keys or not (0 <= idx < len(keys)):
+            raise ValueError("Choose a valid camera spline node to move.")
+        old_key = keys[idx]
+        from dataclasses import replace
+        updated = replace(
+            old_key,
+            x=round(float(pose[0]), 3),
+            y=round(float(pose[1]), 3),
+            z=round(float(pose[2]), 3),
+            pitch=round(max(-89.0, min(89.0, float(pose[3]))), 3),
+            yaw=round(((float(pose[4]) + 180.0) % 360.0) - 180.0, 3),
+            roll=round(max(-180.0, min(180.0, float(pose[5]))), 3),
+        )
+        new_keys = list(keys)
+        new_keys[idx] = updated
+        app.project.keyframes = new_keys
+        if hasattr(app, "_commit_shot_edit"):
+            app._commit_shot_edit(f"Move camera spline node {idx + 1}")
+        elif hasattr(app, "shot_history") and hasattr(app.shot_history, "push"):
+            app.shot_history.push(app.project, f"Move camera spline node {idx + 1}")
+        publish()
+        return
+
+    if action == "set_shader_curve":
+        curves = [dict(c) for c in (getattr(app, "_wave2_shader_curves", None) or ())]
+        presets = ("Exposure", "BloomIntensity", "DOF_Blur")
+        op = int(round(pose[0]))
+        if op == 0:
+            pidx = max(0, min(len(presets) - 1, int(round(pose[1]))))
+            uname = presets[pidx]
+            if not any(c.get("uniform_name") == uname for c in curves) and len(curves) < wave2_wire.MAX_SHADER_CURVES:
+                curves.append({"uniform_name": uname, "component_mask": 1, "base_value": float(pose[2]), "keys": []})
+        elif op == 1:
+            ci = int(round(val))
+            if 0 <= ci < len(curves):
+                kt = round(max(0.0, float(pose[1])), 3)
+                kv = float(pose[2])
+                ks = [(t, v) for (t, v) in (curves[ci].get("keys") or ()) if abs(t - kt) > 0.02]
+                ks.append((kt, kv))
+                ks.sort(key=lambda item: item[0])
+                curves[ci]["keys"] = ks[:wave2_wire.MAX_SHADER_CURVE_KEYS]
+                curves[ci]["base_value"] = kv
+        elif op == 2:
+            ci = int(round(val))
+            if 0 <= ci < len(curves):
+                curves.pop(ci)
+        app._wave2_shader_curves = curves
+        if bridge is not None and hasattr(bridge, "configure_wave2_shader_curves"):
+            bridge.configure_wave2_shader_curves(curves)
+        publish()
+        return
+
+    if action == "set_cut_attach":
+        slots = dict(getattr(app, "_wave2_cut_attach", None) or {})
+        cam_id = max(0, min(wave2_wire.MAX_CUT_ATTACH_SLOTS - 1, int(round(val))))
+        role_id = max(0, min(4, int(round(pose[0]))))
+        if role_id == 0:
+            slots.pop(cam_id, None)
+        else:
+            slots[cam_id] = {
+                "enabled": True,
+                "role_id": role_id,
+                "target_handle": int(round(pose[3])) if pose[3] > 0 else 0,
+                "point": max(0, min(2, int(round(pose[1])))),
+                "lock_vertical_aim": bool(pose[2] >= 0.5),
+                "bone_key": 0,
+                "offsets": [-95.0, 0.0, 12.0, 0.0, 0.0, 0.0],
+                "fov": 90.0,
+            }
+        app._wave2_cut_attach = slots
+        if hasattr(app, "project") and app.project is not None:
+            setattr(app.project, "cut_attach", slots)
+        if bridge is not None and hasattr(bridge, "configure_wave2_cut_attach"):
+            bridge.configure_wave2_cut_attach(slots)
+        publish()
+        return
+
+    if action == "scene_pose_library_v2":
+        idx = int(round(val))
+        objs = getattr(app.project, "objects", None) or ()
+        if not (0 <= idx < len(objs)):
+            raise ValueError("Choose a placed character for Pose Library v2.")
+        actor = objs[idx]
+        op = int(round(pose[0]))
+        entry_id = int(round(pose[1]))
+        mask_idx = max(0, min(len(pose_library.MASK_MODES) - 1, int(round(pose[2]))))
+        mask = pose_library.MASK_MODES[mask_idx]
+        if op == 1:
+            current = dict(getattr(actor, "rig_pose", None) or {})
+            hero_tag = str(getattr(actor, "name", "") or "")
+            pose_library.save_pose(
+                f"{hero_tag or 'Hero'} ({mask.title()})",
+                current,
+                hero_tag=hero_tag,
+                layer_mask=mask,
+                render_thumbnail=True,
+            )
+            if hasattr(app, "status_text"):
+                app.status_text.set(f"Saved {mask} pose with 96x96 thumbnail.")
+        else:
+            entries = pose_library.list_poses()
+            chosen = next((e for e in entries if int(e.get("id", -1)) == entry_id), None)
+            if chosen is not None:
+                current = dict(getattr(actor, "rig_pose", None) or {})
+                merged = pose_library.apply_pose_with_mask(current, chosen.get("pose") or {}, mask=mask)
+                actor.rig_pose = merged
+                if hasattr(app, "_commit_shot_edit"):
+                    app._commit_shot_edit(f"Apply {mask} pose")
+        publish()
+        return
 
 
 def _dispatch_ragdoll_settle(app, event, publish):

@@ -1476,6 +1476,10 @@ void render_overlay(IDXGISwapChain* chain) {
     if (panel)
         capture_cut_thumbnail(chain);
     DeviceStateScope graphics_scope;
+    // Non-recorded live focus peaking & zebra viewfinder overlay (L3-04): runs
+    // strictly after video capture and cut thumbnails, directly under ImGui.
+    if (panel)
+        post_fx_runtime::render_viewfinder(device, immediate, target);
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     // Window/input coordinates need not match the swapchain (resolution changes,

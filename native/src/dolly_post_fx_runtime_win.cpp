@@ -1,6 +1,7 @@
 #include "dolly_post_fx_runtime.hpp"
 
 #include "dolly_cube_lut.hpp"
+#include "dolly_editor.hpp"
 #include "dolly_post_fx_dx11.hpp"
 #include "dolly_post_fx_wire.hpp"
 #include "dolly_seqlock_win.hpp"
@@ -186,7 +187,9 @@ bool lut_error(char* out, std::size_t size) noexcept {
 
 bool wants_render() noexcept {
     const auto settings = current();
-    if (settings && settings->any_active()) {
+    const auto w2 = editor_wave2_post_fx();
+    const bool rays = w2 && w2->god_rays();
+    if ((settings && settings->any_active()) || rays) {
         if (!video::shutter_accumulating())
             gResolveRenderer.note_idle_frame();
         return true;
@@ -201,10 +204,22 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
             bool layered_export, bool is_pip_capture, float fov_override) noexcept {
     try {
         auto settings = current();
-        if (!settings || !settings->any_active() || !device || !context || !target)
+        const auto w2 = editor_wave2_post_fx();
+        const bool rays = w2 && w2->god_rays();
+        const bool pfx_on = settings && settings->any_active();
+        if ((!pfx_on && !rays) || !device || !context || !target)
             return;
         // Clean plates, Players, both Effects takes, Depth and the Sky take stay ungraded.
         if (!video::post_fx_allowed())
+            return;
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        target->GetResource(&resource);
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> back_buffer;
+        if (!resource || FAILED(resource.As(&back_buffer)))
+            return;
+        if (rays)
+            gRenderer.render_god_rays(device, context, back_buffer.Get(), nullptr, *w2);
+        if (!pfx_on)
             return;
         // A motion-blur take blends sub-frames: grain averaged over them would
         // lose 1/sqrt(samples) of its strength, so it is drawn once on the
@@ -216,11 +231,6 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
             std::lock_guard<std::mutex> lock(gViewMutex);
             view = gView;
         }
-        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
-        target->GetResource(&resource);
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> back_buffer;
-        if (!resource || FAILED(resource.As(&back_buffer)))
-            return;
         pfx::FrameInputs frame;
         frame.horizontal_fov_deg = view.valid ? view.fov : 0.0f;
         if (is_pip_capture && std::isfinite(fov_override) && fov_override > 1.0f)
@@ -234,6 +244,29 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
                 lut = state->texels;
         }
         gRenderer.render(device, context, back_buffer.Get(), *settings, frame, lut);
+    } catch (...) {
+    }
+}
+
+void render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
+                       ID3D11RenderTargetView* target) noexcept {
+    try {
+        const auto w2 = editor_wave2_post_fx();
+        if (!w2 || !w2->viewfinder_active() || !device || !context || !target)
+            return;
+        const auto rec = editor_recording_status();
+        if (rec.state == video::State::starting || rec.state == video::State::recording)
+            return;
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        target->GetResource(&resource);
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> back_buffer;
+        if (!resource || FAILED(resource.As(&back_buffer)))
+            return;
+        const auto cam = editor_wave2_camera();
+        const float near_clip = (cam && cam->clip_override()) ? cam->near_clip : 4.0f;
+        const float far_clip = (cam && cam->clip_override()) ? cam->far_clip : 24000.0f;
+        gRenderer.render_viewfinder(device, context, back_buffer.Get(), nullptr, *w2, near_clip,
+                                    far_clip);
     } catch (...) {
     }
 }

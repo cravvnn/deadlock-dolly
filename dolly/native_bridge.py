@@ -1252,6 +1252,42 @@ class NativeBridge(MediaTransport):
                 self._publish_block(stage_constraints.OFFSET, "_editor_stage_constraints_sequence",
                                     lambda odd: stage_constraints.pack(odd, items))
 
+    def configure_wave2_post_fx(self, settings):
+        """Optional Wave 2 Post-FX & Viewfinder block (DLYPFX02: L3-16 + L3-04)."""
+        from . import wave2_wire
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) >= wave2_wire.POST_FX_EXT_OFFSET + wave2_wire.POST_FX_EXT_STRUCT.size:
+                self._publish_block(wave2_wire.POST_FX_EXT_OFFSET, "_wave2_post_fx_sequence",
+                                    lambda odd: wave2_wire.pack_post_fx_ext(settings, sequence=odd))
+
+    def configure_wave2_camera(self, settings):
+        """Optional Wave 2 Camera Guard/Clip/TimeDomain/Modifiers block (DLYCAM02)."""
+        from . import wave2_wire
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) >= wave2_wire.CAMERA_EXT_OFFSET + wave2_wire.CAMERA_EXT_BYTES:
+                self._publish_block(wave2_wire.CAMERA_EXT_OFFSET, "_wave2_camera_sequence",
+                                    lambda odd: wave2_wire.pack_camera_ext(settings, sequence=odd))
+
+    def configure_wave2_shader_curves(self, curves):
+        """Optional Wave 2 ReShade Shader Curves block (DLYSHC01: XG-L3-03)."""
+        from . import wave2_wire
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) >= wave2_wire.SHADER_CURVES_OFFSET + wave2_wire.SHADER_CURVES_BYTES:
+                self._publish_block(wave2_wire.SHADER_CURVES_OFFSET, "_wave2_shader_curves_sequence",
+                                    lambda odd: wave2_wire.pack_shader_curves(curves, sequence=odd))
+
+    def configure_wave2_cut_attach(self, slots):
+        """Optional Wave 2 Multi-Cam Cut Attach block (DLYCUT02: L1-08)."""
+        from . import wave2_wire
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) >= wave2_wire.CUT_ATTACH_OFFSET + wave2_wire.CUT_ATTACH_BYTES:
+                self._publish_block(wave2_wire.CUT_ATTACH_OFFSET, "_wave2_cut_attach_sequence",
+                                    lambda odd: wave2_wire.pack_cut_attach(slots, sequence=odd))
+
     def configure_anim_audio(self, values):
         """Optional Anim audio block (DLYAUD01) plus high-resolution waveform
         block (DLYWAV01) in the appended 8 KiB wave page."""

@@ -1,3 +1,4 @@
+#include "dolly_editor.hpp"
 #include "dolly_reshade.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -244,9 +245,48 @@ bool on_open_overlay(Runtime* source, bool open, reshade::api::input_source) noe
     return true;
 }
 
+void push_shader_curves(Runtime* target) noexcept {
+    if (!target)
+        return;
+    const auto curves = editor_wave2_shader_curves();
+    if (!curves || curves->count == 0)
+        return;
+    double shot_t = 0.0;
+    if (const auto anim = editor_scene_anim_snapshot())
+        shot_t = std::max(0.0, double(anim->playhead));
+    else
+        shot_t = std::max(0.0, double(editor_snapshot().playhead));
+    try {
+        target->enumerate_uniform_variables(
+            nullptr, [&](Runtime* source, reshade::api::effect_uniform_variable variable) {
+                char uname[64]{};
+                std::size_t ulen = sizeof(uname);
+                source->get_uniform_variable_name(variable, uname, &ulen);
+                if (!uname[0])
+                    return;
+                const std::uint32_t n =
+                    std::min<std::uint32_t>(curves->count, std::uint32_t(wave2::kMaxShaderCurves));
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    const auto& c = curves->curves[i];
+                    if (c.uniform_name[0] && std::strncmp(uname, c.uniform_name, 31) == 0) {
+                        const float v = wave2::evaluate_shader_curve(c, shot_t);
+                        const float vals[4]{v, v, v, v};
+                        const std::size_t ncomp =
+                            (c.component_mask & 8u) ? 4u : (c.component_mask & 4u) ? 3u
+                            : (c.component_mask & 2u) ? 2u : 1u;
+                        source->set_uniform_value_float(variable, vals, ncomp);
+                        break;
+                    }
+                }
+            });
+    } catch (...) {
+    }
+}
+
 void on_overlay(Runtime* source) noexcept {
     if (source != runtime || !updating)
         return;
+    push_shader_curves(source);
     observe_input(source);
     if (opened.load(std::memory_order_acquire))
         source->block_input_next_frame();

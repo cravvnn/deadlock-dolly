@@ -667,6 +667,7 @@ dolly/camera_export.py
 dolly/camera_rigs.py
 dolly/capture_estimate.py
 dolly/cinema.py
+dolly/cli_render.py
 dolly/clip_audio.py
 dolly/collab_crdt.py
 dolly/collab_protocol.py
@@ -748,6 +749,7 @@ dolly/lite_mode.py
 dolly/media_transport.py
 dolly/media_wire.py
 dolly/memory_watch.py
+dolly/mocap_retarget.py
 dolly/mod_policy.py
 dolly/movie_audio.py
 dolly/native_bridge.py
@@ -777,7 +779,9 @@ dolly/process_job.py
 dolly/ragdoll_settle.py
 dolly/release_launcher.py
 dolly/release_notes.py
+dolly/render_history.py
 dolly/replay_camera.py
+dolly/replay_catalog.py
 dolly/replay_event_wire.py
 dolly/replay_events.py
 dolly/replay_fetch.py
@@ -902,6 +906,7 @@ dolly/vpk_particle_thumbs.py
 dolly/vpk_particles.py
 dolly/vpk_sounds.py
 dolly/vpk_thumbnails.py
+dolly/wave2_wire.py
 dolly/weather.py
 dolly/webcam_face.py
 examples/demo_shot.dolly.json
@@ -1021,6 +1026,7 @@ native/include/dolly_visualization_runtime.hpp
 native/include/dolly_vmdl_thumb.hpp
 native/include/dolly_vnmclip.hpp
 native/include/dolly_vtex_decode.hpp
+native/include/dolly_wave2_wire.hpp
 native/include/dolly_weather_runtime.hpp
 native/include/dolly_weather_state.hpp
 native/include/dolly_weather_view_dx11.hpp
@@ -1575,6 +1581,7 @@ tests/test_capture_completion.py
 tests/test_capture_estimate.py
 tests/test_cinema.py
 tests/test_cinematic_prepare_failure.py
+tests/test_cli_render.py
 tests/test_collab_completeness.py
 tests/test_collab_crdt.py
 tests/test_collab_session.py
@@ -1609,6 +1616,7 @@ tests/test_layer_modes.py
 tests/test_lens_rain.py
 tests/test_light_softness.py
 tests/test_metadata_boundaries.py
+tests/test_mocap_retarget.py
 tests/test_motion_blur.py
 tests/test_native_dof_support.py
 tests/test_next_ten.py
@@ -1622,6 +1630,8 @@ tests/test_process_job.py
 tests/test_ragdoll_settle.py
 tests/test_recorder_updater.py
 tests/test_recovery_updater_boundaries.py
+tests/test_render_history.py
+tests/test_replay_catalog.py
 tests/test_replay_fetch.py
 tests/test_replay_lift.py
 tests/test_replay_player_focus.py
@@ -1669,6 +1679,7 @@ tests/test_vpk_particle_thumbs.py
 tests/test_vpk_sounds.py
 tests/test_vpk_thumbnails.py
 tests/test_wave1_closeout_and_sidecar.py
+tests/test_wave2_features.py
 tests/test_weather.py
 tests/test_window_chrome_dialogs.py
 tests/video_workflow.py

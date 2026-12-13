@@ -19,6 +19,7 @@
 #include "dolly_fx_filter_wire.hpp"
 #include "dolly_demo_workspace_wire.hpp"
 #include "dolly_shot_timing.hpp"
+#include "dolly_wave2_wire.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -514,7 +515,22 @@ enum class EditorAction : std::uint32_t {
     // after 249 (editor_wire.RAGDOLL_SETTLE_ACTIONS). Stage only: value = actor
     // index (0..63), pose[0] preset (0 drop, 1 forward, 2 back, 3 left, 4 right),
     // pose[1] impulse strength (0..1200 u/s).
-    SceneRagdollSettle
+    SceneRagdollSettle,
+    // Wave 2 Post-FX & Viewfinder controls (L3-16 God Rays + L3-04 Focus Peaking
+    // & Zebras), appended strictly after 250 (editor_wire.WAVE2_ACTIONS).
+    SetWave2PostFx,
+    // Wave 2 Camera Guard, Near/Far Clip, Time Domain & Modifier Stack (XG-L3-04,
+    // XG-L1-01, XG-L3-01), appended strictly after 251.
+    SetWave2Camera,
+    // Direct 3D viewport camera spline node drag commit (XG-L1-02): value =
+    // keyframe index, pose[0..6] = x, y, z, pitch, yaw, roll, fov.
+    MoveSplineNode,
+    // Keyframable ReShade Uniform Curves (XG-L3-03): pin/key/remove uniform.
+    SetShaderCurve,
+    // Attach-Camera config on a multi-cam ShotCamera slot (L1-08 / DLYCUT02).
+    SetCutAttach,
+    // Pose Library v2 partial-mask apply & thumbnail save (L2-09).
+    ScenePoseLibraryV2
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -678,10 +694,16 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ReplayLiftToStage) == 246
 static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::SceneStageConstraint) == 248 &&
                   static_cast<std::uint32_t>(EditorAction::SceneHeroTake) == 249 &&
-                  static_cast<std::uint32_t>(EditorAction::SceneRagdollSettle) == 250,
-              "Stable camera rig, stage constraint, hero take, and ragdoll action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneRagdollSettle;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 250, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::SceneRagdollSettle) == 250 &&
+                  static_cast<std::uint32_t>(EditorAction::SetWave2PostFx) == 251 &&
+                  static_cast<std::uint32_t>(EditorAction::SetWave2Camera) == 252 &&
+                  static_cast<std::uint32_t>(EditorAction::MoveSplineNode) == 253 &&
+                  static_cast<std::uint32_t>(EditorAction::SetShaderCurve) == 254 &&
+                  static_cast<std::uint32_t>(EditorAction::SetCutAttach) == 255 &&
+                  static_cast<std::uint32_t>(EditorAction::ScenePoseLibraryV2) == 256,
+              "Stable Wave 1 and Wave 2 editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::ScenePoseLibraryV2;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 256, "Last editor action ID");
 // SceneStageConstraint ops (pose[0]); editor_wire.STAGE_CONSTRAINT_OPS.
 constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
                         kConstraintOpSetInfluence = 2, kConstraintOpToggleMute = 3,
@@ -998,6 +1020,12 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SceneStageConstraint:
     case A::SceneHeroTake:
     case A::SceneRagdollSettle:
+    case A::SetWave2PostFx:
+    case A::SetWave2Camera:
+    case A::MoveSplineNode:
+    case A::SetShaderCurve:
+    case A::SetCutAttach:
+    case A::ScenePoseLibraryV2:
         return true;
     default:
         return false;
@@ -1994,6 +2022,12 @@ void editor_set_fx_filter_snapshot_for_test(std::shared_ptr<const fx_filter::Sna
 // first one, after an invalid block and once the session closes). Callers
 // still check available(): a Stage or a closed replay publishes flags 0.
 std::shared_ptr<const demo_workspace_wire::Snapshot> editor_demo_workspace_snapshot() noexcept;
+// Wave 2 additive snapshots (DLYPFX02, DLYCAM02, DLYSHC01, DLYCUT02) decoded
+// from the unused FX filter page tail with zero shared-memory mapping growth.
+std::shared_ptr<const wave2::PostFxExt> editor_wave2_post_fx() noexcept;
+std::shared_ptr<const wave2::CameraExt> editor_wave2_camera() noexcept;
+std::shared_ptr<const wave2::ShaderCurvesWire> editor_wave2_shader_curves() noexcept;
+std::shared_ptr<const wave2::CutAttachBlockWire> editor_wave2_cut_attach() noexcept;
 // Test hook: replaces the published demo workspace snapshot (null clears it).
 void editor_set_demo_workspace_snapshot_for_test(
     std::shared_ptr<const demo_workspace_wire::Snapshot> snapshot) noexcept;

@@ -321,6 +321,7 @@ class FeatureWiringTests(unittest.TestCase):
             "dolly_fog_volume.hpp",
             "dolly_replay_lift.hpp",
             "dolly_stage_fx.hpp",
+            "dolly_wave2_wire.hpp",
         )
         runtime_files = list(NATIVE_SRC.glob("*.cpp")) + list(NATIVE_INC.glob("*.hpp"))
         for hdr in feature_headers:
@@ -334,14 +335,46 @@ class FeatureWiringTests(unittest.TestCase):
                 f"{hdr} is not included by any native runtime file (only self/tests) — unwired native feature!",
             )
 
+    def test_wave2_features_wired_end_to_end(self):
+        rail = (NATIVE_SRC / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        panel = (NATIVE_SRC / "dolly_overlay_panel.cpp").read_text(encoding="utf-8")
+        overlay = (NATIVE_SRC / "dolly_overlay_win.cpp").read_text(encoding="utf-8")
+        reshade = (NATIVE_SRC / "dolly_reshade_win.cpp").read_text(encoding="utf-8")
+        gui_src = (DOLLY_DIR / "gui.py").read_text(encoding="utf-8")
+        main_src = (DOLLY_DIR / "__main__.py").read_text(encoding="utf-8")
+
+        self.assertIn("EditorAction::SetWave2PostFx", rail)
+        self.assertIn("EditorAction::SetWave2Camera", rail)
+        self.assertIn("EditorAction::SetShaderCurve", rail)
+        self.assertIn("EditorAction::SetCutAttach", rail)
+        self.assertIn("EditorAction::ScenePoseLibraryV2", rail)
+        self.assertIn("EditorAction::MoveSplineNode", panel)
+        self.assertIn("render_viewfinder", overlay)
+        self.assertIn("push_shader_curves", reshade)
+        self.assertIn("import_mocap_to_stage", gui_src)
+        self.assertIn("open_moment_finder", gui_src)
+        self.assertIn("open_render_history", gui_src)
+        self.assertIn("cli_render", main_src)
+
     def test_action_table_matches_last_action(self):
         names = editor_actions.ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 250)
-        self.assertEqual(len(names), 251)
+        self.assertEqual(editor_wire.LAST_ACTION, 256)
+        self.assertEqual(len(names), 257)
         self.assertEqual(names[247], "apply_camera_rig")
         self.assertEqual(names[248], "scene_stage_constraint")
         self.assertEqual(names[249], "scene_hero_take")
         self.assertEqual(names[250], "scene_ragdoll_settle")
+        self.assertEqual(
+            editor_wire.WAVE2_ACTIONS,
+            (
+                "set_wave2_post_fx",
+                "set_wave2_camera",
+                "move_spline_node",
+                "set_shader_curve",
+                "set_cut_attach",
+                "scene_pose_library_v2",
+            ),
+        )
 
 
 if __name__ == "__main__":

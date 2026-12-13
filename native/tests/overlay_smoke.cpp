@@ -1091,6 +1091,18 @@ std::shared_ptr<const stage_constraints::Config> stage_constraints_stub;
 std::shared_ptr<const stage_constraints::Config> editor_stage_constraints_snapshot() noexcept {
     return stage_constraints_stub;
 }
+std::shared_ptr<const wave2::PostFxExt> wave2_post_fx_stub;
+std::shared_ptr<const wave2::PostFxExt> editor_wave2_post_fx() noexcept { return wave2_post_fx_stub; }
+std::shared_ptr<const wave2::CameraExt> wave2_camera_stub;
+std::shared_ptr<const wave2::CameraExt> editor_wave2_camera() noexcept { return wave2_camera_stub; }
+std::shared_ptr<const wave2::ShaderCurvesWire> wave2_shader_curves_stub;
+std::shared_ptr<const wave2::ShaderCurvesWire> editor_wave2_shader_curves() noexcept {
+    return wave2_shader_curves_stub;
+}
+std::shared_ptr<const wave2::CutAttachBlockWire> wave2_cut_attach_stub;
+std::shared_ptr<const wave2::CutAttachBlockWire> editor_wave2_cut_attach() noexcept {
+    return wave2_cut_attach_stub;
+}
 // F8 middle-mouse orbit: every queued step, merged exactly as the camera owner
 // would see it, so the rail regression can check orbit, pan and wheel dolly.
 std::vector<OrbitStep> orbit_steps;

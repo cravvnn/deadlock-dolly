@@ -31,6 +31,7 @@
 
 #include "dolly_cube_lut.hpp"
 #include "dolly_post_fx_wire.hpp"
+#include "dolly_wave2_wire.hpp"
 
 namespace post_fx {
 
@@ -73,6 +74,15 @@ public:
     bool render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer,
                 const Settings& settings, const FrameInputs& frame,
                 const std::shared_ptr<const LutTexels>& lut);
+    // L3-16: half-res radial depth-occluded crepuscular god rays (compatible with fixed-step export).
+    bool render_god_rays(ID3D11Device* device, ID3D11DeviceContext* context,
+                         ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
+                         const wave2::PostFxExt& ext);
+    // L3-04: non-recorded live focus peaking & zebra viewfinder overlay (never call during capture).
+    bool render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
+                           ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
+                           const wave2::PostFxExt& ext, float near_clip = 4.0f,
+                           float far_clip = 24000.0f);
     // One Present with every effect off: after kIdleReclaimFrames in a row the
     // render targets, LUT and dirt textures are dropped (true on that frame).
     bool note_idle_frame();
@@ -105,6 +115,7 @@ private:
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11VertexShader> vs_;
     Ptr<ID3D11PixelShader> prefilter_ps_, down_ps_, up_ps_, streak_ps_, composite_ps_;
+    Ptr<ID3D11PixelShader> god_rays_ps_, viewfinder_ps_;
     Ptr<ID3D11RasterizerState> raster_;
     Ptr<ID3D11DepthStencilState> no_depth_;
     Ptr<ID3D11SamplerState> linear_;

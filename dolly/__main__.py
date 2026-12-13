@@ -7,7 +7,11 @@ import traceback
 from .runtime import application_root
 
 
-def main(*, initial_shot=None):
+def main(argv=None, *, initial_shot=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    from .cli_render import is_headless_argv, run_cli
+    if is_headless_argv(args):
+        return run_cli(args)
     root = application_root(Path(__file__).resolve().parents[1])
     logs = root / "logs"
     logger = logging.getLogger("dolly")

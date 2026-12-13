@@ -1376,6 +1376,13 @@ private:
     VisualizationFrustum anim_frustum_{};
     double anim_frustum_time_ = 0.0;
     char anim_frustum_tag_[24] = "CAM";
+    // XG-L1-02: direct 3D viewport camera spline node dragging (G Move / R Rotate).
+    int spline_drag_node_ = -1;
+    bool spline_drag_active_ = false;
+    bool spline_drag_rotate_ = false;
+    ImVec2 spline_drag_start_mouse_{};
+    CameraPose spline_drag_start_pose_{};
+    CameraPose spline_drag_live_pose_{};
     // Stage "Pause map events" (on by default, persisted in the UI layout):
     // the drawer checkbox, its pending echo and the re-apply backoff.
     bool stage_map_events_paused_ = true;

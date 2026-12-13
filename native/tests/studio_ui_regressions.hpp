@@ -1048,6 +1048,149 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
         activate_in("##studio-up-scroll0-1", "Camera rig");
         panel.set_studio_drawer_tab(-1);
         panel.set_studio_deck_page(0, 0);
+
+        // 10e. Wave 2 Studio UI regressions & captures:
+        //      (i)  Camera -> Guides: Focus peaking & Zebras (L3-04), Camera guard & clip
+        //           (XG-L3-04, XG-L1-01, XG-L1-02), Modifier stack (XG-L3-01), Cut attach (L1-08)
+        //      (ii) Look -> Post-FX: God rays (L3-16) & ReShade Shader curves (XG-L3-03)
+        //      (iii) Rig -> Pose -> Poses popup: Partial-mask pills (L2-09)
+        {
+            const auto saved_w2p = dolly::wave2_post_fx_stub;
+            const auto saved_w2c = dolly::wave2_camera_stub;
+            const auto saved_w2s = dolly::wave2_shader_curves_stub;
+            const auto saved_w2a = dolly::wave2_cut_attach_stub;
+
+            auto w2p = std::make_shared<wave2::PostFxExt>();
+            w2p->flags = wave2::kPfx2GodRays | wave2::kPfx2FocusPeaking | wave2::kPfx2Zebras;
+            w2p->peaking_color = 0;
+            w2p->god_rays_intensity = 0.85f;
+            w2p->god_rays_decay = 0.94f;
+            w2p->god_rays_tint = 0.30f;
+            w2p->focus_distance = 320.0f;
+            w2p->zebra_threshold = 0.92f;
+            dolly::wave2_post_fx_stub = w2p;
+
+            auto w2c = std::make_shared<wave2::CameraExt>();
+            w2c->flags = wave2::kCam2CollisionGuard | wave2::kCam2ClipOverride |
+                         wave2::kCam2SplineDrag;
+            w2c->collision_cushion = 20.0f;
+            w2c->floor_clearance = 14.0f;
+            w2c->near_clip = 4.0f;
+            w2c->far_clip = 24000.0f;
+            w2c->mod_count = 3;
+            w2c->mods[0] = {wave2::kModSpringDrag, true, 0.55f, 0.35f, 0.0f, 0.0f, 0.0f, 1u};
+            w2c->mods[1] = {wave2::kModHandheld, true, 0.40f, 1.5f, 1.0f, 0.0f, 0.0f, 2u};
+            w2c->mods[2] = {wave2::kModHorizonLock, true, 0.85f, 0.0f, 0.0f, 0.0f, 0.0f, 3u};
+            dolly::wave2_camera_stub = w2c;
+
+            auto w2s = std::make_shared<wave2::ShaderCurvesWire>();
+            w2s->count = 2;
+            std::snprintf(w2s->curves[0].uniform_name, sizeof(w2s->curves[0].uniform_name),
+                          "Exposure");
+            w2s->curves[0].component_mask = 1;
+            w2s->curves[0].base_value = 0.55f;
+            w2s->curves[0].key_count = 2;
+            w2s->curves[0].key_times[0] = 0.0f;
+            w2s->curves[0].key_values[0] = 0.35f;
+            w2s->curves[0].key_times[1] = 3.0f;
+            w2s->curves[0].key_values[1] = 0.80f;
+            std::snprintf(w2s->curves[1].uniform_name, sizeof(w2s->curves[1].uniform_name),
+                          "BloomIntensity");
+            w2s->curves[1].component_mask = 1;
+            w2s->curves[1].base_value = 0.42f;
+            w2s->curves[1].key_count = 2;
+            w2s->curves[1].key_times[0] = 0.0f;
+            w2s->curves[1].key_values[0] = 0.20f;
+            w2s->curves[1].key_times[1] = 3.0f;
+            w2s->curves[1].key_values[1] = 0.65f;
+            dolly::wave2_shader_curves_stub = w2s;
+
+            auto w2a = std::make_shared<wave2::CutAttachBlockWire>();
+            w2a->attach_mask = 1u;
+            w2a->slots[0].target_handle = sb.items[1].uid;
+            w2a->slots[0].role_id = 1u;
+            w2a->slots[0].point = 2u;
+            w2a->slots[0].offsets[0] = -80.0f;
+            w2a->slots[0].offsets[2] = 18.0f;
+            w2a->slots[0].fov = 90.0f;
+            dolly::wave2_cut_attach_stub = w2a;
+
+            // (i) Camera -> Guides with Wave 2 disclosures expanded
+            select(-1);
+            panel.set_studio_drawer_tab(0);
+            panel.set_studio_deck_page(0, 1);
+            settle(20);
+            activate_in("##studio-up-scroll0-1", "Camera guard & clip##cam-guard-disc");
+            settle(20);
+            if (auto* sc = find("##studio-up-scroll0-1")) {
+                sc->Scroll.y = sc->ScrollMax.y;
+                settle(4);
+            }
+            capture("studio_wave2_camera_guard_top");
+            activate_in("##studio-up-scroll0-1", "Modifier stack##cam-mods-disc");
+            settle(20);
+            if (auto* sc = find("##studio-up-scroll0-1")) {
+                sc->Scroll.y = sc->ScrollMax.y;
+                settle(4);
+            }
+            capture("studio_wave2_camera_guard_mods");
+            {
+                const auto acts = activate_in("##studio-up-scroll0-1", "Zebras##vf-zebra");
+                const auto* pfx_act = find_act(acts, dolly::EditorAction::SetWave2PostFx);
+                require(pfx_act && pfx_act->value == 3.0,
+                        "Studio Wave 2: Zebras checkbox did not send SetWave2PostFx (251)");
+            }
+            activate_in("##studio-up-scroll0-1", "Camera guard & clip##cam-guard-disc");
+            activate_in("##studio-up-scroll0-1", "Modifier stack##cam-mods-disc");
+            panel.set_studio_drawer_tab(-1);
+            panel.set_studio_deck_page(0, 0);
+            settle(8);
+
+            // (ii) Look -> Post-FX (subpage 2) with God rays + Shader curves expanded
+            panel.set_studio_drawer_tab(3);
+            panel.set_studio_deck_page(3, 2);
+            settle(20);
+            activate_in("##studio-up-scroll3-2", "Shader curves##pfx-shc-disc");
+            settle(20);
+            if (auto* sc = find("##studio-up-scroll3-2")) {
+                sc->Scroll.y = sc->ScrollMax.y;
+                settle(4);
+            }
+            capture("studio_wave2_postfx_godrays_shcurves");
+            {
+                const auto acts = activate_in("##studio-up-scroll3-2", "God rays##pfx-god-rays");
+                const auto* gr_act = find_act(acts, dolly::EditorAction::SetWave2PostFx);
+                require(gr_act && gr_act->value == 0.0,
+                        "Studio Wave 2: God rays checkbox did not send SetWave2PostFx (251)");
+            }
+            activate_in("##studio-up-scroll3-2", "Shader curves##pfx-shc-disc");
+            panel.set_studio_drawer_tab(-1);
+            panel.set_studio_deck_page(3, 0);
+            settle(8);
+
+            // (iii) Rig -> Pose -> Poses popup with L2-09 partial-mask pills
+            select(1);
+            panel.set_studio_right_tab(1);
+            settle(16);
+            activate_in("##studio-insp-scroll", "Poses##rig-pose-library");
+            settle(16);
+            activate_in("##rig-pose-library-popup", "Upper##rig-pose-mask-1");
+            settle(12);
+            capture("studio_wave2_pose_library_v2");
+            // Close popup via Escape so no popup lingers.
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            frame();
+            panel.set_studio_right_tab(0);
+            select(-1);
+            settle(8);
+
+            dolly::wave2_post_fx_stub = saved_w2p;
+            dolly::wave2_camera_stub = saved_w2c;
+            dolly::wave2_shader_curves_stub = saved_w2s;
+            dolly::wave2_cut_attach_stub = saved_w2a;
+        }
         dolly::stage_constraints_stub = saved_cons;
         sb = saved_sb_local;
         settle(8);

@@ -51,6 +51,11 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
             bool layered_export = false, bool is_pip_capture = false,
             float fov_override = 0.0f) noexcept;
 
+// Present thread, strictly AFTER video capture and cut thumbnails: draws the
+// non-recorded Live Focus Peaking & Zebra viewfinder overlay (L3-04).
+void render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
+                       ID3D11RenderTargetView* target) noexcept;
+
 // Present thread: changes whenever the editor publishes new Post-FX settings.
 std::uint32_t settings_generation() noexcept;
 

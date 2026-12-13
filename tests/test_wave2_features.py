@@ -1,0 +1,314 @@
+"""Unit tests for Wave 2 wire blocks, evaluators, camera export metadata, and dispatch."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+from dolly import (
+    camera_export,
+    editor_dispatch,
+    editor_wire,
+    object_picker,
+    path as path_mod,
+    wave2_wire,
+)
+
+
+class _StubVar:
+    def __init__(self, value=""):
+        self._value = value
+
+    def get(self):
+        return self._value
+
+    def set(self, value):
+        self._value = value
+
+
+class _StubBridge:
+    def __init__(self):
+        self.calls: list[tuple[str, object]] = []
+
+    def configure_wave2_post_fx(self, cfg):
+        self.calls.append(("post_fx", dict(cfg)))
+
+    def configure_wave2_camera(self, cfg):
+        self.calls.append(("camera", dict(cfg)))
+
+    def configure_wave2_shader_curves(self, tracks):
+        self.calls.append(("shader_curves", list(tracks)))
+
+    def configure_wave2_cut_attach(self, slots):
+        self.calls.append(("cut_attach", dict(slots)))
+
+
+class _StubApp:
+    def __init__(self, project=None):
+        self.project = project or path_mod.Project()
+        self.bridge = _StubBridge()
+        self.controller = SimpleNamespace(_native_bridge=lambda: self.bridge)
+        self.status_text = _StubVar()
+        self._scene_selected = 0
+        self._anim_playhead_s = 1.5
+        self.published = 0
+
+    def _commit_project(self, candidate, select_time=None):
+        self.project = candidate
+
+    def _mark_dirty(self):
+        pass
+
+
+class Wave2WireAndFeatureTests(unittest.TestCase):
+    def test_zero_abi_shift_offsets_and_sizes(self):
+        self.assertEqual(wave2_wire.POST_FX_EXT_OFFSET, 2296192)
+        self.assertEqual(wave2_wire.CAMERA_EXT_OFFSET, 2296256)
+        self.assertEqual(wave2_wire.SHADER_CURVES_OFFSET, 2296512)
+        self.assertEqual(wave2_wire.CUT_ATTACH_OFFSET, 2297280)
+        self.assertEqual(wave2_wire.POST_FX_EXT_STRUCT.size, 64)
+        self.assertEqual(wave2_wire.CAMERA_EXT_BYTES, 256)
+        self.assertEqual(wave2_wire.SHADER_CURVES_BYTES, 768)
+        self.assertEqual(wave2_wire.CUT_ATTACH_BYTES, 464)
+        self.assertLessEqual(
+            wave2_wire.CUT_ATTACH_OFFSET + wave2_wire.CUT_ATTACH_BYTES,
+            2297856,
+        )
+
+    def test_post_fx_ext_pack_unpack_roundtrip(self):
+        cfg = {
+            "god_rays": True,
+            "focus_peaking": True,
+            "zebras": True,
+            "peaking_color": 2,
+            "god_rays_intensity": 1.25,
+            "god_rays_decay": 0.96,
+            "focus_distance": 450.0,
+            "zebra_threshold": 0.88,
+        }
+        raw = wave2_wire.pack_post_fx_ext(cfg, sequence=14)
+        self.assertEqual(len(raw), 64)
+        out = wave2_wire.unpack_post_fx_ext(raw)
+        self.assertEqual(out["sequence"], 14)
+        self.assertTrue(out["god_rays"])
+        self.assertTrue(out["focus_peaking"])
+        self.assertTrue(out["zebras"])
+        self.assertEqual(out["peaking_color"], 2)
+        self.assertAlmostEqual(out["god_rays_intensity"], 1.25, places=4)
+        self.assertAlmostEqual(out["zebra_threshold"], 0.88, places=4)
+
+    def test_camera_ext_pack_unpack_and_clamping(self):
+        cfg = {
+            "collision_guard": True,
+            "clip_override": True,
+            "time_domain": "game_ticks",
+            "spline_drag": True,
+            "collision_cushion": 24.0,
+            "floor_clearance": 16.0,
+            "near_clip": 0.1,  # clamped to Source 2 minimum 1.0
+            "far_clip": 16000.0,
+            "modifiers": [
+                {"kind": "spring_drag", "enabled": True, "weight": 0.5, "p0": 0.4},
+                {"kind": "horizon_lock", "enabled": True, "weight": 0.9},
+            ],
+        }
+        raw = wave2_wire.pack_camera_ext(cfg, sequence=8)
+        self.assertEqual(len(raw), 256)
+        out = wave2_wire.unpack_camera_ext(raw)
+        self.assertTrue(out["collision_guard"])
+        self.assertTrue(out["clip_override"])
+        self.assertEqual(out["time_domain"], "game_ticks")
+        self.assertAlmostEqual(out["near_clip"], 1.0, places=4)
+        self.assertEqual(len(out["modifiers"]), 2)
+        self.assertEqual(out["modifiers"][0]["kind"], "spring_drag")
+
+    def test_shader_curves_pack_unpack_and_evaluate(self):
+        tracks = [
+            {
+                "uniform_name": "Exposure",
+                "base_value": 0.5,
+                "keys": [(0.0, 0.2), (2.0, 0.8)],
+            }
+        ]
+        raw = wave2_wire.pack_shader_curves(tracks, sequence=4)
+        self.assertEqual(len(raw), 768)
+        out = wave2_wire.unpack_shader_curves(raw)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["uniform_name"], "Exposure")
+        self.assertAlmostEqual(wave2_wire.evaluate_shader_curve_py(out[0], 1.0), 0.5, places=4)
+
+    def test_cut_attach_pack_unpack_and_world_eval(self):
+        slots = {
+            1: {
+                "enabled": True,
+                "role_id": 2,
+                "target_handle": 102,
+                "point": 1,
+                "lock_vertical_aim": False,
+                "bone_key": 7,
+                "offsets": (10.0, -40.0, 20.0, 5.0, 90.0, 0.0),
+                "fov": 85.0,
+            }
+        }
+        raw = wave2_wire.pack_cut_attach(slots, sequence=6)
+        self.assertEqual(len(raw), 464)
+        out = wave2_wire.unpack_cut_attach(raw)
+        self.assertIn(1, out)
+        self.assertTrue(out[1]["enabled"])
+        self.assertEqual(out[1]["role_id"], 2)
+        world_pose = wave2_wire.evaluate_cut_attach_world_pose(
+            out[1], (100.0, 200.0, 64.0), (0.0, 90.0, 0.0), bone_z_offset=0.0
+        )
+        self.assertAlmostEqual(world_pose["z"], 84.0, places=3)
+        self.assertAlmostEqual(world_pose["fov"], 85.0, places=3)
+
+    def test_safe_math_sandbox_accepts_math_and_rejects_unsafe(self):
+        val = wave2_wire.eval_safe_math_expression("sin(t * pi / 2) * 10 + 5", t=1.0)
+        self.assertAlmostEqual(val, 15.0, places=4)
+        for bad in (
+            "__import__('os').system('echo hi')",
+            "open('foo.txt')",
+            "(1).__class__.__bases__",
+            "lambda x: x",
+            "t ** 100",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should reject unsafe expression: {bad}"):
+                wave2_wire.eval_safe_math_expression(bad, t=1.0)
+
+    def test_collision_guard_and_modifiers(self):
+        pos, changed = wave2_wire.apply_camera_collision_guard_py(
+            (0.0, 0.0, 5.0),
+            floor_z=0.0,
+            hit_pos=(6.0, 0.0, 20.0),
+            hit_normal=(-1.0, 0.0, 0.0),
+            cushion=18.0,
+            floor_clearance=14.0,
+        )
+        self.assertTrue(changed)
+        self.assertGreaterEqual(pos[2], 14.0)
+        self.assertLessEqual(pos[0], -12.0 + 1e-4)
+
+        mod_cfg = {
+            "modifiers": [
+                {"kind": "horizon_lock", "enabled": True, "weight": 1.0},
+                {"kind": "orbit_offset", "enabled": True, "weight": 1.0, "p0": 10.0, "p1": 90.0, "p2": 5.0},
+            ]
+        }
+        mpos, mang = wave2_wire.apply_camera_modifiers_py(
+            mod_cfg, 1.0, (0.0, 0.0, 50.0), (5.0, 10.0, 25.0)
+        )
+        self.assertAlmostEqual(mang[2], 0.0, places=4)
+        self.assertAlmostEqual(mpos[1], 10.0, places=4)
+        self.assertAlmostEqual(mpos[2], 55.0, places=4)
+
+    def test_camera_export_track_json_includes_cut_attach_and_time_domain(self):
+        proj = path_mod.Project()
+        proj.keyframes = [
+            path_mod.Keyframe(0.0, 0.0, 0.0, 64.0, 0.0, 0.0, 0.0),
+            path_mod.Keyframe(1.0, 100.0, 0.0, 64.0, 0.0, 0.0, 0.0),
+        ]
+        proj.wave2_camera = {"time_domain": "output_time", "modifiers": []}
+        proj.cut_attach = {0: {"enabled": True, "role_id": 1, "point": 1}}
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "shot.camera-track.json"
+            payload = camera_export.export_camera_track_json(proj, out_path, 30.0)
+            self.assertEqual(payload["time_domain"], "output_seconds")
+            self.assertIn("0", payload["cut_attach"])
+            loaded = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["cut_attach"]["0"]["role_id"], 1)
+
+    def test_dispatch_all_six_wave2_actions(self):
+        proj = path_mod.Project()
+        proj.keyframes = [
+            path_mod.Keyframe(0.0, 0.0, 0.0, 64.0, 0.0, 0.0, 0.0),
+            path_mod.Keyframe(2.0, 100.0, 0.0, 64.0, 0.0, 0.0, 0.0),
+        ]
+        proj = object_picker.place_stock_prop(
+            proj, "models/heroes_staging/abrams/abrams.vmdl_c", [0.0, 0.0, 12.0], name="Abrams"
+        )
+        app = _StubApp(proj)
+        pub = lambda: setattr(app, "published", app.published + 1)
+
+        # 251: SetWave2PostFx (op 0 = toggle God rays on)
+        editor_dispatch.dispatch(
+            app,
+            {"action": "set_wave2_post_fx", "value": 0.0, "pose": [0.0, 1.0, 0, 0, 0, 0, 0]},
+            app.bridge,
+            publish=pub,
+        )
+        self.assertTrue(app._wave2_post_fx["god_rays"])
+
+        # 252: SetWave2Camera (op 0 = toggle collision guard)
+        editor_dispatch.dispatch(
+            app,
+            {"action": "set_wave2_camera", "value": 0.0, "pose": [0.0, 1.0, 0, 0, 0, 0, 0]},
+            app.bridge,
+            publish=pub,
+        )
+        self.assertTrue(app._wave2_camera["collision_guard"])
+
+        # 253: MoveSplineNode (move keyframe 0)
+        editor_dispatch.dispatch(
+            app,
+            {
+                "action": "move_spline_node",
+                "value": 0.0,
+                "pose": [42.0, 15.0, 88.0, 5.0, 30.0, 0.0, 90.0],
+            },
+            app.bridge,
+            publish=pub,
+        )
+        self.assertAlmostEqual(app.project.keyframes[0].x, 42.0, places=3)
+        self.assertAlmostEqual(app.project.keyframes[0].z, 88.0, places=3)
+
+        # 254: SetShaderCurve (op 0 = pin preset 0 "Exposure")
+        editor_dispatch.dispatch(
+            app,
+            {"action": "set_shader_curve", "value": 0.0, "pose": [0.0, 0.0, 0.75, 0, 0, 0, 0]},
+            app.bridge,
+            publish=pub,
+        )
+        self.assertEqual(len(app._wave2_shader_curves), 1)
+        self.assertEqual(app._wave2_shader_curves[0]["uniform_name"], "Exposure")
+
+        # 255: SetCutAttach (bind camera 0 to role 1)
+        editor_dispatch.dispatch(
+            app,
+            {
+                "action": "set_cut_attach",
+                "value": 0.0,
+                "pose": [1.0, 1.0, 0.0, float(app.project.objects[0].uid), 0.0, 0.0, 0.0],
+            },
+            app.bridge,
+            publish=pub,
+        )
+        self.assertIn(0, app._wave2_cut_attach)
+        self.assertTrue(app._wave2_cut_attach[0]["enabled"])
+
+        # 256: ScenePoseLibraryV2 (op 1 = save pose asset on posed actor in temp dir)
+        from dataclasses import replace as dc_replace
+        from unittest import mock
+        from dolly import pose_library
+
+        app.project.objects[0] = dc_replace(
+            app.project.objects[0],
+            rig_pose={"preset": "idle", "hands": {"curl_l": 50}},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                pose_library, "default_store_dir", return_value=Path(tmp)
+            ):
+                editor_dispatch.dispatch(
+                    app,
+                    {"action": "scene_pose_library_v2", "value": 0.0, "pose": [1.0, 0.0, 1.0, 0, 0, 0, 0]},
+                    app.bridge,
+                    publish=pub,
+                )
+        self.assertGreaterEqual(len(app.bridge.calls), 4)
+        self.assertEqual(editor_wire.LAST_ACTION, 256)
+
+
+if __name__ == "__main__":
+    unittest.main()

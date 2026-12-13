@@ -779,18 +779,127 @@ void OverlayPanel::draw_path_guides(const EditorSnapshot& state,
         draw->AddLine(a, b, IM_COL32(8, 12, 17, 170), width + 2 * panel_scale);
         draw->AddLine(a, b, color, width);
     }
+    const auto w2cam = editor_wave2_camera();
+    const bool spline_drag_allowed =
+        !desktop_preview && (!w2cam || w2cam->spline_drag()) && state.enabled && state.ready &&
+        !state.playing && !editor_recording_locks_cameras(editor_recording_status().state);
+    const auto& io = ImGui::GetIO();
+    const bool mouse_free =
+        !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive() &&
+        !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow);
+    int hovered_node = -1;
+    if (spline_drag_allowed) {
+        const float hit_r = 12.0f * panel_scale;
+        float best_d2 = hit_r * hit_r;
+        for (std::size_t i = 0; i < guide_geometry.label_count; ++i) {
+            const auto& label = guide_geometry.labels[i];
+            const float dx = io.MousePos.x - label.point.x;
+            const float dy = io.MousePos.y - label.point.y;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 <= best_d2) {
+                best_d2 = d2;
+                hovered_node = int(label.camera_index);
+            }
+        }
+    }
+    const auto& path_cams = path->cameras();
+    auto find_cam_pose = [&](int cam_idx, CameraPose& out_pose) -> bool {
+        if (cam_idx < 0)
+            return false;
+        for (const auto& c : path_cams) {
+            if (int(c.index) == cam_idx) {
+                out_pose = c.pose;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (spline_drag_allowed && !path_cams.empty()) {
+        CameraPose start_pose{};
+        if (!spline_drag_active_ && mouse_free && hovered_node >= 0 &&
+            ImGui::IsMouseClicked(0) && find_cam_pose(hovered_node, start_pose)) {
+            spline_drag_node_ = hovered_node;
+            spline_drag_active_ = true;
+            spline_drag_rotate_ = io.KeyShift;
+            spline_drag_start_mouse_ = io.MousePos;
+            spline_drag_start_pose_ = start_pose;
+            spline_drag_live_pose_ = start_pose;
+        } else if (!spline_drag_active_ && mouse_free &&
+                   (ImGui::IsKeyPressed(ImGuiKey_G, false) ||
+                    ImGui::IsKeyPressed(ImGuiKey_R, false)) &&
+                   !sandbox_interaction_active() && sandbox_selection() == ~0u &&
+                   find_cam_pose(int(state.selected_camera), start_pose)) {
+            spline_drag_node_ = int(state.selected_camera);
+            spline_drag_active_ = true;
+            spline_drag_rotate_ = ImGui::IsKeyPressed(ImGuiKey_R, false);
+            spline_drag_start_mouse_ = io.MousePos;
+            spline_drag_start_pose_ = start_pose;
+            spline_drag_live_pose_ = start_pose;
+        }
+        if (spline_drag_active_) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsMouseClicked(1)) {
+                spline_drag_active_ = false;
+                spline_drag_node_ = -1;
+            } else {
+                const float dx = (io.MousePos.x - spline_drag_start_mouse_.x) / std::max(0.5f, panel_scale);
+                const float dy = (io.MousePos.y - spline_drag_start_mouse_.y) / std::max(0.5f, panel_scale);
+                spline_drag_live_pose_ = spline_drag_start_pose_;
+                if (spline_drag_rotate_) {
+                    spline_drag_live_pose_[4] = spline_drag_start_pose_[4] - double(dx) * 0.25;
+                    spline_drag_live_pose_[3] =
+                        std::clamp(spline_drag_start_pose_[3] + double(dy) * 0.20, -89.0, 89.0);
+                } else {
+                    double fwd[3]{}, right[3]{}, up[3]{};
+                    cinema::angle_vectors(state.pose[3], state.pose[4], state.pose[5], fwd, right, up);
+                    const double scale_u = 0.65;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        spline_drag_live_pose_[std::size_t(axis)] =
+                            spline_drag_start_pose_[std::size_t(axis)] +
+                            right[axis] * double(dx) * scale_u - up[axis] * double(dy) * scale_u;
+                    }
+                }
+                if (ImGui::IsMouseReleased(0) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+                    editor_enqueue(EditorAction::MoveSplineNode, double(spline_drag_node_),
+                                   &spline_drag_live_pose_);
+                    spline_drag_active_ = false;
+                    spline_drag_node_ = -1;
+                }
+            }
+        }
+    } else {
+        spline_drag_active_ = false;
+        spline_drag_node_ = -1;
+    }
+
     for (std::size_t i = 0; i < guide_geometry.label_count; ++i) {
         const auto& label = guide_geometry.labels[i];
-        char text[32]{};
-        std::snprintf(text, sizeof(text), "%u", label.camera_index + 1);
-        const ImVec2 point(label.point.x + 5 * panel_scale, label.point.y + 5 * panel_scale);
+        const bool is_hov = int(label.camera_index) == hovered_node;
+        const bool is_drag = spline_drag_active_ && int(label.camera_index) == spline_drag_node_;
+        if (spline_drag_allowed) {
+            const float r = (is_drag ? 7.5f : is_hov ? 6.5f : 4.5f) * panel_scale;
+            const ImU32 ring = is_drag ? IM_COL32(255, 205, 115, 255)
+                             : is_hov  ? IM_COL32(59, 130, 246, 255)
+                                       : IM_COL32(100, 214, 195, 210);
+            draw->AddCircleFilled(ImVec2(label.point.x, label.point.y), r,
+                                  IM_COL32(14, 19, 26, 210), 16);
+            draw->AddCircle(ImVec2(label.point.x, label.point.y), r, ring, 16, 1.8f * panel_scale);
+        }
+        char text[48]{};
+        if (is_drag) {
+            std::snprintf(text, sizeof(text), "%u %s", label.camera_index + 1,
+                          spline_drag_rotate_ ? "Rotate" : "Move");
+        } else {
+            std::snprintf(text, sizeof(text), "%u", label.camera_index + 1);
+        }
+        const ImVec2 point(label.point.x + 7 * panel_scale, label.point.y + 5 * panel_scale);
         const auto measured = ImGui::CalcTextSize(text);
         draw->AddRectFilled(
             ImVec2(point.x - 3 * panel_scale, point.y - 2 * panel_scale),
             ImVec2(point.x + measured.x + 3 * panel_scale, point.y + measured.y + 2 * panel_scale),
             IM_COL32(14, 19, 26, 210), 3 * panel_scale);
         draw->AddText(point,
-                      label.selected ? IM_COL32(255, 205, 115, 255) : IM_COL32(208, 223, 243, 255),
+                      (label.selected || is_drag) ? IM_COL32(255, 205, 115, 255)
+                                                  : IM_COL32(208, 223, 243, 255),
                       text);
     }
     draw->PopClipRect();
