@@ -17998,7 +17998,7 @@
     },
     {
       "path": "packaging/dolly.spec",
-      "sha256": "4763bea342e656c380ef7c8ba278835710165da047a12c8f2d83f3b372d33029",
+      "sha256": "4f62adbde3ca185ecd5631c0bd8f8c1d4520b0c09466e9800fee19fbfb421b7b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",

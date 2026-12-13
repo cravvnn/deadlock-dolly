@@ -20,7 +20,7 @@ a = Analysis(
                    "tools.fit_reference_voices", *ffmpeg_hidden, *certifi_hidden],
     hookspath=[], hooksconfig={}, runtime_hooks=[],
     excludes=[
-        "sqlite3", "setuptools", "pkg_resources",
+        "setuptools", "pkg_resources",
         "doctest", "pdb", "pydoc_data", "ftplib", "smtplib", "telnetlib",
         "xmlrpc", "http.server", "pip", "ensurepip", "venv",
         "lib2to3", "idlelib", "turtle", "turtledemo", "test", "tkinter.test",
