@@ -1,3 +1,13 @@
+### Deadlock Dolly v0.8.27-beta
+
+**0.8.27-beta**
+
+- **Fix Replay Follow Player & Center Player Name Scrubbing on Build 6913.** *Before:* clicking a player name in the center of the Replay timeline or seeking while following a player failed to move the camera to that hero because `FollowTarget` still pinned an older `client.dll` hash and unpaused timeline seeks could be dropped. *After:* `FollowTarget` matches the reviewed Deadlock build 6913 `client.dll` and `SeekReplayTick` runs while unpaused so clicking any player pill or scrubbing the timeline locks smoothly onto the selected hero.
+
+- **Fix Character Voice Lines, Spoken Quotes, Kara Audio Library & Draggable Stage Audio Clips.** *Before:* `+ Library → Audio` showed `0%` spoken VO quotes, could drop the wrong characters' conversation turns due to a C++/Python index mismatch, swallowed clicks on row Play/`+` buttons and Anim bus Solo/Mute/Duck controls, and did not let you drag Voice/SFX clips on the Anim timeline or hear them play back in Stage without a separate Music file. *After:* Deadlock's VO localization suffixes are stripped to recover `94.6%` of spoken quotes (`Mokrill` merged into `Mo & Krill`), Conversation chains match 1-to-1 with Kara tokens/24 px controls and synchronized Hero filters, Voice/SFX timeline clips drag smoothly with Shift-snapping to close speech gaps, and Stage playback mixes Music, Voice, and SFX live with Solo, Mute, and Auto-Duck.
+
+- **Clearer Steam Startup Launch & Diagnostics.** *Before:* launching Deadlock directly without Steam app environment variables could fail during client initialization (`Steam needs to be running`) and report a generic overlay or legacy-console fallback message on clean exit. *After:* Dolly sets `SteamAppId` / `SteamGameId` on direct launches and detects Steam client initialization failures during hideout startup with actionable Steam recovery steps.
+
 ### Deadlock Dolly v0.8.26-beta
 
 **0.8.26-beta**

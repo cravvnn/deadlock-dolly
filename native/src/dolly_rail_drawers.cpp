@@ -6723,6 +6723,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         sb.tab = picked_cat;
                         sb.selected_convo = -1;
                         sb.selected_partner_group = -1;
+                        sb.selected_hero_group = -1;
+                        if (sb.tab == 0 && sb.hero_idx > 0 &&
+                            sb.hero_idx < int(sb.catalog.hero_lowers.size())) {
+                            const auto& hlo = sb.catalog.hero_lowers[sb.hero_idx];
+                            for (int gi = 0; gi < int(sb.catalog.convo_heroes.size()); ++gi) {
+                                if (sb.catalog.convo_heroes[gi].hero_lower == hlo) {
+                                    sb.selected_hero_group = gi;
+                                    break;
+                                }
+                            }
+                        }
                     }
                     if (sb.catalog.loaded && !sb.catalog.hero_names.empty()) {
                         if (sb.hero_idx < 0 || sb.hero_idx >= int(sb.catalog.hero_names.size()))
@@ -6838,20 +6849,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             auto* wdl = ImGui::GetWindowDrawList();
                             wdl->AddRectFilled(
                                 sr.Min, sr.Max,
-                                ImGui::GetColorU32(hov ? ImVec4(.24f, .42f, .92f, .34f)
-                                                       : ImVec4(.22f, .38f, .86f, .20f)),
-                                4.0f * scale);
-                            wdl->AddRect(sr.Min, sr.Max,
-                                         ImGui::GetColorU32(ImVec4(.38f, .56f, .98f, .55f)),
-                                         4.0f * scale, 0, 1.0f);
+                                t::U32(hov ? t::accent_hover : t::bg_rail_selected), 4.0f * scale);
+                            wdl->AddRect(sr.Min, sr.Max, t::U32(t::accent_default), 4.0f * scale, 0,
+                                         1.0f);
                             const float sq = 5.0f * scale;
                             wdl->AddRectFilled(
                                 ImVec2(sr.Min.x + 8 * scale, sr.Min.y + 6.5f * scale),
                                 ImVec2(sr.Min.x + 8 * scale + sq, sr.Min.y + 6.5f * scale + sq),
-                                t::U32(t::text_primary), 1.0f);
+                                t::U32(hov ? t::text_on_accent : t::text_primary), 1.0f);
                             k::PaintText(wdl, k::Role::Chip, "Stop",
                                          ImVec2(sr.Min.x + 17 * scale, sr.Min.y + 2 * scale), 14,
-                                         t::U32(t::text_primary));
+                                         t::U32(hov ? t::text_on_accent : t::text_primary));
                             if (ImGui::IsItemClicked(0) && !measuring)
                                 send_audio_op(kAnimAudioAuditionSound, -1.0, -1.0);
                         }
@@ -6882,7 +6890,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                    : (hov ? t::button_hover : t::button_default);
                         dl->AddRectFilled(r.Min, r.Max, t::U32(fill), 4.5f * scale);
                         const ImVec2 c((r.Min.x + r.Max.x) * .5f, (r.Min.y + r.Max.y) * .5f);
-                        const ImU32 ink = t::U32(hov || accent ? t::text_primary : t::text_muted);
+                        const ImU32 ink =
+                            t::U32(accent ? t::text_on_accent
+                                          : (hov ? t::text_primary : t::text_muted));
                         if (icon_kind == 0) {
                             const float h = 4.0f * scale;
                             const float w = 3.6f * scale;
@@ -6947,14 +6957,19 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             return;
                         const float mid = (r.Min.y + r.Max.y) * .5f;
                         const float max_amp = h * .44f;
-                        const ImU32 env_col = active_play
-                                                  ? IM_COL32(95, 145, 255, 118)
-                                                  : (is_b ? IM_COL32(107, 147, 239, 58)
-                                                          : IM_COL32(212, 184, 106, 58));
-                        const ImU32 core_col = active_play
-                                                   ? IM_COL32(165, 200, 255, 225)
-                                                   : (is_b ? IM_COL32(138, 174, 250, 128)
-                                                           : IM_COL32(222, 196, 122, 128));
+                        const ImVec4 spk_gold = t::Rgb(0xD7C27F);
+                        const ImU32 env_col = t::U32(
+                            active_play ? ImVec4(t::accent_hover.x, t::accent_hover.y,
+                                                 t::accent_hover.z, .46f)
+                                        : (is_b ? ImVec4(t::accent_default.x, t::accent_default.y,
+                                                         t::accent_default.z, .26f)
+                                                : ImVec4(spk_gold.x, spk_gold.y, spk_gold.z, .24f)));
+                        const ImU32 core_col = t::U32(
+                            active_play ? ImVec4(t::accent_hover.x, t::accent_hover.y,
+                                                 t::accent_hover.z, .88f)
+                                        : (is_b ? ImVec4(t::accent_hover.x, t::accent_hover.y,
+                                                         t::accent_hover.z, .55f)
+                                                : ImVec4(spk_gold.x, spk_gold.y, spk_gold.z, .52f)));
                         const int cols = std::max(16, int(w / std::max(1.0f, 1.5f * scale)));
                         const float dx = w / float(cols);
                         for (int ci = 0; ci < cols; ++ci) {
@@ -7009,12 +7024,23 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         return lines;
                     };
 
+                    // Vector Kara chevron helper (dir = -1 left, +1 right) — avoids raw ASCII < / >.
+                    auto draw_chevron = [&](ImVec2 center, float dir, ImU32 col) {
+                        const float dx = 2.4f * scale * dir;
+                        const float dy = 3.6f * scale;
+                        const float lw = std::max(1.1f, 1.3f * scale);
+                        dl->AddLine(ImVec2(center.x - dx, center.y - dy),
+                                    ImVec2(center.x + dx, center.y), col, lw);
+                        dl->AddLine(ImVec2(center.x + dx, center.y),
+                                    ImVec2(center.x - dx, center.y + dy), col, lw);
+                    };
+
                     const bool has_search = (sb.search[0] != '\0');
                     const bool playing_now = bus && bus->audition_playing();
 
                     if (sb.tab == 0 && sb.selected_convo >= 0 &&
                         sb.selected_convo < int(sb.catalog.conversations.size())) {
-                        // ===== LEVEL 3: Conversation Drill-Down (Oracle headings, zero clipping) =====
+                        // ===== LEVEL 3: Conversation Drill-Down (Kara headings, zero clipping) =====
                         const auto& chain = sb.catalog.conversations[sb.selected_convo];
                         const ImVec2 base = ImGui::GetCursorScreenPos();
                         const float inner_w = ImGui::GetContentRegionAvail().x;
@@ -7022,36 +7048,45 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const float bh = 24.0f * scale;
 
                         // Back button shows parent Hero name when drilled down from Character > Partner
-                        std::string back_label = "< Back";
+                        std::string back_label = "Back";
                         const sound_catalog::ConvoHeroGroup* cur_hero_grp =
                             (sb.selected_hero_group >= 0 &&
                              sb.selected_hero_group < int(sb.catalog.convo_heroes.size()))
                                 ? &sb.catalog.convo_heroes[sb.selected_hero_group]
                                 : nullptr;
                         if (cur_hero_grp && !has_search)
-                            back_label = "< " + cur_hero_grp->hero_name;
+                            back_label = cur_hero_grp->hero_name;
                         const float back_w = std::clamp(
-                            k::TextWidth(back_label.c_str(), k::Role::Small) + 18.0f, 54.0f, 118.0f) *
+                            k::TextWidth(back_label.c_str(), k::Role::Small) + 26.0f, 56.0f,
+                            120.0f) *
                             scale;
                         const ImRect back_r(ImVec2(base.x + pad, base.y + pad),
                                             ImVec2(base.x + pad + back_w, base.y + pad + bh));
                         ImGui::SetCursorScreenPos(back_r.Min);
                         ImGui::InvisibleButton("##convo-back", back_r.GetSize());
+                        const bool back_hov = ImGui::IsItemHovered();
                         dl->AddRectFilled(
                             back_r.Min, back_r.Max,
-                            t::U32(ImGui::IsItemHovered() ? t::button_hover : t::button_default),
+                            t::U32(back_hov ? t::button_hover : t::button_default),
                             4.5f * scale);
+                        draw_chevron(ImVec2(back_r.Min.x + 10 * scale,
+                                            (back_r.Min.y + back_r.Max.y) * .5f),
+                                     -1.0f, t::U32(back_hov ? t::text_primary : t::text_muted));
                         k::PaintText(
                             dl, k::Role::Small,
-                            sandbox_fit(back_label, (back_w - 12 * scale) / scale, k::Role::Small)
+                            sandbox_fit(back_label, (back_w - 22 * scale) / scale, k::Role::Small)
                                 .c_str(),
-                            ImVec2(back_r.Min.x + 8 * scale, back_r.Min.y + 5 * scale), 14,
+                            ImVec2(back_r.Min.x + 17 * scale, back_r.Min.y + 5 * scale), 14,
                             t::U32(t::text_primary));
                         if (ImGui::IsItemClicked(0) && !measuring)
                             sb.selected_convo = -1;
 
-                        const float add_w = 88.0f * scale;
-                        const float play_w = 64.0f * scale;
+                        const float add_w =
+                            (k::TextWidth("Add to Voice", k::Role::Small) + 20.0f) * scale;
+                        const float play_w =
+                            (k::TextWidth(playing_now ? "Stop" : "Play all", k::Role::Small) +
+                             (playing_now ? 28.0f : 20.0f)) *
+                            scale;
                         const ImRect add_r(ImVec2(base.x + inner_w - pad - add_w, base.y + pad),
                                            ImVec2(base.x + inner_w - pad, base.y + pad + bh));
                         const ImRect play_r(ImVec2(add_r.Min.x - 5 * scale - play_w, base.y + pad),
@@ -7063,21 +7098,21 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         if (playing_now) {
                             dl->AddRectFilled(
                                 play_r.Min, play_r.Max,
-                                ImGui::GetColorU32(play_hov ? ImVec4(.24f, .42f, .92f, .34f)
-                                                            : ImVec4(.22f, .38f, .86f, .18f)),
+                                t::U32(play_hov ? t::accent_hover : t::bg_rail_selected),
                                 4.5f * scale);
-                            dl->AddRect(play_r.Min, play_r.Max,
-                                        ImGui::GetColorU32(ImVec4(.38f, .56f, .98f, .55f)),
+                            dl->AddRect(play_r.Min, play_r.Max, t::U32(t::accent_default),
                                         4.5f * scale, 0, 1.0f);
                             const float sq = 6.0f * scale;
+                            const ImU32 stop_ink =
+                                t::U32(play_hov ? t::text_on_accent : t::text_primary);
                             dl->AddRectFilled(
-                                ImVec2(play_r.Min.x + 11 * scale, play_r.Min.y + 9 * scale),
-                                ImVec2(play_r.Min.x + 11 * scale + sq,
+                                ImVec2(play_r.Min.x + 10 * scale, play_r.Min.y + 9 * scale),
+                                ImVec2(play_r.Min.x + 10 * scale + sq,
                                        play_r.Min.y + 9 * scale + sq),
-                                t::U32(t::text_primary), 1.0f);
+                                stop_ink, 1.0f);
                             k::PaintText(dl, k::Role::Small, "Stop",
-                                         ImVec2(play_r.Min.x + 22 * scale, play_r.Min.y + 5 * scale),
-                                         14, t::U32(t::text_primary));
+                                         ImVec2(play_r.Min.x + 21 * scale, play_r.Min.y + 5 * scale),
+                                         14, stop_ink);
                             if (ImGui::IsItemClicked(0) && !measuring)
                                 send_audio_op(kAnimAudioAuditionSound, -1.0, -1.0);
                         } else {
@@ -7085,9 +7120,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 play_r.Min, play_r.Max,
                                 t::U32(play_hov ? t::button_hover : t::button_default),
                                 4.5f * scale);
-                            k::PaintText(dl, k::Role::Small, "Play all",
-                                         ImVec2(play_r.Min.x + 12 * scale, play_r.Min.y + 5 * scale),
-                                         14, t::U32(t::text_primary));
+                            const float pw_txt = k::TextWidth("Play all", k::Role::Small) * scale;
+                            k::PaintText(
+                                dl, k::Role::Small, "Play all",
+                                ImVec2((play_r.Min.x + play_r.Max.x - pw_txt) * .5f,
+                                       play_r.Min.y + 5 * scale),
+                                14, t::U32(t::text_primary));
                             if (ImGui::IsItemClicked(0) && !measuring)
                                 send_audio_op(kAnimAudioAuditionSound, -1.0, double(chain.index));
                         }
@@ -7098,14 +7136,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             add_r.Min, add_r.Max,
                             t::U32(ImGui::IsItemHovered() ? t::accent_hover : t::accent_default),
                             4.5f * scale);
-                        k::PaintText(dl, k::Role::Small, "Add to Voice",
-                                     ImVec2(add_r.Min.x + 10 * scale, add_r.Min.y + 5 * scale), 14,
-                                     t::U32(t::text_primary));
+                        const float aw_txt = k::TextWidth("Add to Voice", k::Role::Small) * scale;
+                        k::PaintText(
+                            dl, k::Role::Small, "Add to Voice",
+                            ImVec2((add_r.Min.x + add_r.Max.x - aw_txt) * .5f,
+                                   add_r.Min.y + 5 * scale),
+                            14, t::U32(t::text_on_accent));
                         if (ImGui::IsItemClicked(0) && !measuring)
                             send_audio_op(kAnimAudioDropConvo, double(chain.index), playhead_s,
                                           0.25);
 
-                        // Oracle Title + inline Convo 01 / Convo 02 switcher pills when partner has 2+ convos
+                        // Kara Title + inline Convo 01 / Convo 02 switcher pills when partner has 2+ convos
                         const float title_y = base.y + pad + bh + 8 * scale;
                         const sound_catalog::ConvoPartnerGroup* cur_partner =
                             (cur_hero_grp && sb.selected_partner_group >= 0 &&
@@ -7131,14 +7172,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 const bool phov = ImGui::IsItemHovered();
                                 dl->AddRectFilled(
                                     pr.Min, pr.Max,
-                                    active_c ? IM_COL32(35, 39, 59, 255)
-                                             : (phov ? t::U32(t::button_hover)
-                                                     : IM_COL32(22, 24, 32, 255)),
+                                    t::U32(active_c ? t::bg_rail_selected
+                                                    : (phov ? t::button_hover : t::bg_field)),
                                     4.0f * scale);
                                 if (active_c)
-                                    dl->AddRect(pr.Min, pr.Max,
-                                                IM_COL32(114, 145, 240, 125), 4.0f * scale, 0,
-                                                1.0f);
+                                    dl->AddRect(pr.Min, pr.Max, t::U32(t::accent_default),
+                                                4.0f * scale, 0, 1.0f);
                                 k::PaintText(
                                     dl, k::Role::Chip, pc.subtitle.c_str(),
                                     ImVec2(pr.Min.x + 6 * scale, pr.Min.y + 3 * scale), 13,
@@ -7180,7 +7219,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 !turn.transcript.empty() ? turn.transcript : turn.name;
                             const auto q_lines =
                                 wrap_body_lines(spoken, card_w - 2.0f * cpad, 3);
-                            const float header_h = 22.0f * scale;
+                            const float header_h = 24.0f * scale;
                             const float line_h = 15.5f * scale;
                             const float quote_h =
                                 std::max(1, int(q_lines.size())) * line_h;
@@ -7191,31 +7230,38 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
 
                             const ImVec2 bmin(x0, cy);
                             const ImVec2 bmax(x1, cy + card_h);
+                            char expected_lbl[64];
+                            if (turn.convo_turn > 0)
+                                std::snprintf(expected_lbl, sizeof(expected_lbl), "%s %02d",
+                                              turn.hero_name.c_str(), turn.convo_turn);
+                            else
+                                std::snprintf(expected_lbl, sizeof(expected_lbl), "%s",
+                                              turn.name.c_str());
                             const bool turn_playing =
                                 playing_now && bus && bus->audition_label[0] &&
-                                std::strstr(bus->audition_label, turn.hero_name.c_str()) != nullptr;
-                            const ImVec4 bfill = is_b ? t::Rgb(0x111829) : t::Rgb(0x14151A);
+                                std::strcmp(bus->audition_label, expected_lbl) == 0;
+                            const ImVec4 bfill =
+                                is_b ? t::Mix(t::bg_field, t::accent_default, 0.10f) : t::bg_field;
                             dl->AddRectFilled(bmin, bmax, t::U32(bfill), 7.0f * scale);
                             dl->AddRect(bmin, bmax,
-                                        turn_playing ? IM_COL32(88, 138, 255, 190)
-                                                     : IM_COL32(255, 255, 255, 16),
+                                        t::U32(turn_playing ? t::accent_hover : t::border_soft),
                                         7.0f * scale, 0, 1.0f);
 
-                            // Band 1: Oracle speaker name + turn # on left, [Play][+] on right
+                            // Band 1: Speaker name + turn # on left, 24 px [Play][+] on right
                             const float hy = bmin.y + cpad;
                             const ImU32 spk_col =
-                                is_b ? IM_COL32(143, 180, 255, 255) : IM_COL32(212, 184, 106, 255);
+                                t::U32(is_b ? t::accent_hover : t::Rgb(0xD7C27F));
                             k::PaintText(dl, k::Role::Label, turn.hero_name.c_str(),
-                                         ImVec2(bmin.x + cpad, hy + 2 * scale), 15, spk_col);
+                                         ImVec2(bmin.x + cpad, hy + 3 * scale), 15, spk_col);
                             const float spk_w =
                                 k::TextWidth(turn.hero_name.c_str(), k::Role::Label) * scale;
                             char tnum[16];
                             std::snprintf(tnum, sizeof(tnum), "%02d", turn.convo_turn);
                             k::PaintText(dl, k::Role::Small, tnum,
-                                         ImVec2(bmin.x + cpad + spk_w + 6 * scale, hy + 4 * scale),
+                                         ImVec2(bmin.x + cpad + spk_w + 6 * scale, hy + 5 * scale),
                                          13, t::U32(t::text_muted));
 
-                            const float bsz = 22.0f * scale;
+                            const float bsz = 24.0f * scale;
                             const ImRect a_r(ImVec2(bmax.x - cpad - bsz, hy),
                                              ImVec2(bmax.x - cpad, hy + bsz));
                             const ImRect p_r(ImVec2(a_r.Min.x - 4 * scale - bsz, hy),
@@ -7228,7 +7274,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 else
                                     send_audio_op(kAnimAudioAuditionSound, double(turn.id), -1.0);
                             }
-                            if (mini_btn("##tadd", a_r, false, 1,
+                            if (mini_btn("##tadd", a_r, true, 1,
                                          "Drop turn onto Voice lane at playhead"))
                                 send_audio_op(kAnimAudioDropSound, double(turn.id), playhead_s,
                                               1.0);
@@ -7239,7 +7285,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             for (const auto& ln : q_lines) {
                                 k::PaintText(dl, k::Role::Body, ln.c_str(),
                                              ImVec2(bmin.x + cpad, qy), 14,
-                                             IM_COL32(226, 230, 240, 255));
+                                             t::U32(t::text_primary));
                                 qy += line_h;
                             }
 
@@ -7263,30 +7309,39 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const float pad = 8.0f * scale;
                         const float bh = 24.0f * scale;
 
-                        // Header bar: [< Characters]  Abrams (Oracle)        28 partners · 47 convos
-                        const float back_w = 82.0f * scale;
+                        // Header bar: [< Characters]  Abrams        28 partners
+                        const float back_w =
+                            (k::TextWidth("Characters", k::Role::Small) + 26.0f) * scale;
                         const ImRect back_r(ImVec2(base.x + pad, base.y + pad),
                                             ImVec2(base.x + pad + back_w, base.y + pad + bh));
                         ImGui::SetCursorScreenPos(back_r.Min);
                         ImGui::InvisibleButton("##hero-back", back_r.GetSize());
+                        const bool back_hov = ImGui::IsItemHovered();
                         dl->AddRectFilled(
                             back_r.Min, back_r.Max,
-                            t::U32(ImGui::IsItemHovered() ? t::button_hover : t::button_default),
+                            t::U32(back_hov ? t::button_hover : t::button_default),
                             4.5f * scale);
-                        k::PaintText(dl, k::Role::Small, "< Characters",
-                                     ImVec2(back_r.Min.x + 8 * scale, back_r.Min.y + 5 * scale),
+                        draw_chevron(ImVec2(back_r.Min.x + 10 * scale,
+                                            (back_r.Min.y + back_r.Max.y) * .5f),
+                                     -1.0f, t::U32(back_hov ? t::text_primary : t::text_muted));
+                        k::PaintText(dl, k::Role::Small, "Characters",
+                                     ImVec2(back_r.Min.x + 17 * scale, back_r.Min.y + 5 * scale),
                                      14, t::U32(t::text_primary));
                         if (ImGui::IsItemClicked(0) && !measuring) {
                             sb.selected_hero_group = -1;
                             sb.selected_partner_group = -1;
                             sb.hero_idx = 0;
                         }
-                        k::PaintText(dl, k::Role::Title, grp.hero_name.c_str(),
-                                     ImVec2(back_r.Max.x + 8 * scale, base.y + pad + 3 * scale),
-                                     18, t::U32(t::text_primary));
                         char hmeta[48];
                         std::snprintf(hmeta, sizeof(hmeta), "%zu partners", grp.partners.size());
                         const float mw = k::TextWidth(hmeta, k::Role::Small) * scale;
+                        const float htitle_max = std::max(
+                            40.0f, (inner_w - 2 * pad - back_w - mw - 16 * scale) / scale);
+                        k::PaintText(
+                            dl, k::Role::Title,
+                            sandbox_fit(grp.hero_name, htitle_max, k::Role::Title).c_str(),
+                            ImVec2(back_r.Max.x + 8 * scale, base.y + pad + 3 * scale), 18,
+                            t::U32(t::text_primary));
                         k::PaintText(dl, k::Role::Small, hmeta,
                                      ImVec2(base.x + inner_w - pad - mw, base.y + pad + 5 * scale),
                                      14, t::U32(t::text_muted));
@@ -7311,11 +7366,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 ImGui::IsMouseHoveringRect(rmin, rmax, true);
                             const bool clk = ImGui::IsItemClicked(0);
                             dl->AddRectFilled(
-                                rmin, rmax,
-                                hov ? IM_COL32(28, 32, 44, 255) : IM_COL32(17, 19, 25, 255),
+                                rmin, rmax, t::U32(hov ? t::bg_rail_hover : t::bg_field),
                                 6.5f * scale);
                             if (hov)
-                                dl->AddRect(rmin, rmax, IM_COL32(255, 255, 255, 22), 6.5f * scale,
+                                dl->AddRect(rmin, rmax, t::U32(t::border_default), 6.5f * scale,
                                             0, 1.0f);
 
                             // Overlapping dual hero discs
@@ -7325,7 +7379,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             draw_hero_disc(ImVec2(rmin.x + 30 * scale, dcy), drad, pg.partner_name);
 
                             const float tx = rmin.x + 48 * scale;
-                            const float tmax = (rmax.x - tx - 72 * scale) / scale;
+                            const float tmax = (rmax.x - tx - 76 * scale) / scale;
                             k::PaintText(
                                 dl, k::Role::Label,
                                 sandbox_fit(pg.partner_name, tmax, k::Role::Label).c_str(),
@@ -7339,7 +7393,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                          t::U32(t::text_muted));
 
                             if (hov && pg.convo_indices.size() == 1) {
-                                const float bsz = 22.0f * scale;
+                                const float bsz = 24.0f * scale;
                                 const ImRect a_r(ImVec2(rmax.x - 8 * scale - bsz, dcy - bsz * .5f),
                                                  ImVec2(rmax.x - 8 * scale, dcy + bsz * .5f));
                                 const ImRect p_r(ImVec2(a_r.Min.x - 4 * scale - bsz, dcy - bsz * .5f),
@@ -7361,23 +7415,28 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     sb.selected_convo = first_ci;
                                 }
                             } else {
+                                const bool multi = pg.convo_indices.size() > 1;
                                 char cpill[28];
-                                if (pg.convo_indices.size() > 1)
-                                    std::snprintf(cpill, sizeof(cpill), "%zu convos >",
+                                if (multi)
+                                    std::snprintf(cpill, sizeof(cpill), "%zu convos",
                                                   pg.convo_indices.size());
                                 else
                                     std::snprintf(
                                         cpill, sizeof(cpill), "%zu turns",
                                         sb.catalog.conversations[first_ci].row_indices.size());
                                 const float pw =
-                                    (k::TextWidth(cpill, k::Role::Chip) + 12.0f) * scale;
+                                    (k::TextWidth(cpill, k::Role::Chip) + (multi ? 20.0f : 12.0f)) *
+                                    scale;
                                 const ImRect pr(ImVec2(rmax.x - 8 * scale - pw, dcy - 9.5f * scale),
                                                 ImVec2(rmax.x - 8 * scale, dcy + 9.5f * scale));
-                                dl->AddRectFilled(pr.Min, pr.Max, IM_COL32(255, 255, 255, 13),
+                                dl->AddRectFilled(pr.Min, pr.Max, t::U32(t::button_default),
                                                   4.5f * scale);
                                 k::PaintText(dl, k::Role::Chip, cpill,
                                              ImVec2(pr.Min.x + 6 * scale, pr.Min.y + 3 * scale), 13,
                                              t::U32(t::text_muted));
+                                if (multi)
+                                    draw_chevron(ImVec2(pr.Max.x - 7 * scale, dcy), 1.0f,
+                                                 t::U32(t::text_muted));
                                 if (clk && !measuring) {
                                     sb.selected_partner_group = pi;
                                     sb.selected_convo = first_ci;
@@ -7406,11 +7465,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                        ImVec2(inner_w, row_h + 4 * scale));
                                 const bool hov = ImGui::IsItemHovered();
                                 dl->AddRectFilled(
-                                    cmin, cmax,
-                                    hov ? IM_COL32(28, 32, 44, 255) : IM_COL32(17, 19, 25, 255),
+                                    cmin, cmax, t::U32(hov ? t::bg_rail_hover : t::bg_field),
                                     6.5f * scale);
                                 if (hov)
-                                    dl->AddRect(cmin, cmax, IM_COL32(255, 255, 255, 22),
+                                    dl->AddRect(cmin, cmax, t::U32(t::border_default),
                                                 6.5f * scale, 0, 1.0f);
                                 const float dcy = (cmin.y + cmax.y) * .5f;
                                 draw_hero_disc(ImVec2(cmin.x + 19 * scale, dcy), 10.5f * scale,
@@ -7425,13 +7483,18 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 k::PaintText(dl, k::Role::Small, sub,
                                              ImVec2(tx, cmin.y + 22 * scale), 13,
                                              t::U32(t::text_muted));
-                                k::PaintText(dl, k::Role::BodyMedium, ">",
-                                             ImVec2(cmax.x - 16 * scale, dcy - 7 * scale), 14,
+                                draw_chevron(ImVec2(cmax.x - 13 * scale, dcy), 1.0f,
                                              t::U32(hov ? t::text_primary : t::text_muted));
                                 if (ImGui::IsItemClicked(0) && !measuring) {
                                     sb.selected_hero_group = i;
                                     sb.selected_partner_group = -1;
                                     sb.selected_convo = -1;
+                                    for (int hi = 1; hi < int(sb.catalog.hero_lowers.size()); ++hi) {
+                                        if (sb.catalog.hero_lowers[hi] == g.hero_lower) {
+                                            sb.hero_idx = hi;
+                                            break;
+                                        }
+                                    }
                                 }
                                 ImGui::PopID();
                             }
@@ -7459,10 +7522,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     ImGui::IsMouseHoveringRect(cmin, cmax, true);
                                 const bool row_clicked = ImGui::IsItemClicked(0);
                                 dl->AddRectFilled(
-                                    cmin, cmax,
-                                    hov ? IM_COL32(28, 32, 44, 255) : IM_COL32(17, 19, 25, 255),
+                                    cmin, cmax, t::U32(hov ? t::bg_rail_hover : t::bg_field),
                                     6.5f * scale);
-                                const float text_max = (cmax.x - cmin.x - 82 * scale) / scale;
+                                if (hov)
+                                    dl->AddRect(cmin, cmax, t::U32(t::border_default),
+                                                6.5f * scale, 0, 1.0f);
+                                const float text_max = (cmax.x - cmin.x - 84 * scale) / scale;
                                 k::PaintText(
                                     dl, k::Role::Label,
                                     sandbox_fit(c.speakers, text_max, k::Role::Label).c_str(),
@@ -7477,7 +7542,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                              t::U32(t::text_muted));
                                 const float dcy = (cmin.y + cmax.y) * .5f;
                                 if (hov) {
-                                    const float bsz = 22.0f * scale;
+                                    const float bsz = 24.0f * scale;
                                     const ImRect a_r(
                                         ImVec2(cmax.x - 8 * scale - bsz, dcy - bsz * .5f),
                                         ImVec2(cmax.x - 8 * scale, dcy + bsz * .5f));
@@ -7509,7 +7574,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     const ImRect pr(
                                         ImVec2(cmax.x - 8 * scale - tw, dcy - 9 * scale),
                                         ImVec2(cmax.x - 8 * scale, dcy + 9 * scale));
-                                    dl->AddRectFilled(pr.Min, pr.Max, IM_COL32(255, 255, 255, 13),
+                                    dl->AddRectFilled(pr.Min, pr.Max, t::U32(t::button_default),
                                                       4.5f * scale);
                                     k::PaintText(dl, k::Role::Chip, turns_s,
                                                  ImVec2(pr.Min.x + 5 * scale, pr.Min.y + 3 * scale),
@@ -7552,7 +7617,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                 ImVec2(rmax.x - 8 * scale, rmin.y),
                                                 t::U32(t::border_soft), 1.0f);
                                 }
-                                const float text_max = (inner_w - 82 * scale) / scale;
+                                const float right_reserve =
+                                    (!hov && !show_quotes && sb.hero_idx == 0)
+                                        ? std::max(84.0f,
+                                                   k::TextWidth(r.hero_name.c_str(),
+                                                                k::Role::Small) +
+                                                       22.0f)
+                                        : 84.0f;
+                                const float text_max =
+                                    std::max(40.0f, (inner_w - right_reserve * scale) / scale);
                                 if (show_quotes && !r.transcript.empty()) {
                                     const std::string q = "\"" + r.transcript + "\"";
                                     k::PaintText(
@@ -7577,10 +7650,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 const float cy = (rmin.y + rmax.y) * .5f;
                                 bool hit_btn = false;
                                 if (hov) {
-                                    const float bsz = 20.0f * scale;
+                                    const float bsz = 24.0f * scale;
                                     const ImRect a_r(
-                                        ImVec2(rmax.x - 10 * scale - bsz, cy - bsz * .5f),
-                                        ImVec2(rmax.x - 10 * scale, cy + bsz * .5f));
+                                        ImVec2(rmax.x - 8 * scale - bsz, cy - bsz * .5f),
+                                        ImVec2(rmax.x - 8 * scale, cy + bsz * .5f));
                                     const ImRect p_r(
                                         ImVec2(a_r.Min.x - 4 * scale - bsz, cy - bsz * .5f),
                                         ImVec2(a_r.Min.x - 4 * scale, cy + bsz * .5f));

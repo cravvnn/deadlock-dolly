@@ -5777,7 +5777,46 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 if (want_voice ? !c.is_voice() : !c.is_sfx())
                     continue;
                 const bool dragging_this = anim_.bus_drag_clip_id == int(c.clip_id);
-                const double c0 = dragging_this ? anim_.bus_drag_start : double(c.start_s);
+                auto snap_bus_time = [&](double raw_t) -> double {
+                    if (!io.KeyShift)
+                        return raw_t;
+                    const double span = std::max(0.1, anim_.view_end - anim_.view_start);
+                    const double tol = (8.0 / std::max(1.0f, track_end - kTrackX)) * span;
+                    double best = raw_t;
+                    double best_d = tol;
+                    auto try_target = [&](double cand) {
+                        if (cand < 0.0 || cand > kAnimAudioTimeLimit)
+                            return;
+                        const double d = std::abs(cand - raw_t);
+                        if (d < best_d) {
+                            best_d = d;
+                            best = cand;
+                        }
+                    };
+                    try_target(0.0);
+                    try_target(now);
+                    std::vector<double> marks;
+                    add_audio_marks(marks, kAnimAudioTimeLimit);
+                    for (double m : marks)
+                        try_target(m);
+                    const double self_dur = std::max(0.0, double(c.duration_s));
+                    for (unsigned oj = 0; oj < bus->clip_count && oj < kAnimBusMaxClips; ++oj) {
+                        if (oj == ci)
+                            continue;
+                        const auto& oc = bus->clips[oj];
+                        if (want_voice ? !oc.is_voice() : !oc.is_sfx())
+                            continue;
+                        const double o0 = double(oc.start_s);
+                        const double o1 = o0 + std::max(0.0, double(oc.duration_s));
+                        try_target(o0);
+                        try_target(o1);
+                        if (self_dur > 0.0)
+                            try_target(o0 - self_dur);
+                    }
+                    return best;
+                };
+                const double c0 = dragging_this ? snap_bus_time(anim_.bus_drag_start)
+                                                : double(c.start_s);
                 const double c1 = c0 + std::max(0.15, double(c.duration_s));
                 if (!dragging_this && (c1 < anim_.view_start || c0 > anim_.view_end))
                     continue;
@@ -5815,8 +5854,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         }
                     } else {
                         if (anim_.bus_drag_moved) {
+                            const double final_t = snap_bus_time(anim_.bus_drag_start);
                             send_bus_op(kAnimAudioMoveClip, double(c.clip_id),
-                                        std::round(anim_.bus_drag_start * 100.0) / 100.0);
+                                        std::round(final_t * 100.0) / 100.0);
                         }
                         anim_.bus_drag_clip_id = 0;
                         anim_.bus_drag_moved = false;
@@ -5906,9 +5946,25 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     }
                 }
                 dl->AddRect(pr.Min, pr.Max, t::U32(ecol), 4.0f * s, 0, s);
-                if (hov) {
-                    char tip[96];
-                    std::snprintf(tip, sizeof(tip), "%s (%.2f s \xC2\xB7 %.2f s)\nDrag to move · Right-click to delete",
+                if (dragging_this) {
+                    char tpill[24];
+                    std::snprintf(tpill, sizeof(tpill), "%.2f s", c0);
+                    const float tw = (k::TextWidth(tpill, k::Role::Chip) + 8.0f) * s;
+                    const float th = 14.0f * s;
+                    const float px0 = std::clamp(pr.Min.x, o.x + kTrackX * s,
+                                                 o.x + track_end * s - tw);
+                    const ImRect tr(ImVec2(px0, pr.Min.y - th - 2.0f * s),
+                                    ImVec2(px0 + tw, pr.Min.y - 2.0f * s));
+                    dl->AddRectFilled(tr.Min, tr.Max, t::U32(t::bg_window), 3.5f * s);
+                    dl->AddRect(tr.Min, tr.Max, t::U32(t::accent_default), 3.5f * s, 0, s);
+                    k::PaintText(dl, k::Role::Chip, tpill,
+                                 ImVec2(tr.Min.x + 4.0f * s, tr.Min.y + 1.0f * s), 12,
+                                 t::U32(t::text_primary));
+                }
+                if (hov && !dragging_this) {
+                    char tip[112];
+                    std::snprintf(tip, sizeof(tip),
+                                  "%s (%.2f s \xC2\xB7 %.2f s)\nDrag to move (Shift snaps) \xC2\xB7 Right-click to delete",
                                   c.label[0] ? c.label : bus_name, c0, double(c.duration_s));
                     k::ShowTooltip(tip);
                 }

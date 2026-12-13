@@ -3055,6 +3055,113 @@ static void anim_dock_regressions(const char* output) {
                     "Anim audio: clearing markers did not auto-collapse the marker strip");
         }
 
+        // 6zy. Multi-bus Voice clips without a primary Music track: auto-open
+        //      drawer, gutter Solo/Mute clicks, horizontal clip drag (op 18),
+        //      and Space playback sync (op 9) all work end-to-end.
+        {
+            auto bus_cfg = std::make_shared<dolly::EditorAnimBusConfig>();
+            std::memcpy(bus_cfg->magic, "DLYBUS01", 8);
+            bus_cfg->sequence = 2;
+            bus_cfg->abi = 1;
+            bus_cfg->flags = 0;
+            bus_cfg->clip_count = 1;
+            bus_cfg->duck_amount_db = -12.0f;
+            auto& vc = bus_cfg->clips[0];
+            vc.clip_id = 7;
+            vc.bus = 0; // Voice
+            vc.flags = 0;
+            vc.start_s = 1.0f;
+            vc.duration_s = 2.0f;
+            vc.gain_db = 0.0f;
+            std::snprintf(vc.label, sizeof(vc.label), "Abrams 01");
+            for (auto& pk : vc.peaks)
+                pk = 160;
+            dolly::anim_bus_stub = bus_cfg;
+            settle(24);
+            const ImVec4 vr = panel.anim_voice_rect();
+            require(panel.anim_waveform_open() && !empty(vr),
+                    "Anim bus: dropping a Voice clip did not auto-open the Voice lane");
+            const float vcy = (vr.y + vr.w) * .5f;
+            const ImVec4 dock_r = panel.anim_rect(0);
+
+            auto click_pt = [&](ImVec2 pt) {
+                move(pt);
+                settle(1);
+                button(0, true);
+                button(0, false);
+                settle(1);
+            };
+            // Gutter Solo (S) and Mute (Speaker) clicks must not be swallowed by ##anim-tracks.
+            observed_actions.clear();
+            click_pt(ImVec2(dock_r.x + 132.0f * s, vcy));
+            require(!observed_actions.empty() &&
+                        observed_actions.back().action == dolly::EditorAction::SceneAnimAudio &&
+                        observed_actions.back().pose[0] == dolly::kAnimAudioToggleBusSolo &&
+                        observed_actions.back().pose[1] == 1.0,
+                    "Anim bus: Voice Solo button click was dropped");
+            observed_actions.clear();
+            click_pt(ImVec2(dock_r.x + 152.0f * s, vcy));
+            require(!observed_actions.empty() &&
+                        observed_actions.back().action == dolly::EditorAction::SceneAnimAudio &&
+                        observed_actions.back().pose[0] == dolly::kAnimAudioToggleBusMute &&
+                        observed_actions.back().pose[1] == 1.0,
+                    "Anim bus: Voice Mute button click was dropped");
+
+            // Drag Voice clip horizontally to retime (op 18 = kAnimAudioMoveClip).
+            observed_actions.clear();
+            const ImVec2 clip_pt(x_at(2.0), vcy);
+            move(clip_pt);
+            settle(2);
+            button(0, true);
+            for (int step = 1; step <= 4; ++step)
+                move(ImVec2(clip_pt.x + 20.0f * step * s, vcy));
+            button(0, false);
+            settle(2);
+            bool moved_clip = false;
+            for (const auto& act : observed_actions) {
+                if (act.action == dolly::EditorAction::SceneAnimAudio &&
+                    act.pose[0] == dolly::kAnimAudioMoveClip && act.pose[1] == 7.0 &&
+                    act.pose[2] > 1.25)
+                    moved_clip = true;
+            }
+            require(moved_clip,
+                    "Anim bus: dragging a Voice clip did not emit kAnimAudioMoveClip");
+
+            // Space Play with NO primary Music track still syncs op 9 (kAnimAudioPlayback).
+            observed_actions.clear();
+            io.AddKeyEvent(ImGuiKey_Space, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Space, false);
+            frame();
+            bool sent_play = false;
+            for (const auto& act : observed_actions) {
+                if (act.action == dolly::EditorAction::SceneAnimAudio &&
+                    act.pose[0] == dolly::kAnimAudioPlayback && act.pose[1] == 1.0)
+                    sent_play = true;
+            }
+            require(sent_play,
+                    "Anim bus: Play on a Voice-only timeline did not send kAnimAudioPlayback");
+            observed_actions.clear();
+            io.AddKeyEvent(ImGuiKey_Space, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Space, false);
+            frame();
+            bool sent_stop = false;
+            for (const auto& act : observed_actions) {
+                if (act.action == dolly::EditorAction::SceneAnimAudio &&
+                    act.pose[0] == dolly::kAnimAudioPlayback && act.pose[1] == 0.0)
+                    sent_stop = true;
+            }
+            require(sent_stop,
+                    "Anim bus: Pause on a Voice-only timeline did not stop kAnimAudioPlayback");
+
+            move(ImVec2(-100, -100));
+            dolly::anim_bus_stub.reset();
+            panel.set_anim_waveform_open(false);
+            settle(30);
+            observed_actions.clear();
+        }
+
         // 6zz. An empty timeline (no tracks; camera keys only) still scrubs
         //      0 .. duration, plays, pauses and loops.
         {

@@ -801,6 +801,7 @@ public:
     bool anim_audio_menu_open() const noexcept { return anim_.audio_menu_open; }
     ImVec4 anim_audio_button_rect() const noexcept { return anim_.audio_button_rect; }
     ImVec4 anim_waveform_rect() const noexcept { return anim_.wave_rect; }
+    ImVec4 anim_voice_rect() const noexcept { return anim_.voice_rect; }
     ImVec4 anim_face_bar_rect() const noexcept { return anim_.face_rect; }
     int anim_beat_pins_drawn() const noexcept { return anim_.beat_pins_drawn; }
     int anim_marker_flags_drawn() const noexcept { return anim_.marker_flags_drawn; }
