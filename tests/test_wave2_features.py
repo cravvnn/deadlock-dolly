@@ -458,6 +458,8 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
             page.set_mode(studio_tools_page.MODE_STAGE)
             page.page.layout_now()
             self.assertEqual(page.mode(), studio_tools_page.MODE_STAGE)
+            self.assertIsNone(page.stage_capture_card.info)
+            self.assertIsNotNone(page.moment_card.info)
             side_widths = {b.winfo_reqwidth() for b in page.side_action_buttons}
             self.assertEqual(len(side_widths), 1)
             main_widths = {b.winfo_reqwidth() for b in page.stage_action_buttons}
@@ -473,14 +475,27 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_replay_catalog_index_folder_cancel(self):
-        import tempfile, threading
+    def test_replay_catalog_index_folder_cancel_parallel_and_fast_skip(self):
+        import json, tempfile, threading
+        from unittest.mock import patch
         from dolly import replay_catalog
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for idx in range(4):
-                (root / f"match_{idx}.dem").write_bytes(f"demo-{idx}".encode("ascii"))
+                demo = root / f"match_{idx}.dem"
+                demo.write_bytes(f"demo-{idx}".encode("ascii"))
+                (root / f"match_{idx}.dem.dolly-events.json").write_text(json.dumps({
+                    "match_id": str(9000 + idx),
+                    "map_name": "dl_midtown",
+                    "duration_s": 600.0,
+                    "roster": [{"id": 1, "name": "Andrew", "hero": "Haze", "team": "amber"}],
+                    "moments": [
+                        {"kind": "kill_streak", "tick": 1000 + idx, "time_s": 16.0, "hero": "Haze", "description": "Triple kill"},
+                    ],
+                }), encoding="utf-8")
+
+            # Deterministic cancellation on worker=1.
             cancel = threading.Event()
             seen = []
 
@@ -490,10 +505,30 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
                     cancel.set()
 
             with replay_catalog.ReplayCatalog(root / "catalog.db") as cat:
-                summary = cat.index_folder(root, use_indexer=False, progress_callback=_progress, cancel_event=cancel)
-            self.assertTrue(summary.cancelled)
-            self.assertEqual(summary.indexed, 1)
-            self.assertEqual(len(seen), 1)
+                summary = cat.index_folder(
+                    root, use_indexer=False, progress_callback=_progress, cancel_event=cancel, max_workers=1
+                )
+                self.assertTrue(summary.cancelled)
+                self.assertEqual(summary.indexed, 1)
+                self.assertEqual(len(seen), 1)
+
+                # Parallel completion indexes the remaining 3 demos concurrently.
+                summary2 = cat.index_folder(root, use_indexer=False, max_workers=4)
+                self.assertFalse(summary2.cancelled)
+                self.assertEqual(summary2.indexed, 3)
+                self.assertEqual(summary2.skipped, 1)
+
+                # Fast-path re-index skips unchanged files without re-hashing them.
+                with patch.object(replay_catalog, "compute_sha256", side_effect=AssertionError("should fast-skip")):
+                    summary3 = cat.index_folder(root, use_indexer=False, max_workers=4)
+                self.assertEqual(summary3.indexed, 0)
+                self.assertEqual(summary3.skipped, 4)
+
+                # Real MomentMatch fields match what gui._build_tools reads (description, hero, match_id).
+                hits = cat.search_moments("Triple", limit=10)
+                self.assertEqual(len(hits), 4)
+                self.assertEqual(hits[0].description, "Triple kill")
+                self.assertEqual(hits[0].hero, "Haze")
 
 
 if __name__ == "__main__":

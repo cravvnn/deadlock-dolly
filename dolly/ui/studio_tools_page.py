@@ -49,7 +49,6 @@ MOMENT_INFO = ("Indexes folders of .dem replays in the background into Dolly's l
                "(replay_catalog.db) keyed by file SHA-256 for instant cross-demo search.")
 STAGE_MAIN_INFO = ("Bring Replay moments or external skeletal motion capture (.bvh / .glb) onto "
                    "the active Stage timeline.")
-STAGE_SIDE_INFO = ("Performance capture, voiceline studio, hero rigging, and live multi-user Stage.")
 HISTORY_INFO = ("Last 20 recorded takes saved with the workspace. Recall Settings restores FPS, "
                 "codec, bitrate, shutter, and capture layer switches in one click.")
 
@@ -237,7 +236,7 @@ class StudioToolsPage:
             card.text(desc, top=2, tone="dim", wrap=True)
 
         cap = self.stage_capture_card = side.add_card(
-            "Capture, Audio & Collab", info=STAGE_SIDE_INFO, edge="card_edge_pinned"
+            "Capture, Audio & Collab", edge="card_edge_pinned"
         )
         self.side_action_buttons = []
         cap.row(top=0, height=16).label("Performance & Audio", tone="dim")

@@ -1541,15 +1541,29 @@ class DollyApp:
             self.status_text.set(f"Indexing replays in {folder_path.name}…")
 
             def _worker():
+                last_refresh = [0.0]
+
                 def _on_progress(done: int, total: int, res):
                     name = Path(str(res.demo_path)).name
                     msg = f"Indexing {done} / {total} · {name}…"
+                    now = time.monotonic()
+                    should_refresh = (
+                        res.status == "indexed"
+                        and res.moment_count > 0
+                        and (now - last_refresh[0]) >= 1.25
+                    )
+                    if should_refresh:
+                        last_refresh[0] = now
+
                     def _apply_progress():
                         if not self._replay_index_running:
                             return
                         tv = getattr(self, "tools_view", None)
                         if tv is not None:
-                            tv.set_indexing(True, msg)
+                            if should_refresh:
+                                tv.refresh_moments(status_override=msg)
+                            else:
+                                tv.set_indexing(True, msg)
                         self.status_text.set(msg)
                     _post_ui(_apply_progress)
 
@@ -1596,10 +1610,12 @@ class DollyApp:
             return [
                 {
                     "demo_path": h.demo_path,
-                    "hero": h.hero,
+                    "hero": h.hero or h.player_name,
+                    "player_name": h.player_name,
                     "kind": h.kind,
                     "tick": h.tick,
-                    "label": h.label,
+                    "time_s": h.time_s,
+                    "label": h.description,
                     "match_id": h.match_id,
                 }
                 for h in hits

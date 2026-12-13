@@ -3691,7 +3691,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "554f76af579494399850964b61685b5779fa38049f284b92a369d69b789e53c0",
+      "sha256": "44f70a3d57d1d553a6d8eb860fda8a2e5d8f486b55beaf816217ae7b2f49600e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -5743,7 +5743,7 @@
     },
     {
       "path": "dolly/replay_catalog.py",
-      "sha256": "d6724e0110bf741811b48049ff78022e088f4a0f03b6361eed2b7f473c2d8096",
+      "sha256": "4d6b6c90424805892a0c7d2a9956854779743a884ea68a719d8c59b7c9075de7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L03",
       "disposition": "stateful partial/open",
@@ -8759,7 +8759,7 @@
     },
     {
       "path": "dolly/ui/studio_tools_page.py",
-      "sha256": "a00825b447ba4a871c12a4735da8bcb2ee7ad95c383332df32dfc05a0ab6a8d2",
+      "sha256": "13d95d4f28c844acf5f2a638ff72208f373bcdb5311707523efadd1a03fe971c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -19479,7 +19479,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "554f76af579494399850964b61685b5779fa38049f284b92a369d69b789e53c0"
+      "owner_utf8_lf_sha256": "44f70a3d57d1d553a6d8eb860fda8a2e5d8f486b55beaf816217ae7b2f49600e"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -19552,7 +19552,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "554f76af579494399850964b61685b5779fa38049f284b92a369d69b789e53c0"
+      "owner_utf8_lf_sha256": "44f70a3d57d1d553a6d8eb860fda8a2e5d8f486b55beaf816217ae7b2f49600e"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -19892,7 +19892,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "554f76af579494399850964b61685b5779fa38049f284b92a369d69b789e53c0"
+      "owner_utf8_lf_sha256": "44f70a3d57d1d553a6d8eb860fda8a2e5d8f486b55beaf816217ae7b2f49600e"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",

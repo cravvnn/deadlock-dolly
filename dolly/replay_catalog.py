@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -175,14 +176,16 @@ def _now_utc() -> str:
 
 def compute_sha256(path: str | Path) -> str:
     """Stream-compute the lowercase hex SHA-256 digest of a replay file."""
-    digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
+        if hasattr(hashlib, "file_digest"):
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+        digest = hashlib.sha256()
         while True:
             chunk = handle.read(HASH_CHUNK_BYTES)
             if not chunk:
                 break
             digest.update(chunk)
-    return digest.hexdigest()
+        return digest.hexdigest()
 
 
 def _infer_match_id(demo_path: Path) -> str:
@@ -682,6 +685,44 @@ class ReplayCatalog:
             raise FileNotFoundError(f"Demo file not found: {resolved}")
 
         info = resolved.stat()
+        size_bytes = int(info.st_size)
+        mtime_ns = int(info.st_mtime_ns)
+
+        # Fast-path unchanged file check avoids hashing 150-300 MB demos on re-index.
+        if not force:
+            with self._lock:
+                conn = self._require_conn()
+                fast_row = conn.execute(
+                    "SELECT sha256, event_source FROM demos "
+                    "WHERE demo_path = ? AND size_bytes = ? AND mtime_ns = ?",
+                    (str(resolved), size_bytes, mtime_ns),
+                ).fetchone()
+                if fast_row is not None:
+                    cached_sha = str(fast_row["sha256"])
+                    moment_count = int(conn.execute(
+                        "SELECT COUNT(*) FROM moments WHERE demo_sha256 = ?", (cached_sha,)
+                    ).fetchone()[0])
+                    roster_count = int(conn.execute(
+                        "SELECT COUNT(*) FROM roster WHERE demo_sha256 = ?", (cached_sha,)
+                    ).fetchone()[0])
+                    return IndexResult(
+                        demo_path=str(resolved),
+                        sha256=cached_sha,
+                        status="skipped",
+                        event_source=str(fast_row["event_source"]),
+                        moment_count=moment_count,
+                        roster_count=roster_count,
+                    )
+
+        if cancel_event is not None and cancel_event.is_set():
+            return IndexResult(
+                demo_path=str(resolved),
+                sha256="",
+                status="skipped",
+                event_source="none",
+                error="cancelled",
+            )
+
         sha256 = compute_sha256(resolved)
 
         # Deduplicate by SHA-256 before parsing events or launching the indexer.
@@ -816,6 +857,7 @@ class ReplayCatalog:
         indexer_path: str | Path | None = None,
         progress_callback: Callable[[int, int, IndexResult], None] | None = None,
         cancel_event: threading.Event | None = None,
+        max_workers: int | None = None,
     ) -> BatchIndexSummary:
         """Batch-index every ``.dem`` replay in ``folder`` (skipping stream stubs)."""
         root = Path(folder).expanduser().resolve()
@@ -837,12 +879,17 @@ class ReplayCatalog:
         cancelled = False
         total = len(candidates)
 
-        for done, demo_file in enumerate(candidates, start=1):
+        def _index_one(demo_file: Path) -> IndexResult:
             if cancel_event is not None and cancel_event.is_set():
-                cancelled = True
-                break
+                return IndexResult(
+                    demo_path=str(demo_file),
+                    sha256="",
+                    status="skipped",
+                    event_source="none",
+                    error="cancelled",
+                )
             try:
-                res = self.index_demo(
+                return self.index_demo(
                     demo_file,
                     force=force,
                     use_indexer=use_indexer,
@@ -850,25 +897,61 @@ class ReplayCatalog:
                     cancel_event=cancel_event,
                 )
             except Exception as exc:
-                res = IndexResult(
+                return IndexResult(
                     demo_path=str(demo_file),
                     sha256="",
                     status="failed",
                     event_source="none",
                     error=str(exc) or exc.__class__.__name__,
                 )
-            if cancel_event is not None and cancel_event.is_set() and res.error == "cancelled":
-                cancelled = True
-                break
-            results.append(res)
-            if res.status == "indexed":
-                indexed += 1
-            elif res.status == "skipped":
-                skipped += 1
-            else:
-                failed += 1
-            if progress_callback is not None:
-                progress_callback(done, total, res)
+
+        if max_workers is None:
+            workers = max(1, min(6, (os.cpu_count() or 4) // 2))
+        else:
+            workers = max(1, int(max_workers))
+
+        if workers <= 1 or total <= 1:
+            for done, demo_file in enumerate(candidates, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+                res = _index_one(demo_file)
+                if cancel_event is not None and cancel_event.is_set() and res.error == "cancelled":
+                    cancelled = True
+                    break
+                results.append(res)
+                if res.status == "indexed":
+                    indexed += 1
+                elif res.status == "skipped":
+                    skipped += 1
+                else:
+                    failed += 1
+                if progress_callback is not None:
+                    progress_callback(done, total, res)
+        else:
+            done = 0
+            with ThreadPoolExecutor(max_workers=min(workers, total), thread_name_prefix="dolly-idx") as pool:
+                futures = [pool.submit(_index_one, demo_file) for demo_file in candidates]
+                for fut in as_completed(futures):
+                    res = fut.result()
+                    if res.error == "cancelled":
+                        cancelled = True
+                        continue
+                    done += 1
+                    results.append(res)
+                    if res.status == "indexed":
+                        indexed += 1
+                    elif res.status == "skipped":
+                        skipped += 1
+                    else:
+                        failed += 1
+                    if progress_callback is not None:
+                        progress_callback(done, total, res)
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled = True
+                        for pending in futures:
+                            pending.cancel()
+            results.sort(key=lambda r: r.demo_path.casefold())
 
         return BatchIndexSummary(
             indexed=indexed,
