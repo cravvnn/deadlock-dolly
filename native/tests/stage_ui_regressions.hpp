@@ -504,6 +504,12 @@ static void stage_ui_captures(const char* output) {
         activate(0, "Orbit##cam-rig-3");
         settle(4);
         capture("stage_camera_rig");
+        {
+            const auto rig_acts = activate(0, "Build camera path##cam-rig-build");
+            const auto* rig = action_of(rig_acts, dolly::EditorAction::ApplyCameraRig);
+            require(rig && rig->pose[0] == 3.0 && rig->pose[2] == 4.0,
+                    "Stage UI: Build camera path did not send ApplyCameraRig (247) for Orbit");
+        }
         activate(0, "Off##cam-rig-0");
         activate(0, "Camera rig");
         settle(4);
@@ -1084,6 +1090,173 @@ static void stage_ui_captures(const char* output) {
         activate(4, "Lift to Stage##replay-lift");
         snapshot.stage = was_stage;
         settle(2);
+    }
+    auto find_act = [](const std::vector<ObservedAction>& actions,
+                       dolly::EditorAction kind) -> const ObservedAction* {
+        for (const auto& act : actions)
+            if (act.action == kind)
+                return &act;
+        return nullptr;
+    };
+    // Replay Camera Rig (L3-19) in Replay Camera drawer.
+    {
+        const bool was_stage = snapshot.stage;
+        snapshot.stage = false;
+        snapshot.paused = true;
+        snapshot.busy = false;
+        settle(4);
+        open_tab(0);
+        activate(0, "Camera rig");
+        activate(0, "Orbit##cam-rig-3");
+        settle(4);
+        capture("replay_camera_rig");
+        const auto rig_acts = activate(0, "Build camera path##cam-rig-build");
+        const auto* rig = find_act(rig_acts, dolly::EditorAction::ApplyCameraRig);
+        require(rig && rig->pose[0] == 3.0 && rig->pose[2] == 4.0,
+                "Replay UI: Build camera path did not send ApplyCameraRig (247)");
+        activate(0, "Off##cam-rig-0");
+        activate(0, "Camera rig");
+        snapshot.stage = was_stage;
+        settle(4);
+    }
+    // Stage Library Lights (+ Plume + Fog volume), Fog Volume Inspector + 3D helper,
+    // Constraints & 1-Click Prop Hand-Off Inspector, and Rig Hero Take + Ragdoll Settle.
+    {
+        snapshot.stage = true;
+        snapshot.paused = true;
+        snapshot.busy = false;
+        const auto saved_scene = dolly::scene_sandbox_stub;
+        const auto saved_cons = dolly::stage_constraints_stub;
+        auto ext_scene = saved_scene;
+        // Append a localized SDF Fog Volume in front of the camera.
+        dolly::SceneSandboxItem fog_item{};
+        fog_item.uid = 109;
+        fog_item.library_index = dolly::scene_sandbox::kFogVolumeIndex;
+        fog_item.light_type = dolly::scene_sandbox::kWireOmni; // Box
+        fog_item.flags = dolly::scene_sandbox::kRowVisible | dolly::scene_sandbox::kRowFogVolume;
+        fog_item.position[0] = 280.0f;
+        fog_item.position[1] = 20.0f;
+        fog_item.position[2] = 72.0f;
+        fog_item.scale = 1.0f;
+        fog_item.color[0] = 0.68f;
+        fog_item.color[1] = 0.78f;
+        fog_item.color[2] = 0.90f;
+        fog_item.intensity = 0.85f;
+        fog_item.radius = 256.0f;
+        fog_item.inner_cone = 1.0f;
+        fog_item.outer_cone = 0.5f;
+        fog_item.softness = 0.35f;
+        fog_item.fog_height_falloff = 0.25f;
+        std::snprintf(fog_item.name, sizeof(fog_item.name), "Alley Fog");
+        const unsigned fog_idx = ext_scene.count;
+        if (fog_idx < dolly::scene_sandbox::kMaxItems) {
+            ext_scene.items[fog_idx] = fog_item;
+            ext_scene.count = fog_idx + 1;
+            ext_scene.sequence += 2;
+        }
+        dolly::scene_sandbox_stub = ext_scene;
+
+        // Populate DLYCON01 with one active Parent constraint on the Prop (item 0 -> Hero item 1).
+        auto cons_cfg = std::make_shared<dolly::stage_constraints::Config>();
+        cons_cfg->sequence = 2;
+        cons_cfg->constraint_count = 1;
+        auto& c0 = cons_cfg->constraints[0];
+        c0.id = 1;
+        c0.slave_uid = ext_scene.items[0].uid;
+        c0.target_uid = ext_scene.items[1].uid;
+        c0.kind = dolly::stage_constraints::Kind::Parent;
+        c0.target_anchor = dolly::stage_constraints::Anchor::HandR;
+        c0.maintain_offset = true;
+        c0.muted = false;
+        c0.influence = 1.0f;
+        dolly::stage_constraints_stub = cons_cfg;
+        settle(4);
+
+        // 1. Stage Library -> Lights tab (shows 5 lights + Plume + Fog volume)
+        open_tab(6);
+        activate(6, "Library##scene-page");
+        settle(4);
+        activate(6, "Lights##sandbox-source");
+        settle(4);
+        capture("stage_library_fog");
+
+        // 2. Stage Scene -> Fog Volume Inspector + 3D wireframe helper
+        {
+            dolly::scene_sandbox_stub.selected = int(fog_idx);
+            dolly::scene_sandbox_stub.sequence += 2;
+            char scene_tab[48];
+            std::snprintf(scene_tab, sizeof(scene_tab), "Scene (%u)##scene-page",
+                          dolly::scene_sandbox_stub.count);
+            activate(6, scene_tab);
+            settle(6);
+        }
+        capture("stage_fog_volume");
+
+        // 3. Stage Scene -> Prop selected + Constraints & Prop Hand-Off disclosure
+        dolly::scene_sandbox_stub.selected = 0;
+        dolly::scene_sandbox_stub.sequence += 2;
+        settle(6);
+        activate(6, "Constraints");
+        settle(6);
+        if (auto* sc = find("##drawer-scroll")) {
+            sc->Scroll.y = sc->ScrollMax.y;
+            settle(3);
+        }
+        capture("stage_constraints");
+        {
+            const auto handoff_acts = activate(6, "Hand off here##con-handoff");
+            const auto* ho = find_act(handoff_acts, dolly::EditorAction::SceneStageConstraint);
+            require(ho && ho->pose[0] == double(dolly::kConstraintOpHandoff),
+                    "Stage UI: Hand off here did not send SceneStageConstraint (248)");
+        }
+        activate(6, "Constraints");
+        settle(2);
+
+        // 4. Stage Rig drawer -> Live Hero Take Recorder & Ragdoll Pose Settle
+        dolly::scene_sandbox_stub.selected = 1;
+        dolly::scene_sandbox_stub.sequence += 2;
+        panel.close_rail_drawers();
+        settle(40);
+        {
+            auto* pill = find("##rail-tab7");
+            require(pill != nullptr, "Stage UI: the Rig pill is missing for hero take/ragdoll");
+            ctx->NavNextActivateId = pill->GetID("##rail-button");
+            frame();
+            settle(40);
+            require(panel.rail_rig_drawer_open(),
+                    "Stage UI: the Rig drawer did not open for hero take/ragdoll");
+        }
+        activate(7, "Ragdoll settle");
+        settle(12);
+        activate(7, "Fwd##ragdoll-pre-1");
+        settle(30);
+        if (auto* sc = find("##drawer-scroll")) {
+            sc->Scroll.y = sc->ScrollMax.y;
+            settle(4);
+        }
+        capture("stage_rig_take_ragdoll");
+        {
+            const auto rag_acts = activate(7, "Settle pose at playhead##ragdoll-go");
+            const auto* rag = find_act(rag_acts, dolly::EditorAction::SceneRagdollSettle);
+            require(rag && rag->pose[0] == 1.0,
+                    "Stage UI: Settle pose at playhead did not send SceneRagdollSettle (250)");
+            const auto take_acts = activate(7, "Record live take##rig-hero-take-start");
+            const auto* tk = find_act(take_acts, dolly::EditorAction::SceneHeroTake);
+            require(tk && tk->pose[0] == double(dolly::kHeroTakeOpStart),
+                    "Stage UI: Record live take did not send SceneHeroTake (249)");
+        }
+        snapshot.hero_take_recording = true;
+        settle(4);
+        if (auto* sc = find("##drawer-scroll")) {
+            sc->Scroll.y = sc->ScrollMax.y;
+            settle(3);
+        }
+        capture("stage_rig_take_active");
+        snapshot.hero_take_recording = false;
+        activate(7, "Ragdoll settle");
+        dolly::scene_sandbox_stub = saved_scene;
+        dolly::stage_constraints_stub = saved_cons;
+        settle(4);
     }
     io.AddMousePosEvent(-100, -100);
     settle(2);

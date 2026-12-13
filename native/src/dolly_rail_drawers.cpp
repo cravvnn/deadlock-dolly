@@ -7916,12 +7916,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         dl->AddLine(ImVec2(eye_centre.x - 4 * scale, eye_centre.y + 4 * scale),
                                     ImVec2(eye_centre.x + 4 * scale, eye_centre.y - 4 * scale),
                                     t::U32(t::text_dim), scale);
-                    const char* type = placed.is_light  ? sc::light_label(placed.light_type)
-                                       : placed.plume() ? "Plume"
-                                                        : "Prop";
+                    const bool tinted_vol = placed.plume() || placed.fog_volume();
+                    const char* type = placed.is_light       ? sc::light_label(placed.light_type)
+                                       : placed.plume()      ? "Plume"
+                                       : placed.fog_volume() ? "Fog"
+                                                             : "Prop";
                     const float type_width = std::ceil(k::TextWidth(type, k::Role::Small));
-                    // A plume's badge: a dot in its tint before the type label.
-                    if (placed.plume())
+                    // A plume or fog volume's badge: a dot in its tint before the type label.
+                    if (tinted_vol)
                         dl->AddCircleFilled(
                             ImVec2(row.Max.x - (type_width + 21) * scale, row.Min.y + 15 * scale),
                             3.5f * scale,
@@ -7931,10 +7933,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             12);
                     const std::string name =
                         sandbox_fit(placed.name[0] ? placed.name
-                                                   : (placed.is_light  ? "Light"
-                                                      : placed.plume() ? "Plume"
-                                                                       : "Prop"),
-                                    column_width - type_width - (placed.plume() ? 70 : 58),
+                                                   : (placed.is_light       ? "Light"
+                                                      : placed.plume()      ? "Plume"
+                                                      : placed.fog_volume() ? "Fog volume"
+                                                                            : "Prop"),
+                                    column_width - type_width - (tinted_vol ? 70 : 58),
                                     k::Role::BodyMedium);
                     k::PaintText(dl, k::Role::BodyMedium, name.c_str(),
                                  ImVec2(row.Min.x + 34 * scale, row.Min.y + 6 * scale), 16,
@@ -9442,7 +9445,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             const int kind_i = std::clamp(int(c->kind), 0, 3);
                             const int anch_i = std::clamp(int(c->target_anchor), 0, 5);
                             char row_title[96];
-                            std::snprintf(row_title, sizeof(row_title), "%s \xE2\x86\x92 %.24s (%s)",
+                            std::snprintf(row_title, sizeof(row_title), "%s -> %.24s (%s)",
                                           kKindLabels[kind_i], name_for_uid(c->target_uid),
                                           kAnchorLabels[anch_i]);
                             k::BeginRow(24, 6);
