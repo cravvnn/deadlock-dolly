@@ -1196,6 +1196,41 @@ int main(int argc, char** argv) {
         if (!out_dir.empty())
             CHECK(dolly::map_grid::write_png_rgba8(out_dir / "warp_rain_shelter.png", vw, vh,
                                                    rained.data(), &err));
+        // Rain over bright white snow ground softens darkening and SSR contrast into a subtle
+        // wet-slush sheen (no dark mirrored holes).
+        {
+            std::vector<uint8_t> snow_bg(frame_px * 4);
+            for (size_t i = 0; i < frame_px; ++i) {
+                snow_bg[i * 4 + 0] = 218u;
+                snow_bg[i * 4 + 1] = 224u;
+                snow_bg[i * 4 + 2] = 232u;
+                snow_bg[i * 4 + 3] = 255u;
+            }
+            D3D11_SUBRESOURCE_DATA csinit{snow_bg.data(), vw * 4, 0};
+            ComPtr<ID3D11Texture2D> snow_tex;
+            ComPtr<ID3D11ShaderResourceView> snow_srv;
+            CHECK(SUCCEEDED(device->CreateTexture2D(&cdesc, &csinit, &snow_tex)));
+            CHECK(SUCCEEDED(device->CreateShaderResourceView(snow_tex.Get(), nullptr, &snow_srv)));
+            CHECK(renderer.render(ctx.Get(), snow_srv.Get(), ground_srv.Get(), out_rtv.Get(), top,
+                                  coat_only, calm, nullptr, 0));
+            const auto rain_snow = readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+            int min_open_g = 255;
+            size_t snow_changed = 0;
+            for (uint32_t y = 0; y < vh; ++y)
+                for (uint32_t x = vw / 2 + margin; x < vw; ++x) {
+                    const uint8_t* q = rain_snow.data() + (static_cast<size_t>(y) * vw + x) * 4;
+                    min_open_g = (std::min)(min_open_g, int(q[1]));
+                    if (std::abs(int(q[0]) - 218) + std::abs(int(q[1]) - 224) +
+                            std::abs(int(q[2]) - 232) > 4)
+                        ++snow_changed;
+                }
+            std::printf("WARP rain on snow: %zu open snow px sheened, darkest green %d / 255\n",
+                        snow_changed, min_open_g);
+            CHECK(snow_changed > frame_px / 20 && min_open_g >= 140);
+            if (!out_dir.empty())
+                CHECK(dolly::map_grid::write_png_rgba8(out_dir / "warp_rain_on_snow.png", vw, vh,
+                                                       rain_snow.data(), &err));
+        }
         // Raindrop rings move with the replay time and repeat exactly at the same time. Checked
         // on this known flat ground from low over the open half, close enough for a pixel to
         // resolve the rings (the city's per-cell steps are no stand-in for a street).

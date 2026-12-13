@@ -426,8 +426,8 @@ bool PrecipitationRendererDX11::render(ID3D11DeviceContext* ctx,
     cb.look_b[3] = ls.opacity;
     cb.quality_info[0] = params.high_quality ? 1.0f : 0.0f;
     cb.quality_info[1] = scene_color_srv ? 1.0f : 0.0f;
-    cb.quality_info[2] = params.focus_distance > 10.0f ? params.focus_distance : 420.0f;
-    cb.quality_info[3] = params.dof_strength > 0.0f ? std::clamp(params.dof_strength, 0.05f, 2.0f) : 0.48f;
+    cb.quality_info[2] = params.focus_distance > 10.0f ? params.focus_distance : 0.0f;
+    cb.quality_info[3] = params.dof_strength > 0.0f ? std::clamp(params.dof_strength, 0.05f, 2.0f) : 0.0f;
 
     ctx->UpdateSubresource(impl_->constants.Get(), 0, nullptr, &cb, 0, 0);
 

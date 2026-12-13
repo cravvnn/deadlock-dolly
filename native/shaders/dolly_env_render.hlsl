@@ -998,10 +998,16 @@ float3 ApplyWetness(float3 baseColor, float3 surfPos, float3 surfNormal, float3 
     // Soaked porous surfaces darken and deepen slightly in saturation, with gentle
     // continuous world-space sheen variation (no flat uniform darken).
     float luma = dot(baseColor, float3(0.2126, 0.7152, 0.0722));
+    float maxC = max(baseColor.r, max(baseColor.g, baseColor.b));
+    float minC = min(baseColor.r, min(baseColor.g, baseColor.b));
+    float chroma = maxC - minC;
+    // Bright, low-chroma snow ground gets a subtle wet-slush sheen instead of dark mirror holes.
+    float snowGround = smoothstep(0.48, 0.72, luma) * (1.0 - smoothstep(0.10, 0.24, chroma));
     float lit = lerp(0.35, 1.0, saturate(luma / 0.25));
     float dampVar = lerp(0.88, 1.12, ValueNoise3(float3(surfPos.xy * 0.018, 4.7)));
-    float3 soaked = lerp(float3(luma, luma, luma), baseColor, 1.0 + 0.16 * wet);
-    float3 color = soaked * lerp(1.0, 0.58, saturate(wet * dampVar));
+    float3 soaked = lerp(float3(luma, luma, luma), baseColor, 1.0 + 0.16 * wet * (1.0 - snowGround));
+    float soakDark = lerp(0.58, 0.88, snowGround);
+    float3 color = soaked * lerp(1.0, soakDark, saturate(wet * dampVar));
 
     // Thin water film: grazing sky Fresnel + crisp wet specular sheen on non-puddle ground.
     // Uses sky/sun only (never reflected frame content), preserving layer-take rules.
@@ -1011,13 +1017,14 @@ float3 ApplyWetness(float3 baseColor, float3 surfPos, float3 surfNormal, float3 
     float3 halfVec = normalize(sun + viewDir);
     float nh = saturate(dot(surfNormal, halfVec));
     float specSheen = (pow(nh, 42.0) * 0.26 + pow(nh, 140.0) * 0.45) * lit;
-    color += SkyReflection(reflect(-viewDir, surfNormal)) * film * wet * upMask * (0.42 * dampVar) +
-             sunColor.rgb * specSheen * wet * upMask * dampVar;
+    color += SkyReflection(reflect(-viewDir, surfNormal)) * film * wet * upMask * (0.42 * dampVar) *
+                 lerp(1.0, 0.45, snowGround) +
+             sunColor.rgb * specSheen * wet * upMask * dampVar * lerp(1.0, 0.65, snowGround);
 
-    float puddle = PuddleAmount(surfPos, surfNormal, coat, open, cavity);
+    float puddle = PuddleAmount(surfPos, surfNormal, coat, open, cavity) * lerp(1.0, 0.22, snowGround);
     // Soft damp meniscus rim around puddles.
     float meniscus = smoothstep(0.0, 0.25, puddle) * (1.0 - smoothstep(0.25, 0.65, puddle));
-    color *= lerp(1.0, 0.86, meniscus);
+    color *= lerp(1.0, lerp(0.86, 0.96, snowGround), meniscus);
 
     float rainRate = 0.7 + 0.65 * styleA.y;
     if (puddle > 0.001) {
@@ -1030,8 +1037,9 @@ float3 ApplyWetness(float3 baseColor, float3 surfPos, float3 surfNormal, float3 
         float fresnel = 0.02 + 0.98 * pow(1.0 - pnv, 5.0);
         float4 mirror = PuddleReflection(surfPos, reflect(-viewDir, pn), footprint);
         // Shallow at the pool's edge, so it never reads as a dark stain with a hard outline.
-        float3 water = baseColor * lerp(0.56, 0.44, puddle);
-        float3 pool = lerp(water, mirror.rgb * lerp(lit, 1.0, mirror.a), fresnel);
+        float3 water = baseColor * lerp(lerp(0.56, 0.84, snowGround), lerp(0.44, 0.78, snowGround), puddle);
+        float mirrorStr = fresnel * lerp(1.0, 0.35, snowGround);
+        float3 pool = lerp(water, mirror.rgb * lerp(lit, 1.0, mirror.a), mirrorStr);
         color = lerp(color, pool, puddle);
     }
     return color;
@@ -1082,9 +1090,12 @@ float3 ApplyWetGround(float3 baseColor, float3 p, float3 n, float3 viewDir, floa
     // Rain has already soaked its ground (ApplyWetness): darken less on top of it.
     float soak = preset == 5 ? 0.45 : 1.0;
     float luma = dot(baseColor, float3(0.2126, 0.7152, 0.0722));
+    float maxC = max(baseColor.r, max(baseColor.g, baseColor.b));
+    float minC = min(baseColor.r, min(baseColor.g, baseColor.b));
+    float snowGround = smoothstep(0.48, 0.72, luma) * (1.0 - smoothstep(0.10, 0.24, maxC - minC));
     float lit = lerp(0.35, 1.0, saturate(luma / 0.25));
-    float3 deep = lerp(float3(luma, luma, luma), baseColor, 1.12);
-    float3 color = lerp(baseColor, deep * 0.62, saturate(wet * soak));
+    float3 deep = lerp(float3(luma, luma, luma), baseColor, lerp(1.12, 1.0, snowGround));
+    float3 color = lerp(baseColor, deep * lerp(0.62, 0.88, snowGround), saturate(wet * soak));
 
     // Puddle basins: domain-warped low-frequency noise fixed to the world, filling from
     // the hollows outward as the ground gets wetter.
@@ -1093,7 +1104,8 @@ float3 ApplyWetGround(float3 baseColor, float3 p, float3 n, float3 viewDir, floa
     float basin = Fbm3(float3((p.xy + warp) * 0.0031, 9.1)) +
                   (Fbm3(float3((p.xy + warp) * 0.017, 6.4)) - 0.5) * 0.12;
     float threshold = 0.97 - 0.52 * amount;
-    float puddle = smoothstep(0.0, 0.3, saturate((basin - threshold) / 0.22)) * flat;
+    float puddle = smoothstep(0.0, 0.3, saturate((basin - threshold) / 0.22)) * flat *
+                   lerp(1.0, 0.22, snowGround);
 
     // Footstep rings live in the water: puddles fully, damp ground faintly. Detail a
     // pixel cannot resolve fades instead of crawling.
@@ -1113,10 +1125,13 @@ float3 ApplyWetGround(float3 baseColor, float3 p, float3 n, float3 viewDir, floa
     float nh = hlen > 1e-4 ? saturate(dot(wn, hvec / hlen)) : 0.0;
     float spec = (pow(nh, 60.0) * 0.3 + pow(nh, 220.0) * 0.6) * lit;
     float3 sky = SkyReflection(reflect(-viewDir, wn));
-    color += (sky * fresnel * (0.3 + 0.7 * puddle) + sunColor.rgb * spec) * wet;
+    color += (sky * fresnel * (0.3 + 0.7 * puddle) * lerp(1.0, 0.45, snowGround) +
+              sunColor.rgb * spec * lerp(1.0, 0.65, snowGround)) * wet;
     if (puddle > 0.001) {
         float4 mirror = PuddleReflection(p, reflect(-viewDir, wn), footprint);
-        float3 pool = lerp(baseColor * 0.48, mirror.rgb * lerp(lit, 1.0, mirror.a), fresnel);
+        float3 pool = lerp(baseColor * lerp(0.48, 0.80, snowGround),
+                           mirror.rgb * lerp(lit, 1.0, mirror.a),
+                           fresnel * lerp(1.0, 0.35, snowGround));
         color = lerp(color, pool, puddle * amount);
     }
     // The ring crests catch a little more sky.

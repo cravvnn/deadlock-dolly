@@ -1533,6 +1533,81 @@ static bool cinema_anchor(std::uint32_t uid, cinema::Anchor anchor, double phase
     return true;
 }
 
+// Shared Collision Guard (XG-L3-04): guards against map floors/walls plus
+// live Replay heroes and visible placed Stage characters/props. Characters use
+// a two-zone capsule (torso + tight head/face capsule with a near-clip safety
+// margin) so free-camera flight and shots can frame tight face close-ups
+// without ever clipping into a hero's nose, eyeballs, or tongue.
+static void apply_wave2_collision_guard(double xyz_d[3], const wave2::CameraExt& w2cam) noexcept {
+    float floor_z = 0.0f;
+    const bool has_floor = weather_runtime::ground_height_at(
+        float(xyz_d[0]), float(xyz_d[1]), float(xyz_d[2]), floor_z);
+    const auto probe = weather_runtime::surface_probe_result();
+    double hit_pos[3]{};
+    double hit_n[3]{};
+    bool has_wall = false;
+    if (probe.valid) {
+        hit_pos[0] = probe.world_pos[0];
+        hit_pos[1] = probe.world_pos[1];
+        hit_pos[2] = probe.world_pos[2];
+        const double dx = xyz_d[0] - hit_pos[0];
+        const double dy = xyz_d[1] - hit_pos[1];
+        const double dz = xyz_d[2] - hit_pos[2];
+        const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (len > 1e-4 && len < double(w2cam.collision_cushion) * 2.0) {
+            hit_n[0] = dx / len;
+            hit_n[1] = dy / len;
+            hit_n[2] = dz / len;
+            has_wall = true;
+        }
+    }
+    if (has_floor || has_wall) {
+        wave2::apply_camera_collision_guard(xyz_d, double(floor_z), has_floor,
+                                            has_wall ? hit_pos : nullptr,
+                                            has_wall ? hit_n : nullptr, w2cam.collision_cushion,
+                                            w2cam.floor_clearance);
+    }
+    wave2::CollisionCapsule caps[scene_sandbox::kMaxItems * 2 + 24]{};
+    std::size_t cap_n = 0;
+    auto push_hero_capsules = [&](double x, double y, double z, double sc) {
+        if (cap_n + 2 > std::size(caps))
+            return;
+        // Torso/legs + tighter head/face capsule so close-up portraits stay outside the face.
+        caps[cap_n++] = {x, y, z, z + 58.0 * sc, 15.5 * sc};
+        caps[cap_n++] = {x, y, z + 58.0 * sc, z + 82.0 * sc, 9.5 * sc};
+    };
+    float live_h[12][3]{};
+    const std::uint32_t live_n = weather_runtime::live_hero_origins(live_h, 12u);
+    for (std::uint32_t hi = 0; hi < live_n; ++hi)
+        push_hero_capsules(double(live_h[hi][0]), double(live_h[hi][1]), double(live_h[hi][2]), 1.0);
+    SceneSandboxConfig sb{};
+    if (editor_scene_sandbox(sb)) {
+        const std::uint32_t sn = (std::min)(sb.count, std::uint32_t(scene_sandbox::kMaxItems));
+        for (std::uint32_t si = 0; si < sn; ++si) {
+            const auto& it = sb.items[si];
+            if (!it.visible() || (it.flags & scene_sandbox::kRowLight) || it.fog_volume() || it.plume())
+                continue;
+            const double sc = std::clamp(double(it.scale > 0.0f ? it.scale : 1.0f), 0.2, 8.0);
+            if (it.rig()) {
+                push_hero_capsules(double(it.position[0]), double(it.position[1]),
+                                   double(it.position[2]), sc);
+            } else if (cap_n < std::size(caps)) {
+                caps[cap_n++] = {double(it.position[0]), double(it.position[1]),
+                                 double(it.position[2]), double(it.position[2]) + 48.0 * sc,
+                                 20.0 * sc};
+            }
+        }
+    }
+    if (cap_n > 0) {
+        // Face-safe clearance tracks near_clip so camera lenses stop cleanly ahead of the nose
+        // even when map Wall cushion is large.
+        const double near_margin = std::clamp(double(w2cam.near_clip), 1.0, 12.0) + 3.5;
+        const double model_cushion =
+            (std::max)(near_margin, (std::min)(double(w2cam.collision_cushion) * 0.35, 9.0));
+        wave2::apply_camera_model_collision_guard(xyz_d, caps, cap_n, model_cushion);
+    }
+}
+
 // The shot's Look-At, procedural Shake and Rack Focus on an evaluated camera
 // at shot time `time` (Anim Camera Lock and the camera-preview PiP share it).
 static void shape_with_cinema(const cinema::Settings& cine, double time, CameraPose& pose,
@@ -1551,61 +1626,8 @@ static void shape_with_cinema(const cinema::Settings& cine, double time, CameraP
     if (const auto w2cam = editor_wave2_camera()) {
         if (w2cam->mod_count > 0)
             wave2::apply_camera_modifiers(*w2cam, time, xyz_d, pyr);
-        if (w2cam->collision_guard()) {
-            float floor_z = 0.0f;
-            const bool has_floor = weather_runtime::ground_height_at(
-                float(xyz_d[0]), float(xyz_d[1]), float(xyz_d[2]), floor_z);
-            const auto probe = weather_runtime::surface_probe_result();
-            double hit_pos[3]{};
-            double hit_n[3]{};
-            bool has_wall = false;
-            if (probe.valid) {
-                hit_pos[0] = probe.world_pos[0];
-                hit_pos[1] = probe.world_pos[1];
-                hit_pos[2] = probe.world_pos[2];
-                const double dx = xyz_d[0] - hit_pos[0];
-                const double dy = xyz_d[1] - hit_pos[1];
-                const double dz = xyz_d[2] - hit_pos[2];
-                const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
-                if (len > 1e-4 && len < double(w2cam->collision_cushion) * 2.0) {
-                    hit_n[0] = dx / len;
-                    hit_n[1] = dy / len;
-                    hit_n[2] = dz / len;
-                    has_wall = true;
-                }
-            }
-            if (has_floor || has_wall) {
-                wave2::apply_camera_collision_guard(
-                    xyz_d, double(floor_z), has_floor, has_wall ? hit_pos : nullptr,
-                    has_wall ? hit_n : nullptr, w2cam->collision_cushion,
-                    w2cam->floor_clearance);
-            }
-            // Guard against live Replay player models and placed Stage characters/props.
-            wave2::CollisionCapsule caps[scene_sandbox::kMaxItems + 12]{};
-            std::size_t cap_n = 0;
-            float live_h[12][3]{};
-            const std::uint32_t live_n = weather_runtime::live_hero_origins(live_h, 12u);
-            for (std::uint32_t hi = 0; hi < live_n && cap_n < std::size(caps); ++hi) {
-                caps[cap_n++] = {double(live_h[hi][0]), double(live_h[hi][1]),
-                                 double(live_h[hi][2]), double(live_h[hi][2]) + 84.0, 22.0};
-            }
-            SceneSandboxConfig sb{};
-            if (editor_scene_sandbox(sb)) {
-                const std::uint32_t sn = (std::min)(sb.count, std::uint32_t(scene_sandbox::kMaxItems));
-                for (std::uint32_t si = 0; si < sn && cap_n < std::size(caps); ++si) {
-                    const auto& it = sb.items[si];
-                    if (!it.visible() || (it.flags & scene_sandbox::kRowLight) || it.fog_volume() || it.plume())
-                        continue;
-                    const double sc = std::clamp(double(it.scale > 0.0f ? it.scale : 1.0f), 0.2, 8.0);
-                    const double h_top = it.rig() ? 84.0 * sc : 48.0 * sc;
-                    const double rad = it.rig() ? 22.0 * sc : 26.0 * sc;
-                    caps[cap_n++] = {double(it.position[0]), double(it.position[1]),
-                                     double(it.position[2]), double(it.position[2]) + h_top, rad};
-                }
-            }
-            if (cap_n > 0)
-                wave2::apply_camera_model_collision_guard(xyz_d, caps, cap_n, w2cam->collision_cushion);
-        }
+        if (w2cam->collision_guard())
+            apply_wave2_collision_guard(xyz_d, *w2cam);
     }
     CameraPose shaped = pose;
     for (int i = 0; i < 3; ++i) {
@@ -2303,6 +2325,15 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                     manual_pose[6] = framing;
             }
             editor_integrate_flight(manual_pose, real_delta);
+            if (const auto w2cam = editor_wave2_camera()) {
+                if (w2cam->collision_guard()) {
+                    double xyz_d[3]{manual_pose[0], manual_pose[1], manual_pose[2]};
+                    apply_wave2_collision_guard(xyz_d, *w2cam);
+                    manual_pose[0] = xyz_d[0];
+                    manual_pose[1] = xyz_d[1];
+                    manual_pose[2] = xyz_d[2];
+                }
+            }
         }
         double lock_lens = 0.0;
         double manual_focus_override = -1.0;
@@ -2765,75 +2796,25 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     rack_phase = phase;
     gEffects.focus_override = -1;
     bool rack_sampled = false;
-    if (cine_on) {
+    const auto w2cam_play = editor_wave2_camera();
+    const bool w2_play_on = w2cam_play && (w2cam_play->mod_count > 0 || w2cam_play->collision_guard());
+    if (cine_on || w2_play_on) {
         double xyz_d[3]{applied[0], applied[1], applied[2]};
         double pyr[3]{applied[3], applied[4], applied[5]};
         double target[3]{};
-        if (cine.look_at_enabled() &&
+        if (cine_on && cine.look_at_enabled() &&
             cinema_anchor(cine.look_at_uid, cine.look_at_anchor, phase, target)) {
             for (int i = 0; i < 3; ++i)
                 target[i] += cine.look_at_offset[std::size_t(i)];
             cinema::apply_look_at(xyz_d, pyr, target, cine.look_at_weight);
         }
-        if (cine.shake_enabled())
+        if (cine_on && cine.shake_enabled())
             cinema::apply_shake(xyz_d, pyr, cinema::evaluate_shake_at(cine, phase));
-        if (const auto w2cam = editor_wave2_camera()) {
-            if (w2cam->mod_count > 0)
-                wave2::apply_camera_modifiers(*w2cam, phase, xyz_d, pyr);
-            if (w2cam->collision_guard()) {
-                float floor_z = 0.0f;
-                const bool has_floor = weather_runtime::ground_height_at(
-                    float(xyz_d[0]), float(xyz_d[1]), float(xyz_d[2]), floor_z);
-                const auto probe = weather_runtime::surface_probe_result();
-                double hit_pos[3]{};
-                double hit_n[3]{};
-                bool has_wall = false;
-                if (probe.valid) {
-                    hit_pos[0] = probe.world_pos[0];
-                    hit_pos[1] = probe.world_pos[1];
-                    hit_pos[2] = probe.world_pos[2];
-                    const double dx = xyz_d[0] - hit_pos[0];
-                    const double dy = xyz_d[1] - hit_pos[1];
-                    const double dz = xyz_d[2] - hit_pos[2];
-                    const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
-                    if (len > 1e-4 && len < double(w2cam->collision_cushion) * 2.0) {
-                        hit_n[0] = dx / len;
-                        hit_n[1] = dy / len;
-                        hit_n[2] = dz / len;
-                        has_wall = true;
-                    }
-                }
-                if (has_floor || has_wall) {
-                    wave2::apply_camera_collision_guard(
-                        xyz_d, double(floor_z), has_floor, has_wall ? hit_pos : nullptr,
-                        has_wall ? hit_n : nullptr, w2cam->collision_cushion,
-                        w2cam->floor_clearance);
-                }
-                wave2::CollisionCapsule caps[scene_sandbox::kMaxItems + 12]{};
-                std::size_t cap_n = 0;
-                float live_h[12][3]{};
-                const std::uint32_t live_n = weather_runtime::live_hero_origins(live_h, 12u);
-                for (std::uint32_t hi = 0; hi < live_n && cap_n < std::size(caps); ++hi) {
-                    caps[cap_n++] = {double(live_h[hi][0]), double(live_h[hi][1]),
-                                     double(live_h[hi][2]), double(live_h[hi][2]) + 84.0, 22.0};
-                }
-                SceneSandboxConfig sb{};
-                if (editor_scene_sandbox(sb)) {
-                    const std::uint32_t sn = (std::min)(sb.count, std::uint32_t(scene_sandbox::kMaxItems));
-                    for (std::uint32_t si = 0; si < sn && cap_n < std::size(caps); ++si) {
-                        const auto& it = sb.items[si];
-                        if (!it.visible() || (it.flags & scene_sandbox::kRowLight) || it.fog_volume() || it.plume())
-                            continue;
-                        const double sc = std::clamp(double(it.scale > 0.0f ? it.scale : 1.0f), 0.2, 8.0);
-                        const double h_top = it.rig() ? 84.0 * sc : 48.0 * sc;
-                        const double rad = it.rig() ? 22.0 * sc : 26.0 * sc;
-                        caps[cap_n++] = {double(it.position[0]), double(it.position[1]),
-                                         double(it.position[2]), double(it.position[2]) + h_top, rad};
-                    }
-                }
-                if (cap_n > 0)
-                    wave2::apply_camera_model_collision_guard(xyz_d, caps, cap_n, w2cam->collision_cushion);
-            }
+        if (w2cam_play) {
+            if (w2cam_play->mod_count > 0)
+                wave2::apply_camera_modifiers(*w2cam_play, phase, xyz_d, pyr);
+            if (w2cam_play->collision_guard())
+                apply_wave2_collision_guard(xyz_d, *w2cam_play);
         }
         CameraPose shaped = applied;
         for (int i = 0; i < 3; ++i) {
@@ -2844,7 +2825,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             applied = shaped;
         // Rack focus: camera -> target distance, pulled with the shot's
         // smoothing on rendered time, drives the Citadel focus distance.
-        if (cine.focus_enabled() &&
+        if (cine_on && cine.focus_enabled() &&
             cinema_anchor(cine.focus_uid, cine.focus_anchor, phase, target)) {
             const double camera[3]{applied[0], applied[1], applied[2]};
             gEffects.focus_override =

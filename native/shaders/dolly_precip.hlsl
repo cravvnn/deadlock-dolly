@@ -342,25 +342,31 @@ VSOut PrecipVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float q = rawPx / minPx;
         alpha *= isSand ? max(pow(q, 1.25), 0.14) : (q * q);
     }
-    float basePx = clamp(rawPx, minPx, styled ? 14.0 : 2.2);
+    float basePx = clamp(rawPx, minPx, styled ? 4.6 : 2.2);
     bool ember = kind == KIND_ASH && r1 > 1.0 - kindB.w;
     if (isSand) {
         basePx = min(basePx, 2.4); // fine mineral grit, never foreground tiles
     } else if (kind == KIND_ASH) {
         basePx = clamp(basePx * 0.55, 0.6, ember ? 2.0 : 3.0); // small, sharp flecks / sparks
     }
-    float focusDist = qualityInfo.z > 10.0 ? qualityInfo.z : 420.0;
-    float aperture = qualityInfo.w > 0.001 ? qualityInfo.w : 0.44;
-    // Snow only blurs right at the lens; mid / far flakes stay crisp and delicate.
-    float nearStart = kind == KIND_SNOW ? 0.45 : 0.62;
-    float farGain = kind == KIND_SNOW ? 0.15 : 2.2;
-    float nearBlur = max(0.0, (focusDist * nearStart - dist) / max(dist, 32.0)) * aperture * 13.5;
-    float farBlur = max(0.0, (dist - focusDist * 1.55) / max(dist * 1.15 + 360.0, 1.0)) * aperture * farGain;
-    float cocPx = clamp((nearBlur + farBlur) * (styled ? 1.0 : 0.12), 0.0, styled ? 18.0 : 2.2);
+    // Only apply optical DoF blur when real DoF is active; with DoF off, snow stays crisp
+    // except for a tiny gentle softness right in front of the lens (dist < 56 u).
+    float cocPx = 0.0;
+    if (qualityInfo.w > 0.001 && qualityInfo.z > 10.0) {
+        float focusDist = qualityInfo.z;
+        float aperture = qualityInfo.w;
+        float nearStart = kind == KIND_SNOW ? 0.45 : 0.62;
+        float farGain = kind == KIND_SNOW ? 0.12 : 1.8;
+        float nearBlur = max(0.0, (focusDist * nearStart - dist) / max(dist, 32.0)) * aperture * 8.0;
+        float farBlur = max(0.0, (dist - focusDist * 1.55) / max(dist * 1.15 + 360.0, 1.0)) * aperture * farGain;
+        cocPx = clamp((nearBlur + farBlur) * (styled ? 1.0 : 0.12), 0.0, styled ? 5.5 : 2.0);
+    } else if (kind == KIND_SNOW) {
+        cocPx = (1.0 - smoothstep(18.0, 56.0, dist)) * 1.6;
+    }
     if (isSand) {
-        cocPx = min(cocPx * 0.08, 1.0); // no foreground bokeh orbs
+        cocPx = min(cocPx * 0.08, 0.8); // no foreground bokeh orbs
     } else if (kind == KIND_ASH) {
-        cocPx = min(cocPx, ember ? 1.6 : 2.5);
+        cocPx = min(cocPx, ember ? 1.4 : 2.2);
     }
 
     // Physical 1 / area energy conservation so optical bokeh stays silky & translucent.
@@ -448,7 +454,12 @@ VSOut PrecipVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float2 suv = float2(ndcCurr.x * 0.5 + 0.5, 0.5 - ndcCurr.y * 0.5);
         if (all(suv >= 0.0) && all(suv <= 1.0)) {
             float3 envSample = sceneColor.SampleLevel(linearClamp, suv, 0).rgb;
-            col = lerp(col, col * (0.65 + 0.75 * envSample) + envSample * 0.18, 0.28);
+            if (kind == KIND_SNOW) {
+                // Keep snow bright and clean over dark streets/shadows; add only subtle scene tint.
+                col = lerp(col, col * (0.90 + 0.22 * envSample) + envSample * 0.06, 0.14);
+            } else {
+                col = lerp(col, col * (0.72 + 0.65 * envSample) + envSample * 0.14, 0.22);
+            }
         }
     }
     o.color = col;
@@ -572,21 +583,20 @@ float4 PrecipPS(VSOut i) : SV_Target {
         float2 rp = float2(p.x * c - p.y * s, p.x * s + p.y * c);
         float ang = dot(rp, rp) > 1e-6 ? atan2(rp.y, rp.x) : 0.0;
         if (kind == KIND_SNOW) {
-            // Soft organic feathered flake: a gently lobed round silhouette with a creamy
-            // Gaussian body and a feathered rim, never a hard-edged hexagon.
-            float organic = 1.0 + 0.13 * cos(3.0 * ang + rotZ) + 0.08 * sin(5.0 * ang - rotZ * 1.6);
-            float shapeR = basePx * 0.95 + cocPx * 0.35;
-            float d = length(rp) / max(shapeR * organic, 0.25);
-            float flake = saturate(1.12 * exp(-1.9 * d * d)) * (1.0 - smoothstep(0.95, 1.7, d));
-            // Out of focus right at the lens: a silky translucent circular lens bokeh orb.
+            // Crisp, delicate round/crystalline snowflake: clean bright core with a smooth
+            // anti-aliased edge, never a muddy blob or hollow dark-center bokeh ring.
+            float crystal = 1.0 + 0.06 * cos(6.0 * ang + rotZ) + 0.04 * sin(4.0 * ang - rotZ * 1.3);
+            float shapeR = max(basePx * 0.92 + cocPx * 0.45, 0.55);
+            float d = length(rp) / max(shapeR * crystal, 0.25);
+            float softInner = lerp(0.40, 0.05, saturate(cocPx / 4.0));
+            float flake = 1.0 - smoothstep(softInner, 1.0, d);
+            // Smooth filled lens disc only when real DoF blurs a foreground flake (no hollow ring).
             float orbR = max(basePx * 0.9 + cocPx * 0.85, 0.5);
             float bd = length(rp) / orbR;
-            float orb = (1.0 - smoothstep(0.80, 1.0, bd)) * (0.80 + 0.20 * smoothstep(0.30, 0.95, bd));
-            float bokehT = smoothstep(2.0, 9.0, cocPx);
+            float orb = (1.0 - smoothstep(0.60, 1.0, bd)) * 0.88;
+            float bokehT = smoothstep(2.2, 5.5, cocPx);
             mask = lerp(flake, orb, bokehT);
-            // Subtle natural shimmer: a soft light-catch on the flake body only.
-            float shimmer = 0.94 + 0.16 * facetCatch * exp(-2.5 * d * d);
-            facetShade = lerp(shimmer, 0.97, bokehT);
+            facetShade = lerp(0.96 + 0.10 * facetCatch, 0.98, bokehT);
         } else if (kind == KIND_SAND) {
             // Delicate organic round speck of grit.
             float organic = 1.0 + 0.16 * cos(2.0 * ang + rotZ) + 0.07 * sin(5.0 * ang - rotZ);
@@ -628,14 +638,15 @@ float4 PrecipPS(VSOut i) : SV_Target {
             coreR = max(0.35, basePx * 0.40 + cocPx * 0.30);
             sigma = max(0.50, basePx * 0.34 + cocPx * 0.40);
         } else {
-            coreR = max(0.50, basePx * 0.52 + cocPx * 0.34);
-            sigma = max(0.85, basePx * 0.46 + cocPx * 0.48);
+            // Crisp snow streak without bloated Gaussian smear.
+            coreR = max(0.40, basePx * 0.46 + cocPx * 0.22);
+            sigma = max(0.45, basePx * 0.34 + cocPx * 0.28);
         }
         float dOut = max(dist - coreR * 0.35, 0.0);
         float streakMask = exp(-(dOut * dOut) / (2.0 * sigma * sigma));
         float alongU = p.x / max(halfStreak + coreR, 1.0);
-        float shutterEnv = smoothstep(1.05, 0.28, abs(alongU));
-        streakMask *= (0.30 + 0.70 * shutterEnv);
+        float shutterEnv = smoothstep(1.05, 0.24, abs(alongU));
+        streakMask *= (0.35 + 0.65 * shutterEnv);
         float glintPeak;
         if (kind == KIND_RAIN) {
             // Higher-contrast glisten: a travelling specular glint plus a bright core line.
@@ -645,7 +656,8 @@ float4 PrecipPS(VSOut i) : SV_Target {
         } else if (ember) {
             glintPeak = 1.15 + 0.35 * exp(-(dist * dist) / (2.0 * coreR * coreR));
         } else {
-            glintPeak = 0.76 + 0.24 * cos(alongU * 2.8 + tumblePhase);
+            // Clean uniform shimmer with zero cosine dark-band striping across snow, sand, or ash.
+            glintPeak = 0.95 + 0.09 * facetCatch;
         }
         mask = lerp(mask, streakMask, motionBlend);
         facetShade = lerp(facetShade, glintPeak, motionBlend);

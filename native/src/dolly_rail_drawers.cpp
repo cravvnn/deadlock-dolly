@@ -5284,22 +5284,15 @@ void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/,
             if (ef.released && !d.measuring)
                 send_w2c(3, double(w2c.near_clip), double(fclip));
         }
-        k::VGap(8);
-        k::BeginRow(26, 8);
-        k::Label("Time domain", 82);
-        const float tw = std::floor((k::Avail() - 4.0f) * 0.5f);
-        if (k::Tab("Output time##cam-td-out", !w2c.time_domain_ticks(), tw, locked))
-            send_w2c(4, 0.0);
-        if (k::Tab("Game ticks##cam-td-tick", w2c.time_domain_ticks(), 0.0f, locked))
-            send_w2c(4, 1.0);
-        k::ItemTooltip("Output time keeps camera motion smooth across speed ramps and bullet-time freezes.");
-        k::EndRow();
     }
 
     int active_mods = 0;
-    for (std::uint32_t i = 0; i < w2c.mod_count && i < wave2::kMaxCameraMods; ++i)
-        if (w2c.mods[i].enabled && w2c.mods[i].weight > 0.0f)
+    for (std::uint32_t i = 0; i < w2c.mod_count && i < wave2::kMaxCameraMods; ++i) {
+        const auto mk = w2c.mods[i].kind;
+        if ((mk == wave2::kModHandheld || mk == wave2::kModHorizonLock) && w2c.mods[i].enabled &&
+            w2c.mods[i].weight > 0.0f)
             ++active_mods;
+    }
     char m_badge[32];
     if (active_mods > 0)
         std::snprintf(m_badge, sizeof(m_badge), "%d active", active_mods);
@@ -5313,12 +5306,10 @@ void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/,
     k::Text(m_badge, t::text_dim, k::Role::Small, 18, mbw, k::Align::Right);
     k::EndRow();
     if (d.cam_mods_open) {
-        static constexpr const char* kModLabels[5]{"Spring drag", "Handheld", "Horizon lock",
-                                                   "Orbit offset", "Math wave"};
-        static constexpr wave2::ModifierKind kModKinds[5]{
-            wave2::kModSpringDrag, wave2::kModHandheld, wave2::kModHorizonLock,
-            wave2::kModOrbitOffset, wave2::kModSafeMath};
-        for (int mi = 0; mi < 5; ++mi) {
+        static constexpr const char* kModLabels[2]{"Handheld", "Horizon lock"};
+        static constexpr wave2::ModifierKind kModKinds[2]{wave2::kModHandheld,
+                                                          wave2::kModHorizonLock};
+        for (int mi = 0; mi < 2; ++mi) {
             bool on = false;
             float wgt = 1.0f;
             for (std::uint32_t k_i = 0; k_i < w2c.mod_count && k_i < wave2::kMaxCameraMods; ++k_i) {
