@@ -5205,7 +5205,7 @@ void draw_camera_rig(RailDesignState& d, const EditorSnapshot& snap, bool locked
 }
 
 // Wave 2 Camera Guard, Clip Planes, Time Domain, Spline Drag, Modifier Stack &
-// Multi-Cam Cut Attach (XG-L3-04, XG-L1-01, XG-L1-02, XG-L3-01, L1-08).
+// Multi-Cam Cut Attach (XG-L3-04, XG-L1-02, XG-L3-01, L1-08).
 void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/, bool locked) {
     const auto w2c_ptr = editor_wave2_camera();
     const wave2::CameraExt w2c = w2c_ptr ? *w2c_ptr : wave2::CameraExt{};
@@ -5226,8 +5226,6 @@ void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/,
         std::snprintf(g_badge, sizeof(g_badge), "Guard %.0f u", double(w2c.collision_cushion));
     else if (w2c.clip_override())
         std::snprintf(g_badge, sizeof(g_badge), "Near %.0f u", double(w2c.near_clip));
-    else if (w2c.time_domain_ticks())
-        std::snprintf(g_badge, sizeof(g_badge), "Game ticks");
     else
         std::snprintf(g_badge, sizeof(g_badge), "Off");
     k::VGap(10);

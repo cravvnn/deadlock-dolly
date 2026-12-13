@@ -6605,7 +6605,7 @@ def _dispatch_hero_take(app, event, publish):
 
 def _dispatch_wave2_action(app, action, event, bridge, publish):
     """Handle Wave 2 in-game actions (IDs 251..256): God Rays/Viewfinder, Camera
-    Guard/Clip/TimeDomain/Modifiers, 3D Spline Node Drag, ReShade Shader Curves,
+    Guard/Clip/Modifiers, 3D Spline Node Drag, ReShade Shader Curves,
     Multi-Cam Cut Attach, and Pose Library v2 partial-mask apply/save."""
     from . import pose_library, wave2_wire
 
@@ -6653,10 +6653,6 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
         elif op == 3:
             cfg["near_clip"] = max(1.0, min(128.0, float(pose[1])))
             cfg["far_clip"] = max(512.0, min(65536.0, float(pose[2])))
-        elif op == 4:
-            cfg["time_domain"] = "game_ticks" if pose[1] >= 0.5 else "output_time"
-            if hasattr(app, "project") and app.project is not None:
-                setattr(app.project, "camera_time_domain", cfg["time_domain"])
         elif op == 5:
             cfg["spline_drag"] = bool(pose[1] >= 0.5)
         elif op == 6:

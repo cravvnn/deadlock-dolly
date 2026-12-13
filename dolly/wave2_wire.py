@@ -6,7 +6,7 @@ tail of the 16 KiB FX filter page (``2,296,192 .. 2,297,744``), so
 unchanged:
 
 * ``DLYPFX02`` (64 B @ 2,296,192): L3-16 God Rays + L3-04 Focus Peaking / Zebras
-* ``DLYCAM02`` (256 B @ 2,296,256): XG-L3-04 Collision/Clip + XG-L1-01 Time Domain + XG-L3-01 Modifiers
+* ``DLYCAM02`` (256 B @ 2,296,256): XG-L3-04 Collision/Clip + XG-L3-01 Modifiers
 * ``DLYSHC01`` (768 B @ 2,296,512): XG-L3-03 ReShade Shader Uniform Curves
 * ``DLYCUT02`` (464 B @ 2,297,280): L1-08 Attach-Camera Metadata per ShotCamera
 """
@@ -126,14 +126,14 @@ def unpack_post_fx_ext(raw: bytes) -> dict[str, Any]:
     }
 
 
-# ---- 2. DLYCAM02 (XG-L3-04 + XG-L1-01 + XG-L3-01) ---------------------------
+# ---- 2. DLYCAM02 (XG-L3-04 + XG-L3-01) -------------------------------------
 CAMERA_EXT_MAGIC = b"DLYCAM02"
 CAMERA_EXT_ABI = 1
 CAM2_COLLISION_GUARD = 1 << 0
 CAM2_CLIP_OVERRIDE = 1 << 1
-CAM2_TIME_DOMAIN_TICKS = 1 << 2
+# Bit 2 reserved.
 CAM2_SPLINE_DRAG = 1 << 3
-CAM2_FLAG_MASK = 0xF
+CAM2_FLAG_MASK = CAM2_COLLISION_GUARD | CAM2_CLIP_OVERRIDE | CAM2_SPLINE_DRAG
 MAX_CAMERA_MODS = 5
 
 MOD_KINDS = {
@@ -157,7 +157,6 @@ def default_camera_ext() -> dict[str, Any]:
     return {
         "collision_guard": False,
         "clip_override": False,
-        "time_domain": "output_time",  # "output_time" | "game_ticks"
         "spline_drag": True,
         "collision_cushion": 18.0,
         "floor_clearance": 12.0,
@@ -176,8 +175,6 @@ def pack_camera_ext(settings: Mapping[str, Any] | None = None, *, sequence: int 
         flags |= CAM2_COLLISION_GUARD
     if s.get("clip_override"):
         flags |= CAM2_CLIP_OVERRIDE
-    if str(s.get("time_domain", "output_time")) == "game_ticks":
-        flags |= CAM2_TIME_DOMAIN_TICKS
     if s.get("spline_drag", True):
         flags |= CAM2_SPLINE_DRAG
     mods = list(s.get("modifiers") or ())[:MAX_CAMERA_MODS]
@@ -245,7 +242,6 @@ def unpack_camera_ext(raw: bytes) -> dict[str, Any]:
         "sequence": hdr[1],
         "collision_guard": bool(flags & CAM2_COLLISION_GUARD),
         "clip_override": bool(flags & CAM2_CLIP_OVERRIDE),
-        "time_domain": "game_ticks" if (flags & CAM2_TIME_DOMAIN_TICKS) else "output_time",
         "spline_drag": bool(flags & CAM2_SPLINE_DRAG),
         "collision_cushion": hdr[5],
         "floor_clearance": hdr[6],
@@ -447,18 +443,6 @@ def apply_camera_model_collision_guard_py(
     return p, adjusted
 
 
-def map_camera_eval_time(
-    output_time_s: float,
-    *,
-    time_domain: str = "output_time",
-    game_time_s: float | None = None,
-    duration_s: float = 10.0,
-) -> float:
-    """Resolve camera evaluation time under Output Seconds vs Game Ticks (XG-L1-01)."""
-    t = float(game_time_s) if (time_domain == "game_ticks" and game_time_s is not None) else float(output_time_s)
-    return max(0.0, min(max(0.0, float(duration_s)), t))
-
-
 # ---- 3. DLYSHC01 (XG-L3-03 ReShade Shader Uniform Curves) -------------------
 SHADER_CURVES_MAGIC = b"DLYSHC01"
 SHADER_CURVES_ABI = 1
@@ -648,7 +632,7 @@ def evaluate_cut_attach_world_pose(
 
 __all__ = [
     "CAMERA_EXT_ABI", "CAMERA_EXT_BYTES", "CAMERA_EXT_MAGIC", "CAMERA_EXT_OFFSET",
-    "CAM2_CLIP_OVERRIDE", "CAM2_COLLISION_GUARD", "CAM2_SPLINE_DRAG", "CAM2_TIME_DOMAIN_TICKS",
+    "CAM2_CLIP_OVERRIDE", "CAM2_COLLISION_GUARD", "CAM2_SPLINE_DRAG",
     "CUT_ATTACH_ABI", "CUT_ATTACH_BYTES", "CUT_ATTACH_MAGIC", "CUT_ATTACH_OFFSET", "CUT_ATTACH_ROLES",
     "MAX_CAMERA_MODS", "MAX_CUT_ATTACH_SLOTS", "MAX_SHADER_CURVES", "MAX_SHADER_CURVE_KEYS",
     "MOD_KINDS", "MOD_KIND_NAMES", "PEAKING_COLORS",
@@ -657,7 +641,7 @@ __all__ = [
     "SHADER_CURVES_ABI", "SHADER_CURVES_BYTES", "SHADER_CURVES_MAGIC", "SHADER_CURVES_OFFSET",
     "apply_camera_collision_guard_py", "apply_camera_modifiers_py", "default_camera_ext",
     "default_post_fx_ext", "eval_safe_math_expression", "evaluate_cut_attach_world_pose",
-    "evaluate_shader_curve_py", "map_camera_eval_time",
+    "evaluate_shader_curve_py",
     "pack_camera_ext", "pack_cut_attach", "pack_post_fx_ext", "pack_shader_curves",
     "unpack_camera_ext", "unpack_cut_attach", "unpack_post_fx_ext", "unpack_shader_curves",
 ]

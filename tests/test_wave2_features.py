@@ -103,7 +103,6 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         cfg = {
             "collision_guard": True,
             "clip_override": True,
-            "time_domain": "game_ticks",
             "spline_drag": True,
             "collision_cushion": 24.0,
             "floor_clearance": 16.0,
@@ -119,7 +118,6 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         out = wave2_wire.unpack_camera_ext(raw)
         self.assertTrue(out["collision_guard"])
         self.assertTrue(out["clip_override"])
-        self.assertEqual(out["time_domain"], "game_ticks")
         self.assertAlmostEqual(out["near_clip"], 1.0, places=4)
         self.assertEqual(len(out["modifiers"]), 2)
         self.assertEqual(out["modifiers"][0]["kind"], "spring_drag")
@@ -212,18 +210,18 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         self.assertAlmostEqual(mpos[1], 10.0, places=4)
         self.assertAlmostEqual(mpos[2], 55.0, places=4)
 
-    def test_camera_export_track_json_includes_cut_attach_and_time_domain(self):
+    def test_camera_export_track_json_includes_cut_attach(self):
         proj = path_mod.Project()
         proj.keyframes = [
             path_mod.Keyframe(0.0, 0.0, 0.0, 64.0, 0.0, 0.0, 0.0),
             path_mod.Keyframe(1.0, 100.0, 0.0, 64.0, 0.0, 0.0, 0.0),
         ]
-        proj.wave2_camera = {"time_domain": "output_time", "modifiers": []}
+        proj.wave2_camera = {"modifiers": []}
         proj.cut_attach = {0: {"enabled": True, "role_id": 1, "point": 1}}
         with tempfile.TemporaryDirectory() as tmp:
             out_path = Path(tmp) / "shot.camera-track.json"
             payload = camera_export.export_camera_track_json(proj, out_path, 30.0)
-            self.assertEqual(payload["time_domain"], "output_seconds")
+            self.assertNotIn("time_domain", payload)
             self.assertIn("0", payload["cut_attach"])
             loaded = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual(loaded["cut_attach"]["0"]["role_id"], 1)

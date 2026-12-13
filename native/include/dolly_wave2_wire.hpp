@@ -7,7 +7,7 @@
 // offset stay completely unchanged:
 //
 //   DLYPFX02  2,296,192 .. 2,296,256  ( 64 B)  L3-16 God Rays + L3-04 Peaking/Zebras
-//   DLYCAM02  2,296,256 .. 2,296,512  (256 B)  XG-L3-04 Collision/Clip + XG-L1-01 Time Domain + XG-L3-01 Modifiers
+//   DLYCAM02  2,296,256 .. 2,296,512  (256 B)  XG-L3-04 Collision/Clip + XG-L3-01 Modifiers
 //   DLYSHC01  2,296,512 .. 2,297,280  (768 B)  XG-L3-03 ReShade Shader Uniform Curves
 //   DLYCUT02  2,297,280 .. 2,297,744  (464 B)  L1-08 Attach-Camera Metadata per ShotCamera
 //
@@ -135,15 +135,15 @@ inline PostFxExtWire encode_post_fx_ext(const PostFxExt& s, std::uint32_t seq = 
 }
 
 // ============================================================================
-// 2. DLYCAM02: XG-L3-04 Collision & Clip + XG-L1-01 Time Domain + XG-L3-01 Modifiers (256 B)
+// 2. DLYCAM02: XG-L3-04 Collision & Clip + XG-L3-01 Modifiers (256 B)
 // ============================================================================
 inline constexpr char kCameraExtMagic[8] = {'D', 'L', 'Y', 'C', 'A', 'M', '0', '2'};
 inline constexpr std::uint32_t kCameraExtAbi = 1;
 inline constexpr std::uint32_t kCam2CollisionGuard = 1u << 0;
 inline constexpr std::uint32_t kCam2ClipOverride = 1u << 1;
-inline constexpr std::uint32_t kCam2TimeDomainTicks = 1u << 2; // 0 Output seconds, 1 Game ticks
+// Bit 2 reserved.
 inline constexpr std::uint32_t kCam2SplineDrag = 1u << 3;
-inline constexpr std::uint32_t kCam2FlagMask = 0xFu;
+inline constexpr std::uint32_t kCam2FlagMask = kCam2CollisionGuard | kCam2ClipOverride | kCam2SplineDrag;
 
 inline constexpr std::size_t kMaxCameraMods = 5;
 enum ModifierKind : std::uint32_t {
@@ -204,7 +204,6 @@ struct CameraExt {
 
     bool collision_guard() const noexcept { return (flags & kCam2CollisionGuard) != 0; }
     bool clip_override() const noexcept { return (flags & kCam2ClipOverride) != 0; }
-    bool time_domain_ticks() const noexcept { return (flags & kCam2TimeDomainTicks) != 0; }
     bool spline_drag() const noexcept { return (flags & kCam2SplineDrag) != 0; }
 };
 

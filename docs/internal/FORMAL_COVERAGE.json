@@ -619,7 +619,7 @@
     },
     {
       "path": "dolly/camera_export.py",
-      "sha256": "1e9249821580a24cffb4fccc87c43981904c17da189c41de0b3a16db5f93c8f9",
+      "sha256": "dbaec8cd6bd87b8c010c94df075d1412df83beedd2d1daede04c03f433d7102f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2409,7 +2409,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "24aff5c1259dc56fe85472b925545986e5edfe04745cc73e281db5e8117f140e",
+      "sha256": "2992a56f1df8ef8686c20af9f1013167dcc9b4c571db74e6b57cd088c6552ac8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -9686,7 +9686,7 @@
     },
     {
       "path": "dolly/wave2_wire.py",
-      "sha256": "d55fd3abc5a7185bacd59a519b3248cd40acaf7c406d5bb36b762d29fba0f167",
+      "sha256": "38660468618bf53e5508b83e624c13fb4484297f788143b4b88d92b6fde503e0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "no independent lifecycle",
@@ -12337,7 +12337,7 @@
     },
     {
       "path": "native/include/dolly_wave2_wire.hpp",
-      "sha256": "d3f1c7f1b2c11511b0b7086a4fb163f1497554adb29264aad20cc282eb9bb23b",
+      "sha256": "f617df20b507f9bfbd2901aeea523bc1468a440e750c3ba02bfa25dd5c3658a1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15906,7 +15906,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "ecdee1837c84991017897eb8291a92313f9a235fcc706b7e4b4e4149a6702c70",
+      "sha256": "d202e9853b4c02e4176eaf56721e8f338aec728cf7c4b1e78172321071162818",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -19603,7 +19603,7 @@
       "instances": [
         "ExportCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "1e9249821580a24cffb4fccc87c43981904c17da189c41de0b3a16db5f93c8f9"
+      "owner_utf8_lf_sha256": "dbaec8cd6bd87b8c010c94df075d1412df83beedd2d1daede04c03f433d7102f"
     },
     "dolly/FollowLens.tla": {
       "path": "dolly/follow_camera.py",

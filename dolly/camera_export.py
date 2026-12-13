@@ -173,16 +173,12 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
     shaped = settings.look_at_enabled or settings.shake_enabled
     w2_cam = getattr(project, "wave2_camera", None)
     w2_mods = list(w2_cam.get("modifiers", ())) if isinstance(w2_cam, dict) else []
-    use_output_time = isinstance(w2_cam, dict) and (
-        w2_cam.get("time_domain", "output_time") != "game_ticks"
-        and not w2_cam.get("time_domain_ticks", False)
-    )
     offset = _center_offset(shutter_plan, fps)
 
     for index in range(count):
         time = index / fps
         phase = _frame_phase(time, offset, speed, speed_map)
-        eval_t = (time + offset) if (use_output_time and w2_cam is not None) else phase
+        eval_t = phase
         lens_scale = lens.evaluate(eval_t) if lens is not None else DEFAULT_LENS
         xyz = tuple(channel.evaluate(eval_t) for channel in position)
         pitch_yaw_roll = tuple(channel.evaluate(eval_t) for channel in angles)
@@ -997,8 +993,7 @@ def export_camera_track_json(
     """Export an offline ``.camera-track.json`` file including Wave 2 metadata.
 
     Preserves standard ``deadlock-dolly-camera-track`` v2 fields alongside
-    backward-compatible ``cut_attach`` (L1-08 / ``DLYCUT02``) and
-    ``time_domain`` (XG-L1-01 / ``DLYCAM02``) metadata blocks.
+    backward-compatible ``cut_attach`` (L1-08 / ``DLYCUT02``) metadata.
     """
     take = sample_camera(project, fps, speed, video_frames)
     w, h = width, height or comp_size(project.standard_aspect, width)[1]
@@ -1018,7 +1013,6 @@ def export_camera_track_json(
         ]
         for f in take.frames
     ]
-    w2_cam = getattr(project, "wave2_camera", None)
     w2_cut_attach = getattr(project, "cut_attach", None) or getattr(project, "wave2_cut_attach", None)
     payload: dict = {
         "format": "deadlock-dolly-camera-track",
@@ -1033,12 +1027,6 @@ def export_camera_track_json(
         "frames_written": len(rows),
         "fields": list(CAMERA_FIELDS_V2),
         "frames": rows,
-        "time_domain": (
-            "game_ticks"
-            if isinstance(w2_cam, dict)
-            and (w2_cam.get("time_domain") == "game_ticks" or w2_cam.get("time_domain_ticks"))
-            else "output_seconds"
-        ),
     }
     if take.cuts:
         payload["cuts"] = [[frame, name] for frame, name in take.cuts]
