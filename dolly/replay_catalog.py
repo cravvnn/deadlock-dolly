@@ -21,6 +21,7 @@ import re
 import sqlite3
 import subprocess
 import threading
+import time
 from typing import Any
 
 from . import replay_events
@@ -134,6 +135,7 @@ class BatchIndexSummary:
     skipped: int
     failed: int
     results: tuple[IndexResult, ...]
+    cancelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -421,8 +423,13 @@ def _parse_events_document(raw_bytes: bytes, demo_path: Path, *, source: str) ->
     )
 
 
-def _run_native_indexer(demo_path: Path, indexer_path: Path | None) -> _ParsedDemoPayload | None:
-    """Run ``DollyReplayIndex.exe`` when available; return None on fallback."""
+def _run_native_indexer(
+    demo_path: Path,
+    indexer_path: Path | None,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> _ParsedDemoPayload | None:
+    """Run ``DollyReplayIndex.exe`` when available; return None on fallback or cancel."""
     helper = indexer_path
     if helper is None:
         try:
@@ -436,21 +443,69 @@ def _run_native_indexer(demo_path: Path, indexer_path: Path | None) -> _ParsedDe
         return None
 
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    try:
-        proc = subprocess.run(
-            [str(helper), str(demo_path)],
-            capture_output=True,
-            timeout=60,
-            creationflags=flags,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        LOG.debug("DollyReplayIndex failed on %s; falling back to metadata-only: %s", demo_path, exc)
-        return None
+    if cancel_event is None:
+        try:
+            proc = subprocess.run(
+                [str(helper), str(demo_path)],
+                capture_output=True,
+                timeout=60,
+                creationflags=flags,
+            )
+            returncode, stdout = proc.returncode, proc.stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            LOG.debug("DollyReplayIndex failed on %s; falling back to metadata-only: %s", demo_path, exc)
+            return None
+    else:
+        if cancel_event.is_set():
+            return None
+        try:
+            popen = subprocess.Popen(
+                [str(helper), str(demo_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=flags,
+            )
+        except OSError as exc:
+            LOG.debug("DollyReplayIndex could not start on %s: %s", demo_path, exc)
+            return None
+        deadline = time.monotonic() + 60.0
+        stdout = b""
+        try:
+            while True:
+                if cancel_event.is_set():
+                    popen.kill()
+                    try:
+                        popen.communicate(timeout=2.0)
+                    except subprocess.SubprocessError:
+                        pass
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    popen.kill()
+                    try:
+                        popen.communicate(timeout=2.0)
+                    except subprocess.SubprocessError:
+                        pass
+                    LOG.debug("DollyReplayIndex timed out on %s; falling back to metadata-only", demo_path)
+                    return None
+                try:
+                    stdout, _stderr = popen.communicate(timeout=min(0.25, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            returncode = popen.returncode
+        except (OSError, subprocess.SubprocessError) as exc:
+            try:
+                popen.kill()
+            except OSError:
+                pass
+            LOG.debug("DollyReplayIndex failed on %s; falling back to metadata-only: %s", demo_path, exc)
+            return None
 
-    if proc.returncode != 0 or not proc.stdout or len(proc.stdout) > MAX_INDEXER_STDOUT_BYTES:
+    if returncode != 0 or not stdout or len(stdout) > MAX_INDEXER_STDOUT_BYTES:
         return None
     try:
-        return _parse_events_document(proc.stdout, demo_path, source="indexer")
+        return _parse_events_document(stdout, demo_path, source="indexer")
     except (ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
         LOG.debug("DollyReplayIndex output invalid for %s; falling back to metadata-only: %s", demo_path, exc)
         return None
@@ -461,6 +516,7 @@ def _extract_demo_payload(
     *,
     use_indexer: bool = True,
     indexer_path: Path | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> _ParsedDemoPayload:
     """Extract replay metadata and events: cached JSON -> native indexer -> metadata fallback."""
     # Tier 1: cached .dolly-events.json sidecar beside the demo.
@@ -473,7 +529,7 @@ def _extract_demo_payload(
 
     # Tier 2: native DollyReplayIndex.exe if present and enabled.
     if use_indexer:
-        indexed = _run_native_indexer(demo_path, indexer_path)
+        indexed = _run_native_indexer(demo_path, indexer_path, cancel_event=cancel_event)
         if indexed is not None:
             return indexed
 
@@ -618,6 +674,7 @@ class ReplayCatalog:
         force: bool = False,
         use_indexer: bool = True,
         indexer_path: str | Path | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> IndexResult:
         """Index one ``.dem`` file, skipping already-indexed SHA-256 hashes unless ``force=True``."""
         resolved = Path(demo_path).expanduser().resolve()
@@ -659,7 +716,20 @@ class ReplayCatalog:
 
         # Parse cached events, native indexer output, or metadata fallback outside the DB lock.
         helper = Path(indexer_path).expanduser().resolve() if indexer_path is not None else None
-        payload = _extract_demo_payload(resolved, use_indexer=use_indexer, indexer_path=helper)
+        payload = _extract_demo_payload(
+            resolved,
+            use_indexer=use_indexer,
+            indexer_path=helper,
+            cancel_event=cancel_event,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            return IndexResult(
+                demo_path=str(resolved),
+                sha256=sha256,
+                status="skipped",
+                event_source="none",
+                error="cancelled",
+            )
         indexed_utc = _now_utc()
 
         # Upsert demo, roster, and moments atomically in one transaction.
@@ -745,6 +815,7 @@ class ReplayCatalog:
         use_indexer: bool = True,
         indexer_path: str | Path | None = None,
         progress_callback: Callable[[int, int, IndexResult], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> BatchIndexSummary:
         """Batch-index every ``.dem`` replay in ``folder`` (skipping stream stubs)."""
         root = Path(folder).expanduser().resolve()
@@ -763,15 +834,20 @@ class ReplayCatalog:
         indexed = 0
         skipped = 0
         failed = 0
+        cancelled = False
         total = len(candidates)
 
         for done, demo_file in enumerate(candidates, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
             try:
                 res = self.index_demo(
                     demo_file,
                     force=force,
                     use_indexer=use_indexer,
                     indexer_path=indexer_path,
+                    cancel_event=cancel_event,
                 )
             except Exception as exc:
                 res = IndexResult(
@@ -781,6 +857,9 @@ class ReplayCatalog:
                     event_source="none",
                     error=str(exc) or exc.__class__.__name__,
                 )
+            if cancel_event is not None and cancel_event.is_set() and res.error == "cancelled":
+                cancelled = True
+                break
             results.append(res)
             if res.status == "indexed":
                 indexed += 1
@@ -796,6 +875,7 @@ class ReplayCatalog:
             skipped=skipped,
             failed=failed,
             results=tuple(results),
+            cancelled=cancelled,
         )
 
     def search_moments(

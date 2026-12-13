@@ -1457,6 +1457,22 @@ class DollyApp:
         stage = getattr(self, "stage", None)
         if stage is not None:
             stage.show_page(selected)
+        if selected == str(getattr(self, "tools_tab", "")):
+            tools_page = getattr(self, "tools_page", None)
+            if tools_page is not None:
+                try:
+                    tools_page.layout_now()
+                except tk.TclError:
+                    pass
+            tools_view = getattr(self, "tools_view", None)
+            if tools_view is not None and not getattr(self, "_replay_index_running", False):
+                try:
+                    if not getattr(self, "_tools_catalog_loaded", False):
+                        self._tools_catalog_loaded = True
+                        tools_view.refresh_moments()
+                    tools_view.refresh_history()
+                except Exception:
+                    pass
         # Direct notebook.select() callers land here. The window is sized once Tk has
         # applied any geometry that is still pending, so the size read is the real one.
         self._host_timeline(selected)
@@ -1477,15 +1493,102 @@ class DollyApp:
         from . import render_history, replay_catalog
         from .ui import studio_tools_page
 
+        self._replay_index_cancel: threading.Event | None = None
+        self._replay_index_running = False
+        self._tools_catalog_loaded = False
+
+        def _post_ui(fn):
+            try:
+                if self.root.winfo_exists():
+                    self.root.after(0, fn)
+            except tk.TclError:
+                pass
+
         def _index_folder():
-            folder = filedialog.askdirectory(title="Select replay folder to index into Replay Catalog")
+            if self._replay_index_running:
+                cancel_ev = self._replay_index_cancel
+                if cancel_ev is not None:
+                    cancel_ev.set()
+                tools_view = getattr(self, "tools_view", None)
+                if tools_view is not None:
+                    tools_view.set_indexing(True, "Cancelling replay indexing…")
+                self.status_text.set("Cancelling replay indexing…")
+                return
+
+            initial_dir = ""
+            try:
+                raw_dir = str(self.replay_folder.get() or "").strip()
+                if raw_dir and Path(raw_dir).is_dir():
+                    initial_dir = raw_dir
+            except Exception:
+                initial_dir = ""
+
+            folder = filedialog.askdirectory(
+                title="Select replay folder to index into Replay Catalog",
+                initialdir=initial_dir or None,
+                parent=self.root,
+            )
             if not folder:
                 return
-            with replay_catalog.ReplayCatalog() as cat:
-                summary = cat.index_folder(Path(folder))
-            self.status_text.set(
-                f"Indexed {summary.indexed} new / {summary.skipped} cached replay(s) into Replay Catalog."
-            )
+
+            folder_path = Path(folder)
+            cancel_ev = threading.Event()
+            self._replay_index_cancel = cancel_ev
+            self._replay_index_running = True
+            tools_view = getattr(self, "tools_view", None)
+            if tools_view is not None:
+                tools_view.set_indexing(True, f"Scanning {folder_path.name}…")
+            self.status_text.set(f"Indexing replays in {folder_path.name}…")
+
+            def _worker():
+                def _on_progress(done: int, total: int, res):
+                    name = Path(str(res.demo_path)).name
+                    msg = f"Indexing {done} / {total} · {name}…"
+                    def _apply_progress():
+                        if not self._replay_index_running:
+                            return
+                        tv = getattr(self, "tools_view", None)
+                        if tv is not None:
+                            tv.set_indexing(True, msg)
+                        self.status_text.set(msg)
+                    _post_ui(_apply_progress)
+
+                try:
+                    with replay_catalog.ReplayCatalog() as cat:
+                        summary = cat.index_folder(
+                            folder_path,
+                            progress_callback=_on_progress,
+                            cancel_event=cancel_ev,
+                        )
+                except Exception as exc:
+                    err = str(exc) or exc.__class__.__name__
+                    def _apply_error():
+                        self._replay_index_running = False
+                        self._replay_index_cancel = None
+                        tv = getattr(self, "tools_view", None)
+                        if tv is not None:
+                            tv.set_indexing(False, f"Indexing failed: {err}")
+                        self.status_text.set(f"Replay Catalog indexing failed: {err}")
+                    _post_ui(_apply_error)
+                    return
+
+                def _apply_done():
+                    self._replay_index_running = False
+                    self._replay_index_cancel = None
+                    self._tools_catalog_loaded = True
+                    parts = [f"{summary.indexed} new", f"{summary.skipped} cached"]
+                    if summary.failed:
+                        parts.append(f"{summary.failed} failed")
+                    prefix = "Indexing cancelled" if summary.cancelled else "Indexed"
+                    done_msg = f"{prefix}: {' · '.join(parts)}."
+                    tv = getattr(self, "tools_view", None)
+                    if tv is not None:
+                        tv.set_indexing(False)
+                        tv.refresh_moments(status_override=done_msg)
+                    self.status_text.set(f"Replay Catalog: {done_msg}")
+                _post_ui(_apply_done)
+
+            threading.Thread(target=_worker, name="dolly-replay-index", daemon=True).start()
 
         def _search(query: str, hero: str) -> list[dict]:
             with replay_catalog.ReplayCatalog() as cat:
@@ -1497,6 +1600,7 @@ class DollyApp:
                     "kind": h.kind,
                     "tick": h.tick,
                     "label": h.label,
+                    "match_id": h.match_id,
                 }
                 for h in hits
             ]
@@ -9201,6 +9305,9 @@ class DollyApp:
         self.log_dialog.withdraw()
 
     def _on_close(self, discard_confirmed=False):
+        cancel_index = getattr(self, "_replay_index_cancel", None)
+        if cancel_index is not None:
+            cancel_index.set()
         collab_win = getattr(self, "_stage_collab_window", None)
         if collab_win is not None:
             try:

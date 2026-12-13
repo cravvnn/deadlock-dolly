@@ -402,9 +402,10 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         self.assertLessEqual(menu_block.count("file_menu.add_command("), 10)
         self.assertIn('("Tools", "tools", self.tools_tab)', gui_src)
 
-        # Instantiate StudioToolsPage in a hidden Tk root and verify all 3 segmented modes & details.
+        # Instantiate StudioToolsPage in a hidden Tk root and verify Kara layout & all 3 modes.
         root = tk.Tk()
         root.withdraw()
+        root.geometry("1020x800")
         try:
             noop = lambda *_a, **_kw: None
             actions = studio_tools_page.ToolsActions(
@@ -423,28 +424,76 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
                 settle_hero_ragdoll=noop,
                 open_stage_collab=noop,
                 load_render_history=lambda: [
-                    {"output_path": "out/haze_edit.mp4", "fps": 60, "codec": "h264_nvenc", "resolution": "1920x1080"},
+                    {"output_path": "out/haze_edit.mp4", "fps": 60, "codec": "h264_nvenc", "width": 1920, "height": 1080},
                 ],
                 recall_render_take=noop,
                 reveal_render_take=noop,
             )
             page = studio_tools_page.StudioToolsPage(root, actions)
+            root.update_idletasks()
+            page.page.layout_now()
             self.assertEqual(page.mode(), studio_tools_page.MODE_CATALOG)
             page.refresh_moments()
             page.refresh_history()
-            self.assertEqual(page.moment_list.size(), 1)
-            self.assertEqual(page.history_list.size(), 1)
-            self.assertIn("Haze", page.moment_list.get(0))
+            self.assertEqual(len(page.moment_tree.get_children()), 1)
+            self.assertEqual(len(page.history_tree.get_children()), 1)
+            self.assertEqual(page.moment_tree.item("0", "values")[1], "Haze")
             self.assertIn("match_101.dem", page.moment_sel_demo.get())
-            self.assertIn("haze_edit.mp4", page.history_list.get(0))
+            self.assertEqual(page.moment_sel_hero.get(), "Haze")
+            self.assertEqual(page.history_tree.item("0", "values")[0], "haze_edit.mp4")
+
+            # Verify non-blocking indexing status/cancel toggle without changing layout.
+            page.set_indexing(True, "Indexing 1 / 4 · match_101.dem…")
+            self.assertEqual(page.index_folder_button.cget("text"), "Cancel Index")
+            self.assertIn("Indexing 1 / 4", page.moment_status.get())
+            page.set_indexing(False, "Indexed: 4 new · 0 cached.")
+            self.assertEqual(page.index_folder_button.cget("text"), "Index Folder…")
+
+            # Natural two-column hugging: side cards stay compact instead of stretching to 450 px.
+            page.page.layout_now()
+            m_rect = page.moment_detail_card.rect
+            self.assertIsNotNone(m_rect)
+            self.assertLess(m_rect[3] - m_rect[1], 320)
 
             page.set_mode(studio_tools_page.MODE_STAGE)
+            page.page.layout_now()
             self.assertEqual(page.mode(), studio_tools_page.MODE_STAGE)
+            side_widths = {b.winfo_reqwidth() for b in page.side_action_buttons}
+            self.assertEqual(len(side_widths), 1)
+            main_widths = {b.winfo_reqwidth() for b in page.stage_action_buttons}
+            self.assertEqual(len(main_widths), 1)
+
             page.set_mode(studio_tools_page.MODE_HISTORY)
+            page.page.layout_now()
             self.assertEqual(page.mode(), studio_tools_page.MODE_HISTORY)
             self.assertIn("haze_edit.mp4", page.history_sel_file.get())
+            h_rect = page.history_detail_card.rect
+            self.assertIsNotNone(h_rect)
+            self.assertLess(h_rect[3] - h_rect[1], 320)
         finally:
             root.destroy()
+
+    def test_replay_catalog_index_folder_cancel(self):
+        import tempfile, threading
+        from dolly import replay_catalog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for idx in range(4):
+                (root / f"match_{idx}.dem").write_bytes(f"demo-{idx}".encode("ascii"))
+            cancel = threading.Event()
+            seen = []
+
+            def _progress(done, total, res):
+                seen.append((done, total, res.status))
+                if done >= 1:
+                    cancel.set()
+
+            with replay_catalog.ReplayCatalog(root / "catalog.db") as cat:
+                summary = cat.index_folder(root, use_indexer=False, progress_callback=_progress, cancel_event=cancel)
+            self.assertTrue(summary.cancelled)
+            self.assertEqual(summary.indexed, 1)
+            self.assertEqual(len(seen), 1)
 
 
 if __name__ == "__main__":
