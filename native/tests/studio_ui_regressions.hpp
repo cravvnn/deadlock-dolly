@@ -871,6 +871,172 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
         settle(4);
     }
 
+    // 10. Real Unified Studio Stage proof captures for all overnight wired features
+    //     (upper mini-bar over Anim dock, Library -> Lights -> Fog volume, Right Inspector
+    //     for Fog Volume, Constraints & Hand-Off, Rig Hero Take & Ragdoll Settle, and
+    //     upward Camera -> Guides -> Camera Rig).
+    if (std::strcmp(tag, "1080p") == 0) {
+        const auto saved_cons = dolly::stage_constraints_stub;
+        const auto saved_sb_local = dolly::scene_sandbox_stub;
+        auto activate_in = [&](const char* win_part, const char* label) {
+            auto* w = find(win_part);
+            if (!w)
+                return std::vector<ObservedAction>{};
+            const std::size_t before = observed_actions.size();
+            ctx->NavNextActivateId = w->GetID(label);
+            frame();
+            frame();
+            return std::vector<ObservedAction>(observed_actions.begin() + std::ptrdiff_t(before),
+                                               observed_actions.end());
+        };
+        auto find_act = [](const std::vector<ObservedAction>& acts,
+                           dolly::EditorAction kind) -> const ObservedAction* {
+            for (const auto& a : acts)
+                if (a.action == kind)
+                    return &a;
+            return nullptr;
+        };
+
+        // Add an Alley Fog volume + one active Parent constraint (Crate -> Haze Hand R).
+        auto ext = sb;
+        dolly::SceneSandboxItem fog_item{};
+        fog_item.uid = 109;
+        fog_item.library_index = ss::kFogVolumeIndex;
+        fog_item.light_type = ss::kWireOmni;
+        fog_item.flags = ss::kRowVisible | ss::kRowFogVolume;
+        fog_item.position[0] = 280.0f;
+        fog_item.position[1] = 20.0f;
+        fog_item.position[2] = 72.0f;
+        fog_item.scale = 1.0f;
+        fog_item.color[0] = 0.68f;
+        fog_item.color[1] = 0.78f;
+        fog_item.color[2] = 0.90f;
+        fog_item.intensity = 0.85f;
+        fog_item.radius = 256.0f;
+        fog_item.inner_cone = 1.0f;
+        fog_item.outer_cone = 0.5f;
+        fog_item.softness = 0.35f;
+        fog_item.fog_height_falloff = 0.25f;
+        std::snprintf(fog_item.name, sizeof(fog_item.name), "Alley Fog");
+        const unsigned fog_idx = ext.count;
+        if (fog_idx < ss::kMaxItems) {
+            ext.items[fog_idx] = fog_item;
+            ext.count = fog_idx + 1;
+            ext.sequence += 2;
+        }
+        sb = ext;
+        auto cons_cfg = std::make_shared<dolly::stage_constraints::Config>();
+        cons_cfg->sequence = 2;
+        cons_cfg->constraint_count = 1;
+        auto& c0 = cons_cfg->constraints[0];
+        c0.id = 1;
+        c0.slave_uid = sb.items[0].uid;
+        c0.target_uid = sb.items[1].uid;
+        c0.kind = dolly::stage_constraints::Kind::Parent;
+        c0.target_anchor = dolly::stage_constraints::Anchor::HandR;
+        c0.maintain_offset = true;
+        c0.muted = false;
+        c0.influence = 1.0f;
+        dolly::stage_constraints_stub = cons_cfg;
+        panel.set_studio_outliner_open(true);
+        panel.set_studio_drawer_tab(-1);
+        settle(12);
+
+        // 10a. Unified Studio + Library -> Lights (Fog volume tile) + Outliner (Alley Fog | Fog)
+        panel.set_studio_library_open(true);
+        select(int(fog_idx));
+        settle(20);
+        activate_in("##studio-lib-scroll", "Lights##sandbox-source");
+        settle(24);
+        capture("studio_overnight_fog");
+
+        // 10b. Unified Studio Right Inspector -> Crate Constraints & 1-Click Prop Hand-Off
+        panel.set_studio_library_open(false);
+        select(0);
+        settle(20);
+        activate_in("##studio-insp-scroll", "Constraints");
+        settle(24);
+        if (auto* sc = find("##studio-insp-scroll")) {
+            sc->Scroll.y = sc->ScrollMax.y;
+            settle(4);
+        }
+        capture("studio_overnight_constraints");
+        {
+            const auto acts = activate_in("##studio-insp-scroll", "Hand off here##con-handoff");
+            const auto* ho = find_act(acts, dolly::EditorAction::SceneStageConstraint);
+            require(ho && ho->pose[0] == double(dolly::kConstraintOpHandoff),
+                    "Studio: Hand off here did not send SceneStageConstraint (248)");
+        }
+        activate_in("##studio-insp-scroll", "Constraints");
+        settle(4);
+
+        // 10c. Unified Studio Right Inspector -> Haze Rig tab -> Hero Take & Ragdoll Settle
+        select(1);
+        panel.set_studio_right_tab(1);
+        settle(24);
+        activate_in("##studio-insp-scroll", "Ragdoll settle");
+        settle(12);
+        activate_in("##studio-insp-scroll", "Fwd##ragdoll-pre-1");
+        settle(24);
+        if (auto* sc = find("##studio-insp-scroll")) {
+            sc->Scroll.y = sc->ScrollMax.y;
+            settle(4);
+        }
+        capture("studio_overnight_rig_take_ragdoll");
+        {
+            const auto rag_acts =
+                activate_in("##studio-insp-scroll", "Settle pose at playhead##ragdoll-go");
+            const auto* rag = find_act(rag_acts, dolly::EditorAction::SceneRagdollSettle);
+            require(rag && rag->pose[0] == 1.0,
+                    "Studio: Settle pose at playhead did not send SceneRagdollSettle (250)");
+            const auto take_acts =
+                activate_in("##studio-insp-scroll", "Record live take##rig-hero-take-start");
+            const auto* tk = find_act(take_acts, dolly::EditorAction::SceneHeroTake);
+            require(tk && tk->pose[0] == double(dolly::kHeroTakeOpStart),
+                    "Studio: Record live take did not send SceneHeroTake (249)");
+        }
+        snapshot.hero_take_recording = true;
+        settle(8);
+        if (auto* sc = find("##studio-insp-scroll")) {
+            sc->Scroll.y = sc->ScrollMax.y;
+            settle(4);
+        }
+        capture("studio_overnight_rig_take_active");
+        snapshot.hero_take_recording = false;
+        activate_in("##studio-insp-scroll", "Ragdoll settle");
+        panel.set_studio_right_tab(0);
+        settle(8);
+
+        // 10d. Unified Studio mini-bar -> Camera upward drawer -> Guides -> Camera rig
+        select(-1);
+        panel.set_studio_drawer_tab(0);
+        panel.set_studio_deck_page(0, 1);
+        settle(24);
+        activate_in("##studio-up-scroll0-1", "Camera rig");
+        settle(12);
+        activate_in("##studio-up-scroll0-1", "Orbit##cam-rig-3");
+        settle(12);
+        if (auto* sc = find("##studio-up-scroll0-1")) {
+            sc->Scroll.y = sc->ScrollMax.y;
+            settle(4);
+        }
+        capture("studio_overnight_camera_rig");
+        {
+            const auto rig_acts =
+                activate_in("##studio-up-scroll0-1", "Build camera path##cam-rig-build");
+            const auto* rig = find_act(rig_acts, dolly::EditorAction::ApplyCameraRig);
+            require(rig && rig->pose[0] == 3.0 && rig->pose[2] == 4.0,
+                    "Studio: Camera -> Guides -> Build camera path did not send ApplyCameraRig (247)");
+        }
+        activate_in("##studio-up-scroll0-1", "Off##cam-rig-0");
+        activate_in("##studio-up-scroll0-1", "Camera rig");
+        panel.set_studio_drawer_tab(-1);
+        panel.set_studio_deck_page(0, 0);
+        dolly::stage_constraints_stub = saved_cons;
+        sb = saved_sb_local;
+        settle(8);
+    }
+
     if (device) {
         ImGui_ImplDX11_Shutdown();
         view->Release();

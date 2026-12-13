@@ -72,6 +72,8 @@ const char* item_kind_label(const ss::Item& item) noexcept {
         return "Light";
     if (item.plume())
         return "Plume";
+    if (item.fog_volume())
+        return "Fog";
     if (item.rig())
         return "Hero";
     return "Prop";
@@ -321,7 +323,7 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
 Ico item_icon(const ss::Item& item) noexcept {
     if (item.is_light)
         return Ico::Light;
-    if (item.plume())
+    if (item.plume() || item.fog_volume())
         return Ico::Plume;
     if (item.rig())
         return Ico::Hero;
