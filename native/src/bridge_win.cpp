@@ -1281,7 +1281,8 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
     float origins[kEditorRosterPlayers][3];
     std::uint32_t slots[kEditorRosterPlayers];
     std::uint32_t count = 0;
-    if (weather_runtime::wants_heroes()) {
+    const auto w2c_heroes = editor_wave2_camera();
+    if (weather_runtime::wants_heroes() || (w2c_heroes && w2c_heroes->collision_guard())) {
         if (const auto nodes = std::atomic_load(&gHeroNodes)) {
             for (std::uint32_t i = 0; i < nodes->count; ++i) {
                 const auto& hero = nodes->heroes[i];
@@ -1579,6 +1580,31 @@ static void shape_with_cinema(const cinema::Settings& cine, double time, CameraP
                     has_wall ? hit_n : nullptr, w2cam->collision_cushion,
                     w2cam->floor_clearance);
             }
+            // Guard against live Replay player models and placed Stage characters/props.
+            wave2::CollisionCapsule caps[scene_sandbox::kMaxItems + 12]{};
+            std::size_t cap_n = 0;
+            float live_h[12][3]{};
+            const std::uint32_t live_n = weather_runtime::live_hero_origins(live_h, 12u);
+            for (std::uint32_t hi = 0; hi < live_n && cap_n < std::size(caps); ++hi) {
+                caps[cap_n++] = {double(live_h[hi][0]), double(live_h[hi][1]),
+                                 double(live_h[hi][2]), double(live_h[hi][2]) + 84.0, 22.0};
+            }
+            SceneSandboxConfig sb{};
+            if (editor_scene_sandbox(sb)) {
+                const std::uint32_t sn = (std::min)(sb.count, std::uint32_t(scene_sandbox::kMaxItems));
+                for (std::uint32_t si = 0; si < sn && cap_n < std::size(caps); ++si) {
+                    const auto& it = sb.items[si];
+                    if (!it.visible() || (it.flags & scene_sandbox::kRowLight) || it.fog_volume() || it.plume())
+                        continue;
+                    const double sc = std::clamp(double(it.scale > 0.0f ? it.scale : 1.0f), 0.2, 8.0);
+                    const double h_top = it.rig() ? 84.0 * sc : 48.0 * sc;
+                    const double rad = it.rig() ? 22.0 * sc : 26.0 * sc;
+                    caps[cap_n++] = {double(it.position[0]), double(it.position[1]),
+                                     double(it.position[2]), double(it.position[2]) + h_top, rad};
+                }
+            }
+            if (cap_n > 0)
+                wave2::apply_camera_model_collision_guard(xyz_d, caps, cap_n, w2cam->collision_cushion);
         }
     }
     CameraPose shaped = pose;
@@ -2783,6 +2809,30 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                         has_wall ? hit_n : nullptr, w2cam->collision_cushion,
                         w2cam->floor_clearance);
                 }
+                wave2::CollisionCapsule caps[scene_sandbox::kMaxItems + 12]{};
+                std::size_t cap_n = 0;
+                float live_h[12][3]{};
+                const std::uint32_t live_n = weather_runtime::live_hero_origins(live_h, 12u);
+                for (std::uint32_t hi = 0; hi < live_n && cap_n < std::size(caps); ++hi) {
+                    caps[cap_n++] = {double(live_h[hi][0]), double(live_h[hi][1]),
+                                     double(live_h[hi][2]), double(live_h[hi][2]) + 84.0, 22.0};
+                }
+                SceneSandboxConfig sb{};
+                if (editor_scene_sandbox(sb)) {
+                    const std::uint32_t sn = (std::min)(sb.count, std::uint32_t(scene_sandbox::kMaxItems));
+                    for (std::uint32_t si = 0; si < sn && cap_n < std::size(caps); ++si) {
+                        const auto& it = sb.items[si];
+                        if (!it.visible() || (it.flags & scene_sandbox::kRowLight) || it.fog_volume() || it.plume())
+                            continue;
+                        const double sc = std::clamp(double(it.scale > 0.0f ? it.scale : 1.0f), 0.2, 8.0);
+                        const double h_top = it.rig() ? 84.0 * sc : 48.0 * sc;
+                        const double rad = it.rig() ? 22.0 * sc : 26.0 * sc;
+                        caps[cap_n++] = {double(it.position[0]), double(it.position[1]),
+                                         double(it.position[2]), double(it.position[2]) + h_top, rad};
+                    }
+                }
+                if (cap_n > 0)
+                    wave2::apply_camera_model_collision_guard(xyz_d, caps, cap_n, w2cam->collision_cushion);
             }
         }
         CameraPose shaped = applied;

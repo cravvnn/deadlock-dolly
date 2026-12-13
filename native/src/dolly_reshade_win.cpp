@@ -9,8 +9,10 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -245,9 +247,54 @@ bool on_open_overlay(Runtime* source, bool open, reshade::api::input_source) noe
     return true;
 }
 
+std::mutex gUniformCatalogMutex;
+std::vector<ReShadeUniformInfo> gUniformCatalog;
+std::atomic<bool> gUniformCatalogDirty{true};
+
+void refresh_uniform_catalog(Runtime* target) noexcept {
+    if (!target)
+        return;
+    std::vector<ReShadeUniformInfo> discovered;
+    try {
+        target->enumerate_uniform_variables(
+            nullptr, [&](Runtime* source, reshade::api::effect_uniform_variable variable) {
+                if (discovered.size() >= 128)
+                    return;
+                reshade::api::format base_type = reshade::api::format::unknown;
+                std::uint32_t rows = 1, cols = 1, arr = 0;
+                source->get_uniform_variable_type(variable, &base_type, &rows, &cols, &arr);
+                if (base_type != reshade::api::format::r32_float)
+                    return;
+                char uname[64]{};
+                std::size_t ulen = sizeof(uname);
+                source->get_uniform_variable_name(variable, uname, &ulen);
+                if (!uname[0])
+                    return;
+                char ename[64]{};
+                std::size_t elen = sizeof(ename);
+                source->get_uniform_variable_effect_name(variable, ename, &elen);
+                float vals[4]{};
+                const std::uint32_t comps = std::clamp(rows * cols, 1u, 4u);
+                source->get_uniform_value_float(variable, vals, comps);
+                ReShadeUniformInfo info{};
+                std::snprintf(info.uniform_name, sizeof(info.uniform_name), "%.31s", uname);
+                std::snprintf(info.effect_name, sizeof(info.effect_name), "%.31s", ename);
+                info.current_value = std::isfinite(vals[0]) ? vals[0] : 0.0f;
+                info.components = comps;
+                discovered.push_back(info);
+            });
+    } catch (...) {
+    }
+    std::lock_guard<std::mutex> lock(gUniformCatalogMutex);
+    gUniformCatalog.swap(discovered);
+    gUniformCatalogDirty.store(false, std::memory_order_release);
+}
+
 void push_shader_curves(Runtime* target) noexcept {
     if (!target)
         return;
+    if (gUniformCatalogDirty.load(std::memory_order_acquire))
+        refresh_uniform_catalog(target);
     const auto curves = editor_wave2_shader_curves();
     if (!curves || curves->count == 0)
         return;
@@ -320,6 +367,8 @@ void on_effects_reloaded(Runtime* source) noexcept {
     if (source != runtime)
         return;
     publish_depth_ready(runtime, depth_bound);
+    gUniformCatalogDirty.store(true, std::memory_order_release);
+    refresh_uniform_catalog(runtime);
 }
 
 void clear_frame() noexcept {
@@ -818,5 +867,21 @@ void reshade_release_device() noexcept {
             }
         }
     }
+    {
+        std::lock_guard<std::mutex> lock(gUniformCatalogMutex);
+        gUniformCatalog.clear();
+        gUniformCatalogDirty.store(true, std::memory_order_release);
+    }
+}
+
+std::vector<ReShadeUniformInfo> reshade_uniform_catalog() noexcept {
+    std::lock_guard<std::mutex> lock(gUniformCatalogMutex);
+    return gUniformCatalog;
+}
+
+void reshade_set_uniform_catalog_for_test(std::vector<ReShadeUniformInfo> items) noexcept {
+    std::lock_guard<std::mutex> lock(gUniformCatalogMutex);
+    gUniformCatalog.swap(items);
+    gUniformCatalogDirty.store(false, std::memory_order_release);
 }
 }

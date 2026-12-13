@@ -412,6 +412,41 @@ def apply_camera_collision_guard_py(
     return p, adjusted
 
 
+def apply_camera_model_collision_guard_py(
+    pos: Sequence[float],
+    capsules: Sequence[Mapping[str, Any]],
+    *,
+    cushion: float = 18.0,
+) -> tuple[list[float], bool]:
+    """Keep camera cushioned outside live Replay heroes and placed Stage models (XG-L3-04)."""
+    p = [float(pos[0]), float(pos[1]), float(pos[2])]
+    adjusted = False
+    c = _clamp(cushion, 4.0, 96.0, 18.0)
+    for cap in capsules:
+        cx = float(cap.get("x", 0.0))
+        cy = float(cap.get("y", 0.0))
+        z0 = float(cap.get("z0", 0.0))
+        z1 = float(cap.get("z1", 84.0))
+        if z0 > z1:
+            z0, z1 = z1, z0
+        radius = max(4.0, float(cap.get("radius", 24.0)))
+        cz = max(z0, min(z1, p[2]))
+        dx, dy, dz = p[0] - cx, p[1] - cy, p[2] - cz
+        min_r = radius + c
+        d2 = dx * dx + dy * dy + dz * dz
+        if d2 < min_r * min_r:
+            d = math.sqrt(d2)
+            if d > 1e-4:
+                push = min_r - d
+                p[0] += (dx / d) * push
+                p[1] += (dy / d) * push
+                p[2] += (dz / d) * push
+            else:
+                p[0] += min_r
+            adjusted = True
+    return p, adjusted
+
+
 def map_camera_eval_time(
     output_time_s: float,
     *,

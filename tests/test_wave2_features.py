@@ -190,6 +190,15 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         self.assertGreaterEqual(pos[2], 14.0)
         self.assertLessEqual(pos[0], -12.0 + 1e-4)
 
+        # Model/hero capsule collision guard keeps camera outside player & Stage model capsules.
+        m_pos, m_hit = wave2_wire.apply_camera_model_collision_guard_py(
+            (105.0, 200.0, 50.0),
+            [{"x": 100.0, "y": 200.0, "z0": 0.0, "z1": 84.0, "radius": 22.0}],
+            cushion=18.0,
+        )
+        self.assertTrue(m_hit)
+        self.assertGreaterEqual(m_pos[0] - 100.0, 39.9)
+
         mod_cfg = {
             "modifiers": [
                 {"kind": "horizon_lock", "enabled": True, "weight": 1.0},
@@ -308,6 +317,58 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
                 )
         self.assertGreaterEqual(len(app.bridge.calls), 4)
         self.assertEqual(editor_wire.LAST_ACTION, 256)
+
+    def test_studio_tools_page_and_trimmed_file_menu(self):
+        import tkinter as tk
+        from dolly.ui import studio_tools_page
+
+        # Verify File menu in gui.py was trimmed down to pure File I/O operations.
+        gui_src = (Path(__file__).resolve().parents[1] / "dolly" / "gui.py").read_text(encoding="utf-8")
+        m_start = gui_src.index("file_menu = self.file_menu")
+        m_end = gui_src.index("self.edit_menu = tk.Menu", m_start)
+        menu_block = gui_src[m_start:m_end]
+        self.assertLessEqual(menu_block.count("file_menu.add_command("), 10)
+        self.assertIn('("Tools", "tools", self.tools_tab)', gui_src)
+
+        # Instantiate StudioToolsPage in a hidden Tk root and verify all 4 Kara cards & refresh hooks.
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            noop = lambda *_a, **_kw: None
+            actions = studio_tools_page.ToolsActions(
+                index_replay_folder=noop,
+                search_moments=lambda q, h: [
+                    {"demo_path": "match_101.dem", "hero": "Haze", "kind": "kill", "tick": 4200, "label": "Triple"},
+                ],
+                jump_to_moment=noop,
+                freeze_replay_moment=noop,
+                lift_replay_span=noop,
+                import_mocap=noop,
+                open_face_capture=noop,
+                open_sound_browser=noop,
+                browse_anim_audio=noop,
+                toggle_hero_take=noop,
+                settle_hero_ragdoll=noop,
+                open_stage_collab=noop,
+                load_render_history=lambda: [
+                    {"output_path": "out/haze_edit.mp4", "fps": 60, "codec": "h264_nvenc", "resolution": "1920x1080"},
+                ],
+                recall_render_take=noop,
+                reveal_render_take=noop,
+                export_diagnostics=noop,
+                check_dof=noop,
+                refresh_previews=noop,
+                recover_game_config=noop,
+            )
+            page = studio_tools_page.StudioToolsPage(root, actions)
+            page.refresh_moments()
+            page.refresh_history()
+            self.assertEqual(page.moment_list.size(), 1)
+            self.assertEqual(page.history_list.size(), 1)
+            self.assertIn("Haze", page.moment_list.get(0))
+            self.assertIn("haze_edit.mp4", page.history_list.get(0))
+        finally:
+            root.destroy()
 
 
 if __name__ == "__main__":

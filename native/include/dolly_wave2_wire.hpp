@@ -305,6 +305,50 @@ inline bool apply_camera_collision_guard(double pos[3], double floor_z, bool has
     return adjusted;
 }
 
+// Capsule obstacle representing a live Replay hero, placed Stage character, or
+// placed Stage prop (axis-aligned vertical segment [z0..z1] with horizontal radius).
+struct CollisionCapsule {
+    double x = 0.0;
+    double y = 0.0;
+    double z0 = 0.0;
+    double z1 = 84.0;
+    double radius = 24.0;
+};
+
+// Deterministic model/hero collision guard (XG-L3-04): keeps the camera outside
+// every capsule's surface plus `cushion` units.
+inline bool apply_camera_model_collision_guard(double pos[3], const CollisionCapsule* caps,
+                                               std::size_t count, double cushion) noexcept {
+    if (!caps || count == 0)
+        return false;
+    bool adjusted = false;
+    const double c = std::clamp(cushion, 4.0, 96.0);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& cap = caps[i];
+        const double z0 = (std::min)(cap.z0, cap.z1);
+        const double z1 = (std::max)(cap.z0, cap.z1);
+        const double cz = std::clamp(pos[2], z0, z1);
+        const double dx = pos[0] - cap.x;
+        const double dy = pos[1] - cap.y;
+        const double dz = pos[2] - cz;
+        const double min_r = (std::max)(4.0, cap.radius) + c;
+        const double d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < min_r * min_r) {
+            const double d = std::sqrt(d2);
+            if (d > 1e-4) {
+                const double push = min_r - d;
+                pos[0] += (dx / d) * push;
+                pos[1] += (dy / d) * push;
+                pos[2] += (dz / d) * push;
+            } else {
+                pos[0] += min_r;
+            }
+            adjusted = true;
+        }
+    }
+    return adjusted;
+}
+
 // Deterministic non-destructive camera modifier stack evaluation (XG-L3-01).
 // Mirrors dolly/camera_modifiers.py bit-for-bit.
 inline void apply_camera_modifiers(const CameraExt& ext, double t, double pos[3],

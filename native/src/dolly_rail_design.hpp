@@ -894,6 +894,8 @@ struct RailDesignState {
     bool shader_curves_open = false;
     int pose_lib_mask = 0;       // 0 Full, 1 Upper, 2 Face, 3 Hands (L2-09)
     int shader_curve_preset = 0; // 0 Exposure, 1 BloomIntensity, 2 DOF_Blur (XG-L3-03)
+    int shader_curve_cat = 0;    // 0 All, 1 Color, 2 Bloom, 3 DOF
+    char shader_curve_search[48]{};
     int cut_attach_role = 0;     // 0 Off, 1 Selected, 2 Victim, 3 Killer, 4 Hero slot (L1-08)
     int cut_attach_point = 0;    // 0 Eyes, 1 Weapon, 2 Bone
     bool cut_attach_lock = false;

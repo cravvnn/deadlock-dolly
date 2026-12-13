@@ -1312,6 +1312,16 @@ void publish_clock(double replay_time, double tick_interval, bool playing, bool 
     gSeeking.store(seeking, std::memory_order_relaxed);
 }
 
+std::uint32_t live_hero_origins(float (*out)[3], std::uint32_t max_count) noexcept {
+    if (!out || max_count == 0)
+        return 0;
+    std::lock_guard<std::mutex> lock(gHeroesMutex);
+    const std::uint32_t n = (std::min)(gHeroes.count, max_count);
+    for (std::uint32_t i = 0; i < n; ++i)
+        std::memcpy(out[i], gHeroes.origin[i], sizeof(float) * 3);
+    return n;
+}
+
 LensInputs lens_inputs(const float camera[3]) noexcept {
     LensInputs out;
     try {

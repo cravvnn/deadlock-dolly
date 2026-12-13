@@ -1146,16 +1146,45 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
             panel.set_studio_deck_page(0, 0);
             settle(8);
 
-            // (ii) Look -> Post-FX (subpage 2) with God rays + Shader curves expanded
+            // (ii) Look -> Post-FX (subpage 2) with balanced columns, God rays + packed Shader curves picker
+            const auto saved_cat = dolly::reshade_uniform_catalog();
+            {
+                static constexpr struct {
+                    const char* u;
+                    const char* e;
+                    float v;
+                } kSampleUniforms[]{
+                    {"Exposure", "ColorGrading.fx", 0.55f},
+                    {"Contrast", "ColorGrading.fx", 1.12f},
+                    {"Saturation", "ColorGrading.fx", 1.08f},
+                    {"Temperature", "ColorGrading.fx", 0.15f},
+                    {"BloomIntensity", "qUINT_bloom.fx", 0.42f},
+                    {"BloomThreshold", "qUINT_bloom.fx", 0.78f},
+                    {"BloomCurve", "qUINT_bloom.fx", 1.50f},
+                    {"FocalLength", "CinematicDOF.fx", 50.0f},
+                    {"ApertureFNumber", "CinematicDOF.fx", 2.80f},
+                    {"NearBlurCurve", "CinematicDOF.fx", 1.25f},
+                    {"HDR_Exposure", "MagicHDR.fx", 0.60f},
+                    {"HDR_BloomAmount", "MagicHDR.fx", 0.30f},
+                    {"TintStrength", "Tint.fx", 0.22f},
+                    {"TintSepia", "Tint.fx", 0.18f},
+                };
+                std::vector<dolly::ReShadeUniformInfo> sample_cat;
+                for (const auto& su : kSampleUniforms) {
+                    dolly::ReShadeUniformInfo info{};
+                    std::snprintf(info.uniform_name, sizeof(info.uniform_name), "%s", su.u);
+                    std::snprintf(info.effect_name, sizeof(info.effect_name), "%s", su.e);
+                    info.current_value = su.v;
+                    info.components = 1;
+                    sample_cat.push_back(info);
+                }
+                dolly::reshade_set_uniform_catalog_for_test(std::move(sample_cat));
+            }
             panel.set_studio_drawer_tab(3);
             panel.set_studio_deck_page(3, 2);
             settle(20);
             activate_in("##studio-up-scroll3-2", "Shader curves##pfx-shc-disc");
             settle(20);
-            if (auto* sc = find("##studio-up-scroll3-2")) {
-                sc->Scroll.y = sc->ScrollMax.y;
-                settle(4);
-            }
             capture("studio_wave2_postfx_godrays_shcurves");
             {
                 const auto acts = activate_in("##studio-up-scroll3-2", "God rays##pfx-god-rays");
@@ -1163,7 +1192,16 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
                 require(gr_act && gr_act->value == 0.0,
                         "Studio Wave 2: God rays checkbox did not send SetWave2PostFx (251)");
             }
+            activate_in("##studio-up-scroll3-2", "+ Pin ReShade uniform (14)...##shc-pick");
+            settle(16);
+            capture("studio_wave2_shader_curves_packed");
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            frame();
+            settle(6);
             activate_in("##studio-up-scroll3-2", "Shader curves##pfx-shc-disc");
+            dolly::reshade_set_uniform_catalog_for_test(saved_cat);
             panel.set_studio_drawer_tab(-1);
             panel.set_studio_deck_page(3, 0);
             settle(8);

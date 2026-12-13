@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <vector>
 
 #ifdef _WIN32
 struct IDXGISwapChain;
@@ -67,5 +68,18 @@ void reshade_set_scene_depth(ID3D11Texture2D* texture) noexcept;
 // ResizeBuffers, device removal, or overlay device teardown. This releases all
 // runtime references to the backbuffer; a later Present can create a new runtime.
 void reshade_release_device() noexcept;
+
+// Active ReShade float/vector uniform discovered from loaded effects (XG-L3-03).
+struct ReShadeUniformInfo {
+    char uniform_name[32]{};
+    char effect_name[32]{};
+    float current_value = 0.0f;
+    std::uint32_t components = 1;
+};
+
+// Thread-safe snapshot of float uniforms exposed by the currently loaded ReShade
+// effects, for the in-game Shader Curves picker.
+std::vector<ReShadeUniformInfo> reshade_uniform_catalog() noexcept;
+void reshade_set_uniform_catalog_for_test(std::vector<ReShadeUniformInfo> items) noexcept;
 }
 #endif

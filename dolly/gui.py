@@ -1031,36 +1031,14 @@ class DollyApp:
         file_menu.add_command(label="Open shot / scene…", accelerator="Ctrl+O", command=defer(self.open))
         file_menu.add_command(label="Save", accelerator="Ctrl+S", command=defer(self.save))
         file_menu.add_command(label="Save as…", command=defer(lambda: self.save(save_as=True)))
+        file_menu.add_command(label="Rename…", command=defer(self.rename))
+        file_menu.add_separator()
+        file_menu.add_command(label="Import shot pack (.dlypack)…",
+                              command=defer(self.import_shot_pack))
         file_menu.add_command(label="Export shot pack (.dlypack)…",
                               command=defer(self.export_shot_pack))
         file_menu.add_command(label="Export Stage USD (.usda)…",
                               command=defer(self.export_stage_usd))
-        file_menu.add_command(label="Freeze Replay Moment to Stage…",
-                              command=defer(self.freeze_replay_moment_to_stage))
-        file_menu.add_command(label="Lift Replay Span to Stage…",
-                              command=defer(self.lift_replay_span_to_stage))
-        file_menu.add_command(label="Import Mocap (.bvh / .glb)…",
-                              command=defer(self.import_mocap_to_stage))
-        file_menu.add_command(label="Moment Finder (Replay Catalog)…",
-                              command=defer(self.open_moment_finder))
-        file_menu.add_command(label="Render Take History…",
-                              command=defer(self.open_render_history))
-        file_menu.add_command(label="Import shot pack (.dlypack)…",
-                              command=defer(self.import_shot_pack))
-        file_menu.add_command(label="Rename…", command=defer(self.rename))
-        file_menu.add_separator()
-        file_menu.add_command(label="Controls…", command=defer(self._show_keybinds))
-        file_menu.add_command(label="Face Capture…", command=defer(self._open_face_capture))
-        file_menu.add_command(label="Voiceline & Audio Studio…", command=defer(self._open_sound_browser))
-        file_menu.add_command(label="Record / Stop Live Hero Take", command=defer(self._toggle_hero_take))
-        file_menu.add_command(label="Settle Hero Ragdoll Pose", command=defer(self._settle_hero_ragdoll))
-        file_menu.add_command(label="Stage Collab…", command=defer(self._open_stage_collab))
-        file_menu.add_command(label="Import Anim Audio…", command=defer(self._browse_anim_audio))
-        file_menu.add_command(label="Export diagnostics…", command=defer(self._diagnostics))
-        file_menu.add_command(label="Check Native DOF support", command=defer(self._check_dof))
-        file_menu.add_command(label="Refresh 3D character previews",
-                              command=defer(self._refresh_character_previews))
-        file_menu.add_command(label="Recover game configuration…", command=defer(self._recover_game_config))
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self._on_close)
         self.edit_menu = tk.Menu(self.root, tearoff=False, postcommand=self._refresh_history_menu)
@@ -1108,6 +1086,7 @@ class DollyApp:
         self.settings_tab = ttk.Frame(self.notebook)
         self.controls_tab = ttk.Frame(self.notebook)
         self.export_tab = ttk.Frame(self.notebook)
+        self.tools_tab = ttk.Frame(self.notebook)
         self.replays_tab = self.setup_tab
         # Shot Playback host cards by notebook tab (the docks of Camera and Look).
         self._playback_hosts = {}
@@ -1115,6 +1094,7 @@ class DollyApp:
         for title, icon, tab in (("Home", "home", self.setup_tab), ("Camera", "camera", self.camera_tab),
                                  ("Look", "look", self.cvar_tab), ("Scene", "scene", self.scene_tab),
                                  ("Export", "export", self.export_tab),
+                                 ("Tools", "tools", self.tools_tab),
                                  ("Controls", "controls", self.controls_tab),
                                  ("Settings", "settings", self.settings_tab)):
             self.notebook.add(tab, text=title)
@@ -1130,6 +1110,7 @@ class DollyApp:
         self._refresh_weather()
         self._refresh_citadel_dof()
         self._build_export()
+        self._build_tools()
         self._apply_editor_mode()
         # Shot Playback is built after the notebook so it stacks above every page.
         gui_layout.build_playback(self, workspace)
@@ -1174,8 +1155,10 @@ class DollyApp:
                                  primary=self.play_replay_button)
         self._show_session_header()
         # START stays Replay's; the other pages take their header copy from their modules.
+        from .ui import studio_tools_page
         for tab, page in ((self.camera_tab, camera_page), (self.cvar_tab, look_page),
                           (self.scene_tab, scene_page), (self.export_tab, export_page),
+                          (self.tools_tab, studio_tools_page),
                           (self.controls_tab, controls_page), (self.settings_tab, settings_page)):
             self.stage.register_page(str(tab), title=page.TITLE, subtitle=page.SUBTITLE)
         # The kit pages' rail sits in a gutter right of the page column (PLAN-5 N8).
@@ -1489,6 +1472,86 @@ class DollyApp:
 
     def _build_export(self):
         gui_layout.build_export(self)
+
+    def _build_tools(self):
+        from . import render_history, replay_catalog
+        from .ui import studio_tools_page
+
+        def _index_folder():
+            folder = filedialog.askdirectory(title="Select replay folder to index into Replay Catalog")
+            if not folder:
+                return
+            with replay_catalog.ReplayCatalog() as cat:
+                summary = cat.index_folder(Path(folder))
+            self.status_text.set(
+                f"Indexed {summary.indexed} new / {summary.skipped} cached replay(s) into Replay Catalog."
+            )
+
+        def _search(query: str, hero: str) -> list[dict]:
+            with replay_catalog.ReplayCatalog() as cat:
+                hits = cat.search_moments(query, hero=hero or None, limit=80)
+            return [
+                {
+                    "demo_path": h.demo_path,
+                    "hero": h.hero,
+                    "kind": h.kind,
+                    "tick": h.tick,
+                    "label": h.label,
+                }
+                for h in hits
+            ]
+
+        def _jump(row: dict):
+            demo = str(row.get("demo_path") or "").strip()
+            tick = int(row.get("tick") or 0)
+            if demo and Path(demo).exists():
+                self.demo_path.set(demo)
+                self._select_page(self.setup_tab)
+                self.status_text.set(f"Selected {Path(demo).name} @ tick {tick} from Moment Finder.")
+
+        def _load_history() -> list[dict]:
+            ws = getattr(self, "_demo_workspace", None)
+            entries = getattr(ws, "render_history", None) or ()
+            return [e.to_dict() if hasattr(e, "to_dict") else dict(e) for e in entries]
+
+        def _recall(row: dict):
+            entry = render_history.RenderTake.from_dict(row) if isinstance(row, dict) else row
+            settings = render_history.recall_settings(entry)
+            if settings.get("fps") and hasattr(self, "video_fps"):
+                self.video_fps.set(str(int(round(float(settings["fps"])))))
+            if settings.get("codec") and hasattr(self, "video_codec"):
+                self.video_codec.set(str(settings["codec"]))
+            self._select_page(self.export_tab)
+            self.status_text.set("Recalled render settings onto Export tab.")
+
+        def _reveal(row: dict):
+            out = str(row.get("output_path") or "").strip()
+            if out and Path(out).parent.exists():
+                os.startfile(str(Path(out).parent))
+
+        actions = studio_tools_page.ToolsActions(
+            index_replay_folder=_index_folder,
+            search_moments=_search,
+            jump_to_moment=_jump,
+            freeze_replay_moment=self.freeze_replay_moment_to_stage,
+            lift_replay_span=self.lift_replay_span_to_stage,
+            import_mocap=self.import_mocap_to_stage,
+            open_face_capture=self._open_face_capture,
+            open_sound_browser=self._open_sound_browser,
+            browse_anim_audio=self._browse_anim_audio,
+            toggle_hero_take=self._toggle_hero_take,
+            settle_hero_ragdoll=self._settle_hero_ragdoll,
+            open_stage_collab=self._open_stage_collab,
+            load_render_history=_load_history,
+            recall_render_take=_recall,
+            reveal_render_take=_reveal,
+            export_diagnostics=self._diagnostics,
+            check_dof=self._check_dof,
+            refresh_previews=self._refresh_character_previews,
+            recover_game_config=self._recover_game_config,
+        )
+        self.tools_view = studio_tools_page.StudioToolsPage(self.tools_tab, actions)
+        self.tools_page = self.tools_view.tools_page
 
     def _video_source_changed(self, _event=None):
         pov = self.video_source.get() == "Player POV"

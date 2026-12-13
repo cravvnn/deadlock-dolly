@@ -95,6 +95,11 @@ LensInputs lens_inputs(const float camera[3]) noexcept;
 // no map grid is loaded or (x, y) lies off the map.
 bool ground_height_at(float x, float y, float ref_z, float& out_z) noexcept;
 
+// Any thread: copy the latest live Replay hero world origins (up to `max_count`,
+// capped at 12). Returns the number of origins copied. Used by XG-L3-04 camera
+// model collision guard.
+std::uint32_t live_hero_origins(float (*out)[3], std::uint32_t max_count) noexcept;
+
 // --- Live depth surface probe ----------------------------------------------
 // A single staged 1x1 depth texel, requested only while a tile is dragged in
 // Surface placement mode. Nothing is copied when no probe is requested, so an
