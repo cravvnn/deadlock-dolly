@@ -1046,6 +1046,8 @@ class DollyApp:
         file_menu.add_command(label="Controls…", command=defer(self._show_keybinds))
         file_menu.add_command(label="Face Capture…", command=defer(self._open_face_capture))
         file_menu.add_command(label="Voiceline & Audio Studio…", command=defer(self._open_sound_browser))
+        file_menu.add_command(label="Record / Stop Live Hero Take", command=defer(self._toggle_hero_take))
+        file_menu.add_command(label="Settle Hero Ragdoll Pose", command=defer(self._settle_hero_ragdoll))
         file_menu.add_command(label="Stage Collab…", command=defer(self._open_stage_collab))
         file_menu.add_command(label="Import Anim Audio…", command=defer(self._browse_anim_audio))
         file_menu.add_command(label="Export diagnostics…", command=defer(self._diagnostics))
@@ -4872,54 +4874,21 @@ class DollyApp:
                 fov = seed.fov if seed is not None else 90.0
                 aspect = seed.aspect_ratio if seed is not None else self.project.standard_aspect
                 lens = seed.lens_scale if seed is not None else None
-                common = dict(
-                    rig_id=f"{rtype}-1",
-                    name=camera_rigs.RIG_LABELS[rtype],
-                    rig_type=rtype,
+                rig = camera_rigs.build_quick_rig(
+                    rtype,
+                    anchor=(sx, sy, sz),
+                    yaw=a0,
                     start_time=start_t,
                     duration=dur,
-                    samples=samples,
+                    span=span,
+                    sweep=sweep,
+                    lift=lift,
                     ease=ease_var.get(),
+                    samples=samples,
                     fov=fov,
                     aspect_ratio=aspect,
                     lens_scale=lens,
                 )
-                if rtype == "rail":
-                    rig = camera_rigs.CameraRig(
-                        **common,
-                        points=((sx, sy, sz), (sx + span, sy, sz + lift)),
-                        track_mode="arc" if abs(lift) > 1e-6 else "polyline",
-                        arc_height=lift,
-                    )
-                elif rtype == "crane":
-                    rig = camera_rigs.CameraRig(
-                        **common,
-                        pivot=(sx, sy, sz),
-                        boom_length=max(1.0, abs(span)),
-                        start_yaw=a0,
-                        end_yaw=a1,
-                        start_pitch=10.0,
-                        end_pitch=45.0,
-                    )
-                elif rtype == "orbit":
-                    rig = camera_rigs.CameraRig(
-                        **common,
-                        center=(sx, sy, sz),
-                        radius=max(1.0, abs(span)),
-                        height_offset=64.0,
-                        start_angle=a0,
-                        end_angle=a1,
-                        helix_lift=lift,
-                    )
-                else:
-                    rig = camera_rigs.CameraRig(
-                        **common,
-                        position=(sx, sy, sz),
-                        base_angles=(0.0, a0, 0.0),
-                        end_angles=(0.0, a1, 0.0),
-                        pan_damping=0.25,
-                        tilt_damping=0.25,
-                    )
                 editor_dispatch.apply_camera_rig(self, rig, publish=self._publish_native_editor)
             except Exception as exc:
                 self.status_text.set(str(exc))
@@ -5309,6 +5278,12 @@ class DollyApp:
                 self._scene_selected = len(self.project.objects) - 1
                 self._scene_after_change("Placed a volumetric plume.")
                 return
+            if str(label) == "Fog volume":
+                position, _yaw = self._scene_spawn_point()
+                self.project = picks.place_fog_volume(self.project, position)
+                self._scene_selected = len(self.project.objects) - 1
+                self._scene_after_change("Placed a localized fog volume.")
+                return
             light_type = next((key for key, text in LIGHT_LABELS.items()
                                if text == str(label)), None)
             if light_type is None:
@@ -5569,9 +5544,9 @@ class DollyApp:
                            self._scene_number("color_g", "Green", 0.0, 1.0),
                            self._scene_number("color_b", "Blue", 0.0, 1.0)])
             elif field == "intensity":
-                # A plume's intensity is its density (0..4): the shared slider clamps to it.
+                # A plume or fog volume's intensity is its density (0..4).
                 value = self._scene_number("intensity", "Intensity", 0.0, 100.0)
-                if item.is_plume:
+                if item.is_plume or item.is_fog_volume:
                     from .object_model import PLUME_DENSITY_MAX
                     value = min(value, PLUME_DENSITY_MAX)
                 candidate = picks.set_properties(candidate, index, intensity=value)
@@ -5582,17 +5557,24 @@ class DollyApp:
                     value = min(max(value, PLUME_RADIUS_MIN), PLUME_RADIUS_MAX)
                 candidate = picks.set_properties(candidate, index, radius=value)
             elif field in ("inner_cone", "outer_cone"):
-                inner = self._scene_number("inner_cone", "Inner cone", 0.0, 89.0)
-                outer = self._scene_number("outer_cone", "Outer cone", 1.0, 89.5)
-                if item.is_plume:
-                    # A plume has one cone (89.5 spreads every way).
-                    from .object_model import PLUME_CONE_MIN
-                    inner, outer = 0.0, max(outer, PLUME_CONE_MIN)
+                if item.is_fog_volume:
+                    from .fog_volumes import FOG_ASPECT_MAX, FOG_ASPECT_MIN
+                    inner = self._scene_number("inner_cone", "Width Y ratio",
+                                               FOG_ASPECT_MIN, FOG_ASPECT_MAX)
+                    outer = self._scene_number("outer_cone", "Height Z ratio",
+                                               FOG_ASPECT_MIN, FOG_ASPECT_MAX)
+                else:
+                    inner = self._scene_number("inner_cone", "Inner cone", 0.0, 89.0)
+                    outer = self._scene_number("outer_cone", "Outer cone", 1.0, 89.5)
+                    if item.is_plume:
+                        # A plume has one cone (89.5 spreads every way).
+                        from .object_model import PLUME_CONE_MIN
+                        inner, outer = 0.0, max(outer, PLUME_CONE_MIN)
                 candidate = picks.set_properties(candidate, index,
                                                  inner_cone=inner, outer_cone=outer)
             elif field == "softness":
-                # A light's softness, or a plume's jet speed (100 % = 2000 u/s).
-                if not (item.is_light or item.is_plume):
+                # A light's softness, plume's jet speed, or fog volume's edge falloff.
+                if not (item.is_light or item.is_plume or item.is_fog_volume):
                     return
                 percent = self._scene_number("softness", "Softness", 0.0, 100.0)
                 candidate = picks.set_properties(
@@ -8881,6 +8863,41 @@ class DollyApp:
     def _open_sound_browser(self):
         from . import sound_browser_ui
         sound_browser_ui.open_sound_browser_window(self)
+
+    def _toggle_hero_take(self):
+        """Start or stop-and-bake a Stage live Play-Hero take (L2-13)."""
+        from . import editor_dispatch
+
+        def operation():
+            if self.controller.hero_take_recording_active():
+                editor_dispatch.stop_and_bake_hero_take(
+                    self, publish=self._publish_native_editor,
+                )
+            else:
+                editor_dispatch.start_hero_take(
+                    self, publish=self._publish_native_editor,
+                )
+
+        self._guard("Live Hero Take", operation)
+
+    def _settle_hero_ragdoll(self):
+        """Run deterministic ragdoll pose settle on the selected Stage hero (L2-14)."""
+        from . import editor_dispatch, ragdoll_settle
+
+        def operation():
+            objects = list(getattr(self.project, "objects", None) or ())
+            idx = int(getattr(self, "_scene_selected", -1))
+            floor_z = 0.0
+            if 0 <= idx < len(objects) and getattr(objects[idx], "is_character", False):
+                pos = getattr(objects[idx], "position", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)
+                floor_z = float(pos[2])
+            editor_dispatch.settle_actor_ragdoll(
+                self,
+                surface=ragdoll_settle.FlatFloorSurface(floor_z),
+                publish=self._publish_native_editor,
+            )
+
+        self._guard("Ragdoll Pose Settle", operation)
 
     # -- Stage Collab ------------------------------------------------------------
 

@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 #include "dolly_anim_timeline.hpp"
+#include "dolly_stage_constraints.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_speed_curve.hpp"
@@ -396,6 +397,9 @@ void set_fx_targets(const std::uint32_t* uids, std::size_t count) noexcept;
 // Bridge worker: the editor's last accepted DLYANM01 timeline (null or empty
 // stops every timeline track; the published poses and transforms return).
 void submit_timeline(std::shared_ptr<const anim::Timeline> timeline) noexcept;
+// Bridge worker: the editor's last accepted DLYCON01 Stage constraints block
+// (null or empty clears constraints). Evaluated right after Anim moves.
+void submit_constraints(std::shared_ptr<const stage_constraints::Config> constraints) noexcept;
 // Bridge worker: the shot's speed curve from the last accepted DLYTME01 block
 // (gain 1; null or empty: constant speed). The Stage Anim dock's Play follows
 // it; a moving replay, a scrub and a playing camera shot are unchanged.

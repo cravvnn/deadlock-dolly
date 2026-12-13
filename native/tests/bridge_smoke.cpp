@@ -3635,7 +3635,7 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SetVideoShutterSamples) == 243 &&
                         std::uint32_t(EditorAction::SetVideoShutterAngle) == 244 &&
                         std::uint32_t(EditorAction::PipCameraEdit) == 245 &&
-                        kEditorActionLast == EditorAction::ReplayLiftToStage,
+                        kEditorActionLast == EditorAction::SceneRagdollSettle,
                     "Camera cut action ids moved");
             // Camera-preview PiP edits: malformed payloads never enter the ring.
             dolly::gAcknowledged = dolly::gLastEvent;
@@ -5187,10 +5187,17 @@ void run() {
                 "Unknown scene appearance flags replaced a valid publication");
         config.scene_appearance_flags = 7;
         config.sequence += 2;
-        config.playback_flags = 8;
+        config.playback_flags = kEditorPauseAfterCapture | 2 | kEditorHeroTakeRecording;
         std::memcpy(f.mapping.data() + kEditorConfigOffset, &config, sizeof(config));
         editor_worker_tick(f.mapping.data(), true);
-        require(editor_snapshot().pause_after_capture && editor_snapshot().busy,
+        require(editor_snapshot().hero_take_recording,
+                "Hero take recording playback flag was not published");
+        config.sequence += 2;
+        config.playback_flags = 16;
+        std::memcpy(f.mapping.data() + kEditorConfigOffset, &config, sizeof(config));
+        editor_worker_tick(f.mapping.data(), true);
+        require(editor_snapshot().pause_after_capture && editor_snapshot().busy &&
+                    editor_snapshot().hero_take_recording,
                 "Unknown playback flag replaced a valid publication");
         const auto next_sequence = config.sequence + 2;
         config = saved_config;

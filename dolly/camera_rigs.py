@@ -840,6 +840,95 @@ def compile_project_rig(project: Project, rig_id: str, *, replace_existing: bool
     return apply_rig_to_project(project, rig, replace_existing=replace_existing, save_rig=True)
 
 
+def build_quick_rig(
+    rig_type: str,
+    *,
+    anchor: tuple[float, float, float],
+    yaw: float = 0.0,
+    start_time: float = 0.0,
+    duration: float = 4.0,
+    span: float = 220.0,
+    sweep: float = 360.0,
+    lift: float = 0.0,
+    ease: str = "ease_in_out",
+    samples: int = 0,
+    fov: float = 90.0,
+    aspect_ratio: float = STANDARD_ASPECT,
+    lens_scale: float | None = None,
+    rig_id: str | None = None,
+    name: str | None = None,
+) -> CameraRig:
+    """Build a ready-to-compile :class:`CameraRig` from compact quick-authoring inputs.
+
+    Shared by both the desktop Physical Camera Rigs dialog and the in-game
+    Camera Rig drawer so both surfaces compile identical deterministic paths.
+    """
+    if rig_type not in RIG_TYPES:
+        raise ValueError("Rig type must be one of: " + ", ".join(RIG_TYPES))
+    if ease not in RIG_EASES:
+        raise ValueError("Rig ease must be one of: " + ", ".join(RIG_EASES))
+    sx, sy, sz = _vec3(anchor, "Rig anchor")
+    a0 = _finite(yaw, "Rig yaw")
+    a1 = a0 + _bounded(sweep, "Rig sweep", -MAX_SWEEP_DEGREES, MAX_SWEEP_DEGREES)
+    span_val = _bounded(span, "Rig span", 1.0, MAX_RADIUS)
+    lift_val = _bounded(lift, "Rig lift", -COORD_LIMIT, COORD_LIMIT)
+    dur_val = _bounded(duration, "Rig duration", MIN_DURATION, MAX_DURATION)
+    count = int(samples) if int(samples) >= MIN_SAMPLES else max(
+        DEFAULT_SAMPLES, int(abs(sweep) // 15) + 1
+    )
+    count = min(MAX_SAMPLES, max(MIN_SAMPLES, count))
+    common: dict[str, Any] = dict(
+        rig_id=rig_id or f"{rig_type}-1",
+        name=name or RIG_LABELS[rig_type],
+        rig_type=rig_type,
+        start_time=max(0.0, _finite(start_time, "Rig start time")),
+        duration=dur_val,
+        samples=count,
+        ease=ease,
+        fov=_finite(fov, "Rig FOV"),
+        aspect_ratio=_bounded(aspect_ratio, "Rig aspect ratio", ASPECT_MIN, ASPECT_MAX),
+        lens_scale=lens_scale,
+    )
+    if rig_type == "rail":
+        rad = math.radians(a0)
+        dx = math.cos(rad) * span_val
+        dy = math.sin(rad) * span_val
+        return CameraRig(
+            **common,
+            points=((sx, sy, sz), (sx + dx, sy + dy, sz + lift_val)),
+            track_mode="arc" if abs(lift_val) > 1e-6 else "polyline",
+            arc_height=lift_val,
+        )
+    if rig_type == "crane":
+        return CameraRig(
+            **common,
+            pivot=(sx, sy, sz),
+            boom_length=max(1.0, abs(span_val)),
+            start_yaw=a0,
+            end_yaw=a1,
+            start_pitch=10.0,
+            end_pitch=45.0,
+        )
+    if rig_type == "orbit":
+        return CameraRig(
+            **common,
+            center=(sx, sy, sz),
+            radius=max(1.0, abs(span_val)),
+            height_offset=64.0,
+            start_angle=a0,
+            end_angle=a1,
+            helix_lift=lift_val,
+        )
+    return CameraRig(
+        **common,
+        position=(sx, sy, sz),
+        base_angles=(0.0, a0, 0.0),
+        end_angles=(0.0, a1, 0.0),
+        pan_damping=0.25,
+        tilt_damping=0.25,
+    )
+
+
 __all__ = [
     "AIM_MODES", "COORD_LIMIT", "DEFAULT_SAMPLES", "MAX_ANGLE_STEP_DEG",
     "MAX_BANK_GAIN", "MAX_BANK_LIMIT", "MAX_BOOM", "MAX_CAMERA_RIGS",
@@ -847,7 +936,7 @@ __all__ = [
     "MAX_SAMPLES", "MAX_SWEEP_DEGREES", "MAX_TIME", "MIN_DURATION",
     "MIN_SAMPLES", "RAIL_MODES", "RIG_EASES", "RIG_LABELS", "RIG_TYPES",
     "CameraRig", "add_rig", "aim_angles", "apply_rig_to_project",
-    "compile_project_rig", "compile_rig_to_keys", "remove_rig",
+    "build_quick_rig", "compile_project_rig", "compile_rig_to_keys", "remove_rig",
     "rig_ease_progress", "rig_from_dict", "rig_gizmo_points",
     "rig_to_dict", "validate_rig",
 ]

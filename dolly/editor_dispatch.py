@@ -28,9 +28,13 @@ import logging
 import math
 import time
 from .editor_wire import (
-    ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CINEMA_ACTIONS, DEMO_WORKSPACE_ACTIONS, DOF_ACTIONS,
-    EXPOSURE_AND_PLATE_ACTIONS, FX_FILTER_ACTIONS, LENS_ACTIONS, POST_FX_ACTIONS,
-    SCENE_APPEARANCE_EXTRA_ACTIONS,
+    ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CAMERA_RIG_ACTIONS, CINEMA_ACTIONS,
+    CONSTRAINT_OP_ADD, CONSTRAINT_OP_BAKE, CONSTRAINT_OP_HANDOFF, CONSTRAINT_OP_REMOVE,
+    CONSTRAINT_OP_SET_INFLUENCE, CONSTRAINT_OP_TOGGLE_MUTE,
+    DEMO_WORKSPACE_ACTIONS, DOF_ACTIONS, EXPOSURE_AND_PLATE_ACTIONS, FX_FILTER_ACTIONS,
+    HERO_TAKE_ACTIONS, HERO_TAKE_OP_CANCEL, HERO_TAKE_OP_START, HERO_TAKE_OP_STOP_BAKE,
+    LENS_ACTIONS, POST_FX_ACTIONS, RAGDOLL_PRESETS, RAGDOLL_SETTLE_ACTIONS,
+    SCENE_APPEARANCE_EXTRA_ACTIONS, STAGE_CONSTRAINT_ACTIONS,
     STAGE_SETTING_ACTIONS, SURFACE_ACTIONS,
 )
 from .native_effects import model_token
@@ -404,8 +408,10 @@ def _scene_place_prop(app, event, publish):
 
 
 # scene_sandbox_place_light value 5 places a volumetric plume
-# (scene_sandbox.hpp kPlacePlume); 0..4 are the light types.
+# (scene_sandbox.hpp kPlacePlume); value 6 places a localized fog volume
+# (kPlaceFogVolume); 0..4 are the light types.
 SCENE_SANDBOX_PLACE_PLUME = 5
+SCENE_SANDBOX_PLACE_FOG_VOLUME = 6
 
 
 def _scene_place_light(app, event, publish):
@@ -414,6 +420,9 @@ def _scene_place_light(app, event, publish):
     index = _scene_index(event)
     if index == SCENE_SANDBOX_PLACE_PLUME:
         _scene_place_plume(app, event, publish)
+        return
+    if index == SCENE_SANDBOX_PLACE_FOG_VOLUME:
+        _scene_place_fog_volume(app, event, publish)
         return
     if not 0 <= index < len(LIGHT_TYPES):
         raise ValueError("Choose a light type from the library")
@@ -435,6 +444,19 @@ def _scene_place_plume(app, event, publish):
     app.project = picks.place_plume(app.project, position, angles=angles)
     app._scene_selected = len(app.project.objects) - 1
     name = app.project.objects[-1].name or "a volumetric plume"
+    _scene_changed(app, publish, f"Placed {name}.")
+
+
+def _scene_place_fog_volume(app, event, publish):
+    """A localized SDF fog volume at the drop point (else ahead of the camera),
+    selected, in one Undo step."""
+    from . import object_picker as picks
+    position = _scene_point(event, _scene_position(app)[0])
+    drop = _scene_drop_angles(event)
+    angles = [0.0, drop[1], 0.0] if drop else None
+    app.project = picks.place_fog_volume(app.project, position, angles=angles)
+    app._scene_selected = len(app.project.objects) - 1
+    name = app.project.objects[-1].name or "a fog volume"
     _scene_changed(app, publish, f"Placed {name}.")
 
 
@@ -481,7 +503,8 @@ def _shown_move_project(app, project, index):
         "scale": float(shown["scale"]),
         "visible": bool(shown.get("visible", obj.visible)),
     }
-    if getattr(obj, "is_light", False) or getattr(obj, "is_plume", False):
+    if getattr(obj, "is_light", False) or getattr(obj, "is_plume", False) \
+            or getattr(obj, "is_fog_volume", False):
         for field in ("intensity", "radius", "inner_cone", "outer_cone", "softness"):
             if field in shown:
                 updates[field] = float(shown[field])
@@ -563,14 +586,20 @@ def _scene_set_softness(app, event, publish):
     pose = event.get("pose")
     count = len(pose) if isinstance(pose, (list, tuple)) else 0
     if count >= 5 and _scene_pose_values(event, 5)[4]:
-        _scene_plume_preset(app, event, publish, _scene_pose_values(event, 5)[4])
+        preset_val = _scene_pose_values(event, 5)[4]
+        index = _scene_index(event)
+        objects = list(getattr(app.project, "objects", None) or ())
+        if 0 <= index < len(objects) and getattr(objects[index], "is_fog_volume", False):
+            _scene_fog_preset(app, event, publish, preset_val)
+        else:
+            _scene_plume_preset(app, event, publish, preset_val)
         return
     if count == 1:
         value, intensity = _scene_pose_values(event, 1)[0], 0.0
-        soft_y, luminaire = 0.0, 0.0
+        soft_y, luminaire = -1.0, 0.0
     elif count < 4:
         value, intensity = _scene_pose_values(event, 2)
-        soft_y, luminaire = 0.0, 0.0
+        soft_y, luminaire = -1.0, 0.0
     else:
         value, intensity, soft_y, luminaire = _scene_pose_values(event, 4)
     if not 0.0 <= value <= 1.0:
@@ -579,7 +608,12 @@ def _scene_set_softness(app, event, publish):
             or not (luminaire == 0.0 or LUMINAIRE_SCALE_MIN <= luminaire <= LUMINAIRE_SCALE_MAX):
         raise ValueError("Light barn softness or luminaire scale is out of range")
     changes = {"softness": round(value, 4) + 0.0}
-    if luminaire:
+    index = _scene_index(event)
+    objects = list(getattr(app.project, "objects", None) or ())
+    if 0 <= index < len(objects) and getattr(objects[index], "is_fog_volume", False):
+        if soft_y >= 0.0:
+            changes["fog_height_falloff"] = round(soft_y, 4) + 0.0
+    elif luminaire:
         changes["soft_y"] = None if soft_y == -1.0 else round(soft_y, 4) + 0.0
         changes["luminaire_scale"] = round(luminaire, 4) + 0.0
     # pose[1] > 0 is the Soft reflection preset: the subtler intensity lands
@@ -608,6 +642,21 @@ def _scene_plume_preset(app, event, publish, value):
     preset = picks.PLUME_PRESET_IDS[int(value) - 1]
     _scene_set(app, event, publish, kind="plume_preset", move=True,
                **picks.plume_preset_changes(preset))
+
+
+def _scene_fog_preset(app, event, publish, value):
+    """One fog volume preset pill (SceneSandboxSetSoftness pose[4] = 1..4, in
+    fog_volumes.FOG_VOLUME_PRESET_IDS order)."""
+    from . import fog_volumes, object_picker as picks
+    if value != int(value) or not 1 <= int(value) <= len(fog_volumes.FOG_VOLUME_PRESET_IDS):
+        raise ValueError("Choose a fog volume preset")
+    index = _scene_index(event)
+    objects = list(getattr(app.project, "objects", None) or ())
+    if not (0 <= index < len(objects) and getattr(objects[index], "is_fog_volume", False)):
+        raise ValueError("Presets apply to a localized fog volume")
+    preset = fog_volumes.FOG_VOLUME_PRESET_IDS[int(value) - 1]
+    _scene_set(app, event, publish, kind="fog_preset", move=True,
+               **picks.fog_preset_changes(preset))
 
 
 def _scene_set_cone(app, event, publish):
@@ -4038,7 +4087,7 @@ _COLLAB_CAMERA_ACTIONS = frozenset({
     "set_attach_hide", "attach_cycle_target", "attach_cycle_point", "attach_reset",
     "attach_snap", "set_attach_bone", "set_source_blend", "set_attach_vertical_aim_lock",
     "set_camera_look_at", "set_camera_focus_target", "set_camera_shake",
-    "pip_camera_edit",
+    "pip_camera_edit", "apply_camera_rig",
 })
 # Upward-drawer controls (Export, Look, Camera guides/targets) refused for a
 # read-only Viewer so a guest cannot start an export or mutate look settings.
@@ -4098,6 +4147,8 @@ def collab_stage_edit(action, event=None) -> bool:
     return (action.startswith(("scene_sandbox_", "scene_anim_", "object_"))
             or action in WEATHER_FIELDS or action in SURFACE_ACTIONS
             or action in ATMOSPHERE_ACTIONS or action in ATMOSPHERE_EXTRA_ACTIONS
+            or action in STAGE_CONSTRAINT_ACTIONS or action in HERO_TAKE_ACTIONS
+            or action in RAGDOLL_SETTLE_ACTIONS
             or (action in POST_FX_ACTIONS and action != "browse_post_fx_lut")
             or (action in FX_FILTER_ACTIONS and action != "set_fx_solo"))
 
@@ -4697,6 +4748,18 @@ def dispatch(app, event, bridge, *, publish):
     action = event["action"]
     _collab_guard(app, action, event)
     previous = getattr(app, "_history_edit_group", None)
+    if action == "apply_camera_rig":
+        _dispatch_apply_camera_rig(app, event, publish)
+        return
+    if action == "scene_stage_constraint":
+        _dispatch_stage_constraint(app, event, publish)
+        return
+    if action == "scene_hero_take":
+        _dispatch_hero_take(app, event, publish)
+        return
+    if action == "scene_ragdoll_settle":
+        _dispatch_ragdoll_settle(app, event, publish)
+        return
     if action == "replay_lift_to_stage":
         if app.controller.stage_session is not None:
             app.status_text.set("Lift to Stage is available only in Replay sessions.")
@@ -6102,6 +6165,211 @@ def apply_camera_rig(app, rig, *, publish=None, replace_existing=True,
     if callable(publish):
         publish()
     return candidate
+
+
+def _dispatch_apply_camera_rig(app, event, publish):
+    """Compile a physical camera rig from the in-game Camera Rig drawer (action 247)."""
+    from . import camera_rigs
+    vals = _scene_pose_values(event, 7)
+    type_idx = int(vals[0])
+    ease_idx = int(vals[1])
+    if vals[0] != type_idx or not 1 <= type_idx <= len(camera_rigs.RIG_TYPES):
+        raise ValueError("Choose a camera rig type (Rail, Crane, Orbit, or Tripod).")
+    ease_order = ("linear", "ease_in_out", "ease_in", "ease_out")
+    if vals[1] != ease_idx or not 0 <= ease_idx < len(ease_order):
+        raise ValueError("Choose a camera rig ease curve.")
+    rig_type = camera_rigs.RIG_TYPES[type_idx - 1]
+    ease = ease_order[ease_idx]
+    duration, span, sweep, lift = vals[2], vals[3], vals[4], vals[5]
+    samples = int(vals[6]) if vals[6] >= 2 else 0
+
+    # Anchor on the active Cinematography Look-At target if set, else current
+    # live camera pose, else the selected/last keyframe.
+    anchor = None
+    yaw = 0.0
+    live = _live_camera_pose(app)
+    if live is not None:
+        anchor = tuple(float(v) for v in live[0])
+        yaw = float(live[1][1])
+    cinema_cfg = getattr(app.project, "cinema", None)
+    look_uid = int(getattr(cinema_cfg, "look_at_uid", 0) or 0)
+    if look_uid:
+        base_map = _stage_base_transforms(app)
+        if look_uid in base_map:
+            pos = base_map[look_uid][0]
+            anchor = (float(pos[0]), float(pos[1]), float(pos[2]) + 48.0)
+    seed = None
+    if getattr(app.project, "keyframes", None):
+        sel_fn = getattr(app, "_selection_index", None)
+        idx = sel_fn(app.camera_tree) if callable(sel_fn) and hasattr(app, "camera_tree") else None
+        seed = app.project.keyframes[idx] if idx is not None and 0 <= idx < len(app.project.keyframes) else app.project.keyframes[-1]
+    if anchor is None:
+        if seed is not None:
+            anchor = (float(seed.x), float(seed.y), float(seed.z))
+            yaw = float(seed.yaw)
+        else:
+            anchor = (0.0, 0.0, 64.0)
+    start_t = float(seed.time) if seed is not None else 0.0
+    fov = float(seed.fov) if seed is not None else 90.0
+    aspect = float(seed.aspect_ratio) if seed is not None else float(app.project.standard_aspect)
+    lens = seed.lens_scale if seed is not None else None
+    rig = camera_rigs.build_quick_rig(
+        rig_type,
+        anchor=anchor,
+        yaw=yaw,
+        start_time=start_t,
+        duration=duration,
+        span=span,
+        sweep=sweep,
+        lift=lift,
+        ease=ease,
+        samples=samples,
+        fov=fov,
+        aspect_ratio=aspect,
+        lens_scale=lens,
+    )
+    apply_camera_rig(app, rig, publish=publish)
+
+
+def _dispatch_stage_constraint(app, event, publish):
+    """Handle in-game Stage Constraints & Prop Hand-Off actions (action 248)."""
+    from . import anim_timeline, stage_constraints
+    vals = _scene_pose_values(event, 6)
+    op = int(vals[0])
+    objects = list(getattr(app.project, "objects", None) or ())
+    raw_val = event.get("value", 0)
+    if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)) or raw_val != int(raw_val) or raw_val < 0:
+        raise ValueError("Invalid stage constraint target.")
+    val_int = int(raw_val)
+
+    def _obj_uid(idx: int, role: str) -> int:
+        if not 0 <= idx < len(objects):
+            raise ValueError(f"Choose a valid {role} object.")
+        uid = int(getattr(objects[idx], "uid", 0) or 0)
+        if uid <= 0:
+            raise ValueError(f"Selected {role} has no scene UID.")
+        return uid
+
+    kind_names = stage_constraints.KINDS
+    anchor_names = stage_constraints.ANCHORS
+    easing_names = stage_constraints.EASINGS
+
+    if op == CONSTRAINT_OP_ADD:
+        slave_uid = _obj_uid(val_int, "constrained")
+        target_uid = _obj_uid(int(vals[1]), "target")
+        kind = kind_names[max(0, min(len(kind_names) - 1, int(vals[2])))]
+        anchor = anchor_names[max(0, min(len(anchor_names) - 1, int(vals[3])))]
+        maintain = bool(int(vals[4]))
+        influence = max(0.0, min(1.0, float(vals[5])))
+        add_stage_constraint(
+            app, slave_uid, target_uid, kind=kind, target_anchor=anchor,
+            influence=influence, maintain_offset=maintain, publish=publish,
+        )
+        return
+    if op == CONSTRAINT_OP_HANDOFF:
+        prop_uid = _obj_uid(val_int, "prop")
+        target_uid = _obj_uid(int(vals[1]), "hand-off target")
+        kind = kind_names[max(0, min(len(kind_names) - 1, int(vals[2])))]
+        anchor = anchor_names[max(0, min(len(anchor_names) - 1, int(vals[3])))]
+        transition_s = max(0.0, min(5.0, float(vals[4])))
+        handoff_stage_prop(
+            app, prop_uid, target_uid, new_target_anchor=anchor,
+            kind=kind, transition_s=transition_s, publish=publish,
+        )
+        return
+    if op == CONSTRAINT_OP_BAKE:
+        slave_uid = _obj_uid(val_int, "constrained")
+        remove_after = bool(int(vals[1]))
+        fps = float(vals[2]) if vals[2] >= 10.0 else 30.0
+        bake_stage_constraints(
+            app, slave_uid, fps=fps, remove_constraints=remove_after, publish=publish,
+        )
+        return
+
+    timeline = _anim_of(app)
+    existing = copy.deepcopy(list(timeline.get("constraints", [])))
+    match_idx = next((i for i, c in enumerate(existing) if int(c.get("id", 0)) == val_int), -1)
+    if match_idx < 0:
+        raise ValueError(f"Constraint #{val_int} no longer exists.")
+
+    if op == CONSTRAINT_OP_SET_INFLUENCE:
+        infl = max(0.0, min(1.0, float(vals[1])))
+        key_it = bool(int(vals[2]))
+        ease = easing_names[max(0, min(len(easing_names) - 1, int(vals[3])))]
+        if key_it:
+            existing[match_idx] = stage_constraints.set_influence_key(
+                existing[match_idx], _anim_playhead(app), infl, easing=ease,
+            )
+            msg = f"Keyed constraint #{val_int} influence to {infl * 100:.0f} %."
+        else:
+            existing[match_idx]["influence"] = round(infl, 4) + 0.0
+            msg = f"Set constraint #{val_int} influence to {infl * 100:.0f} %."
+        _anim_set(app, anim_timeline.set_constraints(timeline, existing))
+        _scene_changed(app, publish, msg)
+        return
+    if op == CONSTRAINT_OP_TOGGLE_MUTE:
+        muted = bool(int(vals[1]))
+        existing[match_idx]["muted"] = muted
+        _anim_set(app, anim_timeline.set_constraints(timeline, existing))
+        _scene_changed(app, publish, f"{'Muted' if muted else 'Unmuted'} constraint #{val_int}.")
+        return
+    if op == CONSTRAINT_OP_REMOVE:
+        del existing[match_idx]
+        _anim_set(app, anim_timeline.set_constraints(timeline, existing))
+        _scene_changed(app, publish, f"Removed constraint #{val_int}.")
+        return
+    raise ValueError(f"Unknown stage constraint operation {op}.")
+
+
+def _dispatch_hero_take(app, event, publish):
+    """Handle in-game Live Play-Hero Take Recorder actions (action 249)."""
+    vals = _scene_pose_values(event, 1)
+    op = int(vals[0])
+    if op == HERO_TAKE_OP_START:
+        index = _scene_index(event)
+        objects = list(getattr(app.project, "objects", None) or ())
+        actor_uid = int(objects[index].uid) if 0 <= index < len(objects) else None
+        start_hero_take(app, actor_uid, publish=publish)
+        return
+    if op == HERO_TAKE_OP_STOP_BAKE:
+        stop_and_bake_hero_take(app, publish=publish, cancel=False)
+        return
+    if op == HERO_TAKE_OP_CANCEL:
+        stop_and_bake_hero_take(app, publish=publish, cancel=True)
+        return
+    raise ValueError(f"Unknown hero take operation {op}.")
+
+
+def _dispatch_ragdoll_settle(app, event, publish):
+    """Handle in-game Deterministic Ragdoll Pose Settle actions (action 250)."""
+    from . import ragdoll_settle
+    vals = _scene_pose_values(event, 2)
+    preset_idx = max(0, min(len(RAGDOLL_PRESETS) - 1, int(vals[0])))
+    strength = max(0.0, min(1200.0, float(vals[1])))
+    index = _scene_index(event)
+    objects = list(getattr(app.project, "objects", None) or ())
+    if not 0 <= index < len(objects):
+        raise ValueError("Select a Stage hero actor first.")
+    actor = objects[index]
+    uid = int(getattr(actor, "uid", 0) or 0)
+    pos = getattr(actor, "position", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)
+    angles = getattr(actor, "angles", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)
+    yaw_rad = math.radians(float(angles[1]) if len(angles) >= 2 else 0.0)
+    fwd = (math.cos(yaw_rad), math.sin(yaw_rad))
+    left = (-math.sin(yaw_rad), math.cos(yaw_rad))
+    preset = RAGDOLL_PRESETS[preset_idx]
+    if preset == "forward":
+        impulse = (fwd[0] * strength, fwd[1] * strength, 40.0)
+    elif preset == "back":
+        impulse = (-fwd[0] * strength, -fwd[1] * strength, 40.0)
+    elif preset == "left":
+        impulse = (left[0] * strength, left[1] * strength, 40.0)
+    elif preset == "right":
+        impulse = (-left[0] * strength, -left[1] * strength, 40.0)
+    else:
+        impulse = (0.0, 0.0, 0.0)
+    surface = ragdoll_settle.FlatFloorSurface(float(pos[2]))
+    settle_actor_ragdoll(app, uid, impulse=impulse, surface=surface, publish=publish)
 
 
 def remove_camera_rig(app, rig_id, *, publish=None):

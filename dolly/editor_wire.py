@@ -570,9 +570,41 @@ PIP_OP_INSERT_AND_EDIT = 1
 #       pose[1] end_tick (0 = auto), pose[2] selected_handle (0 = auto).
 REPLAY_LIFT_ACTIONS = ("replay_lift_to_stage",)
 EXTRA_ACTIONS += REPLAY_LIFT_ACTIONS
+# Parametric physical camera rigs (L3-19), appended strictly after 246:
+#   247 apply_camera_rig: value 0; pose[0] rig type (1 Rail, 2 Crane, 3 Orbit,
+#       4 Tripod), pose[1] ease (0 Linear, 1 Ease in-out, 2 Ease in, 3 Ease out),
+#       pose[2] duration, pose[3] radius/length/boom, pose[4] sweep, pose[5] lift Z,
+#       pose[6] samples (0 = auto).
+CAMERA_RIG_ACTIONS = ("apply_camera_rig",)
+EXTRA_ACTIONS += CAMERA_RIG_ACTIONS
+# Keyframable Stage constraints & 1-click prop hand-off (L2-07), strictly after 247:
+#   248 scene_stage_constraint: value = slave index (0..63) or constraint id;
+#       pose[0] op (0 add, 1 handoff, 2 set influence, 3 toggle mute, 4 remove, 5 bake).
+STAGE_CONSTRAINT_ACTIONS = ("scene_stage_constraint",)
+EXTRA_ACTIONS += STAGE_CONSTRAINT_ACTIONS
+CONSTRAINT_OP_ADD = 0
+CONSTRAINT_OP_HANDOFF = 1
+CONSTRAINT_OP_SET_INFLUENCE = 2
+CONSTRAINT_OP_TOGGLE_MUTE = 3
+CONSTRAINT_OP_REMOVE = 4
+CONSTRAINT_OP_BAKE = 5
+STAGE_CONSTRAINT_OPS = ("add", "handoff", "set_influence", "toggle_mute", "remove", "bake")
+# Live Play-Hero take recorder (L2-13), strictly after 248 (Stage only):
+#   249 scene_hero_take: value = actor index (0..63), pose[0] op (0 start, 1 stop & bake, 2 cancel).
+HERO_TAKE_ACTIONS = ("scene_hero_take",)
+EXTRA_ACTIONS += HERO_TAKE_ACTIONS
+HERO_TAKE_OP_START = 0
+HERO_TAKE_OP_STOP_BAKE = 1
+HERO_TAKE_OP_CANCEL = 2
+HERO_TAKE_OPS = ("start", "stop_bake", "cancel")
+# Deterministic ragdoll pose settle (L2-14), strictly after 249 (Stage only):
+#   250 scene_ragdoll_settle: value = actor index (0..63), pose[0] preset (0..4), pose[1] strength.
+RAGDOLL_SETTLE_ACTIONS = ("scene_ragdoll_settle",)
+EXTRA_ACTIONS += RAGDOLL_SETTLE_ACTIONS
+RAGDOLL_PRESETS = ("drop", "forward", "back", "left", "right")
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 246
+LAST_ACTION = 250
 # EditorConfig.flags: bit 0 invert Y, bits 8..10 the motion-blur samples code,
 # bits 11..12 the shutter angle code (dolly.shutter; dolly_editor.hpp
 # kEditorConfigShutterSamplesShift / kEditorConfigShutterAngleShift).
@@ -1323,6 +1355,9 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     pause_after_capture = values.get("pause_after_capture", False)
     if type(pause_after_capture) is not bool:
         raise ValueError("Pause after capture must be a boolean")
+    hero_take_recording = values.get("hero_take_recording", False)
+    if type(hero_take_recording) is not bool:
+        raise ValueError("Hero take recording flag must be a boolean")
     scene_appearance_flags = _uint(values.get("scene_appearance_flags", 0), "scene appearance flags")
     if scene_appearance_flags > 127:
         raise ValueError("Unknown scene appearance flags")
@@ -1432,7 +1467,7 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         _finite(values.get("duration", 0), 0, 1e9, "duration"),
         _finite(values.get("playhead", 0), 0, 1e9, "playhead"), tick,
         int(bool(values.get("playing", False))) | int(bool(values.get("busy", False))) << 1
-        | int(pause_after_capture) << 2,
+        | int(pause_after_capture) << 2 | int(hero_take_recording) << 3,
         _finite(values.get("playback_speed", 1.0), .05, 4, "playback speed"),
         playback_rate, 0 if reshade is None else reshade.vk,
         0 if reshade is None else reshade.modifiers,

@@ -65,7 +65,7 @@ std::string normalize_model_key(std::string_view model) {
 // the Selected inspector header. Rebuilds its map only when the catalog reloads.
 ID3D11ShaderResourceView* find_item_thumbnail(RailDesignState& d, SandboxUiState& sandbox,
                                               const ss::Item& item) {
-    if (item.is_light || item.plume() || !item.model[0])
+    if (item.is_light || item.plume() || item.fog_volume() || !item.model[0])
         return nullptr;
     const std::string& cache_dir = sandbox.catalog_cache.cache_dir();
     if (cache_dir.empty())

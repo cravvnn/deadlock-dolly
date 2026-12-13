@@ -266,6 +266,25 @@ def plume_preset_changes(preset: str) -> dict:
             "inner_cone": 0.0, "outer_cone": values["cone"]}
 
 
+def fog_preset_changes(preset: str) -> dict:
+    """The set_properties changes of one fog volume preset pill."""
+    from .fog_volumes import FOG_SHAPE_LIGHT_TYPES, FOG_VOLUME_PRESETS
+    if preset not in FOG_VOLUME_PRESETS:
+        raise ValueError("Choose a fog volume preset")
+    values = FOG_VOLUME_PRESETS[preset]
+    hx, hy, hz = (float(v) for v in values["half_extents"])
+    return {
+        "light_type": FOG_SHAPE_LIGHT_TYPES[values["shape"]],
+        "color": list(values["color"]),
+        "intensity": float(values["density"]),
+        "radius": hx,
+        "inner_cone": round(hy / hx, 4) + 0.0,
+        "outer_cone": round(hz / hx, 4) + 0.0,
+        "softness": float(values["edge_falloff"]),
+        "fog_height_falloff": float(values["height_falloff"]),
+    }
+
+
 def _model_label(model: str) -> str:
     from .vpk_models import library_display_name
     return library_display_name(model)
@@ -629,7 +648,8 @@ def detach(project, index, *, position, angles, scale):
 _LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_cone",
                            "outer_cone", "cast_shadows", "include_in_players", "visible",
                            "name", "softness", "volumetric_fog", "soft_y",
-                           "luminaire_scale", "attach_camera", "natural_falloff"))
+                           "luminaire_scale", "attach_camera", "natural_falloff",
+                           "fog_height_falloff"))
 
 
 def set_properties(project, index, **changes):
@@ -652,10 +672,15 @@ def set_properties(project, index, **changes):
         if name == "light_type":
             if value not in LIGHT_TYPE_IDS:
                 raise ValueError("Choose a light type from the library")
-            if not item.is_light:
+            if item.is_fog_volume:
+                if value not in ("omni", "spot"):
+                    raise ValueError("Fog volume shape must be box (omni) or sphere (spot)")
+                item.light_type = value
+            elif item.is_light:
+                item.light_type = value
+                item.library_id = light_library_id(value)
+            else:
                 raise ValueError("A placed prop is not a light")
-            item.light_type = value
-            item.library_id = light_library_id(value)
         elif name == "color":
             item.color = [float(v) for v in value]
         elif name in ("cast_shadows", "include_in_players", "visible"):
@@ -667,9 +692,13 @@ def set_properties(project, index, **changes):
         elif name in ("intensity", "radius", "inner_cone", "outer_cone"):
             setattr(item, name, float(value))
         elif name == "softness":
-            if not item.is_light and not item.is_plume:
+            if not item.is_light and not item.is_plume and not item.is_fog_volume:
                 raise ValueError("A placed prop is not a light")
             item.softness = float(value)
+        elif name == "fog_height_falloff":
+            if not item.is_fog_volume:
+                raise ValueError("Only a fog volume has vertical height falloff")
+            item.fog_height_falloff = float(value)
         elif name == "volumetric_fog":
             if type(value) is not bool:
                 raise ValueError("volumetric fog must be true or false")

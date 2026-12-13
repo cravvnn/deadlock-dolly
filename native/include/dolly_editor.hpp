@@ -13,6 +13,7 @@
 #include "dolly_anim_timeline.hpp"
 #include "dolly_cinema.hpp"
 #include "dolly_stage_fx.hpp"
+#include "dolly_stage_constraints.hpp"
 #include "dolly_camera_cuts.hpp"
 #include "dolly_collab_wire.hpp"
 #include "dolly_fx_filter_wire.hpp"
@@ -31,6 +32,7 @@ constexpr std::size_t kEditorInputDiagnosticsOffset = 2 * 1024 * 1024 + 3584;
 constexpr std::uint32_t kEditorAbi = 2;
 constexpr std::uint32_t kEditorPlaybackStateMask = 3;
 constexpr std::uint32_t kEditorPauseAfterCapture = 4;
+constexpr std::uint32_t kEditorHeroTakeRecording = 8;
 constexpr std::size_t kEditorBindingCount = 26, kEditorEventCount = 16;
 enum class EditorOwner : std::uint32_t {
     Disabled = 0,
@@ -482,7 +484,28 @@ enum class EditorAction : std::uint32_t {
     //   246 ReplayLiftToStage: value = hero filter (0 Near camera, 1 Selected,
     //       2 All); pose[0] start_tick (0 = auto), pose[1] end_tick (0 = auto),
     //       pose[2] selected_handle (0 = auto).
-    ReplayLiftToStage
+    ReplayLiftToStage,
+    // Parametric physical camera rig compilation (L3-19), appended strictly
+    // after 246 (editor_wire.CAMERA_RIG_ACTIONS): value 0 (current view or
+    // active Look-At target); pose[0] rig type (1 Rail, 2 Crane, 3 Orbit,
+    // 4 Tripod), pose[1] ease (0 Linear, 1 Ease in-out, 2 Ease in, 3 Ease out),
+    // pose[2] duration (s), pose[3] radius/length/boom, pose[4] sweep (deg),
+    // pose[5] lift Z, pose[6] samples (0 = auto).
+    ApplyCameraRig,
+    // Keyframable Stage constraints & 1-click prop hand-off (L2-07 / DLYCON01),
+    // appended strictly after 247 (editor_wire.STAGE_CONSTRAINT_ACTIONS):
+    // value = slave object index (0..63) for Add/Handoff/Bake, or constraint id
+    // (>=1) for SetInfluence/ToggleMute/Remove; pose[0] op (kConstraintOp*).
+    SceneStageConstraint,
+    // Live Play-Hero take recorder (L2-13), appended strictly after 248
+    // (editor_wire.HERO_TAKE_ACTIONS). Stage only: value = actor index (0..63),
+    // pose[0] op (0 start, 1 stop & bake, 2 cancel).
+    SceneHeroTake,
+    // Deterministic ragdoll pose settle capture (L2-14), appended strictly
+    // after 249 (editor_wire.RAGDOLL_SETTLE_ACTIONS). Stage only: value = actor
+    // index (0..63), pose[0] preset (0 drop, 1 forward, 2 back, 3 left, 4 right),
+    // pose[1] impulse strength (0..1200 u/s).
+    SceneRagdollSettle
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -643,8 +666,23 @@ static_assert(static_cast<std::uint32_t>(EditorAction::PipCameraEdit) == 245,
               "Camera PiP edit action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ReplayLiftToStage) == 246,
               "Stable replay-to-stage span lift action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::ReplayLiftToStage;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 246, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneStageConstraint) == 248 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneHeroTake) == 249 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneRagdollSettle) == 250,
+              "Stable camera rig, stage constraint, hero take, and ragdoll action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneRagdollSettle;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 250, "Last editor action ID");
+// SceneStageConstraint ops (pose[0]); editor_wire.STAGE_CONSTRAINT_OPS.
+constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
+                        kConstraintOpSetInfluence = 2, kConstraintOpToggleMute = 3,
+                        kConstraintOpRemove = 4, kConstraintOpBake = 5,
+                        kConstraintOpCount = 6;
+// SceneHeroTake ops (pose[0]); editor_wire.HERO_TAKE_OPS.
+constexpr std::uint32_t kHeroTakeOpStart = 0, kHeroTakeOpStopBake = 1,
+                        kHeroTakeOpCancel = 2, kHeroTakeOpCount = 3;
+// SceneRagdollSettle presets (pose[0]); editor_wire.RAGDOLL_PRESETS.
+constexpr std::uint32_t kRagdollPresetCount = 5;
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)
 //   kCollabOpHost         value 0 Relay | 1 LAN, pose[1] default role 0 Viewer | 1 Editor
@@ -947,6 +985,10 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SceneAnimSpeed:
     case A::PipCameraEdit:
     case A::ReplayLiftToStage:
+    case A::ApplyCameraRig:
+    case A::SceneStageConstraint:
+    case A::SceneHeroTake:
+    case A::SceneRagdollSettle:
         return true;
     default:
         return false;
@@ -1396,6 +1438,14 @@ static_assert(sizeof(EditorStageFxCpConfig) == 12320 &&
                       kEditorStageFxCpOffset + kEditorStageFxCpPageBytes &&
                   kEditorStageFxCpOffset + sizeof(EditorStageFxCpConfig) <= kMappingBytes,
               "DLYFX002 fits its appended 16 KiB extension page");
+// Editor -> native DLYCON01 Stage constraints page strictly after DLYFX002.
+using EditorStageConstraintsConfig = stage_constraints::WireBlock;
+static_assert(sizeof(EditorStageConstraintsConfig) == 13088 &&
+                  kEditorStageConstraintsOffset + sizeof(EditorStageConstraintsConfig) <=
+                      kEditorStageConstraintsOffset + kEditorStageConstraintsPageBytes &&
+                  kEditorStageConstraintsOffset + sizeof(EditorStageConstraintsConfig) <=
+                      kMappingBytes,
+              "DLYCON01 fits its appended 16 KiB extension page");
 // DLYCUT01: the shot's cameras and cut strips, in the gap between DLYANM01
 // (56,624) and DLYFX001 (57,344) of the Anim page.
 using EditorCameraCutsConfig = camera_cuts::WireBlock;
@@ -1778,7 +1828,7 @@ struct EditorSnapshot {
     std::uint32_t selected_camera = 0, camera_count = 0, dropped_events = 0;
     double speed = 400, sensitivity = .08, phase = 0, duration = 0, playhead = 0;
     std::int32_t tick = 0;
-    bool playing = false, busy = false, pause_after_capture = false;
+    bool playing = false, busy = false, pause_after_capture = false, hero_take_recording = false;
     std::uint8_t scene_appearance_flags = 0;
     double exposure_pin = 0.0; // 0 = auto, else 0.1..4.0 (from EditorDebugViewConfig::flags bits 8..19)
     std::uint32_t debug_view = 0;
@@ -1968,6 +2018,8 @@ std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept;
 // The last accepted DLYFX001 Stage FX cues (null before the first block).
 std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept;
 std::shared_ptr<const stage_fx::CpConfig> editor_stage_fx_cp_snapshot() noexcept;
+// The last accepted DLYCON01 Stage constraints (null before the first block).
+std::shared_ptr<const stage_constraints::Config> editor_stage_constraints_snapshot() noexcept;
 // The last accepted DLYCUT01 cameras and cut strips (null before the first).
 std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept;
 // The last accepted DLYTME01 cut blends and speed curve keys (null before the

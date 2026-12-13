@@ -1087,6 +1087,10 @@ std::shared_ptr<const stage_fx::CpConfig> stage_fx_cp_stub;
 std::shared_ptr<const stage_fx::CpConfig> editor_stage_fx_cp_snapshot() noexcept {
     return stage_fx_cp_stub;
 }
+std::shared_ptr<const stage_constraints::Config> stage_constraints_stub;
+std::shared_ptr<const stage_constraints::Config> editor_stage_constraints_snapshot() noexcept {
+    return stage_constraints_stub;
+}
 // F8 middle-mouse orbit: every queued step, merged exactly as the camera owner
 // would see it, so the rail regression can check orbit, pan and wheel dolly.
 std::vector<OrbitStep> orbit_steps;

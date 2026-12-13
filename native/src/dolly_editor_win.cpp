@@ -103,6 +103,9 @@ std::uint32_t gStageFxSequence = 0;
 // DLYFX002: additive multi-CP animation tracks (CP0-CP3) after FX filter page.
 std::shared_ptr<const stage_fx::CpConfig> gStageFxCpConfig;
 std::uint32_t gStageFxCpSequence = 0;
+// DLYCON01: additive Stage constraints page strictly after DLYFX002.
+std::shared_ptr<const stage_constraints::Config> gStageConstraintsConfig;
+std::uint32_t gStageConstraintsSequence = 0;
 // DLYCUT01: the shot's cameras and cut strips, between DLYANM01 and DLYFX001.
 std::shared_ptr<const camera_cuts::Config> gCameraCutsConfig;
 std::shared_ptr<const EditorAnimAudioConfig> gAnimAudioConfig;
@@ -1070,6 +1073,7 @@ EditorSnapshot editor_snapshot() noexcept {
         result.playing = (c->playback_flags & 1) != 0;
         result.busy = (c->playback_flags & 2) != 0;
         result.pause_after_capture = (c->playback_flags & kEditorPauseAfterCapture) != 0;
+        result.hero_take_recording = (c->playback_flags & kEditorHeroTakeRecording) != 0;
         result.scene_appearance_flags = c->scene_appearance_flags;
         std::memcpy(result.shot_name, c->shot_name, sizeof(result.shot_name));
         std::memcpy(result.message, c->message, sizeof(result.message));
@@ -1526,6 +1530,12 @@ std::shared_ptr<const stage_fx::CpConfig> editor_stage_fx_cp_snapshot() noexcept
         return {};
     return config;
 }
+std::shared_ptr<const stage_constraints::Config> editor_stage_constraints_snapshot() noexcept {
+    auto config = std::atomic_load(&gStageConstraintsConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
 std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept {
     auto config = std::atomic_load(&gCameraCutsConfig);
     if (!config || !gConnected.load())
@@ -1746,6 +1756,52 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          !state.ready || state.playing || state.busy || state.bone_picker ||
          state.object_picker || state.owner != EditorOwner::Panel))
         return false;
+    // Parametric physical camera rig compilation (L3-19): valid rig params on a
+    // ready, non-playing session (Stage or Replay).
+    if (action == EditorAction::ApplyCameraRig) {
+        if (!pose_override || !state.ready || state.playing || state.busy)
+            return false;
+        const auto& p = *pose_override;
+        for (double v : p)
+            if (!std::isfinite(v))
+                return false;
+        if (p[0] < 1.0 || p[0] > 4.0 || p[0] != std::floor(p[0]) ||
+            p[1] < 0.0 || p[1] > 3.0 || p[1] != std::floor(p[1]) ||
+            p[2] < 0.05 || p[2] > 3600.0 || p[3] < 1.0 || p[3] > 100000.0 ||
+            std::abs(p[4]) > 3600.0 || std::abs(p[5]) > 100000.0 ||
+            p[6] < 0.0 || p[6] > 1000.0 || p[6] != std::floor(p[6]))
+            return false;
+    }
+    // Stage constraints & 1-click prop hand-off (L2-07): Stage/scene action.
+    if (action == EditorAction::SceneStageConstraint) {
+        if (!pose_override || !std::isfinite(value) || value < 0.0 || value != std::floor(value))
+            return false;
+        const auto& p = *pose_override;
+        for (double v : p)
+            if (!std::isfinite(v))
+                return false;
+        if (p[0] < 0.0 || p[0] >= double(kConstraintOpCount) || p[0] != std::floor(p[0]))
+            return false;
+    }
+    // Live Play-Hero take recorder (L2-13) and Ragdoll pose settle (L2-14): Stage only.
+    if (action == EditorAction::SceneHeroTake) {
+        if (!state.stage || !pose_override || !std::isfinite(value) || value < 0.0 ||
+            value >= 64.0 || value != std::floor(value))
+            return false;
+        const auto& p = *pose_override;
+        if (!std::isfinite(p[0]) || p[0] < 0.0 || p[0] >= double(kHeroTakeOpCount) ||
+            p[0] != std::floor(p[0]))
+            return false;
+    }
+    if (action == EditorAction::SceneRagdollSettle) {
+        if (!state.stage || !pose_override || !std::isfinite(value) || value < 0.0 ||
+            value >= 64.0 || value != std::floor(value))
+            return false;
+        const auto& p = *pose_override;
+        if (!std::isfinite(p[0]) || p[0] < 0.0 || p[0] >= double(kRagdollPresetCount) ||
+            p[0] != std::floor(p[0]) || !std::isfinite(p[1]) || p[1] < 0.0 || p[1] > 1200.0)
+            return false;
+    }
     const bool camera_mutation =
         action == EditorAction::Capture || action == EditorAction::Replace ||
         action == EditorAction::ResetCameraPath || action == EditorAction::ClearCameraPath ||
@@ -1758,7 +1814,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         (action >= EditorAction::SetAttachTarget && action <= EditorAction::AttachReset) ||
         action == EditorAction::AttachSnap || action == EditorAction::SetAttachBone ||
         action == EditorAction::SetSourceBlend || action == EditorAction::SetAttachVerticalAimLock ||
-        action == EditorAction::PipCameraEdit;
+        action == EditorAction::PipCameraEdit || action == EditorAction::ApplyCameraRig;
     if ((camera_mutation || preview_action) && editor_recording_locks_cameras(editor_recording_status().state))
         return false;
     if(clear_preview && (!pose_override || (*pose_override)[1]!=0 || (*pose_override)[2]!=0 ||
@@ -2207,9 +2263,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
         } else if (action == EditorAction::SceneSandboxPlaceProp ||
                    action == EditorAction::SceneSandboxPlaceLight) {
-            // A light type 0..4, or kPlacePlume for a volumetric plume.
+            // A light type 0..4, kPlacePlume (5) for a volumetric plume, or
+            // kPlaceFogVolume (6) for a localized SDF fog volume.
             if (action == EditorAction::SceneSandboxPlaceLight &&
-                value > double(scene_sandbox::kPlacePlume))
+                value > double(scene_sandbox::kPlaceFogVolume))
                 return false;
             for (unsigned i = 0; i < 3; ++i)
                 if (std::abs((*pose_override)[i]) > 1.0e6)
@@ -3453,6 +3510,32 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYCON01: additive Stage constraints page strictly after DLYFX002.
+            {
+                auto* con_source = memory + kEditorStageConstraintsOffset;
+                auto* con_sequence = reinterpret_cast<volatile LONG*>(con_source + 8);
+                const LONG con_first = InterlockedCompareExchange(con_sequence, 0, 0);
+                if (!(con_first & 1) && con_first &&
+                    std::uint32_t(con_first) != gStageConstraintsSequence) {
+                    try {
+                        auto con_block = std::make_unique<EditorStageConstraintsConfig>();
+                        std::memcpy(con_block.get(), con_source,
+                                    sizeof(EditorStageConstraintsConfig));
+                        MemoryBarrier();
+                        if (con_first == InterlockedCompareExchange(con_sequence, 0, 0)) {
+                            gStageConstraintsSequence = std::uint32_t(con_first);
+                            auto con = std::make_shared<stage_constraints::Config>();
+                            if (stage_constraints::decode(*con_block, *con)) {
+                                std::shared_ptr<const stage_constraints::Config> shared(con);
+                                std::atomic_store(&gStageConstraintsConfig, shared);
+                                scene_sandbox_runtime::submit_constraints(shared);
+                                anim_changed = true;
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             // DLYCUT01: the shot's cameras and cut strips (dock only).
             {
                 auto* cut_source = memory + kEditorCameraCutsOffset;
@@ -3787,7 +3870,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                 std::isfinite(c.sensitivity) && c.sensitivity >= .001 && c.sensitivity <= 10 &&
                 std::isfinite(c.duration) && c.duration >= 0 && std::isfinite(c.playhead) &&
                 c.playhead >= 0 && c.camera_count <= 4096 &&
-                (c.playback_flags & ~(kEditorPlaybackStateMask | kEditorPauseAfterCapture)) == 0 &&
+                (c.playback_flags & ~(kEditorPlaybackStateMask | kEditorPauseAfterCapture |
+                                      kEditorHeroTakeRecording)) == 0 &&
                 (c.video_fps == 0 || c.video_fps == 30 || c.video_fps == 60 || c.video_fps == 120 ||
                  c.video_fps == 300 || c.video_fps == 600) &&
                 (c.video_bitrate_mbps == 0 || c.video_bitrate_mbps == 10 ||
@@ -3891,6 +3975,10 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gStageFxSequence = 0;
             std::atomic_store(&gStageFxCpConfig, std::shared_ptr<const stage_fx::CpConfig>{});
             gStageFxCpSequence = 0;
+            std::atomic_store(&gStageConstraintsConfig,
+                              std::shared_ptr<const stage_constraints::Config>{});
+            scene_sandbox_runtime::submit_constraints({});
+            gStageConstraintsSequence = 0;
             std::atomic_store(&gCameraCutsConfig, std::shared_ptr<const camera_cuts::Config>{});
             std::atomic_store(&gShotTimingConfig, std::shared_ptr<const shot_timing::Config>{});
             scene_sandbox_runtime::submit_speed_curve({});

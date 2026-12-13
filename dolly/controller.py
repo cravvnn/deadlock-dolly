@@ -560,6 +560,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         state["health_panel_restore_pending"] = self._game_ui_restore.get(OWN_HEALTH_HUD) == 0
         state["native_dof_unavailable"] = bool(self._native_dof_unavailable)
         state["game_follow_active"] = self._follow_active
+        state["hero_take_recording"] = self.hero_take_recording_active()
         participant = self._participant_follow_current() if self._alive() else None
         state["participant_follow_player_id"] = participant['identifier'] if participant is not None else None
         state["game_running"] = self._alive()

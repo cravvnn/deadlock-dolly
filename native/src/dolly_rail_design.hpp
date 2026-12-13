@@ -434,8 +434,20 @@ struct SandboxUiState {
     bool placement_open = false;
     bool beam_open = false;
     bool transform_open = false;
-    // Plume inspector: the Aim & direction block.
+    // Plume / Fog volume inspector: the Aim & direction block.
     bool plume_aim_open = false;
+    bool fog_aim_open = false;
+    // Keyframable Constraints disclosure (L2-07) in the Object Inspector.
+    bool constraints_open = false;
+    int constraint_kind = 0;       // 0 Parent, 1 Point, 2 Orient, 3 Aim
+    int constraint_target_idx = 0; // index into candidate targets
+    int constraint_anchor = 5;     // 0 Origin..5 Hand R (default Hand R for prop handoff)
+    bool constraint_maintain = true;
+    double constraint_handoff_s = 0.0;
+    // Ragdoll pose settle disclosure (L2-14) in the Rig drawer Pose page.
+    bool ragdoll_open = false;
+    int ragdoll_preset = 0;        // 0 Drop, 1 Forward, 2 Back, 3 Left, 4 Right
+    double ragdoll_strength = 260.0;
     // Prop Swap...: the Library's prop grid picks a new stock model for the
     // prop `swap_uid` (row `swap_index`); ~0u / 0 when not swapping.
     unsigned swap_index = ~0u;

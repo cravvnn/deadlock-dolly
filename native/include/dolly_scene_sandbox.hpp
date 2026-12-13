@@ -81,8 +81,10 @@ inline constexpr std::uint32_t kStockPropIndex = 14;
 inline constexpr std::uint32_t kPlumeIndex = 15;
 inline constexpr std::uint32_t kFogVolumeIndex = 16;
 // SceneSandboxPlaceLight `value`: 0..4 the wire light types, kPlacePlume a
-// volumetric plume (dolly/editor_dispatch.py SCENE_SANDBOX_PLACE_PLUME).
+// volumetric plume (dolly/editor_dispatch.py SCENE_SANDBOX_PLACE_PLUME),
+// kPlaceFogVolume a localized SDF fog volume (SCENE_SANDBOX_PLACE_FOG_VOLUME).
 inline constexpr std::uint32_t kPlacePlume = 5;
+inline constexpr std::uint32_t kPlaceFogVolume = 6;
 inline constexpr std::uint32_t kWireOmni = 0;
 inline constexpr std::uint32_t kWireSpot = 1;
 inline constexpr std::uint32_t kWireDirectional = 2;
@@ -144,6 +146,11 @@ inline constexpr std::uint32_t kMaxFogVolumes = fog::kMaxFogVolumes;
 inline constexpr std::uint32_t kPlumePresetCount = 4;
 inline constexpr const char* kPlumePresetLabels[kPlumePresetCount] = {"Smoke", "Steam", "Mist",
                                                                       "Ember"};
+// Localized fog volume preset pills (SceneSandboxSetSoftness pose[4] = 1 + index),
+// in dolly/fog_volumes.py FOG_VOLUME_PRESET_IDS order.
+inline constexpr std::uint32_t kFogPresetCount = 4;
+inline constexpr const char* kFogPresetLabels[kFogPresetCount] = {"Alley", "Mist", "Crypt",
+                                                                  "Neon"};
 // Light colour temperature (the Light inspector's Temp slider and the 3-point
 // rig moods): the Planckian locus as Tanner Helland's sRGB fit, 0..1 per
 // channel, clamped to 2000..10000 K (dolly/object_model.py kelvin_to_rgb).

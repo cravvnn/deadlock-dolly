@@ -1594,6 +1594,7 @@ tests/test_export_hardening.py
 tests/test_export_page_layout.py
 tests/test_face_capture.py
 tests/test_fast_replay.py
+tests/test_feature_wiring.py
 tests/test_focus_manual.py
 tests/test_fog_volumes.py
 tests/test_follow_stance.py

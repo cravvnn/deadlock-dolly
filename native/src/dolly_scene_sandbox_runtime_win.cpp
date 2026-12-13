@@ -17,6 +17,7 @@
 #include <vector>
 #include "MinHook.h"
 #include "dolly_anim_timeline.hpp"
+#include "dolly_stage_constraints.hpp"
 #include "dolly_blocking_overlay.hpp"
 #include "dolly_clip_service.hpp"
 #include "dolly_rig_appearance.hpp"
@@ -783,6 +784,13 @@ std::array<LoadSlot, kModelSlots> gSlots;
 // by gAnimMutex; the clock the dock draws is published back under it.
 std::mutex gAnimMutex;
 std::shared_ptr<const anim::Timeline> gAnimDesired;
+// DLYCON01 Stage constraints, guarded by gAnimMutex and mirrored on the game thread.
+std::shared_ptr<const stage_constraints::Config> gStageConstraintsDesired;
+std::shared_ptr<const stage_constraints::Config> gStageConstraints;
+std::atomic<std::uint32_t> gStageConstraintsRevision{0};
+std::uint32_t gAppliedConstraintsRevision = 0;
+std::uint32_t gStageConstraintsShownRevision = 0;
+bool gStageConstraintsActive = false;
 // The shot's speed curve (gain 1) for the Anim dock's Play; guarded by gAnimMutex.
 std::shared_ptr<const speed_curve::Map> gAnimSpeedCurve;
 std::atomic<std::uint32_t> gAnimRevision{0};
@@ -3789,6 +3797,127 @@ bool apply_anim_moves(Config& config) noexcept {
     return any;
 }
 
+// Evaluate active DLYCON01 Stage constraints at gAnimTime onto `config` in
+// cycle-guarded topological order. Runs right after apply_anim_moves() so
+// constrained props/lights/actors follow keyed targets and prop hand-offs live.
+bool apply_stage_constraints(Config& config) noexcept {
+    if (!gStageConstraints || gStageConstraints->constraint_count == 0)
+        return false;
+    const std::uint32_t count =
+        std::min<std::uint32_t>(config.count, std::uint32_t(scene_sandbox::kMaxItems));
+    if (count == 0)
+        return false;
+    try {
+        std::unordered_map<std::uint32_t, stage_constraints::Transform> transforms;
+        transforms.reserve(count);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            const Item& item = config.items[index];
+            if (!item.uid)
+                continue;
+            stage_constraints::Transform tf{};
+            for (int axis = 0; axis < 3; ++axis) {
+                tf.position[axis] = item.position[axis];
+                tf.angles[axis] = item.angles[axis];
+            }
+            transforms[item.uid] = tf;
+        }
+        auto anchor_resolver = [&](std::uint32_t target_uid, stage_constraints::Anchor anchor,
+                                   const char* bone_name,
+                                   const stage_constraints::Transform& base_target,
+                                   stage_constraints::Transform& out_target) -> bool {
+            if (anchor == stage_constraints::Anchor::Origin)
+                return false;
+            out_target = base_target;
+            // Use live character anchor/socket/bone frames when the target is a live rig,
+            // falling back to anatomical height offsets on its world frame.
+            for (std::size_t li = 0; li < gLiveCount; ++li) {
+                const Owned& owned = gLive[li];
+                if (owned.state.uid != target_uid || !owned.rig)
+                    continue;
+                const RigState& lr = *owned.rig;
+                const rig::BoneTransform* frame = nullptr;
+                auto socket_frame = [&](rig::AttachPoint pt) -> const rig::BoneTransform* {
+                    const std::size_t idx = std::size_t(pt);
+                    return (lr.attach_valid & (1u << idx)) ? &lr.attach_frames[idx] : nullptr;
+                };
+                switch (anchor) {
+                case stage_constraints::Anchor::Pelvis:
+                    frame = socket_frame(rig::AttachPoint::Pelvis);
+                    break;
+                case stage_constraints::Anchor::Chest:
+                    frame = socket_frame(rig::AttachPoint::Chest);
+                    break;
+                case stage_constraints::Anchor::Head:
+                    frame = socket_frame(rig::AttachPoint::Head);
+                    break;
+                case stage_constraints::Anchor::HandL:
+                    frame = socket_frame(rig::AttachPoint::HandL);
+                    break;
+                case stage_constraints::Anchor::HandR:
+                    frame = socket_frame(rig::AttachPoint::HandR);
+                    break;
+                case stage_constraints::Anchor::Muzzle:
+                    if (lr.muzzle_valid & 1u)
+                        frame = &lr.muzzle_frames[0];
+                    break;
+                case stage_constraints::Anchor::Bone:
+                    if (bone_name && bone_name[0]) {
+                        const std::size_t n =
+                            std::min(lr.world_frames.size(), lr.skeleton.names.size());
+                        for (std::size_t bi = 0; bi < n; ++bi) {
+                            if (lr.skeleton.names[bi] == bone_name) {
+                                frame = &lr.world_frames[bi];
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                default:
+                    break;
+                }
+                if (frame) {
+                    for (int axis = 0; axis < 3; ++axis)
+                        out_target.position[axis] = frame->position[axis];
+                    return true;
+                }
+                break;
+            }
+            const float z_off = anchor == stage_constraints::Anchor::Head     ? 64.0f
+                              : anchor == stage_constraints::Anchor::Chest    ? 48.0f
+                              : anchor == stage_constraints::Anchor::Pelvis   ? 36.0f
+                              : anchor == stage_constraints::Anchor::HandL ||
+                                        anchor == stage_constraints::Anchor::HandR
+                                  ? 44.0f
+                                  : 0.0f;
+            out_target.position[2] += z_off;
+            return true;
+        };
+        stage_constraints::evaluate(*gStageConstraints, transforms, gAnimTime, anchor_resolver);
+        bool any = false;
+        for (std::uint32_t index = 0; index < count; ++index) {
+            Item& item = config.items[index];
+            const auto it = transforms.find(item.uid);
+            if (it == transforms.end())
+                continue;
+            const auto& tf = it->second;
+            bool diff = false;
+            for (int axis = 0; axis < 3; ++axis) {
+                if (std::abs(tf.position[axis] - item.position[axis]) > 1e-4f ||
+                    std::abs(tf.angles[axis] - item.angles[axis]) > 1e-4f)
+                    diff = true;
+            }
+            if (!diff)
+                continue;
+            if (scene_sandbox::apply_drag_override(config, item.uid, tf.position, tf.angles,
+                                                   item.scale))
+                any = true;
+        }
+        return any;
+    } catch (...) {
+        return false;
+    }
+}
+
 void animate_clips(const Config& config) noexcept {
     const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
     const std::uint32_t freeze = gFreezeUid.load(std::memory_order_acquire);
@@ -5545,6 +5674,14 @@ void submit_timeline(std::shared_ptr<const anim::Timeline> timeline) noexcept {
     gAnimRevision.fetch_add(1, std::memory_order_acq_rel);
 }
 
+void submit_constraints(std::shared_ptr<const stage_constraints::Config> constraints) noexcept {
+    {
+        std::lock_guard<std::mutex> lock(gAnimMutex);
+        gStageConstraintsDesired = std::move(constraints);
+    }
+    gStageConstraintsRevision.fetch_add(1, std::memory_order_acq_rel);
+}
+
 void submit_speed_curve(std::shared_ptr<const speed_curve::Map> map) noexcept {
     std::lock_guard<std::mutex> lock(gAnimMutex);
     gAnimSpeedCurve = std::move(map);
@@ -5876,9 +6013,23 @@ void tick_on_game_thread() noexcept {
         gClothClock.timescale = stage_step.timescale;
     }
     advance_anim_clock(stage_step);
+    {
+        const std::uint32_t con_rev = gStageConstraintsRevision.load(std::memory_order_acquire);
+        if (con_rev != gAppliedConstraintsRevision) {
+            std::lock_guard<std::mutex> lock(gAnimMutex);
+            gStageConstraints = gStageConstraintsDesired;
+            gAppliedConstraintsRevision = con_rev;
+        }
+    }
     const bool anim_moves = gAnim && !gAnim->moves.empty();
+    const bool constraints_active =
+        gStageConstraints && gStageConstraints->constraint_count > 0;
     const bool anim_changed =
         anim_moves && (gAnimTime != gAnimShownTime || gAppliedAnimRevision != gAnimMovesRevision);
+    const bool constraints_changed =
+        constraints_active &&
+        (gAnimTime != gAnimShownTime ||
+         gAppliedConstraintsRevision != gStageConstraintsShownRevision || anim_changed);
     const auto revision = gLoadRevision.load(std::memory_order_acquire);
     const auto generation = gWorldGeneration.load(std::memory_order_acquire);
     const auto pose_revision = gPoseRevision.load(std::memory_order_acquire);
@@ -5902,6 +6053,7 @@ void tick_on_game_thread() noexcept {
         gHandlesGeneration == generation && drag_revision == gAppliedDragRevision &&
         pose_revision == gAppliedPoseRevision && bone_revision == gAppliedBoneDragRevision &&
         ik_revision == gAppliedIkDragRevision && !anim_changed && anim_moves == gAnimMoves &&
+        !constraints_changed && constraints_active == gStageConstraintsActive &&
         !cam_lights_changed) {
         // Playing clips still move every frame (the held gizmo pose and the
         // timeline's moves stay on the private copy while they rest).
@@ -5919,11 +6071,13 @@ void tick_on_game_thread() noexcept {
         gAppliedPose = std::atomic_load(&gDesiredPose);
     const Config* effective = desired.get();
     override_used = false;
-    if (drag.active || anim_moves || has_cam_lights) {
+    if (drag.active || anim_moves || constraints_active || has_cam_lights) {
         override_config = *desired;
-        // Keyed moves first; camera-mounted lights resolve against live view;
-        // a live gizmo drag of the same row wins.
+        // Keyed moves first; Stage constraints resolve on top of keyed moves;
+        // camera-mounted lights resolve against live view; a live gizmo drag wins.
         if (anim_moves && apply_anim_moves(override_config))
+            override_used = true;
+        if (constraints_active && apply_stage_constraints(override_config))
             override_used = true;
         if (has_cam_lights && gViewCameraSet.load(std::memory_order_acquire) &&
             gViewCameraAnglesSet.load(std::memory_order_acquire)) {
@@ -5949,8 +6103,10 @@ void tick_on_game_thread() noexcept {
             effective = &override_config;
     }
     gAnimMoves = anim_moves;
+    gStageConstraintsActive = constraints_active;
     gAnimShownTime = gAnimTime;
     gAnimMovesRevision = anim_moves ? gAppliedAnimRevision : 0u;
+    gStageConstraintsShownRevision = constraints_active ? gAppliedConstraintsRevision : 0u;
     for (std::size_t index = 0; index < gLiveCount; ++index)
         gReconcileInput[index] = gLive[index].state;
     const Plan plan = scene_sandbox::reconcile(*effective, gReconcileInput.data(), gLiveCount,
@@ -6071,8 +6227,10 @@ void shutdown() noexcept {
     {
         std::lock_guard<std::mutex> lock(gAnimMutex);
         gAnimDesired.reset();
+        gStageConstraintsDesired.reset();
     }
     gAnimRevision.fetch_add(1, std::memory_order_acq_rel);
+    gStageConstraintsRevision.fetch_add(1, std::memory_order_acq_rel);
     std::atomic_store(&gDesired, std::shared_ptr<const Config>{});
     std::atomic_store(&gDesiredPose, std::shared_ptr<const rig::PoseConfig>{});
     weather_runtime::clear_emitters();

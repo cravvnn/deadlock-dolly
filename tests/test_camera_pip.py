@@ -47,13 +47,13 @@ class WireTests(unittest.TestCase):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
         self.assertEqual(editor_wire.PIP_ACTIONS, ("pip_camera_edit",))
         self.assertEqual(names[245], "pip_camera_edit")
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-2:-1], editor_wire.PIP_ACTIONS)
-        self.assertEqual(editor_wire.LAST_ACTION, 246)
-        self.assertEqual(len(names), 247)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-6:-5], editor_wire.PIP_ACTIONS)
+        self.assertEqual(editor_wire.LAST_ACTION, 250)
+        self.assertEqual(len(names), 251)
         self.assertEqual((editor_wire.PIP_OP_EDIT_KEY, editor_wire.PIP_OP_INSERT_AND_EDIT), (0, 1))
         header = HEADER.read_text(encoding="utf-8")
         self.assertIn("PipCameraEdit) == 245", header)
-        self.assertIn("kEditorActionLast) == 246", header)
+        self.assertIn("kEditorActionLast) == 250", header)
         self.assertIn("case A::PipCameraEdit:", header)  # it carries a pose
         core = PIP_CORE.read_text(encoding="utf-8")
         for text in ("kPipOpEditKey = 0", "kPipOpInsertAndEdit = 1", "kKeySnapEpsilon = 0.05",
@@ -66,7 +66,7 @@ class WireTests(unittest.TestCase):
     def test_native_dispatch_guards(self):
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("camera_pip::valid_pip_camera_edit(value, *pose_override)", source)
-        self.assertIn("action == EditorAction::PipCameraEdit;", source)  # a camera mutation
+        self.assertIn("action == EditorAction::PipCameraEdit", source)  # a camera mutation
 
     def test_collab_classifies_it_as_a_camera_edit(self):
         from dolly import editor_dispatch

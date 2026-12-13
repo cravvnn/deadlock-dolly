@@ -746,6 +746,65 @@ void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::
     }
     }
 }
+// A localized SDF fog volume's staging guide in its own tint: an oriented 3D
+// wireframe box (for Box shape) or 3 orthogonal rings (for Sphere shape).
+void draw_fog_volume_helper(ImDrawList* dl, const VisualizationView& view, const ss::Item& item,
+                            bool selected, float scale) {
+    fog::FogVolume vol{};
+    if (!ss::build_fog_volume(item, vol))
+        return;
+    const Vec3 c{vol.center[0], vol.center[1], vol.center[2]};
+    const Vec3 ax{vol.axis_x[0], vol.axis_x[1], vol.axis_x[2]};
+    const Vec3 ay{vol.axis_y[0], vol.axis_y[1], vol.axis_y[2]};
+    const Vec3 az{vol.axis_z[0], vol.axis_z[1], vol.axis_z[2]};
+    const double hx = vol.half_extents[0];
+    const double hy = vol.half_extents[1];
+    const double hz = vol.half_extents[2];
+    const ImVec4 source{std::clamp(vol.color[0], 0.0f, 1.0f),
+                        std::clamp(vol.color[1], 0.0f, 1.0f),
+                        std::clamp(vol.color[2], 0.0f, 1.0f), 1.0f};
+    const float alpha = selected ? 0.78f : 0.34f;
+    const ImU32 colour = tint(source, alpha);
+    const ImU32 quiet = tint(source, alpha * 0.55f);
+    const float weight = 1.2f * scale;
+    auto pt = [&](double x, double y, double z) -> Vec3 {
+        return {c[0] + ax[0] * x + ay[0] * y + az[0] * z,
+                c[1] + ax[1] * x + ay[1] * y + az[1] * z,
+                c[2] + ax[2] * x + ay[2] * y + az[2] * z};
+    };
+    if (vol.shape == fog::Shape::Sphere) {
+        auto ellip = [&](const Vec3& u, double ru, const Vec3& v, double rv, ImU32 ink) {
+            std::array<Vec3, 32> ring{};
+            for (int i = 0; i < 32; ++i) {
+                const double a = 6.283185307179586 * i / 32.0;
+                const double ca = std::cos(a) * ru, sa = std::sin(a) * rv;
+                ring[std::size_t(i)] = {c[0] + u[0] * ca + v[0] * sa,
+                                        c[1] + u[1] * ca + v[1] * sa,
+                                        c[2] + u[2] * ca + v[2] * sa};
+            }
+            polyline(dl, view, ring.data(), 32, true, ink, weight);
+        };
+        ellip(ax, hx, ay, hy, colour);
+        ellip(ax, hx, az, hz, quiet);
+        ellip(ay, hy, az, hz, quiet);
+    } else {
+        const Vec3 corners[8] = {
+            pt(-hx, -hy, -hz), pt(+hx, -hy, -hz), pt(+hx, +hy, -hz), pt(-hx, +hy, -hz),
+            pt(-hx, -hy, +hz), pt(+hx, -hy, +hz), pt(+hx, +hy, +hz), pt(-hx, +hy, +hz),
+        };
+        constexpr int edges[12][2] = {
+            {0, 1}, {1, 2}, {2, 3}, {3, 0},
+            {4, 5}, {5, 6}, {6, 7}, {7, 4},
+            {0, 4}, {1, 5}, {2, 6}, {3, 7},
+        };
+        for (int e = 0; e < 12; ++e) {
+            ImVec2 sa{}, sb{};
+            if (project_world(view, corners[edges[e][0]], sa) &&
+                project_world(view, corners[edges[e][1]], sb))
+                dl->AddLine(sa, sb, e < 8 ? colour : quiet, weight);
+        }
+    }
+}
 // A volumetric plume's staging guide in its own tint: an origin ring, the jet
 // arrow along its aim (longer for a faster jet), dashed cone rays and the
 // ellipse they end on (a sphere-like ring set for Omni).
@@ -2971,6 +3030,30 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             draw_light_helper(dl, view, live_item(item), index == sandbox.selected, scale);
         else if (item.plume())
             draw_plume_helper(dl, view, live_item(item), index == sandbox.selected, scale);
+        else if (item.fog_volume())
+            draw_fog_volume_helper(dl, view, live_item(item), index == sandbox.selected, scale);
+    }
+    // A held Fog Volume tile stages its oriented box guide at the drop point.
+    if (sandbox.drag_active && sandbox.drag_kind == 1 && drop_ready &&
+        sandbox.drag_id == ss::kPlaceFogVolume) {
+        ss::Item staged{};
+        staged.flags = ss::kRowVisible | ss::kRowFogVolume;
+        staged.light_type = ss::kWireOmni;
+        for (int axis = 0; axis < 3; ++axis)
+            staged.position[axis] = float(drop_point[axis]);
+        staged.angles[1] = sandbox.drag_yaw;
+        staged.scale = 1.0f;
+        staged.color[0] = 0.72f;
+        staged.color[1] = 0.78f;
+        staged.color[2] = 0.86f;
+        staged.intensity = 0.85f;
+        staged.radius = 256.0f;
+        staged.inner_cone = 1.0f;
+        staged.outer_cone = 0.5f;
+        staged.softness = 0.35f;
+        staged.fog_height_falloff = 0.25f;
+        draw_fog_volume_helper(dl, view, staged, true, scale);
+        sandbox.drag_light_helper_frame = ImGui::GetFrameCount();
     }
     // A held Plume tile stages its guide at the drop point with the plume
     // defaults (dolly/object_model.py PLUME_*), jetting straight up.
@@ -4368,9 +4451,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     } else if (hover_object >= 0 && hover_axis < 0 && !hover_center) {
         const auto& item = scene.items[unsigned(hover_object)];
         const std::string name = fit_label(item.name[0] ? item.name
-                                                        : (item.is_light  ? "Light"
-                                                           : item.plume() ? "Plume"
-                                                                          : "Prop"),
+                                                        : (item.is_light     ? "Light"
+                                                           : item.plume()    ? "Plume"
+                                                           : item.fog_volume() ? "Fog volume"
+                                                                             : "Prop"),
                                            240);
         name_pill(dl, markers[unsigned(hover_object)].screen, name.c_str(), io.DisplaySize, scale);
     }

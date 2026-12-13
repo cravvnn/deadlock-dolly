@@ -84,8 +84,9 @@ INSPECTOR_INFO = "Lights are drawn by Dolly; props place the stock model in the 
 CAMERA_INFO = ("Focus camera moves only the paused view to frame this object. "
                "Aim from camera points this object along your current view.")
 PLAYERS_INFO = "Off by default: custom lights stay in Color and World, never the Players layer."
-# The Add light row's volumetric plume button and the placed list's type label.
+# The Add light row's volumetric plume and localized fog volume buttons.
 PLUME_LABEL = "Plume"
+FOG_VOLUME_LABEL = "Fog volume"
 
 MODE_WEATHER = "weather"
 MODE_OBJECTS = "objects"
@@ -630,13 +631,13 @@ class ScenePage:
         self._sync_category_styles()
 
     def _set_inspector_enabled(self, enabled: bool, *, light: bool = False, sun: bool = False,
-                               plume: bool = False):
+                               plume: bool = False, fog_volume: bool = False):
         """Enable the inspector for a selected object. The light-only controls
         follow ``light`` (off for a prop or character); Soft reflection also
         needs a light that is not a sun (directional / ortho). A volumetric
-        ``plume`` shares the colour, intensity (density), radius, cone and
-        softness (jet speed) controls, never the light type, Soft reflection
-        or Fog."""
+        ``plume`` or ``fog_volume`` shares the colour, intensity (density),
+        radius, cone/aspect and softness controls, never Soft reflection or
+        light volumetric fog."""
         def apply(widgets, on):
             for widget in widgets:
                 if widget is None:
@@ -647,7 +648,7 @@ class ScenePage:
                 except tk.TclError:
                     pass
         apply(getattr(self, "_inspector_controls", []), enabled)
-        if plume:
+        if plume or fog_volume:
             apply([getattr(self, "shadows_checkbox", None),
                    getattr(self, "players_checkbox", None)], False)
         lights = list(getattr(self, "_light_controls", []))
@@ -656,24 +657,25 @@ class ScenePage:
         combo = getattr(self, "light_combo", None)
         light_only = {id(widget) for widget in (soft, fog, combo) if widget is not None}
         apply([widget for widget in lights if id(widget) not in light_only],
-              enabled and (light or plume))
+              enabled and (light or plume or fog_volume))
         apply([combo] if combo in lights else [], enabled and light)
         apply([soft] if soft in lights else [], enabled and light and not sun)
         apply([fog] if fog in lights else [], enabled and light and not sun)
-        apply(getattr(self, "_inspector_sliders", []), enabled and (light or plume))
+        apply(getattr(self, "_inspector_sliders", []), enabled and (light or plume or fog_volume))
         slider_labels = getattr(self, "_slider_labels", {})
-        for key, light_lbl, plume_lbl in (
-            ("intensity", "Intensity", "Density"),
-            ("softness", "Softness", "Jet speed"),
+        for key, light_lbl, plume_lbl, fog_lbl in (
+            ("intensity", "Intensity", "Density", "Density"),
+            ("softness", "Softness", "Jet speed", "Edge falloff"),
         ):
             lbl_widget = slider_labels.get(key)
             if lbl_widget is not None:
                 try:
-                    lbl_widget.configure(text=plume_lbl if plume else light_lbl)
+                    lbl_widget.configure(
+                        text=fog_lbl if fog_volume else (plume_lbl if plume else light_lbl))
                 except tk.TclError:
                     pass
         show_inspector = self._mode == MODE_OBJECTS and enabled
-        show_light = show_inspector and (light or plume)
+        show_light = show_inspector and (light or plume or fog_volume)
         inspector_card = getattr(self, "inspector_card", None)
         light_card = getattr(self, "light_card", None)
         layout_needed = False
@@ -896,7 +898,7 @@ class ScenePage:
         small_font = fonts.font(self.scene_page, "small")
 
         if self._catalog_source == "lights":
-            items = [("light", lbl) for lbl in (*self._state.light_labels, PLUME_LABEL)]
+            items = [("light", lbl) for lbl in (*self._state.light_labels, PLUME_LABEL, FOG_VOLUME_LABEL)]
         else:
             items = [("model", row) for row in self._tile_rows]
 
@@ -1016,7 +1018,10 @@ class ScenePage:
             self._redraw_tile_grid()
         elif kind == "light":
             self._selected_light_label = item
-            self._selected_asset_var.set(f"{item} light" if item != PLUME_LABEL else "Volumetric plume")
+            self._selected_asset_var.set(
+                "Volumetric plume" if item == PLUME_LABEL
+                else "Localized fog volume" if item == FOG_VOLUME_LABEL
+                else f"{item} light")
             self._sync_favorite_button()
             self._redraw_tile_grid()
 
@@ -1224,6 +1229,7 @@ class ScenePage:
                 label = getattr(obj, "name", "") or self._object_name(obj)
                 kind = ("Light" if getattr(obj, "is_light", False)
                         else PLUME_LABEL if getattr(obj, "is_plume", False)
+                        else "Fog" if getattr(obj, "is_fog_volume", False)
                         else "Hero" if getattr(obj, "is_character", False)
                         else "Prop")
                 if kind == "Light":
@@ -1238,7 +1244,8 @@ class ScenePage:
                 is_light = bool(getattr(obj, "is_light", False))
                 sun = getattr(obj, "light_type", "") in ("directional", "ortho")
                 self._set_inspector_enabled(True, light=is_light, sun=sun,
-                                            plume=bool(getattr(obj, "is_plume", False)))
+                                            plume=bool(getattr(obj, "is_plume", False)),
+                                            fog_volume=bool(getattr(obj, "is_fog_volume", False)))
             else:
                 tree.selection_remove(*tree.selection())
                 self._set_inspector_enabled(False)
