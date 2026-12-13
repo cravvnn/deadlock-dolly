@@ -9637,30 +9637,61 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             const int kind_i = std::clamp(int(c->kind), 0, 3);
                             const int anch_i = std::clamp(int(c->target_anchor), 0, 5);
                             char row_title[96];
-                            std::snprintf(row_title, sizeof(row_title), "%s -> %.24s (%s)",
+                            std::snprintf(row_title, sizeof(row_title), "%s -> %.18s (%s)",
                                           kKindLabels[kind_i], name_for_uid(c->target_uid),
                                           kAnchorLabels[anch_i]);
-                            k::BeginRow(24, 6);
-                            k::Text(row_title, c->muted ? t::text_dim : t::text_primary,
-                                    k::Role::Small, 24);
-                            k::Spring(92);
-                            char mute_id[40], del_id[40];
-                            std::snprintf(mute_id, sizeof(mute_id), "%s##con-mute-%u",
-                                          c->muted ? "Off" : "On", c->id);
-                            std::snprintf(del_id, sizeof(del_id), "Del##con-del-%u", c->id);
-                            if (compact_button(mute_id, 42, false, measuring)) {
+                            k::BeginRow(18, 6);
+                            bool active = !c->muted;
+                            char mute_label[128];
+                            std::snprintf(mute_label, sizeof(mute_label), "%s###con-mute-%u",
+                                          row_title, c->id);
+                            if (k::Checkbox(mute_label, &active) && !measuring) {
                                 CameraPose p{};
                                 p[0] = double(kConstraintOpToggleMute);
-                                p[1] = c->muted ? 0.0 : 1.0;
+                                p[1] = active ? 0.0 : 1.0;
                                 d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
                             }
-                            if (compact_button(del_id, 42, false, measuring)) {
-                                CameraPose p{};
-                                p[0] = double(kConstraintOpRemove);
-                                d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
+                            k::ItemTooltip(c->muted ? "Enable this constraint."
+                                                    : "Mute this constraint.");
+                            k::Spring(16);
+                            {
+                                const float s = k::Scale();
+                                const ImRect cell = k::Place(16, 18);
+                                ImGui::SetCursorScreenPos(cell.Min);
+                                char del_id[40];
+                                std::snprintf(del_id, sizeof(del_id), "##con-del-%u", c->id);
+                                const ImGuiID gid = ImGui::GetID(del_id);
+                                ImGui::ItemAdd(cell, gid);
+                                bool hov = false, held = false;
+                                const bool pressed =
+                                    !measuring && ImGui::ButtonBehavior(cell, gid, &hov, &held);
+                                auto* dl = ImGui::GetWindowDrawList();
+                                const ImVec2 cc((cell.Min.x + cell.Max.x) * 0.5f,
+                                                (cell.Min.y + cell.Max.y) * 0.5f);
+                                if (hov) {
+                                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                                    const ImVec2 hb0(cc.x - 8.0f * s, cc.y - 8.0f * s);
+                                    const ImVec2 hb1(cc.x + 8.0f * s, cc.y + 8.0f * s);
+                                    dl->AddRectFilled(hb0, hb1,
+                                                      t::U32(ImVec4(1.0f, 1.0f, 1.0f, 0.08f)),
+                                                      4.0f * s);
+                                    k::ShowTooltip("Remove this constraint.");
+                                }
+                                const float arm = 3.8f * s;
+                                const ImU32 ink =
+                                    t::U32(hov ? t::text_primary : t::text_dim);
+                                dl->AddLine(ImVec2(cc.x - arm, cc.y - arm),
+                                            ImVec2(cc.x + arm, cc.y + arm), ink, 1.3f * s);
+                                dl->AddLine(ImVec2(cc.x + arm, cc.y - arm),
+                                            ImVec2(cc.x - arm, cc.y + arm), ink, 1.3f * s);
+                                if (pressed) {
+                                    CameraPose p{};
+                                    p[0] = double(kConstraintOpRemove);
+                                    d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
+                                }
                             }
                             k::EndRow();
-                            k::VGap(4);
+                            k::VGap(6);
                             const float cur_inf =
                                 cons ? stage_constraints::evaluate_influence(*cons, *c, anim_t)
                                      : c->influence;
@@ -9668,7 +9699,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             std::snprintf(sl_id, sizeof(sl_id), "Weight###con-inf-%u", c->id);
                             auto& n = d.number(sl_id, double(cur_inf) * 100.0);
                             float pct = float(std::clamp(n.value, 0.0, 100.0));
-                            k::BeginColumns(6, std::max(40.0f, k::Avail() - 48.0f));
+                            k::BeginColumns(6, std::max(40.0f, k::Avail() - 20.0f));
                             const auto e =
                                 f::SliderLine(sl_id, &pct, 0.f, 100.f, "%.0f %%", 64, 0);
                             n.value = pct;
@@ -9684,18 +9715,77 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     n.pending_until = now + 0.8;
                             }
                             k::NextColumn();
-                            char key_id[40];
-                            std::snprintf(key_id, sizeof(key_id), "Key##con-key-%u", c->id);
-                            if (compact_button(key_id, 42, false, measuring)) {
-                                CameraPose p{};
-                                p[0] = double(kConstraintOpSetInfluence);
-                                p[1] = std::round(std::clamp(n.value / 100.0, 0.0, 1.0) * 10000.0) /
-                                       10000.0;
-                                p[2] = 1.0;
-                                p[3] = 1.0;
-                                d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
+                            {
+                                bool keyed_here = false;
+                                if (cons && c->key_count > 0 &&
+                                    c->first_key + c->key_count <= cons->key_count) {
+                                    for (std::uint32_t ki = 0; ki < c->key_count; ++ki) {
+                                        if (std::abs(double(cons->keys[c->first_key + ki].time_s) -
+                                                     anim_t) <= 0.02) {
+                                            keyed_here = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                const bool animated = c->key_count > 0;
+                                const float s = k::Scale();
+                                const ImRect cell = k::Place(14, 18);
+                                ImGui::SetCursorScreenPos(cell.Min);
+                                char key_id[40];
+                                std::snprintf(key_id, sizeof(key_id), "##con-key-%u", c->id);
+                                const ImGuiID gid = ImGui::GetID(key_id);
+                                ImGui::ItemAdd(cell, gid);
+                                bool hov = false, held = false;
+                                const bool pressed =
+                                    !measuring && ImGui::ButtonBehavior(cell, gid, &hov, &held);
+                                auto* dl = ImGui::GetWindowDrawList();
+                                const ImVec2 cc((cell.Min.x + cell.Max.x) * 0.5f,
+                                                (cell.Min.y + cell.Max.y) * 0.5f);
+                                const float r = (hov ? 6.5f : 6.0f) * s;
+                                const ImVec2 pts[4]{ImVec2(cc.x, cc.y - r),
+                                                    ImVec2(cc.x + r, cc.y),
+                                                    ImVec2(cc.x, cc.y + r),
+                                                    ImVec2(cc.x - r, cc.y)};
+                                constexpr ImVec4 kGold = t::Rgb(0xE8B44A);
+                                if (keyed_here) {
+                                    dl->AddConvexPolyFilled(pts, 4, t::U32(kGold));
+                                } else if (animated) {
+                                    dl->AddConvexPolyFilled(pts, 4, t::U32(t::accent_default));
+                                } else {
+                                    const ImVec2 inner[4]{
+                                        ImVec2(cc.x, cc.y - r + s), ImVec2(cc.x + r - s, cc.y),
+                                        ImVec2(cc.x, cc.y + r - s), ImVec2(cc.x - r + s, cc.y)};
+                                    dl->AddPolyline(inner, 4,
+                                                    t::U32(hov ? t::text_muted : t::text_dim),
+                                                    ImDrawFlags_Closed, 1.2f * s);
+                                }
+                                if (hov) {
+                                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                                    char tip[96];
+                                    if (keyed_here)
+                                        std::snprintf(tip, sizeof(tip),
+                                                      "Keyed at %.2f s - click to update weight",
+                                                      anim_t);
+                                    else if (animated)
+                                        std::snprintf(tip, sizeof(tip),
+                                                      "Animated - click to key weight at %.2f s",
+                                                      anim_t);
+                                    else
+                                        std::snprintf(tip, sizeof(tip),
+                                                      "Click to key weight at %.2f s", anim_t);
+                                    k::ShowTooltip(tip);
+                                }
+                                if (pressed) {
+                                    CameraPose p{};
+                                    p[0] = double(kConstraintOpSetInfluence);
+                                    p[1] = std::round(std::clamp(n.value / 100.0, 0.0, 1.0) *
+                                                      10000.0) /
+                                           10000.0;
+                                    p[2] = 1.0;
+                                    p[3] = 1.0;
+                                    d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
+                                }
                             }
-                            k::ItemTooltip("Key constraint influence at the current Anim playhead.");
                             k::EndColumns();
                         }
                         std::vector<const char*> tgt_labels;
