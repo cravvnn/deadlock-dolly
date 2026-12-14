@@ -703,6 +703,7 @@ class DollyApp:
         }
         self._scene_selected = -1
         self._vpk_catalog = None
+        self._vpk_catalog_state = None
         self._vpk_catalog_error = ""
         self._vpk_thumbs_warmed = False
         # Stage FX: vpk_particles.idx is (re)built once per session, off Tk.
@@ -2245,6 +2246,10 @@ class DollyApp:
             self.skip_game_mods.set(self.app_settings.skip_game_mods)
             self._error("Save vanilla assets preference", exc)
             return
+        self._vpk_catalog = None
+        self._vpk_catalog_state = None
+        if getattr(self, "scene_view", None) is not None and self.scene_mode.get() == "objects":
+            self._refresh_scene_catalog()
         self.status_text.set("The next launch will use stock assets only (installed mods skipped)." if enabled
                              else "The next launch will load installed mods as usual.")
 
@@ -5299,15 +5304,24 @@ class DollyApp:
 
     # -- Scene: objects and lights ---------------------------------------------------------------
     def _ensure_vpk_catalog(self):
-        """The stock model catalog for `game_path`, loaded once per session."""
-        if self._vpk_catalog is not None:
-            return self._vpk_catalog
+        """The stock model catalog for `game_path`, refreshing when mods or Vanilla mode change."""
         from . import vpk_models, vpk_thumbnails
         path = vpk_models.resolve_vpk(self.game_path.get())
         if path is None:
             raise ValueError("Choose the Deadlock installation to browse its stock models")
-        catalog = vpk_models.load_catalog(path)
+        skip_var = getattr(self, "skip_game_mods", None)
+        skip_mods = bool(skip_var.get()) if skip_var is not None else False
+        try:
+            resolved_key = str(path.resolve()).casefold()
+        except OSError:
+            resolved_key = str(path).casefold()
+        mod_sig = vpk_models.mod_fingerprint(path, skip_mods=skip_mods)
+        state = (resolved_key, skip_mods, mod_sig)
+        if self._vpk_catalog is not None and getattr(self, "_vpk_catalog_state", None) == state:
+            return self._vpk_catalog
+        catalog = vpk_models.load_catalog(path, skip_mods=skip_mods)
         self._vpk_catalog = catalog
+        self._vpk_catalog_state = state
         self._vpk_catalog_error = ""
         self._ensure_pose_library_index()
         self._ensure_particle_catalog(path)

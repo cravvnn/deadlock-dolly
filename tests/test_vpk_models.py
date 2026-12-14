@@ -492,6 +492,134 @@ class StockShadowCoexistenceTests(unittest.TestCase):
             finally:
                 vpk_models.clear_entry_cache()
 
+    def test_active_dolly_session_overlay_is_never_scanned_as_a_mod(self):
+        orig = "models/heroes_wip/familiar/familiar_wip.vmdl_c"
+        shadow = vpk_models.dolly_stock_shadow_path(orig)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            citadel = root / "citadel"
+            citadel.mkdir(parents=True)
+            stock_payload = b"STOCK-FAMILIAR-OVERLAY-TEST"
+            mod_payload = b"MOD-FAMILIAR-OVERLAY-TEST"
+            vpk = citadel / "pak01_dir.vpk"
+            vpk.write_bytes(vpk_models._pack_vpk_v2({orig: stock_payload}))
+            mod_dir = citadel / "addons_rem_chrome_hearts"
+            mod_dir.mkdir(parents=True)
+            (mod_dir / "pak01_dir.vpk").write_bytes(vpk_models._pack_vpk_v2({orig: mod_payload}))
+            # Pre-launch gameinfo with user's mod mount only.
+            gi = citadel / "gameinfo.gi"
+            gi.write_text(
+                'GameInfo {\n FileSystem {\n  SearchPaths {\n'
+                '   Game citadel/addons_rem_chrome_hearts\n'
+                '   Game citadel\n'
+                '  }\n }\n}\n',
+                encoding="utf-8",
+            )
+            vpk_models.clear_entry_cache()
+            try:
+                sig_before = vpk_models.mod_fingerprint(vpk)
+                # Simulate an active Dolly session overlay containing pak03_dir.vpk.
+                unlocker = root / "citadel_dolly_20261214_000000_deadbeef01" / "cvar_unlocker"
+                unlocker.mkdir(parents=True)
+                self.assertEqual(
+                    vpk_models.build_stock_shadow_vpk(
+                        vpk, unlocker / vpk_models.STOCK_SHADOW_VPK_NAME,
+                        mod_mounts=("citadel/addons_rem_chrome_hearts",),
+                    ),
+                    1,
+                )
+                gi.write_text(
+                    'GameInfo {\n FileSystem {\n  SearchPaths {\n'
+                    '   Mod "citadel_dolly_20261214_000000_deadbeef01/cvar_unlocker"\n'
+                    '   Game "citadel_dolly_20261214_000000_deadbeef01/cvar_unlocker"\n'
+                    '   Game "citadel/addons_rem_chrome_hearts"\n'
+                    '   Game citadel\n'
+                    '  }\n }\n}\n',
+                    encoding="utf-8",
+                )
+                self.assertEqual(vpk_models.mod_fingerprint(vpk), sig_before)
+                vpks = vpk_models.discover_mod_vpks(vpk)
+                self.assertTrue(all("citadel_dolly_" not in str(p).lower() for p in vpks))
+                cat = vpk_models.scan(vpk)
+                models = {row.model: row for row in cat.rows}
+                self.assertEqual(models[orig].mod_pack, "rem_chrome_hearts")
+                self.assertEqual(models[shadow].mod_pack, "")
+                self.assertEqual(models[shadow].name, "Rem (WIP) (Stock)")
+                # Vanilla mode suppresses modded badges and shadow rows cleanly.
+                vanilla = vpk_models.scan(vpk, skip_mods=True)
+                vmodels = {row.model: row for row in vanilla.rows}
+                self.assertEqual(vmodels[orig].mod_pack, "")
+                self.assertNotIn(shadow, vmodels)
+            finally:
+                vpk_models.clear_entry_cache()
+
+    def test_numeric_vpk_order_loose_models_and_empty_placeholder_vpk(self):
+        orig = "models/heroes_staging/haze/haze.vmdl_c"
+        shadow = vpk_models.dolly_stock_shadow_path(orig)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            citadel = root / "citadel"
+            citadel.mkdir(parents=True)
+            stock_payload = b"STOCK-HAZE-PAYLOAD"
+            pak02_payload = b"MOD-HAZE-PAK02"
+            pak10_payload = b"MOD-HAZE-PAK10-HIGHER"
+            loose_payload = b"MOD-HAZE-LOOSE-FILE"
+            vpk = citadel / "pak01_dir.vpk"
+            vpk.write_bytes(vpk_models._pack_vpk_v2({orig: stock_payload}))
+            addons = citadel / "addons"
+            addons.mkdir(parents=True)
+            (addons / "pak02_dir.vpk").write_bytes(vpk_models._pack_vpk_v2({orig: pak02_payload}))
+            (addons / "pak10_dir.vpk").write_bytes(vpk_models._pack_vpk_v2({orig: pak10_payload}))
+            (citadel / "gameinfo.gi").write_text(
+                'GameInfo {\n FileSystem {\n  SearchPaths {\n'
+                '   Game citadel/addons\n'
+                '   Game citadel\n'
+                '  }\n }\n}\n',
+                encoding="utf-8",
+            )
+            vpk_models.clear_entry_cache()
+            try:
+                # pak10_dir.vpk must sort after pak02_dir.vpk and win.
+                vpks = [p.name for p in vpk_models.discover_mod_vpks(vpk)]
+                self.assertEqual(vpks, ["pak02_dir.vpk", "pak10_dir.vpk"])
+                self.assertEqual(vpk_models.read_vpk_entry(vpk, orig), pak10_payload)
+                # Explicit mod_mounts excludes uncarried mounts.
+                self.assertEqual(vpk_models.stock_shadow_candidates(vpk, mod_mounts=()), ())
+                # Loose unpacked character .vmdl_c overrides are discovered & shadowed.
+                loose_dir = citadel / "addons_loose_skin"
+                loose_file = loose_dir / "models" / "heroes_staging" / "haze" / "haze.vmdl_c"
+                loose_file.parent.mkdir(parents=True)
+                loose_file.write_bytes(loose_payload)
+                self.assertEqual(
+                    vpk_models.stock_shadow_candidates(vpk, mod_mounts=("citadel/addons_loose_skin",)),
+                    (orig,),
+                )
+                pak03 = root / "pak03_dir.vpk"
+                self.assertEqual(
+                    vpk_models.build_stock_shadow_vpk(
+                        vpk, pak03, mod_mounts=("citadel/addons_loose_skin",)),
+                    1,
+                )
+                from dolly import panorama_assets
+                self.assertEqual(
+                    list(panorama_assets.list_vpk_entries(pak03, suffixes=(".vmdl_c",))),
+                    [shadow],
+                )
+                # Empty placeholder VPK v2 parses cleanly with 0 entries.
+                empty_pak = root / "empty_pak03_dir.vpk"
+                empty_pak.write_bytes(vpk_models._pack_vpk_v2({}))
+                self.assertEqual(list(panorama_assets.list_vpk_entries(empty_pak, suffixes=(".vmdl_c",))), [])
+                # load_catalog invalidates cleanly when toggling skip_mods (Vanilla mode).
+                cache_dir = root / "cache"
+                cat_mod = vpk_models.load_catalog(vpk, cache_dir=cache_dir)
+                self.assertIn(shadow, {row.model for row in cat_mod.rows})
+                cat_vanilla = vpk_models.load_catalog(vpk, cache_dir=cache_dir, skip_mods=True)
+                self.assertNotIn(shadow, {row.model for row in cat_vanilla.rows})
+                cat_back = vpk_models.load_catalog(vpk, cache_dir=cache_dir, skip_mods=False)
+                self.assertIn(shadow, {row.model for row in cat_back.rows})
+            finally:
+                vpk_models.clear_entry_cache()
+
 
 HERO_MODELS = (
     "models/heroes_staging/astro/astro.vmdl_c",

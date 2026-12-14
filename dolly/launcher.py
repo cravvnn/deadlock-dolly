@@ -13,6 +13,7 @@ import contextlib
 import ctypes
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -47,6 +48,8 @@ from .compatibility import (
     scan_game_modules,
 )
 from . import definitions
+
+LOG = logging.getLogger(__name__)
 
 PACKAGE_ROOT = application_root(Path(__file__).resolve().parent.parent)
 UNLOCKER_ROOT = resource_root(Path(__file__).resolve().parent.parent) / "third_party" / "cvar_unlocker"
@@ -1039,6 +1042,7 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         target = overlay / "cvar_unlocker" / "bin" / "win64"
         target.mkdir(parents=True)
         editing_assets.deploy(overlay, config_files)
+        shadow_vpk_info = None
         if native_dll is None:
             shutil.copyfile(dll, target / "server.dll")
         else:
@@ -1053,15 +1057,27 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
             # When content mods override stock character models, pack untouched
             # stock .vmdl_c copies into a session-only pak03_dir.vpk at
             # models/dolly_stock/... so both stock and modded skins coexist.
+            shadow_vpk_path = target.parents[1] / "pak03_dir.vpk"
             if not skip_game_mods and carried_content > 0:
                 try:
                     from . import vpk_models
-                    vpk_models.build_stock_shadow_vpk(
-                        paths.citadel_dir / "pak01_dir.vpk",
-                        target.parents[1] / vpk_models.STOCK_SHADOW_VPK_NAME,
+                    shadow_vpk_path = target.parents[1] / vpk_models.STOCK_SHADOW_VPK_NAME
+                    content_mounts = tuple(
+                        record["path"] for record in carried_mounts
+                        if record["key"].casefold() in mod_policy.CONTENT_MOUNT_KEYS
                     )
-                except Exception:
-                    pass
+                    shadow_count = vpk_models.build_stock_shadow_vpk(
+                        paths.citadel_dir / "pak01_dir.vpk",
+                        shadow_vpk_path,
+                        mod_mounts=content_mounts,
+                    )
+                    shadow_vpk_info = {
+                        "count": shadow_count,
+                        "vpk": vpk_models.STOCK_SHADOW_VPK_NAME if shadow_count else "",
+                    }
+                except Exception as exc:
+                    LOG.warning("Could not build stock shadow VPK: %s", exc)
+                    shadow_vpk_info = {"count": 0, "error": str(exc)}
             (target / "dolly_native.cfg").write_text(
                 f"DOLLY_NATIVE_1\n{bridge.token}\n{bridge.editor_pid}\n",
                 encoding="ascii", newline="\n")
@@ -1073,6 +1089,20 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         if classic_map_no_snow:
             from . import seasonal_map
             seasonal_override = seasonal_map.stage_session_override(target.parents[1], paths.citadel_dir)
+            # Source 2 stops auto-mounting pakNN_dir.vpk at the first missing
+            # number. When pak04_dir.vpk is staged without a stock-shadow pak03,
+            # place an empty VPK v2 placeholder at pak03_dir.vpk so pak04 mounts.
+            if (native_dll is not None
+                    and (target.parents[1] / seasonal_map.SKYBOX_VPK_NAME).is_file()
+                    and not (target.parents[1] / "pak03_dir.vpk").is_file()):
+                try:
+                    from . import vpk_models
+                    _atomic_write(
+                        target.parents[1] / vpk_models.STOCK_SHADOW_VPK_NAME,
+                        vpk_models._pack_vpk_v2({}),
+                    )
+                except Exception as exc:
+                    LOG.warning("Could not write contiguous pak03 placeholder: %s", exc)
         command = build_command(paths, overlay, port, demo, protocol, launch_options, native=native)
         # The engine's own log is the only record of console output after its
         # logger starts: DLSS launches have no stdout, and ordinary launches
@@ -1095,6 +1125,8 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         metadata["allow_mod_overrides"] = allow_mod_overrides
         if skip_game_mods:
             metadata["skip_game_mods"] = True
+        if native_dll is not None and shadow_vpk_info is not None:
+            metadata["stock_shadow_vpk"] = shadow_vpk_info
         if seasonal_override is not None:
             metadata["classic_map_no_snow"] = seasonal_override
         metadata["configuration_mode"] = "isolated_editing"

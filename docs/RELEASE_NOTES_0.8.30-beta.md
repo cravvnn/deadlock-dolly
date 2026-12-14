@@ -1,0 +1,7 @@
+### Deadlock Dolly v0.8.30-beta
+
+**0.8.30-beta**
+
+- **Fixed Stock Shadow VPK Repacking & Mid-Session Mod Discovery.** *Before:* while Deadlock was running through Dolly, `discover_mod_vpks()` read Dolly's own temporary `citadel_dolly_<id>/cvar_unlocker` overlay from `gameinfo.gi` and scanned `pak03_dir.vpk` back in as a custom mod, stripping `(Stock)` labels, tagging shadow heroes as `cvar_unlocker`, and invalidating `.mods_sig` mid-session; numeric multi-pack order (`pak02` vs `pak10`) and unpacked loose `.vmdl_c` skin overrides were also mishandled. *After:* Dolly's own `citadel_dolly_*` overlays are always excluded from mod discovery, VPK packs sort numerically (`pak02` before `pak10`), unpacked loose `.vmdl_c` character overrides are discovered and shadowed, and `launcher.py` scopes `pak03_dir.vpk` strictly to carried mod mounts with diagnostics in `session.json` and a contiguous `pak03` placeholder whenever `pak04_dir.vpk` is staged.
+
+- **Automatic Stage Catalog Refresh on Mod & Vanilla Mode Changes.** *Before:* once loaded, the Stage model catalog stayed cached in memory until Dolly restarted, so toggling Vanilla Assets (`skip_game_mods`) or changing installed mods left stale modded badges and `(Stock)` shadow rows in the Library. *After:* `_ensure_vpk_catalog()` tracks the active mod fingerprint and Vanilla Assets setting and refreshes `vpk_models.idx` automatically whenever either changes.

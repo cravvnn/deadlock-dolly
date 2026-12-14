@@ -153,6 +153,7 @@ _WEAPON_TOKENS = (
     "boot", "scraps", "crow", "leaf", "bg", "wall", "roller", "nashala", "profanity",
 )
 _VPK_CHUNK_RE = re.compile(r"_\d{3}\.vpk$", re.IGNORECASE)
+_VPK_NUM_RE = re.compile(r"(\d+)")
 _GAMEINFO_PATH_RE = re.compile(r'^\s*(?:Game|Mod)\s+"?([^"\s/][^"\r\n]*?)"?\s*(?://.*)?$', re.IGNORECASE)
 MODS_SIG_NAME = ".mods_sig"
 # Virtual prefix inside Dolly's session-only pak03_dir.vpk holding untouched
@@ -345,17 +346,37 @@ _MAX_TREE_BYTES = 64 * 1024 * 1024
 MAX_MODEL_BYTES = 64 * 1024 * 1024
 
 
-def discover_mod_vpks(vpk_path) -> tuple[Path, ...]:
-    """Installed custom mod VPKs in ascending priority (lowest first, highest last).
+def _vpk_sort_key(path: Path) -> tuple:
+    """Natural numeric sort key so ``pak02_dir.vpk`` precedes ``pak10_dir.vpk``."""
+    parts = _VPK_NUM_RE.split(path.name.casefold())
+    return tuple((0, int(part)) if part.isdigit() else (1, part) for part in parts)
 
-    Reads ``citadel/gameinfo.gi`` ``SearchPaths`` (matching Deadlock Mod Manager,
-    Grimoire Mod Manager and manual ``gameinfo.gi`` addon paths) and also scans
-    ``citadel/addons/``. Unreadable or missing folders are silently skipped.
+
+def _is_dolly_session_dir(candidate: Path, game_dir: Path) -> bool:
+    """True when ``candidate`` lies inside a temporary ``citadel_dolly_*`` overlay."""
+    try:
+        rel = candidate.resolve().relative_to(game_dir.resolve())
+    except (OSError, ValueError):
+        return False
+    return bool(rel.parts) and rel.parts[0].casefold().startswith("citadel_dolly_")
+
+
+def _resolve_mod_dirs(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> tuple[Path, ...]:
+    """Mounted custom mod directories in highest-priority-first order.
+
+    Always excludes Dolly's own temporary ``citadel_dolly_*`` overlay directories
+    so an active session's ``cvar_unlocker/pak03_dir.vpk`` is never scanned back
+    in as a custom mod.
     """
+    if skip_mods:
+        return ()
     stock = Path(vpk_path)
     citadel_dir = stock.parent
     game_dir = citadel_dir.parent
-    # Highest-priority search paths come first in gameinfo.gi.
+    try:
+        citadel_resolved = citadel_dir.resolve()
+    except OSError:
+        citadel_resolved = citadel_dir
     search_dirs: list[Path] = []
     seen_dirs: set[str] = set()
 
@@ -365,11 +386,38 @@ def discover_mod_vpks(vpk_path) -> tuple[Path, ...]:
         except OSError:
             return
         key = str(resolved).casefold()
-        if key in seen_dirs or resolved == citadel_dir.resolve():
+        if key in seen_dirs or resolved == citadel_resolved:
+            return
+        if _is_dolly_session_dir(resolved, game_dir):
             return
         if resolved.is_dir():
             seen_dirs.add(key)
             search_dirs.append(resolved)
+
+    def _add_raw(raw_path: str) -> None:
+        raw_rel = str(raw_path or "").strip().replace("\\", "/")
+        if not raw_rel or "*" in raw_rel:
+            return
+        low = raw_rel.lower().strip("/")
+        first = low.split("/", 1)[0]
+        if low in ("citadel", "citadel_lv", "core", "|gameinfo_path|.") or first.startswith("citadel_dolly_"):
+            return
+        if low.startswith("|gameinfo_path|"):
+            sub = raw_rel[len("|gameinfo_path|"):].lstrip("/")
+            if sub and sub != ".":
+                _add_dir(citadel_dir / sub)
+            return
+        _add_dir(game_dir / raw_rel)
+
+    if mod_mounts is not None:
+        for mount in mod_mounts:
+            if isinstance(mount, (tuple, list)) and len(mount) >= 2:
+                _add_raw(str(mount[1]))
+            elif isinstance(mount, dict):
+                _add_raw(str(mount.get("path", "")))
+            else:
+                _add_raw(str(mount))
+        return tuple(search_dirs)
 
     gi = citadel_dir / "gameinfo.gi"
     if gi.is_file():
@@ -391,15 +439,7 @@ def discover_mod_vpks(vpk_path) -> tuple[Path, ...]:
             match = _GAMEINFO_PATH_RE.match(line)
             if not match:
                 continue
-            raw_rel = match.group(1).strip().replace("\\", "/")
-            if "*" in raw_rel or raw_rel.lower() in ("citadel", "citadel_lv", "core", "|gameinfo_path|."):
-                continue
-            if raw_rel.lower().startswith("|gameinfo_path|"):
-                sub = raw_rel[len("|gameinfo_path|"):].lstrip("/")
-                if sub and sub != ".":
-                    _add_dir(citadel_dir / sub)
-                continue
-            _add_dir(game_dir / raw_rel)
+            _add_raw(match.group(1))
 
     # Only fall back to citadel/addons when gameinfo.gi is absent; when
     # gameinfo.gi exists, trust its SearchPaths so unmounted addon folders
@@ -407,8 +447,21 @@ def discover_mod_vpks(vpk_path) -> tuple[Path, ...]:
     if not gi.is_file():
         _add_dir(citadel_dir / "addons")
 
+    return tuple(search_dirs)
+
+
+def discover_mod_vpks(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> tuple[Path, ...]:
+    """Installed custom mod VPKs in ascending priority (lowest first, highest last).
+
+    Reads ``citadel/gameinfo.gi`` ``SearchPaths`` (matching Deadlock Mod Manager,
+    Grimoire Mod Manager and manual ``gameinfo.gi`` addon paths) while ignoring
+    Dolly's own temporary ``citadel_dolly_*`` session overlays. When ``mod_mounts``
+    is provided, restricts discovery to those exact mount paths. Unreadable or
+    missing folders are silently skipped.
+    """
+    search_dirs = _resolve_mod_dirs(vpk_path, mod_mounts=mod_mounts, skip_mods=skip_mods)
     # Convert highest-first search_dirs into ascending overlay order (lowest first,
-    # highest last so later overlays win). Inside one folder, pak01 < pak02 < pak99.
+    # highest last so later overlays win). Inside one folder, pak01 < pak02 < pak10.
     ordered: list[Path] = []
     seen_vpks: set[str] = set()
     for folder in reversed(search_dirs):
@@ -417,7 +470,7 @@ def discover_mod_vpks(vpk_path) -> tuple[Path, ...]:
                 (p for p in folder.glob("*.vpk")
                  if p.is_file() and (p.name.casefold().endswith("_dir.vpk")
                                      or not _VPK_CHUNK_RE.search(p.name))),
-                key=lambda p: p.name.casefold(),
+                key=_vpk_sort_key,
             )
         except OSError:
             continue
@@ -429,10 +482,88 @@ def discover_mod_vpks(vpk_path) -> tuple[Path, ...]:
     return tuple(ordered)
 
 
-def mod_fingerprint(vpk_path) -> str:
-    """Deterministic fingerprint of active custom mod VPKs (``""`` when none)."""
-    mods = discover_mod_vpks(vpk_path)
-    if not mods:
+def discover_loose_mod_models(vpk_path, *, mod_mounts=None,
+                              skip_mods: bool = False) -> tuple[tuple[str, Path, Path], ...]:
+    """Loose (unpacked) ``models/**/*.vmdl_c`` files in mounted mod dirs, ascending priority."""
+    search_dirs = _resolve_mod_dirs(vpk_path, mod_mounts=mod_mounts, skip_mods=skip_mods)
+    found: list[tuple[str, Path, Path]] = []
+    for folder in reversed(search_dirs):
+        models_root = folder / "models"
+        try:
+            if not models_root.is_dir() or models_root.is_symlink():
+                continue
+        except OSError:
+            continue
+        try:
+            paths = sorted(models_root.rglob("*.vmdl_c"), key=lambda p: str(p).casefold())
+        except OSError:
+            continue
+        for file_path in paths:
+            if len(found) >= _MAX_MODELS:
+                return tuple(found)
+            try:
+                if not file_path.is_file() or file_path.is_symlink():
+                    continue
+                rel = file_path.relative_to(folder).as_posix()
+            except (OSError, ValueError):
+                continue
+            if len(rel) > 255 or is_dolly_stock_shadow_path(rel):
+                continue
+            found.append((rel, file_path, folder))
+    return tuple(found)
+
+
+def _discover_loose_mod_assets(search_dirs: tuple[Path, ...]) -> tuple[tuple[str, Path], ...]:
+    """Loose ``.vmat_c`` / ``.vtex_c`` files under ``models/`` or ``materials/``, ascending priority."""
+    found: list[tuple[str, Path]] = []
+    for folder in reversed(search_dirs):
+        for root_name in ("models", "materials"):
+            sub = folder / root_name
+            try:
+                if not sub.is_dir() or sub.is_symlink():
+                    continue
+            except OSError:
+                continue
+            for ext in ("*.vmat_c", "*.vtex_c"):
+                try:
+                    paths = sorted(sub.rglob(ext), key=lambda p: str(p).casefold())
+                except OSError:
+                    continue
+                for file_path in paths:
+                    try:
+                        if not file_path.is_file() or file_path.is_symlink():
+                            continue
+                        rel = file_path.relative_to(folder).as_posix().casefold()
+                    except (OSError, ValueError):
+                        continue
+                    found.append((rel, file_path))
+    return tuple(found)
+
+
+def _mod_mounts_cache_key(mod_mounts) -> tuple[str, ...] | None:
+    if mod_mounts is None:
+        return None
+    out: list[str] = []
+    for mount in mod_mounts:
+        if isinstance(mount, (tuple, list)) and len(mount) >= 2:
+            raw = str(mount[1])
+        elif isinstance(mount, dict):
+            raw = str(mount.get("path", ""))
+        else:
+            raw = str(mount)
+        norm = raw.strip().replace("\\", "/").strip("/").casefold()
+        if norm:
+            out.append(norm)
+    return tuple(out)
+
+
+def mod_fingerprint(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> str:
+    """Deterministic fingerprint of active custom mod VPKs and loose models."""
+    if skip_mods:
+        return "vanilla|shadow2"
+    mods = discover_mod_vpks(vpk_path, mod_mounts=mod_mounts)
+    loose = discover_loose_mod_models(vpk_path, mod_mounts=mod_mounts)
+    if not mods and not loose:
         return ""
     hasher = hashlib.sha1()
     for vpk in mods:
@@ -440,8 +571,14 @@ def mod_fingerprint(vpk_path) -> str:
             st = vpk.stat()
         except OSError:
             continue
-        hasher.update(f"{vpk.resolve()}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
-    return hasher.hexdigest()[:16] + "|shadow1"
+        hasher.update(f"vpk|{vpk.resolve()}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
+    for rel, file_path, _folder in loose:
+        try:
+            st = file_path.stat()
+        except OSError:
+            continue
+        hasher.update(f"loose|{rel}|{file_path.resolve()}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
+    return hasher.hexdigest()[:16] + "|shadow2"
 
 
 class _StockIndex:
@@ -470,14 +607,15 @@ _ENTRY_CACHE: dict[str, _StockIndex] = {}
 _ENTRY_CACHE_GUARD = threading.Lock()
 
 
-def _stock_index(vpk_path) -> _StockIndex:
+def _stock_index(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> _StockIndex:
     index = Path(vpk_path)
     if index.name.casefold() != STOCK_VPK_NAME:
         raise ValueError("The model browser reads only the stock pak01_dir.vpk")
     stat = index.stat()
     fingerprint = (int(stat.st_size), int(stat.st_mtime_ns))
-    mod_sig = mod_fingerprint(index)
-    key = str(index.resolve()).casefold()
+    mounts_key = _mod_mounts_cache_key(mod_mounts)
+    mod_sig = mod_fingerprint(index, mod_mounts=mod_mounts, skip_mods=skip_mods)
+    key = (str(index.resolve()).casefold(), mounts_key, bool(skip_mods))
     with _ENTRY_CACHE_GUARD:
         cached = _ENTRY_CACHE.get(key)
         if cached is not None and cached.fingerprint == fingerprint and cached.mod_sig == mod_sig:
@@ -501,16 +639,19 @@ def _stock_index(vpk_path) -> _StockIndex:
     stock_entries = dict(entries)
     stock_assets = dict(assets)
 
-    # Overlay custom mod VPKs in ascending priority (highest-priority mod wins).
+    # Overlay custom mod VPKs and loose files in ascending priority (highest-priority mod wins).
     modded_models: set[str] = set()
     modded_assets: set[str] = set()
-    for mod_vpk in discover_mod_vpks(index):
+    search_dirs = _resolve_mod_dirs(index, mod_mounts=mod_mounts, skip_mods=skip_mods)
+    for mod_vpk in discover_mod_vpks(index, mod_mounts=mod_mounts, skip_mods=skip_mods):
         try:
             m_hdr, m_tree_sz, m_tree = panorama_assets._read_vpk_tree(
                 mod_vpk, _MAX_TREE_BYTES)
             for name, crc, preload, archive, offset, length in \
                     panorama_assets._iter_vpk_tree(m_tree):
                 lowered = name.casefold()
+                if is_dolly_stock_shadow_path(lowered):
+                    continue
                 if lowered.endswith(".vmdl_c"):
                     canonical = casefold_map.get(lowered, name)
                     entries[canonical] = (mod_vpk, m_hdr, m_tree_sz, archive, offset, length, preload, crc)
@@ -521,6 +662,25 @@ def _stock_index(vpk_path) -> _StockIndex:
                     modded_assets.add(lowered)
         except Exception:
             continue
+    for rel, file_path, _folder in discover_loose_mod_models(index, mod_mounts=mod_mounts, skip_mods=skip_mods):
+        lowered = rel.casefold()
+        if is_dolly_stock_shadow_path(lowered):
+            continue
+        try:
+            st = file_path.stat()
+        except OSError:
+            continue
+        canonical = casefold_map.get(lowered, rel)
+        entries[canonical] = (file_path, -1, 0, -1, 0, int(st.st_size), b"", int(st.st_mtime_ns) & 0xFFFFFFFF)
+        casefold_map[lowered] = canonical
+        modded_models.add(lowered)
+    for rel_lower, file_path in _discover_loose_mod_assets(search_dirs):
+        try:
+            size = int(file_path.stat().st_size)
+        except OSError:
+            continue
+        assets[rel_lower] = (file_path, -1, 0, -1, 0, size, b"")
+        modded_assets.add(rel_lower)
 
     parsed = _StockIndex(fingerprint, mod_sig, entries, assets,
                          stock_entries, stock_assets,
@@ -644,6 +804,10 @@ def read_vpk_entry(vpk_path, model: str, *,
     if entry is None:
         raise ValueError("Named VPK resource missing: " + model)
     src_vpk, hdr_size, tree_size, archive, offset, length, preload, crc = entry
+    if hdr_size == -1:
+        if length > max_payload_bytes:
+            raise ValueError("Named VPK model is larger than this build supports")
+        return src_vpk.read_bytes()
     total = len(preload) + length
     if total > max_payload_bytes:
         raise ValueError("Named VPK model is larger than this build supports")
@@ -692,6 +856,12 @@ def read_vpk_asset_prefix(vpk_path, resource_path: str, *,
     if entry is None:
         return None
     src_vpk, hdr_size, tree_size, archive, offset, length, preload = entry
+    if hdr_size == -1:
+        try:
+            with src_vpk.open("rb") as stream:
+                return stream.read(max_bytes)
+        except OSError:
+            return None
     if len(preload) >= max_bytes:
         return preload[:max_bytes]
     want_tail = min(length, max_bytes - len(preload))
@@ -1017,20 +1187,25 @@ def _clamp_utf8_bytes(text: str, limit: int = 64) -> str:
     return encoded[:limit].decode("utf-8", errors="ignore").rstrip()
 
 
-def _mod_pack_label(mod_vpk: Path) -> str:
-    """Short readable mod pack label derived from the VPK's parent folder."""
-    folder = mod_vpk.parent.name.strip()
+def _mod_folder_label(mount_dir: Path, default: str = "addons") -> str:
+    """Short readable mod pack label derived from one mounted addon folder."""
+    folder = mount_dir.name.strip()
     if folder.casefold().startswith("addons_") and len(folder) > 7:
         folder = folder[7:]
     elif folder.casefold().startswith("addons-") and len(folder) > 7:
         folder = folder[7:]
     if not folder or folder.casefold() == "addons":
-        stem = mod_vpk.stem
-        if stem.casefold().endswith("_dir"):
-            stem = stem[:-4]
-        raw = stem if stem and stem.casefold() != "pak01" else "addons"
-        return _clamp_utf8_bytes(raw, 64)
+        return _clamp_utf8_bytes(default, 64)
     return _clamp_utf8_bytes(folder, 64)
+
+
+def _mod_pack_label(mod_vpk: Path) -> str:
+    """Short readable mod pack label derived from the VPK's parent folder."""
+    stem = mod_vpk.stem
+    if stem.casefold().endswith("_dir"):
+        stem = stem[:-4]
+    default = stem if stem and stem.casefold() != "pak01" else "addons"
+    return _mod_folder_label(mod_vpk.parent, default=default)
 
 
 def _apply_favorite_sets(catalog: Catalog, added, removed) -> Catalog:
@@ -1189,9 +1364,9 @@ def _pack_vpk_v2(entries: dict[str, bytes]) -> bytes:
     return bytes(header) + bytes(tree) + bytes(data)
 
 
-def stock_shadow_candidates(vpk_path) -> tuple[str, ...]:
+def stock_shadow_candidates(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> tuple[str, ...]:
     """Canonical stock character ``.vmdl_c`` paths currently overridden by active mods."""
-    stock = _stock_index(vpk_path)
+    stock = _stock_index(vpk_path, mod_mounts=mod_mounts, skip_mods=skip_mods)
     if not stock.modded_models:
         return ()
     candidates: list[str] = []
@@ -1207,18 +1382,19 @@ def stock_shadow_candidates(vpk_path) -> tuple[str, ...]:
     return tuple(candidates)
 
 
-def build_stock_shadow_vpk(vpk_path, destination) -> int:
+def build_stock_shadow_vpk(vpk_path, destination, *, mod_mounts=None,
+                           skip_mods: bool = False) -> int:
     """Pack untouched stock character ``.vmdl_c`` bytes into a session ``pak03_dir.vpk``.
 
-    Every stock character model overridden by an active custom mod VPK is copied
-    verbatim under ``models/dolly_stock/<rest>`` so both the modded skin and the
-    stock character can be placed side by side in the same Scene session.
-    Returns the number of models packed (writes nothing when 0).
+    Every stock character model overridden by an active custom mod VPK or loose
+    file is copied verbatim under ``models/dolly_stock/<rest>`` so both the
+    modded skin and the stock character can be placed side by side in the same
+    Scene session. Returns the number of models packed (writes nothing when 0).
     """
     vpk = resolve_vpk(vpk_path)
     if vpk is None:
         return 0
-    candidates = stock_shadow_candidates(vpk)
+    candidates = stock_shadow_candidates(vpk, mod_mounts=mod_mounts, skip_mods=skip_mods)
     if not candidates:
         return 0
     packed: dict[str, bytes] = {}
@@ -1234,7 +1410,7 @@ def build_stock_shadow_vpk(vpk_path, destination) -> int:
     return len(packed)
 
 
-def scan(vpk_path, *, cache_dir=None) -> Catalog:
+def scan(vpk_path, *, cache_dir=None, mod_mounts=None, skip_mods: bool = False) -> Catalog:
     """Walk the stock VPK (plus any active custom mod VPKs) and build the catalog.
 
     Curated favorites come first (in :data:`FAVORITES` order), then every other
@@ -1254,18 +1430,29 @@ def scan(vpk_path, *, cache_dir=None) -> Catalog:
     entries = list(stock_list)
     seen_lower = set(stock_by_lower)
     mod_pack_by_model: dict[str, str] = {}
-    for mod_vpk in discover_mod_vpks(vpk):
+    for mod_vpk in discover_mod_vpks(vpk, mod_mounts=mod_mounts, skip_mods=skip_mods):
         pack_label = _mod_pack_label(mod_vpk)
         try:
             for m in panorama_assets.list_vpk_entries(
                     mod_vpk, suffixes=(".vmdl_c",), max_entries=_MAX_MODELS):
                 lo = m.casefold()
+                if is_dolly_stock_shadow_path(lo):
+                    continue
                 mod_pack_by_model[lo] = pack_label
                 if lo not in seen_lower:
                     seen_lower.add(lo)
                     entries.append(m)
         except Exception:
             continue
+    for rel, _file_path, folder in discover_loose_mod_models(
+            vpk, mod_mounts=mod_mounts, skip_mods=skip_mods):
+        lo = rel.casefold()
+        if is_dolly_stock_shadow_path(lo):
+            continue
+        mod_pack_by_model[lo] = _mod_folder_label(folder)
+        if lo not in seen_lower:
+            seen_lower.add(lo)
+            entries.append(rel)
     # For every stock character model overridden by a mod, also expose its
     # untouched stock copy via the session shadow path (models/dolly_stock/...).
     shadow_models: set[str] = set()
@@ -1491,7 +1678,8 @@ def read_index(cache_dir=None) -> tuple[tuple[str, ...], list[ModelRow]] | None:
     return header, rows
 
 
-def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False) -> Catalog:
+def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False,
+                 mod_mounts=None, skip_mods: bool = False) -> Catalog:
     """Return the catalog for ``vpk_path``, rebuilding the cache when stale.
 
     ``vpk_path`` may be any path :func:`resolve_vpk` understands. A missing
@@ -1504,7 +1692,7 @@ def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False) -> Catal
         raise ValueError("Choose the Deadlock installation to browse its stock models")
     expected = vpk_fingerprint(vpk)
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
-    current_mods = mod_fingerprint(vpk)
+    current_mods = mod_fingerprint(vpk, mod_mounts=mod_mounts, skip_mods=skip_mods)
     try:
         cached_mods = (root / MODS_SIG_NAME).read_text(encoding="utf-8").strip()
     except OSError:
@@ -1526,7 +1714,7 @@ def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False) -> Catal
             if stale:
                 write_cache(cached, cache_dir)   # repair a missing/stale native index
             return cached
-    catalog = scan(vpk, cache_dir=cache_dir)
+    catalog = scan(vpk, cache_dir=cache_dir, mod_mounts=mod_mounts, skip_mods=skip_mods)
     if catalog.fingerprint != expected:
         # The VPK changed while the tree was read; the next call retries.
         raise ValueError("Deadlock's stock archive is changing; try the model browser again")
