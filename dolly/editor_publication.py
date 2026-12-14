@@ -680,10 +680,24 @@ def configure(app):
             READER.request(signature[3])
     publish_lite = getattr(bridge, "configure_lite_replay", None)
     if callable(publish_lite) and history is not None:
+        fast_status_fn = getattr(getattr(app, "controller", None), "fast_replay_status", None)
+        fast_status = fast_status_fn() if callable(fast_status_fn) else {}
+        classic_f9 = bool(isinstance(fast_status, dict) and fast_status.get("classic_f9"))
+        can_return_fast = bool(isinstance(fast_status, dict) and fast_status.get("can_return"))
         signature = (history.revision, app._native_camera_page, app.project.start_tick,
-                     app.project.tick_rate, status.get("total_ticks"))
+                     app.project.tick_rate, status.get("total_ticks"), classic_f9, can_return_fast)
         if getattr(app, "_lite_replay_cache", None) != signature or getattr(app, "_lite_replay_bridge", None) is not bridge:
-            publish_lite(app.project, history.revision, app._native_camera_page, status.get("total_ticks"))
+            try:
+                publish_lite(
+                    app.project,
+                    history.revision,
+                    app._native_camera_page,
+                    status.get("total_ticks"),
+                    classic_f9=classic_f9,
+                    can_return_fast=can_return_fast,
+                )
+            except TypeError:
+                publish_lite(app.project, history.revision, app._native_camera_page, status.get("total_ticks"))
             app._lite_replay_cache, app._lite_replay_bridge = signature, bridge
     publish_grid = getattr(bridge, "configure_framing_grid", None)
     publish_events = getattr(bridge, 'configure_replay_events', None)

@@ -1837,6 +1837,12 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if (!std::isfinite(v))
                 return false;
     }
+    if (action == EditorAction::ReturnToFastStream) {
+        if (state.stage || !state.ready || state.busy || state.playing ||
+            state.owner != EditorOwner::Panel || pose_override ||
+            editor_recording_locks_cameras(editor_recording_status().state))
+            return false;
+    }
     const bool camera_mutation =
         action == EditorAction::Capture || action == EditorAction::Replace ||
         action == EditorAction::ResetCameraPath || action == EditorAction::ClearCameraPath ||

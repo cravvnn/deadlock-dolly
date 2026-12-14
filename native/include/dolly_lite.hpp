@@ -4,6 +4,12 @@
 #include <algorithm>
 namespace dolly {
 constexpr std::size_t kEditorLiteReplayOffset = 2 * 1024 * 1024 + 27712;
+constexpr std::uint32_t kLiteFlagStartTick = 1u << 0;
+constexpr std::uint32_t kLiteFlagTotalTicks = 1u << 1;
+constexpr std::uint32_t kLiteFlagShaderLoading = 1u << 2;
+constexpr std::uint32_t kLiteFlagClassicF9 = 1u << 3;
+constexpr std::uint32_t kLiteFlagCanReturnFast = 1u << 4;
+constexpr std::uint32_t kLiteFlagMask = 0x1Fu;
 struct EditorLiteReplayInfo {
     char magic[8];
     std::uint32_t sequence, abi, revision, first, count, flags;
@@ -17,7 +23,7 @@ static_assert(kEditorLiteReplayOffset + sizeof(EditorLiteReplayInfo) <=
               "Lite metadata fits the existing shared mapping");
 inline bool valid_lite_replay_info(const EditorLiteReplayInfo& value) noexcept {
     if (std::memcmp(value.magic, "DLYLITE1", 8) || value.abi != 1 || !value.revision ||
-        value.count > 32 || (value.first % 32 && value.count != 32) || (value.flags & ~7u))
+        value.count > 32 || (value.first % 32 && value.count != 32) || (value.flags & ~kLiteFlagMask))
         return false;
     if ((value.flags & 1) &&
         (value.start_tick < 0 || !std::isfinite(value.tick_rate) || value.tick_rate <= 0))

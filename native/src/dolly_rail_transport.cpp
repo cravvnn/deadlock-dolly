@@ -266,6 +266,21 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             };
             const char* nav_hint = "Wheel: zoom  |  Right-drag: pan";
             const float nav_hint_w = std::ceil(k::TextWidth(nav_hint, k::Role::Body));
+            const bool can_return_fast =
+                !stage && have_info && (info.flags & kLiteFlagClassicF9) &&
+                (info.flags & kLiteFlagCanReturnFast);
+            if (!can_return_fast)
+                fast_return_prompt_dismissed_ = false;
+            bool any_drawer_open = false;
+            for (const auto& m : d.open)
+                any_drawer_open = any_drawer_open || m.forward || m.value() > 0.01f;
+            const bool fast_return_enabled =
+                can_return_fast && state.ready && !state.busy && !state.playing && !locked;
+            const bool show_fast_return_prompt =
+                fast_return_enabled && !fast_return_prompt_dismissed_ && !any_drawer_open;
+            const bool show_fast_return_header =
+                can_return_fast && !show_fast_return_prompt;
+            const float header_right_reserve = show_fast_return_header ? 196.f : nav_hint_w;
             if (!stage) {
                 constexpr float kPlayerX = 434.f;
                 constexpr float kNameX = kPlayerX + 35.f;
@@ -279,7 +294,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 const char* name =
                     player >= 0 ? replay_player_name(events, replay_player_filter_) : "Players";
                 const float max_name_w =
-                    std::max(96.f, 1103.f - nav_hint_w - 20.f - (kNameX + 5.f + 30.f));
+                    std::max(96.f, 1103.f - header_right_reserve - 20.f - (kNameX + 5.f + 30.f));
                 const float name_width =
                     std::min({260.f, max_name_w, std::ceil(k::TextWidth(name) + 26.f)});
                 char focus_btn[160];
@@ -309,8 +324,28 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     focus();
                 }
             }
-            k::At(1103.f - nav_hint_w, 24);
-            k::Text(nav_hint, t::text_dim, k::Role::Body, 16, nav_hint_w, k::Align::Right);
+            if (show_fast_return_header) {
+                const ImU32 amber = IM_COL32(224, 166, 62, 255);
+                const float btn_w = 114.f;
+                const char* tag_lbl = "Native F9";
+                const float tag_w = std::ceil(k::TextWidth(tag_lbl, k::Role::Small));
+                const float btn_x = 1103.f - btn_w;
+                const float tag_x = btn_x - 10.f - tag_w;
+                const float dot_x = tag_x - 8.f;
+                dl->AddCircleFilled(ImVec2(o.x + dot_x * s, o.y + 32.f * s), 3.5f * s, amber, 12);
+                k::At(tag_x, 24);
+                k::Text(tag_lbl, ImVec4(232 / 255.f, 184 / 255.f, 92 / 255.f, 1.f), k::Role::Small, 16, tag_w);
+                k::At(btn_x, 17);
+                if (k::Button("Fast Stream##return-fast-header", btn_w, k::Btn::Primary,
+                              !fast_return_enabled)) {
+                    d.send(EditorAction::ReturnToFastStream);
+                }
+                k::ItemTooltip("Return to Fast Stream at this tick so playing shots no longer "
+                               "reloads the full replay from tick 0.");
+            } else {
+                k::At(1103.f - nav_hint_w, 24);
+                k::Text(nav_hint, t::text_dim, k::Role::Body, 16, nav_hint_w, k::Align::Right);
+            }
             const bool shot = lite_campath_timeline_;
             constexpr float kTrackX = 71.f;
             constexpr float kRulerY = 54.f, kRulerH = 20.f;
@@ -1058,5 +1093,47 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     }
     ImGui::End();
     ImGui::PopStyleVar();
+    if (!stage && !curve_view_ && !anim_view_ && have_info &&
+        (info.flags & kLiteFlagClassicF9) && (info.flags & kLiteFlagCanReturnFast) &&
+        state.ready && !state.busy && !state.playing && !locked && !fast_return_prompt_dismissed_) {
+        bool any_drawer_open = false;
+        for (const auto& m : d.open)
+            any_drawer_open = any_drawer_open || m.forward || m.value() > 0.01f;
+        if (!any_drawer_open) {
+            const float bw = 740.f * s;
+            const float bh = 42.f * s;
+            const float bx = o.x + (width - bw) * 0.5f;
+            const float by = std::max(8.f * s, o.y - studio_strip_reserve_ - bh - 6.f * s);
+            ImGui::SetNextWindowPos(ImVec2(bx, by));
+            ImGui::SetNextWindowSize(ImVec2(bw, bh));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2());
+            ImGui::Begin("##fast-return-prompt", nullptr, flags);
+            ImGui::SetWindowFontScale(s / rail_font_dpi_);
+            const auto bo = ImGui::GetWindowPos();
+            auto* bdl = ImGui::GetWindowDrawList();
+            bdl->AddRectFilled(bo, ImVec2(bo.x + bw, bo.y + bh), t::U32(t::bg_surface), 6 * s);
+            bdl->AddRect(ImVec2(bo.x + .5f * s, bo.y + .5f * s),
+                         ImVec2(bo.x + bw - .5f * s, bo.y + bh - .5f * s),
+                         IM_COL32(216, 154, 60, 140), 6 * s, 0, s);
+            k::BeginRegion(bo, 740.f);
+            bdl->AddCircleFilled(ImVec2(bo.x + 18.f * s, bo.y + bh * 0.5f), 3.8f * s,
+                                 IM_COL32(224, 166, 62, 255), 12);
+            k::At(30, 13);
+            k::Text("Left Native F9  \xC2\xB7  Switch back to Fast Stream so shots don't reload?",
+                    t::text_primary, k::Role::Body, 16);
+            k::At(494, 6);
+            if (k::Button("Return to Fast Stream##return-fast-prompt", 168, k::Btn::Primary)) {
+                fast_return_prompt_dismissed_ = true;
+                d.send(EditorAction::ReturnToFastStream);
+            }
+            k::At(670, 6);
+            if (k::Button("Stay##stay-classic-f9", 56, k::Btn::Secondary)) {
+                fast_return_prompt_dismissed_ = true;
+            }
+            k::EndRegion();
+            ImGui::End();
+            ImGui::PopStyleVar();
+        }
+    }
 }
 }

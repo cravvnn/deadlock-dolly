@@ -444,10 +444,10 @@ class AppearanceDispatchTests(unittest.TestCase):
         self.assertIn("SceneSandboxRigMeshGroups) == 178", header)
         self.assertIn("SceneSandboxRigProp) == 179", header)
         # The Anim timeline (180..183) follows the appearance actions.
-        self.assertIn("kEditorActionLast) == 256", header)
+        self.assertIn("kEditorActionLast) == 257", header)
         wire_doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(
             encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 256", wire_doc)
+        self.assertIn("kEditorActionLast) == 257", wire_doc)
 
     def test_bodygroups_set_and_reset_with_undo(self):
         app = self.make_app()

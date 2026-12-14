@@ -96,7 +96,7 @@ class LayoutTests(unittest.TestCase):
                              ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183),
                              ("SceneSandboxSetSoftness", 184)):
             self.assertIn(f"{name}) == {number}", header)
-        self.assertIn("kEditorActionLast) == 256", header)
+        self.assertIn("kEditorActionLast) == 257", header)
 
     def test_every_native_timeline_send_puts_the_time_in_the_pose(self):
         # scene_anim_timeline carries value 0 and the op's value in pose[1]
@@ -1151,7 +1151,7 @@ class NativeDeclarationTests(unittest.TestCase):
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
         self.assertIn("DLYANM01", doc)
         self.assertIn("2,203,648", doc)
-        self.assertIn("kEditorActionLast) == 256", doc)
+        self.assertIn("kEditorActionLast) == 257", doc)
 
     def test_rig_pose_row_count_fits_a_key(self):
         self.assertEqual(anim.MAX_ROWS_PER_KEY, rig_pose.MAX_WIRE_ROWS)

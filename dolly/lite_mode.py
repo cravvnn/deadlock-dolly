@@ -16,7 +16,23 @@ def launch_options_for_mode(options: str, lite: bool) -> str:
         args.append(LITE_FLAG)
     return subprocess.list2cmdline(args)
 
-def pack_replay_info(sequence, project, revision, first=0, total_ticks=None):
+LITE_FLAG_START_TICK = 1 << 0
+LITE_FLAG_TOTAL_TICKS = 1 << 1
+LITE_FLAG_SHADER_LOADING = 1 << 2
+LITE_FLAG_CLASSIC_F9 = 1 << 3
+LITE_FLAG_CAN_RETURN_FAST = 1 << 4
+
+
+def pack_replay_info(
+    sequence,
+    project,
+    revision,
+    first=0,
+    total_ticks=None,
+    *,
+    classic_f9=False,
+    can_return_fast=False,
+):
     from .editor_wire import pack_camera_list
     pack_camera_list(sequence, project, revision, first)
     keys = project.keyframes[first:first+32]
@@ -29,7 +45,13 @@ def pack_replay_info(sequence, project, revision, first=0, total_ticks=None):
     ticks = [round(start + key.time*rate) if known else -1 for key in keys]
     if any(tick > 2147483647 or tick < -1 for tick in ticks):
         raise ValueError('Camera replay ticks exceed the supported range')
+    flags = (
+        (LITE_FLAG_START_TICK if known else 0)
+        | (LITE_FLAG_TOTAL_TICKS if total_known else 0)
+        | (LITE_FLAG_CLASSIC_F9 if classic_f9 else 0)
+        | (LITE_FLAG_CAN_RETURN_FAST if can_return_fast else 0)
+    )
     return REPLAY_INFO.pack(b'DLYLITE1',sequence,1,revision,first,len(keys),
-                           int(known)|int(total_known)*2,start if known else -1,
+                           flags,start if known else -1,
                            total_ticks if total_known else -1,rate if known else 0,
                            *(ticks+[-1]*(32-len(ticks))))

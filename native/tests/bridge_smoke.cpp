@@ -3635,7 +3635,7 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SetVideoShutterSamples) == 243 &&
                         std::uint32_t(EditorAction::SetVideoShutterAngle) == 244 &&
                         std::uint32_t(EditorAction::PipCameraEdit) == 245 &&
-                        kEditorActionLast == EditorAction::ScenePoseLibraryV2,
+                        kEditorActionLast == EditorAction::ReturnToFastStream,
                     "Camera cut action ids moved");
             // Camera-preview PiP edits: malformed payloads never enter the ring.
             dolly::gAcknowledged = dolly::gLastEvent;

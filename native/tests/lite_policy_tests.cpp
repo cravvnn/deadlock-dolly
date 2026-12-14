@@ -15,5 +15,9 @@ int main(){
     assert(!dolly::valid_lite_replay_info(info));
     std::memcpy(info.magic,"DLYLITE1",8);info.abi=1;info.revision=7;info.flags=3;info.start_tick=3389;info.total_ticks=146926;info.tick_rate=64;info.count=2;info.ticks[0]=3389;info.ticks[1]=3517;
     assert(dolly::valid_lite_replay_info(info));
+    info.flags=3|dolly::kLiteFlagClassicF9|dolly::kLiteFlagCanReturnFast;
+    assert(dolly::valid_lite_replay_info(info));
+    info.flags=0x20u;assert(!dolly::valid_lite_replay_info(info));
+    info.flags=3;
     info.ticks[1]=-2;assert(!dolly::valid_lite_replay_info(info));
 }

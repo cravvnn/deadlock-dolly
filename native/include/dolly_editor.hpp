@@ -530,7 +530,10 @@ enum class EditorAction : std::uint32_t {
     // Attach-Camera config on a multi-cam ShotCamera slot (L1-08 / DLYCUT02).
     SetCutAttach,
     // Pose Library v2 partial-mask apply & thumbnail save (L2-09).
-    ScenePoseLibraryV2
+    ScenePoseLibraryV2,
+    // Return from classic Native F9 replay mode back to the Fast Replay Stream
+    // at the current tick (appended strictly after 256).
+    ReturnToFastStream
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -700,10 +703,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::MoveSplineNode) == 253 &&
                   static_cast<std::uint32_t>(EditorAction::SetShaderCurve) == 254 &&
                   static_cast<std::uint32_t>(EditorAction::SetCutAttach) == 255 &&
-                  static_cast<std::uint32_t>(EditorAction::ScenePoseLibraryV2) == 256,
-              "Stable Wave 1 and Wave 2 editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::ScenePoseLibraryV2;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 256, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::ScenePoseLibraryV2) == 256 &&
+                  static_cast<std::uint32_t>(EditorAction::ReturnToFastStream) == 257,
+              "Stable Wave 1, Wave 2, and Fast Stream return editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::ReturnToFastStream;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 257, "Last editor action ID");
 // SceneStageConstraint ops (pose[0]); editor_wire.STAGE_CONSTRAINT_OPS.
 constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
                         kConstraintOpSetInfluence = 2, kConstraintOpToggleMute = 3,
