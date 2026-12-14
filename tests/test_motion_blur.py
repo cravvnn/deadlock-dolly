@@ -210,7 +210,7 @@ class WireTests(unittest.TestCase):
         self.assertEqual(editor_wire.LAST_ACTION, 257)
         # The camera-preview PiP edit (245) follows them.
         self.assertEqual(names[245], "pip_camera_edit")
-        self.assertEqual(len(names), 257)
+        self.assertEqual(len(names), 258)
         header = EDITOR_HEADER.read_text(encoding="utf-8")
         self.assertIn("SetVideoShutterSamples) == 243", header)
         self.assertIn("SetVideoShutterAngle) == 244", header)

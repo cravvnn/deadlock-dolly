@@ -47,9 +47,9 @@ class WireTests(unittest.TestCase):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
         self.assertEqual(editor_wire.PIP_ACTIONS, ("pip_camera_edit",))
         self.assertEqual(names[245], "pip_camera_edit")
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-12:-11], editor_wire.PIP_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-13:-12], editor_wire.PIP_ACTIONS)
         self.assertEqual(editor_wire.LAST_ACTION, 257)
-        self.assertEqual(len(names), 257)
+        self.assertEqual(len(names), 258)
         self.assertEqual((editor_wire.PIP_OP_EDIT_KEY, editor_wire.PIP_OP_INSERT_AND_EDIT), (0, 1))
         header = HEADER.read_text(encoding="utf-8")
         self.assertIn("PipCameraEdit) == 245", header)
