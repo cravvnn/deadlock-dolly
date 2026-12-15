@@ -443,6 +443,8 @@ def build_export(app):
         use_bundled_ffmpeg=app._use_bundled_ffmpeg,
         video_source_changed=app._video_source_changed,
         discard_recording=lambda: app._stop_video_recording(cancel=True),
+        export_blender=app._export_blender,
+        cancel_blender=app._cancel_blender_export,
         export_loop_range_changed=getattr(app, "_export_loop_range_changed", None),
         output_template_changed=getattr(app, "_output_template_changed", None),
     )
@@ -501,8 +503,8 @@ def build_export(app):
     app.video_speed_combo = view.video_speed_combo
     app.video_start_button = view.video_start_button
     app.video_stop_button = view.video_stop_button
-    app.renderlock_card = view.renderlock_card
-    if view.renderlock_card is not None:
-        app.renderlock_export_button = view.renderlock_export_button
-        app.renderlock_cancel_button = view.renderlock_cancel_button
-        app.renderlock_status_text = view.renderlock_status_text
+    app.blender_card = view.blender_card
+    if view.blender_card is not None:
+        app.blender_export_button = view.blender_export_button
+        app.blender_cancel_button = view.blender_cancel_button
+        app.blender_status_text = view.blender_status_text

@@ -761,7 +761,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // Stage Collab: while the Anim clock mirrors the followed peer's timeline
     // the dock only watches (no Play, scrub, key, clip or cue edits of its own).
     const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
-                          !state.attach_preview && !state.renderlock_exporting &&
+                          !state.attach_preview && !state.blender_exporting &&
                           !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
     // A read-only Stage Collab Viewer sees cut blends but gets no blend handle.
@@ -8060,7 +8060,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     // Stage Collab: while the Anim clock mirrors the followed peer's timeline
     // the dock only watches (no Play, scrub, key, clip or cue edits of its own).
     const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
-                          !state.attach_preview && !state.renderlock_exporting &&
+                          !state.attach_preview && !state.blender_exporting &&
                           !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
     if (!editable || rail_picker_mode_) {

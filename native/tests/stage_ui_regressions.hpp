@@ -6,7 +6,7 @@
 //  - Follow: a Kara notice and inert controls (Preview Follow sends nothing);
 //  - Bone camera: a Kara notice and inert controls (no attach action);
 //  - Export: one calm card, Camera path only (no Player POV even when the
-//    config still asks for it), no RenderLock rows, the .jsx / .usda / .wav
+//    config still asks for it), Blender scene export enabled, the .jsx / .usda / .wav
 //    files toggling behind "Camera & audio files", and EXR / Clean World plate
 //    shown only under their own pass;
 //  - Rig: the header Reset sends one whole-pose reset (action 171), then shows
@@ -296,13 +296,15 @@ static void stage_ui_captures(const char* output) {
         require(activate(2, label).empty(), "Stage UI: the bone camera still acts on a stage");
     capture("stage_bone");
 
-    // 4. Export: one calm card. Camera path only, no RenderLock rows, the
-    //    camera / audio files behind their disclosure, and EXR / Clean World
-    //    plate only under their own pass.
+    // 4. Export: one calm card. Camera path only, Blender scene (.blend) export
+    //    available, the camera / audio files behind their disclosure, and EXR /
+    //    Clean World plate only under their own pass.
     panel.set_export_files_open(false);
     open_tab(4);
-    require(activate(4, "Export .crav").empty() && activate(4, "Cancel camera export").empty(),
-            "Stage UI: Export .crav still sends RenderLock on a stage");
+    require(sent(activate(4, "Export .blend"), dolly::EditorAction::ExportBlenderScene),
+            "Stage UI: Export .blend stopped dispatching ExportBlenderScene on a stage");
+    require(activate(4, "Cancel Blender export").empty(),
+            "Stage UI: Cancel Blender export shows when no Blender export is running");
     require(!sent(activate(4, "##source"), dolly::EditorAction::SetVideoSource) &&
                 !sent(activate(4, "##duration"), dolly::EditorAction::SetPovDuration),
             "Stage UI: the Player POV source or its replay duration is still offered");
@@ -341,9 +343,13 @@ static void stage_ui_captures(const char* output) {
             "Stage UI: Record video stopped working on a stage");
     require(sent(activate(4, "Screenshot (hero + plate)"), dolly::EditorAction::TakeScreenshot),
             "Stage UI: Screenshot (hero + plate) stopped working on a stage");
-    // RenderLock (.crav) controls stay absent on Stage as well.
-    require(activate(4, "Cancel camera export").empty(),
-            "Stage UI: Cancel camera export still appears in Export drawer");
+    // A Blender export running on a stage keeps its Cancel live outside busy dimming.
+    snapshot.busy = snapshot.blender_exporting = true;
+    settle(4);
+    require(sent(activate(4, "Cancel Blender export"), dolly::EditorAction::CancelBlenderScene),
+            "Stage UI: an active Blender export cannot be cancelled on a stage");
+    snapshot.busy = snapshot.blender_exporting = false;
+    settle(4);
     capture("stage_export");
     panel.set_export_files_open(false);
 

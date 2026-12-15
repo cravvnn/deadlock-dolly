@@ -447,7 +447,7 @@ class StageSessionGuardTests(AppCase):
         for widget in (app.video_source_combo, app.video_pov_duration_combo,
                        app.video_reconstructed_audio_check):
             self.assertEqual(state(widget), "disabled")
-        self.assertNotEqual(state(app.renderlock_export_button), "disabled")
+        self.assertNotEqual(state(app.blender_export_button), "disabled")
         self.assertEqual(app.video_start_button.cget("text"), "Record video")
         # The camera files and every other export setting stay available.
         # Reference SFX reads the Stage Anim timeline: offered (on) for Stage takes.
@@ -488,7 +488,7 @@ class StageSessionGuardTests(AppCase):
         app.game_path.set("C:/Deadlock")
         with patch.object(app.controller, "status", return_value=self.stage_status()), \
                 patch.object(app, "_submit") as submit:
-            app._export_renderlock(destination="stage_out.blend")
+            app._export_blender(destination="stage_out.blend")
         submit.assert_called_once()
         # Back on a replay the source, its duration, audio and Export to Blender stay available.
         replay = {**self.stage_status(), "stage_map": None}
@@ -496,7 +496,7 @@ class StageSessionGuardTests(AppCase):
         self.assertEqual(state(app.video_source_combo), "readonly")
         self.assertEqual(state(app.video_pov_duration_combo), "readonly")
         self.assertNotEqual(state(app.video_reconstructed_audio_check), "disabled")
-        self.assertNotEqual(state(app.renderlock_export_button), "disabled")
+        self.assertNotEqual(state(app.blender_export_button), "disabled")
         self.assertIn("60 frames", self.gui.take_estimate_text(app))
 
     def test_replay_session_keeps_reconstructed_audio(self):

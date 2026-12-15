@@ -1525,8 +1525,9 @@ void stage_session_checks(Fixture& f) {
         require(!editor_enqueue(action, 1), "A replay-only action was queued in Stage");
     require(!editor_enqueue(EditorAction::SeekReplayTick, 128),
             "A replay tick seek was queued in Stage");
-    // Follow, the bone camera, Player POV, its duration and RenderLock read a
-    // replay's players and ticks: refused on a live stage.
+    // Follow, the bone camera, Player POV and its duration read a replay's
+    // players and ticks: refused on a live stage. Blender scene export works
+    // in both Replay and Stage modes.
     {
         dolly::gAcknowledged = dolly::gLastEvent;
         CameraPose zero{};
@@ -1538,8 +1539,8 @@ void stage_session_checks(Fixture& f) {
               EditorAction::AttachCyclePoint, EditorAction::AttachReset,
               EditorAction::AttachPreview, EditorAction::AttachSnap,
               EditorAction::SetAttachBone, EditorAction::SetSourceBlend,
-              EditorAction::OpenBonePicker, EditorAction::ExportRenderLock})
-            require(!editor_enqueue(action, 0), "A replay-only Follow / bone camera / RenderLock "
+              EditorAction::OpenBonePicker})
+            require(!editor_enqueue(action, 0), "A replay-only Follow / bone camera "
                                                 "action was queued in Stage");
         require(!editor_enqueue(EditorAction::SetAttachOffsets, 0, &zero) &&
                     !editor_enqueue(EditorAction::SetAttachVerticalAimLock, 1, &zero) &&
@@ -3330,16 +3331,16 @@ void editor_framing_checks() {
         list->first = 0;
         config->selected_camera = selected;
     }
-    // The in-game RenderLock export buttons are the newest appended actions.
+    // The in-game Blender scene export buttons are appended actions.
     dolly::gAcknowledged = dolly::gLastEvent;
-    for (auto action : {EditorAction::ExportRenderLock, EditorAction::CancelRenderLock}) {
+    for (auto action : {EditorAction::ExportBlenderScene, EditorAction::CancelBlenderScene}) {
         const auto serial = dolly::gLastEvent;
         require(editor_enqueue(action) &&
                     dolly::gEvents[serial % kEditorEventCount].action == std::uint32_t(action),
-                "RenderLock export action cannot enter the real event ring");
+                "Blender scene export action cannot enter the real event ring");
         require(!editor_enqueue(action, 1) && !editor_enqueue(action, 0, &request) &&
                     dolly::gLastEvent == serial + 1,
-                "RenderLock export action accepted a value or pose");
+                "Blender scene export action accepted a value or pose");
         dolly::gAcknowledged = dolly::gLastEvent;
     }
     require(!editor_enqueue(EditorAction(std::uint32_t(kEditorActionLast) + 1)),
@@ -5354,12 +5355,12 @@ void run() {
                     editor_snapshot().video_ae_camera,
                 "USD camera export flag was rejected with the whole config");
         config->sequence += 2;
-        config->camera_export_flags = 3;  // bit 1: a RenderLock .crav export is running
+        config->camera_export_flags = 3;  // bit 1: a Blender .blend export is running
         std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
         editor_worker_tick(f.mapping.data(), true);
         require(std::atomic_load(&dolly::gConfig)->camera_export_flags == 3 &&
-                    editor_snapshot().renderlock_exporting && editor_snapshot().video_usd_camera,
-                "RenderLock export state flag was rejected with the whole config");
+                    editor_snapshot().blender_exporting && editor_snapshot().video_usd_camera,
+                "Blender export state flag was rejected with the whole config");
         config->sequence += 2;
         config->camera_export_flags = 7;  // bit 2: the reference SFX .wav
         std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));

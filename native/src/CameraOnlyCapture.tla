@@ -6,12 +6,12 @@ EXTENDS Naturals
 \* waiting for that callback; no file publication on the render thread.
 \* Two frames represent a bounded take. Valid abstracts actual native clock,
 \* pose, fresh-view, dimensions and contiguous-cadence checks, tested in C++.
-\* This is raw camera-trace publication, NOT final .crav success. Replay SHA
+\* This is raw camera-trace publication for downstream exporters. Replay SHA
 \* pin/recheck and final no-overwrite publication remain Python obligations.
 \* Cancel may arrive until done. finish_camera_only takes one cancel decision
 \* (decide_cancel) after quiesce_producers; publication and the terminal state
 \* both follow it, so a cancel after the decision completes consistently
-\* (OutcomeAgrees). Python's own cancel check still refuses the .crav.
+\* (OutcomeAgrees). Python's own cancel check still aborts final export.
 \* The ready/producer_active store/load handshake is seq_cst on both sides; its
 \* store-buffer race is modeled in VideoCompleteness.tla, so Enter stays atomic.
 \* Excludes GPU behavior, Windows filesystem semantics and whole-program proof.

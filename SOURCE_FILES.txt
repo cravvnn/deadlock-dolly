@@ -318,9 +318,6 @@ docs/UPDATING.md
 docs/USER_GUIDE.md
 docs/VIDEO_AND_RESHADE.md
 docs/VIDEO_SCRIPT_0.6.49-alpha.md
-docs/interchange/CRAV-CAPTURED-SCENE.md
-docs/interchange/CRAV.md
-docs/interchange/minimal.crav
 docs/internal/CAMERA_VISIBILITY.md
 docs/internal/CONSOLE_RESEARCH.md
 docs/internal/CORE_TEST_AUDIT.json
@@ -420,9 +417,6 @@ dolly/ConsoleStart.cfg
 dolly/ConsoleStart.mutants.json
 dolly/ConsoleStart.tla
 dolly/ConsoleStartApi.tla
-dolly/CravCapture.cfg
-dolly/CravCapture.mutants.json
-dolly/CravCapture.tla
 dolly/DefinitionsFirstRead.cfg
 dolly/DefinitionsFirstRead.mutants.json
 dolly/DefinitionsFirstRead.tla
@@ -684,10 +678,6 @@ dolly/console.py
 dolly/controller.py
 dolly/convar_response.py
 dolly/crash_dumps.py
-dolly/crav_capture.py
-dolly/crav_contract.py
-dolly/crav_export.py
-dolly/crav_replay.py
 dolly/curve.py
 dolly/curve_preview.py
 dolly/curve_workspace.py
@@ -1597,8 +1587,6 @@ tests/test_controls_scene_builder.py
 tests/test_core_install.py
 tests/test_core_native.py
 tests/test_core_workflows.py
-tests/test_crav_capture.py
-tests/test_crav_export.py
 tests/test_debug_view.py
 tests/test_demo_loop.py
 tests/test_demo_workspace.py

@@ -4247,7 +4247,7 @@ _COLLAB_CAMERA_ACTIONS = frozenset({
 # Upward-drawer controls (Export, Look, Camera guides/targets) refused for a
 # read-only Viewer so a guest cannot start an export or mutate look settings.
 _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
-    "start_video", "take_screenshot", "export_renderlock",
+    "start_video", "take_screenshot", "export_blender",
     "set_video_fps", "set_video_bitrate", "set_video_encoder", "set_video_fixed_step",
     "set_video_speed", "set_video_depth", "set_video_depth_exr",
     "set_video_shutter_samples", "set_video_shutter_angle",
@@ -5701,7 +5701,7 @@ def _dispatch(app, event, bridge, *, publish):
                 or recording in ACTIVE_STATES
                 or getattr(app, "_layer_queue", None)
                 or getattr(app, "_active_layer_take", None)
-                or getattr(app, "_renderlock_cancel", None) is not None):
+                or getattr(app, "_blender_cancel", None) is not None):
             publish()
             raise ValueError("Pause playback and finish exports before changing the debug view.")
         option_id = DEBUG_VIEW_IDS[int(value)]
@@ -5718,10 +5718,10 @@ def _dispatch(app, event, bridge, *, publish):
                           complete=applied_view)
     elif action == "start_video":
         app._start_video_recording()
-    elif action == "export_renderlock":
-        app._export_renderlock(destination=app._renderlock_auto_path())
-    elif action == "cancel_renderlock":
-        app._cancel_renderlock_export()
+    elif action == "export_blender":
+        app._export_blender(destination=app._blender_auto_path())
+    elif action == "cancel_blender":
+        app._cancel_blender_export()
     elif action == "stop_video":
         app._stop_video_recording(cancel=False)
     elif action == "take_screenshot":

@@ -7140,7 +7140,7 @@ static void rail_regressions(const char* output, bool motion = false) {
                 snapshot.debug_view_available = guard != 0;
                 snapshot.playing = guard == 1;
                 snapshot.busy = guard == 2;
-                snapshot.renderlock_exporting = guard == 3;
+                snapshot.blender_exporting = guard == 3;
                 dolly::recording_status_stub.state =
                     guard == 4 ? dolly::video::State::recording : dolly::video::State::idle;
                 frame();
@@ -7149,22 +7149,50 @@ static void rail_regressions(const char* output, bool motion = false) {
                 require(!find("##Popup_"), "Disabled debug view dropdown opened its menu");
             }
             snapshot.debug_view_available = false;
-            snapshot.playing = snapshot.busy = snapshot.renderlock_exporting = false;
+            snapshot.playing = snapshot.busy = snapshot.blender_exporting = false;
             dolly::recording_status_stub = {};
         }
         {
-            // RenderLock (.crav) UI was removed from the in-game Export drawer.
+            // Blender scene (.blend): Kara's section pattern in the Export drawer's right column.
             activate_tab(4);
             auto* exporter = find("##rail-tab4");
             const auto saved = snapshot;
             snapshot.camera_count = 2;
             snapshot.busy = snapshot.playing = snapshot.video_pov = false;
-            snapshot.renderlock_exporting = false;
+            snapshot.blender_exporting = false;
             frame();
             observed_actions.clear();
-            ctx->NavNextActivateId = exporter->GetID("Export .crav");
+            ctx->NavNextActivateId = exporter->GetID("Export .blend");
             frame();
-            require(observed_actions.empty(), "Export .crav is still exposed in the Export drawer");
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::ExportBlenderScene,
+                    "Export .blend lost its ExportBlenderScene dispatch");
+            auto* nav = ctx->NavWindow;
+            require(nav != nullptr, "Export .blend is not keyboard accessible");
+            auto rect = nav->NavRectRel[ImGuiNavLayer_Main];
+            rect.Translate(nav->Pos);
+            require(rect.Min.x >= exporter->Pos.x && rect.Max.x <= exporter->Pos.x + exporter->Size.x &&
+                        rect.Min.x > exporter->Pos.x + exporter->Size.x * .4f,
+                    "Export .blend escapes the drawer or left the right-hand column");
+            for (unsigned guard = 0; guard < 2; ++guard) {
+                snapshot.playing = guard == 0;
+                snapshot.busy = guard == 1;
+                frame();
+                observed_actions.clear();
+                ctx->NavNextActivateId = exporter->GetID("Export .blend");
+                frame();
+                require(observed_actions.empty(), "Export .blend bypasses its playback/busy guard");
+            }
+            snapshot.playing = snapshot.busy = snapshot.video_pov = false;
+            snapshot.camera_count = 2;
+            snapshot.busy = snapshot.blender_exporting = true;
+            frame();
+            observed_actions.clear();
+            ctx->NavNextActivateId = exporter->GetID("Cancel Blender export");
+            frame();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::CancelBlenderScene,
+                    "A running Blender export cannot be cancelled from the drawer");
             snapshot = saved;
             frame();
             observed_actions.clear();
@@ -7681,7 +7709,7 @@ static void rail_regressions(const char* output, bool motion = false) {
                 } else if (tab == 14 || tab == 15) {
                     // Scene -> Library / Scene: shot 14 = Props + selected Spot
                     // light, shot 15 = Lights + selected Prop.
-                    snapshot.busy = snapshot.renderlock_exporting = false;
+                    snapshot.busy = snapshot.blender_exporting = false;
                     snapshot.pose = {-180, 0, 110, 10, 0, 0, 1.0};
                     std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Ready.");
                     auto& sb = dolly::scene_sandbox_stub;
@@ -7969,11 +7997,11 @@ static void rail_regressions(const char* output, bool motion = false) {
                     activate_tab(3);
                 }
                 if (tab == 12) {
-                    // Export drawer while a RenderLock .crav export runs (Dolly busy).
+                    // Export drawer while a Blender .blend export runs (Dolly busy).
                     snapshot.scene_appearance_flags = 0;
                     snapshot.debug_view = 0;
                     snapshot.debug_view_available = false;
-                    snapshot.busy = snapshot.renderlock_exporting = true;
+                    snapshot.busy = snapshot.blender_exporting = true;
                     std::snprintf(snapshot.message, sizeof(snapshot.message), "%s",
                                   "Exporting camera: Dolly plays the shot once without recording video...");
                     activate_tab(4);

@@ -1519,7 +1519,7 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
 
 // Numerical-only worker. The Present callback is the sole vector writer until
 // ready is closed and admitted callbacks drain. No GPU/codec/audio is initialized.
-// See CameraOnlyCapture.tla; this publishes a raw trace, never a final .crav.
+// See CameraOnlyCapture.tla; this publishes a raw camera trace.
 void finish_camera_only(std::shared_ptr<Session> s) noexcept {
     s->ready.store(true, std::memory_order_release);
     s->state.store(State::recording, std::memory_order_release);

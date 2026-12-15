@@ -181,9 +181,9 @@ enum class EditorAction : std::uint32_t {
     SetVideoAeCamera,
     SetVideoUsdCamera,
     SetAttachVerticalAimLock,
-    // RenderLock .crav camera export from the in-game Export drawer.
-    ExportRenderLock,
-    CancelRenderLock,
+    // Blender scene (.blend) export from the in-game Export drawer.
+    ExportBlenderScene,
+    CancelBlenderScene,
     // Scene drawer: the shot's weather (values follow dolly/weather.py ranges).
     SetWeatherPreset,
     SetWeatherIntensity,
@@ -566,9 +566,9 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetVideoUsdCamera) == 121
               "Stable USD camera export action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::SetAttachVerticalAimLock) == 122,
               "Stable per-camera vertical aim lock action ID");
-static_assert(static_cast<std::uint32_t>(EditorAction::ExportRenderLock) == 123 &&
-                  static_cast<std::uint32_t>(EditorAction::CancelRenderLock) == 124,
-              "Stable RenderLock camera export action IDs");
+static_assert(static_cast<std::uint32_t>(EditorAction::ExportBlenderScene) == 123 &&
+                  static_cast<std::uint32_t>(EditorAction::CancelBlenderScene) == 124,
+              "Stable Blender scene export action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::SetWeatherPreset) == 125 &&
                   static_cast<std::uint32_t>(EditorAction::SetWeatherIncludeEffects) == 136,
               "Stable Scene weather action IDs");
@@ -1888,7 +1888,7 @@ struct EditorSnapshot {
     bool video_layer_effects = false;
     bool video_ae_camera = false;
     bool video_usd_camera = false;
-    bool renderlock_exporting = false;    // camera_export_flags bit 1, published by Dolly
+    bool blender_exporting = false;    // camera_export_flags bit 1, published by Dolly
     bool video_sfx_ref = false;           // camera_export_flags bit 2: reference SFX .wav
     bool video_clean_world_plate = false; // camera_export_flags bit 3: World plate skips Lens Rain & ReShade
     bool video_layer_sky = false;         // camera_export_flags bit 4: Skybox matte pass

@@ -70,7 +70,7 @@ COLLAB_EXPLICIT_LOCAL_ACTIONS = frozenset({
     "look_left", "look_right", "look_up", "look_down", "roll_left", "roll_right",
     # Local view / preview / replay-only / cancel / collab actions (EXTRA_ACTIONS)
     "console", "set_speed", "select_view", "set_playback_speed", "set_playback_rate",
-    "stop_video", "cancel_renderlock", "attach_preview",
+    "stop_video", "cancel_blender", "attach_preview",
     "seek_shot", "step_replay_ticks", "seek_replay_tick", "focus_replay_player",
     "open_bone_picker", "cancel_bone_picker", "finish_bone_picker",
     "start_game_follow", "stop_game_follow", "set_replay_hud",

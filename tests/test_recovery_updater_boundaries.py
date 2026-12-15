@@ -247,7 +247,7 @@ class CloseAndDialogBoundaries(unittest.TestCase):
         gui.DollyApp._close_after_failure(app)  # The close itself failed: exit, no retry.
         app._submit.assert_called_once(); app._destroy.assert_called_once()
         # A new close attempt starts fresh.
-        app = SimpleNamespace(busy=False, playing=False, _cancel_renderlock_export=MagicMock(),
+        app = SimpleNamespace(busy=False, playing=False, _cancel_blender_export=MagicMock(),
                               _finish_close=MagicMock(), _close_submitted=True)
         gui.DollyApp._on_close(app)
         self.assertFalse(app._close_submitted)

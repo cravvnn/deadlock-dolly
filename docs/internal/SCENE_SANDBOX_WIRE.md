@@ -897,7 +897,7 @@ Actions 192-193 (Stage FX, `dolly/stage_fx.py` and
   `left + (right - left) * (B(u0 + u (u1 - u0)) - B(u0)) / (B(u1) - B(u0))`
   (`left` when the B difference is at most `1e-12`). Linear compiles to a
   kind 1 channel, Step to kind 0. The After Effects `.jsx`, Blender `.usda`
-  and `.crav` exports sample the eased curve.
+  and Blender `.blend` exports sample the eased curve.
 - **208 scene_anim_clipboard**: the Anim dock's After Effects keys. The
   editor queue holds 16 events, so a selection is staged as index masks:
   one begin (op 0), then per kind (`1` clips, `2` pose keys, `3` move keys,
@@ -927,7 +927,7 @@ Actions 192-193 (Stage FX, `dolly/stage_fx.py` and
   and `<stem>_sfx_cues.json` beside the video (`dolly/stage_sfx.py`); `0`
   skips them. No pose. Native refuses it outside a Stage session or while
   busy. The desktop publishes the choice as bit 2 (`4`) of
-  `camera_export_flags` (bit 0 USD camera, bit 1 RenderLock exporting).
+  `camera_export_flags` (bit 0 USD camera, bit 1 Blender scene exporting).
   A cue that cannot be found or decoded is skipped and counted; the track
   never fails a take.
 

@@ -6440,7 +6440,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::Text(count, t::text_muted, k::Role::Small, 18);
             k::Spring(112);
             const bool fx_off = !s.ready || s.busy || !s.paused || s.playing ||
-                                s.attach_preview || s.renderlock_exporting || locked;
+                                s.attach_preview || s.blender_exporting || locked;
             if (k::Button("Browse FX...##effects-browse-fx", 112, k::Btn::Secondary, fx_off) &&
                 !d.measuring) {
                 anim_.fx_add_override = false;
@@ -7249,7 +7249,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 };
                 int view = int(std::min<std::uint32_t>(s.debug_view, kEditorDebugViewCount - 1));
                 const bool debug_off =
-                    !live || !s.debug_view_available || s.playing || locked || s.renderlock_exporting;
+                    !live || !s.debug_view_available || s.playing || locked || s.blender_exporting;
                 if (k::Dropdown("##look-debug-view", &view, debug_views,
                                 int(kEditorDebugViewCount), 0, debug_off))
                     d.send(EditorAction::SetDebugView, view);
@@ -11712,8 +11712,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         draw_rig_drawer(s, measuring);
     } else if (tab == 4) {
         {
-            // Optional so the RenderLock section can leave the busy dimming:
-            // a running .crav export keeps Dolly busy but must stay cancellable.
+            // Optional so the Blender export section can leave the busy dimming:
+            // a running .blend export keeps Dolly busy but must stay cancellable.
             std::optional<f::Greyed> dim(std::in_place, !live);
             const bool recording =
                 rec.state == video::State::starting || rec.state == video::State::recording;
@@ -12016,7 +12016,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             if (s.stage && sub < 0) {
                 // A live stage: one calm two-column card. Capture on the left,
                 // its layers and camera / audio files on the right; no Replay-only
-                // rows (camera source, replay duration, RenderLock).
+                // rows (camera source, replay duration). Blender scene export works in Stage.
                 char bitrate[32];
                 std::snprintf(bitrate, sizeof(bitrate), "%u Mbps", s.video_bitrate_mbps);
                 k::SectionTitle("Capture", nullptr, bitrate);
@@ -12088,6 +12088,20 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                        "audio, so the take writes this one WAV.");
                     }
                 }
+                {
+                    dim.reset();
+                    f::Greyed own(!live && !s.blender_exporting);
+                    k::VGap(15);
+                    k::Text("Blender scene (.blend)", t::text_primary, k::Role::BodyMedium, 18);
+                    k::ItemTooltip("Exports this Stage shot directly to an editable Cycles & EEVEE "
+                                   ".blend with rigged heroes, sliced map geometry, and shadow/reflection shell.");
+                    k::VGap(10);
+                    if (s.blender_exporting)
+                        button("Cancel Blender export", EditorAction::CancelBlenderScene);
+                    else
+                        button("Export .blend", EditorAction::ExportBlenderScene, 0, 0,
+                               !live || locked || recording || finishing || s.busy || s.playing);
+                }
                 k::EndColumns();
             } else {
             if (sub <= 0) {
@@ -12152,20 +12166,20 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                       EditorAction::SetVideoUsdCamera);
             }
             {
-                // RenderLock camera: a subheader under Camera source's camera files. It
-                // leaves the drawer's busy dimming only while its own export runs, so
+                // Blender scene export: a subheader under Camera source. It leaves
+                // the drawer's busy dimming only while its own export runs, so
                 // Cancel stays live; otherwise it dims with the drawer.
                 dim.reset();
-                f::Greyed own(!live && !s.renderlock_exporting);
+                f::Greyed own(!live && !s.blender_exporting);
                 k::VGap(15);
                 k::Text("Blender scene (.blend)", t::text_primary, k::Role::BodyMedium, 18);
                 k::ItemTooltip("Exports this Stage or Replay shot directly to an editable Cycles & EEVEE "
                                ".blend with rigged heroes, sliced map geometry, and shadow/reflection shell.");
                 k::VGap(10);
-                if (s.renderlock_exporting)
-                    button("Cancel Blender export", EditorAction::CancelRenderLock);
+                if (s.blender_exporting)
+                    button("Cancel Blender export", EditorAction::CancelBlenderScene);
                 else
-                    button("Export .blend", EditorAction::ExportRenderLock, 0, 0,
+                    button("Export .blend", EditorAction::ExportBlenderScene, 0, 0,
                            !live || locked || recording || finishing || s.busy || s.playing);
             }
             if (!s.stage) {

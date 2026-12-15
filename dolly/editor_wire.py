@@ -68,7 +68,7 @@ EXTRA_ACTIONS += ("seek_camera",)
 EXTRA_ACTIONS += ("set_video_ae_camera",)
 EXTRA_ACTIONS += ("set_video_usd_camera",)
 EXTRA_ACTIONS += ("set_attach_vertical_aim_lock",)
-EXTRA_ACTIONS += ("export_renderlock", "cancel_renderlock")  # IDs 123, 124
+EXTRA_ACTIONS += ("export_blender", "cancel_blender")  # IDs 123, 124
 # Scene drawer weather controls, IDs 125-136 (dolly_editor.hpp SetWeatherPreset..).
 WEATHER_ACTIONS = ("set_weather_preset", "set_weather_intensity", "set_weather_build_up",
                    "set_wind_direction", "set_wind_speed", "set_wind_gusts",
@@ -1429,14 +1429,14 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     if type(values.get("video_sfx_ref", False)) is not bool:
         raise ValueError("Reference SFX export must be a boolean")
     # The video flags byte is full; further camera formats use their own byte.
-    if type(values.get("renderlock_exporting", False)) is not bool:
-        raise ValueError("RenderLock export state must be a boolean")
+    if type(values.get("blender_exporting", False)) is not bool:
+        raise ValueError("Blender export state must be a boolean")
     if type(values.get("video_clean_world_plate", False)) is not bool:
         raise ValueError("Clean World plate must be a boolean")
     if type(values.get("video_layer_sky", False)) is not bool:
         raise ValueError("Sky layer must be a boolean")
     camera_export_flags = ((1 if values.get("video_usd_camera") else 0)
-                           | (2 if values.get("renderlock_exporting") else 0)
+                           | (2 if values.get("blender_exporting") else 0)
                            | (4 if values.get("video_sfx_ref") else 0)
                            | (8 if values.get("video_clean_world_plate") else 0)
                            | (16 if values.get("video_layer_sky") else 0))

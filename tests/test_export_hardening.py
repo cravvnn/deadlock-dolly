@@ -598,12 +598,12 @@ class ExportHardeningTests(unittest.TestCase):
             DollyApp.import_shot_pack_path(app, json_path)
         self.assertEqual(opened, [json_path])
 
-    def test_in_game_crav_path_avoids_windows_device_names(self):
+    def test_in_game_blender_path_avoids_windows_device_names(self):
         app = NS(project=gui.Project(name='COM1'), video_path=NS(get=lambda: ''),
                  app_settings=NS(export_folder=str(self.root)))
-        self.assertEqual(DollyApp._renderlock_auto_path(app), self.root / '_COM1.crav')
+        self.assertEqual(DollyApp._blender_auto_path(app), self.root / '_COM1.blend')
         app.video_path = NS(get=lambda: str(self.root / 'LPT1.mp4'))
-        self.assertEqual(DollyApp._renderlock_auto_path(app), self.root / '_LPT1.crav')
+        self.assertEqual(DollyApp._blender_auto_path(app), self.root / '_LPT1.blend')
 
 
 class FfmpegRunTests(unittest.TestCase):

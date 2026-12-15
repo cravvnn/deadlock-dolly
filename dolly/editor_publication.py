@@ -609,7 +609,7 @@ def configure(app):
         video_usd_camera=bool(_value(app, "video_usd_camera", False)),
         video_sfx_ref=stage_active and bool(_value(app, "video_sfx_ref", False)),
         video_clean_world_plate=bool(_value(app, "video_clean_world_plate", False)),
-        renderlock_exporting=bool(getattr(app, "_renderlock_cancel", None) is not None and app.busy),
+        blender_exporting=bool(getattr(app, "_blender_cancel", None) is not None and app.busy),
     )
     # Motion blur (B-18): the Export drawer mirrors the desktop row's choice;
     # native shows it inert without Fixed-step or with the Players layer.
@@ -770,7 +770,7 @@ def configure(app):
             and recording not in ACTIVE_STATES
             and not getattr(app, "_layer_queue", None)
             and not getattr(app, "_active_layer_take", None)
-            and getattr(app, "_renderlock_cancel", None) is None
+            and getattr(app, "_blender_cancel", None) is None
         )
         exposure_pin = float(status.get("exposure_pin", 0.0) or 0.0)
         debug_state = (view_index, bool(debug_available), round(exposure_pin, 2))

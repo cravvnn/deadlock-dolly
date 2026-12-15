@@ -872,7 +872,7 @@ class DebugViewGuiTests(unittest.TestCase):
             self.assertEqual(app.debug_view.get(), "Normals")
 
             # Parity with in-game drawer and Controller._require_quiet_session:
-            # disabled while playing, recording, running layer queues/takes, or RenderLock export.
+            # disabled while playing, recording, running layer queues/takes, or Blender scene export.
             orig_video_export = app.video_export
             blockers = [
                 ("playing", lambda: live_status.__setitem__("playing", True),
@@ -883,8 +883,8 @@ class DebugViewGuiTests(unittest.TestCase):
                  lambda: setattr(app, "_layer_queue", [])),
                 ("active_layer_take", lambda: setattr(app, "_active_layer_take", ("world", "color")),
                  lambda: setattr(app, "_active_layer_take", None)),
-                ("renderlock_export", lambda: setattr(app, "_renderlock_cancel", object()),
-                 lambda: setattr(app, "_renderlock_cancel", None)),
+                ("blender_export", lambda: setattr(app, "_blender_cancel", object()),
+                 lambda: setattr(app, "_blender_cancel", None)),
             ]
             for label, enable, restore in blockers:
                 with self.subTest(desktop_blocker=label):
@@ -1064,7 +1064,7 @@ class DebugViewInGameDispatchAndPublicationTests(unittest.TestCase):
             video_export=SimpleNamespace(status=lambda: {"state": recording_state}),
             _layer_queue=[],
             _active_layer_take=None,
-            _renderlock_cancel=None,
+            _blender_cancel=None,
             _mark_dirty=Mock(),
             _sync_debug_view_from_status=lambda st: debug_var.set(debug_view_label(st.get("debug_view", DEBUG_VIEW_DEFAULT))),
         )
@@ -1118,7 +1118,7 @@ class DebugViewInGameDispatchAndPublicationTests(unittest.TestCase):
         self.assertFalse(editor_dispatch.dispatch(app, {"action": "set_debug_view", "value": 1.0}, bridge, publish=publish))
         app.busy = False
 
-        # Playing, wrong stage, active recording, layer queue, active layer take, RenderLock export.
+        # Playing, wrong stage, active recording, layer queue, active layer take, Blender export.
         blockers = [
             ("app_playing", lambda: setattr(app, "playing", True), lambda: setattr(app, "playing", False)),
             ("status_playing", lambda: live_status.__setitem__("playing", True), lambda: live_status.__setitem__("playing", False)),
@@ -1129,7 +1129,7 @@ class DebugViewInGameDispatchAndPublicationTests(unittest.TestCase):
              lambda: setattr(app, "video_export", SimpleNamespace(status=lambda: {"state": "idle"}))),
             ("layer_queue", lambda: setattr(app, "_layer_queue", [("world", "color")]), lambda: setattr(app, "_layer_queue", [])),
             ("active_layer_take", lambda: setattr(app, "_active_layer_take", ("world", "color")), lambda: setattr(app, "_active_layer_take", None)),
-            ("renderlock_export", lambda: setattr(app, "_renderlock_cancel", object()), lambda: setattr(app, "_renderlock_cancel", None)),
+            ("blender_export", lambda: setattr(app, "_blender_cancel", object()), lambda: setattr(app, "_blender_cancel", None)),
         ]
         for label, enable, restore in blockers:
             with self.subTest(blocker=label):
@@ -1170,7 +1170,7 @@ class DebugViewInGameDispatchAndPublicationTests(unittest.TestCase):
              lambda: setattr(app, "video_export", SimpleNamespace(status=lambda: {"state": "idle"}))),
             ("layer_queue", lambda: setattr(app, "_layer_queue", [("players", "capture")]), lambda: setattr(app, "_layer_queue", [])),
             ("active_layer_take", lambda: setattr(app, "_active_layer_take", ("players", "capture")), lambda: setattr(app, "_active_layer_take", None)),
-            ("renderlock", lambda: setattr(app, "_renderlock_cancel", object()), lambda: setattr(app, "_renderlock_cancel", None)),
+            ("blender", lambda: setattr(app, "_blender_cancel", object()), lambda: setattr(app, "_blender_cancel", None)),
         ]
         for label, enable, restore in disable_cases:
             with self.subTest(disable=label):

@@ -22,7 +22,7 @@ shot files keep their saved camera behavior.
   drawers.
 - **Export:** choose camera source, container (`MP4`, `MOV`, `MKV`), encoder,
   fixed-step timing, depth/EXR, world/players/effects passes, audio/Stage SFX
-  reference WAV, camera tracks (`.jsx`/`.usd`/`.crav`) and still-image options.
+  reference WAV, Blender scene (`.blend`), camera tracks (`.jsx`/`.usd`) and still-image options.
 - **Controls & Settings:** rebind shortcuts, graphics profiles, recovery,
   ReShade, updates, Discord Rich Presence and mod preferences.
 

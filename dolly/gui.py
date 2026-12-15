@@ -415,7 +415,6 @@ def _finite(value: str, label: str) -> float:
 # The controller's message before any launch, and its Stage mode counterpart.
 IDLE_REPLAY_HINT = "Launch the hideout, connect and initialize the unlocker before loading your replay."
 IDLE_STAGE_HINT = "Choose a map and press START to open a live stage in Deadlock."
-STAGE_RENDERLOCK_HINT = "RenderLock (.crav) is for Replay mode."
 
 
 def _set_var(variable, value):
@@ -1773,19 +1772,19 @@ class DollyApp:
             self.video_path.set(path)
             self._remember_export_folder()
 
-    def _cancel_renderlock_export(self):
-        token = getattr(self, "_renderlock_cancel", None)
+    def _cancel_blender_export(self):
+        token = getattr(self, "_blender_cancel", None)
         if token is not None:
             token.set()
-            self._renderlock_status("Cancelling camera export\u2026")
+            self._blender_status("Cancelling Blender export\u2026")
 
-    def _renderlock_status(self, text):
+    def _blender_status(self, text):
         self.status_text.set(text)
-        variable = getattr(self, "renderlock_status_text", None)
+        variable = getattr(self, "blender_status_text", None)
         if variable is not None:
             _set_var(variable, text)
 
-    def _renderlock_auto_path(self):
+    def _blender_auto_path(self):
         """In-game exports have no file dialog: save beside the video output, never overwrite."""
         chosen = self.video_path.get().strip()
         folder = Path(chosen).expanduser().parent if chosen else None
@@ -1964,25 +1963,25 @@ class DollyApp:
         dlg.wait_window()
         return result_holder.get("options")
 
-    def _export_renderlock(self, destination=None):
+    def _export_blender(self, destination=None):
         """Export the current Stage or Replay shot directly to an editable Blender (.blend) scene."""
         from . import blender_export
 
         if self.busy:
-            self._renderlock_status("Finish the current operation before exporting to Blender.")
+            self._blender_status("Finish the current operation before exporting to Blender.")
             return
         try:
             project = self._snapshot()
             fps = max(1.0, float(self.video_fps.get() or 60))
         except (ValueError, RuntimeError) as exc:
-            self._renderlock_status(str(exc))
+            self._blender_status(str(exc))
             return
 
         game_path = (self.game_path.get() or "").strip() if hasattr(self, "game_path") else ""
         if not game_path:
             game_path = str(getattr(self.app_settings, "game_path", "") or "")
         if not game_path:
-            self._renderlock_status("Set your Deadlock game folder in Settings before exporting to Blender.")
+            self._blender_status("Set your Deadlock game folder in Settings before exporting to Blender.")
             return
 
         status_fn = getattr(getattr(self, "controller", None), "status", None)
@@ -2005,12 +2004,12 @@ class DollyApp:
         else:
             opts = blender_export.BlenderExportOptions(fps=fps)
 
-        token = self._renderlock_cancel = threading.Event()
-        self._renderlock_status("Preparing Blender (.blend) export\u2026")
+        token = self._blender_cancel = threading.Event()
+        self._blender_status("Preparing Blender (.blend) export\u2026")
 
         def _progress(msg):
             try:
-                self.root.after(0, lambda m=msg: self._renderlock_status(m))
+                self.root.after(0, lambda m=msg: self._blender_status(m))
             except Exception:
                 pass
 
@@ -2028,8 +2027,8 @@ class DollyApp:
             )
 
         def complete(result):
-            self._renderlock_cancel = None
-            self._renderlock_status(
+            self._blender_cancel = None
+            self._blender_status(
                 f"Saved {result.output_blend.name} ({result.render_engine}, "
                 f"{result.map_ring1_objects} map + {result.map_ring2_shadow_shell_objects} shell, "
                 f"{result.heroes} heroes, {result.seconds:.1f}s)."
@@ -3729,22 +3728,22 @@ class DollyApp:
         if str(self.video_cancel_button.cget("text")) != cancel_text:
             self.video_cancel_button.configure(text=cancel_text)
         _set_widget_state(self.video_cancel_button, "normal" if can_stop or processing else "disabled")
-        if getattr(self, "renderlock_card", None) is not None:
-            token = getattr(self, "_renderlock_cancel", None)
+        if getattr(self, "blender_card", None) is not None:
+            token = getattr(self, "_blender_cancel", None)
             exporting = token is not None and self.busy
             if token is not None and not self.busy:
                 # Failed or cancelled exports end through the error path; drop the token.
-                self._renderlock_cancel = None
+                self._blender_cancel = None
                 if token.is_set():
-                    self._renderlock_status("Blender export cancelled; no .blend was written.")
-            _set_widget_state(self.renderlock_export_button,
+                    self._blender_status("Blender export cancelled; no .blend was written.")
+            _set_widget_state(self.blender_export_button,
                               "normal" if not active and not self.busy else "disabled")
-            _set_widget_state(self.renderlock_cancel_button,
+            _set_widget_state(self.blender_cancel_button,
                               "normal" if exporting and not token.is_set() else "disabled")
             if not exporting and token is None:
-                current = self.renderlock_status_text.get()
+                current = self.blender_status_text.get()
                 if current == export_page.LAUNCH_HINT:
-                    _set_var(self.renderlock_status_text,
+                    _set_var(self.blender_status_text,
                              "Ready: exports Stage or Replay shots to .blend.")
         if processing:
             _set_var(self.video_status_text,
@@ -3799,9 +3798,9 @@ class DollyApp:
             # Reconstructed audio rebuilds a replay's voices: a live stage has none.
             _set_var(self.video_reconstructed_audio, False)
             _set_widget_state(self.video_reconstructed_audio_check, "disabled")
-            # A live stage records its camera path: Player POV, its replay
-            # duration and RenderLock read a replay's players and ticks. The
-            # After Effects and USD camera files stay available.
+            # A live stage records its camera path: Player POV and its replay
+            # duration read a replay's players and ticks. Blender scene export
+            # plus After Effects and USD camera files stay available.
             source = getattr(self, "video_source", None)
             if source is not None and source.get() != "Camera path":
                 source.set("Camera path")
@@ -4996,7 +4995,7 @@ class DollyApp:
                 or recording in ACTIVE_STATES
                 or getattr(self, "_layer_queue", None)
                 or getattr(self, "_active_layer_take", None)
-                or getattr(self, "_renderlock_cancel", None) is not None):
+                or getattr(self, "_blender_cancel", None) is not None):
             self._sync_debug_view_from_status(status)
             self.status_text.set("Pause playback and finish exports before changing the debug view.")
             return
@@ -6621,7 +6620,7 @@ class DollyApp:
                 debug_available = (capture_available and recording not in ACTIVE_STATES
                                    and not getattr(self, "_layer_queue", None)
                                    and not getattr(self, "_active_layer_take", None)
-                                   and getattr(self, "_renderlock_cancel", None) is None)
+                                   and getattr(self, "_blender_cancel", None) is None)
                 _set_widget_state(debug_combo, "readonly" if debug_available else "disabled")
                 if not self.busy:
                     self._sync_debug_view_from_status(status)
@@ -9623,7 +9622,7 @@ class DollyApp:
                 player.stop()
             except Exception:
                 LOG.debug("Anim audio stop failed while closing", exc_info=True)
-        self._cancel_renderlock_export()
+        self._cancel_blender_export()
         if self.busy:
             messagebox.showinfo("Operation in progress", "Wait for the current operation to finish before closing Dolly.", parent=self.root)
             return

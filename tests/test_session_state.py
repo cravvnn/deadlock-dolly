@@ -865,7 +865,7 @@ class RecordingInProgress(unittest.TestCase):
         export.start(VideoOptions(self.root / 'take.mp4'))
         app = video_app(export, controller, root=object(), _layer_queue=[('world', 'black')],
                         _pov_project=None, _bone_take_project=None,
-                        _cancel_renderlock_export=lambda: None, _finish_close=Mock(),
+                        _cancel_blender_export=lambda: None, _finish_close=Mock(),
                         _session_operation=Mock(), _when_idle=lambda action: action(), **attributes)
         app._on_close = lambda discard_confirmed=False: DollyApp._on_close(app, discard_confirmed)
         self.ask = Mock(return_value=answer)

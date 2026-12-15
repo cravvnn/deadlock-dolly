@@ -1112,7 +1112,7 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_layer_effects = (c->video_flags & 32) != 0;
         result.video_ae_camera = (c->video_flags & 128) != 0;
         result.video_usd_camera = (c->camera_export_flags & 1) != 0;
-        result.renderlock_exporting = (c->camera_export_flags & 2) != 0;
+        result.blender_exporting = (c->camera_export_flags & 2) != 0;
         result.video_sfx_ref = (c->camera_export_flags & 4) != 0;
         result.video_clean_world_plate = (c->camera_export_flags & 8) != 0;
         result.video_layer_sky = (c->camera_export_flags & 16) != 0;
@@ -1724,7 +1724,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (!std::isfinite(value) ||
         std::uint32_t(action) > std::uint32_t(kEditorActionLast))
         return false;
-    if ((action == EditorAction::ExportRenderLock || action == EditorAction::CancelRenderLock) &&
+    if ((action == EditorAction::ExportBlenderScene || action == EditorAction::CancelBlenderScene) &&
         (value != 0 || pose_override))
         return false;
     const bool preview_action=action==EditorAction::PreviewCameraCurveValue || action==EditorAction::PreviewCameraPositionTangents;
@@ -1739,15 +1739,14 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          action == EditorAction::SeekReplayTick || action == EditorAction::FocusReplayPlayer ||
          (action >= EditorAction::SetLoopIn && action <= EditorAction::DismissDemoResume)))
         return false;
-    // Follow, the bone camera, Player POV, Replay HUD and RenderLock read a
-    // replay's players and ticks; a live stage has neither.
+    // Follow, the bone camera, Player POV, and Replay HUD read a replay's
+    // players and ticks; a live stage has neither.
     if (state.stage &&
         (action == EditorAction::StartGameFollow || action == EditorAction::StopGameFollow ||
          action == EditorAction::SetReplayHud ||
          (action >= EditorAction::SetAttachTarget && action <= EditorAction::SetSourceBlend) ||
          action == EditorAction::SetAttachVerticalAimLock ||
          action == EditorAction::OpenBonePicker || action == EditorAction::SetPovDuration ||
-         action == EditorAction::ExportRenderLock ||
          (action == EditorAction::SetVideoSource && value != 0)))
         return false;
     if ((action == EditorAction::SetVideoAeCamera || action == EditorAction::SetVideoUsdCamera) &&
@@ -2077,7 +2076,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneAnimFxAdd || action == EditorAction::SceneAnimFxEdit;
     if (stage_fx_action &&
         (!state.ready || state.busy || !state.paused || state.playing || state.attach_preview ||
-         state.renderlock_exporting ||
+         state.blender_exporting ||
          editor_recording_locks_cameras(editor_recording_status().state) || !pose_override ||
          !stage_fx::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimFxAdd), value,
                                  pose_override->data())))
@@ -2089,7 +2088,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneAnimCamera || action == EditorAction::SceneAnimCut;
     if (camera_cut_action &&
         (!state.ready || state.busy || state.playing || state.attach_preview ||
-         state.renderlock_exporting ||
+         state.blender_exporting ||
          editor_recording_locks_cameras(editor_recording_status().state) || !pose_override ||
          !camera_cuts::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimCamera),
                                     value, pose_override->data())))
@@ -2099,7 +2098,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     const bool speed_action = action == EditorAction::SceneAnimSpeed;
     if (speed_action &&
         (!state.ready || state.busy || state.playing || state.attach_preview ||
-         state.renderlock_exporting ||
+         state.blender_exporting ||
          editor_recording_locks_cameras(editor_recording_status().state) || !pose_override ||
          !speed_curve::valid_action(value, pose_override->data())))
         return false;
@@ -2108,7 +2107,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     // The desktop resolves every index against the saved shot.
     if (action == EditorAction::SceneAnimClipboard) {
         if (!pose_override || !state.ready || state.busy || state.playing ||
-            state.attach_preview || state.renderlock_exporting ||
+            state.attach_preview || state.blender_exporting ||
             editor_recording_locks_cameras(editor_recording_status().state) ||
             !std::isfinite(value) || value != std::floor(value) || value < kAnimClipBegin ||
             value > kAnimClipPasteToTarget)
@@ -2623,7 +2622,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||
-         state.renderlock_exporting ||
+         state.blender_exporting ||
          editor_recording_locks_cameras(editor_recording_status().state) ||
          state.owner != EditorOwner::Panel || pose_override || value != std::floor(value) ||
          value < 0 || value >= kEditorDebugViewCount))

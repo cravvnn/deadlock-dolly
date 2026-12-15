@@ -3095,7 +3095,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     const bool locked = editor_recording_locks_cameras(editor_recording_status().state);
     const bool editable = timeline && item && state.ready && !state.busy && state.paused &&
                           !state.playing && !state.attach_preview &&
-                          !state.renderlock_exporting && !locked;
+                          !state.blender_exporting && !locked;
     const bool can_select = state.ready && !state.busy && state.paused && !state.playing &&
                             !state.attach_preview && state.owner == EditorOwner::Panel && !locked;
     const auto graph = visualization_snapshot();
@@ -4100,7 +4100,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
                             !state.attach_preview && state.owner == EditorOwner::Panel && !locked;
     const auto collab = editor_collab_snapshot();
     const bool viewer = collab && collab->view_only();
-    const bool editable = timing != nullptr && can_select && !viewer && !state.renderlock_exporting;
+    const bool editable = timing != nullptr && can_select && !viewer && !state.blender_exporting;
     const double shot = std::max(timing && timing->shot_duration > 0 ? timing->shot_duration
                                                                      : double(state.duration),
                                  sc::kSpeedKeyGap);

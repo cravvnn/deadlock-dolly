@@ -5,7 +5,7 @@ The page is a two-column :class:`.kit_page.KitPage` bento like Camera and Look
 destination and the capture essentials, with audio and camera files behind one
 disclosure), Recording right under it, one Advanced card (Encoder & quality and
 FFmpeg runtime, both folded shut) and the Screenshot card. The side column holds
-Output Passes and, when wired, RenderLock (.crav). A narrow window stacks them in
+Output Passes and, when wired, Blender Scene (.blend). A narrow window stacks them in
 one column. EXR sequence and Clean World plate show only under their own pass,
 following the variables so a toggle from either UI shows or hides them. Every
 card button is canvas-drawn (N21); fields, dropdowns and checkboxes are kit ttk
@@ -39,7 +39,7 @@ SCREENSHOT_INFO = ("Captures the current paused view: plate.png, hero_alpha.png,
                    "hero_isolated.png and depth.exr in one folder beside the output file. "
                    "Hero = every player and their equipment, no NPCs.")
 LAUNCH_HINT = "Launch a replay to export a camera."
-RENDERLOCK_INFO = ("Exports the current Stage or Replay shot directly to an editable Blender (.blend) scene "
+BLENDER_EXPORT_INFO = ("Exports the current Stage or Replay shot directly to an editable Blender (.blend) scene "
                    "for Cycles and EEVEE, including rigged heroes, shot-sliced map geometry, and a "
                    "behind-camera shadow & reflection shell. Requires Blender 4.2 LTS or newer.")
 PASSES_INFO = "Color video always records first. Ticked passes are extra takes recorded automatically after it."
@@ -147,8 +147,8 @@ class ExportActions:
     use_bundled_ffmpeg: Callable[..., object]
     video_source_changed: Callable[..., object]
     discard_recording: Callable[..., object]
-    export_renderlock: Callable[..., object] | None = None
-    cancel_renderlock: Callable[..., object] | None = None
+    export_blender: Callable[..., object] | None = None
+    cancel_blender: Callable[..., object] | None = None
     export_loop_range_changed: Callable[..., object] | None = None
     output_template_changed: Callable[..., object] | None = None
 
@@ -183,7 +183,7 @@ class ExportPage:
         self.screenshot_card = main.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)
         self._build_passes(side, state, commands)
         self._build_advanced(side, state, commands)
-        self._build_renderlock(side, commands)
+        self._build_blender_export(side, commands)
         # Natural two-column stacking: Recording above Video Export on the left;
         # Output Passes, Advanced and Blender Scene on the right.
         page.bento(None)
@@ -447,19 +447,19 @@ class ExportPage:
         self._trace(state.video_layer_world, lambda *_args: self.sync_pass_options())
         self.sync_pass_options()
 
-    def _build_renderlock(self, side, commands):
-        self.renderlock_card = None
-        if commands.export_renderlock is None:
+    def _build_blender_export(self, side, commands):
+        self.blender_card = None
+        if commands.export_blender is None:
             return
-        card = self.renderlock_card = side.add_card("Blender Scene (.blend)", info=RENDERLOCK_INFO)
+        card = self.blender_card = side.add_card("Blender Scene (.blend)", info=BLENDER_EXPORT_INFO)
         row = card.row()
-        self.renderlock_export_button = row.button("Export to Blender...", commands.export_renderlock,
+        self.blender_export_button = row.button("Export to Blender...", commands.export_blender,
                                                    state="normal")
         row.gap(10)
-        self.renderlock_cancel_button = row.button("Cancel export", commands.cancel_renderlock,
+        self.blender_cancel_button = row.button("Cancel export", commands.cancel_blender,
                                                    state="disabled")
-        self.renderlock_status_text = tk.StringVar(master=self.page, value="Ready: exports Stage or Replay shots to .blend.")
-        card.text(textvariable=self.renderlock_status_text, top=15)
+        self.blender_status_text = tk.StringVar(master=self.page, value="Ready: exports Stage or Replay shots to .blend.")
+        card.text(textvariable=self.blender_status_text, top=15)
     # -- behaviour --------------------------------------------------------------------------------
     def sync_pass_options(self) -> None:
         """Show EXR sequence under a ticked Depth master and Clean World plate under a ticked World layer."""
