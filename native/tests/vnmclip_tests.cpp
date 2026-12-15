@@ -1609,9 +1609,12 @@ void tied_motion_synthesis_and_sanitizer() {
             clip.path = std::string("models/heroes_wip/test/clips/") + tc.name;
             require(vc::bind_skeleton(clip, test_skeleton(), &error, &hs), "bind hero_speed case");
             require(near(clip.average_speed, tc.expect_speed, 0.1), "calibrated average_speed");
-            const float expect_dist = tc.expect_speed * clip.duration;
-            require(near(clip.root_total.position[0], tc.expect_ux * expect_dist, 0.2) &&
-                        near(clip.root_total.position[1], tc.expect_uy * expect_dist, 0.2),
+            const double expect_dist =
+                static_cast<double>(tc.expect_speed) * static_cast<double>(clip.duration);
+            require(near(clip.root_total.position[0],
+                         static_cast<double>(tc.expect_ux) * expect_dist, 0.2) &&
+                        near(clip.root_total.position[1],
+                             static_cast<double>(tc.expect_uy) * expect_dist, 0.2),
                     "calibrated root_total matches direction and true speed");
         }
     }
