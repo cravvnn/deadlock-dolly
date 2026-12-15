@@ -27,6 +27,9 @@ DEFAULT_SAMPLE_HZ = 15
 MIN_SAMPLE_HZ = 5
 MAX_SAMPLE_HZ = 30
 MAX_HEROES = 12
+MAX_SCENE_ENTITIES = 32
+DEFAULT_MAX_SCENE_ENTITIES = 24
+DEFAULT_SCENE_RADIUS = 2800.0
 MAX_SAMPLES = 300
 DEFAULT_NEAR_CAMERA_RADIUS = 2400.0
 DEFAULT_POS_EPSILON = 1.5
@@ -126,6 +129,9 @@ def write_lift_request(
     max_samples: int = 180,
     filter_mode: str | int = "near_camera",
     selected_handle: int = 0,
+    include_scene_entities: bool = True,
+    max_scene_entities: int = DEFAULT_MAX_SCENE_ENTITIES,
+    scene_radius: float = DEFAULT_SCENE_RADIUS,
     output_path: str | Path | None = None,
     cache_dir: str | Path | None = None,
     offsets: Mapping[str, int] | None = None,
@@ -142,6 +148,8 @@ def write_lift_request(
     hz = max(MIN_SAMPLE_HZ, min(MAX_SAMPLE_HZ, int(sample_hz)))
     heroes_cap = max(1, min(MAX_HEROES, int(max_heroes)))
     samples_cap = max(1, min(MAX_SAMPLES, int(max_samples)))
+    scene_cap = max(0, min(MAX_SCENE_ENTITIES, int(max_scene_entities)))
+    radius_u = max(256.0, min(8000.0, float(scene_radius or DEFAULT_SCENE_RADIUS)))
 
     lines = [
         f"id={req_id}",
@@ -152,6 +160,9 @@ def write_lift_request(
         f"max_samples={samples_cap}",
         f"filter_mode={HERO_FILTER_TO_ID[norm_filter]}",
         f"selected_handle={max(0, int(selected_handle or 0))}",
+        f"include_scene_entities={1 if include_scene_entities else 0}",
+        f"max_scene_entities={scene_cap}",
+        f"scene_radius={radius_u:.1f}",
         f"output_path={out_file}",
     ]
     if offsets:
@@ -328,6 +339,44 @@ def filter_lifted_heroes(
         chosen = in_range if in_range else ranked[:4]
         return chosen[:max(1, int(max_heroes))]
     return ranked[:max(1, int(max_heroes))]
+
+
+def filter_lifted_scene_entities(
+    entities: Sequence[Mapping[str, Any]],
+    ref_positions: Sequence[Sequence[float]],
+    *,
+    max_entities: int = DEFAULT_MAX_SCENE_ENTITIES,
+    near_radius: float = DEFAULT_SCENE_RADIUS,
+) -> list[Mapping[str, Any]]:
+    """Filter and prioritize captured non-hero map entities around lifted players/camera.
+
+    Prioritizes map objectives (Guardians, Walkers, Patrons, Shrines, Mid Boss)
+    first, then active NPCs/Troopers/Turrets, then nearby breakables/props,
+    sorted by proximity to the closest lifted hero or camera position.
+    """
+    if max_entities <= 0:
+        return []
+    valid = [
+        e for e in entities
+        if isinstance(e, Mapping) and isinstance(e.get("samples"), list) and e["samples"]
+    ]
+    if not valid:
+        return []
+    refs = [tuple(float(v) for v in p[:3]) for p in ref_positions if isinstance(p, (list, tuple)) and len(p) >= 3]
+    ranked: list[tuple[int, float, Mapping[str, Any]]] = []
+    for ent in valid:
+        prio = max(1, min(5, int(ent.get("priority", 3) or 3)))
+        org = ent["samples"][0].get("origin") or (0.0, 0.0, 0.0)
+        if refs:
+            dist = min(_dist3(org, r) for r in refs)
+            allowed = max(near_radius, 4800.0) if prio == 1 else (near_radius if prio == 2 else min(near_radius, 1800.0))
+            if dist > allowed:
+                continue
+        else:
+            dist = 0.0
+        ranked.append((prio, dist, ent))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in ranked[:max_entities]]
 
 
 def _pose_differs(a: Mapping[str, Sequence[float]], b: Mapping[str, Sequence[float]],
@@ -543,6 +592,9 @@ def build_stage_project_from_lift(
     yaw_epsilon: float = DEFAULT_YAW_EPSILON,
     camera_source: str | int = "live_f9",
     replay_keyframes: Sequence[Keyframe] | None = None,
+    include_scene_entities: bool = True,
+    max_scene_entities: int = DEFAULT_MAX_SCENE_ENTITIES,
+    scene_radius: float = DEFAULT_SCENE_RADIUS,
 ) -> Project:
     """Convert a ``.dlylift`` capture into an editable Stage :class:`Project`."""
     cam = payload.get("camera") if isinstance(payload.get("camera"), Mapping) else {}
@@ -561,16 +613,64 @@ def build_stage_project_from_lift(
     if not kept:
         raise ValueError("No animated hero tracks available in replay lift capture")
 
+    # Select nearby Guardians, Walkers, Patrons, Shrines, Troopers, Neutrals, breakables, and props
+    # around the kept heroes AND camera (fitting strictly inside MAX_OBJECTS after heroes).
+    kept_scene: list[Mapping[str, Any]] = []
+    if include_scene_entities and max_scene_entities > 0:
+        raw_scene = payload.get("scene_entities") if isinstance(payload.get("scene_entities"), list) else []
+        if raw_scene:
+            ref_pts = [cam_pos] + [
+                tuple(float(v) for v in (h["samples"][0].get("origin") or (0.0, 0.0, 0.0))[:3])
+                for h in kept
+            ]
+            room = max(0, replay_to_stage.MAX_OBJECTS - len(kept))
+            kept_scene = filter_lifted_scene_entities(
+                raw_scene,
+                ref_pts,
+                max_entities=min(int(max_scene_entities), room),
+                near_radius=scene_radius,
+            )
+
     # Compute global start time t0 across kept heroes.
     t0 = min(float(h["samples"][0].get("time_s", 0.0) or 0.0) for h in kept)
     t_end = max(float(h["samples"][-1].get("time_s", t0) or t0) for h in kept)
     span_s = max(anim_timeline.DURATION_MIN, min(anim_timeline.DURATION_MAX, max(0.5, t_end - t0)))
 
-    # Budget pose keys, move keys, and bones-per-key strictly within anim_timeline limits.
+    # Budget pose keys, move keys, and bones-per-key strictly within anim_timeline limits,
+    # reserving full fidelity for heroes first and allocating remaining slots to animated NPCs/props.
     hero_n = len(kept)
-    max_pose_per_hero = max(2, min(32, anim_timeline.MAX_POSE_KEYS // hero_n))
-    max_move_per_hero = max(2, anim_timeline.MAX_MOVE_KEYS // hero_n)
-    planned_pose_keys = sum(min(len(h["samples"]), max_pose_per_hero) for h in kept)
+    rigged_scene_n = sum(
+        1 for e in kept_scene
+        if any(isinstance(s.get("pose_bones"), Mapping) and s["pose_bones"] for s in e["samples"])
+    )
+    total_pose_actors = hero_n + rigged_scene_n
+    max_pose_per_hero = max(2, min(32, anim_timeline.MAX_POSE_KEYS // max(1, total_pose_actors)))
+    max_pose_per_npc = max(2, min(16, max_pose_per_hero))
+    # Only entities that actually move consume Move key slots (static Guardians/crates use 0 Move keys!).
+    moving_scene_flags: list[bool] = []
+    for ent in kept_scene:
+        esamps = ent["samples"]
+        if len(esamps) < 2:
+            moving_scene_flags.append(False)
+            continue
+        p0 = esamps[0].get("origin") or (0.0, 0.0, 0.0)
+        y0 = float((esamps[0].get("angles") or (0.0, 0.0, 0.0))[1])
+        moved = any(
+            _dist3(s.get("origin") or p0, p0) > pos_epsilon
+            or _angle_diff_deg(float((s.get("angles") or (0.0, y0, 0.0))[1]), y0) > yaw_epsilon
+            for s in esamps[1:]
+        )
+        moving_scene_flags.append(moved)
+    total_move_actors = hero_n + sum(1 for m in moving_scene_flags if m)
+    max_move_per_actor = max(2, anim_timeline.MAX_MOVE_KEYS // max(1, total_move_actors))
+    planned_pose_keys = (
+        sum(min(len(h["samples"]), max_pose_per_hero) for h in kept)
+        + sum(
+            min(len(e["samples"]), max_pose_per_npc)
+            for e in kept_scene
+            if any(isinstance(s.get("pose_bones"), Mapping) and s["pose_bones"] for s in e["samples"])
+        )
+    )
     bones_per_key = max(
         8,
         min(
@@ -579,12 +679,13 @@ def build_stage_project_from_lift(
         ),
     )
 
-    init_bones_per_hero = max(
+    init_bones_per_actor = max(
         8,
-        min(rig_pose.MAX_BONES_PER_OBJECT, (rig_pose.MAX_WIRE_ROWS // hero_n) - 1),
+        min(rig_pose.MAX_BONES_PER_OBJECT, (rig_pose.MAX_WIRE_ROWS // max(1, total_pose_actors)) - 1),
     )
 
     frozen_heroes: list[replay_to_stage.FrozenHeroSnapshot] = []
+    frozen_scene_entities: list[replay_to_stage.FrozenSceneEntitySnapshot] = []
     strips: list[replay_to_stage.HeroBoneStrip] = []
     sample_hz = float(payload.get("sample_hz", DEFAULT_SAMPLE_HZ) or DEFAULT_SAMPLE_HZ)
     start_tick = int(payload.get("start_tick", 0) or 0)
@@ -597,7 +698,7 @@ def build_stage_project_from_lift(
         origin0 = tuple(float(v) for v in (first.get("origin") or (0.0, 0.0, 0.0))[:3])
         angles0 = tuple(float(v) for v in (first.get("angles") or (0.0, 0.0, 0.0))[:3])
         pose0 = first.get("pose_bones") if isinstance(first.get("pose_bones"), Mapping) else {}
-        init_bones = _select_top_bones(pose0, init_bones_per_hero)
+        init_bones = _select_top_bones(pose0, init_bones_per_actor)
         init_pose = {"preset": "bind", "bones": init_bones} if init_bones else {}
 
         frozen_heroes.append(
@@ -616,8 +717,8 @@ def build_stage_project_from_lift(
         rdp_indices = rdp_decimate_move_samples(
             samples, pos_epsilon=pos_epsilon, yaw_epsilon=yaw_epsilon
         )
-        if len(rdp_indices) > max_move_per_hero:
-            keep_pos = _uniform_sample_indices(len(rdp_indices), max_move_per_hero)
+        if len(rdp_indices) > max_move_per_actor:
+            keep_pos = _uniform_sample_indices(len(rdp_indices), max_move_per_actor)
             move_keep = {rdp_indices[i] for i in keep_pos}
         else:
             move_keep = set(rdp_indices)
@@ -662,6 +763,87 @@ def build_stage_project_from_lift(
             )
         )
 
+    # Materialize kept Guardians, Walkers, Patrons, Shrines, Troopers, Neutrals, breakables, and props.
+    for eslot, (ent, is_moving) in enumerate(zip(kept_scene, moving_scene_flags)):
+        esamps = ent["samples"]
+        first = esamps[0]
+        model_path = str(ent.get("model_path") or "")
+        designer_name = str(ent.get("designer_name") or "")
+        kind = str(ent.get("kind") or "prop")
+        priority = int(ent.get("priority", 3) or 3)
+        origin0 = tuple(float(v) for v in (first.get("origin") or (0.0, 0.0, 0.0))[:3])
+        angles0 = tuple(float(v) for v in (first.get("angles") or (0.0, 0.0, 0.0))[:3])
+        pose0 = first.get("pose_bones") if isinstance(first.get("pose_bones"), Mapping) else {}
+        init_bones = _select_top_bones(pose0, init_bones_per_actor)
+        init_pose = {"preset": "bind", "bones": init_bones} if init_bones else None
+
+        frozen_scene_entities.append(
+            replay_to_stage.FrozenSceneEntitySnapshot(
+                entity_slot=eslot,
+                kind=kind,
+                designer_name=designer_name,
+                model_path=model_path,
+                position=origin0,
+                angles=angles0,
+                scale=1.0,
+                priority=priority,
+                pose_patch=init_pose,
+            )
+        )
+
+        has_any_pose = any(isinstance(s.get("pose_bones"), Mapping) and s["pose_bones"] for s in esamps)
+        if not is_moving and not has_any_pose:
+            continue
+
+        move_keep_e: set[int] = set()
+        if is_moving:
+            rdp_e = rdp_decimate_move_samples(esamps, pos_epsilon=pos_epsilon, yaw_epsilon=yaw_epsilon)
+            if len(rdp_e) > max_move_per_actor:
+                kp = _uniform_sample_indices(len(rdp_e), max_move_per_actor)
+                move_keep_e = {rdp_e[i] for i in kp}
+            else:
+                move_keep_e = set(rdp_e)
+        pose_keep_e = _uniform_sample_indices(len(esamps), max_pose_per_npc) if has_any_pose else set()
+
+        ent_samples: list[replay_to_stage.BoneStripSample] = []
+        last_pose_e: Mapping[str, Any] | None = None
+        for idx, s in enumerate(esamps):
+            rel_t = max(0.0, float(s.get("time_s", t0) or t0) - t0)
+            want_move = idx in move_keep_e
+            raw_bones = s.get("pose_bones") if isinstance(s.get("pose_bones"), Mapping) else {}
+            want_pose = bool(raw_bones) and (idx in pose_keep_e) and (
+                last_pose_e is None or idx == len(esamps) - 1 or _pose_differs(raw_bones, last_pose_e)
+            )
+            if not want_move and not want_pose:
+                continue
+            pos = tuple(float(v) for v in (s.get("origin") or origin0)[:3]) if want_move else None
+            ang_raw = s.get("angles") or angles0
+            ang = (float(ang_raw[0]), float(ang_raw[1]), float(ang_raw[2])) if want_move else None
+            pose_patch = {}
+            if want_pose:
+                bones_capped = _select_top_bones(raw_bones, bones_per_key)
+                pose_patch = {"preset": "bind", "bones": bones_capped}
+                last_pose_e = bones_capped
+            ent_samples.append(
+                replay_to_stage.BoneStripSample(
+                    time_s=rel_t,
+                    pose_patch=pose_patch,
+                    root_position=pos,
+                    root_angles=ang,
+                    easing="linear",
+                )
+            )
+        if ent_samples:
+            strips.append(
+                replay_to_stage.HeroBoneStrip(
+                    entity_slot=eslot,
+                    source_start_tick=int(esamps[0].get("tick", start_tick) or start_tick),
+                    source_end_tick=int(esamps[-1].get("tick", end_tick) or end_tick),
+                    sample_rate_hz=sample_hz,
+                    samples=tuple(ent_samples),
+                )
+            )
+
     demo_name = str(payload.get("demo_name") or "")
     tick_rate = float(payload.get("tick_rate", 64.0) or 64.0)
     snapshot = replay_to_stage.ReplayMomentSnapshot(
@@ -674,6 +856,7 @@ def build_stage_project_from_lift(
         camera_angles=cam_ang,
         camera_fov=cam_fov,
         heroes=tuple(frozen_heroes),
+        scene_entities=tuple(frozen_scene_entities),
     )
     proj_name = name.strip() or (
         f"Lifted Span {Path(demo_name).stem or 'Replay'} t{start_tick}-{end_tick}"
@@ -707,9 +890,11 @@ __all__ = [
     "CAMERA_SOURCES",
     "CAMERA_SOURCE_FROM_ID",
     "CAMERA_SOURCE_TO_ID",
+    "DEFAULT_MAX_SCENE_ENTITIES",
     "DEFAULT_NEAR_CAMERA_RADIUS",
     "DEFAULT_POS_EPSILON",
     "DEFAULT_SAMPLE_HZ",
+    "DEFAULT_SCENE_RADIUS",
     "DEFAULT_SPAN_SECONDS",
     "DEFAULT_YAW_EPSILON",
     "FORMAT_VERSION",
@@ -720,12 +905,14 @@ __all__ = [
     "MAX_HEROES",
     "MAX_SAMPLES",
     "MAX_SAMPLE_HZ",
+    "MAX_SCENE_ENTITIES",
     "MAX_SPAN_SECONDS",
     "MIN_SAMPLE_HZ",
     "MIN_SPAN_SECONDS",
     "build_stage_project_from_lift",
     "default_cache_dir",
     "filter_lifted_heroes",
+    "filter_lifted_scene_entities",
     "load_lift_file",
     "normalize_camera_source",
     "normalize_filter_mode",

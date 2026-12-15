@@ -8730,13 +8730,20 @@ class DollyApp:
         finally:
             self._saving_shot = False
 
-    def lift_replay_span_to_stage(self, *, filter_mode=None, destination=None):
+    def lift_replay_span_to_stage(
+        self,
+        *,
+        filter_mode=None,
+        destination=None,
+        include_scene_entities=None,
+    ):
         """Capture an animated replay span into an editable Stage ``.dolly.json``."""
         if getattr(self, "_saving_shot", False):
             return False
         from . import replay_lift
 
         chosen_filter = filter_mode
+        chosen_include_scene = True if include_scene_entities is None else bool(include_scene_entities)
         if chosen_filter is None:
             # Show a compact Kara-styled dialog confirming span and hero filter.
             bridge = self.controller._native_bridge() if hasattr(self.controller, "_native_bridge") else None
@@ -8767,6 +8774,7 @@ class DollyApp:
             dialog.withdraw()
             result = {"ok": False}
             filter_var = tk.StringVar(dialog, value="near_camera")
+            scene_var = tk.BooleanVar(dialog, value=chosen_include_scene)
             try:
                 chrome.style_title_bar(dialog)
                 branding.apply_window_icon(dialog)
@@ -8830,6 +8838,16 @@ class DollyApp:
                 )
                 seg.grid(row=1, column=1, sticky="w")
 
+                ttk.Label(card, text="Scene", style="CardMuted.TLabel").grid(
+                    row=2, column=0, sticky="w", padx=dp((0, 16)), pady=dp((12, 0)),
+                )
+                ttk.Checkbutton(
+                    card,
+                    text="Include nearby Guardians, Walkers, Troopers & props",
+                    variable=scene_var,
+                    style="Card.TCheckbutton",
+                ).grid(row=2, column=1, sticky="w", pady=dp((12, 0)))
+
                 def _close(ok: bool):
                     result["ok"] = ok
                     if not dialog.winfo_exists():
@@ -8879,6 +8897,7 @@ class DollyApp:
             if not result["ok"]:
                 return False
             chosen_filter = filter_var.get()
+            chosen_include_scene = bool(scene_var.get())
 
         self._saving_shot = True
         self.status_text.set("Lifting animated replay span to Stage…")
@@ -8903,8 +8922,10 @@ class DollyApp:
                     path = Path(destination)
                 project.save(path)
                 hero_count = sum(1 for obj in project.objects if obj.is_character)
+                scene_count = max(0, len(project.objects) - hero_count)
+                scene_note = f", {scene_count} map objects" if scene_count else ""
                 self.status_text.set(
-                    f"Lifted replay span saved to Stage ({hero_count} heroes): {path.name}."
+                    f"Lifted replay span saved to Stage ({hero_count} heroes{scene_note}): {path.name}."
                 )
                 self._log(f"Lifted replay span saved to {path}")
                 return True
@@ -8919,7 +8940,9 @@ class DollyApp:
             try:
                 self.root.update_idletasks()
                 project, _ = self.controller.lift_replay_span_to_stage(
-                    filter_mode=chosen_filter, save=False
+                    filter_mode=chosen_filter,
+                    save=False,
+                    include_scene_entities=chosen_include_scene,
                 )
             except Exception as exc:
                 self._saving_shot = False
@@ -8931,7 +8954,9 @@ class DollyApp:
         def _worker():
             try:
                 project, _ = self.controller.lift_replay_span_to_stage(
-                    filter_mode=chosen_filter, save=False
+                    filter_mode=chosen_filter,
+                    save=False,
+                    include_scene_entities=chosen_include_scene,
                 )
             except Exception as exc:
                 LOG.exception("Lift Replay Span to Stage failed")

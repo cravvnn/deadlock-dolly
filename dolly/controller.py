@@ -7532,6 +7532,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         timeout_s=22.0,
         camera_source="live_f9",
         replay_keyframes=None,
+        include_scene_entities=True,
+        max_scene_entities=None,
+        scene_radius=None,
     ):
         """Capture an animated multi-second replay span into an editable Stage Project (L2-02).
 
@@ -7623,6 +7626,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             filter_mode=filter_mode,
             selected_handle=selected_handle,
             offsets=fields,
+            include_scene_entities=bool(include_scene_entities),
+            max_scene_entities=max_scene_entities,
+            scene_radius=scene_radius,
         )
 
         # Unpause playback so native's per-view sampler advances through the requested span.
@@ -7676,6 +7682,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             stage_map=stage_map,
             camera_source=camera_source,
             replay_keyframes=replay_keyframes,
+            include_scene_entities=bool(include_scene_entities),
+            max_scene_entities=max_scene_entities,
+            scene_radius=scene_radius,
         )
         saved_path = None
         if destination is not None:

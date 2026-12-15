@@ -951,6 +951,138 @@ inline bool resolve(HMODULE client, const Offsets& offsets, const dolly::AttachT
     return true;
 }
 
+// Non-player live replay scene entity discovered from CGameEntitySystem chunks
+// (Guardians, Walkers, Patrons, Shrines, Mid Boss, Troopers, Neutrals, Turrets,
+// breakables, and nearby dynamic map props).
+struct SceneEntity {
+    std::uintptr_t instance = 0;
+    std::uintptr_t identity = 0;
+    std::uintptr_t node = 0;
+    std::uintptr_t name_pointer = 0;
+    std::uint32_t handle = 0;
+    std::uint32_t entity_index = 0;
+    std::uint32_t name_offset = 0;
+    std::uint64_t model = 0;
+    float origin[3]{};
+    float angles[3]{};
+    char designer_name[64]{};
+    char model_path[256]{};
+};
+
+// Walk CGameEntitySystem chunks for non-player live entities that have a valid
+// CGameSceneNode, finite non-zero origin, and discoverable .vmdl model path.
+inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& offsets,
+                                std::vector<SceneEntity>& out,
+                                std::size_t max_candidates = 512) noexcept {
+    out.clear();
+    const auto base = reinterpret_cast<std::uintptr_t>(configured_client);
+    if (!entity_system || !base)
+        return false;
+    const std::uintptr_t player_vtable = base + dolly::reviewed::FollowTarget::PLAYER_PAWN_VTABLE;
+    const std::uintptr_t clone_vtable =
+        base + dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
+    constexpr unsigned chunk_count = 0x40;
+    constexpr unsigned chunk_slots = 512;
+    for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
+        std::uintptr_t chunk = 0;
+        if (!read_value(entity_system + 8 * chunk_index, chunk) || !chunk)
+            continue;
+        for (unsigned slot = 0; slot < chunk_slots; ++slot) {
+            const std::uintptr_t identity =
+                chunk + dolly::reviewed::FollowTarget::IDENTITY_STRIDE * slot;
+            std::uintptr_t instance = 0, backlink = 0, vtable = 0;
+            if (!read_value(identity, instance) || !instance ||
+                !read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+                backlink != identity || !read_value(instance, vtable))
+                continue;
+            if (vtable == player_vtable || vtable == clone_vtable)
+                continue;
+            std::uintptr_t node = 0, owner = 0;
+            if (!read_value(instance + offsets.scene_node, node) || !node ||
+                !read_value(node + offsets.owner, owner) || owner != instance)
+                continue;
+            float origin[3]{};
+            float angles[3]{};
+            if (!read_memory(node + offsets.origin, origin, sizeof(origin)) ||
+                !read_memory(node + offsets.angles, angles, sizeof(angles)))
+                continue;
+            if (!std::isfinite(origin[0]) || !std::isfinite(origin[1]) ||
+                !std::isfinite(origin[2]) || !std::isfinite(angles[0]) ||
+                !std::isfinite(angles[1]) || !std::isfinite(angles[2]))
+                continue;
+            const float mag2 = origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2];
+            if (mag2 < 1.0f || mag2 > 1e12f)
+                continue;
+            SceneEntity ent{};
+            if (!discover_model_name(node, ent.name_offset, ent.name_pointer, ent.model))
+                continue;
+            if (!read_c_string(ent.name_pointer, ent.model_path, sizeof(ent.model_path)))
+                continue;
+            ent.instance = instance;
+            ent.identity = identity;
+            ent.node = node;
+            read_value(identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, ent.handle);
+            ent.entity_index = ent.handle & 0x7fffu;
+            read_class_name(identity, ent.designer_name, sizeof(ent.designer_name));
+            for (int i = 0; i < 3; ++i) {
+                ent.origin[i] = origin[i];
+                ent.angles[i] = angles[i];
+            }
+            try {
+                out.push_back(ent);
+            } catch (...) {
+                out.clear();
+                return false;
+            }
+            if (out.size() >= max_candidates)
+                return true;
+        }
+    }
+    return !out.empty();
+}
+
+inline bool resolve_scene_entity_skeleton(const Offsets& offsets, const SceneEntity& ent,
+                                          Cache& out) noexcept {
+    out = Cache{};
+    out.ready = true;
+    out.pawn = ent.instance;
+    out.identity = ent.identity;
+    out.node = ent.node;
+    out.handle = ent.handle;
+    out.entity_index = ent.entity_index;
+    out.name_offset = ent.name_offset;
+    out.name_pointer = ent.name_pointer;
+    out.model = ent.model;
+    out.bones.handle = ent.handle;
+    out.bones.entity_index = ent.entity_index;
+    out.bones.model = ent.model;
+    dolly::AttachSegment seg{};
+    seg.point = dolly::AttachPoint::bone;
+    const char* err = nullptr;
+    if (!resolve_bone(offsets, out.node, seg, out, err, true) || !out.bone_ready || !out.picker) {
+        out.bone_ready = false;
+        out.picker.reset();
+        return false;
+    }
+    out.bone_index = out.root_index;
+    return true;
+}
+
+inline bool sample_scene_entity_valid(const Offsets& offsets, const SceneEntity& ent) noexcept {
+    std::uintptr_t instance = 0, backlink = 0, node = 0, owner = 0, name_ptr = 0;
+    std::uint32_t handle = 0;
+    if (!read_value(ent.identity, instance) || instance != ent.instance ||
+        !read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+        backlink != ent.identity ||
+        !read_value(ent.identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, handle) ||
+        handle != ent.handle ||
+        !read_value(instance + offsets.scene_node, node) || node != ent.node ||
+        !read_value(node + offsets.owner, owner) || owner != ent.instance ||
+        !read_value(node + ent.name_offset, name_ptr) || name_ptr != ent.name_pointer)
+        return false;
+    return true;
+}
+
 // Render callback: allocation-free identity re-check and pose read.
 inline bool sample(const Offsets& offsets, const Cache& cache, const dolly::AttachSegment& segment,
                    dolly::AttachSample& out, const char*& error) noexcept {

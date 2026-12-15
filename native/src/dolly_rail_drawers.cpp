@@ -12156,6 +12156,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 static bool lift_open = false;
                 static int lift_filter = 0;  // 0 Near camera, 1 Selected, 2 All
                 static int lift_cam_src = 0; // 0 Live / F9 view, 1 Camera path
+                static bool lift_include_scene = true;
                 const bool has_campath = s.camera_count >= 2;
                 if (!has_campath)
                     lift_cam_src = 0;
@@ -12171,7 +12172,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(6);
                     k::Text(lift_badge, t::text_primary, k::Role::Small, 16);
                     k::VGap(4);
-                    k::Text("Captures animated heroes and camera motion into an editable Stage shot.",
+                    k::Text("Captures animated heroes, nearby Guardians/props, and camera motion into Stage.",
                             t::text_muted, k::Role::Small, 16);
                     k::VGap(8);
                     {
@@ -12196,6 +12197,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             lift_cam_src = 1;
                         k::EndRow();
                     }
+                    k::VGap(8);
+                    k::Checkbox("Include Guardians, Troopers & props##lift-scene",
+                                &lift_include_scene);
                     k::VGap(10);
                     const bool lift_disabled = !live || locked || recording || finishing || s.busy;
                     if (k::Button("Lift to Stage##replay-lift-go", 0, k::Btn::Primary,
@@ -12215,10 +12219,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             }
                         }
                         pose[3] = double(has_campath ? lift_cam_src : 0);
+                        pose[4] = lift_include_scene ? 0.0 : 1.0;
                         d.send(EditorAction::ReplayLiftToStage, double(lift_filter), &pose);
                     }
                     k::ItemTooltip(
-                        "Samples animated hero tracks + camera motion and offers Open in Stage.");
+                        "Samples animated heroes, nearby Guardians/Walkers/Troopers/props, and camera motion.");
                 }
             }
             } // Camera source

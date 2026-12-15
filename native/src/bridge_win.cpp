@@ -901,10 +901,17 @@ struct DemoState {
 // VPK skeleton pose solving and atomic .dlylift JSON writes. The main-view
 // callback only acquires a try-lock and performs bounded read_memory calls
 // into preallocated slots (zero allocations, zero new engine hooks).
+struct ActiveSceneEntity {
+    attach_runtime::SceneEntity entity{};
+    attach_runtime::Cache skel_cache{};
+    bool has_skeleton = false;
+};
+
 struct ActiveReplayLift {
     replay_lift::ReplayLiftCapture capture;
     attach_runtime::Offsets schema{};
     std::vector<attach_runtime::Cache> caches;
+    std::vector<ActiveSceneEntity> scene_caches;
     double next_sample_time = -1.0;
     double started_wall = 0.0;
     double last_sample_wall = 0.0;
@@ -1013,6 +1020,46 @@ static void sample_replay_lift_view(const DemoState& demo, bool demo_ok, bool st
         any_ok = true;
     }
 
+    // Sample nearby world NPCs / objectives / props (Guardians, Walkers, Patrons, Troopers,
+    // breakables, etc.) into preallocated slots with zero allocations.
+    const std::size_t scene_count =
+        std::min(session->scene_caches.size(), session->capture.scene_entities.size());
+    for (std::size_t si = 0; si < scene_count; ++si) {
+        const auto& sc = session->scene_caches[si];
+        auto& track = session->capture.scene_entities[si];
+        if (track.frame_count >= track.frames.size())
+            continue;
+        if (!attach_runtime::sample_scene_entity_valid(session->schema, sc.entity))
+            continue;
+        float origin[3]{};
+        float angles[3]{};
+        if (!read_memory(sc.entity.node + session->schema.origin, origin, sizeof(origin)) ||
+            !read_memory(sc.entity.node + session->schema.angles, angles, sizeof(angles)))
+            continue;
+        if (!std::isfinite(origin[0]) || !std::isfinite(origin[1]) || !std::isfinite(origin[2]) ||
+            !std::isfinite(angles[0]) || !std::isfinite(angles[1]) || !std::isfinite(angles[2]))
+            continue;
+        auto& frame = track.frames[track.frame_count];
+        frame.bone_count = 0;
+        if (sc.has_skeleton && sc.skel_cache.bone_ready && !frame.transforms.empty()) {
+            const std::uint32_t copy_count = static_cast<std::uint32_t>(
+                std::min<std::size_t>(sc.skel_cache.bone_count, frame.transforms.size()));
+            if (copy_count > 0 &&
+                read_memory(sc.skel_cache.bone_array, frame.transforms.data(),
+                            std::size_t(copy_count) * sizeof(replay_lift::RawBoneTransform)) &&
+                attach_runtime::sample_scene_entity_valid(session->schema, sc.entity)) {
+                frame.bone_count = copy_count;
+            }
+        }
+        frame.tick = demo.tick;
+        frame.time_s = demo.time;
+        for (int i = 0; i < 3; ++i) {
+            frame.origin[i] = origin[i];
+            frame.angles[i] = angles[i];
+        }
+        ++track.frame_count;
+    }
+
     if (any_ok) {
         ++session->samples_taken;
         session->next_sample_time = demo.time + step;
@@ -1053,6 +1100,22 @@ static void flush_replay_lift_capture(std::shared_ptr<ActiveReplayLift> session)
                 if (lib->read(canonical, bytes) &&
                     rig::load_model_resource(bytes.data(), bytes.size(), model)) {
                     replay_lift::solve_track_poses(model.skeleton, hero, 64, 1.0f);
+                }
+            }
+            for (auto& ent : session->capture.scene_entities) {
+                if (!ent.has_skeleton || ent.frame_count == 0 || ent.model_path.empty())
+                    continue;
+                std::string canonical = ent.model_path;
+                std::transform(canonical.begin(), canonical.end(), canonical.begin(),
+                               [](unsigned char c) { return char(std::tolower(c)); });
+                if (canonical.size() > 5 &&
+                    canonical.compare(canonical.size() - 5, 5, ".vmdl") == 0)
+                    canonical += "_c";
+                std::vector<std::uint8_t> bytes;
+                rig::ModelResource model;
+                if (lib->read(canonical, bytes) &&
+                    rig::load_model_resource(bytes.data(), bytes.size(), model)) {
+                    replay_lift::solve_scene_entity_poses(model.skeleton, ent, 64, 1.0f);
                 }
             }
         }
@@ -1213,6 +1276,110 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
             session->complete = true;
             flush_replay_lift_capture(std::move(session));
             return;
+        }
+
+        // Collect nearby non-player map entities (Guardians, Walkers, Patrons, Shrines,
+        // Mid Boss, Troopers, Neutrals, Turrets, breakables, and nearby props) around
+        // the lifted heroes so Stage scenes include the living world around the player.
+        if (req.include_scene_entities && req.max_scene_entities > 0) {
+            std::vector<std::array<float, 3>> ref_origins;
+            ref_origins.reserve(session->caches.size());
+            for (const auto& hc : session->caches) {
+                float org[3]{};
+                if (read_memory(hc.node + session->schema.origin, org, sizeof(org)) &&
+                    std::isfinite(org[0]) && std::isfinite(org[1]) && std::isfinite(org[2])) {
+                    ref_origins.push_back({org[0], org[1], org[2]});
+                }
+            }
+            std::vector<attach_runtime::SceneEntity> raw_entities;
+            if (attach_runtime::walk_scene_entities(entity_system, session->schema, raw_entities)) {
+                struct RankedSceneEntity {
+                    attach_runtime::SceneEntity ent;
+                    std::string kind;
+                    int priority = 3;
+                    float min_dist_sq = 0.0f;
+                };
+                std::vector<RankedSceneEntity> ranked;
+                ranked.reserve(raw_entities.size());
+                for (const auto& ent : raw_entities) {
+                    std::string kind;
+                    int prio = 3;
+                    if (!replay_lift::classify_scene_entity(ent.designer_name, ent.model_path,
+                                                            kind, prio)) {
+                        continue;
+                    }
+                    float best_d2 = 0.0f;
+                    if (!ref_origins.empty()) {
+                        best_d2 = 1e30f;
+                        for (const auto& ref : ref_origins) {
+                            const float dx = ent.origin[0] - ref[0];
+                            const float dy = ent.origin[1] - ref[1];
+                            const float dz = ent.origin[2] - ref[2];
+                            const float d2 = dx * dx + dy * dy + dz * dz;
+                            if (d2 < best_d2)
+                                best_d2 = d2;
+                        }
+                        const float max_r =
+                            (prio == 1) ? std::max(req.scene_radius, 4800.0f)
+                            : (prio == 2) ? req.scene_radius
+                                          : std::min(req.scene_radius, 1800.0f);
+                        if (best_d2 > max_r * max_r)
+                            continue;
+                    }
+                    RankedSceneEntity item;
+                    item.ent = ent;
+                    item.kind = std::move(kind);
+                    item.priority = prio;
+                    item.min_dist_sq = best_d2;
+                    ranked.push_back(std::move(item));
+                }
+                std::sort(ranked.begin(), ranked.end(),
+                          [](const RankedSceneEntity& a, const RankedSceneEntity& b) {
+                              if (a.priority != b.priority)
+                                  return a.priority < b.priority;
+                              return a.min_dist_sq < b.min_dist_sq;
+                          });
+                const std::size_t cap = std::min<std::size_t>(
+                    ranked.size(), static_cast<std::size_t>(req.max_scene_entities));
+                for (std::size_t ri = 0; ri < cap; ++ri) {
+                    const auto& item = ranked[ri];
+                    ActiveSceneEntity active;
+                    active.entity = item.ent;
+                    replay_lift::SceneEntityTrack track;
+                    track.handle = item.ent.handle;
+                    track.entity_index = item.ent.entity_index;
+                    track.model_token = item.ent.model;
+                    track.kind = item.kind;
+                    track.designer_name = item.ent.designer_name;
+                    track.model_path = item.ent.model_path;
+                    track.priority = item.priority;
+                    // Resolve live skeleton on objectives/NPCs/turrets (priorities 1-2).
+                    if (item.priority <= 2 &&
+                        attach_runtime::resolve_scene_entity_skeleton(session->schema, item.ent,
+                                                                      active.skel_cache)) {
+                        active.has_skeleton = true;
+                        track.has_skeleton = true;
+                        track.root_index = active.skel_cache.root_index;
+                        track.bone_names.reserve(active.skel_cache.picker->bones.size());
+                        track.bone_source_indices.reserve(active.skel_cache.picker->bones.size());
+                        for (const auto& b : active.skel_cache.picker->bones) {
+                            track.bone_names.emplace_back(b.name);
+                            track.bone_source_indices.push_back(b.source_index);
+                        }
+                    }
+                    const std::size_t bone_cap = active.has_skeleton
+                        ? std::min<std::size_t>(active.skel_cache.bone_count,
+                                                replay_lift::kMaxBones)
+                        : 0u;
+                    track.frames.resize(static_cast<std::size_t>(req.max_samples));
+                    if (bone_cap > 0) {
+                        for (auto& f : track.frames)
+                            f.transforms.resize(bone_cap);
+                    }
+                    session->scene_caches.push_back(std::move(active));
+                    session->capture.scene_entities.push_back(std::move(track));
+                }
+            }
         }
 
         while (gReplayLiftLock.test_and_set(std::memory_order_acquire))

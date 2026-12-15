@@ -3029,9 +3029,9 @@ void OverlayPanel::draw_replay_lift_modal(const EditorSnapshot& state) {
         state.message[0]
             ? state.message
             : (state.replay_lift_state == kEditorLiftSampling
-                   ? "Sampling animated heroes and camera motion across the replay span..."
+                   ? "Sampling animated heroes, nearby map entities, and camera motion..."
                : state.replay_lift_state == kEditorLiftOpeningStage
-                   ? "Loading Midtown and spawning lifted heroes onto the Stage..."
+                   ? "Loading Midtown and spawning lifted heroes & map entities onto Stage..."
                : ready ? "Saved to DeadlockDolly/Shots/Stage. Open directly in Stage mode?"
                        : "Unable to complete Replay-to-Stage capture.");
 

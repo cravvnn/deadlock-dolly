@@ -372,7 +372,192 @@ def resolve_hero_display_name(
     return "Hero"
 
 
+# Canonical stock model fallbacks for Deadlock map objectives / NPCs / gameplay props
+# when a replay entity supplies only a designer name or uncompiled .vmdl path.
+_SCENE_ENTITY_MODEL_FALLBACKS: dict[str, str] = {
+    "npc_boss_tier1": "models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl_c",
+    "npc_barrack_boss": "models/npc/boss_defense/boss_defense.vmdl_c",
+    "npc_boss_tier2": "models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl_c",
+    "npc_boss_tier3": "models/npc/patron_amber/patron_amber.vmdl_c",
+    "npc_boss_mid": "models/npc/midboss/midboss.vmdl_c",
+    "destroyable_building": "models/npc/core_shrine/core_shrine.vmdl_c",
+    "npc_trooper": "models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl_c",
+    "npc_trooper_neutral": "models/npc/neutral_drain_creature/neutral_drain_creature.vmdl_c",
+    "npc_turret": "models/heroes_wip/mcginnis/turret/turret.vmdl_c",
+    "citadel_breakable_prop": "models/props_gameplay/gold_crate.vmdl_c",
+}
+
+_SCENE_KIND_LABELS: dict[str, str] = {
+    "guardian": "Guardian",
+    "walker": "Walker",
+    "patron": "Patron",
+    "shrine": "Shrine",
+    "mid_boss": "Mid Boss",
+    "trooper": "Trooper",
+    "neutral": "Neutral",
+    "turret": "Turret",
+    "npc": "NPC",
+    "breakable": "Crate",
+    "prop": "Prop",
+}
+
+
+def resolve_scene_entity_model_path(
+    model_path: str | None = None,
+    *,
+    designer_name: str | None = None,
+    kind: str | None = None,
+    catalog_models: Iterable[str] | None = None,
+) -> str | None:
+    """Normalize a lifted non-hero map entity's model path to a valid stock ``.vmdl_c``."""
+    catalog_set: set[str] | None = None
+    if catalog_models is not None:
+        catalog_set = {str(p).strip().replace("\\", "/").casefold() for p in catalog_models if p}
+
+    candidates: list[str] = []
+    if isinstance(model_path, str) and model_path.strip():
+        raw = model_path.strip().replace("\\", "/")
+        low = raw.casefold()
+        if low.startswith("models/"):
+            if low.endswith(".vmdl"):
+                raw = raw + "_c"
+            if raw.casefold().endswith(".vmdl_c"):
+                candidates.append(raw)
+
+    dn = str(designer_name or "").strip().casefold()
+    if dn in _SCENE_ENTITY_MODEL_FALLBACKS:
+        candidates.append(_SCENE_ENTITY_MODEL_FALLBACKS[dn])
+    else:
+        for key, path in _SCENE_ENTITY_MODEL_FALLBACKS.items():
+            if key in dn:
+                candidates.append(path)
+                break
+
+    k = str(kind or "").strip().casefold()
+    kind_fallback = {
+        "guardian": _SCENE_ENTITY_MODEL_FALLBACKS["npc_boss_tier1"],
+        "walker": _SCENE_ENTITY_MODEL_FALLBACKS["npc_boss_tier2"],
+        "patron": _SCENE_ENTITY_MODEL_FALLBACKS["npc_boss_tier3"],
+        "shrine": _SCENE_ENTITY_MODEL_FALLBACKS["destroyable_building"],
+        "mid_boss": _SCENE_ENTITY_MODEL_FALLBACKS["npc_boss_mid"],
+        "trooper": _SCENE_ENTITY_MODEL_FALLBACKS["npc_trooper"],
+        "neutral": _SCENE_ENTITY_MODEL_FALLBACKS["npc_trooper_neutral"],
+        "turret": _SCENE_ENTITY_MODEL_FALLBACKS["npc_turret"],
+        "breakable": _SCENE_ENTITY_MODEL_FALLBACKS["citadel_breakable_prop"],
+    }.get(k)
+    if kind_fallback:
+        candidates.append(kind_fallback)
+
+    for cand in candidates:
+        if catalog_set is None or cand.casefold() in catalog_set:
+            return cand
+    return candidates[0] if candidates else None
+
+
+def resolve_scene_entity_display_name(
+    *,
+    kind: str = "",
+    designer_name: str = "",
+    model_path: str = "",
+    display_name: str = "",
+) -> str:
+    """Return a crisp Outliner/Scene label for a lifted Guardian, Walker, Trooper, or prop."""
+    if display_name.strip():
+        return display_name.strip()[:NAME_MAX]
+    mp = str(model_path or "").replace("\\", "/").casefold()
+    if "patron_amber" in mp or "core_amber" in mp:
+        return "Amber Patron"
+    if "patron_sapphire" in mp or "core_sapphire" in mp:
+        return "Sapphire Patron"
+    if "brazier_guardian" in mp or "boss_tier_01" in mp:
+        return "Guardian"
+    if "boss_defense" in mp:
+        return "Base Guardian"
+    if "sun_walker" in mp or "boss_tier_02" in mp or "boss_tier2" in mp:
+        return "Walker"
+    if "core_shrine" in mp:
+        return "Shrine"
+    if "midboss" in mp:
+        return "Mid Boss"
+    if "amber_medic" in mp:
+        return "Amber Medic"
+    if "sapphire_medic" in mp:
+        return "Sapphire Medic"
+    if "amber_trooper" in mp:
+        return "Amber Trooper"
+    if "sapphire_trooper" in mp:
+        return "Sapphire Trooper"
+    if "gold_crate" in mp:
+        return "Gold Crate"
+    if "crystal_crate" in mp:
+        return "Crystal Crate"
+    if "turret" in mp:
+        return "Turret"
+    k = str(kind or "").strip().casefold()
+    if k in _SCENE_KIND_LABELS:
+        return _SCENE_KIND_LABELS[k]
+    if mp:
+        stem = PurePosixPath(mp).stem
+        if stem.endswith(".vmdl"):
+            stem = stem[:-5]
+        clean = stem.replace("_", " ").strip().title()
+        if clean:
+            return clean[:NAME_MAX]
+    if designer_name.strip():
+        return designer_name.strip().replace("_", " ").title()[:NAME_MAX]
+    return "Scene Prop"
+
+
 # -- Snapshot data model -------------------------------------------------------
+
+@dataclass(frozen=True)
+class FrozenSceneEntitySnapshot:
+    """One non-hero replay entity (Guardian, Walker, Trooper, breakable, prop)."""
+
+    entity_slot: int
+    kind: str = "prop"
+    designer_name: str = ""
+    display_name: str = ""
+    model_path: str = ""
+    position: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    angles: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    scale: float = 1.0
+    priority: int = 3
+    pose_patch: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "entity_slot": int(self.entity_slot),
+            "kind": str(self.kind),
+            "designer_name": str(self.designer_name),
+            "display_name": str(self.display_name),
+            "model_path": str(self.model_path),
+            "position": [float(v) for v in self.position],
+            "angles": [float(v) for v in self.angles],
+            "scale": float(self.scale),
+            "priority": int(self.priority),
+        }
+        if self.pose_patch:
+            result["pose_patch"] = copy.deepcopy(self.pose_patch)
+        return result
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> "FrozenSceneEntitySnapshot":
+        if not isinstance(raw, Mapping):
+            raise ValueError("FrozenSceneEntitySnapshot must be a mapping")
+        pose = raw.get("pose_patch")
+        return cls(
+            entity_slot=max(0, int(raw.get("entity_slot", 0))),
+            kind=str(raw.get("kind", "prop")),
+            designer_name=str(raw.get("designer_name", "")),
+            display_name=str(raw.get("display_name", "")),
+            model_path=str(raw.get("model_path", "")),
+            position=_finite_vec3(raw.get("position")),
+            angles=_finite_vec3(raw.get("angles")),
+            scale=max(0.05, min(20.0, _finite_float(raw.get("scale", 1.0), 1.0))),
+            priority=max(1, min(5, int(raw.get("priority", 3)))),
+            pose_patch=copy.deepcopy(pose) if isinstance(pose, dict) and pose else None,
+        )
 
 @dataclass(frozen=True)
 class FrozenHeroSnapshot:
@@ -443,6 +628,7 @@ class ReplayMomentSnapshot:
     camera_angles: tuple[float, float, float]
     camera_fov: float = DEFAULT_CAMERA_FOV
     heroes: tuple[FrozenHeroSnapshot, ...] = ()
+    scene_entities: tuple[FrozenSceneEntitySnapshot, ...] = ()
     tick_rate: float = 64.0
     aspect_ratio: float = STANDARD_ASPECT
 
@@ -749,6 +935,7 @@ def validate_replay_moment_metadata(value: Any, label: str = "Replay moment") ->
         "source_start_tick",
         "source_end_tick",
         "camera_source",
+        "scene_entities",
     }
     extra = set(value) - allowed
     if extra:
@@ -839,6 +1026,31 @@ def validate_replay_moment_metadata(value: Any, label: str = "Replay moment") ->
         if cs not in ("live_f9", "campath", "static"):
             raise ValueError(f"{label} camera_source must be live_f9, campath, or static")
         result["camera_source"] = cs
+    if "scene_entities" in value and value["scene_entities"] is not None:
+        se_raw = value["scene_entities"]
+        if not isinstance(se_raw, list) or len(se_raw) > MAX_OBJECTS:
+            raise ValueError(f"{label} scene_entities must be a list of at most {MAX_OBJECTS} records")
+        se_clean: list[dict[str, Any]] = []
+        for idx, entry in enumerate(se_raw):
+            if not isinstance(entry, dict):
+                raise ValueError(f"{label} scene_entity {idx} must be an object")
+            uid = entry.get("uid", 0)
+            eslot = entry.get("entity_slot", 0)
+            if isinstance(uid, bool) or not isinstance(uid, int) or not 0 <= uid <= 0xFFFFFFFF:
+                raise ValueError(f"{label} scene_entity {idx} uid is invalid")
+            if isinstance(eslot, bool) or not isinstance(eslot, int) or eslot < 0:
+                raise ValueError(f"{label} scene_entity {idx} entity_slot is invalid")
+            kind = str(entry.get("kind", "prop"))[:32]
+            ename = str(entry.get("name", ""))[:NAME_MAX]
+            mpath = str(entry.get("model_path", ""))
+            se_clean.append({
+                "uid": uid,
+                "entity_slot": eslot,
+                "kind": kind,
+                "name": ename,
+                "model_path": mpath,
+            })
+        result["scene_entities"] = se_clean
     return result
 
 
@@ -967,6 +1179,59 @@ def build_stage_project_from_moment(
             "team": int(hero.team),
         })
 
+    # Place nearby Guardians, Walkers, Patrons, Shrines, Troopers, Neutrals, breakables, and props.
+    scene_entity_records: list[dict[str, Any]] = []
+    for ent in snapshot.scene_entities:
+        if len(objects) >= MAX_OBJECTS:
+            break
+        resolved_model = resolve_scene_entity_model_path(
+            ent.model_path,
+            designer_name=ent.designer_name,
+            kind=ent.kind,
+            catalog_models=catalog_models,
+        )
+        if resolved_model is None:
+            continue
+        display = resolve_scene_entity_display_name(
+            kind=ent.kind,
+            designer_name=ent.designer_name,
+            model_path=resolved_model,
+            display_name=ent.display_name,
+        )
+        ent_name = _unique_actor_name(display, used_names)
+        ent_is_char = is_character_model(resolved_model)
+        keep_pr = preserve_pitch_roll or (not ent_is_char)
+        epitch = float(ent.angles[0]) if keep_pr else 0.0
+        eyaw = float(ent.angles[1])
+        eroll = float(ent.angles[2]) if keep_pr else 0.0
+
+        ent_pose: dict[str, Any] = {}
+        if ent_is_char and isinstance(ent.pose_patch, dict) and ent.pose_patch:
+            ent_pose = rig_pose.validate(rig_pose.upgrade_legacy(copy.deepcopy(ent.pose_patch)))
+
+        uid = len(objects) + 1
+        obj = PlacedObject(
+            library_id=STOCK_PROP_ID,
+            model=resolved_model,
+            position=[float(ent.position[0]), float(ent.position[1]), float(ent.position[2])],
+            angles=[epitch, eyaw, eroll],
+            scale=max(0.05, min(20.0, float(ent.scale or 1.0))),
+            kind="prop",
+            name=ent_name,
+            include_in_players=False,
+            visible=True,
+            uid=uid,
+            rig_pose=ent_pose,
+        )
+        objects.append(obj)
+        scene_entity_records.append({
+            "uid": uid,
+            "entity_slot": int(ent.entity_slot),
+            "kind": str(ent.kind or "prop"),
+            "name": ent_name,
+            "model_path": resolved_model,
+        })
+
     assign_uids(objects)
 
     # Lock initial camera to the exact replay camera at the frozen moment.
@@ -1006,7 +1271,7 @@ def build_stage_project_from_moment(
             )
         )
 
-    metadata = validate_replay_moment_metadata({
+    meta_payload: dict[str, Any] = {
         "version": REPLAY_MOMENT_METADATA_VERSION,
         "source_demo": snapshot.demo_path,
         "source_tick": int(snapshot.tick),
@@ -1015,7 +1280,10 @@ def build_stage_project_from_moment(
         "match_time_s": float(snapshot.match_time_s),
         "heroes": hero_records,
         "bone_strips_attached": False,
-    })
+    }
+    if scene_entity_records:
+        meta_payload["scene_entities"] = scene_entity_records
+    metadata = validate_replay_moment_metadata(meta_payload)
 
     project = Project(
         name=name,
@@ -1060,10 +1328,11 @@ class BoneStripSample:
 
 @dataclass(frozen=True)
 class HeroBoneStrip:
-    """A multi-tick skeletal capture span targeting one Stage hero actor (L2-02)."""
+    """A multi-tick skeletal/transform capture span targeting one Stage actor or scene entity."""
 
     uid: int = 0
     slot: int | None = None
+    entity_slot: int | None = None
     hero_name: str = ""
     source_start_tick: int = 0
     source_end_tick: int = 0
@@ -1072,11 +1341,19 @@ class HeroBoneStrip:
 
 
 def _resolve_strip_uid(project: Project, strip: HeroBoneStrip) -> int | None:
-    char_by_uid = {obj.uid: obj for obj in project.objects if obj.is_character and obj.uid}
-    if strip.uid and strip.uid in char_by_uid:
+    obj_by_uid = {obj.uid: obj for obj in project.objects if obj.uid}
+    char_by_uid = {uid: obj for uid, obj in obj_by_uid.items() if obj.is_character}
+    if strip.uid and strip.uid in obj_by_uid:
         return strip.uid
 
     meta = project.replay_moment or {}
+    if strip.entity_slot is not None:
+        meta_entities = meta.get("scene_entities") if isinstance(meta, dict) else None
+        if isinstance(meta_entities, list):
+            for row in meta_entities:
+                if row.get("entity_slot") == strip.entity_slot and row.get("uid") in obj_by_uid:
+                    return int(row["uid"])
+
     meta_heroes = meta.get("heroes") if isinstance(meta, dict) else None
     if isinstance(meta_heroes, list):
         if strip.slot is not None:
@@ -1091,7 +1368,7 @@ def _resolve_strip_uid(project: Project, strip: HeroBoneStrip) -> int | None:
 
     if strip.hero_name:
         target = strip.hero_name.strip().casefold()
-        for uid, obj in char_by_uid.items():
+        for uid, obj in obj_by_uid.items():
             if obj.name.strip().casefold() == target:
                 return uid
     return None
@@ -1119,6 +1396,7 @@ def _coerce_bone_strip(raw: HeroBoneStrip | Mapping[str, Any]) -> HeroBoneStrip:
     return HeroBoneStrip(
         uid=int(raw.get("uid", 0) or 0),
         slot=int(raw["slot"]) if raw.get("slot") is not None else None,
+        entity_slot=int(raw["entity_slot"]) if raw.get("entity_slot") is not None else None,
         hero_name=str(raw.get("hero_name") or ""),
         source_start_tick=max(0, int(raw.get("source_start_tick", 0) or 0)),
         source_end_tick=max(0, int(raw.get("source_end_tick", 0) or 0)),
@@ -1162,7 +1440,7 @@ def attach_bone_strips_to_stage_project(
         for sample in sorted(strip.samples, key=lambda s: s.time_s):
             t = max(0.0, min(anim_timeline.DURATION_MAX, _finite_float(sample.time_s, 0.0)))
             easing = sample.easing if sample.easing in anim_timeline.EASINGS else "linear"
-            if sample.pose_patch:
+            if sample.pose_patch and actor.is_character:
                 validated_pose = rig_pose.validate(rig_pose.upgrade_legacy(sample.pose_patch))
                 timeline, _ = anim_timeline.capture_pose(
                     timeline, uid, t, validated_pose, easing=easing
@@ -1216,6 +1494,7 @@ __all__ = [
     "DEFAULT_CAMERA_FOV",
     "DEFAULT_HOLD_DURATION_S",
     "FrozenHeroSnapshot",
+    "FrozenSceneEntitySnapshot",
     "HERO_ID_TO_CODENAME",
     "HeroBoneStrip",
     "REPLAY_MOMENT_METADATA_VERSION",
@@ -1225,6 +1504,8 @@ __all__ = [
     "normalize_stage_map",
     "resolve_hero_display_name",
     "resolve_hero_model_path",
+    "resolve_scene_entity_display_name",
+    "resolve_scene_entity_model_path",
     "save_stage_moment_project",
     "snapshot_from_bridge_status",
     "validate_replay_moment_metadata",

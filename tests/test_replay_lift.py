@@ -365,6 +365,138 @@ class ReplayLiftTests(unittest.TestCase):
             self.assertFalse(written_req["req_path"].exists())
             self.assertGreaterEqual(sum(1 for obj in project.objects if obj.is_character), 1)
 
+    def test_lift_brings_over_guardians_troopers_and_nearby_props_around_player(self) -> None:
+        import tempfile
+        from dolly import replay_lift, replay_to_stage, rig_pose
+
+        bkey1 = f"{rig_pose.bone_key('arm_lower_L'):08x}"
+        bkey2 = f"{rig_pose.bone_key('spine_1'):08x}"
+
+        # Verify write_lift_request emits scene entity flags cleanly.
+        with tempfile.TemporaryDirectory() as td:
+            _, req_path, _ = replay_lift.write_lift_request(
+                request_id=777,
+                start_tick=100,
+                end_tick=260,
+                cache_dir=td,
+                include_scene_entities=True,
+                max_scene_entities=20,
+                scene_radius=3000.0,
+            )
+            txt = req_path.read_text(encoding="utf-8")
+            self.assertIn("include_scene_entities=1", txt)
+            self.assertIn("max_scene_entities=20", txt)
+            self.assertIn("scene_radius=3000.0", txt)
+
+        # Build a .dlylift payload containing 1 hero + nearby Guardian (rigged & animated),
+        # moving Amber Trooper, static Gold Crate right by the hero, and a faraway crate (>1800u).
+        payload = {
+            "version": 1,
+            "request_id": 777,
+            "demo_name": "replays/match_99.dem",
+            "start_tick": 1000,
+            "end_tick": 1128,
+            "sample_hz": 10,
+            "tick_rate": 64.0,
+            "filter_mode": 1,
+            "camera": {"valid": True, "position": [0.0, -400.0, 480.0], "angles": [5.0, 90.0, 0.0], "fov": 90.0},
+            "camera_samples": [
+                {"tick": 1000, "time_s": 10.0, "position": [0.0, -400.0, 480.0], "angles": [5.0, 90.0, 0.0], "fov": 90.0},
+                {"tick": 1128, "time_s": 12.0, "position": [20.0, -380.0, 480.0], "angles": [5.0, 88.0, 0.0], "fov": 90.0},
+            ],
+            "heroes": [{
+                "handle": 42,
+                "entity_index": 42,
+                "model_path": "models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl",
+                "samples": [
+                    {"tick": 1000, "time_s": 10.0, "origin": [0.0, 0.0, 384.0], "angles": [0.0, 90.0, 0.0], "pose_bones": {bkey1: [5.0, 0.0, 0.0]}},
+                    {"tick": 1128, "time_s": 12.0, "origin": [120.0, 0.0, 384.0], "angles": [0.0, 95.0, 0.0], "pose_bones": {bkey1: [25.0, 0.0, 0.0]}},
+                ],
+            }],
+            "scene_entities": [
+                {
+                    "handle": 201,
+                    "kind": "guardian",
+                    "designer_name": "npc_boss_tier1",
+                    "model_path": "models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl",
+                    "priority": 1,
+                    "has_skeleton": True,
+                    "samples": [
+                        {"tick": 1000, "time_s": 10.0, "origin": [350.0, 200.0, 384.0], "angles": [0.0, 180.0, 0.0], "pose_bones": {bkey2: [2.0, 0.0, 0.0]}},
+                        {"tick": 1128, "time_s": 12.0, "origin": [350.0, 200.0, 384.0], "angles": [0.0, 180.0, 0.0], "pose_bones": {bkey2: [22.0, 0.0, 0.0]}},
+                    ],
+                },
+                {
+                    "handle": 202,
+                    "kind": "trooper",
+                    "designer_name": "npc_trooper",
+                    "model_path": "models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl",
+                    "priority": 2,
+                    "has_skeleton": True,
+                    "samples": [
+                        {"tick": 1000, "time_s": 10.0, "origin": [180.0, 40.0, 384.0], "angles": [0.0, 90.0, 0.0], "pose_bones": {}},
+                        {"tick": 1128, "time_s": 12.0, "origin": [260.0, 40.0, 384.0], "angles": [0.0, 90.0, 0.0], "pose_bones": {}},
+                    ],
+                },
+                {
+                    "handle": 203,
+                    "kind": "breakable",
+                    "designer_name": "citadel_breakable_prop",
+                    "model_path": "models/props_gameplay/gold_crate.vmdl",
+                    "priority": 3,
+                    "has_skeleton": False,
+                    "samples": [
+                        {"tick": 1000, "time_s": 10.0, "origin": [-80.0, 60.0, 384.0], "angles": [4.0, 32.0, -2.0]},
+                        {"tick": 1128, "time_s": 12.0, "origin": [-80.0, 60.0, 384.0], "angles": [4.0, 32.0, -2.0]},
+                    ],
+                },
+                {
+                    "handle": 204,
+                    "kind": "breakable",
+                    "designer_name": "citadel_breakable_prop",
+                    "model_path": "models/props_gameplay/gold_crate.vmdl",
+                    "priority": 3,
+                    "has_skeleton": False,
+                    "samples": [
+                        {"tick": 1000, "time_s": 10.0, "origin": [6500.0, 6500.0, 384.0], "angles": [0.0, 0.0, 0.0]},
+                    ],
+                },
+            ],
+        }
+
+        proj = replay_lift.build_stage_project_from_lift(payload, selected_handle=42)
+        names = [o.name for o in proj.objects]
+        self.assertIn("Guardian", names)
+        self.assertIn("Amber Trooper", names)
+        self.assertIn("Gold Crate", names)
+        # Faraway crate (6500u > 1800u prop radius) is excluded!
+        self.assertEqual(len(proj.objects), 4)
+
+        by_name = {o.name: o for o in proj.objects}
+        # Guardian preserves exact position & has pose keys in anim_timeline (0 wasted Move keys since stationary).
+        guard = by_name["Guardian"]
+        self.assertEqual(guard.model, "models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl_c")
+        self.assertFalse(guard.include_in_players)
+        self.assertEqual(len(proj.replay_moment.get("scene_entities") or []), 3)
+
+        # Static Gold Crate preserves pitch/roll and does NOT consume Move keys.
+        crate = by_name["Gold Crate"]
+        self.assertAlmostEqual(crate.angles[0], 4.0, places=2)
+        self.assertAlmostEqual(crate.angles[2], -2.0, places=2)
+        tl = proj.anim_timeline or {}
+        crate_moves = [m for m in tl.get("moves", []) if m.get("uid") == crate.uid]
+        trooper_moves = [m for m in tl.get("moves", []) if m.get("uid") == by_name["Amber Trooper"].uid]
+        self.assertEqual(len(crate_moves), 0)
+        self.assertGreaterEqual(len(trooper_moves), 2)
+        # Guardian has solved pose keys attached cleanly!
+        guard_poses = [p for p in tl.get("poses", []) if p.get("uid") == guard.uid]
+        self.assertGreaterEqual(len(guard_poses), 1)
+        # Also verify fallback model resolution works from designer name alone.
+        self.assertEqual(
+            replay_to_stage.resolve_scene_entity_model_path("", designer_name="npc_boss_tier1"),
+            "models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl_c",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

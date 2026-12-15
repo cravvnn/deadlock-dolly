@@ -4954,6 +4954,8 @@ def dispatch(app, event, bridge, *, publish):
         e_tick = int(pose[1]) if len(pose) > 1 and pose[1] > 0 else None
         sel_handle = int(pose[2]) if len(pose) > 2 and pose[2] > 0 else 0
         cam_src_id = int(pose[3]) if len(pose) > 3 and pose[3] >= 0 else 0
+        # pose[4] == 1 explicitly disables nearby Guardians/Troopers/props; 0 (default) includes them.
+        include_scene_entities = not (len(pose) > 4 and int(pose[4]) == 1)
         filter_mode = replay_lift.normalize_filter_mode(mode_id)
         camera_source = replay_lift.normalize_camera_source(cam_src_id)
         if filter_mode == "selected" and sel_handle <= 0:
@@ -4981,13 +4983,16 @@ def dispatch(app, event, bridge, *, publish):
                     save=True,
                     camera_source=camera_source,
                     replay_keyframes=replay_keys,
+                    include_scene_entities=include_scene_entities,
                 )
                 heroes = sum(1 for o in proj.objects if o.is_character)
+                scene_objs = max(0, len(proj.objects) - heroes)
                 cam_note = "camera path" if camera_source == "campath" else "live F9 camera"
+                scene_note = f" + {scene_objs} map object(s)" if scene_objs else ""
                 msg = (
-                    f"Lifted {heroes} hero(es) + {cam_note}: {saved.name}"
+                    f"Lifted {heroes} hero(es){scene_note} + {cam_note}: {saved.name}"
                     if saved
-                    else f"Lifted {heroes} hero(es) + {cam_note} to Stage."
+                    else f"Lifted {heroes} hero(es){scene_note} + {cam_note} to Stage."
                 )
                 return ("ok", proj, saved, msg)
             except Exception as exc:  # noqa: BLE001

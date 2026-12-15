@@ -130,6 +130,127 @@ void append_json_vec3d(std::string& out, const double v[3], int precision = 4) {
 
 }  // namespace
 
+bool classify_scene_entity(std::string_view designer_name, std::string_view model_path,
+                           std::string& out_kind, int& out_priority) noexcept {
+    try {
+        out_kind.clear();
+        out_priority = 3;
+        const std::string dn = lower_copy(designer_name);
+        std::string mp = lower_copy(model_path);
+        std::replace(mp.begin(), mp.end(), '\\', '/');
+
+        // Reject empty/non-model paths and engine/camera/invisible helper geometry.
+        if (mp.size() < 12 || mp.rfind("models/", 0) != 0)
+            return false;
+        const bool is_vmdl = (mp.size() >= 5 && mp.compare(mp.size() - 5, 5, ".vmdl") == 0) ||
+                             (mp.size() >= 7 && mp.compare(mp.size() - 7, 7, ".vmdl_c") == 0);
+        if (!is_vmdl)
+            return false;
+        auto has = [](const std::string& s, const char* needle) {
+            return s.find(needle) != std::string::npos;
+        };
+        if (has(mp, "viewmodel") || has(mp, "/skybox") || has(mp, "sky_") || has(mp, "trigger") ||
+            has(mp, "dev/") || has(mp, "error.vmdl") || has(mp, "editor/") ||
+            has(mp, "_gib") || has(mp, "/piece_") || has(mp, "/debris")) {
+            return false;
+        }
+        if (dn == "player" || dn == "citadel_player_pawn" || dn == "worldent" ||
+            dn == "worldspawn" || has(dn, "viewmodel") || has(dn, "trigger_") ||
+            has(dn, "env_") || has(dn, "info_") || has(dn, "light_") || has(dn, "func_brush") ||
+            has(dn, "point_")) {
+            return false;
+        }
+        // Skip player hero body models (already lifted in heroes[]).
+        if (has(mp, "models/heroes_staging/") || has(mp, "models/heroes_wip/") ||
+            has(mp, "models/heroes/")) {
+            // Allow deployed hero turrets, drones, walls, illusions/props owned by heroes.
+            if (!has(mp, "turret") && !has(mp, "zombietrooper") && !has(mp, "wall") &&
+                !has(mp, "statue") && !has(mp, "portal") && !has(mp, "door") &&
+                !has(mp, "bomb") && !has(mp, "trolley") && !has(dn, "turret") &&
+                !has(dn, "deployable")) {
+                return false;
+            }
+        }
+
+        // Priority 1: Map Objectives (Guardians, Walkers, Patrons, Shrines, Mid Boss).
+        if (has(dn, "boss_tier1") || has(dn, "boss_tier_1") || has(dn, "barrack_boss") ||
+            has(mp, "boss_tier_01") || has(mp, "brazier_guardian") || has(mp, "boss_defense")) {
+            out_kind = "guardian";
+            out_priority = 1;
+            return true;
+        }
+        if (has(dn, "boss_tier2") || has(dn, "boss_tier_2") || has(mp, "boss_tier_02") ||
+            has(mp, "boss_tier2") || has(mp, "sun_walker")) {
+            out_kind = "walker";
+            out_priority = 1;
+            return true;
+        }
+        if (has(dn, "boss_tier3") || has(dn, "boss_tier_3") || has(dn, "patron") ||
+            has(mp, "patron_amber") || has(mp, "patron_sapphire") || has(mp, "core_amber") ||
+            has(mp, "core_sapphire") || has(mp, "end_core")) {
+            out_kind = "patron";
+            out_priority = 1;
+            return true;
+        }
+        if (has(dn, "destroyable_building") || has(dn, "shrine") || has(mp, "core_shrine") ||
+            has(mp, "effigy_")) {
+            out_kind = "shrine";
+            out_priority = 1;
+            return true;
+        }
+        if (has(dn, "boss_mid") || has(dn, "midboss") || has(mp, "midboss") ||
+            has(mp, "boss_temple")) {
+            out_kind = "mid_boss";
+            out_priority = 1;
+            return true;
+        }
+
+        // Priority 2: Combat NPCs, Neutrals, Sinner's Sacrifice, and Hero Deployables/Turrets.
+        if (has(dn, "trooper_neutral") || has(dn, "super_neutral") || has(dn, "neutral") ||
+            has(mp, "neutral_") || has(mp, "gargoyle") || has(mp, "slot_machine") ||
+            has(mp, "sinner")) {
+            out_kind = "neutral";
+            out_priority = 2;
+            return true;
+        }
+        if (has(dn, "trooper") || has(mp, "models/npc_units/troopers/") ||
+            has(mp, "zombietrooper") || has(mp, "medic_model")) {
+            out_kind = "trooper";
+            out_priority = 2;
+            return true;
+        }
+        if (has(dn, "turret") || has(dn, "deployable") || has(mp, "turret")) {
+            out_kind = "turret";
+            out_priority = 2;
+            return true;
+        }
+        if (has(mp, "models/npc/") || has(mp, "models/npc_units/")) {
+            out_kind = "npc";
+            out_priority = 2;
+            return true;
+        }
+
+        // Priority 3: Breakables, Pickups, Soul Urn, Runes, and Nearby Dynamic Map Props.
+        if (has(dn, "breakable") || has(dn, "crate") || has(dn, "pickup") || has(dn, "urn") ||
+            has(dn, "idol") || has(dn, "powerup") || has(mp, "props_gameplay/") ||
+            has(mp, "gold_crate") || has(mp, "crystal_crate") || has(mp, "models/items/")) {
+            out_kind = "breakable";
+            out_priority = 3;
+            return true;
+        }
+        if (has(dn, "prop_dynamic") || has(dn, "prop_physics") || has(dn, "citadel_") ||
+            has(mp, "models/props_") || has(mp, "models/clutter/") ||
+            has(mp, "models/furniture/") || has(mp, "models/vehicles/")) {
+            out_kind = "prop";
+            out_priority = 3;
+            return true;
+        }
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool parse_request_text(std::string_view text, ReplayLiftRequest& out) noexcept {
     try {
         ReplayLiftRequest parsed;
@@ -166,6 +287,15 @@ bool parse_request_text(std::string_view text, ReplayLiftRequest& out) noexcept 
             } else if (key == "selected_handle") {
                 parsed.selected_handle =
                     static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 10));
+            } else if (key == "include_scene_entities") {
+                parsed.include_scene_entities = (val != "0" && lower_copy(val) != "false");
+            } else if (key == "max_scene_entities") {
+                parsed.max_scene_entities =
+                    std::clamp(std::atoi(val.c_str()), 0, kMaxSceneEntities);
+            } else if (key == "scene_radius") {
+                const float r = std::strtof(val.c_str(), nullptr);
+                if (std::isfinite(r) && r > 0.0f)
+                    parsed.scene_radius = std::clamp(r, 256.0f, kMaxSceneRadius);
             } else if (key == "output_path") {
                 parsed.output_path = val;
             } else if (key == "offsets") {
@@ -320,6 +450,19 @@ void solve_track_poses(const rig::Skeleton& bind_skeleton, HeroTrack& track,
     }
 }
 
+void solve_scene_entity_poses(const rig::Skeleton& bind_skeleton, SceneEntityTrack& track,
+                              std::size_t cap, float min_deg) {
+    if (!track.has_skeleton || !rig::valid_skeleton(bind_skeleton))
+        return;
+    const auto classes = rig::classify(bind_skeleton);
+    const std::size_t n = std::min(track.frame_count, track.frames.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        track.frames[i].pose_bones = solve_frame_pose_overrides(
+            bind_skeleton, classes, track.bone_names, track.bone_source_indices,
+            track.frames[i], cap, min_deg);
+    }
+}
+
 std::string serialize_lift_json(const ReplayLiftCapture& capture) {
     std::string out;
     out.reserve(65536);
@@ -426,6 +569,63 @@ std::string serialize_lift_json(const ReplayLiftCapture& capture) {
                 append_json_vec3(out, ang, 2);
             }
             out += "}}";
+        }
+        out += "]}";
+    }
+    out += "],\"scene_entities\":[";
+    for (std::size_t si = 0; si < capture.scene_entities.size(); ++si) {
+        if (si > 0)
+            out.push_back(',');
+        const auto& ent = capture.scene_entities[si];
+        const std::size_t n = std::min(ent.frame_count, ent.frames.size());
+        out += "{\"handle\":";
+        out += std::to_string(ent.handle);
+        out += ",\"entity_index\":";
+        out += std::to_string(ent.entity_index);
+        out += ",\"kind\":";
+        append_json_string(out, ent.kind);
+        out += ",\"designer_name\":";
+        append_json_string(out, ent.designer_name);
+        out += ",\"model_path\":";
+        append_json_string(out, ent.model_path);
+        out += ",\"priority\":";
+        out += std::to_string(ent.priority);
+        out += ",\"has_skeleton\":";
+        out += ent.has_skeleton ? "true" : "false";
+        out += ",\"bone_count\":";
+        out += std::to_string(ent.bone_names.size());
+        out += ",\"sample_count\":";
+        out += std::to_string(n);
+        out += ",\"samples\":[";
+        for (std::size_t fi = 0; fi < n; ++fi) {
+            if (fi > 0)
+                out.push_back(',');
+            const auto& f = ent.frames[fi];
+            out += "{\"tick\":";
+            out += std::to_string(f.tick);
+            out += ",\"time_s\":";
+            append_json_double(out, f.time_s, 4);
+            out += ",\"origin\":";
+            append_json_vec3(out, f.origin, 3);
+            out += ",\"angles\":";
+            append_json_vec3(out, f.angles, 3);
+            if (!f.pose_bones.empty()) {
+                out += ",\"pose_bones\":{";
+                for (std::size_t bi = 0; bi < f.pose_bones.size(); ++bi) {
+                    if (bi > 0)
+                        out.push_back(',');
+                    char key_buf[16];
+                    std::snprintf(key_buf, sizeof(key_buf), "%08x", f.pose_bones[bi].key);
+                    append_json_string(out, key_buf);
+                    out.push_back(':');
+                    const float ang[3] = {f.pose_bones[bi].angles.pitch,
+                                          f.pose_bones[bi].angles.yaw,
+                                          f.pose_bones[bi].angles.roll};
+                    append_json_vec3(out, ang, 2);
+                }
+                out += "}";
+            }
+            out.push_back('}');
         }
         out += "]}";
     }

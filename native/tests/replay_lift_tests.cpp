@@ -170,6 +170,86 @@ bool test_raw_validation_and_pose_solving() {
         return false;
     if (!check(json.find("\"pose_bones\":{") != std::string::npos, "json pose_bones"))
         return false;
+    if (!check(json.find("\"scene_entities\":[") != std::string::npos, "json scene_entities"))
+        return false;
+    return true;
+}
+
+bool test_scene_entity_classification_and_serialization() {
+    std::string kind;
+    int prio = 0;
+
+    if (!check(classify_scene_entity("npc_boss_tier1",
+                                     "models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl",
+                                     kind, prio) &&
+                   kind == "guardian" && prio == 1,
+               "guardian classified priority 1"))
+        return false;
+    if (!check(classify_scene_entity("npc_boss_tier2",
+                                     "models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl",
+                                     kind, prio) &&
+                   kind == "walker" && prio == 1,
+               "walker classified priority 1"))
+        return false;
+    if (!check(classify_scene_entity("npc_boss_tier3",
+                                     "models/npc/patron_amber/patron_amber.vmdl", kind, prio) &&
+                   kind == "patron" && prio == 1,
+               "patron classified priority 1"))
+        return false;
+    if (!check(classify_scene_entity("npc_trooper",
+                                     "models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl",
+                                     kind, prio) &&
+                   kind == "trooper" && prio == 2,
+               "trooper classified priority 2"))
+        return false;
+    if (!check(classify_scene_entity("citadel_breakable_prop",
+                                     "models/props_gameplay/gold_crate.vmdl", kind, prio) &&
+                   kind == "breakable" && prio == 3,
+               "breakable crate classified priority 3"))
+        return false;
+    if (!check(!classify_scene_entity("player", "models/heroes_wip/abrams/abrams.vmdl", kind, prio),
+               "player pawn rejected from scene_entities"))
+        return false;
+    if (!check(!classify_scene_entity("prop_dynamic", "models/dev/skybox.vmdl", kind, prio),
+               "skybox helper rejected"))
+        return false;
+
+    ReplayLiftRequest req;
+    const std::string txt =
+        "id=555\nstart_tick=10\nend_tick=90\ninclude_scene_entities=1\n"
+        "max_scene_entities=18\nscene_radius=3200\noutput_path=C:/tmp/out.dlylift\n";
+    if (!check(parse_request_text(txt, req) && req.include_scene_entities &&
+                   req.max_scene_entities == 18 && std::fabs(req.scene_radius - 3200.0f) < 1.0f,
+               "scene entity request fields parsed"))
+        return false;
+
+    ReplayLiftCapture cap;
+    cap.request = req;
+    SceneEntityTrack guard;
+    guard.handle = 301;
+    guard.entity_index = 301;
+    guard.kind = "guardian";
+    guard.designer_name = "npc_boss_tier1";
+    guard.model_path = "models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl";
+    guard.priority = 1;
+    guard.has_skeleton = true;
+    HeroBoneFrame f;
+    f.tick = 10;
+    f.time_s = 1.0;
+    f.origin[0] = 400.0f;
+    f.origin[1] = 200.0f;
+    f.origin[2] = 384.0f;
+    f.angles[1] = 180.0f;
+    guard.frames.push_back(f);
+    guard.frame_count = 1;
+    cap.scene_entities.push_back(std::move(guard));
+
+    const std::string json = serialize_lift_json(cap);
+    if (!check(json.find("\"kind\":\"guardian\"") != std::string::npos, "guardian serialized"))
+        return false;
+    if (!check(json.find("\"designer_name\":\"npc_boss_tier1\"") != std::string::npos,
+               "designer_name serialized"))
+        return false;
     return true;
 }
 
@@ -179,6 +259,8 @@ int main() {
     if (!test_request_parsing())
         return 1;
     if (!test_raw_validation_and_pose_solving())
+        return 1;
+    if (!test_scene_entity_classification_and_serialization())
         return 1;
     std::printf("replay_lift_tests: OK\n");
     return 0;
