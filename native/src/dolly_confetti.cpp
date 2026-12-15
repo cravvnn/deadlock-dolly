@@ -753,6 +753,21 @@ struct Counts {
 std::mutex mutex;
 std::uintptr_t client{}, manager_offset{}, create_offset{}, control_offset{};
 std::uintptr_t transform_offset{}, destroy_offset{}, release_offset{};
+
+struct PausedSimOffsets {
+    bool ready{};
+    std::uintptr_t client_size{};
+    std::uintptr_t particles_base{};
+    std::uintptr_t particles_size{};
+    std::uint32_t count_off{};
+    std::uint32_t base_off{};
+    std::uint8_t handle_off{};
+    std::uint8_t effect_off{};
+    std::uint8_t coll_off{0x20};
+    std::uintptr_t verified_effect_vtable{};
+    std::uintptr_t verified_coll_vtable{};
+};
+PausedSimOffsets paused_sim{};
 std::array<int, 6> particles{-1, -1, -1, -1, -1, -1};
 bool active{}, despawn{}, have_time{};
 float height{250.0f};
@@ -795,6 +810,148 @@ bool matches(std::uintptr_t address, const std::array<unsigned char, N>& expecte
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
                              actual.data(), N, &read) &&
            read == N && actual == expected;
+}
+template <typename T>
+bool readMem(std::uintptr_t address, T& out) noexcept {
+    SIZE_T read{};
+    return address != 0 &&
+           ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), &out,
+                             sizeof(T), &read) &&
+           read == sizeof(T);
+}
+std::uintptr_t moduleImageSize(std::uintptr_t base) noexcept {
+    if (!base)
+        return 0;
+    IMAGE_DOS_HEADER dos{};
+    if (!readMem(base, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 ||
+        dos.e_lfanew > 0x4000)
+        return 0;
+    IMAGE_NT_HEADERS64 nt{};
+    if (!readMem(base + static_cast<std::uintptr_t>(dos.e_lfanew), nt) ||
+        nt.Signature != IMAGE_NT_SIGNATURE)
+        return 0;
+    return static_cast<std::uintptr_t>(nt.OptionalHeader.SizeOfImage);
+}
+bool inRange(std::uintptr_t addr, std::uintptr_t base, std::uintptr_t size) noexcept {
+    return base != 0 && size != 0 && addr >= base && addr < base + size;
+}
+void resolvePausedSimLocked() noexcept {
+    paused_sim = PausedSimOffsets{};
+    const std::uintptr_t csize = moduleImageSize(client);
+    if (!csize)
+        return;
+    // Walk SetParticleControl -> SetControlPoint -> InnerSetControlPoint to
+    // extract CGameParticleManager's active-particle vector and entry layout
+    // without maintaining a separate per-build table.
+    std::array<unsigned char, 72> ctrl{};
+    if (!readMem(client + control_offset, ctrl) || ctrl[0x3a] != 0xe8)
+        return;
+    std::int32_t disp1 = 0;
+    std::memcpy(&disp1, ctrl.data() + 0x3b, sizeof(disp1));
+    const std::uintptr_t set_cp =
+        static_cast<std::uintptr_t>(static_cast<std::intptr_t>(client + control_offset + 0x3f) +
+                                    disp1);
+    if (!inRange(set_cp, client, csize))
+        return;
+    std::array<unsigned char, 96> cp_fn{};
+    if (!readMem(set_cp, cp_fn))
+        return;
+    constexpr std::array<unsigned char, 6> kInnerCallPat{0x8b, 0xd3, 0x48, 0x8b, 0xce, 0xe8};
+    std::size_t call_pos = cp_fn.size();
+    for (std::size_t i = 0; i + kInnerCallPat.size() + 4 <= cp_fn.size(); ++i) {
+        if (std::memcmp(cp_fn.data() + i, kInnerCallPat.data(), kInnerCallPat.size()) == 0) {
+            call_pos = i + 5;
+            break;
+        }
+    }
+    if (call_pos >= cp_fn.size())
+        return;
+    std::int32_t disp2 = 0;
+    std::memcpy(&disp2, cp_fn.data() + call_pos + 1, sizeof(disp2));
+    const std::uintptr_t inner =
+        static_cast<std::uintptr_t>(static_cast<std::intptr_t>(set_cp + call_pos + 5) + disp2);
+    if (!inRange(inner, client, csize))
+        return;
+    std::array<unsigned char, 144> body{};
+    if (!readMem(inner, body))
+        return;
+    auto find_seq = [&](const unsigned char* pat, std::size_t len, std::size_t extra) -> std::size_t {
+        for (std::size_t i = 0; i + len + extra <= body.size(); ++i)
+            if (std::memcmp(body.data() + i, pat, len) == 0)
+                return i;
+        return body.size();
+    };
+    const unsigned char pat_cnt[3]{0x48, 0x63, 0x87};
+    const unsigned char pat_bas[3]{0x48, 0x8b, 0x9f};
+    const unsigned char pat_hdl[5]{0x49, 0x8b, 0x00, 0x39, 0x50};
+    const unsigned char pat_eff[3]{0x48, 0x8b, 0x43};
+    const std::size_t p_cnt = find_seq(pat_cnt, 3, 4);
+    const std::size_t p_bas = find_seq(pat_bas, 3, 4);
+    const std::size_t p_hdl = find_seq(pat_hdl, 5, 1);
+    const std::size_t p_eff = find_seq(pat_eff, 3, 1);
+    if (p_cnt >= body.size() || p_bas >= body.size() || p_hdl >= body.size() ||
+        p_eff >= body.size() || !(p_cnt < p_bas && p_bas < p_hdl && p_hdl < p_eff))
+        return;
+    std::uint32_t count_off = 0, base_off = 0;
+    std::memcpy(&count_off, body.data() + p_cnt + 3, sizeof(count_off));
+    std::memcpy(&base_off, body.data() + p_bas + 3, sizeof(base_off));
+    if (count_off == 0 || count_off > 0x400 || base_off != count_off + 8)
+        return;
+    paused_sim.client_size = csize;
+    paused_sim.count_off = count_off;
+    paused_sim.base_off = base_off;
+    paused_sim.handle_off = body[p_hdl + 5];
+    paused_sim.effect_off = body[p_eff + 3];
+    if (HMODULE pmod = GetModuleHandleW(L"particles.dll")) {
+        paused_sim.particles_base = reinterpret_cast<std::uintptr_t>(pmod);
+        paused_sim.particles_size = moduleImageSize(paused_sim.particles_base);
+    }
+    paused_sim.ready = true;
+}
+bool verifyPausedVtablesLocked(std::uintptr_t effect_vt, std::uintptr_t coll_vt) noexcept {
+    if (!paused_sim.particles_base || !paused_sim.particles_size) {
+        if (HMODULE pmod = GetModuleHandleW(L"particles.dll")) {
+            paused_sim.particles_base = reinterpret_cast<std::uintptr_t>(pmod);
+            paused_sim.particles_size = moduleImageSize(paused_sim.particles_base);
+        }
+    }
+    if (!inRange(effect_vt, client, paused_sim.client_size) ||
+        !inRange(coll_vt, paused_sim.particles_base, paused_sim.particles_size))
+        return false;
+    if (effect_vt == paused_sim.verified_effect_vtable &&
+        coll_vt == paused_sim.verified_coll_vtable)
+        return true;
+    std::uintptr_t eff_sim{}, coll_sim{}, coll_setflag{}, coll_needs{}, coll_clear{}, coll_upd{};
+    if (!readMem(effect_vt + 0x10, eff_sim) || !readMem(coll_vt + 0x108, coll_sim) ||
+        !readMem(coll_vt + 0x360, coll_setflag) || !readMem(coll_vt + 0x298, coll_needs) ||
+        !readMem(coll_vt + 0x290, coll_clear) || !readMem(coll_vt + 0x200, coll_upd))
+        return false;
+    if (!inRange(eff_sim, client, paused_sim.client_size) ||
+        !inRange(coll_sim, paused_sim.particles_base, paused_sim.particles_size) ||
+        !inRange(coll_setflag, paused_sim.particles_base, paused_sim.particles_size) ||
+        !inRange(coll_needs, paused_sim.particles_base, paused_sim.particles_size) ||
+        !inRange(coll_clear, paused_sim.particles_base, paused_sim.particles_size) ||
+        !inRange(coll_upd, paused_sim.particles_base, paused_sim.particles_size))
+        return false;
+    constexpr std::array<unsigned char, 6> kEffSimPrefix{0x40, 0x53, 0x48, 0x83, 0xec, 0x30};
+    constexpr std::array<unsigned char, 10> kCollSimPrefix{0x40, 0x53, 0x48, 0x83, 0xec,
+                                                           0x20, 0x48, 0x8b, 0xd9, 0xe8};
+    constexpr std::array<unsigned char, 12> kCollSetFlagPrefix{
+        0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x09, 0x91};
+    constexpr std::array<unsigned char, 3> kCollFlagBitPrefix{0x0f, 0xb6, 0x81};
+    constexpr std::array<unsigned char, 7> kCollUpdPrefix{0x48, 0x89, 0x7c, 0x24, 0x20, 0x41, 0x56};
+    if (!matches(eff_sim, kEffSimPrefix) || !matches(coll_sim, kCollSimPrefix) ||
+        !matches(coll_setflag, kCollSetFlagPrefix) || !matches(coll_needs, kCollFlagBitPrefix) ||
+        !matches(coll_clear, kCollFlagBitPrefix) || !matches(coll_upd, kCollUpdPrefix))
+        return false;
+    // Confirm m_pParticles offset in CNewParticleEffect::Simulate prologue.
+    std::array<unsigned char, 24> eff_head{};
+    if (!readMem(eff_sim, eff_head) || eff_head[14] != 0x48 || eff_head[15] != 0x8b ||
+        eff_head[16] != 0x49 || eff_head[17] != paused_sim.coll_off)
+        return false;
+    paused_sim.verified_effect_vtable = effect_vt;
+    paused_sim.verified_coll_vtable = coll_vt;
+    return true;
 }
 bool matches(const BuildOffsets& build) {
     return matches(client + build.manager, build.manager_bytes) &&
@@ -934,10 +1091,12 @@ bool initialize(std::uintptr_t client_base) noexcept {
         transform_offset = build.transform;
         destroy_offset = build.destroy;
         release_offset = build.release;
+        resolvePausedSimLocked();
         setStateLocked(State::ready);
         return true;
     }
     client = 0;
+    paused_sim = PausedSimOffsets{};
     setStateLocked(State::unavailable);
     return false;
 }
@@ -1068,6 +1227,76 @@ void api_destroy_and_release(int handle, bool immediate) noexcept {
         return;
     reinterpret_cast<Destroy>(client + destroy_offset)(nullptr, handle, immediate);
     reinterpret_cast<Release>(client + release_offset)(nullptr, handle);
+}
+bool api_paused_simulate_available() noexcept {
+    std::scoped_lock lock(mutex);
+    return client != 0 && paused_sim.ready;
+}
+bool api_simulate_paused(int handle, float dt) noexcept {
+    std::scoped_lock lock(mutex);
+    if (!client || !paused_sim.ready || handle < 0 || !std::isfinite(dt) || dt <= 0.0f)
+        return false;
+    void* mgr = manager();
+    if (!mgr)
+        return false;
+    const auto mgr_addr = reinterpret_cast<std::uintptr_t>(mgr);
+    std::int32_t count = 0;
+    std::uintptr_t base = 0;
+    if (!readMem(mgr_addr + paused_sim.count_off, count) || count <= 0 || count > 65536 ||
+        !readMem(mgr_addr + paused_sim.base_off, base) || !base)
+        return false;
+    std::uintptr_t effect_addr = 0;
+    for (std::int32_t i = 0; i < count; ++i) {
+        std::uintptr_t entry = 0;
+        if (!readMem(base + static_cast<std::uintptr_t>(i) * sizeof(void*), entry) || !entry)
+            continue;
+        std::int32_t entry_handle = -1;
+        if (!readMem(entry + paused_sim.handle_off, entry_handle) || entry_handle != handle)
+            continue;
+        if (!readMem(entry + paused_sim.effect_off, effect_addr))
+            return false;
+        break;
+    }
+    if (!effect_addr)
+        return false;
+    std::uint8_t flags30 = 0, flags31 = 0;
+    std::uintptr_t eff_vt = 0, coll_addr = 0, coll_vt = 0;
+    if (!readMem(effect_addr, eff_vt) || !readMem(effect_addr + 0x30, flags30) ||
+        !readMem(effect_addr + 0x31, flags31) ||
+        !readMem(effect_addr + paused_sim.coll_off, coll_addr) || !coll_addr ||
+        !readMem(coll_addr, coll_vt))
+        return false;
+    // Skip unallocated, pending-removal, or still-async-creating effects.
+    if (!(flags30 & 0x20) || (flags30 & 0x02) || (flags31 & 0x20))
+        return false;
+    if (!verifyPausedVtablesLocked(eff_vt, coll_vt))
+        return false;
+    const float step = std::clamp(dt, 1.0f / 240.0f, 0.05f);
+    auto* eff_bytes = reinterpret_cast<std::uint8_t*>(effect_addr);
+    // Mark simulate-during-pause (m_bShouldSimulateDuringGamePaused) and BBox
+    // dirty (m_bNeedsBBoxUpdate) so Source 2 updates bounds and draw lists.
+    eff_bytes[0x31] |= 0x08;
+    eff_bytes[0x30] |= 0x04;
+    using SetFlagFn = void(__fastcall*)(void*, std::uint32_t);
+    using EffSimFn = void(__fastcall*)(void*, float);
+    using NeedsUpdFn = bool(__fastcall*)(void*);
+    using ClearUpdFn = void(__fastcall*)(void*, bool);
+    using CollSimFn = void(__fastcall*)(void*, float);
+    void* eff_ptr = reinterpret_cast<void*>(effect_addr);
+    void* coll_ptr = reinterpret_cast<void*>(coll_addr);
+    auto* eff_v = reinterpret_cast<std::uintptr_t*>(eff_vt);
+    auto* coll_v = reinterpret_cast<std::uintptr_t*>(coll_vt);
+    // ALWAYS_SIMULATE (0x20) | SIMULATE_DURING_GAME_PAUSED (0x80) recursively.
+    reinterpret_cast<SetFlagFn>(coll_v[0x360 / 8])(coll_ptr, 0x20u | 0x80u);
+    reinterpret_cast<EffSimFn>(eff_v[0x10 / 8])(eff_ptr, step);
+    if (reinterpret_cast<NeedsUpdFn>(coll_v[0x298 / 8])(coll_ptr)) {
+        reinterpret_cast<ClearUpdFn>(coll_v[0x290 / 8])(coll_ptr, false);
+        reinterpret_cast<ClearUpdFn>(coll_v[0x200 / 8])(coll_ptr, false);
+    }
+    reinterpret_cast<CollSimFn>(coll_v[0x108 / 8])(coll_ptr, step);
+    // Clear m_bIsFirstFrame once the effect has stepped.
+    eff_bytes[0x30] &= static_cast<std::uint8_t>(~0x08u);
+    return true;
 }
 Diagnostics diagnostics() noexcept {
     std::scoped_lock lock(mutex);

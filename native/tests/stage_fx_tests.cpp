@@ -387,6 +387,11 @@ struct Recorder final : Backend {
         soft_releases.push_back(handle);
         log.push_back("release " + std::to_string(handle));
     }
+    void simulate_paused(int handle, float dt) noexcept override {
+        char text[64];
+        std::snprintf(text, sizeof(text), "sim %d %.4f", handle, double(dt));
+        log.push_back(text);
+    }
     std::size_t count(const std::string& prefix) const {
         std::size_t n = 0;
         for (const auto& line : log)
@@ -907,6 +912,57 @@ void test_multicp_reconciler_dispatch() {
     reconciler.stop_all(backend);
 }
 
+void test_paused_replay_fx_simulation() {
+    // 1. PreviewController steps live preview handles only when the game clock
+    // is paused with positive finite wall_dt (paused Replay mode), and never
+    // double-steps when the game clock is running (Stage or playing Replay).
+    Recorder backend;
+    PreviewController preview;
+    PreviewRequest req{};
+    req.active = true;
+    req.origin[0] = 10.0f;
+    std::snprintf(req.path, sizeof(req.path), "particles/world/fire/fire_large.vpcf");
+
+    preview.frame(backend, req, false, 0.016f);
+    require(preview.has_live_handle() && backend.count("sim ") == 0 &&
+                preview.diagnostics().paused_steps == 0,
+            "running game clock must not double-step preview handle");
+
+    preview.frame(backend, req, true, 0.016f);
+    preview.frame(backend, req, true, 0.016f);
+    require(backend.count("sim 10 0.0160") == 2 && preview.diagnostics().paused_steps == 2,
+            "paused replay steps live preview handle each frame");
+
+    preview.frame(backend, req, true, 0.0f);
+    preview.frame(backend, req, true, NAN);
+    require(backend.count("sim ") == 2, "zero or non-finite dt does not step preview");
+
+    PreviewRequest off{};
+    preview.frame(backend, off, true, 0.016f);
+    require(!preview.has_live_handle() && backend.count("sim ") == 2,
+            "cleared preview does not step");
+
+    // 2. Reconciler steps active timeline cues when Anim Play / scrub runs
+    // during a paused replay, and stops stepping once the replay resumes.
+    backend.log.clear();
+    Cue c = cue(5, "particles/abilities/dynamo/dynamo_singularity.vpcf", 1.0f, 3.0f);
+    const Config cfg = config_of({c});
+    bool present = true;
+    Reconciler rec;
+
+    rec.frame(backend, &cfg, 1.5, true, false, place, &present, nullptr, nullptr, nullptr, nullptr,
+              true, 0.016f);
+    require(backend.count("sim 11 0.0160") == 1 && rec.diagnostics().paused_steps == 1,
+            "paused replay Anim playback steps active cue handle");
+
+    rec.frame(backend, &cfg, 1.6, true, false, place, &present, nullptr, nullptr, nullptr, nullptr,
+              false, 0.016f);
+    require(backend.count("sim ") == 1 && rec.diagnostics().paused_steps == 1,
+            "unpaused replay hands simulation back to Source 2 clock");
+
+    rec.stop_all(backend);
+}
+
 }  // namespace
 
 int main() {
@@ -922,6 +978,7 @@ int main() {
         test_preview_lifecycle();
         test_multicp_wire_and_eval();
         test_multicp_reconciler_dispatch();
+        test_paused_replay_fx_simulation();
     } catch (const std::exception& error) {
         std::cerr << "stage_fx_tests: " << error.what() << "\n";
         return 1;

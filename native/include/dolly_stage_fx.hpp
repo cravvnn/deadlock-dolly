@@ -379,6 +379,9 @@ struct Backend {
     // Soft stop at a cue's natural end: stop emission so live particles fade
     // out cleanly (defaults to immediate release for test backends).
     virtual void release_soft(int handle) noexcept { release(handle); }
+    // Advance one live particle handle by `dt` seconds when a paused replay
+    // freezes Source 2's game clock (gpGlobals->frametime == 0).
+    virtual void simulate_paused(int /*handle*/, float /*dt*/) noexcept {}
 };
 // Where one live cue sits at `t` (world origin and angles); false while its
 // target is missing, which holds the effect where it was (or delays a spawn).
@@ -398,6 +401,7 @@ struct Diagnostics {
     std::uint32_t stops = 0;
     std::uint32_t rewinds = 0;
     std::uint32_t frames = 0;
+    std::uint32_t paused_steps = 0;
 };
 
 class Reconciler {
@@ -410,11 +414,14 @@ public:
     // every effect fixed size) gives each path's size spec: a resizable
     // effect gets its size control point every frame, and a size change
     // restarts it so a burst is reborn at the new size; a fixed-size effect
-    // never has a control point written.
+    // never has a control point written. When `paused_game_clock` is true
+    // (paused Replay mode while Anim Play or scrub drives cues), each live
+    // handle is advanced by `wall_dt` via `backend.simulate_paused`.
     void frame(Backend& backend, const Config* config, double t, bool active, bool seeking,
                Resolve resolve, void* context, SpecLookup lookup = nullptr,
                void* lookup_context = nullptr, const CpConfig* cp_config = nullptr,
-               ResolveTarget resolve_target = nullptr) noexcept;
+               ResolveTarget resolve_target = nullptr, bool paused_game_clock = false,
+               float wall_dt = 0.0f) noexcept;
     // Release every owned handle (cue exit, teardown, disconnect).
     void stop_all(Backend& backend) noexcept;
     Diagnostics diagnostics() const noexcept;
@@ -453,6 +460,7 @@ struct PreviewDiagnostics {
     std::uint32_t switches = 0;
     std::uint32_t stops = 0;
     std::uint32_t failures = 0;
+    std::uint32_t paused_steps = 0;
 };
 
 class PreviewController {
@@ -461,7 +469,10 @@ public:
     // Inactive, invalid or non-finite requests immediately destroy any live
     // handle. Switching paths destroys the old handle before spawning the new
     // one. A missing or changed particle manager forgets stale handles safely.
-    void frame(Backend& backend, const PreviewRequest& request) noexcept;
+    // When `paused_game_clock` is true (paused Replay mode), steps the preview
+    // handle by `wall_dt` so Browse FX hover and cue-menu previews animate live.
+    void frame(Backend& backend, const PreviewRequest& request,
+               bool paused_game_clock = false, float wall_dt = 0.0f) noexcept;
     // Immediately destroy any live preview handle (hover exit, tab change,
     // panel close, session teardown).
     void clear(Backend& backend) noexcept;
@@ -489,8 +500,12 @@ private:
 namespace dolly::stage_fx_runtime {
 // `clock_time` is the Anim timeline clock (a playing shot's phase, the dock's
 // Play or scrub); `active` while it moves or scrubs; `seeking` while a replay
-// seek is in flight.
-void on_frame(double clock_time, bool active, bool seeking) noexcept;
+// seek is in flight; `paused_game_clock` while a paused replay freezes Source 2's
+// simulation delta (`wall_dt` advances previews and paused Anim FX playback).
+void on_frame(double clock_time, bool active, bool seeking,
+              bool paused_game_clock = false, double wall_dt = 0.0) noexcept;
+// Whether live particle simulation during paused replays is available on this build.
+bool paused_preview_available() noexcept;
 // Release every owned effect (a disconnect, a session end). Safe from any
 // thread: the engine calls run on the next rendered frame.
 void disable() noexcept;

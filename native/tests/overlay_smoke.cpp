@@ -1541,6 +1541,7 @@ stage_fx::PreviewDiagnostics preview_diagnostics() noexcept {
     diag.active = preview_stub.active;
     return diag;
 }
+bool paused_preview_available() noexcept { return true; }
 } // namespace dolly::stage_fx_runtime
 
 namespace dolly {

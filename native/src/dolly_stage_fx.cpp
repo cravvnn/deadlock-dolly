@@ -598,7 +598,8 @@ Diagnostics Reconciler::diagnostics() const noexcept {
 void Reconciler::frame(Backend& backend, const Config* config, double t, bool active,
                        bool seeking, Resolve resolve, void* context, SpecLookup lookup,
                        void* lookup_context, const CpConfig* cp_config,
-                       ResolveTarget resolve_target) noexcept {
+                       ResolveTarget resolve_target, bool paused_game_clock,
+                       float wall_dt) noexcept {
     ++counts_.frames;
     const std::uintptr_t token = backend.manager_token();
     if (!token) {
@@ -733,6 +734,10 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         // explicitly overridden by a DLYFX002 track on that same CP index).
         if (sized && slot->sized && !(cp_override_mask & (1u << specs[i].cp_index)))
             backend.control(slot->handle, specs[i].cp_index, size);
+        if (paused_game_clock && std::isfinite(wall_dt) && wall_dt > 0.0f) {
+            backend.simulate_paused(slot->handle, wall_dt);
+            ++counts_.paused_steps;
+        }
     }
     counts_.active_count = std::uint32_t(live_handles());
 }
@@ -769,7 +774,8 @@ PreviewDiagnostics PreviewController::diagnostics() const noexcept {
     return result;
 }
 
-void PreviewController::frame(Backend& backend, const PreviewRequest& request) noexcept {
+void PreviewController::frame(Backend& backend, const PreviewRequest& request,
+                              bool paused_game_clock, float wall_dt) noexcept {
     const std::uintptr_t token = backend.manager_token();
     if (!token) {
         forget();
@@ -810,8 +816,13 @@ void PreviewController::frame(Backend& backend, const PreviewRequest& request) n
             ++counts_.switches;
     }
 
-    if (handle_ >= 0)
+    if (handle_ >= 0) {
         backend.transform(handle_, request.origin, request.angles);
+        if (paused_game_clock && std::isfinite(wall_dt) && wall_dt > 0.0f) {
+            backend.simulate_paused(handle_, wall_dt);
+            ++counts_.paused_steps;
+        }
+    }
 }
 
 }  // namespace dolly::stage_fx

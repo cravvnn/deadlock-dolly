@@ -7,6 +7,7 @@
 // clock. Only snapshot atomics and the short rig-info mutex are touched here.
 #include "dolly_stage_fx.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -34,6 +35,9 @@ struct ParticleBackend final : stage_fx::Backend {
     void release(int handle) noexcept override { confetti::api_destroy_and_release(handle, true); }
     void release_soft(int handle) noexcept override {
         confetti::api_destroy_and_release(handle, false);
+    }
+    void simulate_paused(int handle, float dt) noexcept override {
+        confetti::api_simulate_paused(handle, dt);
     }
 };
 
@@ -233,7 +237,8 @@ stage_fx::SpecState size_spec(const char* path, stage_fx::SizeSpec& out) noexcep
     return stage_fx::SpecState::Failed;
 }
 
-void on_frame(double clock_time, bool active, bool seeking) noexcept {
+void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clock,
+              double wall_dt) noexcept {
     std::scoped_lock lock(gMutex);
     if (gStopRequested.exchange(false, std::memory_order_acq_rel)) {
         gReconciler.stop_all(gBackend);
@@ -244,13 +249,17 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept {
         }
         publish_targets(nullptr, nullptr);
     }
+    const float paused_dt =
+        paused_game_clock && std::isfinite(wall_dt) && wall_dt > 0.0
+            ? float(std::clamp(wall_dt, 1.0 / 240.0, 0.05))
+            : 0.0f;
     stage_fx::PreviewRequest preview{};
     {
         std::scoped_lock plock(gPreviewMutex);
         preview = gPreviewRequest;
     }
     if (confetti::api_available()) {
-        gPreview.frame(gBackend, preview);
+        gPreview.frame(gBackend, preview, paused_game_clock, paused_dt);
     } else if (gPreview.has_live_handle()) {
         gPreview.clear(gBackend);
     }
@@ -281,7 +290,12 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept {
     }
     gReconciler.frame(gBackend, play, std::isfinite(clock_time) ? clock_time : 0.0,
                       active && std::isfinite(clock_time), seeking, resolve, &context,
-                      lookup_spec, nullptr, fx_cp.get(), resolve_cp_target);
+                      lookup_spec, nullptr, fx_cp.get(), resolve_cp_target,
+                      paused_game_clock, paused_dt);
+}
+
+bool paused_preview_available() noexcept {
+    return confetti::api_paused_simulate_available();
 }
 
 void disable() noexcept {

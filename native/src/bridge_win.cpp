@@ -1864,13 +1864,21 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     // Stage FX cues follow the clock that tick just advanced, on the same
     // thread as the classic camera particles.
     struct TickSandbox {
+        bool paused_replay = false;
+        double wall_dt = 0.0;
         ~TickSandbox() {
             scene_sandbox_runtime::tick_on_game_thread();
             const auto clock = scene_sandbox_runtime::anim_clock();
+            // While paused in Replay mode, Source 2 holds gpGlobals->frametime
+            // at zero; step Dolly's FX preview and Anim-driven cues on wall_dt
+            // unless a replay take/playback is actively moving the game clock.
+            const bool step_paused = paused_replay && !clock.replay && !clock.shot;
             stage_fx_runtime::on_frame(
                 clock.time,
                 clock.active && clock.fx_active,
-                gDemoSeeking.load(std::memory_order_relaxed));
+                gDemoSeeking.load(std::memory_order_relaxed),
+                step_paused,
+                wall_dt);
         }
     } tick_sandbox;
     gWeatherClockPublished = false;
@@ -1959,6 +1967,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     status.max_frame_interval_ms = largest_interval;
     double real_delta = last_real ? std::max(0.0, now - last_real) : 0;
     last_real = now;
+    tick_sandbox.wall_dt = real_delta;
     float original_xyz[3]{}, original_angles[3]{}, original_fov = 0, original_aspect = 0;
     unsigned char flags = 0;
     int width = 0, height = 0;
@@ -1994,6 +2003,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     sample_replay_lift_view(demo, demo_ok, stage_command, original_xyz, original_angles,
                             original_fov);
     status.paused = demo.paused;
+    tick_sandbox.paused_replay =
+        !stage_session && demo_ok && demo.playing && demo.paused && !demo.seeking;
     status.engine_time = demo.time;
     std::snprintf(status.demo_name, sizeof(status.demo_name), "%s", demo.name);
     // Echo the Stage identity while it holds, so the controller's session check

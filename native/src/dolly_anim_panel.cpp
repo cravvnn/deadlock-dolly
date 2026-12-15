@@ -8266,7 +8266,13 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
         k::EndRow();
         char where[200];
         const char* target = chosen ? (chosen->name[0] ? chosen->name : "the selection") : nullptr;
-        if (target)
+        const bool paused_fallback =
+            !state.stage && state.paused && !stage_fx_runtime::paused_preview_available();
+        if (paused_fallback)
+            std::snprintf(where, sizeof(where),
+                          "%zu effects \xC2\xB7 adds at %.2f s \xC2\xB7 unpause replay to preview FX",
+                          b.rows.size(), at_time);
+        else if (target)
             std::snprintf(where, sizeof(where),
                           "%zu effects \xC2\xB7 adds at %.2f s on %s (Shift+click to stack)",
                           b.rows.size(), at_time, target);

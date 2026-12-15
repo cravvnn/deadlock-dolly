@@ -64,5 +64,11 @@ void api_set_transform(int handle, const Camera::Vec3& origin,
 // Destroy (`immediate` false lets live particles fade out / play their endcap)
 // then release `handle`.
 void api_destroy_and_release(int handle, bool immediate = true) noexcept;
+// Whether paused-replay single-handle simulation resolved cleanly on this build.
+bool api_paused_simulate_available() noexcept;
+// Advance one live particle handle by `dt` seconds on the admitted game thread
+// while a paused replay holds gpGlobals->frametime at zero. Returns true only
+// when the handle was found and stepped through fingerprinted vtable entries.
+bool api_simulate_paused(int handle, float dt) noexcept;
 
 } // namespace dolly::confetti
