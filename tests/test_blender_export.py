@@ -964,7 +964,10 @@ print("OK_INVARIANTS")
         """Spawned DollyHeroes and DollyProps cast real shadows onto BakedSH2 floors in EEVEE & Cycles."""
         import subprocess
 
-        exe, ver = blender_export.find_blender()
+        try:
+            exe, ver = blender_export.find_blender()
+        except FileNotFoundError as exc:
+            self.skipTest(str(exc))
         if exe is None:
             self.skipTest("Blender not installed locally")
         if ver and ver < (4, 2, 0):
@@ -1136,7 +1139,10 @@ print("OK_ACTOR_SHADOWS")
         """Clean-room hero auto-rigger builds zero-drift IK/FK, Foot Roll, Finger Curl, Eye Look-At, and N-panel UI."""
         import subprocess
 
-        exe, ver = blender_export.find_blender()
+        try:
+            exe, ver = blender_export.find_blender()
+        except FileNotFoundError as exc:
+            self.skipTest(str(exc))
         if exe is None:
             self.skipTest("Blender not installed locally")
         if ver and ver < (4, 2, 0):
