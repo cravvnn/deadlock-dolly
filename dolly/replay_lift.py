@@ -130,8 +130,8 @@ def write_lift_request(
     filter_mode: str | int = "near_camera",
     selected_handle: int = 0,
     include_scene_entities: bool = True,
-    max_scene_entities: int = DEFAULT_MAX_SCENE_ENTITIES,
-    scene_radius: float = DEFAULT_SCENE_RADIUS,
+    max_scene_entities: int | None = DEFAULT_MAX_SCENE_ENTITIES,
+    scene_radius: float | None = DEFAULT_SCENE_RADIUS,
     output_path: str | Path | None = None,
     cache_dir: str | Path | None = None,
     offsets: Mapping[str, int] | None = None,
@@ -148,8 +148,17 @@ def write_lift_request(
     hz = max(MIN_SAMPLE_HZ, min(MAX_SAMPLE_HZ, int(sample_hz)))
     heroes_cap = max(1, min(MAX_HEROES, int(max_heroes)))
     samples_cap = max(1, min(MAX_SAMPLES, int(max_samples)))
-    scene_cap = max(0, min(MAX_SCENE_ENTITIES, int(max_scene_entities)))
-    radius_u = max(256.0, min(8000.0, float(scene_radius or DEFAULT_SCENE_RADIUS)))
+    scene_cap = max(
+        0,
+        min(
+            MAX_SCENE_ENTITIES,
+            int(DEFAULT_MAX_SCENE_ENTITIES if max_scene_entities is None else max_scene_entities),
+        ),
+    )
+    radius_u = max(
+        256.0,
+        min(8000.0, float(DEFAULT_SCENE_RADIUS if scene_radius is None else scene_radius)),
+    )
 
     lines = [
         f"id={req_id}",
@@ -616,7 +625,17 @@ def build_stage_project_from_lift(
     # Select nearby Guardians, Walkers, Patrons, Shrines, Troopers, Neutrals, breakables, and props
     # around the kept heroes AND camera (fitting strictly inside MAX_OBJECTS after heroes).
     kept_scene: list[Mapping[str, Any]] = []
-    if include_scene_entities and max_scene_entities > 0:
+    eff_max_scene = (
+        DEFAULT_MAX_SCENE_ENTITIES
+        if max_scene_entities is None
+        else int(max_scene_entities)
+    )
+    eff_scene_radius = (
+        DEFAULT_SCENE_RADIUS
+        if scene_radius is None
+        else float(scene_radius)
+    )
+    if include_scene_entities and eff_max_scene > 0:
         raw_scene = payload.get("scene_entities") if isinstance(payload.get("scene_entities"), list) else []
         if raw_scene:
             ref_pts = [cam_pos] + [
@@ -627,8 +646,8 @@ def build_stage_project_from_lift(
             kept_scene = filter_lifted_scene_entities(
                 raw_scene,
                 ref_pts,
-                max_entities=min(int(max_scene_entities), room),
-                near_radius=scene_radius,
+                max_entities=min(eff_max_scene, room),
+                near_radius=eff_scene_radius,
             )
 
     # Compute global start time t0 across kept heroes.
