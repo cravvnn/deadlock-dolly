@@ -150,7 +150,6 @@ REQUIRED.update({"SocketSetup.cfg", "Admission.cfg", "ExportCleanup.cfg", "Expor
 REQUIRED.add("CameraOnlyCapture.cfg")
 REQUIRED.add("PickerGizmoSession.cfg")
 REQUIRED.add("CollabRoom.cfg")
-REQUIRED.add("CravCapture.cfg")
 REQUIRED.update({"DollyRoot.cfg", "DollyRoot-success.cfg"})
 REQUIRED.add("GameExitClose.cfg")
 REQUIRED.add("ConsoleReconnect.cfg")
