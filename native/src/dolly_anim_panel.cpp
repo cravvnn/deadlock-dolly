@@ -423,7 +423,8 @@ constexpr const char* kCutPillNoneTip =
     "+ Cut: move the playhead into a gap, or at least 0.05 s inside a strip.";
 constexpr const char* kFxPillTip =
     "Browse FX: add a stock particle effect at the playhead, on the selected object or in "
-    "front of the camera.";
+    "front of the camera. Press Space or Play to trigger FX cues; right-click a cue to "
+    "preview or edit.";
 constexpr const char* kClipFxTip =
     "Add clip FX: stamps this clip's own stock particle events (reload sparks, cast glows) "
     "onto the FX track, timed to the strip's start, trim, speed and loop. Only clips with "
@@ -3732,6 +3733,27 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.fx_add_time = time;
             open_fx_browser();
         };
+        auto open_curves_for = [&](std::uint32_t target_uid, int source) {
+            if (!target_uid || !scene || (source != 1 && source != 2))
+                return;
+            int found_idx = -1;
+            for (unsigned i = 0; i < scene_count; ++i) {
+                if (scene->items[i].uid == target_uid) {
+                    found_idx = int(i);
+                    break;
+                }
+            }
+            if (found_idx < 0)
+                return;
+            if (unsigned(found_idx) != sandbox_selection())
+                d.send(EditorAction::SceneSandboxSelect, double(found_idx));
+            curve_target_uid_ = target_uid;
+            curve_target_source_ = source;
+            curve_target_until_ = ImGui::GetTime() + 0.6;
+            set_dock_mode(2);
+            if (unsigned(found_idx) == sandbox_selection())
+                curve_source_ = source;
+        };
         if (camera_key_menu) {
             const int index = anim_.menu_index;
             const double key_time = graph->graph_keys()[std::size_t(index)].time;
@@ -4004,6 +4026,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     }
                 }
             }
+            if (!multi_keys) {
+                const std::uint32_t key_uid =
+                    anim_.menu_kind == 2 ? timeline->poses[std::size_t(anim_.menu_index)].uid
+                                         : timeline->moves[std::size_t(anim_.menu_index)].uid;
+                const char* curve_lbl =
+                    anim_.menu_kind == 2 ? "Edit Face curves" : "Edit Move curves";
+                ImGui::Separator();
+                if (kara_menu_item(curve_lbl))
+                    open_curves_for(key_uid, anim_.menu_kind == 2 ? 2 : 1);
+            }
             if (multi_keys) {
                 double t_min = 1e9, t_max = -1e9;
                 bool can_space_even = false;
@@ -4119,6 +4151,24 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (kara_menu_item("Tie motion", !strip.in_place))
                 edit(strip.loop, !strip.in_place);
             const sr::ClipMotionInfo mi = sr::clip_motion_info(strip.clip_id);
+            {
+                const bool can_bake_root = !strip.in_place && mi.state != 0;
+                if (kara_menu_item("Bake movement to Move keys", false, can_bake_root)) {
+                    CameraPose p{};
+                    p[0] = 5;
+                    d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    k::ShowTooltip(
+                        can_bake_root
+                            ? "Converts this clip's root motion into editable Move keyframes and "
+                              "switches the clip to In place so you can shape the path in Curves "
+                              "-> Move. One Undo step."
+                            : strip.in_place
+                                ? "Turn off In place on a moving clip to bake its root motion "
+                                  "into editable Move keyframes."
+                                : "This clip has no root motion to bake.");
+            }
             if (!strip.in_place && mi.state == 0) {
                 // Out of place, but the clip never travels: say so calmly.
                 ImGui::PushStyleColor(ImGuiCol_Text, t::text_dim);
@@ -4270,6 +4320,28 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     std::snprintf(anim_.obj_rename, sizeof(anim_.obj_rename), "%s", label);
                     anim_.obj_rename_request = true;
                     anim_.obj_rename_focus = true;
+                }
+                {
+                    const bool has_moves = timeline && timeline->has_moves(item.uid);
+                    if (kara_menu_item("Edit Move curves", false, has_moves))
+                        open_curves_for(item.uid, 1);
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        k::ShowTooltip(
+                            has_moves
+                                ? "Open this object's position, rotation and scale curves in the "
+                                  "Curves dock."
+                                : "Add Move keys (or bake a root-motion clip) first to edit Move "
+                                  "curves.");
+                    if (item.rig()) {
+                        const bool has_poses = timeline && timeline->has_poses(item.uid);
+                        if (kara_menu_item("Edit Face curves", false, has_poses))
+                            open_curves_for(item.uid, 2);
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            k::ShowTooltip(
+                                has_poses
+                                    ? "Open this character's face slider curves in the Curves dock."
+                                    : "Add Pose keys on this character first to edit Face curves.");
+                    }
                 }
                 ImGui::Separator();
                 if (kara_menu_item("Delete object")) {
@@ -4746,6 +4818,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     }
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar(4);
+    bool fx_menu_preview_live = false;
     if (ImGui::BeginPopup("##anim-fx-menu")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         const int index = anim_.fx_menu_index;
@@ -4759,6 +4832,47 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         } else {
             const std::string name = stage_fx::display_name(cue->path);
             const auto* target = cue->uid && scene ? scene->find(cue->uid) : nullptr;
+            // Live viewport preview while paused so the user sees the particle
+            // immediately while placing/adjusting Offset, Angles, or Anchor.
+            if (!d.sandbox.fx_browser.open && !clock.playing && !clock.scrubbing && !clock.shot &&
+                !clock.replay && !collab_tl_.mirroring) {
+                float p_org[3]{anim_.fx_menu_offset[0], anim_.fx_menu_offset[1],
+                               anim_.fx_menu_offset[2]};
+                float p_ang[3]{anim_.fx_menu_angles[0], anim_.fx_menu_angles[1],
+                               anim_.fx_menu_angles[2]};
+                if (cue->uid && target) {
+                    float base_pos[3]{target->position[0], target->position[1], target->position[2]};
+                    float base_ang[3]{target->angles[0], target->angles[1], target->angles[2]};
+                    float base_scale = target->scale;
+                    anim::MoveSample mv{};
+                    if (timeline && anim::evaluate_move(*timeline, target->uid, now, mv)) {
+                        for (int a = 0; a < 3; ++a) {
+                            base_pos[a] = mv.position[a];
+                            base_ang[a] = mv.angles[a];
+                        }
+                        base_scale = mv.scale;
+                    }
+                    if (cue->anchor != stage_fx::Anchor::Origin && target->rig()) {
+                        const float h = cue->anchor == stage_fx::Anchor::Head    ? 72.0f
+                                        : cue->anchor == stage_fx::Anchor::Chest ? 58.0f
+                                        : cue->anchor == stage_fx::Anchor::Pelvis
+                                            ? 40.0f
+                                            : 50.0f;
+                        base_pos[2] += h * base_scale;
+                    }
+                    float rot[4]{};
+                    stage_fx::angles_rotation(base_ang, rot);
+                    stage_fx::Cue draft = *cue;
+                    for (int a = 0; a < 3; ++a) {
+                        draft.position[a] = anim_.fx_menu_offset[a];
+                        draft.angles[a] = anim_.fx_menu_angles[a];
+                    }
+                    stage_fx::place_on_frame(base_pos, rot, draft, p_org, p_ang);
+                }
+                stage_fx_runtime::set_preview(cue->path, p_org, p_ang);
+                anim_.fx_dock_preview_active = true;
+                fx_menu_preview_live = true;
+            }
             auto retarget = [&](std::uint32_t uid, std::uint32_t anchor, float scale, float cp1,
                                 int track) {
                 CameraPose p{};
@@ -4791,6 +4905,30 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                           double(cue->start));
             popup_header(title);
             ImGui::Separator();
+            {
+                char play_lbl[48];
+                std::snprintf(play_lbl, sizeof(play_lbl), "Play from cue (%.2f s)##fx-play",
+                              double(cue->start));
+                if (kara_menu_item(play_lbl)) {
+                    if (anim_.fx_dock_preview_active) {
+                        stage_fx_runtime::clear_preview();
+                        anim_.fx_dock_preview_active = false;
+                    }
+                    send_playhead(double(cue->start));
+                    sr::set_anim_playing(true);
+                }
+                if (ImGui::IsItemHovered())
+                    k::ShowTooltip("Seeks the playhead to this cue's start and plays the Anim "
+                                   "timeline so all Size and Control Point curves run live.");
+            }
+            if (const auto flt = editor_fx_filter_snapshot();
+                flt && flt->stage() && flt->hide_all()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, t::status_busy);
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 230 * s);
+                ImGui::TextUnformatted("Stage FX are currently hidden by FX Filter (Hide all).");
+                ImGui::PopTextWrapPos();
+                ImGui::PopStyleColor();
+            }
             if (chosen && chosen->uid != cue->uid) {
                 std::string target_name =
                     chosen->name[0] ? std::string(chosen->name) : std::string("the selection");
@@ -5095,6 +5233,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         }
         ImGui::EndPopup();
+    }
+    if (!d.sandbox.fx_browser.open && !fx_menu_preview_live && anim_.fx_dock_preview_active) {
+        stage_fx_runtime::clear_preview();
+        anim_.fx_dock_preview_active = false;
     }
     ImGui::PopStyleColor(12);
     ImGui::PopStyleVar(5);

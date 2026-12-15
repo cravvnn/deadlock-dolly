@@ -316,6 +316,10 @@ void test_actions() {
     set({4, 0.15, 1});
     require(!anim::valid_action(1, 4, p), "duplicate after carries only the blend");
     set({5});
+    require(anim::valid_action(1, 4, p), "bake root motion");
+    set({5, 1});
+    require(!anim::valid_action(1, 4, p), "bake root motion carries no payload");
+    set({6});
     require(!anim::valid_action(1, 4, p), "unknown strip op");
     set({0, 2.0});
     p[3] = std::numeric_limits<double>::quiet_NaN();

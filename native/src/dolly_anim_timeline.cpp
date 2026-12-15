@@ -1074,6 +1074,8 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
                    flags_ok(pose[5]) && (pose[6] == 0.0 || length_ok(pose[6]));
         if (op == 4)
             return blend_ok(pose[1]) && zero(2, 6);
+        if (op == 5)
+            return zero(1, 6);
         return false;
     case 2:  // pose keys (op 0: pose[2] 1 also keys cloth)
     case 3:  // move keys (op 0: pose[3] optional easing 0=default, 1=linear, 2=smooth, 3=step)

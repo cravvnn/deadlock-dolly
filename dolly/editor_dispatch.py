@@ -2350,9 +2350,46 @@ def _anim_duplicate_after(app, event, publish, values):
                                  f"{_scene_clip_name(source.get('path'))} ({count} clips in chain).")
 
 
+def _anim_bake_strip_root_motion(app, publish, index):
+    """Op 5: bake an out-of-place clip strip's root motion into editable Move
+    keyframes and flip the strip to In place (one Undo step)."""
+    from . import anim_timeline, vpk_clip_events
+    timeline = _anim_of(app)
+    strips = timeline.get("clips", [])
+    if not 0 <= index < len(strips):
+        raise ValueError("Choose a clip strip first")
+    strip = strips[index]
+    obj = _stage_fx_target(app, int(strip["uid"]))
+    path = strip.get("path") or _scene_clip_path(app, strip.get("clip_id"))
+    archive = _stage_archive(app) if path else None
+    if archive is None:
+        raise ValueError("The stock Deadlock VPK is needed to read this clip's root motion")
+    motion = vpk_clip_events.read_clip_root_motion(archive, path)
+    if motion is None or not motion.has_root_motion:
+        raise ValueError("This clip has no root motion to bake")
+
+    def _sample(clip_time_s, loop):
+        return vpk_clip_events.sample_clip_root_motion(motion, clip_time_s, loop=loop)
+
+    updated, written = anim_timeline.bake_strip_root_motion_to_moves(
+        timeline, index,
+        list(getattr(obj, "position", (0.0, 0.0, 0.0))),
+        list(getattr(obj, "angles", (0.0, 0.0, 0.0))),
+        float(getattr(obj, "scale", 1.0) or 1.0),
+        _sample,
+    )
+    _anim_set(app, updated)
+    label = obj.name or "Character"
+    _scene_changed(
+        app, publish,
+        f"Baked {written} Move keys for {label} (set In place) — edit in Curves -> Move.",
+    )
+
+
 def _scene_anim_clip(app, event, publish):
     """Clip strips: add on a character, move / trim / retime (a drag merges
-    into one Undo step), delete, chain a clip (op 3) and duplicate after (op 4)."""
+    into one Undo step), delete, chain a clip (op 3), duplicate after (op 4),
+    and bake root motion into Move keys (op 5)."""
     from . import anim_timeline, rig_pose
     from . import object_picker as picks
     values = _scene_pose_values(event, 7)
@@ -2415,6 +2452,11 @@ def _scene_anim_clip(app, event, publish):
         uid = timeline["clips"][index]["uid"]
         _anim_set(app, anim_timeline.delete_strip(timeline, index))
         _scene_changed(app, publish, f"Removed a clip strip from {_anim_label(app, uid)}.")
+        return
+    if op == 5:
+        if any((a, b, c, d, e, merge)):
+            raise ValueError("The clip strip is invalid")
+        _anim_bake_strip_root_motion(app, publish, index)
         return
     raise ValueError("The clip strip is invalid")
 

@@ -376,6 +376,19 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 curve_sources_mask_ |= 4;
         }
         const std::uint32_t item_uid = item ? item->uid : 0;
+        if (curve_target_source_ != 0) {
+            if (GetTime() > curve_target_until_) {
+                curve_target_source_ = 0;
+                curve_target_uid_ = 0;
+            } else if (item_uid == curve_target_uid_ &&
+                       (curve_sources_mask_ & (1u << curve_target_source_))) {
+                curve_source_ = curve_target_source_;
+                curve_target_source_ = 0;
+                curve_target_uid_ = 0;
+                curve_anim_drag_ = {};
+                curve_bezier_drag_ = {};
+            }
+        }
         if (item_uid != curve_anim_uid_) {
             curve_anim_uid_ = item_uid;
             curve_anim_key_ = -1;
@@ -2937,14 +2950,21 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
     const float win_w = std::max(1120.0f, ImGui::GetWindowWidth() / s);
     const float center_shift = std::max(0.0f, (win_w - 1120.0f) * 0.5f);
     // Camera | Move | Face: a segmented switcher; a source without keys on the
-    // Scene selection is dimmed.
+    // Scene selection is dimmed. When Camera is active and the selected object
+    // has Move or Face curves, a quiet Kara gold dot highlights those tabs.
     static const char* const kIds[3]{"Camera###curve-source-0", "Move###curve-source-1",
                                      "Face###curve-source-2"};
-    static const char* const kTips[3]{
-        "Camera: the shot camera's position, rotation and framing curves.",
-        "Move: the selected object's Move keys (position, rotation, scale and a light's "
-        "intensity and softness).",
-        "Face: the selected character's face sliders on its Pose keys."};
+    const auto anim_timeline = editor_scene_anim_snapshot();
+    const auto anim_scene = editor_scene_sandbox_snapshot();
+    const unsigned chosen = sandbox_selection();
+    const scene_sandbox::Item* sel_item =
+        anim_scene && chosen < std::min<unsigned>(anim_scene->count,
+                                                  unsigned(scene_sandbox::kMaxItems))
+            ? &anim_scene->items[chosen]
+            : nullptr;
+    const char* sel_name =
+        sel_item && sel_item->name[0] ? sel_item->name : "selected object";
+    auto* dl = ImGui::GetWindowDrawList();
     curve_source_rect_ = ImVec4(1e9f, 1e9f, -1e9f, -1e9f);
     for (int source = 0; source < 3; ++source) {
         const bool available = (curve_sources_mask_ & (1u << source)) != 0;
@@ -2958,14 +2978,45 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
             curve_source_ = source;
         }
         const auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+        if (source > 0 && available && curve_source_ == 0) {
+            dl->AddCircleFilled(ImVec2(hi.x - 5.0f * s, lo.y + 5.0f * s), 2.5f * s,
+                                rail_theme::U32(rail_theme::accent_default));
+        }
         curve_source_rect_ = ImVec4(std::min(curve_source_rect_.x, lo.x),
                                     std::min(curve_source_rect_.y, lo.y),
                                     std::max(curve_source_rect_.z, hi.x),
                                     std::max(curve_source_rect_.w, hi.y));
-        k::ItemTooltip(available ? kTips[source]
-                       : source == 1
-                           ? "Move: select an object with Move keys in the Scene drawer."
-                           : "Face: select a character with Pose keys in the Scene drawer.");
+        if (source == 0) {
+            k::ItemTooltip("Camera: the shot camera's position, rotation and framing curves.");
+        } else if (available) {
+            std::size_t key_count = 0;
+            if (anim_timeline && sel_item) {
+                if (source == 1) {
+                    for (const auto& m : anim_timeline->moves)
+                        if (m.uid == sel_item->uid)
+                            ++key_count;
+                } else {
+                    for (const auto& p : anim_timeline->poses)
+                        if (p.uid == sel_item->uid)
+                            ++key_count;
+                }
+            }
+            char tip[192];
+            std::snprintf(tip, sizeof(tip),
+                          source == 1
+                              ? "Move curves for %s (%zu keys): position, rotation and scale."
+                              : "Face curves for %s (%zu keys): face sliders on Pose keys.",
+                          sel_name, key_count);
+            k::ItemTooltip(tip);
+        } else {
+            k::ItemTooltip(
+                source == 1
+                    ? "Move: add Move keys on an object in Anim (or right-click a root-motion clip "
+                      "-> Bake movement to Move keys), then select it or right-click a key -> Edit "
+                      "Move curves."
+                    : "Face: add Pose keys on a character in Anim, then select it or right-click "
+                      "a Pose key -> Edit Face curves.");
+        }
     }
     // Normalize (hidden on the Camera graph's Speed group, whose Output
     // pill takes its place).

@@ -1148,6 +1148,58 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("anim_timeline", source)
         self.assertIn("_anim_playhead", source)
 
+    def test_bake_strip_root_motion_to_moves_and_single_undo(self):
+        from dolly import vpk_clip_events
+
+        # Synthetic 1.0s clip translating +100u along +X with a gentle curve.
+        root = {
+            "m_flDuration": 1.0,
+            "m_rootMotion": {
+                "m_transforms": [
+                    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                    [50.0, 12.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                    [100.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                ],
+                "m_totalDelta": [100.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                "m_flAverageLinearVelocity": 100.0,
+            },
+        }
+        motion = vpk_clip_events.parse_clip_root_motion(root)
+        self.assertIsNotNone(motion)
+        self.assertTrue(motion.has_root_motion)
+        # Multi-lap loop carries forward +100u per lap.
+        x1, y1, _ = vpk_clip_events.sample_clip_root_motion(motion, 1.5, loop=True)
+        self.assertAlmostEqual(x1, 150.0, places=2)
+        self.assertAlmostEqual(y1, 12.0, places=2)
+
+        clip_path = "models/heroes_staging/haze/clips/run_f.vnmclip_c"
+        tl = anim.validate({})
+        tl, idx = anim.add_strip(
+            tl, 7, rig_pose.clip_id(clip_path), 1.0, 2.0,
+            path=clip_path,
+            speed=1.0, loop=True, in_place=False,
+        )
+        # Facing +Y (yaw = 90 deg) rotates +X root motion into +Y world travel.
+        baked, count = anim.bake_strip_root_motion_to_moves(
+            tl, idx, [10.0, 20.0, 0.0], [0.0, 90.0, 0.0], 1.0,
+            lambda ct, lp: vpk_clip_events.sample_clip_root_motion(motion, ct, loop=lp),
+        )
+        self.assertGreaterEqual(count, 3)
+        self.assertTrue(baked["clips"][idx]["in_place"])
+        moves = [m for m in baked["moves"] if m["uid"] == 7]
+        self.assertEqual(len(moves), count)
+        self.assertAlmostEqual(moves[0]["position"][0], 10.0, places=1)
+        self.assertAlmostEqual(moves[0]["position"][1], 20.0, places=1)
+        # 2.0s at 100u/s along yaw 90 deg -> +200u along +Y.
+        self.assertAlmostEqual(moves[-1]["position"][0], 10.0, places=1)
+        self.assertAlmostEqual(moves[-1]["position"][1], 220.0, places=1)
+        # Already in_place strips cannot be baked twice.
+        with self.assertRaises(ValueError):
+            anim.bake_strip_root_motion_to_moves(
+                baked, idx, [10.0, 20.0, 0.0], [0.0, 90.0, 0.0], 1.0,
+                lambda ct, lp: vpk_clip_events.sample_clip_root_motion(motion, ct, loop=lp),
+            )
+
 
 class NativeDeclarationTests(unittest.TestCase):
     def test_native_validates_the_actions(self):

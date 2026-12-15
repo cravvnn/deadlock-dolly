@@ -1262,6 +1262,9 @@ private:
         // rest of the drag merges into it, so one release is one Undo step).
         float fx_menu_offset[3]{}, fx_menu_angles[3]{};
         bool fx_menu_placing = false;
+        // Live Stage FX viewport preview owned by the Anim dock while paused
+        // (active while ##anim-fx-menu is open).
+        bool fx_dock_preview_active = false;
         // Multi-CP animation inspector (DLYFX002, CP0-CP3) inside the FX popup.
         int fx_menu_cp_index = 0;
         bool fx_menu_cp_open = false;
@@ -1394,6 +1397,9 @@ private:
     // Curves dock sources (Camera | Move | Face), Normalize and the anim
     // key drag (value + time, one op 4 action on release).
     int curve_source_ = 0;
+    int curve_target_source_ = 0;
+    std::uint32_t curve_target_uid_ = 0;
+    double curve_target_until_ = 0.0;
     unsigned curve_sources_mask_ = 1;
     bool curve_normalize_ = false, curve_ease_key_live_ = false, curve_fullscreen_ = false;
     bool curve_scrubbing_ = false, curve_anim_scrubbing_ = false;

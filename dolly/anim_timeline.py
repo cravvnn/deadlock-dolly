@@ -1774,3 +1774,143 @@ def evaluate_pose(timeline, uid, t):
         if any(abs(v) > 1e-9 for v in vector):
             result[name] = vector
     return rig_pose.validate(result)
+
+
+def _rdp_move_samples(samples: list[tuple[float, list[float], list[float]]],
+                      pos_eps: float = 0.75, yaw_eps: float = 0.75) -> list[int]:
+    """Return sorted indices into ``samples`` kept by Ramer-Douglas-Peucker."""
+    n = len(samples)
+    if n <= 2:
+        return list(range(n))
+
+    def _recurse(lo: int, hi: int, out: set[int]) -> None:
+        if hi <= lo + 1:
+            return
+        t0, p0, a0 = samples[lo]
+        t1, p1, a1 = samples[hi]
+        dt = t1 - t0
+        best_i = -1
+        best_err = 0.0
+        for i in range(lo + 1, hi):
+            ti, pi, ai = samples[i]
+            u = (ti - t0) / dt if dt > 1e-9 else 0.0
+            ex = pi[0] - (p0[0] + (p1[0] - p0[0]) * u)
+            ey = pi[1] - (p0[1] + (p1[1] - p0[1]) * u)
+            ez = pi[2] - (p0[2] + (p1[2] - p0[2]) * u)
+            pos_err = math.sqrt(ex * ex + ey * ey + ez * ez) / max(pos_eps, 1e-3)
+            yaw_interp = lerp_angle(a0[1], a1[1], u)
+            dyaw = abs(((ai[1] - yaw_interp + 180.0) % 360.0) - 180.0) / max(yaw_eps, 1e-3)
+            err = max(pos_err, dyaw)
+            if err > best_err:
+                best_err = err
+                best_i = i
+        if best_i >= 0 and best_err > 1.0:
+            out.add(best_i)
+            _recurse(lo, best_i, out)
+            _recurse(best_i, hi, out)
+
+    keep = {0, n - 1}
+    _recurse(0, n - 1, keep)
+    return sorted(keep)
+
+
+def bake_strip_root_motion_to_moves(
+    timeline,
+    strip_index: int,
+    base_position,
+    base_angles,
+    base_scale: float,
+    sample_planar_fn,
+    *,
+    sample_hz: float = 12.0,
+    pos_eps: float = 0.75,
+    yaw_eps: float = 0.75,
+) -> tuple[dict, int]:
+    """Bake an out-of-place clip strip's root motion into editable Move keys
+    and flip the strip to ``in_place=True`` so Curves -> Move can shape the path.
+
+    ``sample_planar_fn(clip_time_s, loop)`` returns ``(x, y, yaw_rad)`` in clip
+    space (matching :func:`dolly.vpk_clip_events.sample_clip_root_motion`).
+    Returns ``(updated_timeline, keys_written)``.
+    """
+    tl = validate(timeline)
+    strips = tl.get("clips", [])
+    if not 0 <= strip_index < len(strips):
+        raise ValueError("Choose a clip strip first")
+    strip = strips[strip_index]
+    if strip.get("in_place", True):
+        raise ValueError("This clip strip is already In place")
+    uid = int(strip["uid"])
+    start_s = float(strip["start_s"])
+    length_s = float(strip["duration_s"])
+    end_s = min(float(tl["duration_s"]), start_s + length_s)
+    if end_s <= start_s + 1e-4:
+        raise ValueError("This clip strip is too short to bake")
+
+    # Anchor from existing Move evaluation at strip start if present, else object base.
+    start_move = evaluate_move(tl, uid, start_s)
+    origin = list(start_move["position"] if start_move else base_position)
+    angles0 = list(start_move["angles"] if start_move else base_angles)
+    scale0 = float(start_move["scale"] if start_move else base_scale)
+    if not math.isfinite(scale0) or scale0 <= 0.0:
+        scale0 = 1.0
+
+    # Sample clip root motion relative to its pose at start_s.
+    loop = bool(strip.get("loop", True))
+    t_clip0 = strip_clip_time(strip, start_s)
+    m0 = sample_planar_fn(t_clip0, loop)
+    inv_m0 = inverse(m0)
+
+    steps = max(2, min(96, int(math.ceil((end_s - start_s) * max(2.0, float(sample_hz))))))
+    yaw0_rad = math.radians(float(angles0[1]))
+    c0, s0 = math.cos(yaw0_rad), math.sin(yaw0_rad)
+
+    samples: list[tuple[float, list[float], list[float]]] = []
+    max_travel = 0.0
+    max_yaw_delta = 0.0
+    for i in range(steps + 1):
+        u = float(i) / float(steps)
+        t = start_s + (end_s - start_s) * u
+        mt = sample_planar_fn(strip_clip_time(strip, t), loop)
+        rel_x, rel_y, rel_yaw = compose(inv_m0, mt)
+        wx = origin[0] + (c0 * rel_x - s0 * rel_y) * scale0
+        wy = origin[1] + (s0 * rel_x + c0 * rel_y) * scale0
+        wz = origin[2]
+        dyaw_deg = ((math.degrees(rel_yaw) + 180.0) % 360.0) - 180.0
+        wyaw = ((angles0[1] + dyaw_deg + 180.0) % 360.0) - 180.0
+        travel = math.hypot(wx - origin[0], wy - origin[1])
+        max_travel = max(max_travel, travel)
+        max_yaw_delta = max(max_yaw_delta, abs(dyaw_deg))
+        samples.append((round(t, 4), [round(wx, 3), round(wy, 3), round(wz, 3)],
+                        [round(angles0[0], 3), round(wyaw, 3), round(angles0[2], 3)]))
+
+    if max_travel < 0.5 and max_yaw_delta < 0.5:
+        raise ValueError("This clip has no root motion to bake")
+
+    kept = _rdp_move_samples(samples, pos_eps=pos_eps, yaw_eps=yaw_eps)
+    room = max(0, MAX_MOVE_KEYS - len(tl.get("moves", [])))
+    if room < 2:
+        raise ValueError(f"Timeline already has {MAX_MOVE_KEYS} Move keys")
+    if len(kept) > room:
+        # Uniformly thin interior indices while keeping start and end.
+        stride = max(1, (len(kept) - 1) // max(1, room - 1))
+        thinned = kept[::stride]
+        if thinned[-1] != kept[-1]:
+            if len(thinned) >= room:
+                thinned[-1] = kept[-1]
+            else:
+                thinned.append(kept[-1])
+        kept = thinned[:room]
+
+    updated = tl
+    written = 0
+    for idx in kept:
+        t, pos, ang = samples[idx]
+        updated, _ = capture_move(
+            updated, uid, t,
+            {"position": pos, "angles": ang, "scale": scale0, "visible": True},
+            easing="smooth",
+        )
+        written += 1
+    updated = update_strip(updated, strip_index, in_place=True)
+    return updated, written
