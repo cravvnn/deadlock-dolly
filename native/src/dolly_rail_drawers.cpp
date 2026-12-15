@@ -1327,7 +1327,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         if (!measuring)
             clips.list_rect = ImVec4(box.Min.x, box.Min.y, box.Max.x, box.Max.y);
         auto* outer = ImGui::GetWindowDrawList();
-        outer->AddRectFilled(box.Min, box.Max, t::U32(t::bg_field), 4 * scale);
+        outer->AddRectFilled(box.Min, box.Max, t::U32(t::bg_field), 6 * scale);
         list_hovered = ImGui::IsMouseHoveringRect(box.Min, box.Max) && !measuring &&
                        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
         if (!count) {
@@ -1510,6 +1510,15 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     float live_time = live_status ? status.time : settings_known ? committed.time : 0.0f;
     if (duration > 0)
         live_time = std::min(live_time, duration);
+    // Stylized playback deck matching the embedded Browse clips card (same bg_field + border_default).
+    const ImRect deck_top = k::Place(0, 0);
+    ImDrawList* deck_dl = !measuring ? ImGui::GetWindowDrawList() : nullptr;
+    if (deck_dl) {
+        deck_dl->ChannelsSplit(2);
+        deck_dl->ChannelsSetCurrent(1);
+    }
+    constexpr float kInlineDeckPad = 12.0f;
+    k::BeginInset(kInlineDeckPad);
     {
         k::BeginRow(18, 8);
         const std::uint32_t shown_id = active ? applied : (strip ? strip->clip_id : 0u);
@@ -1535,14 +1544,14 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     // Scrub: the frame follows the thumb live (a held preview); the release
     // commits it paused as one merged undo step.
     {
-        k::BeginRow(30, 10);
-        k::Label("Time", 52);
-        constexpr float readout_width = 92;
+        k::BeginRow(18, 8);
+        k::Label("Time", 40);
+        constexpr float readout_width = 76;
         float shown = clips.scrubbing && clips.scrub_uid == uid ? clips.scrub_time : live_time;
         f::SliderOpts opts;
         opts.snapStep = frames > 1 && duration > 0 ? duration / float(frames - 1) : 0.0f;
         opts.disabled = !active || duration <= 0;
-        const float slider_width = k::Avail() - readout_width - 10;
+        const float slider_width = k::Avail() - readout_width - 8;
         auto e = f::Slider("##sandbox-clip-scrub", &shown, 0.0f, std::max(duration, 0.01f),
                            slider_width, opts);
         char readout[40];
@@ -1567,12 +1576,12 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
             }
         }
     }
-    k::VGap(6);
-    // Play / Pause, Loop, In place.
+    k::VGap(8);
+    // Play / Pause, Loop, Tie motion.
     {
-        k::BeginRow(30, 10);
+        k::BeginRow(30, 8);
         const bool play = !active || paused_now;
-        if (k::Button(play ? "Play##sandbox-clip-play" : "Pause##sandbox-clip-play", 72,
+        if (k::Button(play ? "Play##sandbox-clip-play" : "Pause##sandbox-clip-play", 60,
                       k::Btn::Secondary, !active) &&
             !measuring) {
             clip_send(d, selected_index, applied, play ? committed.time : live_time, speed_now,
@@ -1588,22 +1597,53 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         }
         if (strip)
             k::ItemTooltip("Loops the Anim strip under the playhead.");
-        k::HGap(6);
-        bool in_place = in_place_now;
-        if (k::Checkbox("In place##sandbox-clip-in-place", &in_place, !settings_live) &&
+        k::HGap(2);
+        bool tie_motion = !in_place_now;
+        if (k::Checkbox("Tie motion###sandbox-clip-in-place", &tie_motion, !settings_live) &&
             !measuring) {
+            const bool in_place = !tie_motion;
             if (strip)
                 clip_ui::edit_strip(d, *strip, strip_index, loop_now, in_place, speed_now);
             else
                 clip_send(d, selected_index, applied, live_time, speed_now, loop_now, in_place,
                           paused_now, false);
         }
-        k::ItemTooltip(strip ? "Locks the root's ground position (X and Y) of the Anim strip "
-                               "under the playhead; off, the character travels with the clip."
-                             : "Locks the root's ground position (X and Y) so a run or walk "
-                               "plays on the spot; height and the body's sway stay.");
+        const sr::ClipMotionInfo mi = settings_live ? sr::clip_motion_info(motion_clip)
+                                                    : sr::ClipMotionInfo{};
+        if (mi.state >= 1) {
+            char tip[192];
+            const char* src = mi.state == 1 ? "native root motion"
+                              : mi.state == 2 ? "foot-plant stride"
+                                              : "velocity profile";
+            std::snprintf(tip, sizeof(tip),
+                          "Moves the character across the ground with this clip (%s, %.0f u/s). "
+                          "Uncheck to keep the character in place.",
+                          src, double(mi.speed));
+            k::ItemTooltip(tip);
+        } else {
+            k::ItemTooltip(strip ? "Moves the character across the ground with the Anim strip "
+                                   "under the playhead; unchecked, it plays in place."
+                                 : "Moves the character across the ground with the clip's locomotion; "
+                                   "unchecked, it plays in place.");
+        }
+        if (settings_live && !in_place_now && mi.state >= 1) {
+            char tag[64];
+            const char* src = mi.state == 1 ? "Native"
+                              : mi.state == 2 ? "Foot-plant"
+                                              : "Velocity";
+            std::snprintf(tag, sizeof(tag), "%s \xC2\xB7 %.0f u/s", src, double(mi.speed));
+            float tw = k::TextWidth(tag, k::Role::Small);
+            if (k::Avail() < tw + 6.0f) {
+                std::snprintf(tag, sizeof(tag), "%.0f u/s", double(mi.speed));
+                tw = k::TextWidth(tag, k::Role::Small);
+            }
+            if (k::Avail() >= tw + 4.0f) {
+                k::Spring(tw);
+                k::Text(tag, t::text_muted, k::Role::Small, 30, tw);
+            }
+        }
         k::EndRow();
-        if (settings_live && !in_place_now && sr::clip_root_motion_state(motion_clip) == 0) {
+        if (settings_live && !in_place_now && mi.state == 0) {
             k::VGap(4);
             f::Wrapped(clip_ui::kNoRootMotionNote, t::text_dim, k::Role::Small);
         }
@@ -1617,7 +1657,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         float value = float(n.value);
         f::SliderOpts opts = f::Resets(1.0f, f::Map::Log);
         opts.disabled = !settings_live;
-        auto e = f::SliderLine(label, &value, rig::kClipSpeedMin, rig::kClipSpeedMax, "%.2fx", 52,
+        auto e = f::SliderLine(label, &value, rig::kClipSpeedMin, rig::kClipSpeedMax, "%.2fx", 40,
                                0, opts);
         n.value = value;
         n.active = e.active;
@@ -1637,10 +1677,10 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     k::VGap(10);
     // + Chain (primary) / Freeze to pose / Clear.
     {
-        k::BeginRow(30, 8);
-        const float clear_width = std::ceil(k::TextWidth("Clear")) + 26;
+        k::BeginRow(30, 6);
+        const float clear_width = std::ceil(k::TextWidth("Clear")) + 24;
         const float freeze_width = std::ceil(k::TextWidth("Freeze to pose")) + 20;
-        const float chain_width = std::max(78.0f, k::Avail() - freeze_width - clear_width - 16);
+        const float chain_width = std::max(74.0f, k::Avail() - freeze_width - clear_width - 12);
         const bool freezing = clips.freeze.waiting || clips.freeze.streaming;
         // Bind previews the rest rig: there is no posed frame to bake, and a
         // freeze would replace every saved edit and the clip with nothing.
@@ -1682,6 +1722,17 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
             }
         }
         k::EndRow();
+    }
+    k::EndInset(kInlineDeckPad);
+    if (deck_dl) {
+        const ImRect deck_bot = k::Place(0, 0);
+        deck_dl->ChannelsSetCurrent(0);
+        const ImVec2 a(std::round(deck_top.Min.x), std::round(deck_top.Min.y));
+        const ImVec2 b(std::round(deck_bot.Max.x), std::round(deck_bot.Max.y));
+        deck_dl->AddRectFilled(a, b, t::U32(t::bg_field), 6.0f * scale);
+        deck_dl->AddRect(ImVec2(a.x + 0.5f, a.y + 0.5f), ImVec2(b.x - 0.5f, b.y - 0.5f),
+                         t::U32(t::border_default), 6.0f * scale, 0, 1.0f);
+        deck_dl->ChannelsMerge();
     }
 }
 }  // namespace
@@ -12037,13 +12088,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                        "audio, so the take writes this one WAV.");
                     }
                 }
-                if (s.renderlock_exporting) {
-                    // A .crav export started in Replay still finishing: keep its
-                    // Cancel live outside the busy dimming.
-                    dim.reset();
-                    k::VGap(15);
-                    button("Cancel camera export", EditorAction::CancelRenderLock);
-                }
                 k::EndColumns();
             } else {
             if (sub <= 0) {
@@ -12106,24 +12150,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
                 check("Export USD camera (.usda)", s.video_usd_camera,
                       EditorAction::SetVideoUsdCamera);
-            }
-            {
-                // RenderLock camera: a subheader under Camera source's camera files. It
-                // leaves the drawer's busy dimming only while its own export runs, so
-                // Cancel stays live; otherwise it dims with the drawer.
-                dim.reset();
-                f::Greyed own(!live && !s.renderlock_exporting);
-                k::VGap(15);
-                k::Text("RenderLock camera (.crav)", t::text_primary, k::Role::BodyMedium, 18);
-                k::ItemTooltip("Saves this shot's camera as .crav beside your video output, "
-                               "without recording video. Normal speed; uses Video FPS.");
-                k::VGap(10);
-                if (s.renderlock_exporting)
-                    button("Cancel camera export", EditorAction::CancelRenderLock);
-                else
-                    button("Export .crav", EditorAction::ExportRenderLock, 0, 0,
-                           !live || locked || recording || finishing || s.busy || s.playing ||
-                               pov || s.camera_count < 2);
             }
             if (!s.stage) {
                 k::VGap(14);

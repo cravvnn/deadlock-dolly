@@ -1303,6 +1303,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             CameraPose p{};
             p[0] = 0;
             p[1] = std::clamp(now, 0.0, double(anim::kDurationMax));
+            p[3] = double(int(d.anim_default_move_easing == 0 ? anim::Easing::Linear
+                                                              : anim::Easing::Smooth) +
+                          1);
             d.send(EditorAction::SceneAnimMoveKey, double(selected), &p);
         }
         if (!chosen)
@@ -4113,14 +4116,24 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             auto edit = [&](bool clip_loop, bool in_place) {
                 edit_full(clip_loop, in_place, strip.mask, strip.additive, strip.weight);
             };
-            if (kara_menu_item("Toggle In place", strip.in_place))
+            if (kara_menu_item("Tie motion", !strip.in_place))
                 edit(strip.loop, !strip.in_place);
-            if (!strip.in_place && sr::clip_root_motion_state(strip.clip_id) == 0) {
+            const sr::ClipMotionInfo mi = sr::clip_motion_info(strip.clip_id);
+            if (!strip.in_place && mi.state == 0) {
                 // Out of place, but the clip never travels: say so calmly.
                 ImGui::PushStyleColor(ImGuiCol_Text, t::text_dim);
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 220 * s);
                 ImGui::TextUnformatted(clip_ui::kNoRootMotionNote);
                 ImGui::PopTextWrapPos();
+                ImGui::PopStyleColor();
+            } else if (!strip.in_place && mi.state >= 1) {
+                char note[96];
+                const char* src = mi.state == 1 ? "Native root motion"
+                                  : mi.state == 2 ? "Foot-plant stride"
+                                                  : "Slide / dash velocity";
+                std::snprintf(note, sizeof(note), "%s · %.0f u/s", src, double(mi.speed));
+                ImGui::PushStyleColor(ImGuiCol_Text, t::text_muted);
+                ImGui::TextUnformatted(note);
                 ImGui::PopStyleColor();
             }
             if (kara_menu_item("Toggle Loop", strip.loop))
@@ -7338,6 +7351,40 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         anim_.playhead_x = o.x + x * s;
     }
+    // ----- Default Move-key easing toggle (bottom left gutter, aligned with Trails/Ghosts/Bones) ---
+    {
+        const bool is_linear = d.anim_default_move_easing == 0;
+        const ImVec2 lo = screen(kTrailsX0, bar_top - 2.0f);
+        const ImVec2 hi = screen(kBonesX1, bar_bottom + 2.0f);
+        ImGui::SetCursorScreenPos(lo);
+        ImGui::InvisibleButton("##anim-default-move-ease", ImVec2(hi.x - lo.x, hi.y - lo.y));
+        const bool ease_hot = ImGui::IsItemHovered();
+        if (ImGui::IsItemClicked()) {
+            d.anim_default_move_easing = is_linear ? 1 : 0;
+        }
+        const ImVec4 fill = ease_hot ? t::button_hover : t::bg_field;
+        const ImVec4 edge = is_linear ? t::Mix(t::border_default, t::accent_default, 0.45f)
+                                      : t::border_default;
+        dl->AddRectFilled(lo, hi, t::U32(fill), 3.0f * s);
+        dl->AddRect(ImVec2(lo.x + 0.5f * s, lo.y + 0.5f * s),
+                    ImVec2(hi.x - 0.5f * s, hi.y - 0.5f * s), t::U32(edge), 2.5f * s, 0, s);
+        const char* prefix = "Move: ";
+        const char* mode_lbl = is_linear ? "Linear" : "Smooth";
+        const float pw = k::TextWidth(prefix, k::Role::Small);
+        const float mw = k::TextWidth(mode_lbl, k::Role::Small);
+        const float tx = kTrailsX0 + ((kBonesX1 - kTrailsX0) - (pw + mw)) * 0.5f;
+        const float ty = bar_top - 1.0f;
+        k::PaintText(dl, k::Role::Small, prefix, screen(tx, ty), 14, t::U32(t::text_dim));
+        k::PaintText(dl, k::Role::Small, mode_lbl, screen(tx + pw, ty), 14,
+                     t::U32(is_linear ? t::text_primary : t::accent_hover));
+        if (ease_hot && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+            k::ShowTooltip(is_linear
+                               ? "New Move keys default to Linear (constant travel speed, no foot "
+                                 "skating). Pose keys stay Smooth. Click to switch to Smooth."
+                               : "New Move keys default to Smooth (ease in / ease out). Pose keys "
+                                 "stay Smooth. Click to switch back to Linear.");
+        }
+    }
     // ----- Zoom / scroll bar visuals ---------------------------------------------
     {
         float tx0 = 0, tx1 = 0;
@@ -7639,6 +7686,10 @@ bool key_diamond(RailDesignState& d, const char* id, const KeyState& key, Editor
     p[0] = 0;
     p[1] = std::clamp(key.time, 0.0, double(anim::kDurationMax));
     p[2] = cloth && action == EditorAction::SceneAnimPoseKey ? 1.0 : 0.0;
+    if (action == EditorAction::SceneAnimMoveKey)
+        p[3] = double(int(d.anim_default_move_easing == 0 ? anim::Easing::Linear
+                                                          : anim::Easing::Smooth) +
+                      1);
     return d.send(action, double(selected_index), &p);
 }
 

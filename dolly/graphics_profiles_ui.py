@@ -143,31 +143,49 @@ class GraphicsProfiles:
         dialog = tk.Toplevel(self.root)
         dialog.title(title)
         dialog.transient(self.root)
-        from . import ui_theme
+        from . import branding, ui_theme
         from .ui import fonts
         from .ui.chrome import frame_size, style_title_bar, work_area
         style_title_bar(dialog)
+        branding.apply_window_icon(dialog)
+        tokens = ui_theme.TOKENS
+        dialog.configure(bg=tokens["bg"])
         from .ui.scale import scaler
         dp = scaler(dialog)
         # Keep the window on the monitor even at 200% scale. The card bodies scroll.
         left, top, right, bottom = work_area(self.root)
         frame_width, frame_height = frame_size(menu=False)
         if save is None:
-            # The next-launch preview has its own design; preserve its existing UI
-            # and text until that separate state is implemented.
             dialog.geometry(f"{min(dp(740), right - left - frame_width)}x{min(dp(540), bottom - top - frame_height)}")
-            body = ttk.Frame(dialog, padding=dp(16))
+            body = ttk.Frame(dialog, padding=dp((24, 22, 24, 20)))
             body.pack(fill="both", expand=True)
-            view = tk.Text(body, wrap="word", width=70, height=22)
-            scroll = ttk.Scrollbar(body, orient="vertical", command=view.yview)
+            title_font = fonts.font(dialog, "page_title")
+            title_h = title_font.metrics("linespace") + dp(10)
+            title_canvas = tk.Canvas(
+                body, bg=tokens["bg"], height=title_h, highlightthickness=0, bd=0,
+            )
+            title_canvas.create_text(
+                0, dp(2), text=title, anchor="nw", fill=tokens["text"], font=title_font,
+            )
+            title_canvas.pack(fill="x", pady=dp((0, 12)))
+            buttons = ttk.Frame(body)
+            buttons.pack(side="bottom", fill="x", pady=dp((18, 0)))
+            ttk.Button(buttons, text="Close", style="Primary.TButton", command=dialog.destroy).pack(side="right")
+            card = ttk.Frame(body, style="Rounded.Card.TFrame", padding=dp(20))
+            card.pack(fill="both", expand=True)
+            view = tk.Text(
+                card, wrap="word", width=70, height=18,
+                bg=tokens["field"], fg=tokens["text"],
+                relief="flat", borderwidth=0, highlightthickness=0,
+                padx=dp(14), pady=dp(12), font=(ui_theme.FONT_MONO, -dp(12)),
+            )
+            scroll = ttk.Scrollbar(card, orient="vertical", command=view.yview, style="Card.Vertical.TScrollbar")
             view.configure(yscrollcommand=scroll.set)
             scroll.pack(side="right", fill="y")
-            view.pack(fill="both", expand=True)
+            view.pack(side="left", fill="both", expand=True)
             view.insert("1.0", text)
             view.configure(state="disabled")
-            buttons = ttk.Frame(dialog, padding=dp(12))
-            buttons.pack(fill="x")
-            ttk.Button(buttons, text="Close", command=dialog.destroy).pack(side="left")
+            dialog.bind("<Escape>", lambda _e: dialog.destroy())
             return
         dialog.geometry(f"{min(dp(820), right - left - frame_width)}x{min(dp(756), bottom - top - frame_height)}")
         body = ttk.Frame(dialog, padding=dp((24, 22, 24, 20)))

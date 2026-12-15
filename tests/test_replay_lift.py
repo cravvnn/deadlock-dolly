@@ -290,6 +290,81 @@ class ReplayLiftTests(unittest.TestCase):
             else:
                 self.assertNotIn("apply_no_snow", calls)
 
+    def test_lift_replay_span_fast_stream_uses_play_and_engine_tick(self) -> None:
+        import tempfile
+        from unittest import mock
+        from dolly.controller import Controller
+
+        with tempfile.TemporaryDirectory() as td:
+            ctrl = Controller.__new__(Controller)
+            ctrl._stage = None
+            ctrl._demo_workspace = None
+            events: list[tuple] = []
+            written_req: dict[str, object] = {}
+
+            class _FakeFast:
+                def current(self):
+                    return {"tick": 12000}
+
+                def settle_scrub(self, *, paused=False):
+                    events.append(("settle_scrub", paused))
+
+                def seek(self, tick, *, wait=True):
+                    events.append(("seek", tick, wait))
+                    return tick
+
+                def play(self, rate=None):
+                    events.append(("play", rate))
+                    # Simulate native writing the .dlylift output once unpaused.
+                    out_file = written_req["out_file"]
+                    out_file.write_text(json.dumps(_make_sample_payload(35)), encoding="utf-8")
+                    return {}
+
+                def pause(self):
+                    events.append(("pause",))
+                    return {}
+
+            class _FakeBridge:
+                def __init__(self):
+                    self.calls = 0
+
+                def status(self):
+                    self.calls += 1
+                    # Synthetic stream demo.tick differs completely from logical match tick 12000.
+                    return {"tick": 179430 if self.calls > 1 else 623, "tick_rate": 64.0}
+
+                def heartbeat(self):
+                    pass
+
+            bridge = _FakeBridge()
+            ctrl._fast = _FakeFast()
+            ctrl._native_bridge = lambda: bridge
+            ctrl._fast_active = lambda: True
+
+            real_write = replay_lift.write_lift_request
+
+            def _capture_write(**kw):
+                kw["cache_dir"] = td
+                req_id, req_path, out_file = real_write(**kw)
+                written_req["start_tick"] = kw["start_tick"]
+                written_req["end_tick"] = kw["end_tick"]
+                written_req["req_path"] = req_path
+                written_req["out_file"] = out_file
+                return req_id, req_path, out_file
+
+            with mock.patch("dolly.replay_lift.write_lift_request", side_effect=_capture_write):
+                project, _ = ctrl.lift_replay_span_to_stage(save=False, timeout_s=5.0)
+
+            self.assertEqual(events[0], ("settle_scrub", True))
+            self.assertEqual(events[1], ("seek", 12000 - 96 - 8, True))
+            self.assertEqual(events[2], ("play", 1.0))
+            self.assertEqual(events[-1], ("pause",))
+            # Native request must use the post-seek synthetic engine tick (179430), NOT logical 11904.
+            self.assertEqual(written_req["start_tick"], 179430)
+            self.assertEqual(written_req["end_tick"], 179430 + 192 + 8)
+            self.assertFalse(written_req["req_path"].exists())
+            self.assertGreaterEqual(sum(1 for obj in project.objects if obj.is_character), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

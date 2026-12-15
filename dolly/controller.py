@@ -803,6 +803,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             started = self._session_start_epoch()
             if session is None or not session.command or started is None:
                 return ""
+            from .crash_dumps import analyse, engine_console_oom_hint, known_crash_hint
+            oom_hint = engine_console_oom_hint(Path(session.session_dir) / "engine_console.log")
             executable = Path(session.command[0])
             game = executable.parents[2] if len(executable.parents) > 2 else executable.parent
             candidates = []
@@ -811,21 +813,21 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     candidates.extend(path for path in folder.glob("*.mdmp")
                                       if path.is_file() and path.stat().st_mtime >= started)
             if not candidates:
-                return ""
+                return f" {oom_hint}" if oom_hint else ""
             newest = max(candidates, key=lambda path: path.stat().st_mtime)
-            from .crash_dumps import analyse, known_crash_hint
             report = analyse(newest)
             if not report:
-                return ""
+                return f" {oom_hint}" if oom_hint else ""
             module = str(report.get("faulting_module") or "unknown module")
             offset = report.get("module_offset")
             access = report.get("access_address")
+            access_kind = str(report.get("access") or "access")
             parts = [f"Recent dump {newest.name} (not matched to this process): {module}"
                      + (f"+{offset}" if offset else "")]
             if access:
-                parts.append(f"read at {access}")
+                parts.append(f"{access_kind} at {access}")
             suffix = " " + ", ".join(parts) + "."
-            hint = known_crash_hint(report)
+            hint = oom_hint or known_crash_hint(report)
             return suffix + " " + hint if hint else suffix
         except Exception:  # noqa: BLE001 - diagnostics must never mask the crash
             return ""
@@ -6029,9 +6031,16 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._prepare_playback_settings(hide_hud)
                 if not frozen:
                     view_before = int(native.status().get("frame_count", 0)) if native is not None else 0
-                    positioned_demo = warmed["positioned"] if warmed is not None else self._seek(project, start)
+                    direct_warmed = None
+                    if (warmed is None and native is not None and not self._fast_active()
+                            and not self._recorder_active()):
+                        direct_warmed = self._seek_and_warm_forward(project, start)
+                    positioned_demo = (warmed["positioned"] if warmed is not None
+                                       else direct_warmed if direct_warmed is not None
+                                       else self._seek(project, start))
                     actual_start = self._seek_shot_time(project, start, positioned_demo)
-                    if native is not None and positioned_demo.get("tick") is not None:
+                    if (native is not None and positioned_demo.get("tick") is not None
+                            and direct_warmed is None):
                         # A long demo skip keeps reconstructing after the tick
                         # reports settled. Wait for a rendered paused view at the
                         # target tick before writing and checking the camera, so
@@ -6097,7 +6106,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                         self._playback_details["startup_calibration"] = deepcopy(self._camera_calibration)
                         self._playback_details["startup_seek"] = (deepcopy(self._last_seek_details)
                             if positioned_demo.get("tick") is not None else None)
-                if native is not None and not frozen and warmed is None and not self._recorder_active():
+                if (native is not None and not frozen and warmed is None
+                        and not self._recorder_active()
+                        and not (positioned_demo.get("replay_warmup") or {}).get("performed")):
                     positioned_demo = self._warm_replay_for_shot(project, start, positioned_demo)
                 if positioned_demo.get("replay_warmup"):
                     self._playback_details["replay_warmup"] = deepcopy(positioned_demo["replay_warmup"])
@@ -7542,7 +7553,15 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             )
 
         status = bridge.status() or {}
+        used_fast = callable(getattr(self, "_fast_active", None)) and self._fast_active()
         cur_tick = int(status.get("tick", 0) or 0)
+        if used_fast:
+            try:
+                fast_cur = self._fast.current()
+                if isinstance(fast_cur, dict) and fast_cur.get("tick") is not None:
+                    cur_tick = int(fast_cur["tick"])
+            except Exception:
+                LOG.debug("replay lift: failed to read fast replay current tick", exc_info=True)
         tick_rate = float(status.get("tick_rate", 64.0) or 64.0)
         if tick_rate <= 1.0:
             tick_rate = 64.0
@@ -7562,6 +7581,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 loop_in=loop_in,
                 loop_out=loop_out,
             )
+        span_ticks = max(1, e_tick - s_tick)
 
         # Ensure attach runtime schema offsets are published so native can walk hero skeletons.
         fields = None
@@ -7573,29 +7593,43 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         except Exception:  # noqa: BLE001 - may already be configured by the desktop editor
             pass
 
-        req_id, _, out_file = replay_lift.write_lift_request(
-            start_tick=s_tick,
-            end_tick=e_tick,
+        # Seek BEFORE writing request.txt so Fast Replay's synthetic engine demo.tick is
+        # measured at the actual post-seek start frame (engine demo.tick != logical match tick
+        # under DollyReplayServer, and FastReplay uses .play(rate=1.0), not .resume()).
+        seek_target = max(0, s_tick - 8)
+        native_start_tick = s_tick
+        native_end_tick = e_tick
+        if used_fast:
+            try:
+                self._fast.settle_scrub(paused=True)
+                self._fast.seek(seek_target, wait=True)
+            except Exception:
+                LOG.warning("replay lift: fast seek to %s failed", seek_target, exc_info=True)
+            post_status = bridge.status() or {}
+            engine_tick = int(post_status.get("tick", 0) or 0)
+            native_start_tick = max(0, engine_tick)
+            native_end_tick = native_start_tick + span_ticks + 8
+        else:
+            if abs(cur_tick - s_tick) > 32 or cur_tick > s_tick:
+                try:
+                    self._request(f"demo_gototick {seek_target}", timeout=5.0, allow_error=True)
+                except Exception:
+                    LOG.warning("replay lift: demo_gototick %s failed", seek_target, exc_info=True)
+
+        req_id, req_path, out_file = replay_lift.write_lift_request(
+            start_tick=native_start_tick,
+            end_tick=native_end_tick,
             sample_hz=sample_hz,
             filter_mode=filter_mode,
             selected_handle=selected_handle,
             offsets=fields,
         )
 
-        # Seek just before start_tick and resume so the native sampler captures cleanly.
-        # Support both the Fast Replay stream server (no scrub time) and classic demos.
-        used_fast = callable(getattr(self, "_fast_active", None)) and self._fast_active()
-        try:
-            if used_fast:
-                self._fast.settle_scrub(paused=True)
-                self._fast.seek(max(0, s_tick - 8))
-                self._fast.resume()
-            else:
-                if abs(cur_tick - s_tick) > 32 or cur_tick > s_tick:
-                    self._request(f"demo_gototick {max(0, s_tick - 8)}", timeout=5.0, allow_error=True)
-                self._request("demo_resume", timeout=2.0, allow_error=True)
-        except Exception:  # noqa: BLE001 - best-effort seek; native still samples live ticks
-            pass
+        # Unpause playback so native's per-view sampler advances through the requested span.
+        if used_fast:
+            self._fast.play(rate=1.0)
+        else:
+            self._request("demo_resume", timeout=2.0, allow_error=True)
 
         deadline = time.monotonic() + max(5.0, float(timeout_s))
         try:
@@ -7609,9 +7643,19 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     break
                 time.sleep(0.15)
         finally:
+            try:
+                if req_path.exists():
+                    req_path.unlink()
+            except OSError:
+                pass
             if used_fast and self._fast_active():
                 try:
                     self._fast.pause()
+                except Exception:  # noqa: BLE001
+                    pass
+            elif not used_fast:
+                try:
+                    self._request("demo_pause", timeout=2.0, allow_error=True)
                 except Exception:  # noqa: BLE001
                     pass
 

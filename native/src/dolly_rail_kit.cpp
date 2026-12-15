@@ -288,6 +288,21 @@ void EndColumns() {
     g.cols.back().y = bottom;
 }
 
+void BeginInset(float pad) {
+    Column parent = g.cols.back();
+    g.cols.push_back(Column{parent.x + pad, std::max(0.0f, parent.w - 2.0f * pad), parent.y + pad});
+}
+
+void EndInset(float pad) {
+    if (g.cols.size() <= 1)
+        return;
+    float bottom = g.cols.back().y + pad;
+    g.cols.pop_back();
+    g.cols.back().y = bottom;
+    if (bottom > g.maxY)
+        g.maxY = bottom;
+}
+
 float Avail() {
     return g.row.active ? g.row.end - g.row.x : g.cols.back().w;
 }

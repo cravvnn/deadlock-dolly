@@ -527,6 +527,9 @@ bool parse_clip_document(const s2::Kv3Doc& doc, DecodedClip& out, std::string* e
     }
     if (std::isfinite(out.average_speed) && std::fabs(out.average_speed) > 1.0f)
         out.has_root_motion = true;
+    out.root_motion_source =
+        out.has_root_motion ? RootMotionSource::Native : RootMotionSource::None;
+    out.locomotion_default_tie = false;
 
     // Every frame of every animated track must decode to finite numbers.
     for (std::uint32_t f = 0; f < out.frame_count; ++f)
@@ -604,7 +607,7 @@ bool parse_skeleton(const std::uint8_t* data, std::size_t size, std::string& id,
 }
 
 bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skeleton,
-                   std::string* error) {
+                   std::string* error, const HeroMoveSpeeds* hero_speeds) {
     if (!skeleton || skeleton->size() != clip.tracks.size() ||
         skeleton->parents.size() != skeleton->size()) {
         set_error(error, "skeleton bone count differs from the clip's tracks");
@@ -635,6 +638,484 @@ bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skele
             same &= d > 0.9999f && std::fabs(a.scale - b.scale) < 1e-3f;
         }
         clip.seamless = same;
+    }
+
+    // Refine or synthesize planar root motion once the skeleton is bound:
+    // 1) Fix Valve's cardinal-direction root-motion export bugs (e.g. crouch_run_w
+    //    travelling NW or flipped left/right on 15+ heroes).
+    // 2) For in-place grounded locomotion clips (~58% of Deadlock run/walk cycles),
+    //    extract zero-skate travel from grounded foot/ankle stance frames.
+    // 3) For physics-driven slides / air-dashes / hovering runs, synthesize a clean
+    //    velocity profile so "Tie motion" works consistently across the roster.
+    {
+        auto lower_stem = [](std::string_view p) {
+            std::string s;
+            const std::size_t slash = p.find_last_of("/\\");
+            std::string_view base = slash == std::string_view::npos ? p : p.substr(slash + 1);
+            if (base.size() > 10 && base.substr(base.size() - 10) == ".vnmclip_c")
+                base.remove_suffix(10);
+            else if (base.size() > 8 && base.substr(base.size() - 8) == ".vnmclip")
+                base.remove_suffix(8);
+            const std::size_t plus = base.find(".vnmclip+");
+            if (plus != std::string_view::npos)
+                base = base.substr(0, plus);
+            s.reserve(base.size());
+            for (char c : base)
+                s.push_back(char(std::tolower(static_cast<unsigned char>(c))));
+            return s;
+        };
+        auto has_tok = [](std::string_view s, std::string_view tok) {
+            return s.find(tok) != std::string_view::npos;
+        };
+        auto ends_with_sv = [](std::string_view s, std::string_view suf) {
+            return s.size() >= suf.size() && s.substr(s.size() - suf.size()) == suf;
+        };
+        auto is_non_loco_stem = [&](std::string_view st) {
+            return st.rfind("aim_", 0) == 0 || ends_with_sv(st, "_aim") ||
+                   st.rfind("shoot_", 0) == 0 || ends_with_sv(st, "_shoot") ||
+                   has_tok(st, "corner_lean") || has_tok(st, "landing_impact") ||
+                   has_tok(st, "to_stop") || ends_with_sv(st, "_stop") ||
+                   has_tok(st, "fidget") || has_tok(st, "additive") ||
+                   has_tok(st, "ui_shop") || has_tok(st, "shopping") ||
+                   has_tok(st, "toss") || has_tok(st, "throw") ||
+                   has_tok(st, "idle") || has_tok(st, "turn") ||
+                   has_tok(st, "pivot") || has_tok(st, "death") || has_tok(st, "die") ||
+                   has_tok(st, "flinch") || has_tok(st, "hit_react") || has_tok(st, "reload") ||
+                   has_tok(st, "pick") || has_tok(st, "select") || has_tok(st, "victory") ||
+                   has_tok(st, "defeat") || has_tok(st, "emote") || has_tok(st, "taunt") ||
+                   has_tok(st, "ragdoll") || has_tok(st, "center") || has_tok(st, "pose") ||
+                   ends_with_sv(st, "_c");
+        };
+        auto is_grounded_loco_stem = [&](std::string_view st) {
+            if (is_non_loco_stem(st) || has_tok(st, "slide") || has_tok(st, "air_dash") ||
+                has_tok(st, "dash_air") || has_tok(st, "airdash") || has_tok(st, "jump") ||
+                has_tok(st, "fall") || has_tok(st, "land") || has_tok(st, "in_air"))
+                return false;
+            return has_tok(st, "run") || has_tok(st, "walk") || has_tok(st, "sprint") ||
+                   has_tok(st, "jog") || has_tok(st, "strafe") || has_tok(st, "sneak") ||
+                   has_tok(st, "creep") || has_tok(st, "slither") || has_tok(st, "march") ||
+                   has_tok(st, "patrol") || has_tok(st, "lope") || has_tok(st, "trot");
+        };
+        auto parse_compass_tok = [](std::string_view tok, float& ux, float& uy) -> bool {
+            constexpr float kDiag = 0.70710678f;
+            if (tok == "n" || tok == "forward" || tok == "fwd") {
+                ux = 1.0f;
+                uy = 0.0f;
+                return true;
+            }
+            if (tok == "s" || tok == "back" || tok == "bwd" || tok == "backward") {
+                ux = -1.0f;
+                uy = 0.0f;
+                return true;
+            }
+            if (tok == "e" || tok == "right") {
+                ux = 0.0f;
+                uy = -1.0f;
+                return true;
+            }
+            if (tok == "w" || tok == "left") {
+                ux = 0.0f;
+                uy = 1.0f;
+                return true;
+            }
+            if (tok == "ne") {
+                ux = kDiag;
+                uy = -kDiag;
+                return true;
+            }
+            if (tok == "nw") {
+                ux = kDiag;
+                uy = kDiag;
+                return true;
+            }
+            if (tok == "se") {
+                ux = -kDiag;
+                uy = -kDiag;
+                return true;
+            }
+            if (tok == "sw") {
+                ux = -kDiag;
+                uy = kDiag;
+                return true;
+            }
+            return false;
+        };
+        auto expected_dir = [&](std::string_view st, float& ux, float& uy) -> bool {
+            if (is_non_loco_stem(st))
+                return false;
+            const bool loco_or_dash =
+                has_tok(st, "run") || has_tok(st, "walk") || has_tok(st, "sprint") ||
+                has_tok(st, "jog") || has_tok(st, "strafe") || has_tok(st, "dash");
+            if (!loco_or_dash)
+                return false;
+            const std::size_t us = st.rfind('_');
+            if (us != std::string_view::npos && us + 1 < st.size() &&
+                parse_compass_tok(st.substr(us + 1), ux, uy))
+                return true;
+            // Also check penultimate token (e.g. run_n_faster).
+            if (us != std::string_view::npos && us > 0) {
+                const std::size_t prev = st.rfind('_', us - 1);
+                const std::string_view mid =
+                    prev == std::string_view::npos ? st.substr(0, us) : st.substr(prev + 1, us - prev - 1);
+                if (parse_compass_tok(mid, ux, uy))
+                    return true;
+            }
+            return false;
+        };
+        auto sanitize_cardinal = [&](std::string_view st, bool strict) {
+            float ex = 0.0f, ey = 0.0f;
+            if (!clip.has_root_motion || !expected_dir(st, ex, ey))
+                return;
+            const float dx = clip.root_total.position[0];
+            const float dy = clip.root_total.position[1];
+            const float mag = std::hypot(dx, dy);
+            if (!(mag > 5.0f))
+                return;
+            const float cos_err = (dx / mag) * ex + (dy / mag) * ey;
+            const float threshold = strict ? 0.9999999f : 0.85f;
+            if (cos_err >= threshold)
+                return;
+            const float delta_yaw = std::atan2(ey, ex) - std::atan2(dy, dx);
+            const float c = std::cos(delta_yaw), s = std::sin(delta_yaw);
+            if (!clip.root_motion.empty()) {
+                const float x0 = clip.root_motion.front().position[0];
+                const float y0 = clip.root_motion.front().position[1];
+                for (BoneTransform& t : clip.root_motion) {
+                    const float rx = t.position[0] - x0;
+                    const float ry = t.position[1] - y0;
+                    t.position[0] = x0 + rx * c - ry * s;
+                    t.position[1] = y0 + rx * s + ry * c;
+                }
+            }
+            clip.root_total.position[0] = dx * c - dy * s;
+            clip.root_total.position[1] = dx * s + dy * c;
+        };
+
+        const std::string stem = lower_stem(clip.path);
+        const bool is_dash_stem = !is_non_loco_stem(stem) && has_tok(stem, "dash");
+        const bool is_slide_stem = !is_non_loco_stem(stem) && has_tok(stem, "slide");
+        const bool is_horiz_loco = is_grounded_loco_stem(stem) || is_dash_stem || is_slide_stem;
+        // Reject tiny/Z-only native root-motion jitter on horizontal locomotion, dash, or
+        // slide clips (e.g. astro/bebop/drifter/necro dash_air_* with dx=0, dy=0 or
+        // priest/punkgoat dash_ground with 0..4u noise) so Tier 2/3 can synthesize cleanly.
+        if (clip.has_root_motion && is_horiz_loco) {
+            const float planar_total =
+                std::hypot(clip.root_total.position[0], clip.root_total.position[1]);
+            float planar_reach = 0.0f;
+            if (!clip.root_motion.empty()) {
+                const BoneTransform& first = clip.root_motion.front();
+                for (const BoneTransform& t : clip.root_motion) {
+                    planar_reach = std::max(
+                        planar_reach,
+                        std::hypot(t.position[0] - first.position[0],
+                                   t.position[1] - first.position[1]));
+                }
+            }
+            const float min_planar = is_dash_stem ? 25.0f : 15.0f;
+            if (planar_total < min_planar) {
+                clip.has_root_motion = false;
+                clip.root_motion_source = RootMotionSource::None;
+                clip.average_speed = 0.0f;
+                clip.root_total = BoneTransform{};
+                clip.root_motion.assign(1, BoneTransform{});
+            }
+        }
+        if (clip.has_root_motion) {
+            clip.root_motion_source = RootMotionSource::Native;
+            sanitize_cardinal(stem, /*strict=*/false);
+        } else if (!clip.additive && clip.frame_count > 2 && clip.duration > 0.05f &&
+                   is_grounded_loco_stem(stem)) {
+            // Tier 2: Foot-plant stride extraction with flight-phase momentum bridging.
+            int foot_tracks[2]{-1, -1};
+            static constexpr std::pair<const char*, const char*> kFootPairs[] = {
+                {"ball_l", "ball_r"},
+                {"ankle_l", "ankle_r"},
+                {"foot_l", "foot_r"},
+                {"toe_l", "toe_r"},
+                {"cat_back_ball_l", "cat_back_ball_r"},
+                {"cat_front_ball_l", "cat_front_ball_r"},
+            };
+            for (const auto& pair : kFootPairs) {
+                const int l = clip.find_track(rig::bone_key(pair.first));
+                const int r = clip.find_track(rig::bone_key(pair.second));
+                if (l >= 0 && r >= 0) {
+                    foot_tracks[0] = l;
+                    foot_tracks[1] = r;
+                    break;
+                }
+            }
+            if (foot_tracks[0] >= 0 && foot_tracks[1] >= 0) {
+                std::vector<std::uint32_t> chains[2];
+                for (int fi = 0; fi < 2; ++fi) {
+                    int cur = foot_tracks[fi];
+                    for (int guard = 0; cur >= 0 && guard < 32; ++guard) {
+                        chains[fi].push_back(std::uint32_t(cur));
+                        cur = cur < int(clip.track_parents.size()) ? clip.track_parents[std::size_t(cur)]
+                                                                   : -1;
+                    }
+                    std::reverse(chains[fi].begin(), chains[fi].end());
+                }
+                const std::uint32_t nf = clip.frame_count;
+                std::vector<std::array<float, 3>> fpos[2];
+                fpos[0].resize(nf);
+                fpos[1].resize(nf);
+                float zmin[2]{1e9f, 1e9f}, zmax[2]{-1e9f, -1e9f};
+                for (std::uint32_t f = 0; f < nf; ++f) {
+                    for (int fi = 0; fi < 2; ++fi) {
+                        BoneTransform acc{};
+                        for (std::uint32_t tr : chains[fi])
+                            acc = rig::concat(acc, clip.frame_track(f, tr));
+                        fpos[fi][f] = {acc.position[0], acc.position[1], acc.position[2]};
+                        zmin[fi] = std::min(zmin[fi], acc.position[2]);
+                        zmax[fi] = std::max(zmax[fi], acc.position[2]);
+                    }
+                }
+                const float band[2] = {std::max(2.5f, 0.18f * (zmax[0] - zmin[0])),
+                                       std::max(2.5f, 0.18f * (zmax[1] - zmin[1]))};
+                const std::uint32_t steps = nf - 1;
+                std::vector<float> step_dx(steps, 0.0f), step_dy(steps, 0.0f);
+                std::vector<std::uint8_t> has_stance(steps, 0);
+                std::uint32_t stance_count = 0;
+                float total_w = 0.0f, total_wdx = 0.0f, total_wdy = 0.0f;
+                for (std::uint32_t f = 0; f < steps; ++f) {
+                    float wsum = 0.0f, dxsum = 0.0f, dysum = 0.0f;
+                    for (int fi = 0; fi < 2; ++fi) {
+                        const float z_mid = 0.5f * (fpos[fi][f][2] + fpos[fi][f + 1][2]);
+                        const float w = std::max(0.0f, 1.0f - (z_mid - zmin[fi]) / band[fi]);
+                        if (w > 0.05f) {
+                            wsum += w;
+                            dxsum += w * -(fpos[fi][f + 1][0] - fpos[fi][f][0]);
+                            dysum += w * -(fpos[fi][f + 1][1] - fpos[fi][f][1]);
+                        }
+                    }
+                    if (wsum > 0.05f) {
+                        step_dx[f] = dxsum / wsum;
+                        step_dy[f] = dysum / wsum;
+                        has_stance[f] = 1;
+                        ++stance_count;
+                        total_w += wsum;
+                        total_wdx += dxsum;
+                        total_wdy += dysum;
+                    }
+                }
+                // Flight-phase momentum bridging: when both feet are airborne between
+                // push-off and landing (e.g. Rem / familiar and full-stride runs), carry
+                // the cycle's mid-stance ground velocity through the flight phase instead
+                // of zeroing velocity in mid-air or copying toe-off whip spikes.
+                if (stance_count > 0 && stance_count < steps && total_w > 0.05f) {
+                    const float mean_dx = total_wdx / total_w;
+                    const float mean_dy = total_wdy / total_w;
+                    for (std::uint32_t f = 0; f < steps; ++f) {
+                        if (!has_stance[f]) {
+                            step_dx[f] = mean_dx;
+                            step_dy[f] = mean_dy;
+                        }
+                    }
+                }
+                const bool is_cyclic_loco = !has_tok(stem, "start") && is_grounded_loco_stem(stem);
+                // 3-tap smoothing keeps frame-to-frame travel fluid without skating.
+                std::vector<float> sm_dx(steps, 0.0f), sm_dy(steps, 0.0f);
+                const bool cyclic_smooth = clip.seamless || is_cyclic_loco;
+                for (std::uint32_t f = 0; f < steps; ++f) {
+                    const std::uint32_t prev =
+                        f > 0 ? f - 1 : (cyclic_smooth ? steps - 1 : 0u);
+                    const std::uint32_t next =
+                        f + 1 < steps ? f + 1 : (cyclic_smooth ? 0u : steps - 1);
+                    sm_dx[f] = 0.25f * step_dx[prev] + 0.5f * step_dx[f] + 0.25f * step_dx[next];
+                    sm_dy[f] = 0.25f * step_dy[prev] + 0.5f * step_dy[f] + 0.25f * step_dy[next];
+                }
+                std::vector<BoneTransform> synth(nf);
+                float cx = 0.0f, cy = 0.0f, path_len = 0.0f;
+                for (std::uint32_t f = 0; f < steps; ++f) {
+                    cx += sm_dx[f];
+                    cy += sm_dy[f];
+                    path_len += std::hypot(sm_dx[f], sm_dy[f]);
+                    synth[f + 1].position[0] = cx;
+                    synth[f + 1].position[1] = cy;
+                }
+                // Valve's native run/walk/crouch-run cycles travel at constant treadmill
+                // velocity (96% have min/max > 0.90). Distribute the foot-measured cycle
+                // displacement uniformly on cyclic locomotion so heel-strike / rollover
+                // noise never creates a first-step pause or mid-stride surge when looped.
+                if (is_cyclic_loco && steps > 0) {
+                    const float lin_dx = cx / float(steps);
+                    const float lin_dy = cy / float(steps);
+                    for (std::uint32_t f = 0; f < steps; ++f) {
+                        synth[f + 1].position[0] = lin_dx * float(f + 1);
+                        synth[f + 1].position[1] = lin_dy * float(f + 1);
+                    }
+                }
+                const float total_travel = std::hypot(cx, cy);
+                const float avg_spd = total_travel / clip.duration;
+                const float coherence = path_len > 1e-3f ? total_travel / path_len : 0.0f;
+                const bool is_slow_gait = has_tok(stem, "crouch") || has_tok(stem, "walk") ||
+                                          has_tok(stem, "sneak") || has_tok(stem, "creep") ||
+                                          has_tok(stem, "helper");
+                const float min_spd = is_slow_gait ? 45.0f : 80.0f;
+                const float max_spd = is_slow_gait ? 220.0f : 500.0f;
+                if (total_travel >= 8.0f && avg_spd >= min_spd && avg_spd <= max_spd &&
+                    coherence >= 0.55f) {
+                    clip.root_motion = std::move(synth);
+                    clip.root_total = BoneTransform{};
+                    clip.root_total.position[0] = cx;
+                    clip.root_total.position[1] = cy;
+                    clip.average_speed = avg_spd;
+                    clip.has_root_motion = true;
+                    clip.root_motion_source = RootMotionSource::FootPlant;
+                    sanitize_cardinal(stem, /*strict=*/true);
+                }
+            }
+        }
+
+        // Tier 3: Physics-velocity fallback for slides, ground/air dashes, and hovering runs.
+        if (!clip.has_root_motion && !clip.additive && clip.frame_count > 1 &&
+            clip.duration > 0.01f && !is_non_loco_stem(stem)) {
+            float vx = 0.0f, vy = 0.0f, speed = 0.0f;
+            int curve = 0;  // 0 linear, 1 front-loaded dash, 2 decelerating getup
+            if (has_tok(stem, "slide_getup")) {
+                vx = 1.0f;
+                speed = 260.0f;
+                curve = 2;
+            } else if (has_tok(stem, "slide")) {
+                vx = 1.0f;
+                speed = 320.0f;
+            } else if (has_tok(stem, "air_dash") || has_tok(stem, "dash_air") ||
+                       has_tok(stem, "airdash")) {
+                if (!expected_dir(stem, vx, vy))
+                    vx = 1.0f;
+                speed = (hero_speeds && hero_speeds->air_dash_u > 10.0f)
+                            ? std::clamp(hero_speeds->air_dash_u / clip.duration, 200.0f, 800.0f)
+                            : 420.0f;
+                curve = 1;
+            } else if (has_tok(stem, "dash_ground") || has_tok(stem, "ground_dash") ||
+                       has_tok(stem, "jump_dash") || has_tok(stem, "melee_dash")) {
+                if (!expected_dir(stem, vx, vy))
+                    vx = 1.0f;
+                if (has_tok(stem, "melee_dash"))
+                    speed = 280.0f;
+                else if (hero_speeds && hero_speeds->ground_dash_u > 10.0f)
+                    speed = std::clamp(hero_speeds->ground_dash_u / clip.duration, 200.0f, 800.0f);
+                else
+                    speed = 300.0f;
+                curve = 1;
+            } else if (is_grounded_loco_stem(stem)) {
+                const bool has_dir = expected_dir(stem, vx, vy);
+                if (has_dir || ends_with_sv(stem, "_run") || stem == "run") {
+                    if (!has_dir)
+                        vx = 1.0f;
+                    if (has_tok(stem, "crouch"))
+                        speed = (hero_speeds && hero_speeds->crouch_u > 10.0f)
+                                    ? hero_speeds->crouch_u
+                                    : 135.0f;
+                    else if (has_tok(stem, "walk") || has_tok(stem, "sneak") ||
+                             has_tok(stem, "creep") || has_tok(stem, "patrol"))
+                        speed = (hero_speeds && hero_speeds->walk_u > 10.0f)
+                                    ? hero_speeds->walk_u
+                                    : 165.0f;
+                    else if (has_tok(stem, "out_of_combat") || has_tok(stem, "ooc") ||
+                             has_tok(stem, "sprint") || has_tok(stem, "fullspeed") ||
+                             has_tok(stem, "fast"))
+                        speed = (hero_speeds && hero_speeds->ooc_u > 10.0f)
+                                    ? hero_speeds->ooc_u
+                                    : 380.0f;
+                    else
+                        speed = (hero_speeds && hero_speeds->move_u > 10.0f)
+                                    ? hero_speeds->move_u
+                                    : 290.0f;
+                }
+            }
+            if (speed > 0.0f) {
+                const std::uint32_t nf = clip.frame_count;
+                const float total_dist =
+                    curve == 2 ? speed * clip.duration * 0.5f : speed * clip.duration;
+                std::vector<BoneTransform> synth(nf);
+                for (std::uint32_t f = 0; f < nf; ++f) {
+                    const float u = float(f) / float(nf - 1);
+                    float prog = u;
+                    if (curve == 1)
+                        prog = 1.0f - std::pow(1.0f - u, 1.6f);
+                    else if (curve == 2)
+                        prog = 2.0f * u - u * u;
+                    synth[f].position[0] = vx * total_dist * prog;
+                    synth[f].position[1] = vy * total_dist * prog;
+                }
+                clip.root_motion = std::move(synth);
+                clip.root_total = BoneTransform{};
+                clip.root_total.position[0] = vx * total_dist;
+                clip.root_total.position[1] = vy * total_dist;
+                clip.average_speed = total_dist / clip.duration;
+                clip.has_root_motion = true;
+                clip.root_motion_source = RootMotionSource::VelocityFallback;
+            }
+        }
+
+        const bool is_cyclic_loco = !has_tok(stem, "start") && is_grounded_loco_stem(stem);
+
+        // Calibrate cyclic grounded locomotion to the hero's true Deadlock movement
+        // speed from `scripts/heroes.vdata_c` so every hero runs at real in-game
+        // velocity side-by-side (Deadlock's AnimGraph2 time-scales authored cycles to
+        // player velocity in-game, so raw clip strides vary wildly across heroes).
+        if (hero_speeds && clip.has_root_motion && !clip.additive && clip.frame_count > 1 &&
+            clip.duration > 0.01f && is_cyclic_loco && !has_tok(stem, "helper") &&
+            !has_tok(stem, "zipline") && !has_tok(stem, "turret")) {
+            float target_speed = 0.0f;
+            if (has_tok(stem, "crouch")) {
+                target_speed = hero_speeds->crouch_u;
+            } else if (has_tok(stem, "walk") || has_tok(stem, "sneak") ||
+                       has_tok(stem, "creep") || has_tok(stem, "patrol")) {
+                target_speed = hero_speeds->walk_u;
+            } else if (has_tok(stem, "out_of_combat") || has_tok(stem, "ooc") ||
+                       has_tok(stem, "sprint") || has_tok(stem, "fullspeed") ||
+                       has_tok(stem, "fast")) {
+                target_speed = hero_speeds->ooc_u > 0.0f ? hero_speeds->ooc_u : hero_speeds->move_u;
+            } else {
+                target_speed = hero_speeds->move_u;
+            }
+            const bool is_standard_run =
+                has_tok(stem, "weapon_") || has_tok(stem, "item_") ||
+                has_tok(stem, "out_of_combat") || has_tok(stem, "ooc") ||
+                has_tok(stem, "ability_run") || stem.rfind("run_", 0) == 0 || stem == "run";
+            const bool is_native_charge =
+                clip.root_motion_source == RootMotionSource::Native && !is_standard_run &&
+                hero_speeds->ooc_u > 0.0f && clip.average_speed > 1.75f * hero_speeds->ooc_u;
+            if (target_speed > 10.0f && !is_native_charge) {
+                const float dx = clip.root_total.position[0];
+                const float dy = clip.root_total.position[1];
+                const float mag = std::hypot(dx, dy);
+                if (mag > 1.0f) {
+                    const float target_dist = target_speed * clip.duration;
+                    const float scale = target_dist / mag;
+                    if (!clip.root_motion.empty()) {
+                        const float x0 = clip.root_motion.front().position[0];
+                        const float y0 = clip.root_motion.front().position[1];
+                        for (BoneTransform& t : clip.root_motion) {
+                            t.position[0] = x0 + (t.position[0] - x0) * scale;
+                            t.position[1] = y0 + (t.position[1] - y0) * scale;
+                        }
+                    }
+                    clip.root_total.position[0] = dx * scale;
+                    clip.root_total.position[1] = dy * scale;
+                    clip.average_speed = target_speed;
+                }
+            }
+        }
+
+        // Default "Tie motion" ON for locomotion / dash / slide / roll / mantle clips;
+        // OFF for idles, emotes, aims, reloads, and reactions.
+        const bool default_tie_stem =
+            !is_non_loco_stem(stem) &&
+            (is_grounded_loco_stem(stem) || has_tok(stem, "dash") || has_tok(stem, "slide") ||
+             has_tok(stem, "roll") || has_tok(stem, "mantle") || has_tok(stem, "vault") ||
+             has_tok(stem, "lunge") || has_tok(stem, "leap") || has_tok(stem, "charge"));
+        clip.locomotion_default_tie = clip.has_root_motion && !clip.additive && default_tie_stem;
+
+        // Smoothly close minor/unclosed loop seams on cyclic locomotion & idle clips when
+        // extended and looped on the timeline (single play and exact seamless clips are untouched).
+        const bool is_cyclic_idle = has_tok(stem, "idle") && !has_tok(stem, "aim_") &&
+                                    !has_tok(stem, "reload") && !has_tok(stem, "to_") &&
+                                    !has_tok(stem, "shoot") && !has_tok(stem, "landing_impact");
+        clip.loop_blend_seam = !clip.seamless && !clip.additive && clip.frame_count >= 6 &&
+                               (is_cyclic_loco || is_cyclic_idle);
     }
     return true;
 }
@@ -830,12 +1311,23 @@ bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
     std::uint32_t f0, f1;
     float alpha;
     frame_pair(clip, t, f0, f1, alpha);
+    float seam_w = 0.0f;
+    if (loop && clip.loop_blend_seam && clip.duration > 0.0f) {
+        const double u = t / double(clip.duration);
+        if (u > 0.88) {
+            const float x = std::clamp(float((u - 0.88) / 0.12), 0.0f, 1.0f);
+            seam_w = x * x * (3.0f - 2.0f * x);
+        }
+    }
     const BoneTransform motion = root_motion(clip, time_s, loop, in_place);
     // The clip skeleton's pose this frame (and its first frame, for In place).
-    auto pose_at = [&](std::uint32_t a, std::uint32_t b, float mix, BoneTransform* model) {
+    auto pose_at = [&](std::uint32_t a, std::uint32_t b, float mix, float close_w,
+                       BoneTransform* model) {
         for (std::size_t tr = 0; tr < tracks; ++tr) {
             BoneTransform local = blend(clip.frame_track(a, std::uint32_t(tr)),
                                         clip.frame_track(b, std::uint32_t(tr)), mix);
+            if (close_w > 0.0f && clip.track_parents[tr] >= 0)
+                local = blend(local, clip.frame_track(0, std::uint32_t(tr)), close_w);
             if (clip.additive)
                 local = apply_additive(source.bind_local[tr], local);
             const int parent = clip.track_parents[tr];
@@ -845,9 +1337,9 @@ bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
         }
         return true;
     };
-    if (!pose_at(f0, f1, alpha, source_anim))
+    if (!pose_at(f0, f1, alpha, seam_w, source_anim))
         return false;
-    if (in_place && !pose_at(0, 0, 0.0f, source_first))
+    if (in_place && !pose_at(0, 0, 0.0f, 0.0f, source_first))
         return false;
     const float ratio = pelvis_ratio(clip, base, source_bind, target_bind, track_of);
     auto carries = [&](std::size_t i, std::uint32_t tr) {
@@ -962,19 +1454,33 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
     std::uint32_t f0, f1;
     float alpha;
     frame_pair(clip, t, f0, f1, alpha);
+    float seam_w = 0.0f;
+    if (loop && clip.loop_blend_seam && clip.duration > 0.0f) {
+        const double u = t / double(clip.duration);
+        if (u > 0.88) {
+            const float x = std::clamp(float((u - 0.88) / 0.12), 0.0f, 1.0f);
+            seam_w = x * x * (3.0f - 2.0f * x);
+        }
+    }
     const BoneTransform motion = root_motion(clip, time_s, loop, in_place);
+    const auto track_sample = [&](std::uint32_t frame_a, std::uint32_t frame_b, float mix,
+                                  float close_w, std::uint32_t track) noexcept {
+        BoneTransform s = blend(clip.frame_track(frame_a, track), clip.frame_track(frame_b, track),
+                                mix);
+        if (close_w > 0.0f && clip.track_parents[track] >= 0)
+            s = blend(s, clip.frame_track(0, track), close_w);
+        return s;
+    };
     // A target root takes its track in the clip's model space (Deadlock's model
     // skeletons root the pelvis, their clip skeletons hang it off root_motion),
     // then the root motion.
     const auto model_track = [&](std::uint32_t frame_a, std::uint32_t frame_b, float mix,
-                                 std::uint32_t track) noexcept {
-        BoneTransform s = blend(clip.frame_track(frame_a, track), clip.frame_track(frame_b, track),
-                                mix);
+                                 float close_w, std::uint32_t track) noexcept {
+        BoneTransform s = track_sample(frame_a, frame_b, mix, close_w, track);
         for (int parent = clip.track_parents[track], depth = 0; parent >= 0 && depth < 64;
              parent = clip.track_parents[std::size_t(parent)], ++depth) {
             const auto p = std::uint32_t(parent);
-            s = rig::concat(blend(clip.frame_track(frame_a, p), clip.frame_track(frame_b, p), mix),
-                            s);
+            s = rig::concat(track_sample(frame_a, frame_b, mix, close_w, p), s);
         }
         return s;
     };
@@ -987,8 +1493,8 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
         }
         const auto tr = std::uint32_t(track);
         const bool root = i >= base.parents.size() || base.parents[i] < 0;
-        BoneTransform s = root ? model_track(f0, f1, alpha, tr)
-                               : blend(clip.frame_track(f0, tr), clip.frame_track(f1, tr), alpha);
+        BoneTransform s = root ? model_track(f0, f1, alpha, seam_w, tr)
+                               : track_sample(f0, f1, alpha, seam_w, tr);
         if (clip.additive) {
             s = apply_additive(b, s);
         } else {
@@ -1008,7 +1514,7 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
             if (in_place && clip.track_parents[tr] < 0) {
                 // A travelling clip root holds its first ground position (height
                 // and turn stay); the pelvis keeps its own sway.
-                const BoneTransform first = model_track(0, 0, 0.0f, tr);
+                const BoneTransform first = model_track(0, 0, 0.0f, 0.0f, tr);
                 const float scale = clip.additive ? 1.0f : std::max(scale_of(i), 0.0f);
                 const float k = scale > 0.0f ? scale : 1.0f;
                 s.position[0] = first.position[0] * k;
@@ -1313,6 +1819,8 @@ struct ClipLibrary::Impl {
     mutable std::mutex mutex;
     mutable std::unordered_map<std::string, std::string> dir_skeletons;
     mutable std::unordered_map<std::string, std::shared_ptr<const rig::Skeleton>> skeletons;
+    mutable std::once_flag hero_speeds_once;
+    mutable std::unordered_map<std::string, HeroMoveSpeeds> dir_hero_speeds;
 };
 
 ClipLibrary::ClipLibrary() : impl_(std::make_unique<Impl>()) {}
@@ -1323,9 +1831,11 @@ std::shared_ptr<ClipLibrary> ClipLibrary::open(const std::filesystem::path& vpk,
     const auto started = std::chrono::steady_clock::now();
     std::shared_ptr<ClipLibrary> library(new ClipLibrary());
     try {
-        // Particles and physics too: Stage FX size specs and external .vphys_c FE cloth.
+        // Particles, physics, and vdata too: Stage FX size specs, external .vphys_c FE cloth,
+        // and `scripts/heroes.vdata_c` true hero movement velocities.
         library->impl_->vpk = std::make_unique<s2::VpkReader>(
-            vpk, std::vector<std::string>{"vnmclip_c", "vnmskel_c", "vmdl_c", "vpcf_c", "vphys_c"});
+            vpk, std::vector<std::string>{"vnmclip_c", "vnmskel_c", "vmdl_c", "vpcf_c", "vphys_c",
+                                          "vdata_c"});
     } catch (const std::exception& e) {
         set_error(error, e.what());
         return nullptr;
@@ -1500,6 +2010,73 @@ std::shared_ptr<const rig::Skeleton> ClipLibrary::skeleton(const std::string& id
     if (!slot)
         slot = std::move(skeleton);
     return slot;
+}
+
+bool ClipLibrary::hero_speeds_for_clip(std::string_view clip_path, HeroMoveSpeeds& out) const {
+    std::call_once(impl_->hero_speeds_once, [&]() {
+        std::vector<std::uint8_t> bytes;
+        if (!read("scripts/heroes.vdata_c", bytes))
+            return;
+        try {
+            s2::CompiledResource resource(std::move(bytes));
+            const auto* block = resource.find_block("DATA");
+            if (!block)
+                return;
+            const s2::Kv3Doc doc = resource.decode_kv3_block(*block, false);
+            if (doc.root.type != s2::Kv3::Type::Object)
+                return;
+            constexpr float kMetersToUnits = 39.370079f;
+            for (const auto& [hero_key, entry] : doc.root.obj) {
+                (void)hero_key;
+                if (entry.type != s2::Kv3::Type::Object)
+                    continue;
+                if ((entry["m_bDisabled"].type == s2::Kv3::Type::Bool && entry["m_bDisabled"].b) ||
+                    (entry["m_bInDevelopment"].type == s2::Kv3::Type::Bool &&
+                     entry["m_bInDevelopment"].b))
+                    continue;
+                const auto& stats = entry["m_mapStartingStats"];
+                if (stats.type != s2::Kv3::Type::Object)
+                    continue;
+                const std::string mdl = lowered(entry["m_strModelName"].str());
+                if (mdl.empty() || contains(mdl, "gen_man"))
+                    continue;
+                const double mv_m = stats["EMaxMoveSpeed"].number(0.0);
+                if (!(mv_m > 0.5))
+                    continue;
+                const double sprint_m = stats["ESprintSpeed"].number(0.0);
+                const double crouch_m = stats["ECrouchSpeed"].number(0.0);
+                const double walk_m = entry["m_flStealthSpeedMetersPerSecond"].number(0.0);
+                const double gd_m = stats["EGroundDashDistanceInMeters"].number(0.0);
+                const double ad_m = stats["EAirDashDistanceInMeters"].number(0.0);
+                HeroMoveSpeeds speeds;
+                speeds.move_u = float(mv_m) * kMetersToUnits;
+                speeds.ooc_u = float(mv_m + std::max(0.0, sprint_m)) * kMetersToUnits;
+                speeds.crouch_u = crouch_m > 0.5 ? float(crouch_m) * kMetersToUnits : 0.0f;
+                speeds.walk_u = walk_m > 0.5 ? float(walk_m) * kMetersToUnits : 0.0f;
+                speeds.ground_dash_u = gd_m > 0.5 ? float(gd_m) * kMetersToUnits : 0.0f;
+                speeds.air_dash_u = ad_m > 0.5 ? float(ad_m) * kMetersToUnits : 0.0f;
+                for (const auto& dir : hero_clip_dirs(*this, mdl))
+                    impl_->dir_hero_speeds[dir] = speeds;
+            }
+        } catch (const std::exception&) {
+            // Optional calibration data: leave map empty if a test VPK has a malformed vdata.
+        }
+    });
+    if (impl_->dir_hero_speeds.empty())
+        return false;
+    std::string dir = lowered(clip_path);
+    for (char& c : dir)
+        if (c == '\\')
+            c = '/';
+    const std::size_t slash = dir.rfind('/');
+    if (slash == std::string::npos)
+        return false;
+    dir.resize(slash);
+    const auto it = impl_->dir_hero_speeds.find(dir);
+    if (it == impl_->dir_hero_speeds.end())
+        return false;
+    out = it->second;
+    return true;
 }
 
 // ----- indexes --------------------------------------------------------------------------------
@@ -1944,7 +2521,10 @@ std::shared_ptr<const DecodedClip> load_clip(const ClipLibrary& library, const s
     if (!parse_clip(bytes.data(), bytes.size(), *clip, error))
         return nullptr;
     auto skeleton = library.skeleton(clip->skeleton_id, error);
-    if (!skeleton || !bind_skeleton(*clip, std::move(skeleton), error))
+    HeroMoveSpeeds hero_speeds;
+    const HeroMoveSpeeds* speeds =
+        library.hero_speeds_for_clip(clip->path, hero_speeds) ? &hero_speeds : nullptr;
+    if (!skeleton || !bind_skeleton(*clip, std::move(skeleton), error, speeds))
         return nullptr;
     return clip;
 }

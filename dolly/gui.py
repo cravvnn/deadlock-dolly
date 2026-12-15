@@ -1051,7 +1051,9 @@ class DollyApp:
         # them the sidebar column sits beside the stage canvas. Pages stay in the hidden-tab
         # notebook placed on the stage, so notebook.select() still switches them.
         self.root.columnconfigure(1, weight=1)
+        self.root.rowconfigure(0, minsize=px(self.ui_scale, window_bars.TOP_HEIGHT))
         self.root.rowconfigure(1, weight=1)
+        self.root.rowconfigure(2, minsize=px(self.ui_scale, window_bars.BOTTOM_HEIGHT))
         self.title_bar = window_bars.TitleBar(self.root, scale=self.ui_scale, chrome=self.window_chrome,
                                               menus=(("File", self.file_menu), ("Edit", self.edit_menu)),
                                               on_close=self._on_close)
@@ -1244,10 +1246,10 @@ class DollyApp:
         self._switching_tab = True
         try:
             self._host_timeline(tab)
-            self._fit_window_to_page(tab)
+            self._fitted_tab = str(tab)
             self.notebook.select(tab)
             self._last_synced_tab = None
-            self._tab_changed()
+            self._tab_changed(animate_sidebar=False)
             page = self._tall_page(tab)
             if page is not None:
                 try:
@@ -1269,6 +1271,14 @@ class DollyApp:
                 refresh_retained_surfaces(self.root)
             except Exception:
                 pass
+            # Start the 144 Hz sidebar highlight slide AFTER notebook/layout settle so it gets its full 200 ms.
+            sidebar = getattr(self, "sidebar", None)
+            if sidebar is not None:
+                try:
+                    if sidebar.winfo_exists():
+                        sidebar.select(str(tab))
+                except tk.TclError:
+                    pass
         finally:
             self._switching_tab = False
 
@@ -1339,74 +1349,9 @@ class DollyApp:
         return px(self.ui_scale, design) + px(self.ui_scale, page.GUTTER) == width
 
     def _fit_window_to_page(self, tab, *, shown=False):
-        """Camera and Look get a window tall enough for all of Look's cards; other pages give the height back.
-
-        USER-ADDITIONS UPDATE 10, 17.3 and 19: Look shows all its cards with no page scroll,
-        and Camera opens at that same height, its bento scrolling inside (:meth:`_page_height`,
-        clamped to the work area). One geometry change per switch: the width stays, and so does
-        the top edge unless the taller window would leave the work area. A size the user
-        chose by hand is kept: the window only grows while it is shorter than the page's
-        height, and a height changed by hand while grown is never taken back. Only a shown
-        window in its normal state changes (a withdrawn one reports a stale size; a
-        maximized one is sized by Windows). ``shown``: ``tab`` already shows, laid out at its width.
-        Heights are client heights, title and link bars included; Dolly's own frame
-        (USER-ADDITIONS UPDATE 20) needs no room round them (:meth:`_frame_size`).
-        """
-        root = getattr(self, "root", None)
-        if root is None or not hasattr(self, "camera_tab") or not hasattr(self, "cvar_tab"):
-            return   # a bare test app without the editor pages
+        """Keep one steady outer window height across all tabs; taller pages scroll smoothly inside."""
         self._fitted_tab = str(tab)
-        try:
-            if root.wm_state() != "normal" or not root.winfo_ismapped():
-                return
-            width, height = root.winfo_width(), root.winfo_height()
-            if width <= 1 or height <= 1:
-                return
-            page = self._tall_page(tab)
-            if page is not None and not shown and hasattr(self, "notebook") and not self._laid_out_for_switch(page):
-                # Its cards follow the new width only once it shows: measured then, at idle.
-                self._schedule_refit(tab)
-                return
-            source = self._height_page(tab)
-            if source is not None and source.winfo_width() <= 1:
-                # Never shown: its placed widgets take their sizes at idle, and some (the curve
-                # workspace's tab row) only then know their own height. Settle, then measure.
-                root.update_idletasks()
-                source.layout_now()
-            x, y = root.winfo_x(), root.winfo_y()
-            grown = getattr(self, "_grown_window", None)
-            if grown is not None and height != grown[1]:
-                grown = self._grown_window = None   # resized by hand while grown: that height is the user's
-            before = height if grown is None else grown[0]
-            target = self._page_height(tab)
-            _left, top, _right, bottom = chrome.work_area(root)
-            frame_height = self._frame_size()[1]
-            if target is not None:
-                # As much of the page as the work area holds (the framed window fits it), and
-                # no more than Tk lets the window reach.
-                target = min(target, bottom - top - frame_height)
-                try:
-                    target = min(target, int(root.wm_maxsize()[1]))
-                except (TypeError, ValueError, IndexError):
-                    pass
-            if target is None or target <= before:
-                if grown is None:
-                    return   # nothing to give back, or the window already shows the whole page
-                self._grown_window = None
-                _before, _target, old_y, moved = grown
-                # Back to the height it had; also back down if growing moved it up and it is still there.
-                root.geometry(f"{width}x{before}" if old_y == moved or y != moved else f"{width}x{before}+{x}+{old_y}")
-                return
-            if grown is not None and target == grown[1]:
-                return   # Camera and Look at one height (both clamped to the work area)
-            # The top edge stays (where it was before growing, unless the user moved the window
-            # since); the window moves up only as far as the work area needs.
-            anchor = grown[2] if grown is not None and y == grown[3] else y
-            moved = min(anchor, max(top, bottom - frame_height - target))
-            self._grown_window = (before, target, anchor, moved)
-            root.geometry(f"{width}x{target}" if moved == y else f"{width}x{target}+{x}+{moved}")
-        except tk.TclError:
-            pass   # the window is closing
+        self._grown_window = None
 
     def _schedule_refit(self, tab, passes=3):
         """Fit the window to ``tab`` once it shows at its width (a few idle passes at most)."""
@@ -1445,19 +1390,28 @@ class DollyApp:
         if host is not None:
             host.adopt(frame)
 
-    def _tab_changed(self, _event=None):
+    def _tab_changed(self, _event=None, *, animate_sidebar=True):
         if not hasattr(self, "timeline_frame"):
             return
         selected = self.notebook.select()
         if _event is not None and selected == getattr(self, "_last_synced_tab", None):
             return
         self._last_synced_tab = selected
-        sidebar = getattr(self, "sidebar", None)
-        if sidebar is not None:
-            sidebar.select(selected)
+        if animate_sidebar:
+            sidebar = getattr(self, "sidebar", None)
+            if sidebar is not None:
+                try:
+                    if sidebar.winfo_exists():
+                        sidebar.select(selected)
+                except tk.TclError:
+                    pass
         stage = getattr(self, "stage", None)
         if stage is not None:
-            stage.show_page(selected)
+            try:
+                if stage.winfo_exists():
+                    stage.show_page(selected)
+            except tk.TclError:
+                pass
         if selected == str(getattr(self, "tools_tab", "")):
             tools_page = getattr(self, "tools_page", None)
             if tools_page is not None:
@@ -1474,18 +1428,8 @@ class DollyApp:
                     tools_view.refresh_history()
                 except Exception:
                     pass
-        # Direct notebook.select() callers land here. The window is sized once Tk has
-        # applied any geometry that is still pending, so the size read is the real one.
         self._host_timeline(selected)
-        if selected != getattr(self, "_fitted_tab", None) and getattr(self, "_fit_job", None) is None:
-            def fit():
-                self._fit_job = None
-                try:
-                    page = self.notebook.select()
-                except tk.TclError:
-                    return   # closed before it ran
-                self._fit_window_to_page(page)
-            self._fit_job = self.root.after_idle(fit)
+        self._fitted_tab = str(selected)
 
     def _build_export(self):
         gui_layout.build_export(self)
@@ -4721,6 +4665,12 @@ class DollyApp:
         if fields:
             LOG.info("Attach camera schema fields ready: %s", fields)
         editor_session.configure(self)
+        # Keep the configured in-game capture shortcut (Mouse5 by default) active
+        # without requiring a manual Home/Stage checkbox toggle in Console mode.
+        if (not getattr(self, "native_editor_active", False)
+                and self.app_settings.action_bindings.get("capture") is not None
+                and (self.capture_hotkey is None or not self.capture_hotkey.running)):
+            self._change_capture_listener(self.capture_binding, True)
 
     def _cancel_startup(self):
         if self.startup_cancel is not None:
@@ -8612,12 +8562,27 @@ class DollyApp:
                     self, filedialog.asksaveasfilename, parent=self.root, title="Save camera shot",
                     initialdir=initial_dir,
                     defaultextension=file_ops.SHOT_EXTENSION, initialfile=initial_name,
-                    filetypes=(("Dolly shot", "*.dolly.json *.json"), ("All files", "*.*")))
+                    filetypes=(("Dolly shot", "*.dolly.json *.json"),
+                               ("Dolly shot pack", "*.dlypack"),
+                               ("All files", "*.*")))
                 if not chosen:
                     LOG.info("Save shot cancelled.")
                     return False
                 path = Path(chosen)
-            project.save(path)
+            if path.suffix.casefold() == ".dlypack":
+                from . import shot_bundle
+                stage_map = getattr(getattr(self, "controller", None), "_stage_map", None) or None
+                replay_name = None
+                if hasattr(self, "replay_var"):
+                    raw_replay = (self.replay_var.get() or "").strip()
+                    if raw_replay:
+                        replay_name = Path(raw_replay).name
+                shot_bundle.pack_shot(
+                    project, path, replay_name=replay_name, stage_map=stage_map,
+                    include_user_poses=True,
+                )
+            else:
+                project.save(path)
             self.shot_history.mark_saved(project)
             self.file_path = path
             # Native events/worker completions can edit the shot while Tk's
@@ -8791,133 +8756,226 @@ class DollyApp:
                 else f"3.0 s window · ticks {s_tick:,}–{e_tick:,}"
             )
 
+            from . import branding, ui_theme as _ui_theme
+            from .sound_browser_ui import KaraSegmentSwitch
+            from .ui import kit_styles as _kit_styles
+            from .ui.kit_controls import KitButton
+
+            tokens = _ui_theme.TOKENS
+            dp = self._px
             dialog = tk.Toplevel(self.root)
-            dialog.title("Lift Replay Span to Stage")
-            dialog.configure(bg=theme.SURFACE_BASE)
-            dialog.resizable(False, False)
-            dialog.transient(self.root)
-            dialog.grab_set()
-            try:
-                branding.apply_window_icon(dialog)
-                theme.style_title_bar(dialog)
-            except Exception:
-                pass
-
-            outer = ttk.Frame(dialog, style="TFrame", padding=(20, 16, 20, 18))
-            outer.pack(fill="both", expand=True)
-
-            # Unclipped Oracle page title via tk.Canvas (matches chrome.py).
-            title_font = getattr(self, "_fonts", {}).get("page_title") or ("Segoe UI", 16, "bold")
-            title_canvas = tk.Canvas(
-                outer, height=34, bg=theme.SURFACE_BASE, highlightthickness=0, bd=0
-            )
-            title_canvas.pack(fill="x", pady=(0, 6))
-            title_canvas.create_text(
-                0, 4, anchor="nw", text="Lift Replay Span to Stage",
-                fill=theme.TEXT_PRIMARY, font=title_font,
-            )
-
-            card = ttk.Frame(outer, style="Rounded.Card.TFrame", padding=(14, 12))
-            card.pack(fill="x", pady=(0, 14))
-            ttk.Label(card, text="Span", style="FieldLabel.TLabel").grid(
-                row=0, column=0, sticky="w", padx=(0, 12), pady=(0, 8)
-            )
-            ttk.Label(card, text=span_label, style="Card.TLabel").grid(
-                row=0, column=1, sticky="w", pady=(0, 8)
-            )
-
-            ttk.Label(card, text="Heroes", style="FieldLabel.TLabel").grid(
-                row=1, column=0, sticky="w", padx=(0, 12)
-            )
-            filter_var = tk.StringVar(value="near_camera")
-            seg = ttk.Frame(card, style="Card.TFrame")
-            seg.grid(row=1, column=1, sticky="w")
-            for mode_key in replay_lift.HERO_FILTERS:
-                ttk.Radiobutton(
-                    seg,
-                    text=replay_lift.HERO_FILTER_LABELS[mode_key],
-                    value=mode_key,
-                    variable=filter_var,
-                    style="Card.TRadiobutton",
-                ).pack(side="left", padx=(0, 10))
-
+            dialog.withdraw()
             result = {"ok": False}
+            filter_var = tk.StringVar(dialog, value="near_camera")
+            try:
+                chrome.style_title_bar(dialog)
+                branding.apply_window_icon(dialog)
+                dialog.title("Lift Replay Span to Stage")
+                dialog.configure(bg=tokens["bg"])
+                dialog.resizable(False, False)
+                dialog.transient(self.root)
+                try:
+                    _kit_styles.install(dialog)
+                except tk.TclError:
+                    pass
 
-            def _accept():
-                result["ok"] = True
-                dialog.destroy()
+                outer = ttk.Frame(dialog, padding=dp((24, 22, 24, 20)))
+                outer.pack(fill="both", expand=True)
+                outer.columnconfigure(0, weight=1)
 
-            def _cancel():
-                dialog.destroy()
+                title_font = fonts.font(dialog, "page_title")
+                title_h = title_font.metrics("linespace") + dp(10)
+                title_canvas = tk.Canvas(
+                    outer, height=title_h, bg=tokens["bg"], highlightthickness=0, bd=0,
+                )
+                title_canvas.create_text(
+                    0, dp(2), anchor="nw", text="Lift Replay Span to Stage",
+                    fill=tokens["text"], font=title_font,
+                )
+                title_canvas.pack(fill="x", pady=dp((0, 4)))
+                ttk.Label(
+                    outer,
+                    text="Extract animated hero trajectories and clip timing from this replay into a Stage project.",
+                    style="Muted.TLabel",
+                    wraplength=dp(460),
+                    justify="left",
+                ).pack(fill="x", pady=dp((0, 14)))
 
-            btns = ttk.Frame(outer, style="TFrame")
-            btns.pack(fill="x")
-            ttk.Button(btns, text="Cancel", command=_cancel).pack(side="right", padx=(8, 0))
-            ttk.Button(
-                btns, text="Lift to Stage", style="Primary.TButton", command=_accept
-            ).pack(side="right")
+                card = ttk.Frame(outer, style="Rounded.Card.TFrame", padding=dp(20))
+                card.pack(fill="x", pady=dp((0, 18)))
+                card.columnconfigure(1, weight=1)
 
-            dialog.bind("<Return>", lambda _e: _accept())
-            dialog.bind("<Escape>", lambda _e: _cancel())
-            dialog.update_idletasks()
-            self.root.wait_window(dialog)
+                ttk.Label(card, text="Span", style="CardMuted.TLabel").grid(
+                    row=0, column=0, sticky="w", padx=dp((0, 16)), pady=dp((0, 14)),
+                )
+                ttk.Label(card, text=span_label, style="Chip.Card.TLabel").grid(
+                    row=0, column=1, sticky="w", pady=dp((0, 14)),
+                )
+
+                ttk.Label(card, text="Heroes", style="CardMuted.TLabel").grid(
+                    row=1, column=0, sticky="w", padx=dp((0, 16)),
+                )
+                label_to_key = {
+                    replay_lift.HERO_FILTER_LABELS[k]: k for k in replay_lift.HERO_FILTERS
+                }
+                segments = tuple(
+                    (replay_lift.HERO_FILTER_LABELS[k], 108 if k == "near_camera" else 84)
+                    for k in replay_lift.HERO_FILTERS
+                )
+                seg = KaraSegmentSwitch(
+                    card,
+                    segments,
+                    replay_lift.HERO_FILTER_LABELS[filter_var.get()],
+                    on_change=lambda lbl: filter_var.set(label_to_key.get(lbl, "near_camera")),
+                )
+                seg.grid(row=1, column=1, sticky="w")
+
+                def _close(ok: bool):
+                    result["ok"] = ok
+                    if not dialog.winfo_exists():
+                        return
+                    try:
+                        dialog.grab_release()
+                    except tk.TclError:
+                        pass
+                    dialog.destroy()
+
+                btns = ttk.Frame(outer)
+                btns.pack(fill="x")
+                KitButton(
+                    btns, text="Lift to Stage", kind="primary", width=116, surface=tokens["bg"],
+                    command=lambda: _close(True),
+                ).pack(side="right")
+                KitButton(
+                    btns, text="Cancel", kind="secondary", width=84, surface=tokens["bg"],
+                    command=lambda: _close(False),
+                ).pack(side="right", padx=dp((0, 10)))
+
+                dialog.protocol("WM_DELETE_WINDOW", lambda: _close(False))
+                dialog.bind("<Return>", lambda _e: _close(True))
+                dialog.bind("<Escape>", lambda _e: _close(False))
+                dialog.update_idletasks()
+                w, h = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
+                try:
+                    x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - w) // 2)
+                    y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - h) // 2)
+                    dialog.geometry(f"+{x}+{y}")
+                except tk.TclError:
+                    pass
+                dialog.deiconify()
+                dialog.lift()
+                try:
+                    dialog.grab_set()
+                except tk.TclError:
+                    pass
+                self.root.wait_window(dialog)
+            except Exception:
+                try:
+                    if dialog.winfo_exists():
+                        dialog.destroy()
+                except tk.TclError:
+                    pass
+                raise
             if not result["ok"]:
                 return False
             chosen_filter = filter_var.get()
 
         self._saving_shot = True
-        try:
-            self.status_text.set("Lifting animated replay span to Stage…")
-            self.root.update_idletasks()
-            project, _ = self.controller.lift_replay_span_to_stage(
-                filter_mode=chosen_filter, save=False
-            )
-            if destination is None:
-                stage_dir = file_ops.categorized_save_dir("stage", create=True)
-                initial_name = file_ops.suggest_shot_filename(project.name, pack=False)
-                chosen = _run_file_dialog(
-                    self, filedialog.asksaveasfilename, parent=self.root,
-                    title="Save Lifted Stage Project",
-                    initialdir=str(stage_dir),
-                    defaultextension=file_ops.SHOT_EXTENSION,
-                    initialfile=initial_name,
-                    filetypes=(("Dolly shot project", "*.dolly.json"), ("JSON", "*.json")))
-                if not chosen:
-                    return False
-                path = Path(chosen)
-            else:
-                path = Path(destination)
-            project.save(path)
-            hero_count = sum(1 for obj in project.objects if obj.is_character)
-            self.status_text.set(
-                f"Lifted replay span saved to Stage ({hero_count} heroes): {path.name}."
-            )
-            self._log(f"Lifted replay span saved to {path}")
-            return True
-        except Exception as exc:
-            LOG.exception("Lift Replay Span to Stage failed")
-            self._error("Lift Replay Span to Stage", exc)
-            return False
-        finally:
-            self._saving_shot = False
+        self.status_text.set("Lifting animated replay span to Stage…")
+
+        def _save_lifted(project):
+            try:
+                if destination is None:
+                    stage_dir = file_ops.categorized_save_dir("stage", create=True)
+                    initial_name = file_ops.suggest_shot_filename(project.name, pack=False)
+                    chosen = _run_file_dialog(
+                        self, filedialog.asksaveasfilename, parent=self.root,
+                        title="Save Lifted Stage Project",
+                        initialdir=str(stage_dir),
+                        defaultextension=file_ops.SHOT_EXTENSION,
+                        initialfile=initial_name,
+                        filetypes=(("Dolly shot project", "*.dolly.json"), ("JSON", "*.json")))
+                    if not chosen:
+                        self.status_text.set("Lift Replay Span cancelled.")
+                        return False
+                    path = Path(chosen)
+                else:
+                    path = Path(destination)
+                project.save(path)
+                hero_count = sum(1 for obj in project.objects if obj.is_character)
+                self.status_text.set(
+                    f"Lifted replay span saved to Stage ({hero_count} heroes): {path.name}."
+                )
+                self._log(f"Lifted replay span saved to {path}")
+                return True
+            except Exception as exc:
+                LOG.exception("Lift Replay Span to Stage save failed")
+                self._error("Lift Replay Span to Stage", exc)
+                return False
+            finally:
+                self._saving_shot = False
+
+        if destination is not None:
+            try:
+                self.root.update_idletasks()
+                project, _ = self.controller.lift_replay_span_to_stage(
+                    filter_mode=chosen_filter, save=False
+                )
+            except Exception as exc:
+                self._saving_shot = False
+                LOG.exception("Lift Replay Span to Stage failed")
+                self._error("Lift Replay Span to Stage", exc)
+                return False
+            return _save_lifted(project)
+
+        def _worker():
+            try:
+                project, _ = self.controller.lift_replay_span_to_stage(
+                    filter_mode=chosen_filter, save=False
+                )
+            except Exception as exc:
+                LOG.exception("Lift Replay Span to Stage failed")
+
+                def _fail(err=exc):
+                    self._saving_shot = False
+                    self._error("Lift Replay Span to Stage", err)
+
+                try:
+                    self.root.after(0, _fail)
+                except tk.TclError:
+                    self._saving_shot = False
+                return
+
+            try:
+                self.root.after(0, lambda p=project: _save_lifted(p))
+            except tk.TclError:
+                self._saving_shot = False
+
+        threading.Thread(target=_worker, name="dolly-replay-lift", daemon=True).start()
+        return True
 
     def import_shot_pack(self):
-        """Choose a ``.dlypack`` and unpack/open it in one click."""
-        from . import shot_bundle
-
+        """Choose a ``.dlypack`` (or ``.dolly.json``) and unpack/open it in one click."""
         if not self._allow_discard():
             return
         chosen = _run_file_dialog(
             self, filedialog.askopenfilename, parent=self.root,
-            title="Import portable shot pack",
+            title="Import shot or portable shot pack",
             initialdir=str(self._default_shot_save_dir(pack=True)),
-            filetypes=(("Dolly shot pack", "*.dlypack"), ("All files", "*.*")))
+            filetypes=(("Dolly shot or pack", "*.dlypack *.dolly.json *.json"),
+                       ("Dolly shot pack", "*.dlypack"),
+                       ("Dolly shot", "*.dolly.json *.json"),
+                       ("All files", "*.*")))
         if not chosen:
             return
         DollyApp.import_shot_pack_path(self, chosen)
 
     def import_shot_pack_path(self, pack_path, destination_dir=None):
-        """Verify, unpack, and open a ``.dlypack`` (syncing Stage Collab when connected)."""
+        """Verify, unpack, and open a ``.dlypack`` (or open a ``.dolly.json`` directly)."""
+        src_check = Path(pack_path)
+        if src_check.suffix.casefold() == ".json":
+            DollyApp.open_path(self, src_check)
+            return
         from . import shot_bundle
 
         def operation():
@@ -9557,6 +9615,9 @@ def _run_file_dialog(app, opener, *args, **kwargs):
                         else:
                             wc.restore()
                     user32.EnableWindow(hwnd, True)
+                    if not user32.IsIconic(hwnd):
+                        user32.BringWindowToTop(hwnd)
+                        user32.SetForegroundWindow(hwnd)
             except Exception:
                 hwnd = None
                 user32 = None
@@ -9573,6 +9634,9 @@ def _run_file_dialog(app, opener, *args, **kwargs):
             if user32 is not None and hwnd is not None:
                 try:
                     user32.EnableWindow(hwnd, True)
+                    if not user32.IsIconic(hwnd):
+                        user32.BringWindowToTop(hwnd)
+                        user32.SetForegroundWindow(hwnd)
                 except Exception:
                     pass
             wc = getattr(app, "window_chrome", None)

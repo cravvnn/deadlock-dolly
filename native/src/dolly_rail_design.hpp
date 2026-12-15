@@ -668,6 +668,8 @@ struct SandboxUiState {
         bool playing = true;
         bool loop = true;
         bool in_place = true;
+        bool tie_motion_user_override = false;
+        std::uint32_t tie_motion_auto_id = 0;
         float speed = 1.0f;
         bool scrubbing = false;
         // Stick figure: orbit, the silhouette of the character's skeleton and
@@ -898,6 +900,9 @@ struct RailDesignState {
     char shader_curve_search[48]{};
     int cut_attach_role = 0;     // 0 Off, 1 Selected, 2 Victim, 3 Killer, 4 Hero slot (L1-08)
     int cut_attach_point = 0;    // 0 Eyes, 1 Weapon, 2 Bone
+    // Default easing for newly captured Move keys from the Anim timeline and
+    // left-panel diamonds (0 = Linear, 1 = Smooth). Pose keys stay Smooth.
+    std::uint8_t anim_default_move_easing = 0;
     bool cut_attach_lock = false;
     // Weather drawer accordion (-1 all collapsed, 0 Wind, 1 Precipitation, 2 Ground and haze,
     // 3 Sky and fog, 4 Lens), matching the Rig drawer's SectionDisclosure rhythm.

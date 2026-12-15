@@ -240,7 +240,7 @@ struct PoseKey {
 struct MoveKey {
     std::uint32_t uid = 0;
     float time = 0.0f;
-    Easing easing = Easing::Smooth;
+    Easing easing = Easing::Linear;
     BezierEase bezier;  // custom handles of the segment to the next key
     float position[3]{};
     float angles[3]{};

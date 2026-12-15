@@ -71,6 +71,8 @@ void Spring(float trailingWidth); // next items end flush right; pass their tota
 void BeginColumns(float gap = 30.0f, float leftWidth = 0.0f); // two columns (0 = equal split)
 void NextColumn();
 void EndColumns();              // continues below the taller column
+void BeginInset(float pad);     // inset single column by `pad` on all 4 sides (for sub-cards)
+void EndInset(float pad);       // closes inset and advances parent Y past bottom `pad`
 float Avail();                  // design px left in the current row / column
 void At(float x, float y);      // place only the next item at (x, y) from the region origin
 ImRect Place(float w, float h); // reserve an item rect (screen px); used by custom widgets

@@ -67,7 +67,7 @@ _WM_NCDESTROY = 0x0082
 _WM_NCLBUTTONDOWN, _WM_SYSCOMMAND, _WM_POPUPSYSTEMMENU = 0x00A1, 0x0112, 0x0313
 _WM_ENTERSIZEMOVE, _WM_EXITSIZEMOVE = 0x0231, 0x0232
 _SC_RESTORE, _SC_MAXIMIZE, _SC_MINIMIZE, _SC_KEYMENU = 0xF120, 0xF030, 0xF020, 0xF100
-_SWP_NOSIZE, _SWP_NOMOVE = 0x0001, 0x0002
+_SWP_NOSIZE, _SWP_NOMOVE, _SWP_NOCOPYBITS = 0x0001, 0x0002, 0x0100
 _ABM_GETAUTOHIDEBAREX = 0x0000000B
 _ABE_LEFT, _ABE_TOP, _ABE_RIGHT, _ABE_BOTTOM = 0, 1, 2, 3
 _HT = {"caption": 2, "w": 10, "e": 11, "n": 12, "nw": 13, "ne": 14, "s": 15, "sw": 16, "se": 17}
@@ -489,23 +489,23 @@ class WindowChrome:
                 self.sizing = msg == _WM_ENTERSIZEMOVE
             if msg == _WM_SYSCOMMAND and (wparam & 0xFFF0) == _SC_KEYMENU and lparam in _SWALLOWED_MENU_KEYS:
                 return 0   # Tk's own Alt+F / Alt+E bindings open the title bar's menus
-            # Not ported (yet) from RenderLock: its size-jump smear guard (WM_SETREDRAW off on the
-            # content plus SWP_NOCOPYBITS here on maximize/restore/snap, a flat WM_ERASEBKGND, and
-            # repaint() from the root <Configure> once Tk has laid out; agr/gui_chrome.py
-            # _hide_content/repaint/check_hidden). Kara's one-time visual check (USER-ADDITIONS
-            # UPDATE 20) decides: port it if maximize, restore or snap smear the bars.
-            if msg == _WM_WINDOWPOSCHANGING and api.user32.IsZoomed(hwnd):
+            if msg == _WM_WINDOWPOSCHANGING:
                 pos = api.WINDOWPOS.from_address(lparam)
-                if not pos.flags & _SWP_NOSIZE:
-                    # A maximized framed window hangs over the screen edges by its (here invisible)
-                    # frame; keep it on the work area instead, so the bars are not cut off. The
-                    # monitor is the one the window is going to (Win+Shift+arrow, maximizing onto
-                    # another monitor); only a resize in place keeps the one it is on.
-                    moving = not pos.flags & _SWP_NOMOVE
-                    area = api.maximized_area(hwnd, (pos.x, pos.y, pos.cx, pos.cy) if moving else None)
-                    if area:
-                        pos.x, pos.y, pos.cx, pos.cy = area
-                        pos.flags &= ~_SWP_NOMOVE
+                if not (pos.flags & _SWP_NOSIZE):
+                    # Never let Windows bit-copy stale client pixels across a resize (or a
+                    # simultaneous move+resize like tab-switch height fitting), which otherwise
+                    # smears Sidebar/Stage over the custom TitleBar and leaves it half-clipped.
+                    pos.flags |= _SWP_NOCOPYBITS
+                    if api.user32.IsZoomed(hwnd):
+                        # A maximized framed window hangs over the screen edges by its (here invisible)
+                        # frame; keep it on the work area instead, so the bars are not cut off. The
+                        # monitor is the one the window is going to (Win+Shift+arrow, maximizing onto
+                        # another monitor); only a resize in place keeps the one it is on.
+                        moving = not (pos.flags & _SWP_NOMOVE)
+                        area = api.maximized_area(hwnd, (pos.x, pos.y, pos.cx, pos.cy) if moving else None)
+                        if area:
+                            pos.x, pos.y, pos.cx, pos.cy = area
+                            pos.flags &= ~_SWP_NOMOVE
             if msg == _WM_NCDESTROY:
                 # The window's last message: give it its own procedure back first, so Windows never
                 # calls this callback again (or calls it into a Python that is shutting down).

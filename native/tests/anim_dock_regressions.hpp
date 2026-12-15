@@ -158,6 +158,7 @@ static void anim_dock_regressions(const char* output) {
         an::MoveKey slide;
         slide.uid = 1;
         slide.time = 0.0f;
+        slide.easing = an::Easing::Smooth;  // Curves Bezier handle test starts from Easy Ease
         an::MoveKey slid = slide;
         slid.time = 2.2f;
         slid.position[0] = 120.0f;

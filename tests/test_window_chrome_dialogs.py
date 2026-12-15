@@ -177,6 +177,21 @@ class WindowChromeAndRetainedSurfaceTests(unittest.TestCase):
         from dolly import gui
         self.assertFalse(hasattr(gui.DollyApp, "_set_window_redraw"))
 
+    def test_tabs_keep_steady_window_height_and_animator_uses_monitor_refresh(self):
+        from dolly import gui
+        from dolly.ui import tween
+
+        app = gui.DollyApp.__new__(gui.DollyApp)
+        app.root = mock.MagicMock()
+        app._fit_window_to_page("camera_tab", shown=True)
+        app.root.geometry.assert_not_called()
+        self.assertIsNone(app._grown_window)
+
+        hz = tween.display_refresh_hz()
+        self.assertGreaterEqual(hz, 60)
+        self.assertLessEqual(hz, 240)
+        self.assertEqual(tween.display_frame_ms(), max(4, int(1000 / hz)))
+
 
 if __name__ == "__main__":
     unittest.main()

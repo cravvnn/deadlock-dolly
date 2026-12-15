@@ -2470,7 +2470,14 @@ def _scene_anim_key(app, event, publish, name):
         _scene_changed(app, publish,
                        f"Shaped the ease of a {noun} key of {_anim_label(app, uid)}.")
         return
-    if op not in (0, 1, 2, 3) or any(rest[1 if with_cloth else 0:-1]) or merge not in (0, 1) \
+    # Move keys (op 0) may carry an optional explicit easing override in pose[3]:
+    # 0 = default (Linear), 1 = linear, 2 = smooth, 3 = step.
+    easing_override = None
+    if name == "moves" and op == 0 and len(rest) >= 2 and rest[1] in (1, 2, 3) and rest[1] == int(rest[1]):
+        easing_override = anim_timeline.EASINGS[int(rest[1]) - 1]
+    tail_start = 2 if (name == "moves" and op == 0 and len(rest) >= 2 and rest[1] in (0, 1, 2, 3)) else (1 if with_cloth else 0)
+    if op not in (0, 1, 2, 3) or (name == "moves" and op == 0 and rest[0] != 0) \
+            or any(rest[tail_start:-1]) or merge not in (0, 1) \
             or (merge and op != 1):
         raise ValueError("The keyframe edit is invalid")
     timeline = _anim_of(app)
@@ -2484,16 +2491,19 @@ def _scene_anim_key(app, event, publish, name):
         if name == "poses":
             if not obj.is_character:
                 raise ValueError("Pose keys go on a character")
+            pose_easing = easing_override or anim_timeline.DEFAULT_POSE_EASING
             timeline, _key = anim_timeline.capture_pose(
                 timeline, obj.uid, a, _shown_rig_pose(app, obj, a),
-                cloth=True if with_cloth else None)
+                easing=pose_easing, cloth=True if with_cloth else None)
         else:
             shown = anim_timeline.evaluate_move(timeline, obj.uid, a)
             source = obj
             if shown is not None:
                 source = {"kind": obj.resolved_kind,
                           **anim_timeline.move_values(obj), **shown}
-            timeline, _key = anim_timeline.capture_move(timeline, obj.uid, a, source)
+            move_easing = easing_override or anim_timeline.DEFAULT_MOVE_EASING
+            timeline, _key = anim_timeline.capture_move(
+                timeline, obj.uid, a, source, easing=move_easing)
         _anim_set(app, timeline)
         what = "cloth" if with_cloth else noun
         _scene_changed(app, publish,

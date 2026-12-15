@@ -102,6 +102,37 @@ KNOWN_MANIFEST_CRASH_HINT = (
     "cross-build replay. Try enabling 'Skip game mods (vanilla assets)' in Launch Setup before "
     "relaunching.")
 
+KNOWN_OOM_CRASH_HINT = (
+    "Deadlock ran out of memory (E_OUTOFMEMORY / out of RAM or VRAM) right before crashing. "
+    "Close heavy background apps, switch back to Fast Stream so Preview does not reload the "
+    "replay, or enable 'Skip game mods (vanilla assets)' if custom skins are installed.")
+
+_OOM_LOG_MARKERS = (
+    "E_OUTOFMEMORY",
+    "***** OUT OF MEMORY!",
+    "Failed to allocate!",
+)
+
+
+def engine_console_oom_hint(log_path: Path | None, *, tail_bytes: int = 32768) -> str | None:
+    """Return an OOM hint when the tail of Deadlock's engine_console.log shows memory exhaustion."""
+    if log_path is None:
+        return None
+    target = Path(log_path)
+    try:
+        if not target.is_file():
+            return None
+        size = target.stat().st_size
+        with target.open("rb") as stream:
+            if size > tail_bytes:
+                stream.seek(size - tail_bytes)
+            text = stream.read(tail_bytes).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    if any(marker in text for marker in _OOM_LOG_MARKERS):
+        return KNOWN_OOM_CRASH_HINT
+    return None
+
 
 def _hex_int(value) -> int | None:
     if isinstance(value, bool):

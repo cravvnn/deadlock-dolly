@@ -29,7 +29,7 @@ from typing import Callable
 
 from . import boil
 
-FRAME_MS = 16           # ~60 fps
+FRAME_MS = 16           # ~60 fps baseline; Animator adapts to the monitor refresh rate (up to 240 Hz)
 HOVER_IN_MS = 120       # colour ramps (PLAN-5 2.11 M3)
 HOVER_OUT_MS = 180
 PRESS_MS = 120
@@ -37,6 +37,61 @@ SLIDE_MS = 200          # the sidebar highlight
 WHEEL_MS = 140          # one wheel notch
 FADE_MS = 150           # edge-fade alpha ramps
 STEPS = 8               # pre-warmed colours of an image face's ramp, both ends included
+
+_DISPLAY_HZ: int | None = None
+
+
+def display_refresh_hz() -> int:
+    """Active monitor refresh rate (60..240 Hz) on Windows, else 60."""
+    global _DISPLAY_HZ
+    if _DISPLAY_HZ is not None:
+        return _DISPLAY_HZ
+    hz = 60
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _DEVMODEW(ctypes.Structure):
+                _fields_ = [
+                    ("dmDeviceName", wintypes.WCHAR * 32),
+                    ("dmSpecVersion", wintypes.WORD),
+                    ("dmDriverVersion", wintypes.WORD),
+                    ("dmSize", wintypes.WORD),
+                    ("dmDriverExtra", wintypes.WORD),
+                    ("dmFields", wintypes.DWORD),
+                    ("dmPositionX", wintypes.LONG),
+                    ("dmPositionY", wintypes.LONG),
+                    ("dmDisplayOrientation", wintypes.DWORD),
+                    ("dmDisplayFixedOutput", wintypes.DWORD),
+                    ("dmColor", ctypes.c_short),
+                    ("dmDuplex", ctypes.c_short),
+                    ("dmYResolution", ctypes.c_short),
+                    ("dmTTOption", ctypes.c_short),
+                    ("dmCollate", ctypes.c_short),
+                    ("dmFormName", wintypes.WCHAR * 32),
+                    ("dmLogPixels", wintypes.WORD),
+                    ("dmBitsPerPel", wintypes.DWORD),
+                    ("dmPelsWidth", wintypes.DWORD),
+                    ("dmPelsHeight", wintypes.DWORD),
+                    ("dmDisplayFlags", wintypes.DWORD),
+                    ("dmDisplayFrequency", wintypes.DWORD),
+                ]
+
+            dm = _DEVMODEW()
+            dm.dmSize = ctypes.sizeof(_DEVMODEW)
+            if ctypes.windll.user32.EnumDisplaySettingsW(None, -1, ctypes.byref(dm)):
+                if 60 <= dm.dmDisplayFrequency <= 240:
+                    hz = int(dm.dmDisplayFrequency)
+        except Exception:
+            pass
+    _DISPLAY_HZ = hz
+    return hz
+
+
+def display_frame_ms() -> int:
+    """Target frame interval (ms) matching the active monitor (144 Hz -> 6 ms, 60 Hz -> 16 ms)."""
+    return max(4, int(1000 / max(60, display_refresh_hz())))
 
 
 def ease_out(t: float) -> float:
@@ -154,21 +209,37 @@ class Animator:
     animator also holds the toplevel's :func:`prewarm` queue, served only while nothing moves.
     """
 
-    def __init__(self, root, *, clock: Callable[[], float] = time.perf_counter, frame_ms: int = FRAME_MS):
+    def __init__(self, root, *, clock: Callable[[], float] = time.perf_counter, frame_ms: int | None = None):
         self.root = root
         self.clock = clock
-        self.frame_ms = frame_ms
+        self.frame_ms = display_frame_ms() if frame_ms is None else int(frame_ms)
         self.frames = 0
         self._steps: dict = {}
         self._job = None
         self._ticking = False
         self._dead = False
+        self._high_res = False
         self._warm: list = []         # (widget, builder, colour) still to build (prewarm)
         self._warm_job = None
         self._warm_command = None
         # One Tcl command for the loop's whole life (tkinter's after() makes a new one per call).
         self._command = root.register(self._run)
         root.bind("<Destroy>", self._destroyed, add="+")
+
+    def _set_high_res(self, active: bool) -> None:
+        if sys.platform != "win32" or active == self._high_res:
+            return
+        try:
+            import ctypes
+            winmm = ctypes.windll.winmm
+            if active:
+                if winmm.timeBeginPeriod(1) == 0:
+                    self._high_res = True
+            else:
+                winmm.timeEndPeriod(1)
+                self._high_res = False
+        except Exception:
+            self._high_res = False
 
     @classmethod
     def of(cls, widget) -> "Animator":
@@ -192,10 +263,12 @@ class Animator:
             return
         self._steps[key] = step
         if self._job is None and not self._ticking:
+            self._set_high_res(True)
             try:
                 self._job = self.root.tk.call("after", "idle", self._command)
             except tk.TclError:
                 self._job = None
+                self._set_high_res(False)
 
     def stop(self, key) -> None:
         self._steps.pop(key, None)
@@ -235,10 +308,12 @@ class Animator:
         apply(step.value(now))
         self._steps[key] = step
         if self._job is None and not self._ticking:
+            self._set_high_res(True)
             try:   # the first step is drawn: the next one is a frame away
                 self._job = self.root.tk.call("after", self.frame_ms, self._command)
             except tk.TclError:
                 self._job = None
+                self._set_high_res(False)
 
     def finish(self, key=None) -> None:
         """Every motion (or the one of ``key``) at its end now, then dropped.
@@ -305,13 +380,20 @@ class Animator:
     def _run(self) -> None:
         self._job = None
         if self._dead:
+            self._set_high_res(False)
             return
+        t0 = self.clock()
         self.tick()
         if self._steps and self._job is None and not self._dead:
+            elapsed_ms = int((self.clock() - t0) * 1000.0)
+            delay = max(1, self.frame_ms - elapsed_ms)
             try:
-                self._job = self.root.tk.call("after", self.frame_ms, self._command)
+                self._job = self.root.tk.call("after", delay, self._command)
             except tk.TclError:
                 self._job = None
+                self._set_high_res(False)
+        elif not self._steps:
+            self._set_high_res(False)
 
     def _cancel(self) -> None:
         if self._job is not None:
@@ -320,6 +402,7 @@ class Animator:
             except tk.TclError:
                 pass
             self._job = None
+        self._set_high_res(False)
 
     def _destroyed(self, event) -> None:
         if event.widget is self.root:

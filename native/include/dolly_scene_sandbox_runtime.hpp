@@ -333,9 +333,15 @@ bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept;
 // loops seamlessly (its last frame repeats the first), 0 when not. Reads
 // cached decode metadata only; never decodes.
 int clip_seamless_state(std::uint32_t clip_id) noexcept;
+struct ClipMotionInfo {
+    int state = -1;  // -1 unknown, 0 none, 1 native, 2 foot-plant, 3 velocity fallback
+    float speed = 0.0f;
+    bool default_tie = false;
+};
+// Any thread: decoded root-motion summary for `clip_id` (cached metadata only).
+ClipMotionInfo clip_motion_info(std::uint32_t clip_id) noexcept;
 // Any thread: -1 while clip `clip_id` has never been decoded, else 1 when it
-// bakes root motion (it travels), 0 when it plays in place. Cached decode
-// metadata only; never decodes.
+// carries root motion (native or synthesized), 0 when it stays in place.
 int clip_root_motion_state(std::uint32_t clip_id) noexcept;
 
 // One frame of a clip on a character's skeleton in model space, for the

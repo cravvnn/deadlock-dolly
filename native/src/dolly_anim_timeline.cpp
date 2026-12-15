@@ -1075,12 +1075,16 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
         if (op == 4)
             return blend_ok(pose[1]) && zero(2, 6);
         return false;
-    case 2:  // pose keys (op 0: pose[2] 1 also keys cloth; op 3: pose[2] 1 clears cloth only)
-    case 3:  // move keys
+    case 2:  // pose keys (op 0: pose[2] 1 also keys cloth)
+    case 3:  // move keys (op 0: pose[3] optional easing 0=default, 1=linear, 2=smooth, 3=step)
         if (op == 0)
-            return in_time(pose[1]) && (kind == 2 ? pose[2] == 0.0 || pose[2] == 1.0
-                                                  : pose[2] == 0.0) &&
-                   zero(3, 6);
+            return in_time(pose[1]) &&
+                   (kind == 2
+                        ? (pose[2] == 0.0 || pose[2] == 1.0) && zero(3, 6)
+                        : pose[2] == 0.0 &&
+                              (pose[3] == 0.0 || pose[3] == 1.0 || pose[3] == 2.0 ||
+                               pose[3] == 3.0) &&
+                              zero(4, 6));
         if (op == 1)
             return in_time(pose[1]) && zero(2, 5) && merge_ok(pose[6]);
         if (op == 2)

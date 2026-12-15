@@ -82,6 +82,8 @@ SAME_TIME = 1e-3
 EASINGS = ("linear", "smooth", "step")
 EASING_LABELS = ("Linear", "Smooth", "Step")
 DEFAULT_EASING = "smooth"
+DEFAULT_POSE_EASING = "smooth"
+DEFAULT_MOVE_EASING = "linear"
 # Custom Bezier handles (native anim::BezierEase): x1 / x2 in 0..1, y1 / y2 in
 # -0.5..1.5. On the wire the easing word sets bit 31 (bit 30 clear) and packs
 # x1 (bits 0..6, k / 127), y1 (7..14, (k - 64) / 127), x2 (15..21), y2 (22..29).
@@ -903,7 +905,7 @@ def move_values(obj) -> dict:
     return values
 
 
-def capture_move(timeline, uid, time_s, obj, easing=DEFAULT_EASING) -> tuple[dict, int]:
+def capture_move(timeline, uid, time_s, obj, easing=DEFAULT_MOVE_EASING) -> tuple[dict, int]:
     """Key a placed object's transform (and a light's look) at ``time_s``."""
     result = _base(timeline)
     key = {"uid": uid, "time_s": _time(time_s, "Move key time"), "easing": easing,

@@ -4811,9 +4811,9 @@ static void rig_tab_regressions(const char* output) {
                     std::abs(observed_actions[0].pose[1] - 0.42) < 1e-6 &&
                     observed_actions[0].pose[3] == 7.0 && observed_actions[0].pose[4] == 0.0,
                 "Clips: Pause did not hold the shown frame");
-        // In place off: one step that keeps Loop.
+        // Tie motion on (in_place off): one step that keeps Loop.
         observed_actions.clear();
-        ctx->NavNextActivateId = drawer()->GetID("In place##sandbox-clip-in-place");
+        ctx->NavNextActivateId = drawer()->GetID("Tie motion###sandbox-clip-in-place");
         frame();
         settle(2);
         require(observed_actions.size() == 1 && observed_actions[0].pose[3] == 1.0,
@@ -5185,6 +5185,28 @@ static void rig_tab_regressions(const char* output) {
                         "Browse clips: the retargeted clip is not previewed");
                 capture("clip_popup_warp");
                 capture("stage40_browse_clips_preview_on_warp");
+                if (output) {
+                    std::uint32_t run_id = 0;
+                    int run_at = -1;
+                    for (std::size_t i = 0; i < all->rows.size(); ++i)
+                        if (all->rows[i].name == "Run N") {
+                            run_id = all->rows[i].id;
+                            run_at = int(i);
+                        }
+                    if (run_id && run_at >= 0) {
+                        sr::clip_motion_stub_id = run_id;
+                        sr::clip_motion_stub_val = {2, 182.0f, true};
+                        const float run_y =
+                            lr.y + 4.0f * s + (float(run_at) + .5f) * row_h - list_window->Scroll.y;
+                        io.AddMousePosEvent(lr.x + 120.0f * s, run_y);
+                        settle(12);
+                        capture("clip_popup_tied_motion_warp");
+                        sr::clip_motion_stub_id = 0;
+                        sr::clip_motion_stub_val = {};
+                        io.AddMousePosEvent(lr.x + 120.0f * s, row_y);
+                        settle(12);
+                    }
+                }
             }
 
             // Freeze to pose: holds the shown frame, asks the runtime, streams
@@ -7131,7 +7153,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             dolly::recording_status_stub = {};
         }
         {
-            // RenderLock camera: Kara's section pattern in the Export drawer's right column.
+            // RenderLock (.crav) UI was removed from the in-game Export drawer.
             activate_tab(4);
             auto* exporter = find("##rail-tab4");
             const auto saved = snapshot;
@@ -7142,36 +7164,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             observed_actions.clear();
             ctx->NavNextActivateId = exporter->GetID("Export .crav");
             frame();
-            require(observed_actions.size() == 1 &&
-                        observed_actions[0].action == dolly::EditorAction::ExportRenderLock,
-                    "Export .crav lost its RenderLock export dispatch");
-            auto* nav = ctx->NavWindow;
-            require(nav != nullptr, "Export .crav is not keyboard accessible");
-            auto rect = nav->NavRectRel[ImGuiNavLayer_Main];
-            rect.Translate(nav->Pos);
-            require(rect.Min.x >= exporter->Pos.x && rect.Max.x <= exporter->Pos.x + exporter->Size.x &&
-                        rect.Min.x > exporter->Pos.x + exporter->Size.x * .4f,
-                    "Export .crav escapes the drawer or left the right-hand column");
-            for (unsigned guard = 0; guard < 3; ++guard) {
-                snapshot.playing = guard == 0;
-                snapshot.video_pov = guard == 1;
-                snapshot.camera_count = guard == 2 ? 1 : 2;
-                frame();
-                observed_actions.clear();
-                ctx->NavNextActivateId = exporter->GetID("Export .crav");
-                frame();
-                require(observed_actions.empty(), "Export .crav bypasses its playback/POV/camera guard");
-            }
-            snapshot.playing = snapshot.video_pov = false;
-            snapshot.camera_count = 2;
-            snapshot.busy = snapshot.renderlock_exporting = true;
-            frame();
-            observed_actions.clear();
-            ctx->NavNextActivateId = exporter->GetID("Cancel camera export");
-            frame();
-            require(observed_actions.size() == 1 &&
-                        observed_actions[0].action == dolly::EditorAction::CancelRenderLock,
-                    "A running RenderLock export cannot be cancelled from the drawer");
+            require(observed_actions.empty(), "Export .crav is still exposed in the Export drawer");
             snapshot = saved;
             frame();
             observed_actions.clear();

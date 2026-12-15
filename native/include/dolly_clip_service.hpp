@@ -112,9 +112,15 @@ std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::Cons
 // repeats the first): -1 while it has never been decoded, 0 no, 1 yes. Reads
 // the worker's decoded metadata only; never decodes or blocks on I/O.
 int seamless_state(std::uint32_t clip_id);
-// Any thread: whether clip `clip_id` bakes root motion (it travels;
-// vnmclip::DecodedClip::has_root_motion): -1 while it has never been decoded,
-// 0 no, 1 yes. Reads the worker's decoded metadata only; never decodes.
+struct MotionMeta {
+    int state = -1;  // -1 unknown, 0 none, 1 native, 2 foot-plant, 3 velocity fallback
+    float speed = 0.0f;
+    bool default_tie = false;
+};
+// Any thread: decoded root-motion summary for `clip_id` (never decodes).
+MotionMeta motion_meta(std::uint32_t clip_id);
+// Any thread: whether clip `clip_id` carries root motion (native or synthesized):
+// -1 while it has never been decoded, 0 no, 1 yes. Reads cached metadata only.
 int root_motion_state(std::uint32_t clip_id);
 // Blocks until the worker has drained its queue (tests only).
 bool wait_idle(int timeout_ms);

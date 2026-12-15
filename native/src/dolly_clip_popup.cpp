@@ -1136,6 +1136,8 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             popup.focus = want;
             popup.clock = 0;
             popup.scrubbing = false;
+            popup.tie_motion_user_override = false;
+            popup.tie_motion_auto_id = 0;
             if (source != 1 && want) {
                 const auto timeline = editor_scene_anim_snapshot();
                 anim::ClipLayer layers[2];
@@ -1147,11 +1149,22 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                         layers[dom].strip->clip_id == want) {
                         popup.loop = layers[dom].strip->loop;
                         popup.in_place = layers[dom].strip->in_place;
+                        popup.tie_motion_user_override = true;
                     }
                 }
             }
         }
         popup.focus_source = source;
+        // Auto-default "Tie motion" ON for locomotion clips (runs, walks, dashes,
+        // slides) and OFF for idles/emotes once the clip's metadata lands.
+        if (popup.focus && !popup.tie_motion_user_override &&
+            popup.tie_motion_auto_id != popup.focus) {
+            const sr::ClipMotionInfo mi = sr::clip_motion_info(popup.focus);
+            if (mi.state >= 0) {
+                popup.in_place = !mi.default_tie;
+                popup.tie_motion_auto_id = popup.focus;
+            }
+        }
     }
     const sr::ClipRow* focus_row = find_row(popup, popup.focus);
     float duration = focus_row ? focus_row->duration : 0.0f;
@@ -1288,10 +1301,10 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         const ImRect deck = snap(ImRect(ImVec2(mid_x, body_bottom - deck_h * sc),
                                         ImVec2(mid_x + mid_w * sc, body_bottom)));
         popup.deck_rect = rect4(deck);
-        dl->AddRectFilled(deck.Min, deck.Max, t::U32(t::bg_window), 6 * sc);
+        dl->AddRectFilled(deck.Min, deck.Max, t::U32(t::bg_field), 6 * sc);
         dl->AddRect(ImVec2(deck.Min.x + .5f, deck.Min.y + .5f),
-                    ImVec2(deck.Max.x - .5f, deck.Max.y - .5f), t::U32(t::border_soft), 6 * sc, 0,
-                    1.0f);
+                    ImVec2(deck.Max.x - .5f, deck.Max.y - .5f), t::U32(t::border_default), 6 * sc,
+                    0, 1.0f);
         k::BeginRegion(ImVec2(std::round(deck.Min.x + kDeckPad * sc),
                               std::round(deck.Min.y + kDeckPad * sc)),
                        deck_inner);
@@ -1366,7 +1379,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             }
         }
         k::VGap(10);
-        // Play / Pause, Loop, In place.
+        // Play / Pause, Loop, Tie motion.
         {
             k::BeginRow(30, 10);
             const bool play = !popup.playing;
@@ -1375,10 +1388,48 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                 popup.playing = !popup.playing;
             const bool loop_changed = k::Checkbox("Loop##clip-popup-loop", &popup.loop, !active);
             k::HGap(4);
+            bool tie_motion = !popup.in_place;
             const bool in_place_changed =
-                k::Checkbox("In place##clip-popup-in-place", &popup.in_place, !active);
-            k::ItemTooltip("Locks the root's ground position so a run or walk plays on the "
-                           "spot; height and the body's sway stay.");
+                k::Checkbox("Tie motion###clip-popup-in-place", &tie_motion, !active);
+            if (in_place_changed) {
+                popup.in_place = !tie_motion;
+                popup.tie_motion_user_override = true;
+            }
+            const sr::ClipMotionInfo mi = active ? sr::clip_motion_info(popup.focus)
+                                                 : sr::ClipMotionInfo{};
+            if (mi.state >= 1) {
+                char tip[192];
+                const char* src = mi.state == 1 ? "native root motion"
+                                  : mi.state == 2 ? "foot-plant stride"
+                                                  : "velocity profile";
+                std::snprintf(tip, sizeof(tip),
+                              "Moves the character across the ground with this clip (%s, %.0f u/s). "
+                              "Uncheck to keep the character in place.",
+                              src, double(mi.speed));
+                k::ItemTooltip(tip);
+            } else {
+                k::ItemTooltip("Moves the character across the ground with the clip's locomotion. "
+                               "Auto-checked on runs, walks, dashes and slides; unchecked on idles.");
+            }
+            if (active && !popup.in_place && mi.state >= 1) {
+                char tag[64];
+                const char* src = mi.state == 1 ? "Native"
+                                  : mi.state == 2 ? "Foot-plant"
+                                                  : "Velocity";
+                std::snprintf(tag, sizeof(tag), "%s \xC2\xB7 %.0f u/s", src, double(mi.speed));
+                const float tw = k::TextWidth(tag, k::Role::Small);
+                if (k::Avail() >= tw + 6.0f) {
+                    k::Spring(tw);
+                    k::Text(tag, t::text_muted, k::Role::Small, 30, tw);
+                }
+            } else if (active && !popup.in_place && mi.state == 0) {
+                const char* tag = "Stationary";
+                const float tw = k::TextWidth(tag, k::Role::Small);
+                if (k::Avail() >= tw + 6.0f) {
+                    k::Spring(tw);
+                    k::Text(tag, t::text_dim, k::Role::Small, 30, tw);
+                }
+            }
             k::EndRow();
             // The clip already on the character answers at once: its Anim
             // strip currently under the playhead (not on a hover preview or in
@@ -1407,10 +1458,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                                   popup.in_place, paused, false);
                 }
             }
-            if (active && !popup.in_place && sr::clip_root_motion_state(popup.focus) == 0) {
-                k::VGap(4);
-                f::Wrapped(clip_ui::kNoRootMotionNote, t::text_dim, k::Role::Small);
-            }
         }
         k::VGap(8);
         {
@@ -1429,7 +1476,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                 if (k::Button("Apply##clip-popup-apply", w,
                               timeline_first ? k::Btn::Secondary : k::Btn::Primary, !target))
                     apply = true;
-                k::ItemTooltip("Plays this clip on the character with these Loop, In place and "
+                k::ItemTooltip("Plays this clip on the character with these Loop, Tie motion and "
                                "Speed settings, as one undo step.");
             };
             const auto chain_button = [&](float w) {
@@ -1984,6 +2031,8 @@ void OverlayPanel::draw_studio_clip_browser(const EditorSnapshot& s, ImVec2 orig
             popup.focus = want;
             popup.clock = 0;
             popup.scrubbing = false;
+            popup.tie_motion_user_override = false;
+            popup.tie_motion_auto_id = 0;
             if (source != 1 && want) {
                 const auto timeline = editor_scene_anim_snapshot();
                 anim::ClipLayer layers[2];
@@ -1995,11 +2044,20 @@ void OverlayPanel::draw_studio_clip_browser(const EditorSnapshot& s, ImVec2 orig
                         layers[dom].strip->clip_id == want) {
                         popup.loop = layers[dom].strip->loop;
                         popup.in_place = layers[dom].strip->in_place;
+                        popup.tie_motion_user_override = true;
                     }
                 }
             }
         }
         popup.focus_source = source;
+        if (popup.focus && !popup.tie_motion_user_override &&
+            popup.tie_motion_auto_id != popup.focus) {
+            const sr::ClipMotionInfo mi = sr::clip_motion_info(popup.focus);
+            if (mi.state >= 0) {
+                popup.in_place = !mi.default_tie;
+                popup.tie_motion_auto_id = popup.focus;
+            }
+        }
     }
     const sr::ClipRow* focus_row = find_row(popup, popup.focus);
     float duration = focus_row ? focus_row->duration : 0.0f;
@@ -2103,10 +2161,10 @@ void OverlayPanel::draw_studio_clip_browser(const EditorSnapshot& s, ImVec2 orig
         const ImRect deck = snap(ImRect(ImVec2(origin.x, deck_top),
                                         ImVec2(origin.x + width * sc, deck_top + deck_h * sc)));
         popup.deck_rect = rect4(deck);
-        dl->AddRectFilled(deck.Min, deck.Max, t::U32(t::bg_window), 6 * sc);
+        dl->AddRectFilled(deck.Min, deck.Max, t::U32(t::bg_field), 6 * sc);
         dl->AddRect(ImVec2(deck.Min.x + .5f, deck.Min.y + .5f),
-                    ImVec2(deck.Max.x - .5f, deck.Max.y - .5f), t::U32(t::border_soft), 6 * sc, 0,
-                    1.0f);
+                    ImVec2(deck.Max.x - .5f, deck.Max.y - .5f), t::U32(t::border_default), 6 * sc,
+                    0, 1.0f);
         k::BeginRegion(ImVec2(std::round(deck.Min.x + kDeckPad * sc),
                               std::round(deck.Min.y + kDeckPad * sc)),
                        deck_inner);
@@ -2185,8 +2243,45 @@ void OverlayPanel::draw_studio_clip_browser(const EditorSnapshot& s, ImVec2 orig
                 popup.playing = !popup.playing;
             const bool loop_changed = k::Checkbox("Loop##studio-clip-loop", &popup.loop, !active);
             k::HGap(2);
+            bool tie_motion = !popup.in_place;
             const bool in_place_changed =
-                k::Checkbox("In place##studio-clip-in-place", &popup.in_place, !active);
+                k::Checkbox("Tie motion###studio-clip-in-place", &tie_motion, !active);
+            if (in_place_changed) {
+                popup.in_place = !tie_motion;
+                popup.tie_motion_user_override = true;
+            }
+            const sr::ClipMotionInfo mi = active ? sr::clip_motion_info(popup.focus)
+                                                 : sr::ClipMotionInfo{};
+            if (mi.state >= 1) {
+                char tip[192];
+                const char* src = mi.state == 1 ? "native root motion"
+                                  : mi.state == 2 ? "foot-plant stride"
+                                                  : "velocity profile";
+                std::snprintf(tip, sizeof(tip),
+                              "Moves the character across the ground with this clip (%s, %.0f u/s). "
+                              "Uncheck to stay in place.",
+                              src, double(mi.speed));
+                k::ItemTooltip(tip);
+            } else {
+                k::ItemTooltip("Moves the character across the ground with the clip's locomotion. "
+                               "Auto-checked on runs, walks, dashes and slides.");
+            }
+            if (active && !popup.in_place && mi.state >= 1) {
+                char tag[64];
+                const char* src = mi.state == 1 ? "Native"
+                                  : mi.state == 2 ? "Foot-plant"
+                                                  : "Velocity";
+                std::snprintf(tag, sizeof(tag), "%s \xC2\xB7 %.0f u/s", src, double(mi.speed));
+                float tw = k::TextWidth(tag, k::Role::Small);
+                if (k::Avail() < tw + 6.0f) {
+                    std::snprintf(tag, sizeof(tag), "%.0f u/s", double(mi.speed));
+                    tw = k::TextWidth(tag, k::Role::Small);
+                }
+                if (k::Avail() >= tw + 4.0f) {
+                    k::Spring(tw);
+                    k::Text(tag, t::text_muted, k::Role::Small, 30, tw);
+                }
+            }
             k::EndRow();
             if ((loop_changed || in_place_changed) && active && !d.measuring &&
                 popup.focus_source != 1) {

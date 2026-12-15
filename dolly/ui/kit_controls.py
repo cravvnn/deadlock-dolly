@@ -346,7 +346,7 @@ class CanvasButton(CanvasControl):
     """
 
     def __init__(self, canvas, *, text, command=None, kind="secondary", scale=None, plate="opaque", width=None,
-                 state="normal", surface=None):
+                 state="normal", surface=None, height=30, font_role="body"):
         if kind not in FACES:
             raise ValueError(f"unknown button kind {kind!r}")
         if plate not in ("opaque", "rgba", "binary"):
@@ -361,9 +361,11 @@ class CanvasButton(CanvasControl):
         self._text = str(text)
         self._width = None if width is None else int(width)
         self._state = "disabled" if str(state) == "disabled" else "normal"
-        self._font = fonts.font(canvas, "body")
+        self._font_role = str(font_role)
+        self._font = fonts.font(canvas, self._font_role)
         self._radius = max(1, round(4 * scale))
-        self._height = px(scale, 30)
+        self._height = px(scale, height)
+        self._pad_x = px(scale, 10 if height < 28 else 13)
         self._dip_px = max(1, px(scale, 1))
         self._box = None              # (x0, y0, x1, y1) as placed
         self._dipped = False
@@ -448,8 +450,8 @@ class CanvasButton(CanvasControl):
         if self._width is not None:
             return px(self.scale, self._width)
         # Its label's width as Figma's hug frame counts it (Inter's own widths, not GDI's hinted ones).
-        label = fonts.hug_width(self.canvas, "body", self._text)
-        return label if self.kind == "quiet" else label + 2 * px(self.scale, 13)
+        label = fonts.hug_width(self.canvas, self._font_role, self._text)
+        return label if self.kind == "quiet" else label + 2 * self._pad_x
 
     reqwidth = winfo_reqwidth
 
@@ -737,13 +739,14 @@ class KitButton(tk.Canvas):
 
     _BUTTON_OPTIONS = ("text", "state", "command", "width")
 
-    def __init__(self, parent, *, text, command=None, kind="secondary", width=None, state="normal", surface=None):
+    def __init__(self, parent, *, text, command=None, kind="secondary", width=None, state="normal", surface=None,
+                 height=30, font_role="body"):
         s = ui_scale(parent)
         background = surface or surface_of(parent)
         super().__init__(parent, background=background, highlightthickness=0, borderwidth=0, takefocus=1,
-                         height=px(s, 30), width=1)
+                         height=px(s, height), width=1)
         self.button = CanvasButton(self, text=text, command=command, kind=kind, scale=s, width=width, state=state,
-                                   surface=background)
+                                   surface=background, height=height, font_role=font_role)
         self._serial = self.button._serial
         self.button.on_resize = self._fit
         self._size = None

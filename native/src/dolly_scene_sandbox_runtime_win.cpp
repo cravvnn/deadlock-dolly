@@ -5543,6 +5543,17 @@ bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept {
     return false;
 }
 
+ClipMotionInfo clip_motion_info(std::uint32_t clip_id) noexcept {
+    if (!clip_id)
+        return {};
+    try {
+        const auto m = clip_service::motion_meta(clip_id);
+        return ClipMotionInfo{m.state, m.speed, m.default_tie};
+    } catch (...) {
+        return {};
+    }
+}
+
 int clip_root_motion_state(std::uint32_t clip_id) noexcept {
     if (!clip_id)
         return -1;

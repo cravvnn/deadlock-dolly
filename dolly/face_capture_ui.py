@@ -833,7 +833,7 @@ class FaceCaptureWindow:
                 borderwidth=0,
                 font=(ui_theme.FONT_MONO, -dp(11)),
             ),
-            width=200,
+            width=270,
         )
         self._meters = FaceActivityMeters(c3.host)
         c3.block(self._meters)

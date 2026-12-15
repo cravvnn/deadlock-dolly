@@ -1314,6 +1314,161 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
             select(-1);
             settle(8);
 
+            // (iv) Unified Studio: Rig -> Clips (inline & embedded browser) + Anim Dock (Move: Linear)
+            {
+                const auto saved_cat = sr::clip_catalog_stub;
+                const auto saved_tl = dolly::anim_timeline_stub;
+                const auto saved_clk = sr::anim_clock_stub;
+                const auto saved_status = sr::clip_status_stub;
+                const bool saved_status_live = sr::clip_status_live;
+                const auto saved_m_id = sr::clip_motion_stub_id;
+                const auto saved_m_val = sr::clip_motion_stub_val;
+                const auto saved_static_id = sr::clip_static_id;
+                const auto saved_poses_local = dolly::rig_pose_stub;
+
+                auto cat = std::make_shared<sr::ClipCatalog>();
+                cat->model = sb.items[1].model;
+                cat->ready = true;
+                auto add_clip = [&](std::uint32_t id, const char* name, const char* path,
+                                    std::uint8_t category, float dur, std::uint32_t frames,
+                                    bool loop) {
+                    sr::ClipRow r;
+                    r.id = id;
+                    r.name = name;
+                    r.path = path;
+                    r.owner = "";
+                    r.own = true;
+                    r.category = category;
+                    r.duration = dur;
+                    r.frames = frames;
+                    r.looping = loop;
+                    r.haystack = path;
+                    cat->rows.push_back(std::move(r));
+                };
+                add_clip(0x2001, "Weapon Run N", "models/heroes_staging/haze/clips/weapon_run_n.vnmclip_c", 2, 0.70f, 22, true);
+                add_clip(0x2002, "Out Of Combat Run N", "models/heroes_staging/haze/clips/out_of_combat_run_n.vnmclip_c", 2, 0.73f, 23, true);
+                add_clip(0x2003, "Slide Loop", "models/heroes_staging/haze/clips/slide_loop.vnmclip_c", 2, 0.80f, 25, true);
+                add_clip(0x2004, "Weapon Stand Idle", "models/heroes_staging/haze/clips/weapon_stand_idle.vnmclip_c", 1, 2.40f, 73, true);
+                add_clip(0x2005, "Melee Light A", "models/heroes_staging/haze/clips/melee_light_a.vnmclip_c", 4, 0.83f, 26, false);
+                add_clip(0x2006, "Hideout Wave", "models/heroes_staging/haze/clips/hideout_wave.vnmclip_c", 6, 2.50f, 76, false);
+                cat->own_count = std::uint32_t(cat->rows.size());
+                sr::clip_catalog_stub = cat;
+                sr::clip_motion_stub_id = 0x2001;
+                sr::clip_motion_stub_val = {2, 182.0f, true};
+                sr::clip_static_id = 0x2004;
+
+                auto tl = std::make_shared<dolly::anim::Timeline>();
+                tl->sequence = 12;
+                tl->duration = 4.0f;
+                tl->loop = true;
+                tl->playhead = 0.45f;
+                dolly::anim::Strip st1;
+                st1.uid = sb.items[1].uid;
+                st1.clip_id = 0x2001;
+                st1.start = 0.0f;
+                st1.length = 1.60f;
+                st1.loop = true;
+                st1.in_place = false;
+                dolly::anim::Strip st2;
+                st2.uid = sb.items[1].uid;
+                st2.clip_id = 0x2005;
+                st2.start = 1.45f;
+                st2.length = 1.10f;
+                st2.loop = false;
+                st2.in_place = true;
+                dolly::anim::Strip st3;
+                st3.uid = sb.items[1].uid;
+                st3.clip_id = 0x2004;
+                st3.start = 2.40f;
+                st3.length = 1.40f;
+                st3.loop = true;
+                st3.in_place = true;
+                tl->strips = {st1, st2, st3};
+                dolly::anim::MoveKey mk0;
+                mk0.uid = sb.items[0].uid;
+                mk0.time = 0.0f;
+                mk0.easing = dolly::anim::Easing::Linear;
+                dolly::anim::MoveKey mk1 = mk0;
+                mk1.time = 2.2f;
+                mk1.position[0] = 280.0f;
+                tl->moves = {mk0, mk1};
+                dolly::anim_timeline_stub = tl;
+                sr::anim_clock_stub = {};
+                sr::anim_clock_stub.active = true;
+                sr::anim_clock_stub.running = false;
+                sr::anim_clock_stub.duration = 4.0f;
+                sr::anim_clock_stub.time = 0.45f;
+                sr::anim_clock_stub.loop = true;
+
+                auto poses = std::make_shared<dolly::rig::PoseConfig>();
+                if (saved_poses_local)
+                    *poses = *saved_poses_local;
+                poses->sequence += 10;
+                if (poses->entries.empty())
+                    poses->entries.emplace_back();
+                poses->entries[0].uid = sb.items[1].uid;
+                auto& pc = poses->entries[0].pose.clip;
+                pc.id = 0x2001;
+                pc.time = 0.25f;
+                pc.speed = 1.0f;
+                pc.loop = true;
+                pc.in_place = false;
+                pc.paused = false;
+                dolly::rig_pose_stub = poses;
+
+                sr::clip_status_stub = {};
+                sr::clip_status_stub.uid = sb.items[1].uid;
+                sr::clip_status_stub.clip_id = 0x2001;
+                sr::clip_status_stub.time = 0.25f;
+                sr::clip_status_stub.duration = 0.70f;
+                sr::clip_status_stub.frames = 22;
+                sr::clip_status_stub.matched = 83;
+                sr::clip_status_live = true;
+
+                // Open Anim dock in Unified Studio + select Hero -> Rig -> Clips inline tab.
+                activate_in("##lite-timeline", "Anim");
+                select(1);
+                panel.set_studio_right_tab(1);
+                settle(16);
+                activate_in("##studio-inspector", "Clips##sandbox-rig-page-clips");
+                settle(16);
+                capture("studio_tied_motion_inline");
+
+                // Open embedded Browse clips inside the Right Rig card (NO floating popout).
+                activate_in("##studio-insp-scroll", "Browse clips##sandbox-clip-browse");
+                settle(16);
+                // Hover row 0 (Weapon Run N) -> Tie motion auto-ON + Foot-plant · 182 u/s.
+                if (auto* clist = find("##studio-clip-list")) {
+                    const float row_h = 26.0f * s;
+                    io.AddMousePosEvent(clist->Pos.x + 80.0f * s, clist->Pos.y + 4.0f * s + 0.5f * row_h);
+                    settle(16);
+                    capture("studio_tied_motion_browser_on");
+                    // Hover row 3 (Weapon Stand Idle) -> Tie motion auto-OFF.
+                    io.AddMousePosEvent(clist->Pos.x + 80.0f * s, clist->Pos.y + 4.0f * s + 3.5f * row_h);
+                    settle(16);
+                    capture("studio_tied_motion_browser_off");
+                }
+
+                // Close embedded clip browser, return to Replay dock & clean state.
+                io.AddKeyEvent(ImGuiKey_Escape, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_Escape, false);
+                frame();
+                activate_in("##lite-timeline", "Replay");
+                panel.set_studio_right_tab(0);
+                select(-1);
+                sr::clip_catalog_stub = saved_cat;
+                dolly::anim_timeline_stub = saved_tl;
+                sr::anim_clock_stub = saved_clk;
+                sr::clip_status_stub = saved_status;
+                sr::clip_status_live = saved_status_live;
+                sr::clip_motion_stub_id = saved_m_id;
+                sr::clip_motion_stub_val = saved_m_val;
+                sr::clip_static_id = saved_static_id;
+                dolly::rig_pose_stub = saved_poses_local;
+                settle(10);
+            }
+
             dolly::wave2_post_fx_stub = saved_w2p;
             dolly::wave2_camera_stub = saved_w2c;
             dolly::wave2_shader_curves_stub = saved_w2s;

@@ -23,8 +23,7 @@ APP_WIDGETS = (
     "video_layer_checkboxes", "video_clean_world_checkbox", "video_path_entry", "video_pov_controls",
     "video_pov_hint", "video_camera_options", "video_pov_duration_combo", "video_reconstructed_audio_check",
     "video_ae_camera_check", "video_usd_camera_check", "video_sfx_ref_check", "video_source_combo",
-    "video_speed_combo", "video_start_button", "video_stop_button", "renderlock_card",
-    "renderlock_export_button", "renderlock_cancel_button", "renderlock_status_text",
+    "video_speed_combo", "video_start_button", "video_stop_button",
     "video_blur_combo", "video_shutter_combo",
 )
 
@@ -83,14 +82,15 @@ class ExportPageLayoutTests(unittest.TestCase):
         with patch.object(page, "winfo_width", return_value=960):
             page.layout_now()
         self.assertTrue(page.two_columns)
-        video, passes = view.video_export_card.rect, view.export_passes_card.rect
-        recording, renderlock = view.recording_card.rect, view.renderlock_card.rect
-        self.assertGreater(passes[0], video[2])                       # Output Passes beside Video Export
-        self.assertEqual(video[1], passes[1])
-        self.assertGreater(renderlock[0], recording[2])               # RenderLock beside Recording
-        self.assertEqual(recording[1], renderlock[1])
-        self.assertLess(video[3], recording[1])                       # Recording right under Video Export
-        self.assertLessEqual(recording[3], 640)                       # both above the fold at 1200x810
+        self.assertIsNone(view.renderlock_card)
+        recording, video = view.recording_card.rect, view.video_export_card.rect
+        passes, advanced = view.export_passes_card.rect, view.advanced_card.rect
+        self.assertLess(recording[3], video[1])                       # Recording sits above Video Export
+        self.assertGreater(passes[0], recording[2])                   # Output Passes beside Recording/Video Export
+        self.assertEqual(recording[1], passes[1])
+        self.assertGreater(advanced[0], video[2])                     # Advanced sits in side column
+        self.assertLess(passes[3], advanced[1])                       # Advanced right below Output Passes
+        self.assertLessEqual(advanced[3], 640)                        # above the fold at 1200x810
         for disclosure in (view.video_files_disclosure, view.encoder_disclosure, view.ffmpeg_disclosure):
             self.assertFalse(disclosure.opened)
         # Reveal opens the disclosure that holds a control.

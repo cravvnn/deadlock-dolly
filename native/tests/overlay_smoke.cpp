@@ -1418,6 +1418,15 @@ int clip_seamless_state(std::uint32_t clip_id) noexcept {
 }
 // The clip that bakes no root motion (the dim note); others are undecoded.
 std::uint32_t clip_static_id = 0;
+std::uint32_t clip_motion_stub_id = 0;
+ClipMotionInfo clip_motion_stub_val{};
+ClipMotionInfo clip_motion_info(std::uint32_t clip_id) noexcept {
+    if (clip_motion_stub_id && clip_id == clip_motion_stub_id)
+        return clip_motion_stub_val;
+    if (clip_static_id && clip_id == clip_static_id)
+        return ClipMotionInfo{0, 0.0f, false};
+    return {};
+}
 int clip_root_motion_state(std::uint32_t clip_id) noexcept {
     return clip_static_id && clip_id == clip_static_id ? 0 : -1;
 }

@@ -22,7 +22,70 @@ def seek_game_tick_offset(output, target):
 
 
 class ReplayWarmupMixin:
-    def _warm_replay_for_shot(self, project, start, positioned, *, calibrate=False):
+    def _seek_and_warm_forward(self, project, start):
+        """Seek directly to the warmup lead tick when moving forward from <= lead.
+
+        Avoids Native F9's double-seek pattern (seek forward to target, then
+        immediately seek backward to lead which triggers a second full-packet
+        jump and heavy Source 2 memory churn). Returns the settled positioned
+        dict when performed, or None to fall back cleanly to the standard path.
+        """
+        warmup_seconds = float(getattr(project, "warmup_seconds", WARMUP_SECONDS))
+        if not math.isfinite(warmup_seconds) or warmup_seconds <= 0.0:
+            return None
+        if not self._supports_native_flight():
+            return None
+        if self._console_command_available("demo_pauseatservertick") is not True:
+            return None
+        if self._recorder_active():
+            return None
+        requested = int(round(project.start_tick + start * project.tick_rate))
+        if requested <= 0:
+            return None
+        target = requested
+        seek_boundary = None
+        index = packet_index(self._demo, check_cancelled=self._check_position_cancelled)
+        if index is not None:
+            actual = index.following(requested)
+            if actual is not None and actual != requested:
+                live_check = self._require_demo()
+                if live_check.get("total_ticks") not in (None, index.total_ticks):
+                    return None
+                if (actual - project.start_tick) / project.tick_rate > project.duration:
+                    return None
+                target = actual
+                seek_boundary = {"requested_tick": requested, "actual_tick": actual,
+                                 "reason": "recorded_packet"}
+        lead = target - int(round(warmup_seconds * project.tick_rate))
+        if lead < 2:
+            return None
+        if index is not None:
+            following = index.following(lead)
+            if following is None or following >= target:
+                return None
+            lead = following
+        live = self._require_demo(require_tick=False)
+        cur = live.get("tick")
+        if cur is None or int(cur) > lead:
+            return None
+        beginning = self._seek_tick(lead)
+        lead_seek = deepcopy(self._last_seek_details)
+        offset = lead_seek.get("game_tick_offset")
+        if (offset is None or not lead_seek.get("verified")
+                or int(beginning.get("tick", target)) >= target):
+            return None
+        positioned = dict(beginning, tick=target)
+        if seek_boundary is not None:
+            positioned["seek_boundary"] = seek_boundary
+        actual_start = self._seek_shot_time(project, start, positioned)
+        result = self._warm_replay_for_shot(project, actual_start, positioned,
+                                             pre_positioned_lead=beginning)
+        if (result.get("replay_warmup") or {}).get("performed"):
+            return result
+        return None
+
+    def _warm_replay_for_shot(self, project, start, positioned, *, calibrate=False,
+                              pre_positioned_lead=None):
         """Seek earlier, simulate normally, and let the engine pause exactly.
 
         A paused render-frame wait cannot age game particles. The native HOLD
@@ -44,12 +107,14 @@ class ReplayWarmupMixin:
         if not self._supports_native_flight():
             details["reason"] = "native_editor_unavailable"
             return result
+        expected_seek_tick = int(pre_positioned_lead["tick"]) if pre_positioned_lead is not None else target
         if (offset is None or not target_seek.get("verified") or
-                target_seek.get("actual_tick", target_seek.get("target_tick")) != target):
+                target_seek.get("actual_tick", target_seek.get("target_tick")) != expected_seek_tick):
             details["reason"] = "seek_clock_unavailable"
             return result
-        lead = target - int(round(warmup_seconds * project.tick_rate))
-        if lead < 2:
+        lead = (int(pre_positioned_lead["tick"]) if pre_positioned_lead is not None
+                else target - int(round(warmup_seconds * project.tick_rate)))
+        if lead < 2 or lead >= target:
             details["reason"] = "insufficient_replay_history"
             return result
         if self._console_command_available("demo_pauseatservertick") is not True:
@@ -71,19 +136,24 @@ class ReplayWarmupMixin:
                     # its lens before it writes. Calibration recovery precedes settling.
                     self._snapshot(project)
                     self._position_direct_frame(frame, target)
-                index = packet_index(demo, check_cancelled=self._check_position_cancelled)
-                if index is not None:
-                    following = index.following(lead)
-                    if following is None or following >= target:
-                        details["reason"] = "no_lead_in_packet"
-                        return result
-                    lead = following
-                self._check_position_cancelled()
-                self._release_native_camera()
-                beginning = self._seek_tick(lead)
-                if (beginning["tick"] >= target or
-                        self._last_seek_details.get("game_tick_offset") != offset):
-                    raise RuntimeError("The replay clock changed while preparing effect settling.")
+                if pre_positioned_lead is None:
+                    index = packet_index(demo, check_cancelled=self._check_position_cancelled)
+                    if index is not None:
+                        following = index.following(lead)
+                        if following is None or following >= target:
+                            details["reason"] = "no_lead_in_packet"
+                            return result
+                        lead = following
+                    self._check_position_cancelled()
+                    self._release_native_camera()
+                    beginning = self._seek_tick(lead)
+                    if (beginning["tick"] >= target or
+                            self._last_seek_details.get("game_tick_offset") != offset):
+                        raise RuntimeError("The replay clock changed while preparing effect settling.")
+                else:
+                    self._check_position_cancelled()
+                    self._release_native_camera()
+                    beginning = pre_positioned_lead
                 server_target = target + offset
                 if not 0 < server_target <= 0x7fffffff:
                     raise RuntimeError("The replay did not expose a valid effect-settling pause tick.")
@@ -182,6 +252,8 @@ class ReplayWarmupMixin:
                                        "first_frame": first_paused_frame, "last_frame": paused["frame_count"],
                                        "tick": target},
                                    no_final_seek=True, calibration=deepcopy(self._camera_calibration))
+                    if pre_positioned_lead is not None:
+                        target_seek = dict(target_seek, target_tick=target, actual_tick=target)
                     self._last_seek_details = dict(target_seek, replay_warmup=deepcopy(details))
                     return result
                 finally:

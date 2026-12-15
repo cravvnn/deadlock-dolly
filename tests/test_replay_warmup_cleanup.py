@@ -241,6 +241,145 @@ class WarmupAndSeekB06Tests(unittest.TestCase):
         self.assertEqual(len(called), 1)
         self.assertAlmostEqual(called[0], 2.0)
 
+    def test_seek_and_warm_forward_eliminates_backward_seek(self):
+        import threading
+        from dolly.path import Keyframe, Project
+
+        class _ForwardHost(replay_warmup.ReplayWarmupMixin):
+            def __init__(self):
+                self._session = object()
+                self._demo = NS(name="replay.dem")
+                self._camera_calibration = {}
+                self._last_seek_details = {}
+                self._stop_event = threading.Event()
+                self.seeks = []
+                self.requests = []
+                self.live_tick = 0
+                self.frame = 10
+                self._armed = False
+
+            def _supports_native_flight(self):
+                return True
+
+            def _console_command_available(self, name):
+                return True
+
+            def _recorder_active(self):
+                return False
+
+            def _native_bridge(self):
+                host = self
+
+                class _B:
+                    def prepare(self, *args):
+                        pass
+
+                    def status(self):
+                        host.frame += 1
+                        if host._armed:
+                            host.live_tick = 1000
+                            return {"tick": 1000, "paused": True, "frame_count": host.frame}
+                        return {"tick": host.live_tick, "paused": True, "frame_count": host.frame}
+
+                return _B()
+
+            def _check_position_cancelled(self):
+                pass
+
+            def _release_native_camera(self):
+                pass
+
+            def _detach_spectator_view(self):
+                pass
+
+            def _require_native_demo(self, status):
+                pass
+
+            def _message(self, *args, **kwargs):
+                pass
+
+            def _require_connection(self):
+                pass
+
+            def _alive(self):
+                return True
+
+            def _seek_shot_time(self, project, start, positioned):
+                return start
+
+            def _require_demo(self, **kwargs):
+                return {"tick": self.live_tick}
+
+            def _seek_tick(self, tick):
+                self.seeks.append(tick)
+                self.live_tick = tick
+                self._last_seek_details = {
+                    "target_tick": tick,
+                    "actual_tick": tick,
+                    "verified": True,
+                    "game_tick_offset": 500,
+                }
+                return {"tick": tick}
+
+            def _request(self, command, **kwargs):
+                self.requests.append(command)
+                if "demo_pauseatservertick 1500" in command:
+                    self._armed = True
+                return ""
+
+        host = _ForwardHost()
+        project = Project(
+            start_tick=1000,
+            tick_rate=64.0,
+            warmup_seconds=2.0,
+            keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0), Keyframe(1, 1, 0, 0, 0, 0, 0)],
+        )
+        with patch.object(replay_warmup, "packet_index", return_value=None):
+            res = host._seek_and_warm_forward(project, 0.0)
+        self.assertIsNotNone(res)
+        self.assertEqual(host.seeks, [872])  # Single forward seek directly to lead; zero backward seek.
+        self.assertTrue(res["replay_warmup"]["performed"])
+        self.assertEqual(res["tick"], 1000)
+        self.assertEqual(host._last_seek_details["actual_tick"], 1000)
+
+    def test_oom_crash_hint_detects_engine_console_oom_and_access_kind(self):
+        import tempfile
+        from pathlib import Path
+        from dolly import controller as ctrl
+        from dolly import crash_dumps
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eng = root / "engine_console.log"
+            eng.write_text(
+                "12/14 18:37:13 [RenderSystem] ERROR! D3D call failed! hr = E_OUTOFMEMORY\n"
+                "12/14 18:37:14 *** VB \"<unknown>\": Failed to allocate!\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(crash_dumps.engine_console_oom_hint(eng), crash_dumps.KNOWN_OOM_CRASH_HINT)
+            game = root / "game"
+            dump_dir = game / "bin" / "win64"
+            dump_dir.mkdir(parents=True)
+            dump = dump_dir / "deadlock_test.mdmp"
+            dump.write_bytes(b"MDMP")
+            sdir = root / "20261214_215307_afe3e2f16d"
+            sdir.mkdir()
+            (sdir / "engine_console.log").write_text(eng.read_text(encoding="utf-8"), encoding="utf-8")
+            c = ctrl.Controller()
+            c._session = NS(session_dir=sdir, command=[str(dump_dir / "deadlock.exe")])
+            fake_report = {
+                "faulting_module": "client.dll",
+                "module_offset": "0x2609EF7",
+                "access": "write",
+                "access_address": "0x0",
+                "exception_code": "0xC0000005",
+            }
+            with patch.object(crash_dumps, "analyse", return_value=fake_report):
+                suffix = c._crash_suffix()
+            self.assertIn("write at 0x0", suffix)
+            self.assertNotIn("read at 0x0", suffix)
+            self.assertIn("E_OUTOFMEMORY", suffix)
+
 
 if __name__ == "__main__":
     unittest.main()

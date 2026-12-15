@@ -1082,9 +1082,12 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
     if (gReplayLift) {
         const bool idle_done =
             gReplayLift->samples_taken > 0 && (now - gReplayLift->last_sample_wall) > 3.5;
-        const bool hard_timeout = (now - gReplayLift->started_wall) > 25.0;
-        if (gReplayLift->complete || idle_done || hard_timeout) {
-            if (hard_timeout && gReplayLift->samples_taken == 0 && gReplayLift->capture.error.empty())
+        const bool no_sample_timeout =
+            gReplayLift->samples_taken == 0 && (now - gReplayLift->started_wall) > 10.0;
+        const bool hard_timeout = (now - gReplayLift->started_wall) > 18.0;
+        if (gReplayLift->complete || idle_done || no_sample_timeout || hard_timeout) {
+            if ((no_sample_timeout || hard_timeout) && gReplayLift->samples_taken == 0 &&
+                gReplayLift->capture.error.empty())
                 gReplayLift->capture.error = "Timed out waiting for replay ticks in span.";
             gReplayLift->complete = true;
             finished = std::move(gReplayLift);
@@ -1112,9 +1115,17 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
         std::string text((std::istreambuf_iterator<char>(ifs)),
                          std::istreambuf_iterator<char>());
         replay_lift::ReplayLiftRequest req;
-        if (!replay_lift::parse_request_text(text, req) || req.id <= gLastReplayLiftId)
+        const bool parsed = replay_lift::parse_request_text(text, req);
+        ifs.close();
+        if (!parsed || req.id <= gLastReplayLiftId)
             return;
         gLastReplayLiftId = req.id;
+        // Consume the request file immediately so a stale request never re-triggers
+        // on a later Stage launch or replay restart.
+        {
+            std::error_code rm_ec;
+            std::filesystem::remove(req_path, rm_ec);
+        }
 
         auto session = std::make_shared<ActiveReplayLift>();
         session->capture.request = req;

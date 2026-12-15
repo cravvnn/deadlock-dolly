@@ -952,7 +952,15 @@ class DispatchTests(unittest.TestCase):
         self.dispatch(app, "scene_sandbox_rig_control", hero, [1, -15, 0, 0, 0, 0, 0])
         poses = app.project.anim_timeline["poses"]
         self.assertEqual([p["time_s"] for p in poses], [1.0, 3.0])
+        self.assertEqual(poses[0]["easing"], "smooth")
         self.assertEqual(poses[1]["pose"]["controls"]["head_yaw"], -15.0)
+        # Move keys default to linear (no foot skating / waypoint pauses) while
+        # pose[3] overrides default easing cleanly (1=linear, 2=smooth, 3=step).
+        self.dispatch(app, "scene_anim_move_key", hero, [0, 0.5, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_move_key", hero, [0, 2.0, 0, 2, 0, 0, 0])
+        moves = app.project.anim_timeline["moves"]
+        self.assertEqual(moves[0]["easing"], "linear")
+        self.assertEqual(moves[1]["easing"], "smooth")
         self.dispatch(app, "scene_anim_pose_key", 1, [1, 4.0, 0, 0, 0, 0, 0])
         self.assertEqual(app.project.anim_timeline["poses"][1]["time_s"], 4.0)
         self.dispatch(app, "scene_anim_pose_key", 0, [2, 2, 0, 0, 0, 0, 0])

@@ -133,14 +133,15 @@ class LibraryPageModeTests(AppCase):
         self.assertEqual(view.mode, "replay")
         self.assertTrue(view.selected_card.visible and view.library_card.visible)
         self.assertFalse(view.stage_card.visible)
-        for name in ("replay_tree", "selected_replay_text", "library_capture_toggle",
+        for name in ("replay_tree", "selected_replay_text", "fetch_match_button",
                      "home_camera_driver_combo", "play_replay_button", "cancel_startup_button"):
             self.assertIs(getattr(app, name), getattr(view, name))
         self.assertEqual(view.play_replay_button.cget("text"), "Open replay in Dolly")
         self.assertEqual(view.play_replay_button.cget("label"), "START")
         self.assertEqual(app.stage.subtitle_text.cget("text"), library_page.SUBTITLE)
-        self.assertIn(view.stage_capture_toggle, app.capture_hotkey_checkboxes)
-        self.assertIn(view.library_capture_toggle, app.capture_hotkey_checkboxes)
+        self.assertIn("frame your shots", library_page.SUBTITLE)
+        self.assertFalse(hasattr(view, "library_capture_toggle"))
+        self.assertFalse(hasattr(view, "stage_capture_toggle"))
 
     def test_switching_swaps_cards_start_title_and_saves(self):
         view, app, page = self.app.library_view, self.app, self.app.library_view.library_page
@@ -170,11 +171,10 @@ class LibraryPageModeTests(AppCase):
         view.set_mode("stage")
         pump(self.root)
         self.assertEqual(view.stage_map_label.get(), "Hideout")
-        self.assertEqual(view.stage_map_text.get(), "Live Hideout - opens right after startup")
+        self.assertFalse(hasattr(view, "stage_map_text"))
         self.assertEqual(tuple(view.stage_map_combo.cget("values")), ("Hideout", "Midtown"))
         view.stage_map_label.set("Midtown")
         self.assertEqual(app.stage_map.get(), "dl_midtown")
-        self.assertEqual(view.stage_map_text.get(), "Live Midtown street map - ~4 s load, NPCs off")
         self.assertEqual(prefs.load_session_mode(), ("stage", "dl_midtown"))
         app.stage_map.set("dl_hideout")
         self.assertEqual(view.stage_map_label.get(), "Hideout")
@@ -445,9 +445,9 @@ class StageSessionGuardTests(AppCase):
         # read a replay: locked to the Camera path on a stage.
         self.assertEqual(app.video_source.get(), "Camera path")
         for widget in (app.video_source_combo, app.video_pov_duration_combo,
-                       app.video_reconstructed_audio_check, app.renderlock_export_button):
+                       app.video_reconstructed_audio_check):
             self.assertEqual(state(widget), "disabled")
-        self.assertEqual(app.renderlock_status_text.get(), self.gui.STAGE_RENDERLOCK_HINT)
+        self.assertIsNone(getattr(app, "renderlock_card", None))
         self.assertEqual(app.video_start_button.cget("text"), "Record video")
         # The camera files and every other export setting stay available.
         # Reference SFX reads the Stage Anim timeline: offered (on) for Stage takes.
@@ -489,15 +489,12 @@ class StageSessionGuardTests(AppCase):
                 patch.object(app, "_submit") as submit:
             app._export_renderlock(destination="unused.crav")
         submit.assert_not_called()
-        self.assertEqual(app.renderlock_status_text.get(), self.gui.STAGE_RENDERLOCK_HINT)
-        # Back on a replay the source, its duration, audio and RenderLock return.
+        # Back on a replay the source, its duration and audio return.
         replay = {**self.stage_status(), "stage_map": None}
         app._refresh_video(replay)
         self.assertEqual(state(app.video_source_combo), "readonly")
         self.assertEqual(state(app.video_pov_duration_combo), "readonly")
         self.assertNotEqual(state(app.video_reconstructed_audio_check), "disabled")
-        self.assertNotEqual(state(app.renderlock_export_button), "disabled")
-        self.assertNotEqual(app.renderlock_status_text.get(), self.gui.STAGE_RENDERLOCK_HINT)
         self.assertIn("60 frames", self.gui.take_estimate_text(app))
 
     def test_replay_session_keeps_reconstructed_audio(self):

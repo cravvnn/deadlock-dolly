@@ -177,17 +177,16 @@ class ExportPage:
         self.page = page
         self._traces = []
         main, side = page.columns()
-        self._build_video_export(main, state, commands)
         self._build_recording(main, state, commands)
-        self._build_advanced(main, state, commands)
+        self._build_video_export(main, state, commands)
         # Filled by screenshot_ui.build (it owns the still's widgets and variables).
         self.screenshot_card = main.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)
         self._build_passes(side, state, commands)
-        self._build_renderlock(side, commands)
-        # Video Export beside its passes, Recording beside RenderLock; the set-once cards below.
-        page.bento([((self.video_export_card,), (self.export_passes_card,)),
-                    ((self.recording_card,), (self.renderlock_card,) if self.renderlock_card else ()),
-                    ((self.advanced_card, self.screenshot_card), ())])
+        self._build_advanced(side, state, commands)
+        self.renderlock_card = None
+        # Natural two-column stacking: Recording above Video Export on the left;
+        # Output Passes with Advanced right below it on the right.
+        page.bento(None)
         page.bind("<Destroy>", self._destroyed, add="+")
         page.watch_focus()
 
@@ -367,36 +366,41 @@ class ExportPage:
         card.text(textvariable=state.video_status_text, top=15)
         self.export_camera_note = card.text("Camera: Free path", top=4)
 
-    def _build_advanced(self, main, state, commands):
+    def _build_advanced(self, side, state, commands):
         """Set once and forget: Encoder & quality and FFmpeg runtime, both folded shut."""
-        card = self.advanced_card = main.add_card("Advanced")
+        card = self.advanced_card = side.add_card("Advanced")
         self.encoder_card = self.ffmpeg_card = card
         encoder = self.encoder_disclosure = card.disclosure("Encoder & quality")
         combos = []
-        for label, info, variable, values in (("Encoder", None, state.video_codec, state.codec_choices),
-                                              ("Bitrate", None, state.video_bitrate, state.bitrate_choices),
-                                              ("Players processing", PROCESSING_INFO, state.player_processing,
-                                               PROCESSING_MODES)):
-            row = encoder.body.row()
-            row.label(label, width=145, info=info)
-            row.gap(10)
-            combos.append(_dropdown(row, variable, values))
+        row = encoder.body.row(height=18)
+        row.label("Encoder")
+        row = encoder.body.row(top=4)
+        combos.append(_dropdown(row, state.video_codec, state.codec_choices))
+        row = encoder.body.row(top=10)
+        row.label("Bitrate", width=68)
+        row.gap(8)
+        combos.append(_dropdown(row, state.video_bitrate, state.bitrate_choices))
+        row = encoder.body.row(height=18, top=10)
+        row.label("Players processing", info=PROCESSING_INFO)
+        row = encoder.body.row(top=4)
+        combos.append(_dropdown(row, state.player_processing, PROCESSING_MODES))
         self.video_codec_combo, self.video_bitrate_combo, self.player_processing_combo = combos
-        row = encoder.body.row()
-        row.label("Players scratch folder", width=145, info=SCRATCH_INFO)
-        row.gap(10)
+        row = encoder.body.row(height=18, top=10)
+        row.label("Players scratch folder", info=SCRATCH_INFO)
+        row = encoder.body.row(top=4)
         self.players_scratch_entry = _entry(row, state.players_scratch)
         # Blank means the output folder; the hint never becomes the value.
         kit_fields.placeholder(self.players_scratch_entry, state.players_scratch, "Output folder")
-        row.gap(10)
-        self.players_scratch_browse = row.button("Browse scratch folder...", commands.browse_players_scratch)
+        scratch_flow = encoder.body.flow(top=8)
+        self.players_scratch_browse = scratch_flow.button(
+            "Browse scratch folder...", commands.browse_players_scratch)
 
         ffmpeg = self.ffmpeg_disclosure = card.disclosure("FFmpeg runtime", top=15)
-        row = ffmpeg.body.row()
+        row = ffmpeg.body.row(height=18)
         row.label("Executable")
-        row.gap(10)
+        row = ffmpeg.body.row(top=4)
         self.ffmpeg_path_entry = _entry(row, state.ffmpeg_path)
-        flow = ffmpeg.body.flow()
+        flow = ffmpeg.body.flow(top=8)
         self.ffmpeg_browse_button = flow.button("Browse FFmpeg...", commands.browse_ffmpeg)
         flow.button("Save path", commands.save_ffmpeg_preference)
         flow.button("Use bundled FFmpeg", commands.use_bundled_ffmpeg)
@@ -442,20 +446,6 @@ class ExportPage:
         self._trace(state.video_depth, lambda *_args: self.sync_pass_options())
         self._trace(state.video_layer_world, lambda *_args: self.sync_pass_options())
         self.sync_pass_options()
-
-    def _build_renderlock(self, side, commands):
-        self.renderlock_card = None
-        if commands.export_renderlock is None:
-            return
-        card = self.renderlock_card = side.add_card("RenderLock (.crav)", info=RENDERLOCK_INFO)
-        row = card.row()
-        self.renderlock_export_button = row.button("Export .crav...", commands.export_renderlock,
-                                                   state="disabled")
-        row.gap(10)
-        self.renderlock_cancel_button = row.button("Cancel export", commands.cancel_renderlock,
-                                                   state="disabled")
-        self.renderlock_status_text = tk.StringVar(master=self.page, value=LAUNCH_HINT)
-        card.text(textvariable=self.renderlock_status_text, top=15)
 
     # -- behaviour --------------------------------------------------------------------------------
     def sync_pass_options(self) -> None:

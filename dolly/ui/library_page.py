@@ -36,7 +36,7 @@ from .stage_page import TREE_CELL_INSET, InfoIcon, StagePage, bleed_left, form_r
 
 TITLE = "Replay & Shots"
 STAGE_TITLE = "Stage & Shots"
-SUBTITLE = "Choose a replay, open it in Dolly, then frame your cameras inside Deadlock."
+SUBTITLE = "Choose a replay, open it in Dolly, then frame your shots inside Deadlock."
 LAUNCH_INFO = "Choose your Deadlock executable and the camera driver Dolly uses in game."
 SELECTED_INFO = ("Open in the paused in-game camera editor. "
                  "F8 panel - Frame cameras, edit the lens, and record inside Deadlock.")
@@ -177,9 +177,10 @@ class LibraryPage:
             in_=launch.frame, relx=1, x=-px(s, 2 * MODE_BUTTON_WIDTH + 4 + 14),
             y=px(s, 18) // 2, anchor="e")
         self._season_header.lift()
-        self.seasonal_map_button = _CompactCardAction(
+        self.seasonal_map_button = KitButton(
             self._season_header, text="Full map",
-            command=commands.open_seasonal_map_dialog or (lambda: None), scale=s)
+            command=commands.open_seasonal_map_dialog or (lambda: None),
+            height=24, font_role="small", surface=ui_theme.TOKENS["panel"])
         self.seasonal_map_button.grid(row=0, column=0, sticky="e", padx=(0, px(s, 8)))
         self.classic_map_no_snow_toggle = ttk.Checkbutton(
             self._season_header, text=CLASSIC_MAP_LABEL, variable=self.classic_map_no_snow,
@@ -205,39 +206,25 @@ class LibraryPage:
             self.selected_replay_text.set(Path(state.demo_path.get()).name if state.demo_path.get() else "Choose a replay")
         state.demo_path.trace_add("write", update_name)
         update_name()
-        self.library_capture_toggle = _capture_row(page, selected.body, state, commands)
 
         # The table's last row keeps 10 px under its text, so the card closes 10 px
         # below the table (20 px below the text, as in the design).
         library = self.library_card = page.add_card("Replay Library", info=LIBRARY_INFO, bottom=10)
-        # Inline Match-ID replay fetcher (Option B): placed on the Replay Library
-        # title bar (same zero-vertical-height pattern as Launch Setup's header)
-        # so users can paste a Match ID and fetch directly on Replay Home without
-        # triggering page scroll at compact 1200x758 heights.
+        # Match-ID replay fetcher action: placed on the Replay Library title bar
+        # (same zero-vertical-height pattern as Launch Setup's "Full map" pill)
+        # so it aligns cleanly with the title line and never collides with the
+        # Search / Sort / Browse / Refresh toolbar below.
         self._match_fetch_header = tk.Frame(
             library.holder, background=ui_theme.TOKENS["panel"],
             borderwidth=0, highlightthickness=0, takefocus=0)
         self._match_fetch_header.place(
-            in_=library.frame, relx=1, x=-px(s, 20), y=px(s, 28), anchor="e")
+            in_=library.frame, relx=1, x=0, y=px(s, 18) // 2, anchor="e")
         self._match_fetch_header.lift()
-        self.match_id_var = tk.StringVar(page)
-        self.match_id_entry = ttk.Entry(
-            self._match_fetch_header, textvariable=self.match_id_var,
-            width=18, style="Stage.Card.TEntry")
-        self.match_id_entry.grid(row=0, column=0, padx=(0, px(s, 6)))
-        self.fetch_match_button = ttk.Button(
-            self._match_fetch_header, text="Fetch", style="Primary.TButton",
-            command=lambda: (commands.fetch_match_replay or (lambda *_: None))(self.match_id_var.get()))
-        self.fetch_match_button.grid(row=0, column=1)
-        self.match_id_entry.bind(
-            "<Return>",
-            lambda _e: (commands.fetch_match_replay or (lambda *_: None))(self.match_id_var.get()),
-        )
-        self.match_fetch_status_var = tk.StringVar(page)
-        self.match_fetch_status_label = ttk.Label(
-            library.body, textvariable=self.match_fetch_status_var,
-            style="CardMuted.TLabel", anchor="w", justify="left",
-        )
+        self.fetch_match_button = KitButton(
+            self._match_fetch_header, text="Fetch Match ID",
+            command=commands.fetch_match_replay or (lambda: None),
+            height=24, font_role="small", surface=ui_theme.TOKENS["panel"])
+        self.fetch_match_button.grid(row=0, column=0, sticky="e")
         toolbar = ttk.Frame(library.body, style="Card.TFrame")
         toolbar.pack(fill="x")
         toolbar.columnconfigure(1, weight=1)
@@ -255,7 +242,7 @@ class LibraryPage:
         ttk.Label(sort_group, image=self.sort_icon, style="Card.TLabel").pack(side="left", padx=(0, px(s, 4)))
         ttk.Label(sort_group, text="Sort", style="CardMuted.TLabel").pack(side="left", padx=(0, px(s, 5)))
         self.sort_combo = ttk.Combobox(sort_group, textvariable=state.replay_sort, values=tuple(REPLAY_SORTS),
-                                       state="readonly", width=10, style="Stage.Card.TCombobox")
+                                       state="readonly", width=13, style="Stage.Card.TCombobox")
         self.sort_combo.pack(side="left")
         state.replay_sort.trace_add("write", lambda *_: commands.filter_replays())
         KitButton(toolbar, text="Browse", command=commands.browse_demo, width=button_width).grid(
@@ -299,10 +286,6 @@ class LibraryPage:
                                             values=tuple(label for _id, label, _text in STAGE_MAPS),
                                             state="readonly", style="Stage.Card.TCombobox")
         self.stage_map_combo.grid(row=0, column=1, sticky="ew", padx=(gap, 0))
-        self.stage_map_text = tk.StringVar(page)
-        ttk.Label(row, textvariable=self.stage_map_text, style="Stage.CardMuted.TLabel").grid(
-            row=1, column=1, sticky="w", padx=(gap, 0), pady=(px(s, 8), 0))
-        self.stage_capture_toggle = _capture_row(page, stage.body, state, commands)
         self._syncing = False
         self._traces = [(self.stage_map_label, self.stage_map_label.trace_add("write", self._map_chosen)),
                         (self.stage_map, self.stage_map.trace_add("write", lambda *_: self._show_map())),
@@ -431,14 +414,13 @@ class LibraryPage:
         key = self.stage_map.get()
         if key not in known:
             key = STAGE_MAPS[0][0]
-        label, text = known[key]
+        label, _text = known[key]
         self._syncing = True
         try:
             if self.stage_map_label.get() != label:
                 self.stage_map_label.set(label)
         finally:
             self._syncing = False
-        self.stage_map_text.set(text)
 
     def _map_chosen(self, *_):
         if self._syncing:
@@ -601,19 +583,6 @@ def _path_tooltip(widget, text):
     widget.bind("<Destroy>", hide, add="+")
 
 
-def _capture_row(page, parent, state, commands):
-    """The in-game capture switch on the kit's 18 px line, 15 px under the row above."""
-    s = page.scale
-    capture = ttk.Frame(parent, style="Card.TFrame")
-    capture.pack(fill="x", pady=(px(s, 15), 0))
-    capture.rowconfigure(0, minsize=px(s, 18))
-    toggle = ttk.Checkbutton(capture, textvariable=state.hotkey_label, variable=state.hotkey_enabled,
-                             command=commands.toggle_capture_hotkey)
-    toggle.grid(row=0, column=0)
-    InfoIcon(capture, CAPTURE_INFO, page=page).grid(row=0, column=1, padx=(px(s, 5), 0))
-    return toggle
-
-
 def _button_width(widget, s) -> int:
     """Design px for Browse and Refresh: the width of the 8-character card buttons they replaced.
 
@@ -732,75 +701,3 @@ def _hide_idle_scrollbar(table, tree):
             else:
                 bar.grid_remove()
     tree.configure(yscrollcommand=scrolled)
-
-
-class _CompactCardAction(tk.Label):
-    """Slim 20 px Kara-styled card pill button for tight non-scrolling rows."""
-
-    def __init__(self, parent, *, text: str, command: Callable[..., object], scale: float):
-        from . import fonts
-        t = ui_theme.TOKENS
-        self._command = command
-        self._enabled = True
-        self._hovered = False
-        self._t = t
-        super().__init__(
-            parent,
-            text=text,
-            font=fonts.font(parent, "small"),
-            bg=t["button"],
-            fg=t["text"],
-            padx=px(scale, 9),
-            pady=px(scale, 2),
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-        )
-        self.bind("<Enter>", self._enter)
-        self.bind("<Leave>", self._leave)
-        self.bind("<Button-1>", self._press)
-        self.bind("<ButtonRelease-1>", self._release)
-
-    def _paint(self, *, pressed: bool = False) -> None:
-        t = self._t
-        if not self._enabled:
-            super().configure(bg=t["field"], fg=t["muted"], cursor="")
-        elif pressed:
-            super().configure(bg=t["button_active"], fg=t["text"], cursor="hand2")
-        elif self._hovered:
-            super().configure(bg=t["button_hover"], fg=t["text"], cursor="hand2")
-        else:
-            super().configure(bg=t["button"], fg=t["text"], cursor="hand2")
-
-    def _enter(self, _event=None) -> None:
-        self._hovered = True
-        self._paint()
-
-    def _leave(self, _event=None) -> None:
-        self._hovered = False
-        self._paint()
-
-    def _press(self, _event=None) -> None:
-        if self._enabled:
-            self._paint(pressed=True)
-
-    def _release(self, event=None) -> None:
-        if not self._enabled:
-            return
-        self._paint()
-        if event is not None and 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
-            self._command()
-
-    def invoke(self) -> None:
-        if self._enabled:
-            self._command()
-
-    def configure(self, cnf=None, **kw):
-        if "state" in kw:
-            self._enabled = str(kw.pop("state")) != "disabled"
-            self._paint()
-        if cnf or kw:
-            return super().configure(cnf, **kw)
-        return None
-
-    config = configure

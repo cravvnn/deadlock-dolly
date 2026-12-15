@@ -1,3 +1,15 @@
+### Deadlock Dolly v0.8.31-beta
+
+**0.8.31-beta**
+
+- **True Hero Locomotion Speeds, Uniform Stride Timing & Seamless Animation Loops.** *Before:* Stage locomotion strips relied on uncalibrated raw stride measurements, causing large hero-to-hero run speed mismatches (such as Paige running over 3x faster than Rem), uneven first-step pauses on grounded cycles, slight cardinal drift, and visible loop pops when extending non-seamless clips on the timeline. *After:* cyclic grounded locomotion across all 44 playable heroes now calibrates directly to Deadlock's true in-game movement stats (`scripts/heroes.vdata_c`) for combat runs, out-of-combat sprints, crouch runs, walks, and dashes, with constant linear velocity, zero-drift cardinal snapping, flight-phase bridging, and smooth tail-to-frame-0 seam blending on extended loops.
+
+- **Fixed Lift Replay Span to Stage, In-Game `Ctrl+S` Save & Unified `.dlypack` / `.dolly.json` Import.** *Before:* `Lift Replay Span to Stage` could hang or fail on Fast Replay sessions due to a resume method mismatch and synthetic tick offsets, in-game `Ctrl+S` on unsaved Replay shots could open its Save dialog hidden behind Deadlock, and importing a `.dolly.json` shot pack failed when `.dlypack` was expected. *After:* `Lift Replay Span to Stage` seeks cleanly, reads the post-seek logical tick, and runs capture off the GUI thread with tighter native timeouts; in-game `Ctrl+S` foregrounds the Save dialog with direct `.dlypack` saving, and `Import Shot Pack` seamlessly opens both `.dlypack` and `.dolly.json` files.
+
+- **Fixed Fast Replay Warmup Cleanup & Crash Dump Capture.** *Before:* interrupted or closed Fast Replay warmup sessions could leave orphaned warmup processes, stale temporary directories, or missing diagnostics behind on disk. *After:* replay warmup tracks, terminates, and cleans up stale warmup state reliably on exit and restart with expanded crash-dump capture.
+
+- **Steady Desktop Window Chrome, 144 Hz UI Animations & Reordered Export/Library Surfaces.** *Before:* switching desktop tabs auto-resized the outer window and could smear the top bar on resize, sidebar transitions ran at low tick rates, `RenderLock (.crav)` still cluttered Export screens, and secondary dialogs and library buttons had inconsistent styling. *After:* the desktop window keeps one steady height with non-smearing resize chrome and monitor-native high-refresh animations, `RenderLock (.crav)` is removed from both desktop and in-game Export screens with `Recording` and `Advanced` reordered cleanly, and library, embedded clip, and popout controls share consistent rounded buttons and framing.
+
 ### Deadlock Dolly v0.8.30-beta
 
 **0.8.30-beta**

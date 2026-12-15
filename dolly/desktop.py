@@ -108,10 +108,11 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
         app_ui.full_editor.set(False)
         app_ui._apply_editor_mode()
         root.update()
-        # Capture remains reachable beside the always-available desktop pages.
-        app_ui.library_page.reveal(app_ui.library_capture_toggle)
-        visible("library_capture_toggle")
-        report["checks"]["library_capture_switch"] = True
+        # Replay Library and its match fetcher remain reachable beside always-available pages.
+        app_ui.library_page.reveal(app_ui.replay_tree)
+        visible("replay_tree")
+        visible("fetch_match_button")
+        report["checks"]["library_replay_view"] = True
         app_ui.full_editor.set(True)
         app_ui._apply_editor_mode()
         app_ui._select_page(app_ui.camera_tab)

@@ -82,6 +82,18 @@ struct TrackSettings {
 inline constexpr std::uint32_t kMaxFrames = 1u << 16;
 inline constexpr std::uint32_t kMaxTracks = std::uint32_t(rig::kMaxBones);
 
+// Where a clip's planar root motion comes from:
+// * None: stationary clip (idle, emote, aim offset, etc.).
+// * Native: Valve's baked `m_rootMotion` (direction-sanitized on compass runs).
+// * FootPlant: synthesized from grounded foot/ankle stance frames (zero skate).
+// * VelocityFallback: physics-driven slide / air-dash / hover-run profile.
+enum class RootMotionSource : std::uint8_t {
+    None = 0,
+    Native = 1,
+    FootPlant = 2,
+    VelocityFallback = 3,
+};
+
 // One clip, immutable once built. `skeleton` is the clip's own `.vnmskel`
 // (track i follows bone i); its reference pose composes additive clips and
 // scales cross-character root offsets.
@@ -93,12 +105,19 @@ struct DecodedClip {
     float duration = 0.0f;
     bool additive = false;
     bool seamless = false;  // last frame repeats the first: a clean loop
+    // Non-seamless cyclic locomotion/idle clips cross-blend their tail into
+    // frame 0 when looped so extending them on the timeline never pops.
+    bool loop_blend_seam = false;
     float average_speed = 0.0f;       // root motion, units per second
     float average_turn_rate = 0.0f;   // root motion, radians per second
     // The clip travels: its root moves more than 1 unit across the clip (on
     // the ground plane), or its average speed is above 1 unit per second.
-    // False for an in-place clip, where "In place" off has nothing to add.
+    // False for an in-place clip, where "Tie motion" has nothing to add.
     bool has_root_motion = false;
+    RootMotionSource root_motion_source = RootMotionSource::None;
+    // True when "Tie motion" should default to checked on selection (locomotion,
+    // dashes, slides, rolls; false for idles, emotes, aims, reactions).
+    bool locomotion_default_tie = false;
     std::vector<TrackSettings> tracks;
     std::vector<std::uint16_t> pose_data;
     std::vector<std::uint32_t> frame_offsets;
@@ -125,10 +144,22 @@ bool parse_clip(const std::uint8_t* data, std::size_t size, DecodedClip& out, st
 // A whole compiled `.vnmskel_c` resource: bone names, parents, reference pose.
 bool parse_skeleton(const std::uint8_t* data, std::size_t size, std::string& id,
                     rig::Skeleton& out, std::string* error);
+// True Deadlock movement speeds (Source units/s and dash distances in units)
+// read from `scripts/heroes.vdata_c` (`m_mapStartingStats`).
+struct HeroMoveSpeeds {
+    float move_u = 0.0f;         // EMaxMoveSpeed (combat run)
+    float ooc_u = 0.0f;          // EMaxMoveSpeed + ESprintSpeed (out-of-combat sprint)
+    float crouch_u = 0.0f;       // ECrouchSpeed
+    float walk_u = 0.0f;         // m_flStealthSpeedMetersPerSecond
+    float ground_dash_u = 0.0f;  // EGroundDashDistanceInMeters (distance)
+    float air_dash_u = 0.0f;     // EAirDashDistanceInMeters (distance)
+};
+
 // Attach the clip's skeleton: its bone count must match the tracks. Fills the
-// bone keys and lookup and measures `seamless`.
+// bone keys and lookup, measures `seamless`, and calibrates cyclic locomotion
+// root motion to `hero_speeds` when provided.
 bool bind_skeleton(DecodedClip& clip, std::shared_ptr<const rig::Skeleton> skeleton,
-                   std::string* error);
+                   std::string* error, const HeroMoveSpeeds* hero_speeds = nullptr);
 
 // ----- sampling ----------------------------------------------------------------
 
@@ -280,6 +311,9 @@ public:
     // A decoded `.vnmskel` ("models/.../x.vnmskel"), shared and cached.
     std::shared_ptr<const rig::Skeleton> skeleton(const std::string& id,
                                                   std::string* error = nullptr) const;
+    // True Deadlock movement speeds from `scripts/heroes.vdata_c` for the hero
+    // owning `clip_path`'s directory (lazy-loaded once per library).
+    bool hero_speeds_for_clip(std::string_view clip_path, HeroMoveSpeeds& out) const;
 
 private:
     ClipLibrary();

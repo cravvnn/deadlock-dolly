@@ -567,6 +567,37 @@ class ExportHardeningTests(unittest.TestCase):
                     self.assertFalse(DollyApp.save(app))
                 self.assertEqual(dialog.call_args.kwargs['initialfile'], expected)
 
+    def test_save_supports_dlypack_and_import_shot_pack_accepts_json(self):
+        from dolly import shot_bundle
+        pack_path = self.root / 'replay_cam.dlypack'
+        app = NS(
+            project=gui.Project(name='ReplayCam'),
+            file_path=None,
+            busy=False,
+            dirty=True,
+            root=None,
+            shot_history=NS(mark_saved=lambda _p: None, is_dirty=lambda _p: False),
+            status_text=NS(set=lambda _s: None),
+            _sync_options=lambda: None,
+            _title=lambda: None,
+            _link_saved_shot_to_demo=lambda _p: None,
+            _error=lambda _t, e: (_ for _ in ()).throw(e),
+        )
+        with patch.object(gui.filedialog, 'asksaveasfilename', return_value=str(pack_path)):
+            self.assertTrue(DollyApp.save(app))
+        self.assertTrue(pack_path.is_file())
+        inspected = shot_bundle.inspect_pack(pack_path)
+        self.assertIn('shot.json', inspected.members)
+        unpacked = shot_bundle.unpack_shot(pack_path, self.root / 'unpacked', import_poses=False)
+        self.assertEqual(unpacked.project.name, 'ReplayCam')
+
+        opened = []
+        json_path = self.root / 'legacy.dolly.json'
+        gui.Project(name='Legacy').save(json_path)
+        with patch.object(DollyApp, 'open_path', side_effect=lambda _a, p: opened.append(Path(p))):
+            DollyApp.import_shot_pack_path(app, json_path)
+        self.assertEqual(opened, [json_path])
+
     def test_in_game_crav_path_avoids_windows_device_names(self):
         app = NS(project=gui.Project(name='COM1'), video_path=NS(get=lambda: ''),
                  app_settings=NS(export_folder=str(self.root)))

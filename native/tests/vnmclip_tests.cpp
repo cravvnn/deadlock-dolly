@@ -1378,15 +1378,525 @@ void installed_game() {
         std::printf("  shared %s: %zu clips, %.1f ms\n", shared[0].c_str(), trooper.clips.size(),
                     trooper.build_ms);
     }
+    // Tied motion on real Vyper clips: foot-plant stride on zero-RM weapon_run_n,
+    // cardinal sanitizer on Valve's diagonal out_of_combat_crouch_run_w, velocity
+    // fallback on slide_loop, and stationary weapon_stand_idle.
+    {
+        vc::ClipCache vcache(vc::library_loader(library), 8);
+        const auto run_n = vcache.get("models/heroes_staging/viper/clips/weapon_run_n.vnmclip_c");
+        require(run_n && run_n->has_root_motion && run_n->locomotion_default_tie &&
+                    run_n->root_total.position[0] > 40.0f &&
+                    std::fabs(run_n->root_total.position[1]) < 25.0f,
+                "Vyper weapon_run_n synthesizes forward tied motion");
+        const auto crouch_w =
+            vcache.get("models/heroes_staging/viper/clips/out_of_combat_crouch_run_w.vnmclip_c");
+        require(crouch_w && crouch_w->has_root_motion && crouch_w->locomotion_default_tie &&
+                    std::fabs(crouch_w->root_total.position[0]) < 1.0f &&
+                    crouch_w->root_total.position[1] > 40.0f,
+                "Vyper out_of_combat_crouch_run_w sanitized from NW diagonal to West (+Y)");
+        const auto slide = vcache.get("models/heroes_staging/viper/clips/slide_loop.vnmclip_c");
+        require(slide && slide->has_root_motion && slide->locomotion_default_tie &&
+                    slide->root_motion_source == vc::RootMotionSource::VelocityFallback &&
+                    slide->root_total.position[0] > 100.0f,
+                "Vyper slide_loop gets forward slide velocity fallback");
+        const auto idle =
+            vcache.get("models/heroes_staging/viper/clips/weapon_stand_idle.vnmclip_c");
+        require(idle && !idle->has_root_motion && !idle->locomotion_default_tie &&
+                    idle->root_motion_source == vc::RootMotionSource::None,
+                "Vyper weapon_stand_idle stays stationary");
+        std::printf("  viper tied motion: run_n=%.1f u/s (src=%d), crouch_w=(%.1f,%.1f), slide=%.1f u/s\n",
+                    double(run_n->average_speed), int(run_n->root_motion_source),
+                    double(crouch_w->root_total.position[0]), double(crouch_w->root_total.position[1]),
+                    double(slide->average_speed));
+        // Multi-hero tied motion: Rem (familiar flight-phase bridging), Celeste (bogus
+        // 2 u/s NW jitter rejection), Billy/Venator ground dashes, Silver transformed wolf,
+        // and non-loco overlays (shoot_slide, out_of_combat_run_c) staying stationary.
+        const auto rem_run = vcache.get("models/heroes_wip/familiar/clips/weapon_run_n.vnmclip_c");
+        require(rem_run && rem_run->has_root_motion && rem_run->locomotion_default_tie &&
+                    rem_run->root_motion_source == vc::RootMotionSource::FootPlant &&
+                    rem_run->average_speed >= 100.0f && rem_run->root_total.position[0] > 60.0f &&
+                    std::fabs(rem_run->root_total.position[1]) < 5.0f,
+                "Rem (familiar) weapon_run_n bridges flight phase cleanly forward");
+        const auto rem_w = vcache.get("models/heroes_wip/familiar/clips/weapon_run_w.vnmclip_c");
+        require(rem_w && rem_w->has_root_motion && rem_w->locomotion_default_tie &&
+                    std::fabs(rem_w->root_total.position[0]) < 5.0f &&
+                    rem_w->root_total.position[1] > 55.0f,
+                "Rem (familiar) weapon_run_w moves cleanly West (+Y)");
+        const auto celeste_nw = vcache.get("models/heroes_wip/unicorn/clips/weapon_run_nw.vnmclip_c");
+        require(celeste_nw && celeste_nw->has_root_motion && celeste_nw->locomotion_default_tie &&
+                    celeste_nw->root_total.position[0] > 50.0f &&
+                    celeste_nw->root_total.position[1] > 50.0f,
+                "Celeste (unicorn) weapon_run_nw rejects bogus 2 u/s jitter and moves NW");
+        const auto billy_dash = vcache.get("models/heroes_wip/punkgoat/clips/dash_ground.vnmclip_c");
+        require(billy_dash && billy_dash->has_root_motion && billy_dash->locomotion_default_tie &&
+                    billy_dash->root_total.position[0] > 200.0f,
+                "Billy (punkgoat) dash_ground moves forward instead of -4u jitter");
+        const auto wolf_n =
+            vcache.get("models/heroes_wip/werewolf/transform/clips/weapon_run_n.vnmclip_c");
+        require(wolf_n && wolf_n->has_root_motion && wolf_n->locomotion_default_tie &&
+                    wolf_n->root_total.position[0] > 100.0f,
+                "Silver (transformed) weapon_run_n moves forward");
+        const auto shoot_slide =
+            vcache.get("models/heroes_staging/astro/clips/shoot_slide.vnmclip+non_additive.vnmclip_c");
+        require(shoot_slide && !shoot_slide->locomotion_default_tie,
+                "shoot_slide non_additive overlay does not default-tie");
+
+        // True hero player velocities from scripts/heroes.vdata_c: Paige (6.9 m/s = 271.7 u/s)
+        // vs Rem (7.2 m/s = 283.5 u/s) run at true Deadlock speeds side-by-side instead of
+        // raw foot-plant extremes (382.5 vs 120.5 u/s).
+        vc::HeroMoveSpeeds paige_spd, rem_spd, frank_spd, orion_spd;
+        require(library->hero_speeds_for_clip("models/heroes_wip/bookworm/clips/item_run_n.vnmclip_c",
+                                              paige_spd),
+                "heroes.vdata_c lookup for Paige (bookworm)");
+        require(library->hero_speeds_for_clip("models/heroes_wip/familiar/clips/item_run_n.vnmclip_c",
+                                              rem_spd),
+                "heroes.vdata_c lookup for Rem (familiar)");
+        require(library->hero_speeds_for_clip("models/heroes_wip/frank/clips/weapon_run_n.vnmclip_c",
+                                              frank_spd),
+                "heroes.vdata_c lookup for Frank");
+        require(library->hero_speeds_for_clip("models/heroes_staging/archer/clips/weapon_run_n.vnmclip_c",
+                                              orion_spd),
+                "heroes.vdata_c lookup for Grey Talon (archer)");
+        const auto paige_run = vcache.get("models/heroes_wip/bookworm/clips/item_run_n.vnmclip_c");
+        const auto rem_item = vcache.get("models/heroes_wip/familiar/clips/item_run_n.vnmclip_c");
+        const auto paige_ooc =
+            vcache.get("models/heroes_wip/bookworm/clips/out_of_combat_run_n.vnmclip_c");
+        const auto rem_crouch =
+            vcache.get("models/heroes_wip/familiar/clips/weapon_crouch_run_n.vnmclip_c");
+        const auto frank_run = vcache.get("models/heroes_wip/frank/clips/weapon_run_n.vnmclip_c");
+        const auto orion_run =
+            vcache.get("models/heroes_staging/archer/clips/weapon_run_n.vnmclip_c");
+        require(paige_run && std::fabs(paige_run->average_speed - paige_spd.move_u) < 0.5f &&
+                    std::fabs(paige_run->root_total.position[0] / paige_run->duration -
+                              paige_spd.move_u) < 0.5f &&
+                    std::fabs(paige_run->root_total.position[1]) < 0.5f,
+                "Paige item_run_n matches true heroes.vdata_c move speed");
+        require(rem_item && std::fabs(rem_item->average_speed - rem_spd.move_u) < 0.5f &&
+                    std::fabs(rem_item->root_total.position[0] / rem_item->duration -
+                              rem_spd.move_u) < 0.5f &&
+                    std::fabs(rem_item->root_total.position[1]) < 0.5f,
+                "Rem item_run_n matches true heroes.vdata_c move speed");
+        require(paige_ooc && std::fabs(paige_ooc->average_speed - paige_spd.ooc_u) < 0.5f,
+                "Paige out_of_combat_run_n matches true heroes.vdata_c sprint speed");
+        require(rem_crouch && std::fabs(rem_crouch->average_speed - rem_spd.crouch_u) < 0.5f,
+                "Rem weapon_crouch_run_n matches true heroes.vdata_c crouch speed");
+        require(frank_run && std::fabs(frank_run->average_speed - frank_spd.move_u) < 0.5f,
+                "Frank weapon_run_n calibrated from 482 u/s to true move speed");
+        require(orion_run && std::fabs(orion_run->average_speed - orion_spd.move_u) < 0.5f,
+                "Grey Talon weapon_run_n calibrated from 445 u/s to true move speed");
+        std::printf(
+            "  vdata speeds: paige item_run_n=%.1f (ooc=%.1f), rem item_run_n=%.1f (crouch=%.1f), "
+            "frank=%.1f, orion=%.1f u/s\n",
+            double(paige_run->average_speed), double(paige_ooc->average_speed),
+            double(rem_item->average_speed), double(rem_crouch->average_speed),
+            double(frank_run->average_speed), double(orion_run->average_speed));
+    }
+}
+
+void tied_motion_synthesis_and_sanitizer() {
+    // 1) Sanitizer fixes a diagonal _run_w onto pure West (+Y).
+    {
+        Synth spec = test_synth();
+        spec.root_motion.clear();
+        for (std::uint32_t f = 0; f < spec.frames; ++f)
+            spec.root_motion.push_back(make(25.0f * f, 25.0f * f, 0.0f));  // 45 deg NW bug
+        vc::DecodedClip clip;
+        std::string error;
+        require(vc::parse_clip_document(encode(spec), clip, &error), "parse diag _run_w");
+        clip.path = "models/heroes_staging/test/clips/out_of_combat_crouch_run_w.vnmclip_c";
+        require(vc::bind_skeleton(clip, test_skeleton(), &error), "bind diag _run_w");
+        require(clip.has_root_motion && clip.root_motion_source == vc::RootMotionSource::Native &&
+                    clip.locomotion_default_tie,
+                "sanitized _run_w keeps native source and default tie");
+        require(std::fabs(clip.root_total.position[0]) < 1e-2f &&
+                    std::fabs(clip.root_total.position[1] - std::hypot(50.0f, 50.0f)) < 1e-1f,
+                "sanitized _run_w rotates onto pure West (+Y)");
+    }
+    // 2) Velocity fallback on slide_loop and stationary on stand_idle.
+    {
+        Synth spec = test_synth();
+        spec.root_motion.clear();
+        s2::Kv3Doc doc = encode(spec);
+        for (auto& [key, value] : doc.root.obj)
+            if (key == "m_rootMotion")
+                for (auto& [rk, rv] : value.obj)
+                    if (rk == "m_flAverageLinearVelocity")
+                        rv.d = 0.0;
+        vc::DecodedClip slide;
+        std::string error;
+        require(vc::parse_clip_document(doc, slide, &error), "parse slide");
+        slide.path = "models/heroes_staging/test/clips/slide_loop.vnmclip_c";
+        require(vc::bind_skeleton(slide, test_skeleton(), &error), "bind slide");
+        require(slide.has_root_motion &&
+                    slide.root_motion_source == vc::RootMotionSource::VelocityFallback &&
+                    slide.locomotion_default_tie && slide.root_total.position[0] > 200.0f,
+                "slide_loop gets velocity fallback");
+        vc::DecodedClip idle;
+        require(vc::parse_clip_document(doc, idle, &error), "parse idle");
+        idle.path = "models/heroes_staging/test/clips/weapon_stand_idle.vnmclip_c";
+        require(vc::bind_skeleton(idle, test_skeleton(), &error), "bind idle");
+        require(!idle.has_root_motion && !idle.locomotion_default_tie &&
+                    idle.root_motion_source == vc::RootMotionSource::None,
+                "stand_idle remains stationary");
+    }
+    // 3) Cyclic non-seamless run clips enable loop_blend_seam and blend cleanly toward frame 0
+    //    at the end of each loop while leaving single-play (loop=false) untouched.
+    {
+        Synth spec = test_synth();
+        spec.frames = 10;
+        spec.duration = 0.9f;
+        spec.root_motion.clear();
+        for (auto& track : spec.tracks)
+            track.resize(spec.frames);
+        for (std::uint32_t f = 0; f < spec.frames; ++f) {
+            const float a = 0.08f * float(f);
+            spec.tracks[0][f] = make(0, 0, 0);
+            spec.tracks[1][f] = make(0, 0, 40);
+            spec.tracks[2][f] = make(0, 0, 10, axis_angle(0, 0, 1, a));
+            spec.tracks[3][f] = make(0, 0, 5);
+            spec.tracks[4][f] = make(0, 0, 5);
+        }
+        vc::DecodedClip run;
+        std::string error;
+        require(vc::parse_clip_document(encode(spec), run, &error), "parse non-seamless run");
+        run.path = "models/heroes_staging/test/clips/weapon_run_n.vnmclip_c";
+        require(vc::bind_skeleton(run, test_skeleton(), &error), "bind non-seamless run");
+        require(!run.seamless && run.loop_blend_seam,
+                "non-seamless cyclic run enables loop_blend_seam");
+        std::vector<BoneTransform> f0_pose(run.skeleton->size());
+        std::vector<BoneTransform> near_end_loop(run.skeleton->size());
+        std::vector<BoneTransform> near_end_once(run.skeleton->size());
+        require(vc::sample_clip(run, *run.skeleton, 0.0, true, true, f0_pose), "sample f0");
+        require(vc::sample_clip(run, *run.skeleton, 0.899, true, true, near_end_loop),
+                "sample near end looped");
+        require(vc::sample_clip(run, *run.skeleton, 0.899, false, true, near_end_once),
+                "sample near end non-looped");
+        require(angle(near_end_loop[2].rotation, f0_pose[2].rotation) < 0.02,
+                "looped non-seamless run closes seam smoothly toward frame 0");
+        require(angle(near_end_once[2].rotation, f0_pose[2].rotation) > 0.5,
+                "single-play non-seamless run keeps raw last-frame pose");
+    }
+    // 4) HeroMoveSpeeds calibrates combat run, OOC sprint, crouch run, and walk to exact
+    //    Deadlock speeds while keeping exact compass direction.
+    {
+        vc::HeroMoveSpeeds hs;
+        hs.move_u = 271.7f;
+        hs.ooc_u = 409.4f;
+        hs.crouch_u = 187.0f;
+        hs.walk_u = 157.5f;
+        struct Case {
+            const char* name;
+            float expect_speed;
+            float expect_ux;
+            float expect_uy;
+        };
+        const Case cases[] = {
+            {"item_run_n.vnmclip_c", hs.move_u, 1.0f, 0.0f},
+            {"out_of_combat_run_w.vnmclip_c", hs.ooc_u, 0.0f, 1.0f},
+            {"out_of_combat_crouch_run_s.vnmclip_c", hs.crouch_u, -1.0f, 0.0f},
+            {"weapon_walk_n.vnmclip_c", hs.walk_u, 1.0f, 0.0f},
+        };
+        for (const auto& tc : cases) {
+            Synth spec = test_synth();
+            spec.duration = 0.5f;
+            spec.root_motion.clear();
+            for (std::uint32_t f = 0; f < spec.frames; ++f)
+                spec.root_motion.push_back(make(tc.expect_ux * 40.0f * f, tc.expect_uy * 40.0f * f,
+                                                0.0f));
+            vc::DecodedClip clip;
+            std::string error;
+            require(vc::parse_clip_document(encode(spec), clip, &error), "parse hero_speed case");
+            clip.path = std::string("models/heroes_wip/test/clips/") + tc.name;
+            require(vc::bind_skeleton(clip, test_skeleton(), &error, &hs), "bind hero_speed case");
+            require(near(clip.average_speed, tc.expect_speed, 0.1), "calibrated average_speed");
+            const float expect_dist = tc.expect_speed * clip.duration;
+            require(near(clip.root_total.position[0], tc.expect_ux * expect_dist, 0.2) &&
+                        near(clip.root_total.position[1], tc.expect_uy * expect_dist, 0.2),
+                    "calibrated root_total matches direction and true speed");
+        }
+    }
+}
+
+void audit_full_roster() {
+    const auto pak = game_pak();
+    std::string error;
+    const auto library = vc::ClipLibrary::open(pak, &error);
+    require(library != nullptr, "audit_full_roster open vpk: " + error);
+    vc::ClipCache cache(vc::library_loader(library), 64);
+    int total = 0, decoded = 0, failed = 0;
+    int src_none = 0, src_native = 0, src_foot = 0, src_vel = 0;
+    int default_tie = 0, additive_n = 0;
+    int loco_still_none = 0;
+    std::vector<float> foot_speeds, native_speeds;
+    std::vector<std::string> sample_foot, sample_vel, sample_miss;
+    for (const auto& dir : library->clip_dirs()) {
+        if (dir.rfind("models/heroes", 0) != 0)
+            continue;
+        const auto* files = library->clips_in(dir);
+        if (!files)
+            continue;
+        for (const auto& f : *files) {
+            const std::string path = dir + "/" + f.name;
+            ++total;
+            const auto c = cache.get(path);
+            if (!c) {
+                ++failed;
+                continue;
+            }
+            ++decoded;
+            if (c->additive)
+                ++additive_n;
+            if (c->locomotion_default_tie)
+                ++default_tie;
+            switch (c->root_motion_source) {
+                case vc::RootMotionSource::None:
+                    ++src_none;
+                    if (c->locomotion_default_tie) {
+                        ++loco_still_none;
+                        if (sample_miss.size() < 20)
+                            sample_miss.push_back(path);
+                    }
+                    break;
+                case vc::RootMotionSource::Native:
+                    ++src_native;
+                    native_speeds.push_back(c->average_speed);
+                    break;
+                case vc::RootMotionSource::FootPlant:
+                    ++src_foot;
+                    foot_speeds.push_back(c->average_speed);
+                    if (sample_foot.size() < 15) {
+                        char buf[256];
+                        std::snprintf(buf, sizeof(buf), "%s (%.1f u/s, dx=%.1f, dy=%.1f)",
+                                      path.c_str(), double(c->average_speed),
+                                      double(c->root_total.position[0]),
+                                      double(c->root_total.position[1]));
+                        sample_foot.push_back(buf);
+                    }
+                    break;
+                case vc::RootMotionSource::VelocityFallback:
+                    ++src_vel;
+                    if (sample_vel.size() < 15) {
+                        char buf[256];
+                        std::snprintf(buf, sizeof(buf), "%s (%.1f u/s)", path.c_str(),
+                                      double(c->average_speed));
+                        sample_vel.push_back(buf);
+                    }
+                    break;
+            }
+        }
+    }
+    auto pct = [](const std::vector<float>& v, double p) -> float {
+        if (v.empty())
+            return 0.0f;
+        auto copy = v;
+        std::sort(copy.begin(), copy.end());
+        return copy[std::min(copy.size() - 1, std::size_t(p * double(copy.size() - 1)))];
+    };
+    std::printf("ROSTER AUDIT: total=%d decoded=%d failed=%d additive=%d\n",
+                total, decoded, failed, additive_n);
+    std::printf("  Native=%d (p10=%.1f p50=%.1f p90=%.1f u/s)\n",
+                src_native, double(pct(native_speeds, 0.1)), double(pct(native_speeds, 0.5)),
+                double(pct(native_speeds, 0.9)));
+    std::printf("  FootPlant=%d (p10=%.1f p50=%.1f p90=%.1f u/s)\n",
+                src_foot, double(pct(foot_speeds, 0.1)), double(pct(foot_speeds, 0.5)),
+                double(pct(foot_speeds, 0.9)));
+    std::printf("  VelocityFallback=%d\n", src_vel);
+    std::printf("  None=%d (default_tie=%d, loco_still_none=%d)\n",
+                src_none, default_tie, loco_still_none);
+    std::printf("  Sample FootPlant:\n");
+    for (const auto& s : sample_foot)
+        std::printf("    %s\n", s.c_str());
+    std::printf("  Sample VelocityFallback:\n");
+    for (const auto& s : sample_vel)
+        std::printf("    %s\n", s.c_str());
+    if (!sample_miss.empty()) {
+        std::printf("  Sample loco_still_none:\n");
+        for (const auto& s : sample_miss)
+            std::printf("    %s\n", s.c_str());
+    }
+}
+
+void audit_all_heroes(std::string_view focus_hero) {
+    const auto pak = game_pak();
+    std::string error;
+    const auto library = vc::ClipLibrary::open(pak, &error);
+    require(library != nullptr, "audit_all_heroes open vpk: " + error);
+    vc::ClipCache cache(vc::library_loader(library), 64);
+
+    auto lower_s = [](std::string_view p) {
+        std::string out;
+        out.reserve(p.size());
+        for (char c : p)
+            out.push_back(char(std::tolower(static_cast<unsigned char>(c))));
+        return out;
+    };
+    auto has_tok = [](std::string_view s, std::string_view tok) {
+        return s.find(tok) != std::string_view::npos;
+    };
+    auto clean_stem = [&](std::string_view name) {
+        std::string s = lower_s(name);
+        if (s.size() > 23 && s.substr(s.size() - 23) == ".vnmclip+non_additive.vnmclip_c")
+            s.resize(s.size() - 23);
+        if (s.size() > 10 && s.substr(s.size() - 10) == ".vnmclip_c")
+            s.resize(s.size() - 10);
+        const std::size_t plus = s.find(".vnmclip+");
+        if (plus != std::string::npos)
+            s.resize(plus);
+        return s;
+    };
+    auto looks_loco = [&](std::string_view st) {
+        return has_tok(st, "run") || has_tok(st, "walk") || has_tok(st, "sprint") ||
+               has_tok(st, "jog") || has_tok(st, "strafe") || has_tok(st, "dash") ||
+               has_tok(st, "slide") || has_tok(st, "roll") || has_tok(st, "lope") ||
+               has_tok(st, "trot") || has_tok(st, "fly") || has_tok(st, "hover") ||
+               has_tok(st, "glide") || has_tok(st, "swim") || has_tok(st, "crawl") ||
+               has_tok(st, "slither") || has_tok(st, "charge") || has_tok(st, "mantle") ||
+               has_tok(st, "vault") || has_tok(st, "lunge") || has_tok(st, "leap") ||
+               has_tok(st, "zipline") || has_tok(st, "march") || has_tok(st, "creep") ||
+               has_tok(st, "sneak") || has_tok(st, "hop") || has_tok(st, "bound") ||
+               has_tok(st, "move") || has_tok(st, "float") || has_tok(st, "skate");
+    };
+
+    for (const auto& dir : library->clip_dirs()) {
+        if (dir.rfind("models/heroes", 0) != 0)
+            continue;
+        if (!focus_hero.empty() && dir.find(focus_hero) == std::string::npos)
+            continue;
+        const auto* files = library->clips_in(dir);
+        if (!files || files->empty())
+            continue;
+        int n_total = 0, n_nat = 0, n_foot = 0, n_vel = 0, n_none = 0;
+        int n_loco_none = 0, n_tie = 0, n_weird_spd = 0;
+        bool printed_bones = false;
+        std::string foot_info = "none";
+        std::vector<std::string> issues;
+        std::vector<std::string> run_n_summary;
+        for (const auto& f : *files) {
+            const std::string path = dir + "/" + f.name;
+            const auto c = cache.get(path);
+            if (!c)
+                continue;
+            ++n_total;
+            if (!printed_bones && c->skeleton) {
+                printed_bones = true;
+                static constexpr std::pair<const char*, const char*> kFootPairs[] = {
+                    {"ball_l", "ball_r"}, {"ankle_l", "ankle_r"},
+                    {"foot_l", "foot_r"}, {"toe_l", "toe_r"},
+                };
+                for (const auto& pair : kFootPairs) {
+                    if (c->find_track(rig::bone_key(pair.first)) >= 0 &&
+                        c->find_track(rig::bone_key(pair.second)) >= 0) {
+                        foot_info = std::string(pair.first) + "/" + pair.second;
+                        break;
+                    }
+                }
+                if (foot_info == "none" || !focus_hero.empty()) {
+                    std::string leg_bones;
+                    for (const auto& bn : c->skeleton->names) {
+                        const std::string bl = lower_s(bn);
+                        if (has_tok(bl, "foot") || has_tok(bl, "ankle") || has_tok(bl, "ball") ||
+                            has_tok(bl, "toe") || has_tok(bl, "leg") || has_tok(bl, "paw") ||
+                            has_tok(bl, "hoof") || has_tok(bl, "claw") || has_tok(bl, "knee") ||
+                            has_tok(bl, "shin") || has_tok(bl, "pelvis") || has_tok(bl, "root") ||
+                            has_tok(bl, "tail") || has_tok(bl, "wing") || has_tok(bl, "hip") ||
+                            has_tok(bl, "calf") || has_tok(bl, "heel")) {
+                            if (!leg_bones.empty())
+                                leg_bones += ",";
+                            leg_bones += bn;
+                        }
+                    }
+                    if (!focus_hero.empty()) {
+                        std::printf("  BONES(%s, %zu total): %s\n", dir.c_str(),
+                                    c->skeleton->names.size(), leg_bones.c_str());
+                    } else {
+                        foot_info = "MISSING_STD [" + leg_bones.substr(0, 120) + "]";
+                    }
+                }
+            }
+            const std::string st = clean_stem(f.name);
+            if (c->locomotion_default_tie)
+                ++n_tie;
+            switch (c->root_motion_source) {
+                case vc::RootMotionSource::None:
+                    ++n_none;
+                    if (!c->additive && looks_loco(st) && !has_tok(st, "idle") &&
+                        !has_tok(st, "center") && !has_tok(st, "turn") && !has_tok(st, "aim_") &&
+                        !has_tok(st, "stop") && !has_tok(st, "start") && !has_tok(st, "transition") &&
+                        !has_tok(st, "pose")) {
+                        ++n_loco_none;
+                        if (issues.size() < 12)
+                            issues.push_back("NONE:" + f.name + " (dur=" + std::to_string(c->duration) + ")");
+                    }
+                    break;
+                case vc::RootMotionSource::Native:
+                    ++n_nat;
+                    break;
+                case vc::RootMotionSource::FootPlant:
+                    ++n_foot;
+                    break;
+                case vc::RootMotionSource::VelocityFallback:
+                    ++n_vel;
+                    break;
+            }
+            if (c->locomotion_default_tie && (c->average_speed < 40.0f || c->average_speed > 650.0f)) {
+                ++n_weird_spd;
+                if (issues.size() < 12) {
+                    char buf[256];
+                    std::snprintf(buf, sizeof(buf), "SPD:%.1f(src=%d):%s",
+                                  double(c->average_speed), int(c->root_motion_source),
+                                  f.name.c_str());
+                    issues.push_back(buf);
+                }
+            }
+            if (st == "weapon_run_n" || st == "out_of_combat_run_n" || st == "item_run_n" ||
+                st == "ability_run_n" || st == "run_n" || st == "weapon_walk_n" ||
+                st == "weapon_crouch_run_n" || st == "slide_loop" || st == "ground_dash" ||
+                st == "dash_ground" || !focus_hero.empty()) {
+                if (!focus_hero.empty() && !looks_loco(st) && !c->has_root_motion)
+                    continue;
+                char buf[256];
+                std::snprintf(buf, sizeof(buf), "%s[src=%d,tie=%d,spd=%.1f,dx=%.1f,dy=%.1f,dz=%.1f,dur=%.2f,add=%d]",
+                              f.name.c_str(), int(c->root_motion_source),
+                              int(c->locomotion_default_tie), double(c->average_speed),
+                              double(c->root_total.position[0]), double(c->root_total.position[1]),
+                              double(c->root_total.position[2]), double(c->duration),
+                              int(c->additive));
+                run_n_summary.push_back(buf);
+            }
+        }
+        std::printf("HERO %-46s tot=%3d nat=%3d foot=%3d vel=%2d tie=%3d miss=%2d weird=%2d feet=%s\n",
+                    dir.c_str(), n_total, n_nat, n_foot, n_vel, n_tie, n_loco_none, n_weird_spd,
+                    foot_info.c_str());
+        if (!focus_hero.empty()) {
+            for (const auto& r : run_n_summary)
+                std::printf("    %s\n", r.c_str());
+        } else {
+            for (const auto& r : run_n_summary)
+                if (r.find("src=0") != std::string::npos || r.find("src=3") != std::string::npos ||
+                    r.find("dx=-") != std::string::npos)
+                    std::printf("    KEY: %s\n", r.c_str());
+            for (const auto& is : issues)
+                std::printf("    ! %s\n", is.c_str());
+        }
+    }
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc >= 2 && std::string_view(argv[1]) == "--audit-roster") {
+            audit_full_roster();
+            return 0;
+        }
+        if (argc >= 2 && std::string_view(argv[1]) == "--audit-heroes") {
+            audit_all_heroes(argc >= 3 ? std::string_view(argv[2]) : std::string_view{});
+            return 0;
+        }
         quantization();
         parsing();
         root_motion_flags();
+        tied_motion_synthesis_and_sanitizer();
         interpolation_and_loops();
         additive();
         naming();

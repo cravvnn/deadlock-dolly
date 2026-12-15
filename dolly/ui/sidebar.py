@@ -559,12 +559,7 @@ class Sidebar(tk.Canvas):
         image.put(bottom, to=(x, 0, x + width, image.height()))
         image.tk.call(image.name, "copy", column.name, "-from", 0, 0, 1, rows, "-to", x, 0, x + width, rows)
 
-    def _resized(self, _event=None):
-        """Rebuild the fill for a new height; the art fills its box as in the default frame."""
-        height = max(1, self.winfo_height() if self.winfo_height() > 1 else self.winfo_reqheight())
-        if height == self._fill_height:
-            return
-        self._fill_height = height
+    def _build_fill(self, height: int):
         cache = getattr(self, "_fill_cache", None)
         if cache is None:
             cache = self._fill_cache = {}
@@ -581,18 +576,34 @@ class Sidebar(tk.Canvas):
                 self._lay_art(fill, height)
             self._gradient(fill, self._width - hairline(s), hairline(s), tokens["sidebar_edge_top"],
                            tokens["sidebar_edge_bottom"], px(s, EDGE_RAMP))
-            if len(cache) >= 6:
+            if len(cache) >= 10:
                 cache.pop(next(iter(cache)))
             cache[height] = fill
+        return fill
+
+    def prepare_height(self, height: int) -> None:
+        """Pre-render/select the sidebar fill for ``height`` once before a smooth height glide."""
+        height = max(1, int(height))
+        if height == self._fill_height:
+            return
+        fill = self._build_fill(height)
+        self._fill_height = height
         self._fill_image = fill
         self.itemconfigure(self._fill, image=fill)
         self._rows = {}
         for item in self.items.values():
-            if item.look is not None:   # only the fades are new; labels and icons stay as they were sent
+            if item.look is not None:
                 item.look = (None, *item.look[1:])
         self._paint()
         if self._glide_y is not None and self._selected in self.items:
-            self._row_image(self.items[self._selected].top, "selected")   # for the slide's last frame
+            self._row_image(self.items[self._selected].top, "selected")
+
+    def _resized(self, _event=None):
+        """Rebuild the fill for a new height; the art fills its box as in the default frame."""
+        height = max(1, self.winfo_height() if self.winfo_height() > 1 else self.winfo_reqheight())
+        if height == self._fill_height:
+            return
+        self.prepare_height(height)
         self._warm_rows(self.items.values())   # the ramp faces over the new fill
 
     def _row_image(self, top, fade):

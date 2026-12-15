@@ -44,20 +44,17 @@ def build_library(app):
         open_seasonal_map_dialog=getattr(app, "_open_seasonal_map_dialog", None),
         open_fast_replay_panel=getattr(app, "_open_fast_replay_panel", None),
         open_recent_shot=getattr(app, "_open_recent_demo_shot", None),
-        fetch_match_replay=getattr(app, "_fetch_match_replay_inline", None),
+        fetch_match_replay=getattr(app, "_open_match_fetch_dialog", None),
     )
     view = LibraryPage(app.setup_tab, state, commands)
     app.library_view = view
     app.cancel_startup_button = view.cancel_startup_button
     app.home_camera_driver_combo = view.home_camera_driver_combo
-    app.library_capture_toggle = view.library_capture_toggle
     app.library_page = view.library_page
     app.play_replay_button = view.play_replay_button
     app.replay_tree = view.replay_tree
     app.selected_replay_text = view.selected_replay_text
     app.startup_bar = view.startup_bar
-    app.capture_hotkey_checkboxes.append(view.library_capture_toggle)
-    app.capture_hotkey_checkboxes.append(view.stage_capture_toggle)
     app.stage_map_combo = view.stage_map_combo
     app.skip_game_mods_toggle = view.skip_game_mods_toggle
     app.classic_map_no_snow_toggle = view.classic_map_no_snow_toggle
@@ -446,8 +443,6 @@ def build_export(app):
         use_bundled_ffmpeg=app._use_bundled_ffmpeg,
         video_source_changed=app._video_source_changed,
         discard_recording=lambda: app._stop_video_recording(cancel=True),
-        export_renderlock=app._export_renderlock,
-        cancel_renderlock=app._cancel_renderlock_export,
         export_loop_range_changed=getattr(app, "_export_loop_range_changed", None),
         output_template_changed=getattr(app, "_output_template_changed", None),
     )

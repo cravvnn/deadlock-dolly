@@ -341,13 +341,9 @@ static void stage_ui_captures(const char* output) {
             "Stage UI: Record video stopped working on a stage");
     require(sent(activate(4, "Screenshot (hero + plate)"), dolly::EditorAction::TakeScreenshot),
             "Stage UI: Screenshot (hero + plate) stopped working on a stage");
-    // A RenderLock .crav export still running on a stage keeps its Cancel live outside busy dimming.
-    snapshot.busy = snapshot.renderlock_exporting = true;
-    settle(4);
-    require(sent(activate(4, "Cancel camera export"), dolly::EditorAction::CancelRenderLock),
-            "Stage UI: an active RenderLock export cannot be cancelled on a stage");
-    snapshot.busy = snapshot.renderlock_exporting = false;
-    settle(4);
+    // RenderLock (.crav) controls stay absent on Stage as well.
+    require(activate(4, "Cancel camera export").empty(),
+            "Stage UI: Cancel camera export still appears in Export drawer");
     capture("stage_export");
     panel.set_export_files_open(false);
 

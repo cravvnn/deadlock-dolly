@@ -252,12 +252,17 @@ public:
         return found == seamless_.end() ? -1 : (found->second ? 1 : 0);
     }
 
-    // -1 until clip `id` has been decoded, then 1 when it bakes root motion
-    // (vnmclip::DecodedClip::has_root_motion), else 0. Never decodes.
-    int root_motion(std::uint32_t id) {
+    // -1 until clip `id` has been decoded, then 1 when it carries root motion
+    // (native, foot-plant, or velocity fallback), else 0. Never decodes.
+    MotionMeta motion_info(std::uint32_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found = root_motion_.find(id);
-        return found == root_motion_.end() ? -1 : (found->second ? 1 : 0);
+        return found == root_motion_.end() ? MotionMeta{} : found->second;
+    }
+
+    int root_motion(std::uint32_t id) {
+        const MotionMeta m = motion_info(id);
+        return m.state < 0 ? -1 : (m.state > 0 ? 1 : 0);
     }
 
     bool wait_idle(int timeout_ms) {
@@ -716,7 +721,11 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             seamless_[id] = clip->seamless;
-            root_motion_[id] = clip->has_root_motion;
+            root_motion_[id] = MotionMeta{
+                clip->has_root_motion ? std::max(1, int(clip->root_motion_source)) : 0,
+                std::isfinite(clip->average_speed) ? clip->average_speed : 0.0f,
+                clip->locomotion_default_tie,
+            };
         }
         auto result = std::make_shared<Prepared>();
         result->id = id;
@@ -757,7 +766,7 @@ private:
     // the LRU so a badge never flickers when a clip is evicted.
     std::unordered_map<std::uint32_t, bool> seamless_;
     // Decoded clips' baked travel (clip id -> DecodedClip::has_root_motion).
-    std::unordered_map<std::uint32_t, bool> root_motion_;
+    std::unordered_map<std::uint32_t, MotionMeta> root_motion_;
     std::uint64_t clock_ = 0;
 };
 
@@ -926,6 +935,10 @@ std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::Cons
     rig::ConstraintList copy = list;
     rig::add_fallback_twists(bind, copy);
     return std::make_shared<const rig::ConstraintRig>(rig::bind_constraints(copy, bind));
+}
+
+MotionMeta motion_meta(std::uint32_t clip_id) {
+    return worker().motion_info(clip_id);
 }
 
 int root_motion_state(std::uint32_t clip_id) {
