@@ -857,24 +857,26 @@ class UnifiedCurvesTests(unittest.TestCase):
         name, index, pose = self.calls[-1]
         self.assertEqual((name, index, pose[0]), ("moves", 1, 5.0))
         self.assertIn("bezier", self.timeline["moves"][1])
-        # The left handle shapes the previous key's segment (x2, y2); x1, y1 stay.
+        # The left handle shapes the previous key's segment (x2, y2); x1, y1 stay
+        # at the default linear move easing.
+        self.assertEqual(self.timeline["moves"][0]["easing"], "linear")
         hx, hy = lane._handle_points["in"]
         lane._press(self.event(hx, hy))
         lane._motion(self.event(hx-15, hy+25))
         lane._release()
         name, index, pose = self.calls[-1]
         self.assertEqual((name, index, pose[0]), ("moves", 0, 5.0))
-        smooth = self.anim.quantize_bezier(self.anim.BEZIER_PRESETS["smooth"])
-        self.assertEqual(pose[1:3], smooth[:2])
-        # Back near Easy Ease: the handle snaps and the key drops its custom shape.
+        linear = self.anim.quantize_bezier(self.anim.BEZIER_PRESETS["linear"])
+        self.assertEqual(pose[1:3], linear[:2])
+        # Back near Linear: the handle snaps and the key drops its custom shape.
         hx, hy = lane._handle_points["in"]
         bounds, rows = lane._bounds, lane._rows
-        tx, ty = bounds.point(rows[0][1]+smooth[2]*(rows[1][1]-rows[0][1]),
-                              rows[0][2]+smooth[3]*(rows[1][2]-rows[0][2]))
+        tx, ty = bounds.point(rows[0][1]+linear[2]*(rows[1][1]-rows[0][1]),
+                              rows[0][2]+linear[3]*(rows[1][2]-rows[0][2]))
         lane._press(self.event(hx, hy))
         lane._motion(self.event(tx+3, ty-2))
         lane._release()
-        self.assertEqual(self.calls[-1][2][:2], [2.0, 1.0])
+        self.assertEqual(self.calls[-1][2][:2], [2.0, 0.0])
         self.assertNotIn("bezier", self.timeline["moves"][0])
         # The Ease bar and F9.
         lane.set_ease(2)
