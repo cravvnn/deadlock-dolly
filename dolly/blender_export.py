@@ -572,22 +572,23 @@ def export_replay_to_blender(
     opts = options or BlenderExportOptions()
     if progress:
         progress("Capturing animated hero bone strips from live replay...")
-    with tempfile.TemporaryDirectory(prefix="dolly-replay-blender-") as tmp:
-        lifted_path = Path(tmp) / "lifted_shot.dolly.json"
-        lifted_project = controller.lift_replay_span_to_stage(
-            lifted_path,
-            span_s=opts.replay_span_s,
-            hero_filter=opts.replay_hero_filter,
-        )
-        if project.keyframes:
-            lifted_project.keyframes = list(project.keyframes)
-        if project.camera_cuts:
-            lifted_project.camera_cuts = list(project.camera_cuts)
-        return export_project_to_blender(
-            lifted_project,
-            destination,
-            game_path=game_path,
-            options=opts,
-            cancel_event=cancel_event,
-            progress=progress,
-        )
+    lifted_out = controller.lift_replay_span_to_stage(
+        filter_mode=opts.replay_hero_filter,
+        save=False,
+        include_scene_entities=True,
+        camera_source="camera_path" if project.keyframes else "live_f9",
+        replay_keyframes=list(project.keyframes) if project.keyframes else None,
+    )
+    lifted_project = lifted_out[0] if isinstance(lifted_out, tuple) else lifted_out
+    if project.keyframes:
+        lifted_project.keyframes = list(project.keyframes)
+    if project.camera_cuts:
+        lifted_project.camera_cuts = list(project.camera_cuts)
+    return export_project_to_blender(
+        lifted_project,
+        destination,
+        game_path=game_path,
+        options=opts,
+        cancel_event=cancel_event,
+        progress=progress,
+    )

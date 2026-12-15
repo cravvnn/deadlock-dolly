@@ -325,6 +325,9 @@ class StageModeMixin:
             return True
 
         self._startup_wait(answering, "waiting for the Midtown console", cancel_event, timeout=60)
+        # Replays leave sv_cheats at 0; re-enable it on the local Stage server
+        # before applying cheat-protected Stage NPC and hero ConVars.
+        self._request("sv_cheats 1", timeout=4, allow_error=True)
         # The map's own config may reset the spawn switches; set them again
         # and remove any live NPC while the player has no team yet, so the
         # clear awards no souls, boons or kill-feed entries to the hero.

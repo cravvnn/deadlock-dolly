@@ -1293,6 +1293,50 @@ print("OK_HERO_RIG")
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + "\n" + proc.stderr)
         self.assertIn("OK_HERO_RIG", proc.stdout, msg=proc.stderr)
 
+    def test_export_replay_to_blender_uses_keyword_only_lift_and_unpacks_tuple(self):
+        from unittest.mock import patch
+
+        calls = {}
+        lifted = Project(name="Lifted", keyframes=[])
+
+        class _FakeController:
+            def lift_replay_span_to_stage(self, *, filter_mode="near_camera", save=True,
+                                          include_scene_entities=True, camera_source="live_f9",
+                                          replay_keyframes=None):
+                calls["lift"] = {
+                    "filter_mode": filter_mode,
+                    "save": save,
+                    "include_scene_entities": include_scene_entities,
+                    "camera_source": camera_source,
+                    "replay_keyframes": replay_keyframes,
+                }
+                return lifted, None
+
+        kfs = [
+            Keyframe(time=0.0, x=1.0, y=2.0, z=3.0, pitch=0.0, yaw=0.0, roll=0.0, fov=90.0),
+            Keyframe(time=1.0, x=5.0, y=6.0, z=7.0, pitch=0.0, yaw=10.0, roll=0.0, fov=90.0),
+        ]
+        proj = Project(name="ReplayShot", keyframes=kfs)
+        sentinel = object()
+
+        with patch.object(blender_export, "export_project_to_blender", return_value=sentinel) as mock_exp:
+            res = blender_export.export_replay_to_blender(
+                _FakeController(),
+                proj,
+                Path("out.blend"),
+                game_path=Path("C:/Deadlock"),
+                options=blender_export.BlenderExportOptions(replay_hero_filter="all"),
+            )
+
+        self.assertIs(res, sentinel)
+        self.assertEqual(calls["lift"]["filter_mode"], "all")
+        self.assertFalse(calls["lift"]["save"])
+        self.assertTrue(calls["lift"]["include_scene_entities"])
+        self.assertEqual(calls["lift"]["camera_source"], "camera_path")
+        self.assertEqual(len(calls["lift"]["replay_keyframes"]), 2)
+        self.assertEqual(len(lifted.keyframes), 2)
+        mock_exp.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

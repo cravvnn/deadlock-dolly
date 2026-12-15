@@ -7709,6 +7709,16 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if bridge is None or not self._alive():
             raise RuntimeError("Open in Stage requires an active Deadlock session.")
         resolved_map = stage_mode.validate_stage_map(stage_map)
+        # Release any armed Replay camera command BEFORE stopping the demo so
+        # DollyNative.dll transitions cleanly to "stopped" instead of faulting
+        # with "Replay changed, stopped or is seeking" during _enter_stage_map.
+        release_fn = getattr(bridge, "release", None)
+        if callable(release_fn):
+            try:
+                release_fn()
+            except Exception:  # noqa: BLE001 - best-effort disarm before demo_stop
+                pass
+        self._native_active = self._native_manual = False
         if callable(getattr(self, "_fast_active", None)) and self._fast_active():
             try:
                 self._close_fast_replay()
@@ -7716,8 +7726,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 pass
         try:
             self._request("demo_stop", timeout=4.0, allow_error=True)
+            self._request("sv_cheats 1", timeout=4.0, allow_error=True)
         except Exception:  # noqa: BLE001 - best-effort stop before map load
             pass
+        self._demo = None
         self._stage_map = resolved_map
         self._enter_stage_map(bridge, cancel_event)
         if self._classic_map_no_snow:
