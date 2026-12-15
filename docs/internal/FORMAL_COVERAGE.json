@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 584,
+  "accounted_units": 587,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -110,7 +110,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "646bcd4f26fe67f8df1db738eadf77461e34507d2eb7c187b424d03ea62b878e",
+      "sha256": "0f2b44f822ccc21c7e419a29dd647980cd8500290e577be04ed6f26b7093f6f8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -250,7 +250,7 @@
     },
     {
       "path": "dolly/anim_timeline.py",
-      "sha256": "9eca1bdd0d98a99a6e145f728b24856277edfc21c2fffdc553c023cb58ded5fe",
+      "sha256": "c0f91e0a4c2373719e07fd5a3844f22aefc69488246473a068a372436d21a42c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -378,6 +378,86 @@
         ],
         "persistent_state_signals": [
           "mutable instance"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/blender_export.py",
+      "sha256": "d819686e8350715070bc006a6ab1214a78f1dc4494eda40b44cb40a797f784d2",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "export pipeline",
+      "reason": "Blender 5.3 shot-sliced scene (.blend) export orchestration; reads shot state, prepares map/hero/prop glTF caches, and launches headless Blender builder with cancel and atomic publish.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_blender_export.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party export/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/blender_hero_rig.py",
+      "sha256": "a0ca9e42ac3e23abb3b830ae61364ecfe16120ff50f84c4a5079b9de579d4cee",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "export pipeline",
+      "reason": "Clean-room Blender 5.3 procedural hero control rig builder executed inside Blender subprocess during scene export.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_blender_export.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party export/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/blender_map_builder.py",
+      "sha256": "ab24fe9918dc6d61a026be0b7be122861372e5dcde69a33de66bb0719e573cf9",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "export pipeline",
+      "reason": "Headless Source 2 VPK map extraction and Blender 5.3 map library (.blend) builder for Winter and Classic Midtown and Hideout.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_blender_export.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party export/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/blender_scene_script.py",
+      "sha256": "422cec810a5ac41abca6abb2781e15685203def598a2af73c9e59b840d9a26fd",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "export pipeline",
+      "reason": "Blender 5.3 scene assembly, Source 2 shader parity reconstruction, lighting/fog/world setup, and hero/camera/prop keyframe import script.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_blender_export.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party export/tool scope"
         ]
       },
       "full_formal_signoff": false
@@ -1179,7 +1259,7 @@
     },
     {
       "path": "dolly/controller.py",
-      "sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d",
+      "sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1427,83 +1507,6 @@
         ]
       },
       "full_formal_signoff": false
-    },
-    {
-      "path": "dolly/crav_capture.py",
-      "sha256": "94db14ea7ae9c437ab007518795f62e472a0e1c7edf82df8bca33cf63239ca41",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "L02",
-      "disposition": "stateful partial/open",
-      "reason": "Owns worker camera-only capture, session/replay checks, cancellation, restoration and final publication; CravCapture bounds the safety join; native/game and filesystem assumptions remain open.",
-      "bounded_models": [
-        {
-          "spec": "dolly/CravCapture.tla",
-          "scope": "Worker ownership, cancellation, exact replay, restoration and final publication safety",
-          "configs": [
-            "dolly/CravCapture.cfg"
-          ]
-        }
-      ],
-      "test_reference_leads": [
-        "tests/test_crav_capture.py",
-        "tests/test_crav_export.py"
-      ],
-      "test_reference_limits": "Owner simulations and local files; no whole-program/game proof.",
-      "source_structure": {},
-      "full_formal_signoff": false,
-      "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
-      "reconciliation_20261122": "2026-11-22: the recording phase times out only when frames_written stops advancing for timeout seconds; the start phase keeps its own deadline. CravCapture protocol unchanged."
-    },
-    {
-      "path": "dolly/crav_contract.py",
-      "sha256": "d21ebf6d80e2476dccaa6efb254d65d2e12ddbec76d9dd302bfcae7328747c08",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "L03",
-      "disposition": "stateful partial/open",
-      "reason": "Strict bounded interchange validation and atomic publication; ExportCleanup supplies local publication scope, not hostile filesystem or crash proof.",
-      "bounded_models": [],
-      "test_reference_leads": [
-        "tests/test_crav_capture.py",
-        "tests/test_crav_export.py"
-      ],
-      "test_reference_limits": "Owner simulations and local files; no whole-program/game proof.",
-      "source_structure": {},
-      "full_formal_signoff": false,
-      "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff."
-    },
-    {
-      "path": "dolly/crav_export.py",
-      "sha256": "b7e5c879c380905c477c0a4ad306f384dc4f604759a863692f554b85162b2be8",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "L02",
-      "disposition": "stateful partial/open",
-      "reason": "Converts complete identity-bound recorded camera samples and delegates exclusive publication; full caller contract remains open.",
-      "bounded_models": [],
-      "test_reference_leads": [
-        "tests/test_crav_capture.py",
-        "tests/test_crav_export.py"
-      ],
-      "test_reference_limits": "Owner simulations and local files; no whole-program/game proof.",
-      "source_structure": {},
-      "full_formal_signoff": false,
-      "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff."
-    },
-    {
-      "path": "dolly/crav_replay.py",
-      "sha256": "ea49de27a10f56ceecaf11e515d37d7575d380e3ccff24e7e8aff0e0aea49e5d",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "L03",
-      "disposition": "stateful partial/open",
-      "reason": "Pins stable bounded replay bytes with cancellation and metadata checks; hostile timestamp restoration remains outside scope.",
-      "bounded_models": [],
-      "test_reference_leads": [
-        "tests/test_crav_capture.py",
-        "tests/test_crav_export.py"
-      ],
-      "test_reference_limits": "Owner simulations and local files; no whole-program/game proof.",
-      "source_structure": {},
-      "full_formal_signoff": false,
-      "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff."
     },
     {
       "path": "dolly/curve.py",
@@ -2068,7 +2071,7 @@
     },
     {
       "path": "dolly/desktop.py",
-      "sha256": "bde5567ec4dad5444a0480f6a9283832ed1da1b3a9e8368b2895be5d0440fd6b",
+      "sha256": "77880d05986d5daf1c2a30eb6021462f251d3acd8829047a79b0975278f44e73",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L03",
       "disposition": "stateful partial/open",
@@ -2409,7 +2412,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "25162d834e8ea1a5d63366308b37cdf5a358b98b38dc09e521ff05118ed103cd",
+      "sha256": "059460c159d1b687fa7fde8ac2196ae4303b839c6cdfa4e57df6ed314f145573",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2622,7 +2625,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "7d79b38d2864fc99ed764d62b0e869d96c5a640a97ce24c1f2451c854f2c6aa8",
+      "sha256": "71823b6cb8e6988bae7dc3bb4c3adcc5b48365084850d10a57c0610c2a5bfe75",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2737,7 +2740,7 @@
     },
     {
       "path": "dolly/editor_view.py",
-      "sha256": "a0e938b0d04602fe987b491ba6ae646de0fa1077d29f6105584024b91c086af9",
+      "sha256": "3fe91cfa0153ccbc2c8af84d04754455f3f475f1c6bbbc87ef814af8ec4d0816",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2775,7 +2778,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "12ae4777eed209448e5fd65dcc57cdbaec764424a5eb001d2b93bcc4077ca64a",
+      "sha256": "5c8e593f6532d0483853a2603cb3fd35c204578d76f208839effc50bb147b3a8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3691,7 +3694,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "020a617240a85908c240f7ed475ebb226ab7386386396e68cabdc30f7ebb3c1b",
+      "sha256": "3485d7bab59ae9b7cd61391370251cf00bfb409323a4b98926130d09d3d34428",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3868,7 +3871,7 @@
     },
     {
       "path": "dolly/gui_layout.py",
-      "sha256": "fef2e9a5e70b033377898a668380d1e0cda11ad4891c748453ec5725f0dfb9dc",
+      "sha256": "099e00cf509b290ed28b5aebd78efe1324464e89d8e579bd70766f57022d9e9d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -5853,7 +5856,7 @@
     },
     {
       "path": "dolly/replay_lift.py",
-      "sha256": "7bee0d701e21774b0872ffbd342dc08615bb95ca8e0b8487340ba84f91ea4044",
+      "sha256": "4e4072a699870bc2808fef04b477350a1e0c7daa7b11b93515a2f7b7887a57ae",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -6004,7 +6007,7 @@
     },
     {
       "path": "dolly/replay_to_stage.py",
-      "sha256": "9d6ae93c9f311578efce91166c069f40c07bc75898bc5e22aa0d1b35b4a182da",
+      "sha256": "b700c41ec5b7fdaacbaf47cd4b65596b5fce2300b9b1399d9b43cfe534496d92",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -7020,7 +7023,7 @@
     },
     {
       "path": "dolly/stage_mode.py",
-      "sha256": "9530a6bcede736be1c93225eb9479828c4e56ef4244c4bdd4ded0bea06f091c8",
+      "sha256": "bda28f64cfbf7c8bdbccfbd1703ee3aae1029febd3403e61d9001313ffd7c6da",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -7746,7 +7749,7 @@
     },
     {
       "path": "dolly/ui/export_page.py",
-      "sha256": "4be6bdb698eb558b46458470fecca1d83e2706dd6747a38469fbee5ddf8413b7",
+      "sha256": "e3cc5fc47f8c5a7ebc04eef448b2cafd20dc5fe23084ffa6c65e01bb30523c04",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -9424,7 +9427,7 @@
     },
     {
       "path": "dolly/vpk_clip_events.py",
-      "sha256": "1d6f97180694dc4a7cb8a6f617931684b7e12741d464e914d689566e113d754d",
+      "sha256": "2622da5b263e83d5b1c52f6a541d8678ee5b349f4fd33a67ac209ab347859e14",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -10185,7 +10188,7 @@
     },
     {
       "path": "native/include/dolly_confetti.hpp",
-      "sha256": "953f00466a363ac1f837170b9a3e659f7ff901e7bc72801df29ec72c82d64d44",
+      "sha256": "2ef606b14c0b27e2f27eb26168ead36779b56fd4cbaff4fff3ac8a2d2c65d0cb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10339,7 +10342,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "10cb305ad7ef09906d9f5c2e20b3c56a6873856bfb9366278bdfd2e1893b3537",
+      "sha256": "fa83a13b26132373703956127f4439a8092cf7f0545ce57ba0761478d1d51acd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11455,7 +11458,7 @@
     },
     {
       "path": "native/include/dolly_replay_lift.hpp",
-      "sha256": "65aff022a574417375ae1af83df46b970e0d7cf2aea11dbd61086ddee85d9269",
+      "sha256": "b199a0193748e2302ead1aa5d9dac353ff0054342bc5292fc170533d0a62c7e2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "native",
       "disposition": "unit_tested",
@@ -12105,7 +12108,7 @@
     },
     {
       "path": "native/include/dolly_stage_fx.hpp",
-      "sha256": "40a91e6632ceb680fe920601dd1526bb2d428aeb70ab2edb6af7e89f30ca1c05",
+      "sha256": "060afdf9fd1a802c788b7ec6c3794bbf99beccff636d359fdab4c2d848b1c94b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13814,7 +13817,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "029bd582ca158278a9571c884bb28b1ef35d0bcb2595102f7c6632c60eb6aaf7",
+      "sha256": "9d7e50807e4d9c9d3f6cee0dbaba8bf04706b55b4f54ad15f15b2523a5e11210",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13953,7 +13956,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "9953006664c64145e8b410225b0e7fe3d6be0186f660f028d3d0bb43a35a39b5",
+      "sha256": "23cd1216bc62fb2918ddc59b2b9a40080bf1a462c01c08d5b871d2a169382d98",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13996,7 +13999,7 @@
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
-      "sha256": "fc25da32f88a5bd6c43ef95bf05eaebbc16fa68ef73d22362fc747e32d5a63d1",
+      "sha256": "5249989d7dde96cc759c545c5f4970904797fd3901edebefd5354da7404da521",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14094,7 +14097,7 @@
     },
     {
       "path": "native/src/dolly_attach_runtime.hpp",
-      "sha256": "c02c9881303191a29671e6de4127b88f0bea7a8721cf2f9fd929281e4aa8fd25",
+      "sha256": "2d4f234460244416f86850bfafffb81c5343c28a25fc6501b044a002cd76c7aa",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14512,7 +14515,7 @@
     },
     {
       "path": "native/src/dolly_confetti.cpp",
-      "sha256": "e585fe361a9afd4236427fb78bba4cea5f84f0bfacaea8c5bfdab2c419ff0789",
+      "sha256": "2c85834f6f5a79141c1a0a7efa3be29f48114416590dac582c8c584d32eca1d6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14607,7 +14610,7 @@
     },
     {
       "path": "native/src/dolly_curve_panel.cpp",
-      "sha256": "3a5a09ee9d4e5b530270a0bafb4a54d89012dbe32373280a4471bd5e930c905b",
+      "sha256": "9e9a2aa3d32d10d81e7074276e2dbea394f453153b46b8483d6e163ab01cb430",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14848,7 +14851,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "eb55cc90400b2db0cb9ede356ceee8f9a05acaa68e9bf7f8fd098834beb4f0fb",
+      "sha256": "eeef96369aeabc161904f72a1f0285b64be03cc60113c9bb09764fbf7f6cf803",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15488,7 +15491,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "072d6d5044077545c48fc6a74e4e503c437f93c23cd0d12396e5fb3785d0cb0e",
+      "sha256": "aed18f6d5c9d8a98f198434f3514c2c5ff93ad3c1eb5964015b3903efe50a799",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15906,7 +15909,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "276efe033dbf8f9331840d43f27df7f65bae0eb9004af10f92a5714d2c2786ef",
+      "sha256": "3865e48acc7dfac6d7b238b1bf6941d5579dc8160820ae1ecd4c90cd4b9ccb7a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16366,7 +16369,7 @@
     },
     {
       "path": "native/src/dolly_replay_lift.cpp",
-      "sha256": "9e0a096edf9fa39321b0b586d52d2b3a99726c0884f19cce7e967c7f76c9bdf3",
+      "sha256": "58b4262be8fb6eb63171c51c28f9a8b4505d831988a06e489d2e585c3d8ac4a5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "native",
       "disposition": "unit_tested",
@@ -17148,7 +17151,7 @@
     },
     {
       "path": "native/src/dolly_stage_fx.cpp",
-      "sha256": "7314e6db52316ae451ccab858960ca89f1828e14207d157fadc5f33a211483d0",
+      "sha256": "dcf2e9400f2847bea0c0370b13af8984bb062edd27b73d8898ff3de8fc40619f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -17205,7 +17208,7 @@
     },
     {
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
-      "sha256": "c1c9b9950b51401e4c46c4640bd4efabac09944910114299b17a20e9ce7232fc",
+      "sha256": "5ea9991d2882734a474bf95e82916ccffa0594512387bfef1cc0826e6af09fcb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -17257,7 +17260,7 @@
     },
     {
       "path": "native/src/dolly_studio_panel.cpp",
-      "sha256": "8ce921635daaee62df4247ebf23e9912b2b306b1a67875c78d488754ce1d4a32",
+      "sha256": "9bf063a2192f5ae367a0d10b77d8aff436137e6dbc4af1eb08a40f9f40ff4c90",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -17404,7 +17407,7 @@
     },
     {
       "path": "native/src/dolly_video_win.cpp",
-      "sha256": "2d8bff0bf7b49bffd3bf2fd2dbbf22b97d6b5adb9028218b83e0f3412f89b7b3",
+      "sha256": "90d56343601b0e4b95b78ea6453b695bd881727176b74cdd0f3086757aaf4e1e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -18154,6 +18157,24 @@
       "full_formal_signoff": false
     },
     {
+      "path": "tools/blender_parity_check.py",
+      "sha256": "a9890f5a28461bc2622ff543d3c94a7a516291b2b584aff80c218478c4ab92b6",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "developer tool",
+      "reason": "Offline Blender EEVEE/Cycles parity verification script comparing exported shots against captured Deadlock reference frames.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party export/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "tools/build_desktop.py",
       "sha256": "6315669c00004c0c3aa4a5063427aa80dafd3b0beeff494c230471b7a0ed8393",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -18444,6 +18465,24 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123": "2026-11-23: build/release tooling hardening (2026-11-23 sweep, group b); see commit log"
+    },
+    {
+      "path": "tools/capture_game_parity_refs.py",
+      "sha256": "4cd1ef31f78dfc12b331ba0e3c7602c1f59c39fe4da4d5cf8e88c67ca7454900",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "developer tool",
+      "reason": "Offline Deadlock viewport reference capture helper for Midtown visual parity checks.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party export/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
     },
     {
       "path": "tools/check_game_update.py",
@@ -19207,6 +19246,24 @@
       "reconciliation_20261130idle": "2026-11-30: added (replaced 2026-12-11 with clean-room VPK extraction). Hero stand-idle pose data extracted directly from Deadlock pak01_dir.vpk via tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
+      "path": "tools/score_blender_parity.py",
+      "sha256": "14475888e0fb30d4e983afc5809ead6004eae52fc290e562815a6a68b5ae60e1",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "developer tool",
+      "reason": "Offline perceptual dE2000/SSIM scoring helper for Blender parity verification.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party export/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "tools/stage_ci_release.py",
       "sha256": "09b3235e1f1267858c5d5ed4e127113878361bed50e6c82d558c8cba89a75847",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -19331,7 +19388,7 @@
       "instances": [
         "ArchiveCreateApi"
       ],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/AtomicCopy.tla": {
       "path": "dolly/update_worker.py",
@@ -19414,22 +19471,22 @@
       "path": "dolly/controller.py",
       "scope": "Serialized old worker join/release/retry and abstract new generation; self-halt/concurrent callers excluded; refines CameraRetirementApi, now multi-generation (Begin) for DollyRoot; this one-generation model never begins",
       "configs": [
-        "dolly/CameraSessionJoin.cfg",
-        "dolly/CameraSessionJoin-success.cfg"
+        "dolly/CameraSessionJoin-success.cfg",
+        "dolly/CameraSessionJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/CameraSessionModes.tla": {
       "path": "dolly/controller.py",
       "scope": "Controller modes around _halt: free flight without a worker, a played shot whose worker finishes by itself (re-arming free flight only while _native_active) and Stop/Pause racing it; 10 s join timeout raises before _thread is cleared so a retry joins the same worker; manual camera on a stopped native path released instead of held; native may stop by itself. No writer without the lease, a returned Stop leaves no lease/writer/live worker, a returned hold leaves no moving camera, the worker quiets after stop; refines CameraRetirementApi. Release ack is ReleaseJoin's; two operations; console/recorder excluded",
       "configs": [
-        "dolly/CameraSessionModes.cfg",
-        "dolly/CameraSessionModes-success.cfg"
+        "dolly/CameraSessionModes-success.cfg",
+        "dolly/CameraSessionModes.cfg"
       ],
       "instances": [
         "CameraRetirementApi"
       ],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/CaptureRestoreJoin.tla": {
       "path": "dolly/video_export.py",
@@ -19479,7 +19536,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "020a617240a85908c240f7ed475ebb226ab7386386396e68cabdc30f7ebb3c1b"
+      "owner_utf8_lf_sha256": "3485d7bab59ae9b7cd61391370251cf00bfb409323a4b98926130d09d3d34428"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -19512,7 +19569,7 @@
       "instances": [
         "ConsoleReconnectApi"
       ],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/ConsoleStart.tla": {
       "path": "dolly/console.py",
@@ -19524,15 +19581,6 @@
         "ConsoleStartApi"
       ],
       "owner_utf8_lf_sha256": "4f6c0cb9c047586360c477673710619bcf43ba1562fa7814006075504c7e167c"
-    },
-    "dolly/CravCapture.tla": {
-      "path": "dolly/crav_capture.py",
-      "scope": "Worker ownership, cancellation, exact replay, restoration and final publication safety",
-      "configs": [
-        "dolly/CravCapture.cfg"
-      ],
-      "instances": [],
-      "owner_utf8_lf_sha256": "94db14ea7ae9c437ab007518795f62e472a0e1c7edf82df8bca33cf63239ca41"
     },
     "dolly/DefinitionsFirstRead.tla": {
       "path": "dolly/definitions.py",
@@ -19552,7 +19600,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "020a617240a85908c240f7ed475ebb226ab7386386396e68cabdc30f7ebb3c1b"
+      "owner_utf8_lf_sha256": "3485d7bab59ae9b7cd61391370251cf00bfb409323a4b98926130d09d3d34428"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -19566,10 +19614,10 @@
         "dolly/GameinfoInstallApi.tla"
       ],
       "configs": [
-        "dolly/DollyRoot.cfg",
-        "dolly/DollyRoot-success.cfg"
+        "dolly/DollyRoot-success.cfg",
+        "dolly/DollyRoot.cfg"
       ],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/EditorEventQueue.tla": {
       "path": "dolly/editor_session.py",
@@ -19621,7 +19669,7 @@
         "dolly/FollowSelection.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/GameExitClose.tla": {
       "path": "dolly/native_bridge.py",
@@ -19656,8 +19704,8 @@
       "path": "dolly/launcher.py",
       "scope": "gameinfo.gi/overlay transaction across Dolly, the game, the exit watcher, the detached helper started with the game and recovery when Dolly opens: an outside change is never overwritten without the user's choice, a running game that loaded Dolly's plugin keeps its overlay, gameinfo.gi never mounts a missing overlay, a finished transaction leaves a standalone file, and after the game exits the original returns and the overlay goes without a reopen (Dolly closed, crashed or killed) while the helper survives, and on reopen otherwise, unless a conflict awaits the user. One session, atomic steps; PID reuse and file-system failures excluded; refines GameinfoInstallApi (GameinfoTransaction-api.cfg)",
       "configs": [
-        "dolly/GameinfoTransaction.cfg",
-        "dolly/GameinfoTransaction-api.cfg"
+        "dolly/GameinfoTransaction-api.cfg",
+        "dolly/GameinfoTransaction.cfg"
       ],
       "instances": [
         "dolly/GameinfoInstallApi.tla"
@@ -19713,7 +19761,7 @@
         "dolly/HudOwnership.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -19809,7 +19857,7 @@
         "dolly/PlaybackIdentity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/PlaybackStart.tla": {
       "path": "dolly/controller.py",
@@ -19820,7 +19868,7 @@
       "instances": [
         "PlaybackStartApi"
       ],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/PlayerFailure.tla": {
       "path": "dolly/video_export.py",
@@ -19868,7 +19916,7 @@
       "configs": [
         "dolly/PreparedShot.cfg"
       ],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/PresetPublish.tla": {
       "path": "dolly/reshade_setup.py",
@@ -19892,7 +19940,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "020a617240a85908c240f7ed475ebb226ab7386386396e68cabdc30f7ebb3c1b"
+      "owner_utf8_lf_sha256": "3485d7bab59ae9b7cd61391370251cf00bfb409323a4b98926130d09d3d34428"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -20012,7 +20060,7 @@
         "dolly/SceneOpacity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7901f6ef1bbb19879f4045c56efc0cf25ebe898998e992fd3468ddc3e699129d"
+      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
     },
     "dolly/ScratchCompletion.tla": {
       "path": "dolly/player_layer.py",
@@ -20096,9 +20144,9 @@
       "path": "dolly/update_worker.py",
       "scope": "rollback; path kinds (file to folder and back) with remove-before-write and pruning, since 2026-11-14",
       "configs": [
-        "dolly/UpdateRollback.cfg",
+        "dolly/UpdateRollback-dirToFile.cfg",
         "dolly/UpdateRollback-fileToDir.cfg",
-        "dolly/UpdateRollback-dirToFile.cfg"
+        "dolly/UpdateRollback.cfg"
       ],
       "instances": [
         "FileOpsApi",
@@ -20245,7 +20293,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "029bd582ca158278a9571c884bb28b1ef35d0bcb2595102f7c6632c60eb6aaf7"
+      "owner_utf8_lf_sha256": "9d7e50807e4d9c9d3f6cee0dbaba8bf04706b55b4f54ad15f15b2523a5e11210"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -20256,7 +20304,7 @@
       "instances": [
         "RecorderApi"
       ],
-      "owner_utf8_lf_sha256": "2d8bff0bf7b49bffd3bf2fd2dbbf22b97d6b5adb9028218b83e0f3412f89b7b3"
+      "owner_utf8_lf_sha256": "90d56343601b0e4b95b78ea6453b695bd881727176b74cdd0f3086757aaf4e1e"
     },
     "native/src/CaptureFailure.tla": {
       "path": "native/src/dolly_player_capture.cpp",
@@ -20293,7 +20341,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "029bd582ca158278a9571c884bb28b1ef35d0bcb2595102f7c6632c60eb6aaf7"
+      "owner_utf8_lf_sha256": "9d7e50807e4d9c9d3f6cee0dbaba8bf04706b55b4f54ad15f15b2523a5e11210"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -20313,7 +20361,7 @@
       "instances": [
         "RecorderApi"
       ],
-      "owner_utf8_lf_sha256": "2d8bff0bf7b49bffd3bf2fd2dbbf22b97d6b5adb9028218b83e0f3412f89b7b3"
+      "owner_utf8_lf_sha256": "90d56343601b0e4b95b78ea6453b695bd881727176b74cdd0f3086757aaf4e1e"
     },
     "tools/AssetEnvironment.tla": {
       "path": "tools/export_captured_audio.py",
@@ -20880,6 +20928,11 @@
     },
     {
       "path": "docs/LAYER_EXPORT.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/MIDTOWN_1TO1_PARITY_PLAN.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -21875,6 +21928,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.8.32-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "docs/RELEASE_NOTES_0.8.4-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -21947,21 +22005,6 @@
       "path": "docs/VIDEO_SCRIPT_0.6.49-alpha.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/interchange/CRAV-CAPTURED-SCENE.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "docs/interchange/CRAV.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "docs/interchange/minimal.crav",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
     },
     {
       "path": "docs/internal/CAMERA_VISIBILITY.md",
@@ -22446,21 +22489,6 @@
       "path": "dolly/ConsoleStartApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/CravCapture.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "dolly/CravCapture.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "dolly/CravCapture.tla",
-      "category": "formal spec/interface",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
     },
     {
       "path": "dolly/DefinitionsFirstRead.cfg",
@@ -23649,6 +23677,26 @@
       "sha256": "ce6bdc2f8327d7f7244741ea7160643910869a3bfc683a457826edcf80253d23"
     },
     {
+      "path": "dolly/blender_export.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/blender_hero_rig.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/blender_map_builder.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/blender_scene_script.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/bone_picker.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -23777,30 +23825,6 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "5a03fcbdcfd89ca8bd021c347ec73437966e363ba0b052776ca22848529d1b3d"
-    },
-    {
-      "path": "dolly/crav_capture.py",
-      "category": "implementation/tool",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof.",
-      "sha256": "94db14ea7ae9c437ab007518795f62e472a0e1c7edf82df8bca33cf63239ca41"
-    },
-    {
-      "path": "dolly/crav_contract.py",
-      "category": "implementation/tool",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof.",
-      "sha256": "d21ebf6d80e2476dccaa6efb254d65d2e12ddbec76d9dd302bfcae7328747c08"
-    },
-    {
-      "path": "dolly/crav_export.py",
-      "category": "implementation/tool",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof.",
-      "sha256": "b7e5c879c380905c477c0a4ad306f384dc4f604759a863692f554b85162b2be8"
-    },
-    {
-      "path": "dolly/crav_replay.py",
-      "category": "implementation/tool",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof.",
-      "sha256": "ea49de27a10f56ceecaf11e515d37d7575d380e3ccff24e7e8aff0e0aea49e5d"
     },
     {
       "path": "dolly/curve.py",
@@ -28680,6 +28704,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tests/test_blender_export.py",
+      "category": "automated test suite",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tests/test_bone_picker_editor_loss.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -28810,16 +28839,6 @@
       "path": "tests/test_core_workflows.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tests/test_crav_capture.py",
-      "category": "test/support input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "tests/test_crav_export.py",
-      "category": "test/support input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
     },
     {
       "path": "tests/test_debug_view.py",
@@ -30290,6 +30309,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tools/blender_parity_check.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tools/build_desktop.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -30336,6 +30360,11 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "ff0c3fcd3582cf7ff95db502f47a8d23343d993bc7193ffd7da5242eb279c21e"
+    },
+    {
+      "path": "tools/capture_game_parity_refs.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "tools/check_game_update.py",
@@ -30434,6 +30463,11 @@
       "sha256": "6d26723487a6b02820d11d03f86db1adf374f83c3686fc72b16b864df741a097"
     },
     {
+      "path": "tools/midtown_parity_cameras.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tools/publish_definitions.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -30456,6 +30490,11 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "dc7aae11ee5579e08e4c87c4d26f13d6dece1108e6e2882ae62781eefb81692c"
+    },
+    {
+      "path": "tools/score_blender_parity.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "tools/stage_ci_release.py",

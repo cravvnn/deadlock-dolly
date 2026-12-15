@@ -106,6 +106,7 @@ docs/CHANGELOG.md
 docs/DEFINITIONS.md
 docs/DISCORD_PRESENCE.md
 docs/LAYER_EXPORT.md
+docs/MIDTOWN_1TO1_PARITY_PLAN.md
 docs/README.md
 docs/RELEASE_NOTES_0.5.35-alpha.md
 docs/RELEASE_NOTES_0.5.36-alpha.md
@@ -300,9 +301,10 @@ docs/RELEASE_NOTES_0.8.26-beta.md
 docs/RELEASE_NOTES_0.8.27-beta.md
 docs/RELEASE_NOTES_0.8.28-beta.md
 docs/RELEASE_NOTES_0.8.29-beta.md
+docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.30-beta.md
 docs/RELEASE_NOTES_0.8.31-beta.md
-docs/RELEASE_NOTES_0.8.3-beta.md
+docs/RELEASE_NOTES_0.8.32-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
 docs/RELEASE_NOTES_0.8.5-beta.md
 docs/RELEASE_NOTES_0.8.6-beta.md
@@ -655,6 +657,10 @@ dolly/assert_watcher.py
 dolly/attach_camera.py
 dolly/audio_lipsync.py
 dolly/bindings.py
+dolly/blender_export.py
+dolly/blender_hero_rig.py
+dolly/blender_map_builder.py
+dolly/blender_scene_script.py
 dolly/bone_picker.py
 dolly/bootstrap.py
 dolly/branding.py
@@ -1560,6 +1566,7 @@ tests/test_audio_inventory.py
 tests/test_audio_lipsync.py
 tests/test_audio_stems.py
 tests/test_authoring_audit_boundaries.py
+tests/test_blender_export.py
 tests/test_bone_picker_editor_loss.py
 tests/test_bone_picker_recovery.py
 tests/test_bridge_close.py
@@ -1882,6 +1889,7 @@ tools/WindowCreate.cfg
 tools/WindowCreate.mutants.json
 tools/WindowCreate.tla
 tools/WindowCreateApi.tla
+tools/blender_parity_check.py
 tools/build_desktop.py
 tools/build_native.py
 tools/build_replay_index.py
@@ -1890,6 +1898,7 @@ tools/build_replay_tracks.py
 tools/build_ui_art.py
 tools/build_ui_override.py
 tools/build_windows.py
+tools/capture_game_parity_refs.py
 tools/check_game_update.py
 tools/check_release_notes.py
 tools/check_tla.py
@@ -1906,10 +1915,12 @@ tools/generate_compatibility.py
 tools/generate_profile.py
 tools/generate_sound_profile.py
 tools/generate_ui_tokens.py
+tools/midtown_parity_cameras.json
 tools/publish_definitions.py
 tools/release_files.py
 tools/release_status.py
 tools/rig_presets.py
+tools/score_blender_parity.py
 tools/stage_ci_release.py
 tools/tla/LICENSE.txt
 tools/tla/README.md
