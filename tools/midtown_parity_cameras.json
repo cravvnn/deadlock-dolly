@@ -1,0 +1,1109 @@
+{
+  "version": 1,
+  "map_name": "dl_midtown",
+  "width": 1280,
+  "height": 720,
+  "description": "Canonical 50-camera Midtown 1:1 parity benchmark spanning all 3,153 materials, all lanes/bases/tunnels/shops, indoor/outdoor light probe volumes, neon/brass signage, parallax windows, foliage, 24 Hero NPR lighting & shadow portraits, and close-up Fresnel/white-balance tests.",
+  "cameras": [
+    {
+      "id": "broadway_wide",
+      "title": "Broadway Mid-Lane Wide",
+      "category": "outdoor_street",
+      "focus": "Wet asphalt, Night Club neon, Oracle, Salt & Chalk, taxi, delivery truck, Abrams",
+      "cam_pos": [
+        0.0,
+        -2840.0,
+        465.0
+      ],
+      "cam_pyr": [
+        2.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Abrams",
+        "model": "models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c",
+        "pos": [
+          0.0,
+          -2560.0,
+          384.0
+        ],
+        "yaw": -90.0
+      }
+    },
+    {
+      "id": "neon_oracle_chalk",
+      "title": "Oracle Brass & Salt and Chalk Neon",
+      "category": "neon_metal",
+      "focus": "F_SELF_ILLUM default_mask neon, g_flSelfIllumAlbedoFactor1, brushed brass Metallic=1 Roughness=0.75, streetlamps",
+      "cam_pos": [
+        -40.0,
+        -2420.0,
+        620.0
+      ],
+      "cam_pyr": [
+        -18.0,
+        74.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "truck_corrugated",
+      "title": "Delivery Truck Corrugated Cargo",
+      "category": "lightmap_uv2",
+      "focus": "8K SH2 lightmap island bleed check, matte cab metal, shadowed wheel wells",
+      "cam_pos": [
+        40.0,
+        -2760.0,
+        470.0
+      ],
+      "cam_pyr": [
+        3.0,
+        38.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "scbs_storefront_alley",
+      "title": "SCBS Storefront, Alley Props & Night Club",
+      "category": "blend_and_props",
+      "focus": "COLOR_1 environment_blend navy wood trim, un-lightmapped alley props (cone, trash bags, stanchions), pink neon spill",
+      "cam_pos": [
+        -320.0,
+        -2570.0,
+        490.0
+      ],
+      "cam_pyr": [
+        14.0,
+        144.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "bridge_midline",
+      "title": "Mid-Lane Bridge & Distant Fog",
+      "category": "fog_skyline",
+      "focus": "env_cubemap_fog distance haze, bridge stone/steel, distant towers",
+      "cam_pos": [
+        128.0,
+        -1960.0,
+        520.0
+      ],
+      "cam_pyr": [
+        -6.0,
+        95.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "west_lane_corner",
+      "title": "West Lane Brick Facades",
+      "category": "world_overlay",
+      "focus": "F_WORLD_OVERLAY & F_UV_OVERLAY brick/brownstone weathering, street decals",
+      "cam_pos": [
+        -1280.0,
+        -4120.0,
+        560.0
+      ],
+      "cam_pyr": [
+        4.0,
+        82.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "rooftop_skyline",
+      "title": "Midtown High Rooftop Overlook",
+      "category": "skybox_hdri",
+      "focus": "env_sky HDRI yaw/exposure/tint alignment, rooftop metals, skyline silhouette fog",
+      "cam_pos": [
+        -544.0,
+        -2900.0,
+        1080.0
+      ],
+      "cam_pyr": [
+        14.0,
+        72.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "mid_boss_pit",
+      "title": "Mid-Boss Temple Interior",
+      "category": "indoor_probe",
+      "focus": "Indoor env_combined_light_probe_volume reflections, moody baked SH2 stone, emissive accents",
+      "cam_pos": [
+        0.0,
+        -340.0,
+        48.0
+      ],
+      "cam_pyr": [
+        4.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "subway_tunnel_interior",
+      "title": "Underground Subway Tunnel",
+      "category": "indoor_probe",
+      "focus": "Deep indoor probe volume (Z=-416), artificial Kelvin tunnel lamps, glossy tile walls",
+      "cam_pos": [
+        236.0,
+        -1604.0,
+        -400.0
+      ],
+      "cam_pyr": [
+        2.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "curiosity_shop_interior",
+      "title": "Midtown Curiosity Shop Interior",
+      "category": "indoor_props",
+      "focus": "Warm indoor shop lights, un-lightmapped props, glass cases, emissive lamps",
+      "cam_pos": [
+        1024.0,
+        -1380.0,
+        448.0
+      ],
+      "cam_pyr": [
+        6.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "secret_shop_underpass",
+      "title": "West Secret Shop Underpass",
+      "category": "indoor_probe",
+      "focus": "Underpass shadow transition, artificial warm/cool mixed Kelvin lighting",
+      "cam_pos": [
+        -3920.0,
+        860.0,
+        -76.0
+      ],
+      "cam_pyr": [
+        4.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "amber_base_patron",
+      "title": "Amber Patron Base Courtyard",
+      "category": "base_palette",
+      "focus": "Warm golden Amber stone/brass palette, skybox azimuth, large courtyard shadows",
+      "cam_pos": [
+        -1280.0,
+        -7200.0,
+        740.0
+      ],
+      "cam_pyr": [
+        8.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "sapphire_base_patron",
+      "title": "Sapphire Patron Base Courtyard",
+      "category": "base_palette",
+      "focus": "Cool blue Sapphire stone/brass palette, opposite sky azimuth, courtyard lighting",
+      "cam_pos": [
+        1280.0,
+        7200.0,
+        740.0
+      ],
+      "cam_pyr": [
+        8.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "east_lane_foliage",
+      "title": "East Lane Walker & Foliage",
+      "category": "foliage_alpha",
+      "focus": "F_ALPHA_TEST leaves/fences, ground blend dirt/asphalt, parallax windows",
+      "cam_pos": [
+        5628.0,
+        -4560.0,
+        500.0
+      ],
+      "cam_pyr": [
+        6.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "hero_abrams_broadway",
+      "title": "Hero Portrait - Abrams",
+      "category": "hero_npr",
+      "focus": "Blue skin, cobalt coat, brass badge, glowing crimson eyes, Jimenez colored AO",
+      "cam_pos": [
+        26.0,
+        -2675.0,
+        446.0
+      ],
+      "cam_pyr": [
+        4.0,
+        102.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Abrams",
+        "model": "models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c",
+        "pos": [
+          0.0,
+          -2560.0,
+          384.0
+        ],
+        "yaw": -78.0
+      }
+    },
+    {
+      "id": "hero_haze_broadway",
+      "title": "Hero Portrait - Haze",
+      "category": "hero_npr",
+      "focus": "Dark smoky silhouette, burnt orange jacket, glowing amber eyes, wispy alpha smoke hair",
+      "cam_pos": [
+        26.0,
+        -2675.0,
+        444.0
+      ],
+      "cam_pyr": [
+        4.0,
+        102.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Haze",
+        "model": "models/heroes_staging/haze/haze.vmdl_c",
+        "pos": [
+          0.0,
+          -2560.0,
+          384.0
+        ],
+        "yaw": -78.0
+      }
+    },
+    {
+      "id": "hero_seven_broadway",
+      "title": "Hero Portrait - Seven",
+      "category": "hero_npr",
+      "focus": "Glowing orange mask, bright arcane ribcage, metallic pauldrons & chains, ochre trousers",
+      "cam_pos": [
+        26.0,
+        -2675.0,
+        446.0
+      ],
+      "cam_pyr": [
+        4.0,
+        102.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Seven",
+        "model": "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl_c",
+        "pos": [
+          0.0,
+          -2560.0,
+          384.0
+        ],
+        "yaw": -78.0
+      }
+    },
+    {
+      "id": "hero_vindicta_broadway",
+      "title": "Hero Portrait - Vindicta",
+      "category": "hero_npr",
+      "focus": "Pale skin, dark cloth dress, alpha lace/hair, silhouette rim separation",
+      "cam_pos": [
+        26.0,
+        -2675.0,
+        446.0
+      ],
+      "cam_pyr": [
+        4.0,
+        102.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Vindicta",
+        "model": "models/heroes_staging/hornet_v3/hornet.vmdl_c",
+        "pos": [
+          0.0,
+          -2560.0,
+          384.0
+        ],
+        "yaw": -78.0
+      }
+    },
+    {
+      "id": "north_broadway_sapphire",
+      "title": "North Broadway Sapphire Mid-Lane",
+      "category": "outdoor_street",
+      "focus": "Sapphire-side Broadway architecture, opposite sky azimuth, streetlamp glow cones, snow asphalt",
+      "cam_pos": [
+        0.0,
+        2840.0,
+        465.0
+      ],
+      "cam_pyr": [
+        2.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "north_blue_walker_plaza",
+      "title": "Sapphire Blue Walker Plaza",
+      "category": "world_overlay",
+      "focus": "North mid-lane walker plaza, Sapphire brick/stone facades, winter foliage, ground decals",
+      "cam_pos": [
+        1288.0,
+        4120.0,
+        560.0
+      ],
+      "cam_pyr": [
+        6.0,
+        -98.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "west_yellow_walker_south",
+      "title": "Amber West Yellow Walker",
+      "category": "outdoor_street",
+      "focus": "Southwest Yellow lane walker courtyard, storefronts, brick overlays, streetlamp glows",
+      "cam_pos": [
+        -6000.0,
+        -4550.0,
+        520.0
+      ],
+      "cam_pyr": [
+        6.0,
+        -115.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "west_yellow_lane_mid",
+      "title": "West Yellow Lane Mid Corridor",
+      "category": "blend_and_props",
+      "focus": "Far-west lane corridor, shopfronts, bridges, foliage, un-lightmapped street props",
+      "cam_pos": [
+        -6880.0,
+        -2900.0,
+        520.0
+      ],
+      "cam_pyr": [
+        4.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "west_yellow_walker_north",
+      "title": "Sapphire West Yellow Walker",
+      "category": "world_overlay",
+      "focus": "Northwest Yellow lane walker, Sapphire-side stone/concrete blends and stairs",
+      "cam_pos": [
+        -5416.0,
+        4320.0,
+        560.0
+      ],
+      "cam_pyr": [
+        6.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "east_purple_lane_mid",
+      "title": "East Purple Lane Mid Corridor",
+      "category": "blend_and_props",
+      "focus": "Far-east lane corridor looking south, architecture, foliage, streetlamp beams",
+      "cam_pos": [
+        7500.0,
+        2600.0,
+        480.0
+      ],
+      "cam_pyr": [
+        4.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "east_purple_walker_north",
+      "title": "Sapphire East Purple Walker",
+      "category": "foliage_alpha",
+      "focus": "Northeast Purple lane walker, winter trees, brick/concrete blends, signage",
+      "cam_pos": [
+        6444.0,
+        4120.0,
+        520.0
+      ],
+      "cam_pyr": [
+        6.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "east_secret_shop_underpass",
+      "title": "East Secret Shop Underpass",
+      "category": "indoor_probe",
+      "focus": "East underground secret shop, mixed warm/cool Kelvin lights, metal pipes, indoor probe",
+      "cam_pos": [
+        3920.0,
+        -860.0,
+        -76.0
+      ],
+      "cam_pyr": [
+        4.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "north_subway_tunnel",
+      "title": "North Underground Subway Tunnel",
+      "category": "indoor_probe",
+      "focus": "North underground tunnel probe (Z=-460), warm tunnel lamps, emissive signs, glossy tile",
+      "cam_pos": [
+        -236.0,
+        1604.0,
+        -400.0
+      ],
+      "cam_pyr": [
+        2.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "mid_boss_pit_north",
+      "title": "Mid-Boss Temple North Arch",
+      "category": "indoor_probe",
+      "focus": "Opposite Mid-Boss temple interior arch, baked SH2 stone pillars and reflections",
+      "cam_pos": [
+        0.0,
+        340.0,
+        48.0
+      ],
+      "cam_pyr": [
+        4.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "amber_base_approach",
+      "title": "Amber Base Entrance & Bridge",
+      "category": "base_palette",
+      "focus": "Amber base courtyard bridge, winter garlands, warm exterior-to-base lighting transition",
+      "cam_pos": [
+        -1280.0,
+        -5800.0,
+        760.0
+      ],
+      "cam_pyr": [
+        6.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "sapphire_base_approach",
+      "title": "Sapphire Base Entrance & Bridge",
+      "category": "base_palette",
+      "focus": "Sapphire base courtyard bridge, cool banners, winter lights, base facade transition",
+      "cam_pos": [
+        1280.0,
+        5800.0,
+        760.0
+      ],
+      "cam_pyr": [
+        6.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602
+    },
+    {
+      "id": "hero_infernus_broadway",
+      "title": "Hero Portrait - Infernus",
+      "category": "hero_npr",
+      "focus": "Warm glowing flame skin, jacket cloth, crisp warm NPR shading and rim balance",
+      "cam_pos": [
+        26.0,
+        -2675.0,
+        446.0
+      ],
+      "cam_pyr": [
+        4.0,
+        102.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Infernus",
+        "model": "models/heroes_staging/inferno_v4/inferno.vmdl_c",
+        "pos": [
+          0.0,
+          -2560.0,
+          384.0
+        ],
+        "yaw": -78.0
+      }
+    },
+    {
+      "id": "hero_dynamo_broadway",
+      "title": "Hero Portrait - Dynamo",
+      "category": "hero_npr",
+      "focus": "Painted metallic armor, glowing cosmic core, tweed vest, metal/roughness specular parity",
+      "cam_pos": [
+        26.0,
+        -2675.0,
+        446.0
+      ],
+      "cam_pyr": [
+        4.0,
+        102.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Dynamo",
+        "model": "models/heroes_staging/prof_dynamo/prof_dynamo.vmdl_c",
+        "pos": [
+          0.0,
+          -2560.0,
+          384.0
+        ],
+        "yaw": -78.0
+      }
+    },
+    {
+      "id": "hero_abrams_nightclub_neon",
+      "title": "Hero Lighting - Abrams Night Club Neon",
+      "category": "hero_npr",
+      "focus": "Hero interaction with pink Night Club neon/volumetric fog and warm SCBS alley lighting",
+      "cam_pos": [
+        -220.0,
+        -2520.0,
+        444.0
+      ],
+      "cam_pyr": [
+        4.0,
+        135.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Abrams",
+        "model": "models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c",
+        "pos": [
+          -340.0,
+          -2400.0,
+          384.0
+        ],
+        "yaw": -45.0
+      }
+    },
+    {
+      "id": "hero_haze_curiosity_indoor",
+      "title": "Hero Lighting - Haze Curiosity Shop Indoor",
+      "category": "hero_npr",
+      "focus": "Indoor warm shop hero lighting and NPR exposure control parity",
+      "cam_pos": [
+        1024.0,
+        -1420.0,
+        444.0
+      ],
+      "cam_pyr": [
+        4.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Haze",
+        "model": "models/heroes_staging/haze/haze.vmdl_c",
+        "pos": [
+          1024.0,
+          -1280.0,
+          384.0
+        ],
+        "yaw": -90.0
+      }
+    },
+    {
+      "id": "hero_lash_amber_base",
+      "title": "Lash in Amber Base Plaza",
+      "category": "hero_npr",
+      "focus": "Warm amber base lighting, stone ritual floor shadow, brass/leather shading",
+      "cam_pos": [
+        -1280.0,
+        -7200.0,
+        775.0
+      ],
+      "cam_pyr": [
+        6.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Lash",
+        "model": "models/heroes_wip/lash/lash.vmdl_c",
+        "pos": [
+          -1280.0,
+          -7377.0,
+          705.0
+        ],
+        "yaw": 80.0
+      }
+    },
+    {
+      "id": "hero_pocket_sapphire_base",
+      "title": "Pocket in Sapphire Base Plaza",
+      "category": "hero_npr",
+      "focus": "Cool sapphire base lighting, coat cloth + briefcase metal, rune floor shadow",
+      "cam_pos": [
+        1280.0,
+        7245.0,
+        705.0
+      ],
+      "cam_pyr": [
+        5.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Pocket",
+        "model": "models/heroes_wip/pocket/pocket.vmdl_c",
+        "pos": [
+          1280.0,
+          7377.0,
+          645.0
+        ],
+        "yaw": -100.0
+      }
+    },
+    {
+      "id": "hero_mcginnis_amber_approach",
+      "title": "McGinnis at Amber Base Approach",
+      "category": "hero_npr",
+      "focus": "Cathedral approach stone, industrial brass gear, warm amber fill",
+      "cam_pos": [
+        -1280.0,
+        -5841.0,
+        712.0
+      ],
+      "cam_pyr": [
+        5.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "McGinnis",
+        "model": "models/heroes_wip/mcginnis/mcginnis.vmdl_c",
+        "pos": [
+          -1280.0,
+          -5977.0,
+          650.0
+        ],
+        "yaw": 80.0
+      }
+    },
+    {
+      "id": "hero_warden_sapphire_vault",
+      "title": "Warden in Sapphire Cathedral Vault",
+      "category": "hero_npr",
+      "focus": "Indoor vaulted sapphire base, dark cape + metallic helmet, cool lightmap tint",
+      "cam_pos": [
+        1280.0,
+        5843.0,
+        743.5
+      ],
+      "cam_pyr": [
+        5.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Warden",
+        "model": "models/heroes_staging/warden/warden.vmdl_c",
+        "pos": [
+          1280.0,
+          5977.0,
+          681.5
+        ],
+        "yaw": -100.0
+      }
+    },
+    {
+      "id": "hero_geist_east_park",
+      "title": "Lady Geist in East Lane Park",
+      "category": "hero_npr",
+      "focus": "Stationary directlight=3 park floodlight, foliage canopy, green spectral arm",
+      "cam_pos": [
+        5628.0,
+        -4607.0,
+        460.6
+      ],
+      "cam_pyr": [
+        5.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Lady Geist",
+        "model": "models/heroes_wip/geist/geist.vmdl_c",
+        "pos": [
+          5628.0,
+          -4737.0,
+          400.6
+        ],
+        "yaw": 80.0
+      }
+    },
+    {
+      "id": "hero_paradox_west_lane",
+      "title": "Paradox at West Lane Corner",
+      "category": "hero_npr",
+      "focus": "Metallic glass/brass mask, brownstone winter snow, curb shadow grounding",
+      "cam_pos": [
+        -1258.1,
+        -3968.7,
+        436.2
+      ],
+      "cam_pyr": [
+        5.0,
+        82.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Paradox",
+        "model": "models/heroes_staging/chrono/chrono.vmdl_c",
+        "pos": [
+          -1240.0,
+          -3840.0,
+          376.2
+        ],
+        "yaw": -108.0
+      }
+    },
+    {
+      "id": "hero_bebop_mid_boss",
+      "title": "Bebop in East Purple Lower Street",
+      "category": "hero_npr",
+      "focus": "Weathered iron/brass metallic body, glowing cyclops eye, warm streetlamps, curb shadow",
+      "cam_pos": [
+        7500.0,
+        2565.0,
+        326.0
+      ],
+      "cam_pyr": [
+        6.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Bebop",
+        "model": "models/heroes_staging/bebop/bebop.vmdl_c",
+        "pos": [
+          7500.0,
+          2423.0,
+          256.1
+        ],
+        "yaw": 80.0
+      }
+    },
+    {
+      "id": "hero_wraith_bridge",
+      "title": "Wraith on Mid-Lane Bridge",
+      "category": "hero_npr",
+      "focus": "Open skyline backlight, grazing Fresnel/rim test, purple coat, asphalt shadow",
+      "cam_pos": [
+        121.3,
+        -1849.5,
+        436.0
+      ],
+      "cam_pyr": [
+        4.0,
+        95.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Wraith",
+        "model": "models/heroes_wip/wraith/wraith.vmdl_c",
+        "pos": [
+          110.0,
+          -1720.0,
+          376.0
+        ],
+        "yaw": -95.0
+      }
+    },
+    {
+      "id": "hero_shiv_neon_alley",
+      "title": "Shiv in SCBS Neon Alley",
+      "category": "hero_npr",
+      "focus": "Pink/red Night Club neon spill, leather jacket roughness, alley sidewalk shadow",
+      "cam_pos": [
+        -356.4,
+        -2495.2,
+        444.0
+      ],
+      "cam_pyr": [
+        5.0,
+        144.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Shiv",
+        "model": "models/heroes_staging/shiv/shiv.vmdl_c",
+        "pos": [
+          -460.0,
+          -2420.0,
+          384.0
+        ],
+        "yaw": -46.0
+      }
+    },
+    {
+      "id": "hero_kelvin_north_plaza",
+      "title": "Kelvin at North Blue Plaza",
+      "category": "hero_npr",
+      "focus": "Ice/frost shader on winter snow, bright sky IBL white balance, blue tint check",
+      "cam_pos": [
+        1281.9,
+        4079.7,
+        438.0
+      ],
+      "cam_pyr": [
+        5.0,
+        -98.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Kelvin",
+        "model": "models/heroes_staging/kelvin_v2/kelvin.vmdl_c",
+        "pos": [
+          1263.0,
+          3945.0,
+          376.0
+        ],
+        "yaw": 72.0
+      }
+    },
+    {
+      "id": "hero_ivy_west_yellow",
+      "title": "Ivy at West Yellow Walker",
+      "category": "hero_npr",
+      "focus": "Stone gargoyle skin + wings, industrial concrete snow, wide silhouette shadow",
+      "cam_pos": [
+        -6031.2,
+        -4590.7,
+        442.0
+      ],
+      "cam_pyr": [
+        5.0,
+        -110.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Ivy",
+        "model": "models/heroes_wip/ivy/ivy.vmdl_c",
+        "pos": [
+          -6075.0,
+          -4711.0,
+          384.0
+        ],
+        "yaw": 60.0
+      }
+    },
+    {
+      "id": "hero_yamato_east_garden",
+      "title": "Yamato at East Purple Garden",
+      "category": "hero_npr",
+      "focus": "Lacquered armor plates, garden ground blend, dramatic silhouette rim check",
+      "cam_pos": [
+        6444.0,
+        4167.0,
+        480.0
+      ],
+      "cam_pyr": [
+        5.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Yamato",
+        "model": "models/heroes_staging/yamato_v2/yamato.vmdl_c",
+        "pos": [
+          6444.0,
+          4297.0,
+          420.0
+        ],
+        "yaw": -100.0
+      }
+    },
+    {
+      "id": "hero_greytalon_north_broadway",
+      "title": "Grey Talon on North Broadway",
+      "category": "hero_npr",
+      "focus": "Sapphire avenue snow & twilight sky, cloth/wood bow shading, street shadow",
+      "cam_pos": [
+        -0.0,
+        2692.0,
+        444.0
+      ],
+      "cam_pyr": [
+        5.0,
+        -90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Grey Talon",
+        "model": "models/heroes_staging/archer/archer.vmdl_c",
+        "pos": [
+          0.0,
+          2560.0,
+          384.0
+        ],
+        "yaw": 80.0
+      }
+    },
+    {
+      "id": "hero_mirage_west_mid",
+      "title": "Mirage in West Yellow Lane Mid",
+      "category": "hero_npr",
+      "focus": "Warm desert robes & scarab brass against cool twilight brick lane",
+      "cam_pos": [
+        -6880.0,
+        -2855.0,
+        316.0
+      ],
+      "cam_pyr": [
+        5.0,
+        90.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Mirage",
+        "model": "models/heroes_staging/mirage_v2/mirage.vmdl_c",
+        "pos": [
+          -6880.0,
+          -2723.0,
+          256.0
+        ],
+        "yaw": -100.0
+      }
+    },
+    {
+      "id": "hero_abrams_closeup_fresnel",
+      "title": "Abrams Close-Up Portrait (Fresnel & WB)",
+      "category": "hero_closeup",
+      "focus": "Tight waist-up portrait: skin white balance, trenchcoat cloth Fresnel vs no-Fresnel, gold badge, glasses",
+      "cam_pos": [
+        -16.2,
+        -2636.3,
+        464.0
+      ],
+      "cam_pyr": [
+        4.0,
+        78.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Abrams",
+        "model": "models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c",
+        "pos": [
+          0.0,
+          -2560.0,
+          376.0
+        ],
+        "yaw": -117.0
+      }
+    },
+    {
+      "id": "hero_mina_closeup_fresnel",
+      "title": "Mina Close-Up Portrait (Fresnel & WB)",
+      "category": "hero_closeup",
+      "focus": "Tight waist-up portrait: stylized hero skin, red/black outfit Fresnel check, white balance on Broadway",
+      "cam_pos": [
+        -12.9,
+        -2620.6,
+        440.0
+      ],
+      "cam_pyr": [
+        1.0,
+        78.0,
+        0.0
+      ],
+      "cam_fov": 106.2602,
+      "hero": {
+        "name": "Mina",
+        "model": "models/heroes_wip/vampirebat/vampirebat.vmdl_c",
+        "pos": [
+          0.0,
+          -2560.0,
+          376.0
+        ],
+        "yaw": -117.0
+      }
+    }
+  ]
+}

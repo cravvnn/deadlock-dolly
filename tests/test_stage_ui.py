@@ -441,13 +441,13 @@ class StageSessionGuardTests(AppCase):
         app.video_reconstructed_audio.set(True)
         app._refresh_video(self.stage_status())
         state = lambda widget: str(widget.cget("state"))
-        # Player POV, its replay duration, Reconstructed audio and RenderLock
-        # read a replay: locked to the Camera path on a stage.
+        # Player POV, its replay duration, and Reconstructed audio read a replay:
+        # locked to the Camera path on a stage. Export to Blender stays enabled on Stage.
         self.assertEqual(app.video_source.get(), "Camera path")
         for widget in (app.video_source_combo, app.video_pov_duration_combo,
                        app.video_reconstructed_audio_check):
             self.assertEqual(state(widget), "disabled")
-        self.assertIsNone(getattr(app, "renderlock_card", None))
+        self.assertNotEqual(state(app.renderlock_export_button), "disabled")
         self.assertEqual(app.video_start_button.cget("text"), "Record video")
         # The camera files and every other export setting stay available.
         # Reference SFX reads the Stage Anim timeline: offered (on) for Stage takes.
@@ -484,17 +484,19 @@ class StageSessionGuardTests(AppCase):
         app.video_fixed_step.set(False)
         app.video_export_speed.set("0.25")
         self.assertIn("240 frames", self.gui.take_estimate_text(app))
-        # RenderLock refuses a stage even when asked directly.
+        # Export to Blender accepts a stage directly when game_path is configured.
+        app.game_path.set("C:/Deadlock")
         with patch.object(app.controller, "status", return_value=self.stage_status()), \
                 patch.object(app, "_submit") as submit:
-            app._export_renderlock(destination="unused.crav")
-        submit.assert_not_called()
-        # Back on a replay the source, its duration and audio return.
+            app._export_renderlock(destination="stage_out.blend")
+        submit.assert_called_once()
+        # Back on a replay the source, its duration, audio and Export to Blender stay available.
         replay = {**self.stage_status(), "stage_map": None}
         app._refresh_video(replay)
         self.assertEqual(state(app.video_source_combo), "readonly")
         self.assertEqual(state(app.video_pov_duration_combo), "readonly")
         self.assertNotEqual(state(app.video_reconstructed_audio_check), "disabled")
+        self.assertNotEqual(state(app.renderlock_export_button), "disabled")
         self.assertIn("60 frames", self.gui.take_estimate_text(app))
 
     def test_replay_session_keeps_reconstructed_audio(self):

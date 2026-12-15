@@ -39,9 +39,9 @@ SCREENSHOT_INFO = ("Captures the current paused view: plate.png, hero_alpha.png,
                    "hero_isolated.png and depth.exr in one folder beside the output file. "
                    "Hero = every player and their equipment, no NPCs.")
 LAUNCH_HINT = "Launch a replay to export a camera."
-RENDERLOCK_INFO = ("Saves this shot's camera as a .crav file for RenderLock, without recording video. "
-                   "Dolly plays the shot once at normal speed and uses Video FPS from Capture. "
-                   "Open the .crav in RenderLock with the same replay and a prepared map.")
+RENDERLOCK_INFO = ("Exports the current Stage or Replay shot directly to an editable Blender (.blend) scene "
+                   "for Cycles and EEVEE, including rigged heroes, shot-sliced map geometry, and a "
+                   "behind-camera shadow & reflection shell. Requires Blender 4.2 LTS or newer.")
 PASSES_INFO = "Color video always records first. Ticked passes are extra takes recorded automatically after it."
 DEPTH_INFO = ("Depth and its extra passes use 100% render scale; your scale is restored afterward. "
               "This can make export slower.")
@@ -183,9 +183,9 @@ class ExportPage:
         self.screenshot_card = main.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)
         self._build_passes(side, state, commands)
         self._build_advanced(side, state, commands)
-        self.renderlock_card = None
+        self._build_renderlock(side, commands)
         # Natural two-column stacking: Recording above Video Export on the left;
-        # Output Passes with Advanced right below it on the right.
+        # Output Passes, Advanced and Blender Scene on the right.
         page.bento(None)
         page.bind("<Destroy>", self._destroyed, add="+")
         page.watch_focus()
@@ -447,6 +447,19 @@ class ExportPage:
         self._trace(state.video_layer_world, lambda *_args: self.sync_pass_options())
         self.sync_pass_options()
 
+    def _build_renderlock(self, side, commands):
+        self.renderlock_card = None
+        if commands.export_renderlock is None:
+            return
+        card = self.renderlock_card = side.add_card("Blender Scene (.blend)", info=RENDERLOCK_INFO)
+        row = card.row()
+        self.renderlock_export_button = row.button("Export to Blender...", commands.export_renderlock,
+                                                   state="normal")
+        row.gap(10)
+        self.renderlock_cancel_button = row.button("Cancel export", commands.cancel_renderlock,
+                                                   state="disabled")
+        self.renderlock_status_text = tk.StringVar(master=self.page, value="Ready: exports Stage or Replay shots to .blend.")
+        card.text(textvariable=self.renderlock_status_text, top=15)
     # -- behaviour --------------------------------------------------------------------------------
     def sync_pass_options(self) -> None:
         """Show EXR sequence under a ticked Depth master and Clean World plate under a ticked World layer."""

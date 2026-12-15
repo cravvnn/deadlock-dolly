@@ -12151,6 +12151,23 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 check("Export USD camera (.usda)", s.video_usd_camera,
                       EditorAction::SetVideoUsdCamera);
             }
+            {
+                // RenderLock camera: a subheader under Camera source's camera files. It
+                // leaves the drawer's busy dimming only while its own export runs, so
+                // Cancel stays live; otherwise it dims with the drawer.
+                dim.reset();
+                f::Greyed own(!live && !s.renderlock_exporting);
+                k::VGap(15);
+                k::Text("Blender scene (.blend)", t::text_primary, k::Role::BodyMedium, 18);
+                k::ItemTooltip("Exports this Stage or Replay shot directly to an editable Cycles & EEVEE "
+                               ".blend with rigged heroes, sliced map geometry, and shadow/reflection shell.");
+                k::VGap(10);
+                if (s.renderlock_exporting)
+                    button("Cancel Blender export", EditorAction::CancelRenderLock);
+                else
+                    button("Export .blend", EditorAction::ExportRenderLock, 0, 0,
+                           !live || locked || recording || finishing || s.busy || s.playing);
+            }
             if (!s.stage) {
                 k::VGap(14);
                 static bool lift_open = false;

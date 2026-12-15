@@ -1797,48 +1797,246 @@ class DollyApp:
         stem = Path(chosen).stem if chosen else ""
         stem = safe_stem(stem or self.project.name)
         for index in range(1, 1000):
-            candidate = folder / (f"{stem}.crav" if index == 1 else f"{stem}-{index}.crav")
+            candidate = folder / (f"{stem}.blend" if index == 1 else f"{stem}-{index}.blend")
             if not candidate.exists() and not candidate.is_symlink():
                 return candidate
-        raise ValueError("Too many .crav files with this name; choose another output name.")
+        raise ValueError("Too many .blend files with this name; choose another output name.")
+
+    def _ask_blender_export_options(self):
+        """Kara-styled modal dialog for choosing Blender (.blend) export options."""
+        from . import blender_export, seasonal_map
+
+        try:
+            exe, ver = blender_export.find_blender()
+            detected_label = f"Blender {ver[0]}.{ver[1]}.{ver[2]} ({exe.name})"
+            detected_path = str(exe)
+        except FileNotFoundError as exc:
+            detected_label = str(exc)
+            detected_path = ""
+
+        game_path = (self.game_path.get() or "").strip() if hasattr(self, "game_path") else ""
+        classic_on = bool(getattr(self, "classic_map_no_snow", None) and self.classic_map_no_snow.get())
+        classic_ready = bool(seasonal_map.cache_status(game_path=game_path or None).get("ready"))
+        default_variant = "classic_no_snow" if (classic_on and classic_ready) else "current"
+
+        result_holder = {}
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Export to Blender (.blend)")
+        dlg.configure(bg=BG_DARK)
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        frame = tk.Frame(dlg, bg=BG_DARK, padx=20, pady=18)
+        frame.pack(fill="both", expand=True)
+
+        tk.Label(
+            frame, text="Export Shot to Blender (.blend)",
+            bg=BG_DARK, fg=TEXT, font=(UI_FONT, 13, "bold"), anchor="w",
+        ).pack(fill="x", pady=(0, 4))
+        tk.Label(
+            frame,
+            text="Builds a 1:1 Deadlock-parity Blender 5.3+ scene with real-time EEVEE Material "
+                 "Lighting NPR shaders, Cycles GPU support, real map lighting, and occlusion culling.",
+            bg=BG_DARK, fg=TEXT_MUTED, font=(UI_FONT, 9), justify="left", wraplength=460, anchor="w",
+        ).pack(fill="x", pady=(0, 14))
+
+        engine_var = tk.StringVar(master=dlg, value="eevee")
+        variant_var = tk.StringVar(master=dlg, value=default_variant)
+        tex_var = tk.StringVar(master=dlg, value="1024")
+        margin_var = tk.StringVar(master=dlg, value="600")
+        blender_var = tk.StringVar(master=dlg, value=detected_path)
+
+        def _row(label_text):
+            r = tk.Frame(frame, bg=BG_DARK)
+            r.pack(fill="x", pady=5)
+            tk.Label(
+                r, text=label_text, width=16, anchor="w",
+                bg=BG_DARK, fg=TEXT, font=(UI_FONT, 9, "bold"),
+            ).pack(side="left")
+            return r
+
+        r_eng = _row("Render engine")
+        for val, lbl in (("eevee", "EEVEE 5.3 (Real-Time NPR)"), ("cycles", "Cycles (Raytraced)")):
+            tk.Radiobutton(
+                r_eng, text=lbl, variable=engine_var, value=val,
+                bg=BG_DARK, fg=TEXT, selectcolor=SURFACE,
+                activebackground=BG_DARK, activeforeground=TEXT,
+                font=(UI_FONT, 9),
+            ).pack(side="left", padx=(0, 14))
+
+        r_var = _row("Map look")
+        for val, lbl in (
+            ("current", "Current installed map"),
+            ("classic_no_snow", "Classic (no snow)" + ("" if classic_ready else " [download in Settings]")),
+        ):
+            tk.Radiobutton(
+                r_var, text=lbl, variable=variant_var, value=val,
+                bg=BG_DARK, fg=TEXT, selectcolor=SURFACE,
+                activebackground=BG_DARK, activeforeground=TEXT,
+                font=(UI_FONT, 9),
+            ).pack(side="left", padx=(0, 12))
+
+        r_map = _row("Map slicing")
+        map_labels = {
+            "Visible Frustum Only (Fastest — Nothing Behind Camera)": "strict_frustum",
+            "Visible + Behind-Camera Shadow Shell": "full_with_shell",
+            "Visible Map + Wide Margin": "visible_only",
+            "Full Map (unsliced — heavy)": "full_unsliced",
+            "Heroes & Camera Only": "none",
+        }
+        map_display = tk.StringVar(
+            master=dlg, value="Visible Frustum Only (Fastest — Nothing Behind Camera)"
+        )
+        map_combo = ttk.Combobox(
+            r_map, textvariable=map_display, state="readonly", width=44,
+            values=tuple(map_labels.keys()),
+        )
+        map_combo.pack(side="left", fill="x", expand=True)
+
+        r_tex = _row("Map textures")
+        for val, lbl in (("1024", "1K Fast (recommended)"), ("0", "Full native (heavy VRAM)")):
+            tk.Radiobutton(
+                r_tex, text=lbl, variable=tex_var, value=val,
+                bg=BG_DARK, fg=TEXT, selectcolor=SURFACE,
+                activebackground=BG_DARK, activeforeground=TEXT,
+                font=(UI_FONT, 9),
+            ).pack(side="left", padx=(0, 14))
+
+        r_pad = _row("Slice padding")
+        for val, lbl in (("400", "10 m (tight)"), ("600", "15 m (balanced)"), ("1200", "30 m (wide)")):
+            tk.Radiobutton(
+                r_pad, text=lbl, variable=margin_var, value=val,
+                bg=BG_DARK, fg=TEXT, selectcolor=SURFACE,
+                activebackground=BG_DARK, activeforeground=TEXT,
+                font=(UI_FONT, 9),
+            ).pack(side="left", padx=(0, 10))
+
+        r_bl = _row("Blender 5.3+")
+        tk.Entry(
+            r_bl, textvariable=blender_var, bg=SURFACE, fg=TEXT,
+            insertbackground=TEXT, relief="flat", font=(MONO_FONT, 9),
+        ).pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        def _browse_blender():
+            chosen = filedialog.askopenfilename(
+                parent=dlg, title="Select blender.exe (Blender 5.3 or newer)",
+                filetypes=(("Blender executable", "blender.exe"), ("All files", "*.*")),
+            )
+            if chosen:
+                blender_var.set(chosen)
+
+        tk.Button(
+            r_bl, text="Browse...", command=_browse_blender,
+            bg=SURFACE, fg=TEXT, relief="flat", padx=10, pady=3, font=(UI_FONT, 9),
+        ).pack(side="left")
+
+        tk.Label(
+            frame, text=detected_label, bg=BG_DARK, fg=TEXT_MUTED,
+            font=(UI_FONT, 8), anchor="w", wraplength=460, justify="left",
+        ).pack(fill="x", pady=(4, 14))
+
+        btns = tk.Frame(frame, bg=BG_DARK)
+        btns.pack(fill="x")
+
+        def _confirm():
+            result_holder["options"] = blender_export.BlenderExportOptions(
+                render_engine=engine_var.get(),
+                map_variant=variant_var.get(),
+                map_mode=map_labels.get(map_display.get(), "strict_frustum"),
+                map_texture_max_size=int(tex_var.get()),
+                visible_margin_u=float(margin_var.get()),
+                fps=max(1.0, float(self.video_fps.get() or 60)),
+                blender_path=blender_var.get().strip(),
+            )
+            dlg.destroy()
+
+        tk.Button(
+            btns, text="Cancel", command=dlg.destroy,
+            bg=SURFACE, fg=TEXT, relief="flat", padx=14, pady=6, font=(UI_FONT, 9),
+        ).pack(side="right", padx=(8, 0))
+        tk.Button(
+            btns, text="Choose .blend & Export", command=_confirm,
+            bg=ACCENT, fg=BG_DARK, relief="flat", padx=16, pady=6, font=(UI_FONT, 9, "bold"),
+        ).pack(side="right")
+
+        dlg.update_idletasks()
+        dlg.wait_window()
+        return result_holder.get("options")
 
     def _export_renderlock(self, destination=None):
-        from .crav_capture import capture_to_crav
-        from .crav_export import validate_crav_project
+        """Export the current Stage or Replay shot directly to an editable Blender (.blend) scene."""
+        from . import blender_export
+
         if self.busy:
-            self._renderlock_status("Finish the current operation before exporting the camera.")
-            return
-        status_fn = getattr(getattr(self, "controller", None), "status", None)
-        if stage_status_active(status_fn() if callable(status_fn) else None):
-            self._renderlock_status(STAGE_RENDERLOCK_HINT)
+            self._renderlock_status("Finish the current operation before exporting to Blender.")
             return
         try:
             project = self._snapshot()
-            validate_crav_project(project)
-            if _finite(self.speed.get(), "Playback speed") != 1 or self.frozen.get():
-                raise ValueError("RenderLock camera export supports normal-speed shots only.")
-            fps = int(self.video_fps.get())
+            fps = max(1.0, float(self.video_fps.get() or 60))
         except (ValueError, RuntimeError) as exc:
             self._renderlock_status(str(exc))
             return
+
+        game_path = (self.game_path.get() or "").strip() if hasattr(self, "game_path") else ""
+        if not game_path:
+            game_path = str(getattr(self.app_settings, "game_path", "") or "")
+        if not game_path:
+            self._renderlock_status("Set your Deadlock game folder in Settings before exporting to Blender.")
+            return
+
+        status_fn = getattr(getattr(self, "controller", None), "status", None)
+        ctrl_status = status_fn() if callable(status_fn) else None
+        is_stage = stage_status_active(ctrl_status) or bool(getattr(project, "objects", None))
+        is_live_replay = bool(ctrl_status and ctrl_status.get("live") and not stage_status_active(ctrl_status))
+
         if destination is None:
+            opts = self._ask_blender_export_options()
+            if opts is None:
+                return
+            default_stem = safe_stem(project.name or "shot")
             destination = _run_file_dialog(
-                self, filedialog.asksaveasfilename, parent=self.root, title="Export for RenderLock",
-                defaultextension=".crav", initialfile="shot.crav",
-                filetypes=(("RenderLock camera", "*.crav"),))
+                self, filedialog.asksaveasfilename, parent=self.root,
+                title="Export Shot to Blender (.blend)",
+                defaultextension=".blend", initialfile=f"{default_stem}.blend",
+                filetypes=(("Blender scene", "*.blend"),))
             if not destination:
                 return
+        else:
+            opts = blender_export.BlenderExportOptions(fps=fps)
+
         token = self._renderlock_cancel = threading.Event()
-        self._renderlock_status("Exporting camera: Dolly plays the shot once without recording video\u2026")
+        self._renderlock_status("Preparing Blender (.blend) export\u2026")
+
+        def _progress(msg):
+            try:
+                self.root.after(0, lambda m=msg: self._renderlock_status(m))
+            except Exception:
+                pass
+
+        def _work():
+            if is_live_replay and not is_stage:
+                return blender_export.export_replay_to_blender(
+                    self.controller, project, destination,
+                    game_path=game_path, options=opts,
+                    cancel_event=token, progress=_progress,
+                )
+            return blender_export.export_project_to_blender(
+                project, destination,
+                game_path=game_path, options=opts,
+                cancel_event=token, progress=_progress,
+            )
 
         def complete(result):
             self._renderlock_cancel = None
-            self._renderlock_status(f"Saved {Path(result['path']).name}: {result['frames']} frames at {fps} FPS.")
-            self._log("RenderLock camera saved to " + result["path"])
+            self._renderlock_status(
+                f"Saved {result.output_blend.name} ({result.render_engine}, "
+                f"{result.map_ring1_objects} map + {result.map_ring2_shadow_shell_objects} shell, "
+                f"{result.heroes} heroes, {result.seconds:.1f}s)."
+            )
+            self._log("Blender scene saved to " + str(result.output_blend))
 
-        self._submit("Exporting RenderLock camera", lambda: capture_to_crav(
-            self.controller, self.video_export, project, destination, fps=fps,
-            cancelled=token.is_set), complete)
+        self._submit("Exporting Blender scene", _work, complete)
 
     def _export_camera(self, video, status=None):
         """Freeze UI intent, then validate and write optional exports on the worker."""
@@ -3538,17 +3736,16 @@ class DollyApp:
                 # Failed or cancelled exports end through the error path; drop the token.
                 self._renderlock_cancel = None
                 if token.is_set():
-                    self._renderlock_status("Camera export cancelled; no .crav was written.")
+                    self._renderlock_status("Blender export cancelled; no .blend was written.")
             _set_widget_state(self.renderlock_export_button,
-                              "normal" if ready and not active and not self.busy else "disabled")
+                              "normal" if not active and not self.busy else "disabled")
             _set_widget_state(self.renderlock_cancel_button,
                               "normal" if exporting and not token.is_set() else "disabled")
             if not exporting and token is None:
                 current = self.renderlock_status_text.get()
-                if not ready:
-                    _set_var(self.renderlock_status_text, export_page.LAUNCH_HINT)
-                elif current == export_page.LAUNCH_HINT:
-                    _set_var(self.renderlock_status_text, "Ready: exports the current shot's camera.")
+                if current == export_page.LAUNCH_HINT:
+                    _set_var(self.renderlock_status_text,
+                             "Ready: exports Stage or Replay shots to .blend.")
         if processing:
             _set_var(self.video_status_text,
                      "Building Players MOV: %d frames converted (%s)." %
@@ -3613,19 +3810,6 @@ class DollyApp:
                            getattr(self, "video_pov_duration_combo", None)):
                 if widget is not None:
                     _set_widget_state(widget, "disabled")
-            if getattr(self, "renderlock_card", None) is not None:
-                _set_widget_state(self.renderlock_export_button, "disabled")
-                if getattr(self, "_renderlock_cancel", None) is None:
-                    _set_var(self.renderlock_status_text, STAGE_RENDERLOCK_HINT)
-            self._stage_renderlock_hint = True
-        elif getattr(self, "_stage_renderlock_hint", False):
-            # Back on a replay: the RenderLock line returns to its own hint.
-            self._stage_renderlock_hint = False
-            if (getattr(self, "renderlock_card", None) is not None
-                    and self.renderlock_status_text.get() == STAGE_RENDERLOCK_HINT):
-                _set_var(self.renderlock_status_text,
-                         "Ready: exports the current shot's camera." if ready
-                         else export_page.LAUNCH_HINT)
         _set_widget_state(self.reshade_configure_button,
                           "normal" if ready and not active and not self.busy and not self.playing
                           else "disabled")

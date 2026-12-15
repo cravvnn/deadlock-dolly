@@ -1,0 +1,593 @@
+"""Clean-room MIT Stage & Replay -> Blender (.blend) scene exporter for Deadlock Dolly.
+
+Combines:
+1. Blender 4.2 LTS - 5.x auto-discovery (:func:`find_blender`).
+2. Clean-room ``Source2Viewer-CLI`` world export + real-AABB glTF 2.0 3-ring
+   shot slicing (:mod:`dolly.blender_map_builder`), supporting both **Current**
+   and **Classic map (no snow)** pre-winter maps.
+3. Dolly's camera spline & Stage object/rig/timeline evaluation (plus ``L2-02``
+   animated Replay bone-strip lift for direct Replay -> Blender exports).
+4. Background Blender assembly (:mod:`dolly.blender_scene_script`) producing an
+   editable **Cycles** & **EEVEE** ``.blend`` scene with real Deadlock map
+   lights, rigged heroes, editable map pieces, and behind-camera shadow shell.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+from typing import Any, Callable
+
+from . import blender_map_builder, camera_export
+from .blender_map_builder import (
+    DEFAULT_SHADOW_MARGIN_U,
+    DEFAULT_VISIBLE_MARGIN_U,
+    MAP_VARIANTS,
+    MapEnvironment,
+    ensure_world_gltf,
+    extract_hero_and_prop_glbs,
+    slice_world_gltf,
+)
+from .path import Project
+
+MIN_BLENDER_VERSION = (5, 3, 0)
+MAP_MODES = ("strict_frustum", "full_with_shell", "visible_only", "full_unsliced", "none")
+RENDER_ENGINES = ("eevee", "cycles")
+_VERSION_RE = re.compile(r"Blender\s+(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+@dataclass(frozen=True)
+class BlenderExportOptions:
+    """User-configurable options for Stage / Replay -> Blender export."""
+
+    render_engine: str = "eevee"             # "eevee" (Blender 5.3 NPR) | "cycles"
+    map_mode: str = "strict_frustum"         # "strict_frustum" | "full_with_shell" | "visible_only" | "full_unsliced" | "none"
+    map_variant: str = "current"             # "current" | "classic_no_snow"
+    visible_margin_u: float = DEFAULT_VISIBLE_MARGIN_U
+    shadow_margin_u: float = DEFAULT_SHADOW_MARGIN_U
+    lightmap_max_size: int = 0               # 0 = native 8K half-float EXR (zero atlas bleed on narrow ribs!)
+    map_texture_max_size: int = 1024         # Cap map PNGs to 1K for fast Blender viewport/RAM (0 = full)
+    fps: float = 60.0
+    width: int = 1920
+    height: int = 1080
+    map_name: str = ""
+    blender_path: str = ""
+    replay_hero_filter: str = "near_camera"
+    replay_span_s: float = 3.0
+    preview_render_path: str = ""
+    preview_samples: int = 32
+
+
+@dataclass(frozen=True)
+class BlenderExportResult:
+    """Structured report returned after a successful ``.blend`` export."""
+
+    output_blend: Path
+    blender_version: tuple[int, int, int]
+    render_engine: str
+    heroes: int
+    props: int
+    lights: int
+    map_ring1_objects: int
+    map_ring2_shadow_shell_objects: int
+    omitted_map_objects: int
+    copied_map_assets: int
+    frame_start: int
+    frame_end: int
+    seconds: float
+    parity_audit: dict[str, Any] = None  # type: ignore[assignment]
+
+
+def probe_blender_version(executable: str | Path) -> tuple[int, int, int] | None:
+    """Return ``(major, minor, patch)`` for a Blender executable, or ``None``."""
+    exe = Path(executable)
+    if not exe.is_file():
+        return None
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 15,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run([str(exe), "--version"], **kwargs)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    match = _VERSION_RE.search(res.stdout or "")
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def find_blender(preferred: str | Path | None = None) -> tuple[Path, tuple[int, int, int]]:
+    """Locate the newest installed Blender >= 5.3 executable (supports user & system installs)."""
+    candidates: list[Path] = []
+    if preferred:
+        p = Path(preferred)
+        if p.name.casefold() == "blender-launcher.exe" and p.with_name("blender.exe").is_file():
+            p = p.with_name("blender.exe")
+        candidates.append(p)
+    env_override = os.environ.get("DOLLY_BLENDER", "").strip()
+    if env_override:
+        candidates.append(Path(env_override))
+
+    if os.name == "nt":
+        local_programs = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs"
+        for root_path in (
+            local_programs,
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
+        ):
+            bf = root_path / "Blender Foundation"
+            if bf.is_dir():
+                for entry in sorted(bf.iterdir(), key=lambda p: p.name, reverse=True):
+                    exe = entry / "blender.exe"
+                    if exe.is_file():
+                        candidates.append(exe)
+        steam_blender = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe")
+        if steam_blender.is_file():
+            candidates.append(steam_blender)
+
+    which = shutil.which("blender")
+    if which:
+        candidates.append(Path(which))
+
+    seen: set[str] = set()
+    valid: list[tuple[tuple[int, int, int], int, Path]] = []
+    too_old: list[tuple[Path, tuple[int, int, int]]] = []
+    for order, cand in enumerate(candidates):
+        key = str(cand).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        ver = probe_blender_version(cand)
+        if ver is None:
+            continue
+        if ver >= MIN_BLENDER_VERSION:
+            # Explicit preferred / DOLLY_BLENDER wins immediately; otherwise pick highest version.
+            if preferred and order == 0:
+                return cand, ver
+            valid.append((ver, -order, cand))
+        else:
+            too_old.append((cand, ver))
+
+    if valid:
+        valid.sort(reverse=True)
+        best_ver, _, best_path = valid[0]
+        return best_path, best_ver
+
+    if too_old:
+        found_str = ", ".join(f"{p} ({v[0]}.{v[1]}.{v[2]})" for p, v in too_old)
+        raise FileNotFoundError(
+            f"Found Blender {found_str}, but Deadlock Dolly requires Blender "
+            f"{MIN_BLENDER_VERSION[0]}.{MIN_BLENDER_VERSION[1]} or newer for EEVEE Material Lighting NPR shaders."
+        )
+    raise FileNotFoundError(
+        "Blender 5.3 or newer was not found. Install Blender 5.3+ "
+        "or select blender.exe in the Export to Blender dialog."
+    )
+
+
+def _euler_pyr_to_quat_wxyz(pitch_deg: float, yaw_deg: float, roll_deg: float) -> list[float]:
+    hr = math.radians(float(roll_deg)) * 0.5
+    hp = math.radians(float(pitch_deg)) * 0.5
+    hy = math.radians(float(yaw_deg)) * 0.5
+    cr, sr = math.cos(hr), math.sin(hr)
+    cp, sp = math.cos(hp), math.sin(hp)
+    cy, sy = math.cos(hy), math.sin(hy)
+    return [
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    ]
+
+
+def _build_camera_samples(project: Project, fps: float) -> list[dict[str, Any]]:
+    has_cam = bool(project.keyframes) or bool(project.camera_cuts)
+    samples: list[dict[str, Any]] = []
+    if has_cam:
+        take = camera_export.load_take(project, fps, None, 1.0, None, False)
+        for frame in take.frames:
+            dof_raw = getattr(frame, "dof", None)
+            dof = dof_raw if isinstance(dof_raw, dict) else {}
+            samples.append({
+                "frame": int(frame.frame),
+                "position": [float(v) for v in frame.position[:3]],
+                "pitch": float(frame.angles[0]),
+                "yaw": float(frame.angles[1]),
+                "roll": float(frame.angles[2]),
+                "fov": float(frame.fov),
+                "dof_enabled": bool(dof.get("enabled", False)),
+                "focus_distance_u": float(dof.get("focus_distance", 256.0)),
+                "fstop": float(dof.get("fstop", 4.0)),
+            })
+    else:
+        pos = [0.0, -240.0, 96.0]
+        if project.objects:
+            o0 = project.objects[0]
+            pos = [float(o0.position[0]) - 200.0, float(o0.position[1]), float(o0.position[2]) + 72.0]
+        samples.append({
+            "frame": 0,
+            "position": pos,
+            "pitch": 0.0,
+            "yaw": 0.0,
+            "roll": 0.0,
+            "fov": 75.0,
+            "dof_enabled": False,
+            "focus_distance_u": 256.0,
+            "fstop": 4.0,
+        })
+    return samples
+
+
+def _extract_bone_keyframes(
+    obj: Any,
+    timeline: dict[str, Any],
+    fps: float,
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    root_keys: list[dict[str, Any]] = []
+    bone_keys: dict[str, list[dict[str, Any]]] = {}
+
+    tracks = (timeline or {}).get("objects") or {}
+    obj_uid = getattr(obj, "uid", "") or getattr(obj, "id", "")
+    obj_track = tracks.get(obj_uid) or tracks.get(str(getattr(obj, "slot", ""))) or {}
+
+    for mk in obj_track.get("move_keys") or []:
+        t = float(mk.get("time", 0.0))
+        frame = int(round(t * fps))
+        pos = mk.get("position") or list(obj.position)
+        ang = mk.get("angles") or list(obj.angles)
+        scl = mk.get("scale") or [getattr(obj, "scale", 1.0)] * 3
+        if isinstance(scl, (int, float)):
+            scl = [float(scl)] * 3
+        root_keys.append({
+            "frame": frame,
+            "position": [float(v) for v in pos[:3]],
+            "angles": [float(v) for v in ang[:3]],
+            "scale": [float(v) for v in scl[:3]],
+        })
+
+    for pk in obj_track.get("pose_keys") or []:
+        t = float(pk.get("time", 0.0))
+        frame = int(round(t * fps))
+        pose = pk.get("pose") or {}
+        bones = pose.get("bones") or {}
+        for bone_name, bval in bones.items():
+            if not isinstance(bval, dict):
+                continue
+            entry: dict[str, Any] = {"frame": frame}
+            if "quat" in bval and len(bval["quat"]) == 4:
+                q = bval["quat"]
+                entry["quat_wxyz"] = [float(q[0]), float(q[1]), float(q[2]), float(q[3])]
+            elif "angles" in bval and len(bval["angles"]) >= 3:
+                a = bval["angles"]
+                entry["quat_wxyz"] = _euler_pyr_to_quat_wxyz(a[0], a[1], a[2])
+            if "pos" in bval and len(bval["pos"]) >= 3:
+                p = bval["pos"]
+                entry["pos_u"] = [float(p[0]), float(p[1]), float(p[2])]
+            if "quat_wxyz" in entry or "pos_u" in entry:
+                bone_keys.setdefault(str(bone_name), []).append(entry)
+
+    if not bone_keys:
+        static_pose = getattr(obj, "rig_pose", None) or {}
+        bones = static_pose.get("bones") if isinstance(static_pose, dict) else None
+        if isinstance(bones, dict):
+            for bone_name, bval in bones.items():
+                if not isinstance(bval, dict):
+                    continue
+                entry = {"frame": 0}
+                if "quat" in bval and len(bval["quat"]) == 4:
+                    q = bval["quat"]
+                    entry["quat_wxyz"] = [float(q[0]), float(q[1]), float(q[2]), float(q[3])]
+                elif "angles" in bval and len(bval["angles"]) >= 3:
+                    a = bval["angles"]
+                    entry["quat_wxyz"] = _euler_pyr_to_quat_wxyz(a[0], a[1], a[2])
+                if "pos" in bval and len(bval["pos"]) >= 3:
+                    p = bval["pos"]
+                    entry["pos_u"] = [float(p[0]), float(p[1]), float(p[2])]
+                if "quat_wxyz" in entry or "pos_u" in entry:
+                    bone_keys.setdefault(str(bone_name), []).append(entry)
+
+    return root_keys, bone_keys
+
+
+def export_project_to_blender(
+    project: Project,
+    destination: str | Path,
+    *,
+    game_path: str | Path,
+    options: BlenderExportOptions | None = None,
+    cancel_event: threading.Event | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> BlenderExportResult:
+    """Export a Stage (or lifted Replay) ``Project`` into a clean-room ``.blend`` scene."""
+    opts = options or BlenderExportOptions()
+    if opts.render_engine not in RENDER_ENGINES:
+        raise ValueError(f"Unsupported render engine: {opts.render_engine!r}")
+    if opts.map_mode not in MAP_MODES:
+        raise ValueError(f"Unsupported map mode: {opts.map_mode!r}")
+    if opts.map_variant not in MAP_VARIANTS:
+        raise ValueError(f"Unsupported map variant: {opts.map_variant!r}")
+
+    dest = Path(destination).expanduser().resolve()
+    if dest.suffix.lower() != ".blend":
+        dest = dest.with_suffix(".blend")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    if progress:
+        progress("Checking Blender installation...")
+    blender_exe, blender_ver = find_blender(opts.blender_path or None)
+
+    project.validate()
+    if progress:
+        progress("Evaluating camera path & Stage actors...")
+    cam_samples = _build_camera_samples(project, opts.fps)
+
+    timeline = project.anim_timeline or {}
+    heroes_spec: list[dict[str, Any]] = []
+    props_spec: list[dict[str, Any]] = []
+    lights_spec: list[dict[str, Any]] = []
+    actor_positions: list[list[float]] = []
+    needed_models: list[str] = []
+
+    for obj in project.objects:
+        pos = [float(v) for v in obj.position[:3]]
+        ang = [float(v) for v in obj.angles[:3]]
+        scl = float(getattr(obj, "scale", 1.0) or 1.0)
+        if obj.is_light:
+            ltype = str(getattr(obj, "light_type", "omni") or "omni").casefold()
+            blender_kind = {
+                "omni": "POINT",
+                "spot": "SPOT",
+                "directional": "SUN",
+                "ortho": "SUN",
+                "barn": "AREA",
+            }.get(ltype, "POINT")
+            lights_spec.append({
+                "name": getattr(obj, "name", "") or getattr(obj, "uid", "light"),
+                "kind": blender_kind,
+                "position": pos,
+                "pitch": ang[0],
+                "yaw": ang[1],
+                "roll": ang[2],
+                "color": list(getattr(obj, "color", (1.0, 1.0, 1.0))[:3]),
+                "energy": float(getattr(obj, "intensity", 100.0) or 100.0) * 100.0,
+                "spot_angle_deg": float(getattr(obj, "outer_cone", 42.0) or 42.0) * 2.0,
+            })
+            continue
+        actor_positions.append(pos)
+        model = str(getattr(obj, "model", "") or "").strip()
+        if model:
+            needed_models.append(model)
+        if obj.is_character:
+            root_keys, bone_keys = _extract_bone_keyframes(obj, timeline, opts.fps)
+            for rk in root_keys:
+                actor_positions.append(rk["position"])
+            heroes_spec.append({
+                "name": getattr(obj, "name", "") or Path(model).stem or getattr(obj, "uid", "hero"),
+                "model": model,
+                "position": pos,
+                "angles": ang,
+                "scale": [scl, scl, scl],
+                "root_keyframes": root_keys,
+                "bone_keyframes": bone_keys,
+            })
+        else:
+            props_spec.append({
+                "name": getattr(obj, "name", "") or Path(model).stem or getattr(obj, "uid", "prop"),
+                "model": model,
+                "position": pos,
+                "angles": ang,
+                "scale": [scl, scl, scl],
+            })
+
+    map_slug = opts.map_name or getattr(project, "stage_map", "") or getattr(project, "map_name", "") or "dl_midtown"
+    map_slug = Path(map_slug).stem or "dl_midtown"
+
+    script_path = Path(__file__).resolve().with_name("blender_scene_script.py")
+    with tempfile.TemporaryDirectory(prefix="dolly-blender-") as tmp:
+        tmp_dir = Path(tmp)
+        env = MapEnvironment()
+        ring1_gltf = ""
+        ring2_gltf = ""
+        world_dir = ""
+        omitted_nodes = 0
+        active_lights: list[dict[str, Any]] = []
+        active_probes: list[dict[str, Any]] = []
+        active_fog_volumes: list[dict[str, Any]] = []
+        active_volumetric_lights: list[dict[str, Any]] = []
+        active_glow_sprites: list[dict[str, Any]] = []
+
+        slice_tmp_cm = None
+        if opts.map_mode != "none" and game_path:
+            exported = ensure_world_gltf(
+                game_path, map_slug, opts.map_variant, progress=progress
+            )
+            env = exported.environment
+            world_dir = str(exported.world_dir)
+            if progress:
+                progress(f"Slicing {map_slug} glTF by real mesh AABBs (3-ring frustum + shadow shell)...")
+            # Keep the temporary sliced glTFs on the same drive/folder as world.bin & textures.
+            slice_tmp_cm = tempfile.TemporaryDirectory(dir=exported.world_dir, prefix=".dolly-slice-")
+            sliced = slice_world_gltf(
+                exported,
+                cam_samples,
+                actor_positions,
+                Path(slice_tmp_cm.name),
+                width=opts.width,
+                height=opts.height,
+                map_mode=opts.map_mode,
+                visible_margin_u=opts.visible_margin_u,
+                shadow_margin_u=opts.shadow_margin_u,
+                map_texture_max_size=opts.map_texture_max_size,
+            )
+            ring1_gltf = str(sliced.ring1_gltf) if sliced.ring1_gltf else ""
+            ring2_gltf = str(sliced.ring2_gltf) if sliced.ring2_gltf else ""
+            omitted_nodes = sliced.omitted_nodes
+            active_lights = [asdict(l) for l in sliced.active_lights]
+            active_probes = [asdict(p) for p in sliced.active_probes]
+            active_fog_volumes = [asdict(fv) for fv in sliced.active_fog_volumes]
+            active_volumetric_lights = [asdict(vl) for vl in sliced.active_volumetric_lights]
+            active_glow_sprites = [asdict(gs) for gs in sliced.active_glow_sprites]
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Blender export cancelled.")
+
+        glb_map: dict[str, Path] = {}
+        if needed_models and game_path:
+            glb_map = extract_hero_and_prop_glbs(game_path, needed_models, progress=progress)
+
+        for h in heroes_spec:
+            p = glb_map.get(h["model"])
+            h["glb_path"] = str(p) if p else ""
+        for pr in props_spec:
+            p = glb_map.get(pr["model"])
+            pr["glb_path"] = str(p) if p else ""
+
+        manifest_path = tmp_dir / "scene_manifest.json"
+        report_path = tmp_dir / "scene_report.json"
+        manifest: dict[str, Any] = {
+            "output_blend": str(dest),
+            "report_path": str(report_path),
+            "render_engine": opts.render_engine,
+            "map_slug": f"{map_slug}_{opts.map_variant}",
+            "world_dir": world_dir,
+            "ring1_gltf": ring1_gltf,
+            "ring2_gltf": ring2_gltf,
+            "occlusion_cull": bool(opts.map_mode == "strict_frustum"),
+            "actor_positions_source": actor_positions,
+            "lightmap_max_size": int(opts.lightmap_max_size),
+            "map_texture_max_size": int(opts.map_texture_max_size),
+            "environment": {
+                "sun_direction_source": list(env.sun_direction_source),
+                "sun_color": list(env.sun_color),
+                "sun_brightness": float(env.sun_brightness),
+                "sky_color": list(env.sky_color),
+                "sky_intensity": float(env.sky_intensity),
+                "sky_name": str(env.sky_name or ""),
+                "skybox_exr": str(env.skybox_exr or ""),
+                "sky_tint": list(env.sky_tint),
+                "sky_yaw": float(env.sky_yaw),
+                "sky_brightness_scale": float(env.sky_brightness_scale),
+                "sky_exposure_bias": float(env.sky_exposure_bias),
+                "lightmap_dc_exr": str(env.lightmap_dc_exr or ""),
+                "lightmap_lum_png": str(env.lightmap_lum_png or ""),
+                "fog_color": list(env.fog_color),
+                "fog_start_u": float(env.fog_start_u),
+                "fog_end_u": float(env.fog_end_u),
+                "active_lights": active_lights,
+                "active_probes": active_probes,
+                "active_fog_volumes": active_fog_volumes,
+                "active_volumetric_lights": active_volumetric_lights,
+                "active_glow_sprites": active_glow_sprites,
+            },
+            "camera": {
+                "fps": float(opts.fps),
+                "width": int(opts.width),
+                "height": int(opts.height),
+                "samples": cam_samples,
+            },
+            "heroes": heroes_spec,
+            "props": props_spec,
+            "lights": lights_spec,
+        }
+        if opts.preview_render_path:
+            manifest["preview_render_path"] = str(Path(opts.preview_render_path).resolve())
+            manifest["preview_samples"] = int(opts.preview_samples)
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        if progress:
+            progress(f"Assembling .blend in Blender {blender_ver[0]}.{blender_ver[1]}...")
+        cmd = [
+            str(blender_exe),
+            "--background",
+            "--factory-startup",
+            "--python-exit-code", "1",
+            "--python", str(script_path),
+            "--",
+            str(manifest_path),
+        ]
+        kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 900,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            res = subprocess.run(cmd, **kwargs)
+        finally:
+            if slice_tmp_cm is not None:
+                slice_tmp_cm.cleanup()
+        if res.returncode != 0 or not report_path.is_file() or not dest.is_file():
+            tail = ((res.stderr or "") + "\n" + (res.stdout or ""))[-2500:].strip()
+            raise RuntimeError(f"Blender scene assembly failed (exit {res.returncode}): {tail}")
+        rep = json.loads(report_path.read_text(encoding="utf-8"))
+
+    bv = tuple(int(v) for v in rep.get("blender_version", blender_ver)[:3])
+    return BlenderExportResult(
+        output_blend=dest,
+        blender_version=bv,  # type: ignore[arg-type]
+        render_engine=str(rep.get("render_engine", opts.render_engine)),
+        heroes=int(rep.get("heroes", 0)),
+        props=int(rep.get("props", 0)),
+        lights=int(rep.get("lights", 0)),
+        map_ring1_objects=int(rep.get("map_ring1_objects", 0)),
+        map_ring2_shadow_shell_objects=int(rep.get("map_ring2_shadow_shell_objects", 0)),
+        omitted_map_objects=omitted_nodes,
+        copied_map_assets=int(rep.get("copied_map_assets", 0)),
+        frame_start=int(rep.get("frame_start", 0)),
+        frame_end=int(rep.get("frame_end", 0)),
+        seconds=float(rep.get("seconds", 0.0)),
+        parity_audit=dict(rep.get("parity_audit") or {}),
+    )
+
+
+def export_replay_to_blender(
+    controller: Any,
+    project: Project,
+    destination: str | Path,
+    *,
+    game_path: str | Path,
+    options: BlenderExportOptions | None = None,
+    cancel_event: threading.Event | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> BlenderExportResult:
+    """One-click Replay -> Blender export: lifts animated hero bones + camera + 3-ring map."""
+    opts = options or BlenderExportOptions()
+    if progress:
+        progress("Capturing animated hero bone strips from live replay...")
+    with tempfile.TemporaryDirectory(prefix="dolly-replay-blender-") as tmp:
+        lifted_path = Path(tmp) / "lifted_shot.dolly.json"
+        lifted_project = controller.lift_replay_span_to_stage(
+            lifted_path,
+            span_s=opts.replay_span_s,
+            hero_filter=opts.replay_hero_filter,
+        )
+        if project.keyframes:
+            lifted_project.keyframes = list(project.keyframes)
+        if project.camera_cuts:
+            lifted_project.camera_cuts = list(project.camera_cuts)
+        return export_project_to_blender(
+            lifted_project,
+            destination,
+            game_path=game_path,
+            options=opts,
+            cancel_event=cancel_event,
+            progress=progress,
+        )
