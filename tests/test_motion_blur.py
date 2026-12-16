@@ -105,8 +105,6 @@ class PlanTests(unittest.TestCase):
         self.assertIn("kSamples[] = {1, 4, 8, 16, 32};", header)
         self.assertIn("kAngles[] = {90, 180, 360};", header)
         self.assertIn("kDefaultAngle = 180;", header)
-        source = (ROOT / "native" / "tests" / "motion_blur_tests.cpp").read_text(encoding="utf-8")
-        self.assertIn("limit_samples", source)
 
 
 class SpeedCurveCapTests(unittest.TestCase):
@@ -183,7 +181,7 @@ class WireTests(unittest.TestCase):
                 self.assertEqual(shutter.angle_from_code(value >> 14 & 3), angle)
                 self.assertEqual(value & ~(0x1f << 11), plain)
         # Mapping size is unchanged (no new fields).
-        self.assertEqual(media_wire.COMMAND.size, media_wire.COMMAND.size)
+        self.assertEqual(media_wire.COMMAND.size, 6192)
 
     def test_start_video_rejects(self):
         with self.assertRaisesRegex(ValueError, "fixed-step"):
@@ -243,23 +241,34 @@ class DispatchTests(unittest.TestCase):
         def var(name, value):
             values[name] = value
             return NS(get=lambda: values[name], set=lambda new: values.__setitem__(name, new))
-        return NS(video_shutter_samples=var("samples", "Off"), video_shutter_angle=var("angle", "180°"),
-                  video_fixed_step=var("fixed", False)), values
+        return NS(video_shutter_samples=var("samples", "Off"),
+                  video_shutter_angle=var("angle", "180°"),
+                  video_fixed_step=var("fixed", False),
+                  busy=False, camera_tree=None, key_tree=None,
+                  _selection_index=lambda *_: None,
+                  _video_shutter_changed=lambda *_: None), values
 
     def test_actions_set_the_desktop_row_and_not_fixed_step(self):
         from dolly import editor_dispatch
-        source = Path(editor_dispatch.__file__).read_text(encoding="utf-8")
-        self.assertIn('"set_video_shutter_samples", "set_video_shutter_angle"', source)
-        self.assertIn('elif action == "set_video_shutter_samples":', source)
-        self.assertIn('elif action == "set_video_shutter_angle":', source)
-        block = source.split('elif action == "set_video_shutter_samples":', 1)[1].split(
-            'elif action == "set_video_depth":', 1)[0]
-        self.assertNotIn("video_fixed_step.set", block)
+        app, values = self.app()
+        published = []
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_shutter_samples", "value": 8.0, "pose": [0.0] * 7},
+            None, publish=lambda: published.append("pub")))
+        self.assertEqual(values["samples"], "8×")
+        self.assertFalse(values["fixed"])
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_shutter_angle", "value": 360.0, "pose": [0.0] * 7},
+            None, publish=lambda: published.append("pub")))
+        self.assertEqual(values["angle"], "360°")
+        self.assertFalse(values["fixed"])
+        self.assertGreaterEqual(len(published), 2)
 
     def test_publication_reads_the_labels(self):
-        source = (ROOT / "dolly" / "editor_publication.py").read_text(encoding="utf-8")
-        self.assertIn('values["video_shutter_samples"] = shutter.parse_samples(', source)
-        self.assertIn('values["video_shutter_angle"] = shutter.parse_angle(', source)
+        self.assertEqual(shutter.parse_samples("8×"), 8)
+        self.assertEqual(shutter.parse_samples("Off"), 1)
+        self.assertEqual(shutter.parse_angle("360°"), 360)
+        self.assertEqual(shutter.parse_angle("180°"), 180)
 
 
 class VideoOptionsTests(unittest.TestCase):

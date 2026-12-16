@@ -32,15 +32,7 @@ NATIVE_SRC = ROOT / "native" / "src"
 NATIVE_INC = ROOT / "native" / "include"
 
 
-class _StubVar:
-    def __init__(self, value=""):
-        self._value = value
-
-    def get(self):
-        return self._value
-
-    def set(self, value):
-        self._value = value
+from core_helpers import FakeVar as _StubVar
 
 
 class _StubController:
@@ -304,12 +296,14 @@ class FeatureWiringTests(unittest.TestCase):
         }
         # Every public feature helper in editor_dispatch.py must be referenced by
         # another function inside editor_dispatch.py (via dispatch) or another dolly/ module.
+        from collections import Counter
+        call_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+        counts = Counter(call_re.findall(dispatch_src))
+        for src in other_sources:
+            counts.update(call_re.findall(src))
         for name in sorted(public_helpers):
-            pattern = re.compile(rf"\b{re.escape(name)}\s*\(")
-            calls_in_dispatch = len(pattern.findall(dispatch_src)) - 1  # minus def
-            calls_elsewhere = sum(len(pattern.findall(src)) for src in other_sources)
             self.assertGreater(
-                calls_in_dispatch + calls_elsewhere, 0,
+                counts[name] - 1, 0,
                 f"editor_dispatch.{name}() has no callers in dolly/ — unwired feature!",
             )
 

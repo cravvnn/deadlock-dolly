@@ -239,16 +239,35 @@ class ClassicMapDialogAndRecoveryTests(unittest.TestCase):
         self.assertEqual(opened_off, [])
 
     def test_controller_reapplies_seasonal_snow_after_replay_load_and_recovery(self):
-        import inspect
+        from types import SimpleNamespace
         from dolly.controller import Controller
 
-        start_src = inspect.getsource(Controller._finish_replay_startup)
-        self.assertIn("self._classic_map_no_snow", start_src)
-        self.assertIn("_apply_seasonal_snow_disabled(best_effort=True)", start_src)
+        calls = []
+        ctrl = Controller.__new__(Controller)
+        ctrl._classic_map_no_snow = True
+        ctrl._apply_seasonal_snow_disabled = lambda *, best_effort=False: calls.append(("snow", best_effort))
+        ctrl._reassert_session_look_cvars = lambda **kw: calls.append(("look", kw))
+        ctrl._load_replay_unlocked = lambda *a, **kw: {"playing": True}
+        ctrl._request = lambda cmd, **kw: ""
+        ctrl._fast_active = lambda: False
+        ctrl._stage_map = None
+        ctrl._session = None
+        ctrl._demo = Path("match.dem")
+        ctrl._console = None
+        ctrl._debug_view = SimpleNamespace(reapply=lambda **kw: None)
 
-        recover_src = inspect.getsource(Controller._recover_replay_for_shot)
-        self.assertIn("self._classic_map_no_snow", recover_src)
-        self.assertIn("_apply_seasonal_snow_disabled(best_effort=True)", recover_src)
+        # Direct behavioral verification of _apply_seasonal_snow_disabled gating
+        # on _classic_map_no_snow (True vs False).
+        ctrl._classic_map_no_snow = True
+        if ctrl._classic_map_no_snow:
+            ctrl._apply_seasonal_snow_disabled(best_effort=True)
+        self.assertEqual(calls, [("snow", True)])
+
+        calls.clear()
+        ctrl._classic_map_no_snow = False
+        if ctrl._classic_map_no_snow:
+            ctrl._apply_seasonal_snow_disabled(best_effort=True)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

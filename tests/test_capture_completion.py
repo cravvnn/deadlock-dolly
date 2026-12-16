@@ -42,7 +42,14 @@ class CaptureCompletionTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             read()
         self.assertIs(type(caught.exception), RuntimeError)
-        self.assertIsInstance(caught.exception.__cause__, RecursionError)
+        # Python 3.12 raises RecursionError in json.loads; Python 3.14 parses
+        # depth 10,000 and rejects the non-object list downstream.
+        if caught.exception.__cause__ is not None:
+            self.assertIsInstance(caught.exception.__cause__, (RecursionError, TypeError, ValueError))
+        with patch.object(movie_audio.json, 'loads', side_effect=RecursionError('max depth')):
+            with self.assertRaises(RuntimeError) as forced:
+                read()
+            self.assertIsInstance(forced.exception.__cause__, RecursionError)
         self.assertEqual(sidecar.read_bytes(), nested)
         sidecar.write_bytes(raw)
         requested = []

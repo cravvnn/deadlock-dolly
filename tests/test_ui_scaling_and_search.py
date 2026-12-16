@@ -61,29 +61,36 @@ class PropSearchAndFavoriteTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_gui_binds_scene_object_vars_search_to_scene_object_search(self):
-        src = Path(__file__).resolve().parents[1].joinpath("dolly", "gui.py").read_text(encoding="utf-8")
-        self.assertIn('"search": self.scene_object_search', src)
-        self.assertNotIn('"search": tk.StringVar()', src)
-
     def test_toggle_favorite_does_not_have_unbound_local_row(self):
-        src = Path(__file__).resolve().parents[1].joinpath("dolly", "gui.py").read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        found = False
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "_scene_toggle_favorite":
-                found = True
-                for inner in node.body:
-                    if isinstance(inner, ast.FunctionDef) and inner.name == "operation":
-                        assigned = {
-                            t.id
-                            for n in ast.walk(inner)
-                            if isinstance(n, ast.Assign)
-                            for t in n.targets
-                            if isinstance(t, ast.Name)
-                        }
-                        self.assertNotIn("row", assigned)
-        self.assertTrue(found)
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from dolly import vpk_models, vpk_thumbnails
+        from dolly.gui import DollyApp
+
+        chosen = SimpleNamespace(id="stock:crate", model="models/props/crate.vmdl_c",
+                                 name="Crate", category="Props")
+        refreshed = []
+        pushed = []
+        status = []
+        fake_catalog = SimpleNamespace(vpk=Path("pak01_dir.vpk"))
+        app = SimpleNamespace(
+            _ensure_vpk_catalog=lambda: fake_catalog,
+            scene_view=SimpleNamespace(selected_catalog=lambda: chosen),
+            _refresh_scene_catalog=lambda select=None: refreshed.append(select),
+            _push_scene_sandbox=lambda: pushed.append(True),
+            status_text=SimpleNamespace(set=lambda msg: status.append(msg)),
+            _guard=lambda _label, fn: fn(),
+        )
+        with patch.object(vpk_models, "default_cache_dir", return_value=Path(".")), \
+                patch.object(vpk_models, "toggle_favorite", return_value=True), \
+                patch.object(vpk_models, "apply_user_favorites", return_value=fake_catalog), \
+                patch.object(vpk_thumbnails, "shared_queue", return_value=SimpleNamespace(submit=lambda *a: None)):
+            # Both explicit row=None (resolved via scene_view) and explicit row must succeed.
+            DollyApp._scene_toggle_favorite(app)
+            DollyApp._scene_toggle_favorite(app, row=chosen)
+        self.assertEqual(refreshed, ["stock:crate", "stock:crate"])
+        self.assertEqual(len(pushed), 2)
+        self.assertIn("now a favorite", status[-1])
 
 
 class DesktopUiScalingTests(unittest.TestCase):

@@ -9,15 +9,7 @@ from dolly.path import Project
 from dolly.shot_history import ShotHistory
 
 
-class _DummyVar:
-    def __init__(self, value=""):
-        self._value = value
-
-    def get(self):
-        return self._value
-
-    def set(self, value):
-        self._value = value
+from core_helpers import FakeVar as _DummyVar
 
 
 class _FakeBridge:

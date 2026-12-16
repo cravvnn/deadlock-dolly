@@ -1,6 +1,20 @@
 from pathlib import Path
 from collections import deque
 
+
+class FakeVar:
+    """Minimal get/set stand-in for tk.Variable in headless unit tests."""
+
+    def __init__(self, value=""):
+        self._value = value
+
+    def get(self):
+        return self._value
+
+    def set(self, value):
+        self._value = value
+
+
 class FakeConsole:
     def __init__(self):
         self.is_connected = True

@@ -865,7 +865,7 @@ class UpdaterBoundaries(unittest.TestCase):
                 ctypes.windll.kernel32.CloseHandle(handle)
 
         with patch.object(update_worker.subprocess, 'Popen', stand_in), \
-                patch.object(update_worker, 'SMOKE_TIMEOUT', 3, create=True):
+                patch.object(update_worker, 'SMOKE_TIMEOUT', 0.5, create=True):
             with self.assertRaisesRegex(RuntimeError, 'startup check'):
                 update_worker.smoke(target, work)
         pid = int(note.read_text())

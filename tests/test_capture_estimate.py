@@ -92,7 +92,6 @@ class CaptureEstimate(unittest.TestCase):
         self.assertIsNone(take.update({"state": "finalizing"}))
         self.assertAlmostEqual(memory.rate(True, False), 11)
         self.assertIsNone(memory.rate(False, False))
-        self.assertAlmostEqual(memory.rate(True, False), memory.rate(True, False))
         # EXR without depth is not a separate kind; depth+EXR is.
         self.assertIsNone(memory.rate(True, True))
         self.assertEqual(ce.RateMemory.key(False, True), (False, False))

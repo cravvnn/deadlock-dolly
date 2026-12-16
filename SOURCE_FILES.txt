@@ -445,6 +445,9 @@ dolly/ExportCleanup.cfg
 dolly/ExportCleanup.mutants.json
 dolly/ExportCleanup.tla
 dolly/ExportCleanupApi.tla
+dolly/FastReplayHandoff.cfg
+dolly/FastReplayHandoff.mutants.json
+dolly/FastReplayHandoff.tla
 dolly/FileOpsApi.tla
 dolly/FollowLens.cfg
 dolly/FollowLens.mutants.json
@@ -517,6 +520,9 @@ dolly/MovieEnvironment.cfg
 dolly/MovieEnvironment.mutants.json
 dolly/MovieEnvironment.tla
 dolly/MovieEnvironmentApi.tla
+dolly/MultiLayerMatteRecovery.cfg
+dolly/MultiLayerMatteRecovery.mutants.json
+dolly/MultiLayerMatteRecovery.tla
 dolly/OwnershipApi.tla
 dolly/PlaybackIdentity.cfg
 dolly/PlaybackIdentity.mutants.json
@@ -575,6 +581,9 @@ dolly/RecoveryResourcesApi.tla
 dolly/ReleaseJoin.cfg
 dolly/ReleaseJoin.mutants.json
 dolly/ReleaseJoin.tla
+dolly/ReplayToStageTransition.cfg
+dolly/ReplayToStageTransition.mutants.json
+dolly/ReplayToStageTransition.tla
 dolly/ReshadeResult.cfg
 dolly/ReshadeResult.mutants.json
 dolly/ReshadeResult.tla
@@ -1260,6 +1269,9 @@ native/src/NativeSnapshotClose.tla
 native/src/PickerGizmoSession.cfg
 native/src/PickerGizmoSession.mutants.json
 native/src/PickerGizmoSession.tla
+native/src/PlayerCaptureRingCadence.cfg
+native/src/PlayerCaptureRingCadence.mutants.json
+native/src/PlayerCaptureRingCadence.tla
 native/src/VideoCompleteness.cfg
 native/src/VideoCompleteness.mutants.json
 native/src/VideoCompleteness.tla
@@ -1604,8 +1616,8 @@ tests/test_display.py
 tests/test_e04_undo_and_capture.py
 tests/test_export_hardening.py
 tests/test_export_page_layout.py
-tests/test_face_capture.py
 tests/test_f9_server_hardening.py
+tests/test_face_capture.py
 tests/test_fast_replay.py
 tests/test_feature_wiring.py
 tests/test_focus_manual.py
@@ -1627,6 +1639,7 @@ tests/test_next_ten.py
 tests/test_numeric_boundaries.py
 tests/test_output_ownership.py
 tests/test_output_templates.py
+tests/test_player_and_layer_hardening.py
 tests/test_player_scratch.py
 tests/test_pose_library.py
 tests/test_post_fx.py

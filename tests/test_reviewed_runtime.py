@@ -140,9 +140,18 @@ def definitions_probe(C):
                 try:
                     definitions.refresh()
                 except definitions.DefinitionsError as exc:
-                    assert isinstance(exc.__cause__, RecursionError)
+                    if exc.__cause__ is not None:
+                        assert isinstance(exc.__cause__, (RecursionError, ValueError))
                 else:
                     raise AssertionError('recursive download accepted')
+            with patch.object(definitions, 'fetch', return_value=nested), \
+                    patch.object(definitions.json, 'loads', side_effect=RecursionError('max depth')):
+                try:
+                    definitions.refresh()
+                except definitions.DefinitionsError as exc:
+                    assert isinstance(exc.__cause__, RecursionError)
+                else:
+                    raise AssertionError('RecursionError download accepted')
             assert definitions._ACTIVE is document and cache.read_bytes() == nested
         return dict(actual_launcher_pins_fall_back=True, first_cache_read_falls_back=True, retry_stable=True, failed_refresh_preserves_active_and_disk=True, valid_bundled_document=True)
     finally:
