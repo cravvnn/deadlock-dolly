@@ -110,7 +110,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "ecab50825ab859bc2edd7600e25dbf34ad3e45447aa212abdf498fcbc988dff2",
+      "sha256": "86b69a9e86f5d83ceef57500bbb4a50728fc72d6c45d1629f347d8420dd5326f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -1259,7 +1259,7 @@
     },
     {
       "path": "dolly/controller.py",
-      "sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874",
+      "sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3050,7 +3050,7 @@
     },
     {
       "path": "dolly/fast_replay_control.py",
-      "sha256": "153d9bc01c321b81feb599be41d07d206b51a6cf2f758dff45415640d9ed2a3b",
+      "sha256": "9b7e2d9ff513747e3935a9adab95f09b889579a45adf750ef8ceb9e621fcb06f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3488,7 +3488,7 @@
     },
     {
       "path": "dolly/game_ui_handoff.py",
-      "sha256": "53b848019d0a1c8a20b94113eae11ada14e16aec8ec3edce651d41c08892022d",
+      "sha256": "b7581cb1b356d4ac166fe71957dfbadb7520c5d0c0ee17f397374c87d7e28d11",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -12507,7 +12507,7 @@
     },
     {
       "path": "native/replay_server/cmd/DollyReplayServer/serve.go",
-      "sha256": "66ff452a92c99dc021aa991be9aa1f78c1c2e302f1119659e89470e5909f80ba",
+      "sha256": "298bb44bbef5791bef6c6ce071bc50af396d88e540385153b9d4a171a18a16c2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -12900,7 +12900,7 @@
     },
     {
       "path": "native/replay_server/internal/ipc/mapping_windows.go",
-      "sha256": "458bcf3eb39c317b93768e9f68e80629317c5aabbef0372608933748b40f85e7",
+      "sha256": "d8c1c98e8e8dcbd629056f7116bdfbfc0c3be0fb47c66747086110e385960a91",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13817,7 +13817,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "9d7e50807e4d9c9d3f6cee0dbaba8bf04706b55b4f54ad15f15b2523a5e11210",
+      "sha256": "07481369d74c631f80705c46c9b74ec0b31dbe9527035967ac2843bff4904892",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14851,7 +14851,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "eeef96369aeabc161904f72a1f0285b64be03cc60113c9bb09764fbf7f6cf803",
+      "sha256": "6f80f24eea6bbb098dcbb6d23c6f362d1cbdc24e28b2fb4305e2086b30c6d8fd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15909,7 +15909,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "03a13313ef55d0fcac9daa0b454e2ff2a26261ced9dfa9f0331c2f2d4c6ed366",
+      "sha256": "51f133c76e7b0c05f41a1cb6db104e02a329b4a2c85541549a041506af927b9a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -19376,6 +19376,22 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123": "2026-11-23: build/release tooling hardening (2026-11-23 sweep, group b); see commit log"
+    },
+    {
+      "path": "native/replay_server/internal/ipc/mapping_windows_test.go",
+      "sha256": "2b526ec1559e121f96eda535bba548a0248b5c00054e231411bcaba66a277fd3",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L05",
+      "disposition": "child-job contract open",
+      "reason": "Unit tests for the Go live replay server (bit I/O, demo files, entities, index, ring, sessions, rebasing).",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
     }
   ],
   "models": {
@@ -19388,7 +19404,7 @@
       "instances": [
         "ArchiveCreateApi"
       ],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/AtomicCopy.tla": {
       "path": "dolly/update_worker.py",
@@ -19474,7 +19490,7 @@
         "dolly/CameraSessionJoin-success.cfg",
         "dolly/CameraSessionJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/CameraSessionModes.tla": {
       "path": "dolly/controller.py",
@@ -19486,7 +19502,7 @@
       "instances": [
         "CameraRetirementApi"
       ],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/CaptureRestoreJoin.tla": {
       "path": "dolly/video_export.py",
@@ -19569,7 +19585,7 @@
       "instances": [
         "ConsoleReconnectApi"
       ],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/ConsoleStart.tla": {
       "path": "dolly/console.py",
@@ -19617,7 +19633,7 @@
         "dolly/DollyRoot-success.cfg",
         "dolly/DollyRoot.cfg"
       ],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/EditorEventQueue.tla": {
       "path": "dolly/editor_session.py",
@@ -19669,7 +19685,7 @@
         "dolly/FollowSelection.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/GameExitClose.tla": {
       "path": "dolly/native_bridge.py",
@@ -19761,7 +19777,7 @@
         "dolly/HudOwnership.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -19857,7 +19873,7 @@
         "dolly/PlaybackIdentity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/PlaybackStart.tla": {
       "path": "dolly/controller.py",
@@ -19868,7 +19884,7 @@
       "instances": [
         "PlaybackStartApi"
       ],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/PlayerFailure.tla": {
       "path": "dolly/video_export.py",
@@ -19916,7 +19932,7 @@
       "configs": [
         "dolly/PreparedShot.cfg"
       ],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/PresetPublish.tla": {
       "path": "dolly/reshade_setup.py",
@@ -20060,7 +20076,7 @@
         "dolly/SceneOpacity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "6d0ddf8b25b43a1835d1497b1957acf8f9fd85d5f97e43898d8021225a3e2874"
+      "owner_utf8_lf_sha256": "1d91610a51d195ca23ff16bedf8c80bbed3e7c3ae421c223fe8c866d749bec30"
     },
     "dolly/ScratchCompletion.tla": {
       "path": "dolly/player_layer.py",
@@ -20293,7 +20309,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "9d7e50807e4d9c9d3f6cee0dbaba8bf04706b55b4f54ad15f15b2523a5e11210"
+      "owner_utf8_lf_sha256": "07481369d74c631f80705c46c9b74ec0b31dbe9527035967ac2843bff4904892"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -20341,7 +20357,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "9d7e50807e4d9c9d3f6cee0dbaba8bf04706b55b4f54ad15f15b2523a5e11210"
+      "owner_utf8_lf_sha256": "07481369d74c631f80705c46c9b74ec0b31dbe9527035967ac2843bff4904892"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -20475,68 +20491,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "CODE_OF_CONDUCT.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "CONTRIBUTING.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "CREDITS.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "LICENSE.txt",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "Launch_Dolly.bat",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "17df4d60afa7d721e92a195b6c26de9784c3390efbedc47c97f3ef8724d6e1c6"
-    },
-    {
-      "path": "README.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "Recover_Game_Config.bat",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "082f71d0697671f98a768f2cd5a5cc961809e8c42b07e6ba12e769b18f815e18"
-    },
-    {
-      "path": "SECURITY.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "SOURCE_FILES.txt",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "SPECS.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "Start_Here.txt",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "assets/README.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "assets/dolly-demo.gif",
       "category": "asset/compiled helper input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -20549,11 +20503,6 @@
     {
       "path": "assets/dolly.png",
       "category": "asset/compiled helper input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "assets/editing/cfg-manifest.json",
-      "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
@@ -20742,6 +20691,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "assets/editing/cfg-manifest.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "assets/editing/gameinfo.gi",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -20792,6 +20746,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "assets/README.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "assets/reshade/Deadlock-AO.ini",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -20802,12 +20761,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "assets/rig_presets/README.md",
+      "path": "assets/rig_presets/idle_poses.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "assets/rig_presets/idle_poses.json",
+      "path": "assets/rig_presets/README.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -20892,6 +20851,21 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "CODE_OF_CONDUCT.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "CREDITS.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "definitions.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -20923,6 +20897,124 @@
     },
     {
       "path": "docs/DISCORD_PRESENCE.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/CAMERA_VISIBILITY.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/CONSOLE_RESEARCH.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/CORE_TEST_AUDIT.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/CORE_TEST_INTEGRATION.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/FORMAL_COVERAGE.json",
+      "category": "metadata/configuration/documentation input"
+    },
+    {
+      "path": "docs/internal/FORMAL_COVERAGE.md",
+      "category": "metadata/configuration/documentation input"
+    },
+    {
+      "path": "docs/internal/GAME_UPDATES.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/HISTORY_VALIDATION.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/LAYER_EXPORT.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/LOCAL_REPLAY_SERVER_PHASE0.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/NATIVE_CAMERA.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/NATIVE_EFFECTS.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/PRELOAD.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/README.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/RIGGING_IK_FK_BRIEF.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/SCENE_SANDBOX_WIRE.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/SHIPPED_VISUAL_FIXES.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/STAGE1_TESTING.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/STAGE2_TESTING.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/STAGE3_PLAN.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/TESTING.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/UI_CLEANUP_PROPOSAL.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/UPDATING.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/internal/VALIDATION.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -21937,6 +22029,10 @@
       "category": "doc"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.8.34-beta.md",
+      "category": "docs"
+    },
+    {
       "path": "docs/RELEASE_NOTES_0.8.4-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22011,122 +22107,34 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "docs/internal/CAMERA_VISIBILITY.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "path": "dolly/__init__.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e3fa3d098c8f242b9290985dca9526e3f4216cc33ab9fbacb637aa8050c729f4"
     },
     {
-      "path": "docs/internal/CONSOLE_RESEARCH.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "path": "dolly/__main__.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "0e96c2cfcf1234f9440bd04391962ebb58c48258def6f2d75c80af013d1ba143"
     },
     {
-      "path": "docs/internal/CORE_TEST_AUDIT.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "path": "dolly/_runtime_generated.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "96e2d4d1bb8d273d10ba95db90da1dd864d5ffe24f86cd175048f5b90f1128fb"
     },
     {
-      "path": "docs/internal/CORE_TEST_INTEGRATION.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "path": "dolly/anim_audio.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "81ff93bb2810528d2b3a8adaf7dbccfcd59cccca81f14315bdd2fbd3373a1acf"
     },
     {
-      "path": "docs/internal/FORMAL_COVERAGE.json",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "docs/internal/FORMAL_COVERAGE.md",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "docs/internal/GAME_UPDATES.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/HISTORY_VALIDATION.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/LAYER_EXPORT.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/LOCAL_REPLAY_SERVER_PHASE0.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/NATIVE_CAMERA.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/NATIVE_EFFECTS.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/PRELOAD.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/README.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/RIGGING_IK_FK_BRIEF.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/SCENE_SANDBOX_WIRE.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/SHIPPED_VISUAL_FIXES.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/STAGE1_TESTING.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/STAGE2_TESTING.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/STAGE3_PLAN.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/TESTING.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/UI_CLEANUP_PROPOSAL.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/UPDATING.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/VALIDATION.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "path": "dolly/anim_timeline.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "11efa080c105bee0e89198f874bc06b4b2ea8b1f9e9e85389620240d5189e901"
     },
     {
       "path": "dolly/ArchiveCreate.cfg",
@@ -22147,6 +22155,12 @@
       "path": "dolly/ArchiveCreateApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/assert_watcher.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5dd67a1e80cd65ba4ffd3f3e64f93b1d82b0681e6159c631fa9af04ed7b447fa"
     },
     {
       "path": "dolly/AtomicCopy.cfg",
@@ -22189,6 +22203,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/attach_camera.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7b2091711a09673486670d20366994f838205c6309c85e6e766475a8bcda2113"
+    },
+    {
       "path": "dolly/AttachObservation.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22207,6 +22227,12 @@
       "path": "dolly/AttachObservationApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/audio_lipsync.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "db97a70cc2f06f5bded0bad90bcdb81a3296baeb13395e25b72b916cfca25045"
     },
     {
       "path": "dolly/AudioWorkRetirement.cfg",
@@ -22254,6 +22280,38 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/bindings.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "ce6bdc2f8327d7f7244741ea7160643910869a3bfc683a457826edcf80253d23"
+    },
+    {
+      "path": "dolly/blender_export.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/blender_hero_rig.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/blender_map_builder.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/blender_scene_script.py",
+      "category": "implementation unit (accounted in files)",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/bone_picker.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d2f3b101641e21248732f144b7510e5560b14da847f0607eb527a3fe5621ee6c"
+    },
+    {
       "path": "dolly/BonePickerTransaction.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22267,6 +22325,18 @@
       "path": "dolly/BonePickerTransaction.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/bootstrap.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "49e2065595f509b0eb539abb2babe91889ff3cbb6483e25f2712a1f5308651d3"
+    },
+    {
+      "path": "dolly/branding.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "4ce548c26a0dbaaa8130e9fee62e89cc00a8b21cf082c5081e44a397cb832ea8"
     },
     {
       "path": "dolly/BridgeClose.cfg",
@@ -22286,6 +22356,35 @@
     {
       "path": "dolly/BridgeCloseApi.tla",
       "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/camera_bundle.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "3aecd30369afaab938103c0dc33d7f5c4de68984ad3f0329ffac70018bac0e3f"
+    },
+    {
+      "path": "dolly/camera_commands.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "74f164f9b7457f22be3d57d41643cad0c5343333a6bac8836c1eb8b68294e6cd"
+    },
+    {
+      "path": "dolly/camera_cuts.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "1d750c0a4f158f30151965027140afc8552ee4d8828072611c4ca75867ec8828"
+    },
+    {
+      "path": "dolly/camera_export.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e4bd26df9aabc54b5d40c57430b26e7f6b4d673c7e0b98003a2882eb674cc4c4"
+    },
+    {
+      "path": "dolly/camera_rigs.py",
+      "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
@@ -22334,6 +22433,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/capture_estimate.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "366de170267d3677df11294b9cf87c1800ccc782c7e78d544f9737d9aa23297c"
+    },
+    {
       "path": "dolly/CaptureRestoreApi.tla",
       "category": "formal spec/interface"
     },
@@ -22348,6 +22453,12 @@
     {
       "path": "dolly/CaptureRestoreJoin.tla",
       "category": "formal spec/interface"
+    },
+    {
+      "path": "dolly/cinema.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "c5db2c77df775a10e655a8b286f453a24bc8794f67b036db47452abd14097bdd"
     },
     {
       "path": "dolly/CleanupMarker.cfg",
@@ -22405,6 +22516,17 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/cli_render.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/clip_audio.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8c39bfe524cb760cb1916c734fec27e1c1f41c88ef0d139fe610bd09d9894710"
+    },
+    {
       "path": "dolly/CloseFlow.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22417,6 +22539,36 @@
     {
       "path": "dolly/CloseFlow.tla",
       "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_crdt.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_protocol.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_session.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_ui.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_wire.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/collab_ws.py",
+      "category": "first-party implementation unit",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
@@ -22433,6 +22585,12 @@
       "path": "dolly/CollabRoom.tla",
       "category": "formal model / mutant suite",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/compatibility.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a6b9ef45f5d6ed54b3a0e1ba47e376a7847d1d9e7222a6ae0c75b75202994be7"
     },
     {
       "path": "dolly/ConfigMode.cfg",
@@ -22453,6 +22611,12 @@
       "path": "dolly/ConfigModeApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/console.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "4f6c0cb9c047586360c477673710619bcf43ba1562fa7814006075504c7e167c"
     },
     {
       "path": "dolly/ConsoleReconnect.cfg",
@@ -22495,6 +22659,54 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/controller.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "977638adb998f882fbbcf887f35fb8d1eff4ab01e06d8c604f5cc66c2e9705be"
+    },
+    {
+      "path": "dolly/convar_response.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "35ee4836736b842a49e67b6b3af6ec4dc6f487c5f012bd40ae065e2c8f3dda1b"
+    },
+    {
+      "path": "dolly/crash_dumps.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5a03fcbdcfd89ca8bd021c347ec73437966e363ba0b052776ca22848529d1b3d"
+    },
+    {
+      "path": "dolly/curve.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "68700b33afd7d18ab4f466fa137969b4333569b8c439462f613fbf4b301e0f79"
+    },
+    {
+      "path": "dolly/curve_preview.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "30231c782792cf3fddb1358685371f8c6831304c1e802bcd96c2ba0b6751ca45"
+    },
+    {
+      "path": "dolly/curve_workspace.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "00fe0c30074a961bbdd673d044f0b2afe19c14a0f4c58761a766011590cad846"
+    },
+    {
+      "path": "dolly/debug_view.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "c8efa79822fd7ac2cb82f14bcf8058c672766587c4c628a7b799212d8b9ecea2"
+    },
+    {
+      "path": "dolly/definitions.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "43c9efa156d2295c891920099608f162c23a9c4a1ede2f40669584b1f9838b50"
+    },
+    {
       "path": "dolly/DefinitionsFirstRead.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22515,6 +22727,54 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/demo_loop.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "f6948acc16318216c741fe17bc825b462dccf72cea15ebc4e879ea34d2b16633"
+    },
+    {
+      "path": "dolly/demo_packets.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "45fdfdef1f59abafa3104bc2079057f3568e7a827b170adb52017efd5a8fbd2e"
+    },
+    {
+      "path": "dolly/demo_sidecar.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "0c0319a39410575b848595e51cd28985f0a3e631d67cc8b500180ac1449bab6d"
+    },
+    {
+      "path": "dolly/demo_workspace.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "248ccd73898b9665532cd769082e94346dcdedc26e137f7fb0493978bd2789d9"
+    },
+    {
+      "path": "dolly/demo_workspace_wire.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7fdc9634d93c861a2abc0790ba94af570692d9a75ba4be481fc02ecaf5652ad2"
+    },
+    {
+      "path": "dolly/depth_exr.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "895cd95cdeaa17af46c73901ac304479d59af3d8e4059070492ec946ccadc09e"
+    },
+    {
+      "path": "dolly/depth_normals.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a24d04adf202110b83e8e82f62dddb1ead9073857200b67aa222029447a663f1"
+    },
+    {
+      "path": "dolly/desktop.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b18f262aef1f24e9704c262c719d63ad6156e4d6fc6653df3a64a217e7ba4af7"
+    },
+    {
       "path": "dolly/DialogRule.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22528,6 +22788,36 @@
       "path": "dolly/DialogRule.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/dialogs.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5fc02096862d04a3d8919d3621f0fb2675ca16077578ea7278f59a6ebf79b6cf"
+    },
+    {
+      "path": "dolly/discord_ipc.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "3ef885b7b6d2bd4ffb2ff2c8ce052067427a7004c9d4ecbc3f84b08a4b55133f"
+    },
+    {
+      "path": "dolly/discord_presence.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "312dbec47f74721ee412fa1d12df45005d78ed01dd57289f0c203fef60ca1809"
+    },
+    {
+      "path": "dolly/display.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "3a3f7e499a913b35a58b5026b10b377198e69bf04741d3beae1384ade4658ca2"
+    },
+    {
+      "path": "dolly/dof_preflight.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "cf0721b99c5fc365f1df4992ec8609adaaff415cb478a932089c377f68e40b6f"
     },
     {
       "path": "dolly/DollyRoot-success.cfg",
@@ -22550,6 +22840,60 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/editing_assets.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "3ab29818c909d53854845ff1ec5d14cf8c7585f6fe3fd5bbc95e25107936fd6b"
+    },
+    {
+      "path": "dolly/editing_session.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a8808890a908e1405ac504276d072fce187c3a59156a3d26d29f37a81b260d04"
+    },
+    {
+      "path": "dolly/editor_actions.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "f0b581b6907fef0e4386b3ccf22fe96314033499fb43f04e8123e380d22fe22a"
+    },
+    {
+      "path": "dolly/editor_dispatch.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "ccdfb351bcde18d93ea0bf5a8daa2190a31f354345b99d4cd55d5d3afc4ce168"
+    },
+    {
+      "path": "dolly/editor_dof.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a1a16cc73c5494ec813d50909c724c657dbfe1fc60434aaceabacc3226e0eadf"
+    },
+    {
+      "path": "dolly/editor_publication.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5682c3072ed64f3569a01f7328f3366cab46e123bccd58af45538856cef22158"
+    },
+    {
+      "path": "dolly/editor_session.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "f524c899f2421b4fa537cc190fb3ce18b105fe062f70a1a7b6ac431af2db2027"
+    },
+    {
+      "path": "dolly/editor_view.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a0e938b0d04602fe987b491ba6ae646de0fa1077d29f6105584024b91c086af9"
+    },
+    {
+      "path": "dolly/editor_wire.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "3819b9032f427376fd4e140d846311a27ce3421f35836d5d71a2568706743fa5"
+    },
+    {
       "path": "dolly/EditorEventQueue.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22570,6 +22914,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/encoder_select.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "44bee5565086684ab6a04f38b580f513c9309a352039afd683d8d79bee2b2768"
+    },
+    {
       "path": "dolly/EncoderUnwind.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22588,6 +22938,18 @@
       "path": "dolly/EncoderUnwindApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/export_audit.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e7ead6b877cc3f6714c9f6a35feb631a8237b01ada59ac096931709484296728"
+    },
+    {
+      "path": "dolly/export_timing.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "eb9178064fd5ecb310342eb4a2633e145df777a94c2dfd40aad3545f5f8711a2"
     },
     {
       "path": "dolly/ExportCleanup-link.cfg",
@@ -22615,9 +22977,74 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/face_capture.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "42eb2190c6fa59f26477820ced345b6e866ae8be5ee789ff7487f1058abf7da4"
+    },
+    {
+      "path": "dolly/face_capture_ui.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "1eaa70fa9021290d02197042533ea73d9e0f87a3c09c89d5b8622c84892614dd"
+    },
+    {
+      "path": "dolly/fast_replay.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b986c0e0488c8a141f9c894bb3742edfc5e4f4a2eef1371e014e93c339147e90"
+    },
+    {
+      "path": "dolly/fast_replay_control.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "153d9bc01c321b81feb599be41d07d206b51a6cf2f758dff45415640d9ed2a3b"
+    },
+    {
+      "path": "dolly/ffmpeg_color.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "744f1043be33cba07d0be7fb19abae8c18386a71f6e524a5541bd55c65498a63"
+    },
+    {
+      "path": "dolly/ffmpeg_run.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8ec81db7732edb5b1a82e0e3bdb907e7b6dc4c0a1671dac0e8e760e05e181490"
+    },
+    {
+      "path": "dolly/file_ops.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "65a6107e6086d1cef0dd71eb07503dd1b2026d45387fb7de46154d2567363deb"
+    },
+    {
       "path": "dolly/FileOpsApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/fog_volumes.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/follow_camera.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "eb9fc6d74b4fa219235eb9fe1ddde1d659064437ca585ad63a89826c77bf52d7"
+    },
+    {
+      "path": "dolly/follow_capabilities.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d2ef6282f35476fba4e47ed9bf659eee9f01b999b741d29b06d33d7b47f3b1b9"
+    },
+    {
+      "path": "dolly/follow_target.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e103b2b28ec76d10fd37de52632977424813fa478d0f9e1ce3fae2a0cc10ebcf"
     },
     {
       "path": "dolly/FollowLens.cfg",
@@ -22648,6 +23075,36 @@
       "path": "dolly/FollowSelection.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/fx_filter.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d4e12028da8acaa3129b8316a50099e3d248601faddeea1d78e416fadc20a49a"
+    },
+    {
+      "path": "dolly/game_installation.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "939a82fc79c516eefcaf244f17904b58e6682fb2ac83628e36cd70b0b01f115e"
+    },
+    {
+      "path": "dolly/game_logging.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d33af623f4313ede15c27b4ef7b4dda4c9eab5565e3efa955f59d7bc797cdf39"
+    },
+    {
+      "path": "dolly/game_processes.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b34538da546a43695f8af9ce53213140c8c3c72f54cb86dc3ccde7e945fc4f4b"
+    },
+    {
+      "path": "dolly/game_ui_handoff.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "53b848019d0a1c8a20b94113eae11ada14e16aec8ec3edce651d41c08892022d"
     },
     {
       "path": "dolly/GameExitClose.cfg",
@@ -22683,6 +23140,12 @@
       "path": "dolly/GameFileCacheApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/gameinfo_transaction.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "72162e6360cd0fc662d6a296c8baba2768c4d713fc9f0dfbe22b8c04facbd36e"
     },
     {
       "path": "dolly/GameinfoCleaners.cfg",
@@ -22725,6 +23188,42 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/graphics_diagnostics.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "345c628a45a7c51b93ad0f01c8aa817f7b7063df4ed69f1fd8db703644eb09da"
+    },
+    {
+      "path": "dolly/graphics_profiles.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "47794c7979e7b8ceabd262d3b762c8f1edacad3fbaa116009f13570b13290ba2"
+    },
+    {
+      "path": "dolly/graphics_profiles_ui.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d5f9f372ebb8dc503739bc80b303faee0a95be5ffbfdf3a85a5e280f77bfbaf6"
+    },
+    {
+      "path": "dolly/gui.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "282fb03075d561eada1727b9026e839b6b4ad4b91493336f1384c54748dce81a"
+    },
+    {
+      "path": "dolly/gui_layout.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "377aad210091e9365c46489c0495510ee62810b9a01e1e4090dded1aaaba826e"
+    },
+    {
+      "path": "dolly/gui_theme.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "309dc3b73a44f51d976dc1bdaf135387760b2cb5f496385b823e5a703db7ba1b"
+    },
+    {
       "path": "dolly/HeartbeatUnmap.cfg",
       "category": "metadata/configuration/documentation input"
     },
@@ -22762,6 +23261,17 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/hero_props.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "f1acc557af70b2d346cb313b3357f07da6aac4456f18db251aedcea928c7c7aa"
+    },
+    {
+      "path": "dolly/hero_take_recorder.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/HistoryShare.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22780,6 +23290,12 @@
       "path": "dolly/HistoryShareApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/hotkey.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "54b31723003d3938d81665e6804bdea17e77e035666555147decedc2200cd0a8"
     },
     {
       "path": "dolly/HotkeyStart.cfg",
@@ -22817,19 +23333,28 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "dolly/LaunchRecovery.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "path": "dolly/input_diagnostics.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "90b7d9110888a6d9c14dee471e8dffc5d28ddcef96f01edf24c72755669c1bb8"
     },
     {
-      "path": "dolly/LaunchRecovery.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "path": "dolly/keyvalues.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "fdaf16e764efc6befffe1b43b53b6f0add63eca496414f5d12f096a841a333e3"
     },
     {
-      "path": "dolly/LaunchRecovery.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
+      "path": "dolly/launch_errors.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a27b47002e4c9b6401dca8e29910c9d6483511f8629245239883c766fb9a946d"
+    },
+    {
+      "path": "dolly/launcher.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "1f5e453c252f120c5654fcee60922066371fda5cca2a1a6b29fbbcb9a6e9cae3"
     },
     {
       "path": "dolly/LauncherHandoff.cfg",
@@ -22845,6 +23370,33 @@
       "path": "dolly/LauncherHandoff.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/LaunchRecovery.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/LaunchRecovery.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/LaunchRecovery.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/layer_modes.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "0699849170793cf82e8e208e5bf95817b174aa9b89ae8ddf47ba130e043fa12e"
+    },
+    {
+      "path": "dolly/lite_mode.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7898397cf4c9fdfc72ac1b603777f6efcedcd6729575472471aa47278a05c971"
     },
     {
       "path": "dolly/ManifestScan.cfg",
@@ -22865,6 +23417,18 @@
       "path": "dolly/ManifestScanApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/media_transport.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "c6b129a5d154ee58075588fd498fd87f84fd0ca32187ac036fb23ac1057cdce8"
+    },
+    {
+      "path": "dolly/media_wire.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "60320b21185b10671839efd08ccca2d0aaa2c71f2882405a02e21c6e927f979c"
     },
     {
       "path": "dolly/MediaAdmission.cfg",
@@ -22912,6 +23476,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/memory_watch.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "2e41e504695fe061555d1e1293e2241dfe41af352b527b22d333e2e425d02063"
+    },
+    {
       "path": "dolly/MemoryWatch.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22930,6 +23500,23 @@
       "path": "dolly/MemoryWatchApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/mocap_retarget.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/mod_policy.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "01a218c678a4b6dda4fd5a895b987f99b00504fb6cc392ca094bd0ee60341431"
+    },
+    {
+      "path": "dolly/movie_audio.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "758b86cf35988d8c2efd0fc62427fd01b0540e72411c6563d67b6a4e28e16e22"
     },
     {
       "path": "dolly/MovieCancel.cfg",
@@ -22972,9 +23559,105 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/native_bridge.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8be1487d82b337a21876176d17688f8ba6a56a4786443bfadbe8ab4461617376"
+    },
+    {
+      "path": "dolly/native_capabilities.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "ad79cf9e454e0ae175bcf80b90461b00ef0e47c2d7ffb683b683fd322bc287f9"
+    },
+    {
+      "path": "dolly/native_effects.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "abed0dd6fc63193d0f83ec1f55a9bc33d4680a6d4b7c0b7e79f75fa6f3e87bd8"
+    },
+    {
+      "path": "dolly/native_errors.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "9727deb4a94d2c3c6401f2249281b493cb0bbfe5c6c4aed2d0fef5066a0e04ed"
+    },
+    {
+      "path": "dolly/native_path.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e8a4b95f17eb5a49c12bed0791fbcdef5ec588e415d90a419e1f8b83f8bf4077"
+    },
+    {
+      "path": "dolly/navigation.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "fe57d0b40263dc9919d1ad08c14f405b37522d52d8eda7f966f497b023781fad"
+    },
+    {
+      "path": "dolly/object_library.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "6a0618af2948f687257849d2c7bb64e8bd011d251f9d56e14d96710fdbb698c7"
+    },
+    {
+      "path": "dolly/object_model.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "07d6de26c5e581ee7aeec261ebcc20549ac273ef0edeb855ba47ed14e6b62b01"
+    },
+    {
+      "path": "dolly/object_picker.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "8ea42feb487126e9959766056a094ff18f0cef2c9cdf1cd2ec379a9f2e53f453"
+    },
+    {
+      "path": "dolly/object_wire.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "2df950a80218a47d94fbc113f7c92f942d6e1ce0deea1a4dfcd5cf1f51d0e00c"
+    },
+    {
       "path": "dolly/OwnershipApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/pacing.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b186330e46efac1b49c56a8a2c26b5c2e81a29b9175ed1348abc1ce44022e3aa"
+    },
+    {
+      "path": "dolly/panorama_assets.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "c33269be66e219fed5e6078670d6652f0e5d10375b27e3b4b283f5ace9536966"
+    },
+    {
+      "path": "dolly/particles.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b79e2962950518c28db75966f8d2f510437018213082b9cbbd209c413aab33b1"
+    },
+    {
+      "path": "dolly/path.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e7e91211c642e299a4ead93b0db63d15e8481c111182b1c67074c4aafdf74436"
+    },
+    {
+      "path": "dolly/paused_flight.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "f0efb942bca10431553fc730bf7a213fb34903441444eaedf71a2773efda264e"
+    },
+    {
+      "path": "dolly/playback.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a37e0d3b9f8d600f19fab6a85ba75ffe033c189e43738b4272e77a4d2276d484"
     },
     {
       "path": "dolly/PlaybackIdentity.cfg",
@@ -23010,6 +23693,30 @@
       "path": "dolly/PlaybackStartApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/player_encode.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "6ad7ec80ffde34de2e26ab801797fdfadfd05e91bb37ad9b1ec9bb0cc3246843"
+    },
+    {
+      "path": "dolly/player_layer.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "3f02712c9a52c11c95565b75d49238f07615b7b1ca384a66eccc2c562a82d472"
+    },
+    {
+      "path": "dolly/player_pixels.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "36ad86c12c5ca779e58e54c77124281babf738846946c788a457c9eb4b0675a5"
+    },
+    {
+      "path": "dolly/player_scratch.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "9d12b9b5ce931fe6e3ae05a17077894244de517e902fba5c21210d42973f7fa7"
     },
     {
       "path": "dolly/PlayerFailure.cfg",
@@ -23087,6 +23794,24 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/pose_library.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "27894b319aca72e027271a1cc3b620d65b761b16e8a0d9e5268851cc46e6a133"
+    },
+    {
+      "path": "dolly/post_fx.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "70d5cc9aba1e0eed7ac002eef2c42e70ea4098a5e715df6fd5b426213f3d096b"
+    },
+    {
+      "path": "dolly/preload.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "955a05ebab22b7aa55a98acd6789e5d068c92e467e922260e5a0ce80bd30f10f"
+    },
+    {
       "path": "dolly/PreparedShot.cfg",
       "category": "metadata/configuration/documentation input"
     },
@@ -23133,6 +23858,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/process_job.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "d15f08be44e6bea93fe806938e39e588661eceadeb4c7b54f9b663af8df175d0"
+    },
+    {
       "path": "dolly/ProjectOpenSnapshot.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -23175,6 +23906,11 @@
     {
       "path": "dolly/PublishReplayApi.tla",
       "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ragdoll_settle.py",
+      "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
@@ -23243,6 +23979,18 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/release_launcher.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7051ccd60cb623a922cc5c5daf9098bea5eed48def55eae34f4d65cbb2dd5af1"
+    },
+    {
+      "path": "dolly/release_notes.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "83a91894c8e4f4537108ff20ae52f91d5ac641c2dbb5203f2deb291837e22e3a"
+    },
+    {
       "path": "dolly/ReleaseJoin.cfg",
       "category": "metadata/configuration/documentation input"
     },
@@ -23253,6 +24001,91 @@
     {
       "path": "dolly/ReleaseJoin.tla",
       "category": "formal spec/interface"
+    },
+    {
+      "path": "dolly/render_history.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/replay_camera.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7121d58217aa0daec18b3acc0cbb195154f4bcc81882264baf9591614b124ba1"
+    },
+    {
+      "path": "dolly/replay_catalog.py",
+      "category": "first-party implementation unit",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/replay_event_wire.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "1e7850e2c38ca2fcb0660a83e80a96210d6be9a2660bd1f7fe9dc7c7d8a4352f"
+    },
+    {
+      "path": "dolly/replay_events.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "676de86f557a5acbaa988e3c31cfbb6debef893b786a16854b1bec7cec937eca"
+    },
+    {
+      "path": "dolly/replay_fetch.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/replay_lift.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/replay_player_focus.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "61676157e0b544c27f65ad221da7556c01d90d6b1081299c3d48641281e229f3"
+    },
+    {
+      "path": "dolly/replay_repair.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "1608a94ab89b7409c28ae1b0b80efc3032cb161a4256816ddec12ad190289bc1"
+    },
+    {
+      "path": "dolly/replay_stream.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7cc7a541885e6d60289b2c5a55c983c7888f2db6489a8987cf7cf5c9b49f8807"
+    },
+    {
+      "path": "dolly/replay_to_stage.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/replay_tracks.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "eb315cd17f3dc01a8363b666e87c8b546559f574b894bd5c5105d965f32b608d"
+    },
+    {
+      "path": "dolly/replay_warmup.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "007c5d87ccfe2cc4f5c76512005e2c6d95a74637a5554d203faf8e8ef74632b4"
+    },
+    {
+      "path": "dolly/replays.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "515c150267b771b2d0912a5317c738be35999c7f8e29670b404d6e0b963d2452"
+    },
+    {
+      "path": "dolly/reshade_setup.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5325cf8817d3bf28e8336a9429d0a05a1d96789ea4858136d2d26925c10b9f44"
     },
     {
       "path": "dolly/ReshadeResult.cfg",
@@ -23295,9 +24128,21 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/rig_pose.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5704578fab78b5bc30c14007cfde1d7bdfad4bcee78134b970cf21ade83fd51c"
+    },
+    {
       "path": "dolly/RollbackApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/runtime.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "adb9a61b38bb18e908b25efdaad7db2bffea35c4f2dbd25836813a56cb64e462"
     },
     {
       "path": "dolly/SaveCleanup.cfg",
@@ -23320,26 +24165,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "dolly/SaveResult.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/SaveResult.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/SaveResult.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/SaveResultApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "dolly/SavedSnapshot.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -23356,6 +24181,26 @@
     },
     {
       "path": "dolly/SavedSnapshotApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/SaveResult.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/SaveResult.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/SaveResult.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/SaveResultApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -23455,1045 +24300,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "dolly/SocketSetup.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/SocketSetup.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/SocketSetup.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/SocketSetupApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/StatusSnapshot.cfg",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "dolly/StatusSnapshot.mutants.json",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "dolly/StatusSnapshot.tla",
-      "category": "formal spec/interface"
-    },
-    {
-      "path": "dolly/StillCleanup.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/StillCleanup.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/StillCleanup.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/StillCleanupApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/TimingSwitch.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/TimingSwitch.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/TimingSwitch.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/TimingSwitchApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/UpdateRollback-dirToFile.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/UpdateRollback-fileToDir.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/UpdateRollback.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/UpdateRollback.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/UpdateRollback.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/UpdateStart.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/UpdateStart.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/UpdateStart.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/UpdateStartApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/VideoStopOwnership.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/VideoStopOwnership.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/VideoStopOwnership.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/VideoStopOwnershipApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/WorkspaceCleanup.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/WorkspaceCleanup.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/WorkspaceCleanup.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/WorkspaceEligibility.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/WorkspaceEligibility.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/WorkspaceEligibility.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/WorkspaceEligibilityApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/__init__.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e3fa3d098c8f242b9290985dca9526e3f4216cc33ab9fbacb637aa8050c729f4"
-    },
-    {
-      "path": "dolly/__main__.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "0e96c2cfcf1234f9440bd04391962ebb58c48258def6f2d75c80af013d1ba143"
-    },
-    {
-      "path": "dolly/_runtime_generated.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "96e2d4d1bb8d273d10ba95db90da1dd864d5ffe24f86cd175048f5b90f1128fb"
-    },
-    {
-      "path": "dolly/anim_audio.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "81ff93bb2810528d2b3a8adaf7dbccfcd59cccca81f14315bdd2fbd3373a1acf"
-    },
-    {
-      "path": "dolly/anim_timeline.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "11efa080c105bee0e89198f874bc06b4b2ea8b1f9e9e85389620240d5189e901"
-    },
-    {
-      "path": "dolly/assert_watcher.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5dd67a1e80cd65ba4ffd3f3e64f93b1d82b0681e6159c631fa9af04ed7b447fa"
-    },
-    {
-      "path": "dolly/attach_camera.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7b2091711a09673486670d20366994f838205c6309c85e6e766475a8bcda2113"
-    },
-    {
-      "path": "dolly/audio_lipsync.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "db97a70cc2f06f5bded0bad90bcdb81a3296baeb13395e25b72b916cfca25045"
-    },
-    {
-      "path": "dolly/bindings.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ce6bdc2f8327d7f7244741ea7160643910869a3bfc683a457826edcf80253d23"
-    },
-    {
-      "path": "dolly/blender_export.py",
-      "category": "implementation unit (accounted in files)",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/blender_hero_rig.py",
-      "category": "implementation unit (accounted in files)",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/blender_map_builder.py",
-      "category": "implementation unit (accounted in files)",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/blender_scene_script.py",
-      "category": "implementation unit (accounted in files)",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/bone_picker.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d2f3b101641e21248732f144b7510e5560b14da847f0607eb527a3fe5621ee6c"
-    },
-    {
-      "path": "dolly/bootstrap.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "49e2065595f509b0eb539abb2babe91889ff3cbb6483e25f2712a1f5308651d3"
-    },
-    {
-      "path": "dolly/branding.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4ce548c26a0dbaaa8130e9fee62e89cc00a8b21cf082c5081e44a397cb832ea8"
-    },
-    {
-      "path": "dolly/camera_bundle.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3aecd30369afaab938103c0dc33d7f5c4de68984ad3f0329ffac70018bac0e3f"
-    },
-    {
-      "path": "dolly/camera_commands.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "74f164f9b7457f22be3d57d41643cad0c5343333a6bac8836c1eb8b68294e6cd"
-    },
-    {
-      "path": "dolly/camera_cuts.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1d750c0a4f158f30151965027140afc8552ee4d8828072611c4ca75867ec8828"
-    },
-    {
-      "path": "dolly/camera_export.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e4bd26df9aabc54b5d40c57430b26e7f6b4d673c7e0b98003a2882eb674cc4c4"
-    },
-    {
-      "path": "dolly/camera_rigs.py",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/capture_estimate.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "366de170267d3677df11294b9cf87c1800ccc782c7e78d544f9737d9aa23297c"
-    },
-    {
-      "path": "dolly/cinema.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c5db2c77df775a10e655a8b286f453a24bc8794f67b036db47452abd14097bdd"
-    },
-    {
-      "path": "dolly/cli_render.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/clip_audio.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8c39bfe524cb760cb1916c734fec27e1c1f41c88ef0d139fe610bd09d9894710"
-    },
-    {
-      "path": "dolly/collab_crdt.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/collab_protocol.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/collab_session.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/collab_ui.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/collab_wire.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/collab_ws.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/compatibility.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a6b9ef45f5d6ed54b3a0e1ba47e376a7847d1d9e7222a6ae0c75b75202994be7"
-    },
-    {
-      "path": "dolly/console.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4f6c0cb9c047586360c477673710619bcf43ba1562fa7814006075504c7e167c"
-    },
-    {
-      "path": "dolly/controller.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "977638adb998f882fbbcf887f35fb8d1eff4ab01e06d8c604f5cc66c2e9705be"
-    },
-    {
-      "path": "dolly/convar_response.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "35ee4836736b842a49e67b6b3af6ec4dc6f487c5f012bd40ae065e2c8f3dda1b"
-    },
-    {
-      "path": "dolly/crash_dumps.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5a03fcbdcfd89ca8bd021c347ec73437966e363ba0b052776ca22848529d1b3d"
-    },
-    {
-      "path": "dolly/curve.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "68700b33afd7d18ab4f466fa137969b4333569b8c439462f613fbf4b301e0f79"
-    },
-    {
-      "path": "dolly/curve_preview.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "30231c782792cf3fddb1358685371f8c6831304c1e802bcd96c2ba0b6751ca45"
-    },
-    {
-      "path": "dolly/curve_workspace.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "00fe0c30074a961bbdd673d044f0b2afe19c14a0f4c58761a766011590cad846"
-    },
-    {
-      "path": "dolly/debug_view.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c8efa79822fd7ac2cb82f14bcf8058c672766587c4c628a7b799212d8b9ecea2"
-    },
-    {
-      "path": "dolly/definitions.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "43c9efa156d2295c891920099608f162c23a9c4a1ede2f40669584b1f9838b50"
-    },
-    {
-      "path": "dolly/demo_loop.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f6948acc16318216c741fe17bc825b462dccf72cea15ebc4e879ea34d2b16633"
-    },
-    {
-      "path": "dolly/demo_packets.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "45fdfdef1f59abafa3104bc2079057f3568e7a827b170adb52017efd5a8fbd2e"
-    },
-    {
-      "path": "dolly/demo_sidecar.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "0c0319a39410575b848595e51cd28985f0a3e631d67cc8b500180ac1449bab6d"
-    },
-    {
-      "path": "dolly/demo_workspace.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "248ccd73898b9665532cd769082e94346dcdedc26e137f7fb0493978bd2789d9"
-    },
-    {
-      "path": "dolly/demo_workspace_wire.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7fdc9634d93c861a2abc0790ba94af570692d9a75ba4be481fc02ecaf5652ad2"
-    },
-    {
-      "path": "dolly/depth_exr.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "895cd95cdeaa17af46c73901ac304479d59af3d8e4059070492ec946ccadc09e"
-    },
-    {
-      "path": "dolly/depth_normals.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a24d04adf202110b83e8e82f62dddb1ead9073857200b67aa222029447a663f1"
-    },
-    {
-      "path": "dolly/desktop.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b18f262aef1f24e9704c262c719d63ad6156e4d6fc6653df3a64a217e7ba4af7"
-    },
-    {
-      "path": "dolly/dialogs.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5fc02096862d04a3d8919d3621f0fb2675ca16077578ea7278f59a6ebf79b6cf"
-    },
-    {
-      "path": "dolly/discord_ipc.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3ef885b7b6d2bd4ffb2ff2c8ce052067427a7004c9d4ecbc3f84b08a4b55133f"
-    },
-    {
-      "path": "dolly/discord_presence.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "312dbec47f74721ee412fa1d12df45005d78ed01dd57289f0c203fef60ca1809"
-    },
-    {
-      "path": "dolly/display.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3a3f7e499a913b35a58b5026b10b377198e69bf04741d3beae1384ade4658ca2"
-    },
-    {
-      "path": "dolly/dof_preflight.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "cf0721b99c5fc365f1df4992ec8609adaaff415cb478a932089c377f68e40b6f"
-    },
-    {
-      "path": "dolly/editing_assets.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3ab29818c909d53854845ff1ec5d14cf8c7585f6fe3fd5bbc95e25107936fd6b"
-    },
-    {
-      "path": "dolly/editing_session.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a8808890a908e1405ac504276d072fce187c3a59156a3d26d29f37a81b260d04"
-    },
-    {
-      "path": "dolly/editor_actions.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f0b581b6907fef0e4386b3ccf22fe96314033499fb43f04e8123e380d22fe22a"
-    },
-    {
-      "path": "dolly/editor_dispatch.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ccdfb351bcde18d93ea0bf5a8daa2190a31f354345b99d4cd55d5d3afc4ce168"
-    },
-    {
-      "path": "dolly/editor_dof.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a1a16cc73c5494ec813d50909c724c657dbfe1fc60434aaceabacc3226e0eadf"
-    },
-    {
-      "path": "dolly/editor_publication.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5682c3072ed64f3569a01f7328f3366cab46e123bccd58af45538856cef22158"
-    },
-    {
-      "path": "dolly/editor_session.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f524c899f2421b4fa537cc190fb3ce18b105fe062f70a1a7b6ac431af2db2027"
-    },
-    {
-      "path": "dolly/editor_view.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a0e938b0d04602fe987b491ba6ae646de0fa1077d29f6105584024b91c086af9"
-    },
-    {
-      "path": "dolly/editor_wire.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3819b9032f427376fd4e140d846311a27ce3421f35836d5d71a2568706743fa5"
-    },
-    {
-      "path": "dolly/encoder_select.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "44bee5565086684ab6a04f38b580f513c9309a352039afd683d8d79bee2b2768"
-    },
-    {
-      "path": "dolly/export_audit.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e7ead6b877cc3f6714c9f6a35feb631a8237b01ada59ac096931709484296728"
-    },
-    {
-      "path": "dolly/export_timing.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "eb9178064fd5ecb310342eb4a2633e145df777a94c2dfd40aad3545f5f8711a2"
-    },
-    {
-      "path": "dolly/face_capture.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "42eb2190c6fa59f26477820ced345b6e866ae8be5ee789ff7487f1058abf7da4"
-    },
-    {
-      "path": "dolly/face_capture_ui.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1eaa70fa9021290d02197042533ea73d9e0f87a3c09c89d5b8622c84892614dd"
-    },
-    {
-      "path": "dolly/fast_replay.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b986c0e0488c8a141f9c894bb3742edfc5e4f4a2eef1371e014e93c339147e90"
-    },
-    {
-      "path": "dolly/fast_replay_control.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "153d9bc01c321b81feb599be41d07d206b51a6cf2f758dff45415640d9ed2a3b"
-    },
-    {
-      "path": "dolly/ffmpeg_color.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "744f1043be33cba07d0be7fb19abae8c18386a71f6e524a5541bd55c65498a63"
-    },
-    {
-      "path": "dolly/ffmpeg_run.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8ec81db7732edb5b1a82e0e3bdb907e7b6dc4c0a1671dac0e8e760e05e181490"
-    },
-    {
-      "path": "dolly/file_ops.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "65a6107e6086d1cef0dd71eb07503dd1b2026d45387fb7de46154d2567363deb"
-    },
-    {
-      "path": "dolly/fog_volumes.py",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/follow_camera.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "eb9fc6d74b4fa219235eb9fe1ddde1d659064437ca585ad63a89826c77bf52d7"
-    },
-    {
-      "path": "dolly/follow_capabilities.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d2ef6282f35476fba4e47ed9bf659eee9f01b999b741d29b06d33d7b47f3b1b9"
-    },
-    {
-      "path": "dolly/follow_target.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e103b2b28ec76d10fd37de52632977424813fa478d0f9e1ce3fae2a0cc10ebcf"
-    },
-    {
-      "path": "dolly/fx_filter.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d4e12028da8acaa3129b8316a50099e3d248601faddeea1d78e416fadc20a49a"
-    },
-    {
-      "path": "dolly/game_installation.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "939a82fc79c516eefcaf244f17904b58e6682fb2ac83628e36cd70b0b01f115e"
-    },
-    {
-      "path": "dolly/game_logging.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d33af623f4313ede15c27b4ef7b4dda4c9eab5565e3efa955f59d7bc797cdf39"
-    },
-    {
-      "path": "dolly/game_processes.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b34538da546a43695f8af9ce53213140c8c3c72f54cb86dc3ccde7e945fc4f4b"
-    },
-    {
-      "path": "dolly/game_ui_handoff.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "53b848019d0a1c8a20b94113eae11ada14e16aec8ec3edce651d41c08892022d"
-    },
-    {
-      "path": "dolly/gameinfo_transaction.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "72162e6360cd0fc662d6a296c8baba2768c4d713fc9f0dfbe22b8c04facbd36e"
-    },
-    {
-      "path": "dolly/graphics_diagnostics.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "345c628a45a7c51b93ad0f01c8aa817f7b7063df4ed69f1fd8db703644eb09da"
-    },
-    {
-      "path": "dolly/graphics_profiles.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "47794c7979e7b8ceabd262d3b762c8f1edacad3fbaa116009f13570b13290ba2"
-    },
-    {
-      "path": "dolly/graphics_profiles_ui.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d5f9f372ebb8dc503739bc80b303faee0a95be5ffbfdf3a85a5e280f77bfbaf6"
-    },
-    {
-      "path": "dolly/gui.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "282fb03075d561eada1727b9026e839b6b4ad4b91493336f1384c54748dce81a"
-    },
-    {
-      "path": "dolly/gui_layout.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "377aad210091e9365c46489c0495510ee62810b9a01e1e4090dded1aaaba826e"
-    },
-    {
-      "path": "dolly/gui_theme.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "309dc3b73a44f51d976dc1bdaf135387760b2cb5f496385b823e5a703db7ba1b"
-    },
-    {
-      "path": "dolly/hero_props.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f1acc557af70b2d346cb313b3357f07da6aac4456f18db251aedcea928c7c7aa"
-    },
-    {
-      "path": "dolly/hero_take_recorder.py",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/hotkey.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "54b31723003d3938d81665e6804bdea17e77e035666555147decedc2200cd0a8"
-    },
-    {
-      "path": "dolly/input_diagnostics.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "90b7d9110888a6d9c14dee471e8dffc5d28ddcef96f01edf24c72755669c1bb8"
-    },
-    {
-      "path": "dolly/keyvalues.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "fdaf16e764efc6befffe1b43b53b6f0add63eca496414f5d12f096a841a333e3"
-    },
-    {
-      "path": "dolly/launch_errors.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a27b47002e4c9b6401dca8e29910c9d6483511f8629245239883c766fb9a946d"
-    },
-    {
-      "path": "dolly/launcher.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1f5e453c252f120c5654fcee60922066371fda5cca2a1a6b29fbbcb9a6e9cae3"
-    },
-    {
-      "path": "dolly/layer_modes.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "0699849170793cf82e8e208e5bf95817b174aa9b89ae8ddf47ba130e043fa12e"
-    },
-    {
-      "path": "dolly/lite_mode.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7898397cf4c9fdfc72ac1b603777f6efcedcd6729575472471aa47278a05c971"
-    },
-    {
-      "path": "dolly/media_transport.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c6b129a5d154ee58075588fd498fd87f84fd0ca32187ac036fb23ac1057cdce8"
-    },
-    {
-      "path": "dolly/media_wire.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "60320b21185b10671839efd08ccca2d0aaa2c71f2882405a02e21c6e927f979c"
-    },
-    {
-      "path": "dolly/memory_watch.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "2e41e504695fe061555d1e1293e2241dfe41af352b527b22d333e2e425d02063"
-    },
-    {
-      "path": "dolly/mocap_retarget.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/mod_policy.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "01a218c678a4b6dda4fd5a895b987f99b00504fb6cc392ca094bd0ee60341431"
-    },
-    {
-      "path": "dolly/movie_audio.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "758b86cf35988d8c2efd0fc62427fd01b0540e72411c6563d67b6a4e28e16e22"
-    },
-    {
-      "path": "dolly/native_bridge.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8be1487d82b337a21876176d17688f8ba6a56a4786443bfadbe8ab4461617376"
-    },
-    {
-      "path": "dolly/native_capabilities.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ad79cf9e454e0ae175bcf80b90461b00ef0e47c2d7ffb683b683fd322bc287f9"
-    },
-    {
-      "path": "dolly/native_effects.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "abed0dd6fc63193d0f83ec1f55a9bc33d4680a6d4b7c0b7e79f75fa6f3e87bd8"
-    },
-    {
-      "path": "dolly/native_errors.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "9727deb4a94d2c3c6401f2249281b493cb0bbfe5c6c4aed2d0fef5066a0e04ed"
-    },
-    {
-      "path": "dolly/native_path.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e8a4b95f17eb5a49c12bed0791fbcdef5ec588e415d90a419e1f8b83f8bf4077"
-    },
-    {
-      "path": "dolly/navigation.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "fe57d0b40263dc9919d1ad08c14f405b37522d52d8eda7f966f497b023781fad"
-    },
-    {
-      "path": "dolly/object_library.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6a0618af2948f687257849d2c7bb64e8bd011d251f9d56e14d96710fdbb698c7"
-    },
-    {
-      "path": "dolly/object_model.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "07d6de26c5e581ee7aeec261ebcc20549ac273ef0edeb855ba47ed14e6b62b01"
-    },
-    {
-      "path": "dolly/object_picker.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8ea42feb487126e9959766056a094ff18f0cef2c9cdf1cd2ec379a9f2e53f453"
-    },
-    {
-      "path": "dolly/object_wire.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "2df950a80218a47d94fbc113f7c92f942d6e1ce0deea1a4dfcd5cf1f51d0e00c"
-    },
-    {
-      "path": "dolly/pacing.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b186330e46efac1b49c56a8a2c26b5c2e81a29b9175ed1348abc1ce44022e3aa"
-    },
-    {
-      "path": "dolly/panorama_assets.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c33269be66e219fed5e6078670d6652f0e5d10375b27e3b4b283f5ace9536966"
-    },
-    {
-      "path": "dolly/particles.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b79e2962950518c28db75966f8d2f510437018213082b9cbbd209c413aab33b1"
-    },
-    {
-      "path": "dolly/path.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e7e91211c642e299a4ead93b0db63d15e8481c111182b1c67074c4aafdf74436"
-    },
-    {
-      "path": "dolly/paused_flight.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f0efb942bca10431553fc730bf7a213fb34903441444eaedf71a2773efda264e"
-    },
-    {
-      "path": "dolly/playback.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a37e0d3b9f8d600f19fab6a85ba75ffe033c189e43738b4272e77a4d2276d484"
-    },
-    {
-      "path": "dolly/player_encode.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6ad7ec80ffde34de2e26ab801797fdfadfd05e91bb37ad9b1ec9bb0cc3246843"
-    },
-    {
-      "path": "dolly/player_layer.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3f02712c9a52c11c95565b75d49238f07615b7b1ca384a66eccc2c562a82d472"
-    },
-    {
-      "path": "dolly/player_pixels.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "36ad86c12c5ca779e58e54c77124281babf738846946c788a457c9eb4b0675a5"
-    },
-    {
-      "path": "dolly/player_scratch.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "9d12b9b5ce931fe6e3ae05a17077894244de517e902fba5c21210d42973f7fa7"
-    },
-    {
-      "path": "dolly/pose_library.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "27894b319aca72e027271a1cc3b620d65b761b16e8a0d9e5268851cc46e6a133"
-    },
-    {
-      "path": "dolly/post_fx.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "70d5cc9aba1e0eed7ac002eef2c42e70ea4098a5e715df6fd5b426213f3d096b"
-    },
-    {
-      "path": "dolly/preload.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "955a05ebab22b7aa55a98acd6789e5d068c92e467e922260e5a0ce80bd30f10f"
-    },
-    {
-      "path": "dolly/process_job.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d15f08be44e6bea93fe806938e39e588661eceadeb4c7b54f9b663af8df175d0"
-    },
-    {
-      "path": "dolly/ragdoll_settle.py",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/release_launcher.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7051ccd60cb623a922cc5c5daf9098bea5eed48def55eae34f4d65cbb2dd5af1"
-    },
-    {
-      "path": "dolly/release_notes.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "83a91894c8e4f4537108ff20ae52f91d5ac641c2dbb5203f2deb291837e22e3a"
-    },
-    {
-      "path": "dolly/render_history.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/replay_camera.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7121d58217aa0daec18b3acc0cbb195154f4bcc81882264baf9591614b124ba1"
-    },
-    {
-      "path": "dolly/replay_catalog.py",
-      "category": "first-party implementation unit",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/replay_event_wire.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1e7850e2c38ca2fcb0660a83e80a96210d6be9a2660bd1f7fe9dc7c7d8a4352f"
-    },
-    {
-      "path": "dolly/replay_events.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "676de86f557a5acbaa988e3c31cfbb6debef893b786a16854b1bec7cec937eca"
-    },
-    {
-      "path": "dolly/replay_fetch.py",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/replay_lift.py",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/replay_player_focus.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "61676157e0b544c27f65ad221da7556c01d90d6b1081299c3d48641281e229f3"
-    },
-    {
-      "path": "dolly/replay_repair.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1608a94ab89b7409c28ae1b0b80efc3032cb161a4256816ddec12ad190289bc1"
-    },
-    {
-      "path": "dolly/replay_stream.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7cc7a541885e6d60289b2c5a55c983c7888f2db6489a8987cf7cf5c9b49f8807"
-    },
-    {
-      "path": "dolly/replay_to_stage.py",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/replay_tracks.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "eb315cd17f3dc01a8363b666e87c8b546559f574b894bd5c5105d965f32b608d"
-    },
-    {
-      "path": "dolly/replay_warmup.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "007c5d87ccfe2cc4f5c76512005e2c6d95a74637a5554d203faf8e8ef74632b4"
-    },
-    {
-      "path": "dolly/replays.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "515c150267b771b2d0912a5317c738be35999c7f8e29670b404d6e0b963d2452"
-    },
-    {
-      "path": "dolly/reshade_setup.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5325cf8817d3bf28e8336a9429d0a05a1d96789ea4858136d2d26925c10b9f44"
-    },
-    {
-      "path": "dolly/rig_pose.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5704578fab78b5bc30c14007cfde1d7bdfad4bcee78134b970cf21ade83fd51c"
-    },
-    {
-      "path": "dolly/runtime.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "adb9a61b38bb18e908b25efdaad7db2bffea35c4f2dbd25836813a56cb64e462"
-    },
-    {
       "path": "dolly/screenshot.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -24564,6 +24370,26 @@
       "sha256": "92a3bce2284ee81645bbd628d1417504c63b978ca8525d883393a4a12b6cc89b"
     },
     {
+      "path": "dolly/SocketSetup.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/SocketSetup.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/SocketSetup.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/SocketSetupApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/sound_browser_ui.py",
       "category": "implementation"
     },
@@ -24614,10 +24440,62 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/StatusSnapshot.cfg",
+      "category": "metadata/configuration/documentation input"
+    },
+    {
+      "path": "dolly/StatusSnapshot.mutants.json",
+      "category": "metadata/configuration/documentation input"
+    },
+    {
+      "path": "dolly/StatusSnapshot.tla",
+      "category": "formal spec/interface"
+    },
+    {
+      "path": "dolly/StillCleanup.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/StillCleanup.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/StillCleanup.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/StillCleanupApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/stock_provenance.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "5b9a9bb0f47535fca61882c1c887b9f05c4321c38e797c75f7b708937291e974"
+    },
+    {
+      "path": "dolly/TimingSwitch.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/TimingSwitch.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/TimingSwitch.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/TimingSwitchApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "dolly/tls.py",
@@ -24629,6 +24507,18 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "36037ef74b4cdd63278dc225026c27b335fcc81490d891f19b6eeaadaad1fb83"
+    },
+    {
+      "path": "dolly/ui/__init__.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "dolly/ui/action_proxy.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b1965f68b8c2d22870dc695160d4bd06136e233c89046f227f18c0580f9958d7"
     },
     {
       "path": "dolly/ui/Admission.cfg",
@@ -24649,138 +24539,6 @@
       "path": "dolly/ui/AdmissionApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/CameraOwnership.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/CameraOwnership.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/CameraOwnership.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/CameraOwnershipApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/FadeSurface.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/FadeSurface.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/FadeSurface.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/FadeSurfaceApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/LayerAdmission.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/LayerAdmission.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/LayerAdmission.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/LayerAdmissionApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/LayerQueueAdmission.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/LayerQueueAdmission.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/LayerQueueAdmission.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/LayerQueueAdmissionApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/PopupSelection.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/PopupSelection.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/PopupSelection.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/PopupSelectionApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/ScrollCommand.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/ScrollCommand.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/ScrollCommand.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/ScrollCommandApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "dolly/ui/__init__.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    },
-    {
-      "path": "dolly/ui/action_proxy.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b1965f68b8c2d22870dc695160d4bd06136e233c89046f227f18c0580f9958d7"
     },
     {
       "path": "dolly/ui/art.py",
@@ -24825,6 +24583,26 @@
       "sha256": "7ca1ecc70b87d005b8cec27f9c1192d0b9332f618e5de85fe4c6b5513e3a7a41"
     },
     {
+      "path": "dolly/ui/CameraOwnership.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/CameraOwnership.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/CameraOwnership.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/CameraOwnershipApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/ui/canvas_controls.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -24865,6 +24643,26 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "14a8183d63f72203dea866e0c4cff00edbed0d28923f26d7d6f7470d61720aba"
+    },
+    {
+      "path": "dolly/ui/FadeSurface.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/FadeSurface.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/FadeSurface.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/FadeSurfaceApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "dolly/ui/fast_replay_panel.py",
@@ -24921,6 +24719,46 @@
       "sha256": "00d8d123fea0830d6c0c7788d982ee1b43e914bf340f88141dc43af9142d75d8"
     },
     {
+      "path": "dolly/ui/LayerAdmission.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/LayerAdmission.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/LayerAdmission.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/LayerAdmissionApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/LayerQueueAdmission.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/LayerQueueAdmission.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/LayerQueueAdmission.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/LayerQueueAdmissionApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/ui/library_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -24950,6 +24788,26 @@
       "sha256": "bdf4534f7d1483658ecd28597ef2fffc236498bc772a63bc7482a4eae501fe75"
     },
     {
+      "path": "dolly/ui/PopupSelection.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/PopupSelection.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/PopupSelection.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/PopupSelectionApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/ui/question_dialog.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -24966,6 +24824,26 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "02dd4dd18797b34a2c35306c60a331cee2b6189c64eccd0aaa84cf3a01d83eb4"
+    },
+    {
+      "path": "dolly/ui/ScrollCommand.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/ScrollCommand.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/ScrollCommand.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/ScrollCommandApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "dolly/ui/seasonal_map_dialog.py",
@@ -25069,10 +24947,75 @@
       "sha256": "eba3c6e1617e2e81c48914feba593459adf3e244a8d4d8912510a43e520c85b0"
     },
     {
+      "path": "dolly/UpdateRollback-dirToFile.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/UpdateRollback-fileToDir.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/UpdateRollback.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/UpdateRollback.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/UpdateRollback.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/UpdateStart.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/UpdateStart.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/UpdateStart.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/UpdateStartApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/video_export.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "3bc21eba085720b1824d13281bccf864f241b23229f5693af680a3aa44e130ba"
+    },
+    {
+      "path": "dolly/VideoStopOwnership.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/VideoStopOwnership.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/VideoStopOwnership.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/VideoStopOwnershipApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "dolly/visualization_preview_wire.py",
@@ -25137,12 +25080,53 @@
       "sha256": "fcfdda29da912488b8c966ff4a36a5477d40c523ef1b9dc8790c78c7a226fc43"
     },
     {
+      "path": "dolly/WorkspaceCleanup.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/WorkspaceCleanup.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/WorkspaceCleanup.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/WorkspaceEligibility.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/WorkspaceEligibility.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/WorkspaceEligibility.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/WorkspaceEligibilityApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "examples/demo_shot.dolly.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "native/CMakeLists.txt",
+      "path": "Launch_Dolly.bat",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "17df4d60afa7d721e92a195b6c26de9784c3390efbedc47c97f3ef8724d6e1c6"
+    },
+    {
+      "path": "LICENSE.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -25187,23 +25171,8 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "native/include/WriterAdmission.cfg",
+      "path": "native/CMakeLists.txt",
       "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/include/WriterAdmission.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/include/WriterAdmission.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/include/WriterAdmissionApi.tla",
-      "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
@@ -25850,6 +25819,26 @@
       "sha256": "9624b5efe6737a45e5de88904b881ae72483bac019441bc10a8d9febba7e84cd"
     },
     {
+      "path": "native/include/WriterAdmission.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/include/WriterAdmission.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/include/WriterAdmission.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/include/WriterAdmissionApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/profiles/deadlock-2026-09-09-complete.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -26479,6 +26468,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/replay_index/packages.lock.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/replay_index/Program.cs",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -26486,16 +26480,6 @@
     },
     {
       "path": "native/replay_index/THIRD_PARTY_NOTICES.txt",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/replay_index/packages.lock.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/replay_server/THIRD_PARTY_NOTICES.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -26640,6 +26624,10 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "458bcf3eb39c317b93768e9f68e80629317c5aabbef0372608933748b40f85e7"
+    },
+    {
+      "path": "native/replay_server/internal/ipc/mapping_windows_test.go",
+      "category": "tests"
     },
     {
       "path": "native/replay_server/internal/ipc/protocol.go",
@@ -26864,7 +26852,7 @@
       "sha256": "bb7935591695893a777c8faca665822f3c1db9a32616decc2673b43f2d07ad51"
     },
     {
-      "path": "native/replay_tracks/THIRD_PARTY_NOTICES.txt",
+      "path": "native/replay_server/THIRD_PARTY_NOTICES.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -26889,6 +26877,11 @@
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "471f4ab8007fa622cc29785fcebeec3aa515871330e96c57a9c3a0ba0013eed4"
+    },
+    {
+      "path": "native/replay_tracks/THIRD_PARTY_NOTICES.txt",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/shaders/dolly_atmosphere.hlsl",
@@ -26925,6 +26918,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "376c5cbcc176015c048050d2a8e4fcaf4d2f99f079fa3caefaa5a9e2dedd0a07"
+    },
+    {
+      "path": "native/src/bridge_win.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "de11d8c5fe0dd2423a94781a4311328ee63498a04b9460e7a37e50493a0592c4"
     },
     {
       "path": "native/src/BridgeCommandAdmission.cfg",
@@ -26970,89 +26969,6 @@
       "path": "native/src/CaptureFailure.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/DrawProof.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/DrawProof.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/DrawProof.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/MediaDetach.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/MediaDetach.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/MediaDetach.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/MediaDetachApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/NativeSnapshotClose.cfg",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "native/src/NativeSnapshotClose.mutants.json",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "native/src/NativeSnapshotClose.tla",
-      "category": "formal spec/interface"
-    },
-    {
-      "path": "native/src/PickerGizmoSession.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/PickerGizmoSession.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/PickerGizmoSession.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/VideoCompleteness.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/VideoCompleteness.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/VideoCompleteness.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/src/bridge_win.cpp",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "de11d8c5fe0dd2423a94781a4311328ee63498a04b9460e7a37e50493a0592c4"
     },
     {
       "path": "native/src/dolly_anim_keys.hpp",
@@ -27803,6 +27719,41 @@
       "sha256": "a06e9ac334c0d3ae91dea1054735680ff50fe171cb317a825ae8723f155e9743"
     },
     {
+      "path": "native/src/DrawProof.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/DrawProof.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/DrawProof.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/MediaDetach.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/MediaDetach.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/MediaDetach.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/MediaDetachApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/src/native_camera_view.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -27849,6 +27800,48 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "87e76a915f5ecfd553ab3ad50e48d662cf0ce845957d75b403766b8c8fd4764b"
+    },
+    {
+      "path": "native/src/NativeSnapshotClose.cfg",
+      "category": "metadata/configuration/documentation input"
+    },
+    {
+      "path": "native/src/NativeSnapshotClose.mutants.json",
+      "category": "metadata/configuration/documentation input"
+    },
+    {
+      "path": "native/src/NativeSnapshotClose.tla",
+      "category": "formal spec/interface"
+    },
+    {
+      "path": "native/src/PickerGizmoSession.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/PickerGizmoSession.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/PickerGizmoSession.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/VideoCompleteness.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/VideoCompleteness.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/VideoCompleteness.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/tests/anim_dock_regressions.hpp",
@@ -28311,17 +28304,17 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "native/ui_override/panorama/README.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "native/ui_override/panorama/layout/citadel_prewarm_assets_status.xml",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/ui_override/panorama/layout/hud_hideout.xml",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/ui_override/panorama/README.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -28338,16 +28331,6 @@
     {
       "path": "native/ui_override/panorama/styles/citadel_prewarm_assets_status.css",
       "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/vendor/imgui/LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/vendor/imgui/UPSTREAM.json",
-      "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
@@ -28421,17 +28404,22 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "native/vendor/minhook/LICENSE.txt",
+      "path": "native/vendor/imgui/LICENSE.txt",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "native/vendor/minhook/UPSTREAM.json",
+      "path": "native/vendor/imgui/UPSTREAM.json",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/vendor/minhook/include/MinHook.h",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/vendor/minhook/LICENSE.txt",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -28496,12 +28484,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "native/vendor/reshade/LICENSE.md",
+      "path": "native/vendor/minhook/UPSTREAM.json",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "native/vendor/reshade/UPSTREAM.json",
+      "path": "native/vendor/reshade/LICENSE.md",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -28536,8 +28524,8 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "packaging/Portable_Start_Here.txt",
-      "category": "metadata/configuration/documentation input",
+      "path": "native/vendor/reshade/UPSTREAM.json",
+      "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
@@ -28559,12 +28547,23 @@
       "sha256": "0cd4b56dd627ecc75f4cf404afc97f18bc5502d6c36851f74fffb20c26f6fd54"
     },
     {
-      "path": "relay/.gitignore",
+      "path": "packaging/Portable_Start_Here.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "relay/README.md",
+      "path": "README.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "Recover_Game_Config.bat",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "082f71d0697671f98a768f2cd5a5cc961809e8c42b07e6ba12e769b18f815e18"
+    },
+    {
+      "path": "relay/.gitignore",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -28575,6 +28574,11 @@
     },
     {
       "path": "relay/package.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "relay/README.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -28625,6 +28629,26 @@
     },
     {
       "path": "requirements-build.txt",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "SECURITY.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "SOURCE_FILES.txt",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "SPECS.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "Start_Here.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -28878,6 +28902,10 @@
       "path": "tests/test_export_page_layout.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_f9_server_hardening.py",
+      "category": "tests"
     },
     {
       "path": "tests/test_face_capture.py",
@@ -29296,21 +29324,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "third_party/cvar_unlocker/LICENSE.md",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/cvar_unlocker/MODIFICATIONS.md",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/cvar_unlocker/THIRD_PARTY.json",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "third_party/cvar_unlocker/bin/win64/server.dll",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -29329,7 +29342,22 @@
       "category": "external dependency/resource"
     },
     {
+      "path": "third_party/cvar_unlocker/LICENSE.md",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/cvar_unlocker/MODIFICATIONS.md",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "third_party/cvar_unlocker/sdk-disconnect.patch",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/cvar_unlocker/THIRD_PARTY.json",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -29722,16 +29750,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "third_party/notices/VConsoleLib-python-MIT.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/notices/ValveResourceFormat-MIT.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "third_party/notices/tcl-license.terms",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -29742,7 +29760,82 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "third_party/notices/ValveResourceFormat-MIT.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/notices/VConsoleLib-python-MIT.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/crosire-shaders-README.md",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "third_party/reshade_shaders/EXPANSION.json",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/CinematicDOF-BSD-2-Clause.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/CobraFX-LICENSE.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/CorgiFX-LICENSE.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/CShade-LICENSE.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/Daodan-LICENSE.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/FXShaders-LICENSE.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/Insane-Shaders-LICENSE.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/KinoBokeh-README.md",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/OtisFX-LICENSE.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/prod80-noise-LICENSE.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/notices/SweetFX-LICENSE.txt",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/prod80-LICENSE.txt",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -29752,12 +29845,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "third_party/reshade_shaders/Shaders/ASCII.fx",
+      "path": "third_party/reshade_shaders/Shaders/AdaptiveFog.fx",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "third_party/reshade_shaders/Shaders/AdaptiveFog.fx",
+      "path": "third_party/reshade_shaders/Shaders/ASCII.fx",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -29768,16 +29861,6 @@
     },
     {
       "path": "third_party/reshade_shaders/Shaders/Blending.fxh",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/Shaders/CRT_Lottes.fx",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/Shaders/CRT_Lottes.fxh",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -29803,6 +29886,16 @@
     },
     {
       "path": "third_party/reshade_shaders/Shaders/Comic.fx",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/Shaders/CRT_Lottes.fx",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/Shaders/CRT_Lottes.fxh",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -29847,6 +29940,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "third_party/reshade_shaders/Shaders/kMirror.fx",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "third_party/reshade_shaders/Shaders/LUT.fx",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -29882,17 +29980,17 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "third_party/reshade_shaders/Shaders/PD80_01_Color_Gamut.fx",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "third_party/reshade_shaders/Shaders/PD80_01A_RT_Correct_Contrast.fx",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "third_party/reshade_shaders/Shaders/PD80_01B_RT_Correct_Color.fx",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/Shaders/PD80_01_Color_Gamut.fx",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -30042,26 +30140,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "third_party/reshade_shaders/Shaders/TriDither.fxh",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/Shaders/UIMask.fx",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/Shaders/Vignette.fx",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/Shaders/kMirror.fx",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "third_party/reshade_shaders/Shaders/shared/cBlend.fxh",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -30098,6 +30176,21 @@
     },
     {
       "path": "third_party/reshade_shaders/Shaders/shared/cShade.fxh",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/Shaders/TriDither.fxh",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/Shaders/UIMask.fx",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/reshade_shaders/Shaders/Vignette.fx",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -30152,71 +30245,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "third_party/reshade_shaders/crosire-shaders-README.md",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/CShade-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/CinematicDOF-BSD-2-Clause.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/CobraFX-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/CorgiFX-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/Daodan-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/FXShaders-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/Insane-Shaders-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/KinoBokeh-README.md",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/OtisFX-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/SweetFX-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/notices/prod80-noise-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "third_party/reshade_shaders/prod80-LICENSE.txt",
-      "category": "external dependency/resource",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "tools/AssetEnvironment.cfg",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -30253,66 +30281,6 @@
     },
     {
       "path": "tools/AssetFailureApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/ReleasePublishOrder.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/ReleasePublishOrder.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/ReleasePublishOrder.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/ReleasePublishOrderApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/VoiceWindowReuse.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/VoiceWindowReuse.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/VoiceWindowReuse.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/VoiceWindowReuseApi.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/WindowCreate.cfg",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/WindowCreate.mutants.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/WindowCreate.tla",
-      "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/WindowCreateApi.tla",
       "category": "formal spec/interface",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -30494,6 +30462,26 @@
       "sha256": "e03fe2041fff639a3105327605a8f7011ee5d85a582ee06066f0af2b98e63e8b"
     },
     {
+      "path": "tools/ReleasePublishOrder.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/ReleasePublishOrder.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/ReleasePublishOrder.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/ReleasePublishOrderApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tools/rig_presets.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -30511,20 +30499,15 @@
       "sha256": "09b3235e1f1267858c5d5ed4e127113878361bed50e6c82d558c8cba89a75847"
     },
     {
-      "path": "tools/tla/LICENSE.txt",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/tla/README.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "tools/tla/check.mjs",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "0d0aaca04344ad0f22883d2efb1732c940a32f6fb3c5ccf794161f403816d614"
+    },
+    {
+      "path": "tools/tla/LICENSE.txt",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "tools/tla/modules/RecorderApi.tla",
@@ -30542,10 +30525,55 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tools/tla/README.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tools/update_game.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "6128cfc6c9f07629890515459a1bb3839c8012ae20c2f9fc8075e0dae1d7228f"
+    },
+    {
+      "path": "tools/VoiceWindowReuse.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/VoiceWindowReuse.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/VoiceWindowReuse.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/VoiceWindowReuseApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/WindowCreate.cfg",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/WindowCreate.mutants.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/WindowCreate.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/WindowCreateApi.tla",
+      "category": "formal spec/interface",
+      "coverage": "explicit source role, not proof or execution coverage"
     }
   ],
   "export_categories": {

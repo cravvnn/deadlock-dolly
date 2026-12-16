@@ -1,3 +1,13 @@
+### Deadlock Dolly v0.8.34-beta
+
+**0.8.34-beta**
+
+- **Hardened Fast Replay Stream <-> Native F9 Transitions & Look Persistence.** *Before:* switching into Native F9 or returning to Fast Replay Stream reloaded the demo without re-applying session look settings (bringing back snow, outline glow, healthbars, auto-exposure drift, near-player fade, pop-in, or particles), dropped the followed hero and Panel ownership, could race a classic loop jump or leak `DollyReplayServer.exe` on error, and could collide on Windows shared-memory / named-pipe handles (`Local\DollyReplayRing_<pid>`) when switching rapidly while playing. *After:* active look ConVars re-assert automatically across Native F9 handoffs and Fast Stream returns, loop suspension spans the full reload/seek transaction, failures clean up unattached stream helpers without losing the `Return to Fast Stream` path, returning from the F8 rail keeps Panel mode open, followed hero intent carries into Native F9, and `load_replay` pauses before closing while `DollyReplayServer.exe` calls `CreateFileMappingW` directly and retries closing handles cleanly.
+
+- **Protected F9 Input & Fast Stream POV Recording.** *Before:* pressing `F9` while the editor worker was busy or while recording was active could optimistically steal ownership into Game UI, queue a deferred double-toggle behind a reload, or release the camera mid-recording in Classic Replay and Stage modes; Player POV recording on Fast Stream with Game Follow also ignored `speed` and lock-step export pacing. *After:* both native C++ and Python block `F9` / Game UI while busy or recording across Fast Stream, Classic Replay, and Stage (with the rail button disabled), and `play_pov` syncs Fast Stream playback speed and lock-step export cleanly.
+
+- **Fixed In-Place Replay -> Stage Camera Readiness & Journal Cleanup.** *Before:* transitioning in-place from Replay to Stage left a `Mode::Release` command in the native bridge that overrode `editor_stage_mode()`, causing Stage camera entry (`F8`/`F9`/`F10`) to time out waiting for a replay view, and left replay HUD/look journals unflushed while only re-applying no-snow. *After:* `Mode::Release` defers to `editor_stage_mode()` so Stage camera and weather are immediately ready after an in-place transition, replay-only journals flush cleanly before switching to Stage, and all active session look ConVars carry over.
+
 ### Deadlock Dolly v0.8.33-beta
 
 **0.8.33-beta**
