@@ -1842,6 +1842,13 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             editor_recording_locks_cameras(editor_recording_status().state))
             return false;
     }
+    // Never steal ownership into Game UI or queue a Native F9 reload while
+    // Python is busy (it defers events while busy, so an optimistic owner flip
+    // hides the panel while the game HUD stays off, and a second F9 queues a
+    // toggle-off right behind the reload) or while a recording locks cameras.
+    if (action == EditorAction::GameUI &&
+        (state.busy || editor_recording_locks_cameras(editor_recording_status().state)))
+        return false;
     const bool camera_mutation =
         action == EditorAction::Capture || action == EditorAction::Replace ||
         action == EditorAction::ResetCameraPath || action == EditorAction::ClearCameraPath ||

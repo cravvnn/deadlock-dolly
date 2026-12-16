@@ -33,6 +33,12 @@ class GameUiHandoffMixin:
                 # Refuse unverified return before changing camera/input owner,
                 # hiding the console or taking new HUD restoration snapshots.
                 self._require_probe()
+            elif _stream_handoff and callable(getattr(self, "_recorder_active", None)) and self._recorder_active():
+                if self._stage_map:
+                    raise RuntimeError("Finish recording before playing the hero.")
+                if callable(getattr(self, "_fast_active", None)) and self._fast_active():
+                    raise RuntimeError("Finish recording before opening Native F9.")
+                raise RuntimeError("Finish recording before opening the game UI.")
             self._require_demo(require_tick=False)
             # Deadlock has no registered `demoui` command in the reviewed build.
             # These readable cvars control the replay HUD and its real cursor;

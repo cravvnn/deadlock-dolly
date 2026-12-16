@@ -4,7 +4,9 @@ package ipc
 
 import (
 	"errors"
+	"fmt"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -16,31 +18,60 @@ type Mapping struct {
 }
 
 var (
-	kernel32             = syscall.NewLazyDLL("kernel32.dll")
-	procOpenFileMappingW = kernel32.NewProc("OpenFileMappingW")
-	procCreateNamedPipeW = kernel32.NewProc("CreateNamedPipeW")
-	procConnectNamedPipe = kernel32.NewProc("ConnectNamedPipe")
-	procDisconnectPipe   = kernel32.NewProc("DisconnectNamedPipe")
+	kernel32               = syscall.NewLazyDLL("kernel32.dll")
+	procCreateFileMappingW = kernel32.NewProc("CreateFileMappingW")
+	procOpenFileMappingW   = kernel32.NewProc("OpenFileMappingW")
+	procCreateNamedPipeW   = kernel32.NewProc("CreateNamedPipeW")
+	procConnectNamedPipe   = kernel32.NewProc("ConnectNamedPipe")
+	procDisconnectPipe     = kernel32.NewProc("DisconnectNamedPipe")
 )
 
-const errorAlreadyExists = syscall.Errno(183)
+const (
+	errorAlreadyExists = syscall.Errno(183)
+	errorPipeBusy      = syscall.Errno(231)
+)
+
+// ErrMappingExists reports that a named shared memory block is still held open.
+var ErrMappingExists = errors.New("ipc: shared memory already exists")
 
 // CreateMapping creates a new named mapping of size bytes. It fails if the name exists.
+// Calls CreateFileMappingW directly because Go's syscall.CreateFileMapping wrapper
+// discards GetLastError() (ERROR_ALREADY_EXISTS) whenever the returned handle is non-zero.
 func CreateMapping(name string, size uint64) (*Mapping, error) {
 	n, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, err
 	}
-	h, err := syscall.CreateFileMapping(syscall.InvalidHandle, nil, syscall.PAGE_READWRITE,
-		uint32(size>>32), uint32(size), n)
+	r, _, e := procCreateFileMappingW.Call(
+		uintptr(syscall.InvalidHandle),
+		0,
+		uintptr(syscall.PAGE_READWRITE),
+		uintptr(uint32(size>>32)),
+		uintptr(uint32(size)),
+		uintptr(unsafe.Pointer(n)),
+	)
+	h := syscall.Handle(r)
 	if h == 0 {
-		return nil, err
+		return nil, e
 	}
-	if err == errorAlreadyExists {
+	if e == errorAlreadyExists {
 		syscall.CloseHandle(h)
-		return nil, errors.New("ipc: shared memory " + name + " already exists")
+		return nil, fmt.Errorf("%w: %s", ErrMappingExists, name)
 	}
 	return mapView(h, size)
+}
+
+// CreateMappingWait retries CreateMapping while a previous game handle to the same
+// named ring is still closing (for example during a rapid F9 / Fast Stream switch).
+func CreateMappingWait(name string, size uint64, timeout time.Duration) (*Mapping, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		m, err := CreateMapping(name, size)
+		if err == nil || !errors.Is(err, ErrMappingExists) || time.Now().After(deadline) {
+			return m, err
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 }
 
 // OpenMapping opens an existing named mapping.
@@ -105,6 +136,21 @@ func ListenPipe(name string) (*Pipe, error) {
 		return nil, e
 	}
 	return &Pipe{h: syscall.Handle(r)}, nil
+}
+
+// ListenPipeWait retries ListenPipe briefly if a previous server's first-instance
+// pipe handle is still closing in the kernel.
+func ListenPipeWait(name string, timeout time.Duration) (*Pipe, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		p, err := ListenPipe(name)
+		if err == nil ||
+			(!errors.Is(err, syscall.ERROR_ACCESS_DENIED) && !errors.Is(err, errorPipeBusy)) ||
+			time.Now().After(deadline) {
+			return p, err
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 }
 
 // Accept waits for a client.

@@ -187,7 +187,7 @@ func serve(a *serveArgs) error {
 		return err
 	}
 	capacity := a.ringMB << 20
-	m, err := ipc.CreateMapping(a.shm, ipc.Size(capacity))
+	m, err := ipc.CreateMappingWait(a.shm, ipc.Size(capacity), 2*time.Second)
 	if err != nil {
 		return err
 	}
@@ -203,7 +203,7 @@ func serve(a *serveArgs) error {
 	if err != nil {
 		return err
 	}
-	pipe, err := ipc.ListenPipe(a.pipe)
+	pipe, err := ipc.ListenPipeWait(a.pipe, 2*time.Second)
 	if err != nil {
 		return fmt.Errorf("pipe %s: %w", a.pipe, err)
 	}

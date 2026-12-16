@@ -6609,12 +6609,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 (fly_info.flags & kLiteFlagCanReturnFast);
             if (fly_can_return) {
                 button("Return to Fast Stream", EditorAction::ReturnToFastStream, 178.5, 0,
-                       s.playing || locked, k::Btn::Primary);
+                       s.busy || s.playing || locked, k::Btn::Primary);
                 k::ItemTooltip("Return from Native F9 classic mode back to the Fast Replay "
                                "Stream at this tick so playing shots no longer reloads the "
                                "full replay from tick 0.");
             } else {
-                button(stage::game_ui_label(s.stage), EditorAction::GameUI, 178.5, 1);
+                button(stage::game_ui_label(s.stage), EditorAction::GameUI, 178.5, 1,
+                       s.busy || locked);
                 if (!s.stage)
                     k::ItemTooltip("Open Native F9: Deadlock's own replay UI with the real match "
                                    "timeline, kill markers and hero switcher. On the Fast Replay "

@@ -2636,6 +2636,31 @@ void editor_function_key_lockup_checks() {
             "F10 was dead while Deadlock's menu was open");
     dolly::gAcknowledged = dolly::gLastEvent;
 
+    // 8. While the editor worker is busy, F9 must not optimistically flip gOwner
+    // to GameUI or queue a deferred GameUI toggle that would race the active op.
+    clear_keys();
+    {
+        auto busy_cfg = std::make_shared<EditorConfig>(*std::atomic_load(&dolly::gConfig));
+        busy_cfg->playback_flags |= 2u;
+        std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(busy_cfg));
+        editor_set_owner(EditorOwner::Panel);
+        before = event_count();
+        dolly::key_event(VK_F9, true);
+        dolly::key_event(VK_F9, false);
+        require(event_count() == before && dolly::gOwner == EditorOwner::Panel,
+                "F9 stole ownership or enqueued GameUI while the editor was busy");
+        auto idle_cfg = std::make_shared<EditorConfig>(*busy_cfg);
+        idle_cfg->playback_flags &= ~2u;
+        std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(idle_cfg));
+        dolly::key_event(VK_F9, true);
+        dolly::key_event(VK_F9, false);
+        require(event_count() == before + 1 &&
+                    last_action() == std::uint32_t(EditorAction::GameUI) &&
+                    dolly::gOwner == EditorOwner::GameUI,
+                "F9 did not recover after busy cleared");
+        dolly::gAcknowledged = dolly::gLastEvent;
+    }
+
     clear_keys();
     dolly::gTextInput = false;
     dolly::gGameMenu = false;
@@ -3849,6 +3874,15 @@ void editor_framing_checks() {
         require(!editor_enqueue(EditorAction::SeekCamera, config->selected_camera,
                                 &camera_seek_request),
                 "Paused recording accepted a selected camera seek");
+        require(!editor_enqueue(EditorAction::GameUI, 1) &&
+                    !editor_enqueue(EditorAction::GameUI, 0),
+                "Paused recording accepted GameUI into the real event ring");
+        {
+            const auto before_owner = dolly::gOwner.load();
+            dolly::dispatch(EditorAction::GameUI);
+            require(dolly::gOwner.load() == before_owner,
+                    "Paused recording let F9 flip editor owner to GameUI");
+        }
         for (auto action : {EditorAction::Capture, EditorAction::Replace, EditorAction::ResetCameraPath})
             require(!editor_enqueue(action), "Paused recording accepted a capture action into the real event ring");
         for (auto action : {EditorAction::ClearCameraPath, EditorAction::DeleteCamera, EditorAction::UndoShot,

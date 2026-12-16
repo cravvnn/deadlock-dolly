@@ -2010,6 +2010,14 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._recording_replay = None
             self._recording_warmup = None
             self.stop()
+            # Pause an active Fast Replay Stream before closing DollyReplayServer.exe
+            # so the native bridge can swap out the stream buffer and close
+            # Local\DollyReplayRing_<pid> immediately before any new stream starts.
+            if self._fast_active():
+                try:
+                    self._fast.pause()
+                except Exception:  # noqa: BLE001 - teardown still closes the helper
+                    LOG.debug("Could not pause Fast Replay Stream before close", exc_info=True)
             # A replay switch ends the previous stream before the next one names the same ring.
             self._close_fast_replay()
             # A new load leaves any Native F9 handoff session; the stream is used again
@@ -2898,6 +2906,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._prepare_native_shot_replay()
                 self._native_active = True
                 self._native_manual = False
+                if self._fast_active():
+                    self._fast.rate = float(speed)
+                    if self._recorder_active():
+                        self._begin_fast_export(project, 0)
                 bridge.prepare(project, 0, speed, False, self._session_name(), pov=True)
                 bridge.play()
                 self._demo_speed_changed = True
@@ -2920,6 +2932,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if not getattr(self, "_pov_active", False):
             return
         if not getattr(self, "_pov_ui_pending", False):
+            self._end_fast_export()
             following = bool(self._follow_active)
             self._halt(native_action="release", preserve_follow=following)
             if following:
@@ -4712,6 +4725,43 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _restore_ae_lock(self):
         self._restore_cvar_journal(
             self._ae_lock_restore, "Auto-exposure restoration remains pending; retry the toggle.")
+
+    def _reassert_session_look_cvars(self, *, include_heavy=False, best_effort=True):
+        """Re-apply active session look and visual ConVars after a playdemo or map reload."""
+        def _run(action):
+            if not best_effort:
+                return action()
+            try:
+                return action()
+            except Exception:  # noqa: BLE001 - reload visual re-assertion is best-effort
+                LOG.debug("Session look ConVar re-assertion skipped", exc_info=True)
+                return None
+
+        near_opacity = getattr(self, "_near_opacity_restore", None)
+        if near_opacity:
+            _run(lambda: self._write_look_values(dict.fromkeys(near_opacity, 1)))
+        no_pop_in = getattr(self, "_no_pop_in_restore", None)
+        if no_pop_in:
+            _run(lambda: self._write_look_values(
+                {name: NO_POP_IN_CVARS[name] for name in no_pop_in if name in NO_POP_IN_CVARS}))
+        if getattr(self, "_classic_map_no_snow", False):
+            _run(lambda: self._apply_seasonal_snow_disabled(best_effort=True))
+        ae_lock = getattr(self, "_ae_lock_restore", None)
+        if ae_lock:
+            _run(lambda: self._write_look_values(
+                {name: EXPOSURE_LOCK_CVARS[name] for name in ae_lock if name in EXPOSURE_LOCK_CVARS}))
+        if getattr(self, "_exposure_pin_restore", None) and getattr(self, "_exposure_pin_value", 0.0) > 0.0:
+            _run(lambda: self._write_look_values({EXPOSURE_PIN_CVAR: self._exposure_pin_value}))
+        if getattr(self, "_particles_hidden_restore", None):
+            _run(lambda: self._write_look_values({DRAW_PARTICLES_CVAR: 0}))
+        healthbar_restore = getattr(self, "_healthbar_restore", None)
+        if getattr(self, "_healthbars_hidden", False) and healthbar_restore:
+            _run(lambda: self._write_look_values({name: 0 for name in healthbar_restore}))
+        if getattr(self, "_glow_disabled", False):
+            _run(self._apply_citadel_glow)
+        debug_view = getattr(self, "_debug_view", None)
+        if debug_view is not None and debug_view.current != DEBUG_VIEW_DEFAULT:
+            _run(lambda: self._reapply_debug_view(include_heavy=include_heavy))
 
     def _apply_seasonal_snow_disabled(self, *, best_effort=False):
         from . import seasonal_map
@@ -7720,10 +7770,33 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 pass
         self._native_active = self._native_manual = False
         if callable(getattr(self, "_fast_active", None)) and self._fast_active():
+            fast = getattr(self, "_fast", None)
+            if fast is not None and callable(getattr(fast, "pause", None)):
+                try:
+                    fast.pause()
+                except Exception:  # noqa: BLE001 - still close the stream below
+                    pass
             try:
                 self._close_fast_replay()
             except Exception:  # noqa: BLE001 - continue cleanly into stage map load
                 pass
+        # Flush replay-only UI/session journals before _stage_map switches
+        # _restore_game_ui_settings() into Stage mode's no-op override.
+        if getattr(self, "_game_ui_restore", None) or getattr(self, "_game_hero_restore", None) is not None:
+            restore_ui = getattr(self, "_restore_game_ui_settings", None)
+            if callable(restore_ui):
+                try:
+                    restore_ui()
+                except Exception:  # noqa: BLE001 - map reload supersedes replay HUD
+                    pass
+        for journal_name in ("_game_ui_restore", "_playback_restore", "_replay_hud_restore", "_restore"):
+            journal = getattr(self, journal_name, None)
+            if isinstance(journal, dict):
+                journal.clear()
+        self._game_hero_restore = None
+        self._participant_follow = None
+        self._classic_f9_handoff = False
+        self._fast_handoff = None
         try:
             self._request("demo_stop", timeout=4.0, allow_error=True)
             self._request("sv_cheats 1", timeout=4.0, allow_error=True)
@@ -7732,8 +7805,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._demo = None
         self._stage_map = resolved_map
         self._enter_stage_map(bridge, cancel_event)
-        if self._classic_map_no_snow:
-            self._apply_seasonal_snow_disabled(best_effort=True)
+        self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
         self._publish_stage_weather_map(bridge)
         self._native_active = self._native_manual = False
         self._game_ui_visible = True
