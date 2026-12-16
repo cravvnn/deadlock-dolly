@@ -161,7 +161,7 @@ class F9AndServerReloadHardeningTests(ControllerFixture, unittest.TestCase):
         c = self.controller
         c.handoff_to_native_f9()
         self.flights.clear()
-        c._session.native.editor_status = lambda: {"owner": "panel"}
+        c._session.native.editor_status = lambda: {"input_mode": "panel"}
         c.return_to_fast_stream()
         self.assertEqual(self.flights, ["panel"])
 

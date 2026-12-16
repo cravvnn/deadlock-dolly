@@ -399,7 +399,9 @@ class FastReplayMixin:
             editor_status_fn = getattr(bridge, "editor_status", None)
             if callable(editor_status_fn):
                 try:
-                    if (editor_status_fn() or {}).get("owner") == "panel":
+                    ed_status = editor_status_fn() or {}
+                    current_mode = ed_status.get("input_mode") or ed_status.get("owner")
+                    if current_mode == "panel":
                         return_owner = "panel"
                 except Exception:  # noqa: BLE001 - fall back to flight owner
                     pass

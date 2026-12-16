@@ -1936,9 +1936,12 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     if (!command)
         lens_pinned = false;
     // A Stage camera command names "stage:<map>" instead of a .dem. Before the
-    // first command, the editor's Stage bit decides how readiness is judged.
-    const bool stage_command = command && stage::is_name(command->wire.demo_name);
-    const bool stage_session = command ? stage_command : editor_stage_mode();
+    // first command, or while only a Release command sits in gCommand (such as
+    // after an in-place Replay -> Stage transition), the editor's Stage bit
+    // decides how readiness is judged.
+    const bool active_command = command && command->wire.mode != std::uint32_t(Mode::Release);
+    const bool stage_command = active_command && stage::is_name(command->wire.demo_name);
+    const bool stage_session = active_command ? stage_command : editor_stage_mode();
     Status status{};
     status.frame_count = ++frames;
     status.hook_calls = gHookCalls.load();
