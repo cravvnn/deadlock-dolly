@@ -1,0 +1,42 @@
+[
+  {
+    "name": "M1: omitting pause before closing server deadlocks ring detach",
+    "replace": [
+      [
+        "PauseStreamBeforeClose ==\n    /\\ pc = \"to_f9_pause\"\n    /\\ gamePaused' = TRUE",
+        "PauseStreamBeforeClose ==\n    /\\ pc = \"to_f9_pause\"\n    /\\ gamePaused' = FALSE"
+      ]
+    ],
+    "expect": "HandoffSettles"
+  },
+  {
+    "name": "M2: reading stale owner key loses panel mode on Fast Stream return",
+    "replace": [
+      [
+        "SnapshotEditorMode ==\n    /\\ pc = \"to_stream_snap\"\n    /\\ savedOwner' = inputMode",
+        "SnapshotEditorMode ==\n    /\\ pc = \"to_stream_snap\"\n    /\\ savedOwner' = \"flight\""
+      ]
+    ],
+    "expect": "PanelOwnerPreserved"
+  },
+  {
+    "name": "M3: failed attach leaks unattached DollyReplayServer process",
+    "replace": [
+      [
+        "AttachGen2Fail ==\n    /\\ pc = \"to_stream_attach\"\n    /\\ server = \"running\"\n    /\\ server' = \"none\"\n    /\\ serverRingHeld' = FALSE",
+        "AttachGen2Fail ==\n    /\\ pc = \"to_stream_attach\"\n    /\\ server = \"running\"\n    /\\ server' = \"running\"\n    /\\ serverRingHeld' = TRUE"
+      ]
+    ],
+    "expect": "NoLeakedUnattachedServer"
+  },
+  {
+    "name": "M4: classic fallback forgets classicF9 flag",
+    "replace": [
+      [
+        "CompleteClassicFallback ==\n    /\\ pc = \"to_stream_fallback\"\n    /\\ classicF9' = TRUE",
+        "CompleteClassicFallback ==\n    /\\ pc = \"to_stream_fallback\"\n    /\\ classicF9' = FALSE"
+      ]
+    ],
+    "expect": "ClassicF9PreservedOnFailure"
+  }
+]

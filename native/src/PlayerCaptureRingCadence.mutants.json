@@ -1,0 +1,42 @@
+[
+  {
+    "name": "M1: publishing complete on short capture ignores written = Cap",
+    "replace": [
+      [
+        "    /\\ terminal' = IF (~stall /\\ ~cadenceLost /\\ ~writerErr /\\ written = Cap /\\ sealed = Cap)",
+        "    /\\ terminal' = IF (~stall /\\ ~cadenceLost /\\ ~writerErr)"
+      ]
+    ],
+    "expect": "CompleteRequiresExactCap"
+  },
+  {
+    "name": "M2: sealing without advancing livePhase violates monotonic replay phase",
+    "replace": [
+      [
+        "PresentSealOk ==\n    /\\ presentPc = \"sealing\"\n    /\\ livePhase > lastPhase\n    /\\ slots' = [slots EXCEPT ![colorIndex] = \"sealed_gpu\"]\n    /\\ sealed' = sealed + 1\n    /\\ lastPhase' = livePhase\n    /\\ livePhase' = IF livePhase < MaxPhase THEN livePhase + 1 ELSE livePhase",
+        "PresentSealOk ==\n    /\\ presentPc = \"sealing\"\n    /\\ livePhase > lastPhase\n    /\\ slots' = [slots EXCEPT ![colorIndex] = \"sealed_gpu\"]\n    /\\ sealed' = sealed + 1\n    /\\ lastPhase' = lastPhase\n    /\\ livePhase' = livePhase"
+      ]
+    ],
+    "expect": "StrictMonotonicSealedPhase"
+  },
+  {
+    "name": "M3: Present wait loop ignoring stall and stopFile deadlocks on writer error",
+    "replace": [
+      [
+        "PresentExitWait ==\n    /\\ presentPc = \"waiting_slot\"\n    /\\ (slots[colorIndex] = \"free\" \\/ stall \\/ draining \\/ watchdogExpired)",
+        "PresentExitWait ==\n    /\\ presentPc = \"waiting_slot\"\n    /\\ FALSE"
+      ]
+    ],
+    "expect": "NoPresentWaitDeadlock"
+  },
+  {
+    "name": "M4: sealing onto busy slot without waiting overwrites in-flight frame",
+    "replace": [
+      [
+        "PresentEnterSeal ==\n    /\\ terminal = \"none\" /\\ presentPc = \"idle\" /\\ ~stall\n    /\\ sealed < Cap\n    /\\ slots[colorIndex] = \"prepared\"",
+        "PresentEnterSeal ==\n    /\\ terminal = \"none\" /\\ presentPc = \"idle\" /\\ ~stall\n    /\\ sealed < Cap\n    /\\ slots[colorIndex] \\in SlotStates"
+      ]
+    ],
+    "expect": "NoBusySlotOverwrite"
+  }
+]

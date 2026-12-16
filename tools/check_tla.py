@@ -98,6 +98,7 @@ def check(root=ROOT):
         root / "native" / "src" / "CameraOnlyCapture.cfg",
         root / "native" / "src" / "BridgeCommandAdmission.cfg",
         root / "native" / "src" / "PickerGizmoSession.cfg",
+        root / "native" / "src" / "PlayerCaptureRingCadence.cfg",
     ]
     jobs = int(os.environ.get("DOLLY_TLA_JOBS", os.environ.get("DOLLY_TEST_JOBS", "1")))
     if not 1 <= jobs <= 32:
@@ -156,6 +157,7 @@ REQUIRED.add("ConsoleReconnect.cfg")
 REQUIRED.update({"CameraSessionModes.cfg", "CameraSessionModes-success.cfg"})
 REQUIRED.add("GameinfoTransaction.cfg")
 REQUIRED.update({"UpdateRollback-fileToDir.cfg", "UpdateRollback-dirToFile.cfg", "CloseFlow.cfg", "GameinfoCleaners.cfg", "LaunchRecovery.cfg", "DialogRule.cfg", "GameinfoTransaction-api.cfg"})
+REQUIRED.update({"FastReplayHandoff.cfg", "ReplayToStageTransition.cfg", "MultiLayerMatteRecovery.cfg", "PlayerCaptureRingCadence.cfg"})
 
 
 REQUIRED.update({'LayerAdmission.cfg', 'ScratchCreate.cfg', 'UpdateStart.cfg', 'HistoryShare.cfg', 'ReaderStart.cfg', 'ReshadeResult.cfg'})

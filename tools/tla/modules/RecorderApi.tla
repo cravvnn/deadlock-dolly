@@ -1,6 +1,6 @@
 ---- MODULE RecorderApi ----
 \* Caller-visible recording outcome: the native recorder's terminal state
-\* (dolly_video_win.cpp state store, read by VideoExport/crav_capture) and
+\* (dolly_video_win.cpp state store, read by VideoExport) and
 \* whether the final artifact (MP4/trace plus sidecars) was kept on disk.
 \* Shared module because its refinements and callers live in different
 \* directories: CameraOnlyCapture (native/src) refines it; DollyRoot (dolly)
