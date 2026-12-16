@@ -754,6 +754,7 @@ public:
     double anim_scrub_time() const noexcept { return anim_.scrub_time; }
     bool anim_replay_sync() const noexcept { return anim_.replay_sync; }
     void set_anim_replay_sync(bool on) noexcept { anim_.replay_sync = on; }
+    bool anim_replay_sync_playing() const noexcept { return anim_.replay_sync_playing; }
     ImVec4 anim_replay_sync_rect() const noexcept { return anim_.replay_sync_rect; }
     bool anim_replay_scrub_settling() const noexcept;
     int anim_drag() const noexcept { return anim_.drag; }
@@ -1350,9 +1351,12 @@ private:
         bool wave_hi_res = false;     // the waveform drew DLYWAV01 bins
         int loop_hover = 0;           // the ruler's loop handle under the pointer
         ImVec4 marker_menu_rects[3]{};  // Jump, Rename, Delete (screen px)
-        // Replay frame sync on Anim scrub (Replay mode only): defaults on so
-        // scrubbing Anim shows the matching replay tick.
+        // Replay frame sync on Anim scrub & Play (Replay mode only): defaults on
+        // so Play and scrubbing in Anim drive the matching game replay frame.
         bool replay_sync = true;
+        bool replay_sync_playing = false;
+        bool replay_sync_saw_running = false;
+        double replay_sync_prev_time = 0.0;
         std::int64_t last_replay_scrub_tick = -1;
         double last_replay_scrub_sent = 0.0;
         double replay_scrub_settle_until = 0.0;

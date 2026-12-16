@@ -504,6 +504,12 @@ void OverlayPanel::set_dock_mode(unsigned mode) noexcept {
     }
     cancel_position_graph();
     if (was_anim && !anim_view_) {
+        if (anim_.replay_sync_playing) {
+            if (rail_design_)
+                rail_design_->send(EditorAction::PlayPause);
+            sr::set_anim_playing(false);
+            anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+        }
         cancel_anim_interaction();
         stop_anim_audio_sync();
     }
@@ -595,6 +601,7 @@ void OverlayPanel::stop_anim_audio_sync() noexcept {
 }
 
 void OverlayPanel::stop_anim_transport() noexcept {
+    anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
     cancel_anim_interaction();
     sr::clear_anim_overrides();
     stop_anim_audio_sync();
@@ -606,7 +613,8 @@ float OverlayPanel::anim_dock_height() const noexcept {
 
 bool OverlayPanel::anim_replay_scrub_settling() const noexcept {
     return !stage_ui_ && anim_view_ && anim_.replay_sync &&
-           (anim_.drag == DragScrub || ImGui::GetTime() < anim_.replay_scrub_settle_until);
+           (anim_.drag == DragScrub || anim_.replay_sync_playing ||
+            ImGui::GetTime() < anim_.replay_scrub_settle_until);
 }
 
 void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
@@ -773,7 +781,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const auto replay_ws = stage_ui_ ? nullptr : editor_demo_workspace_snapshot();
     const bool replay_fast = replay_ws && replay_ws->available() && replay_ws->seamless();
     const bool replay_scrub_settling =
-        !stage_ui_ && anim_.replay_sync && ImGui::GetTime() < anim_.replay_scrub_settle_until;
+        !stage_ui_ && anim_.replay_sync &&
+        (anim_.replay_sync_playing || ImGui::GetTime() < anim_.replay_scrub_settle_until);
     if (state.paused && anim_.drag != DragScrub && !replay_scrub_settling)
         anim_.last_replay_scrub_tick = -1;
     // Stage Collab: while the Anim clock mirrors the followed peer's timeline
@@ -1086,22 +1095,67 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     dl->AddRectFilled(screen(kToolbarDividerX, 22), screen(kToolbarDividerX + 1, 42),
                       t::U32(t::border_default));
     {
-        const bool playing = clock.playing;
-        // Play / Pause, shared by the button and Space. Pause commits the
-        // playhead where it stopped; Play at the end of a timeline that does
-        // not loop starts again from 0.00 s (the runtime rewinds before its
-        // next step, and the editor's playhead follows).
+        // Keep synced Replay playback in lockstep with Anim Play: detect
+        // external pause, auto-pause at play_end when Loop is off, and seek
+        // the replay back to eff_loop_in when Loop wraps.
+        if (anim_.replay_sync_playing) {
+            if (!state.paused)
+                anim_.replay_sync_saw_running = true;
+            const bool external_pause = anim_.replay_sync_saw_running && state.paused;
+            const bool abort_sync =
+                stage_ui_ || !anim_.replay_sync || !have_replay_info || !state.ready ||
+                state.busy || state.playing || state.attach_preview || collab_tl_.mirroring ||
+                editor_recording_locks_cameras(editor_recording_status().state);
+            const bool hit_end =
+                !loop && anim_.replay_sync_saw_running && clock.time >= play_end - 1e-3 &&
+                anim_.replay_sync_prev_time < play_end - 1e-3;
+            if (external_pause || abort_sync || hit_end) {
+                sr::set_anim_playing(false);
+                anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+                if (!external_pause && !state.paused && !stage_ui_ && state.ready && !state.busy &&
+                    !state.playing)
+                    d.send(EditorAction::PlayPause);
+                send_playhead(clock.time, -1.0, false);
+            } else if (loop && anim_.replay_sync_saw_running &&
+                       clock.time < anim_.replay_sync_prev_time - 0.05) {
+                sync_replay_at(eff_loop_in, false);
+            }
+            anim_.replay_sync_prev_time = clock.time;
+        }
+        const bool playing = clock.playing || anim_.replay_sync_playing;
+        // Play / Pause, shared by the button and Space. In Replay mode with
+        // Sync on, Play seeks to the matching tick (if needed) and resumes
+        // the game replay so characters, cameras and Anim tracks move together;
+        // Pause stops both and commits the playhead where they stopped.
         auto toggle_anim_play = [&] {
             if (playing) {
                 sr::set_anim_playing(false);
-                send_playhead(clock.time);
+                if (anim_.replay_sync_playing) {
+                    anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+                    d.send(EditorAction::PlayPause);
+                    send_playhead(clock.time, -1.0, false);
+                } else {
+                    send_playhead(clock.time);
+                }
                 return;
             }
+            double start_t = now;
             if (loop && anim_.loop_range_custom) {
-                if (now < eff_loop_in - 1e-3 || now >= eff_loop_out - 1e-3)
+                if (now < eff_loop_in - 1e-3 || now >= eff_loop_out - 1e-3) {
+                    start_t = eff_loop_in;
                     send_playhead(eff_loop_in, -1.0, false);
+                }
             } else if (now >= play_end - 1e-3) {
+                start_t = 0.0;
                 send_playhead(0.0, -1.0, false);
+            }
+            if (!stage_ui_ && anim_.replay_sync && have_replay_info) {
+                sync_replay_at(start_t, false);
+                if (state.paused)
+                    d.send(EditorAction::PlayPause);
+                anim_.replay_sync_playing = true;
+                anim_.replay_sync_saw_running = !state.paused;
+                anim_.replay_sync_prev_time = start_t;
             }
             sr::set_anim_playing(true);
         };
@@ -1109,7 +1163,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         if (k::Button(playing ? "Pause###anim-play" : "Play###anim-play", kPlayW,
                       playing ? k::Btn::Primary : k::Btn::Secondary, !transport || !editable))
             toggle_anim_play();
-        k::ItemTooltip("Play / Pause animation timeline (Space).");
+        k::ItemTooltip(!stage_ui_ && anim_.replay_sync && have_replay_info
+                           ? "Play / Pause animation timeline and replay in sync (Space)."
+                           : "Play / Pause animation timeline (Space).");
         anim_.rects[1] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
         // Space plays and pauses while the Anim dock is open, never while
@@ -2890,6 +2946,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                    (in_ruler || (in_drawer && !drawer_clip_hit) || in_marker_strip)) {
             // The ruler (and the open audio drawer under it) scrubs the
             // playhead everywhere outside the loop handles.
+            if (anim_.replay_sync_playing) {
+                sr::set_anim_playing(false);
+                anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+                if (!state.paused)
+                    d.send(EditorAction::PlayPause);
+            }
             anim_.drag = DragScrub;
             anim_.scrub_time = scrub_at(mouse.x);
             sr::set_anim_scrub(anim_.scrub_time);
@@ -2901,6 +2963,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             // moves the playhead (Camera lane still scrubs directly).
             if (lane_hit->kind == LaneCamera) {
                 clear_sel();
+                if (anim_.replay_sync_playing) {
+                    sr::set_anim_playing(false);
+                    anim_.replay_sync_playing = anim_.replay_sync_saw_running = false;
+                    if (!state.paused)
+                        d.send(EditorAction::PlayPause);
+                }
                 anim_.drag = DragScrub;
                 anim_.scrub_time = scrub_at(mouse.x);
                 sr::set_anim_scrub(anim_.scrub_time);
@@ -7784,10 +7852,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                          t::U32(on ? t::text_primary : t::text_muted));
             if (sync_hot && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
                 k::ShowTooltip(
-                    on ? "Replay sync on: scrubbing Anim seeks the game replay to start tick + "
-                         "time (click to decouple). Right-click ruler for Clip In/Out."
-                       : "Replay sync off: scrubbing Anim only previews Stage objects & cameras "
-                         "(click to sync the game replay frame).");
+                    on ? "Replay sync on: Play and scrubbing in Anim drive the game replay "
+                         "(click to decouple). Right-click ruler for Clip In/Out."
+                       : "Replay sync off: Play and scrubbing in Anim only preview Stage objects "
+                         "& cameras (click to sync the game replay).");
             }
         }
     }
@@ -8328,7 +8396,8 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     const auto replay_ws = stage_ui_ ? nullptr : editor_demo_workspace_snapshot();
     const bool replay_fast = replay_ws && replay_ws->available() && replay_ws->seamless();
     const bool replay_scrub_settling =
-        !stage_ui_ && anim_.replay_sync && ImGui::GetTime() < anim_.replay_scrub_settle_until;
+        !stage_ui_ && anim_.replay_sync &&
+        (anim_.replay_sync_playing || ImGui::GetTime() < anim_.replay_scrub_settle_until);
     if (state.paused && anim_.drag != DragScrub && !replay_scrub_settling)
         anim_.last_replay_scrub_tick = -1;
     // Stage Collab: while the Anim clock mirrors the followed peer's timeline

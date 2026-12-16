@@ -1714,8 +1714,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return configured() && !gReShadeDeferred.load() &&
                reshade_request_overlay(!reshade_overlay_open());
     // Shot playback, Stop, Flight and explicit camera jumps take the camera
-    // from the Anim lock.
-    if (action == EditorAction::Stop || action == EditorAction::PlayPause ||
+    // from the Anim lock. (PlayPause preserves the lock so Anim's synced Play
+    // keeps Cam A live; overlay_win drops the lock if the replay runs outside
+    // Anim Replay Sync.)
+    if (action == EditorAction::Stop ||
         action == EditorAction::Flight || action == EditorAction::SelectView ||
         action == EditorAction::ViewCamera || action == EditorAction::PreviousView ||
         action == EditorAction::NextView || action == EditorAction::SceneSandboxFocusCamera)
