@@ -7804,9 +7804,39 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._fast_handoff = None
             try:
                 self._request("demo_stop", timeout=4.0, allow_error=True)
+                self._request("disconnect", timeout=6.0, allow_error=True)
                 self._request("sv_cheats 1", timeout=4.0, allow_error=True)
             except Exception:  # noqa: BLE001 - best-effort stop before map load
                 pass
+            # disconnect unwinds a running replay back to the Hideout asynchronously;
+            # wait until demo_info confirms playback is no longer active so
+            # dl_hideout (which skips `map`) and _require_stage never race teardown.
+            stop_started = time.monotonic()
+            stop_deadline = stop_started + 15.0
+            retried_stop = False
+            while time.monotonic() < stop_deadline:
+                if not self._alive():
+                    raise RuntimeError("Deadlock closed while switching from Replay to Stage.")
+                try:
+                    info_out = self._request("demo_info", timeout=3.0, allow_error=True)
+                except Exception:  # noqa: BLE001 - console can pause briefly during disconnect
+                    time.sleep(0.25)
+                    continue
+                if not isinstance(info_out, str):
+                    break
+                try:
+                    parsed_info = parse_demo_info(info_out)
+                except ValueError:
+                    parsed_info = {"playing": None}
+                if parsed_info.get("playing") is not True:
+                    break
+                if not retried_stop and time.monotonic() - stop_started >= 1.5:
+                    retried_stop = True
+                    try:
+                        self._request("disconnect", timeout=4.0, allow_error=True)
+                    except Exception:  # noqa: BLE001 - best-effort retry
+                        pass
+                time.sleep(0.25)
             self._demo = None
             self._stage_map = resolved_map
             self._enter_stage_map(bridge, cancel_event)

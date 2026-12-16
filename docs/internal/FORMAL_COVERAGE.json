@@ -1261,7 +1261,7 @@
     },
     {
       "path": "dolly/controller.py",
-      "sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e",
+      "sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -19470,7 +19470,7 @@
       "instances": [
         "ArchiveCreateApi"
       ],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/AtomicCopy.tla": {
       "path": "dolly/update_worker.py",
@@ -19556,7 +19556,7 @@
         "dolly/CameraSessionJoin-success.cfg",
         "dolly/CameraSessionJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/CameraSessionModes.tla": {
       "path": "dolly/controller.py",
@@ -19568,7 +19568,7 @@
       "instances": [
         "CameraRetirementApi"
       ],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/CaptureRestoreJoin.tla": {
       "path": "dolly/video_export.py",
@@ -19651,7 +19651,7 @@
       "instances": [
         "ConsoleReconnectApi"
       ],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/ConsoleStart.tla": {
       "path": "dolly/console.py",
@@ -19699,7 +19699,7 @@
         "dolly/DollyRoot-success.cfg",
         "dolly/DollyRoot.cfg"
       ],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/EditorEventQueue.tla": {
       "path": "dolly/editor_session.py",
@@ -19751,7 +19751,7 @@
         "dolly/FollowSelection.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/GameExitClose.tla": {
       "path": "dolly/native_bridge.py",
@@ -19843,7 +19843,7 @@
         "dolly/HudOwnership.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -19939,7 +19939,7 @@
         "dolly/PlaybackIdentity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/PlaybackStart.tla": {
       "path": "dolly/controller.py",
@@ -19950,7 +19950,7 @@
       "instances": [
         "PlaybackStartApi"
       ],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/PlayerFailure.tla": {
       "path": "dolly/video_export.py",
@@ -19998,7 +19998,7 @@
       "configs": [
         "dolly/PreparedShot.cfg"
       ],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/PresetPublish.tla": {
       "path": "dolly/reshade_setup.py",
@@ -20142,7 +20142,7 @@
         "dolly/SceneOpacity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/ScratchCompletion.tla": {
       "path": "dolly/player_layer.py",
@@ -20516,7 +20516,7 @@
         "dolly/ReplayToStageTransition.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "79438c4258c75cf8ef6f01fe40d31e6250e2128f30fbe778282b2fc92c55e33e"
+      "owner_utf8_lf_sha256": "e6b86b0ec8fe82c6af0932661ca6928e4ba9e592eb5acdee23b1f2a244327456"
     },
     "dolly/MultiLayerMatteRecovery.tla": {
       "path": "dolly/layer_modes.py",
