@@ -250,8 +250,12 @@ struct ShotRange {
 // Full-range SDR RGB to limited-range BT.709 NV12. Both rows and chroma
 // samples stay top-down. RGB bytes are read explicitly; alpha is ignored.
 // Width and height must be positive/even and both buffers suitably sized.
-inline void rgb_to_nv12(const std::uint8_t* source, std::size_t stride, std::uint8_t* destination,
-                        std::uint32_t width, std::uint32_t height, bool rgba) noexcept {
+template <bool Rgba>
+inline void rgb_to_nv12_impl(const std::uint8_t* source, std::size_t stride,
+                             std::uint8_t* destination, std::uint32_t width,
+                             std::uint32_t height) noexcept {
+    constexpr unsigned kR = Rgba ? 0u : 2u;
+    constexpr unsigned kB = Rgba ? 2u : 0u;
     auto* chroma = destination + std::size_t(width) * height;
     const auto byte = [](int value, int low, int high) {
         return std::uint8_t(std::max(low, std::min(high, value)));
@@ -260,26 +264,39 @@ inline void rgb_to_nv12(const std::uint8_t* source, std::size_t stride, std::uin
         return value >= 0 ? (value + 131072) / 262144 : -((-value + 131072) / 262144);
     };
     for (std::uint32_t y = 0; y < height; y += 2) {
+        const auto* row0 = source + std::size_t(y) * stride;
+        const auto* row1 = row0 + stride;
+        auto* dst0 = destination + std::size_t(y) * width;
+        auto* dst1 = dst0 + width;
+        auto* uv = chroma + std::size_t(y / 2) * width;
         for (std::uint32_t x = 0; x < width; x += 2) {
-            int red = 0, green = 0, blue = 0;
-            for (unsigned dy = 0; dy < 2; ++dy) {
-                const auto* row = source + std::size_t(y + dy) * stride;
-                for (unsigned dx = 0; dx < 2; ++dx) {
-                    const auto* pixel = row + std::size_t(x + dx) * 4;
-                    const int r = pixel[rgba ? 0 : 2], g = pixel[1], b = pixel[rgba ? 2 : 0];
-                    red += r;
-                    green += g;
-                    blue += b;
-                    destination[std::size_t(y + dy) * width + x + dx] =
-                        byte(16 + (11966 * r + 40254 * g + 4064 * b + 32768) / 65536, 16, 235);
-                }
-            }
+            const auto* p00 = row0 + std::size_t(x) * 4;
+            const auto* p01 = p00 + 4;
+            const auto* p10 = row1 + std::size_t(x) * 4;
+            const auto* p11 = p10 + 4;
+            const int r00 = p00[kR], g00 = p00[1], b00 = p00[kB];
+            const int r01 = p01[kR], g01 = p01[1], b01 = p01[kB];
+            const int r10 = p10[kR], g10 = p10[1], b10 = p10[kB];
+            const int r11 = p11[kR], g11 = p11[1], b11 = p11[kB];
+            dst0[x] = byte(16 + (11966 * r00 + 40254 * g00 + 4064 * b00 + 32768) / 65536, 16, 235);
+            dst0[x + 1] = byte(16 + (11966 * r01 + 40254 * g01 + 4064 * b01 + 32768) / 65536, 16, 235);
+            dst1[x] = byte(16 + (11966 * r10 + 40254 * g10 + 4064 * b10 + 32768) / 65536, 16, 235);
+            dst1[x + 1] = byte(16 + (11966 * r11 + 40254 * g11 + 4064 * b11 + 32768) / 65536, 16, 235);
+            const int red = r00 + r01 + r10 + r11;
+            const int green = g00 + g01 + g10 + g11;
+            const int blue = b00 + b01 + b10 + b11;
             // Average the complete 2x2 block before chroma quantization.
-            chroma[std::size_t(y / 2) * width + x] =
-                byte(128 + rounded(-6596 * red - 22189 * green + 28784 * blue), 16, 240);
-            chroma[std::size_t(y / 2) * width + x + 1] =
-                byte(128 + rounded(28784 * red - 26145 * green - 2639 * blue), 16, 240);
+            uv[x] = byte(128 + rounded(-6596 * red - 22189 * green + 28784 * blue), 16, 240);
+            uv[x + 1] = byte(128 + rounded(28784 * red - 26145 * green - 2639 * blue), 16, 240);
         }
     }
+}
+
+inline void rgb_to_nv12(const std::uint8_t* source, std::size_t stride, std::uint8_t* destination,
+                        std::uint32_t width, std::uint32_t height, bool rgba) noexcept {
+    if (rgba)
+        rgb_to_nv12_impl<true>(source, stride, destination, width, height);
+    else
+        rgb_to_nv12_impl<false>(source, stride, destination, width, height);
 }
 }

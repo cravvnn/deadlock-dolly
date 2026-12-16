@@ -334,6 +334,17 @@ void remember_capture_rate(const Session& s) noexcept {
         learned_rates[estimate::rate_kind(s.depth_enabled, s.depth_exr)].store(
             rate * double(s.shutter.sub_steps), std::memory_order_relaxed);
 }
+void notify_one_locked(Session& s) noexcept {
+    { std::lock_guard<std::mutex> lock(s.wait_mutex); }
+    s.wake.notify_one();
+}
+void notify_all_locked(Session& s) noexcept {
+    { std::lock_guard<std::mutex> lock(s.wait_mutex); }
+    s.wake.notify_all();
+}
+void set_state(Session& s, State next) noexcept {
+    s.state.store(next, std::memory_order_release);
+}
 void request_stop(Session& s, bool cancel) noexcept {
     if (cancel) {
         s.cancel.store(true, std::memory_order_release);
@@ -342,7 +353,7 @@ void request_stop(Session& s, bool cancel) noexcept {
     std::uint64_t unset = 0;
     s.stop_qpc.compare_exchange_strong(unset, now_qpc());
     s.stopping.store(true, std::memory_order_release);
-    s.wake.notify_one();
+    notify_one_locked(s);
 }
 void apply_deferred_stop(Session& s) noexcept {
     const auto request = deferred_stop.exchange(0, std::memory_order_acq_rel);
@@ -782,7 +793,7 @@ HRESULT consume_frame(MediaApi& api, Session& s, IMFSinkWriter* writer, DWORD st
     const auto pts = frame.pts;
     const auto stamp = frame.stamp;
     s.consumed.store(read + 1, std::memory_order_release);
-    s.wake.notify_all();
+    notify_all_locked(s);
     if (SUCCEEDED(hr) && previous.p)
         hr = write_sample(s, writer, stream, previous.p, previous_pts, pts, previous_stamp);
     if (FAILED(hr))
@@ -1164,7 +1175,9 @@ bool spawn_encoder(Session& s, Child& child, const std::wstring& command,
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
     HANDLE read_end = nullptr, write_end = nullptr;
-    if (!CreatePipe(&read_end, &write_end, &sa, 0)) {
+    constexpr DWORD kEncoderPipeBytes = 16u * 1024u * 1024u;
+    if (!CreatePipe(&read_end, &write_end, &sa, kEncoderPipeBytes) &&
+        !CreatePipe(&read_end, &write_end, &sa, 0)) {
         error = L"Could not create the FFmpeg input pipe.";
         return false;
     }
@@ -1269,8 +1282,10 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
         const auto deadline = GetTickCount64() + 10000;
         while (!s->configured.load(std::memory_order_acquire) &&
                !s->stopping.load(std::memory_order_acquire)) {
-            std::unique_lock<std::mutex> lock(s->wait_mutex);
-            s->wake.wait_for(lock, std::chrono::milliseconds(20));
+            {
+                std::unique_lock<std::mutex> lock(s->wait_mutex);
+                s->wake.wait_for(lock, std::chrono::milliseconds(20));
+            }
             apply_deferred_stop(*s);
             if (GetTickCount64() > deadline)
                 fail(*s, HRESULT_FROM_WIN32(ERROR_TIMEOUT),
@@ -1298,7 +1313,7 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
                 for (auto& frame : s->cpu)
                     frame.pixels.resize(std::size_t(s->width) * s->height * 4);
                 if (SUCCEEDED(s->error.load())) {
-                    s->state.store(State::recording, std::memory_order_release);
+                    set_state(*s, State::recording);
                     s->ready.store(true, std::memory_order_release);
                 }
             }
@@ -1353,7 +1368,7 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             const auto stamp = frame.stamp;
             const HRESULT hr = write_frame(frame);
             s->consumed.store(read + 1, std::memory_order_release);
-            s->wake.notify_all();
+            notify_all_locked(*s);
             if (FAILED(hr)) {
                 // Cancellation ends FFmpeg to release a blocked write; the
                 // broken pipe that follows is not an encoder failure.
@@ -1378,7 +1393,7 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             apply_deferred_stop(*s);
             const bool stopping = s->stopping.load(std::memory_order_acquire);
             if (stopping && !stop_deadline) {
-                s->state.store(State::finalizing, std::memory_order_release);
+                set_state(*s, State::finalizing);
                 stop_deadline = GetTickCount64() + 250;
             }
             if (s->consumed.load(std::memory_order_relaxed) !=
@@ -1509,10 +1524,9 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
     }
     if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
         remember_capture_rate(*s);
-    s->state.store(FAILED(s->error.load())  ? State::failed
-                   : (cancelled || !created) ? State::cancelled
-                                             : State::completed,
-                   std::memory_order_release);
+    set_state(*s, FAILED(s->error.load())    ? State::failed
+                  : (cancelled || !created) ? State::cancelled
+                                            : State::completed);
     s->done.store(true, std::memory_order_release);
     clear_cached_plate(s.get());
 }
@@ -1522,12 +1536,14 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
 // See CameraOnlyCapture.tla; this publishes a raw camera trace.
 void finish_camera_only(std::shared_ptr<Session> s) noexcept {
     s->ready.store(true, std::memory_order_release);
-    s->state.store(State::recording, std::memory_order_release);
+    set_state(*s, State::recording);
     auto progress = s->written.load(std::memory_order_acquire);
     auto changed = GetTickCount64();
     while (!s->stopping.load(std::memory_order_acquire)) {
-        std::unique_lock<std::mutex> lock(s->wait_mutex);
-        s->wake.wait_for(lock, std::chrono::milliseconds(20));
+        {
+            std::unique_lock<std::mutex> lock(s->wait_mutex);
+            s->wake.wait_for(lock, std::chrono::milliseconds(20));
+        }
         apply_deferred_stop(*s);
         const auto count = s->written.load(std::memory_order_acquire);
         if (count != progress) {
@@ -1538,7 +1554,7 @@ void finish_camera_only(std::shared_ptr<Session> s) noexcept {
             fail(*s, HRESULT_FROM_WIN32(ERROR_TIMEOUT),
                  L"Camera-only capture made no progress for 10 seconds.");
     }
-    s->state.store(State::finalizing, std::memory_order_release);
+    set_state(*s, State::finalizing);
     quiesce_producers(*s);
     const bool cancelled = decide_cancel(*s);
     if (!cancelled && SUCCEEDED(s->error.load())) {
@@ -1548,12 +1564,12 @@ void finish_camera_only(std::shared_ptr<Session> s) noexcept {
         else if (!write_camera_sidecar(*s))
             fail(*s, E_FAIL, L"Camera-only trace could not be published without overwrite.");
     }
-    s->state.store(FAILED(s->error.load()) ? State::failed
-                   : cancelled ? State::cancelled : State::completed,
-                   std::memory_order_release);
+    set_state(*s, FAILED(s->error.load()) ? State::failed
+                  : cancelled             ? State::cancelled
+                                          : State::completed);
     s->done.store(true, std::memory_order_release);
     clear_cached_plate(s.get());
-    s->wake.notify_all();
+    notify_all_locked(*s);
 }
 void encode(std::shared_ptr<Session> s) noexcept {
     if (s->camera_only) {
@@ -1576,8 +1592,10 @@ void encode(std::shared_ptr<Session> s) noexcept {
         const auto deadline = GetTickCount64() + 10000;
         while (!s->configured.load(std::memory_order_acquire) &&
                !s->stopping.load(std::memory_order_acquire)) {
-            std::unique_lock<std::mutex> lock(s->wait_mutex);
-            s->wake.wait_for(lock, std::chrono::milliseconds(20));
+            {
+                std::unique_lock<std::mutex> lock(s->wait_mutex);
+                s->wake.wait_for(lock, std::chrono::milliseconds(20));
+            }
             apply_deferred_stop(*s);
             if (GetTickCount64() > deadline)
                 fail(*s, HRESULT_FROM_WIN32(ERROR_TIMEOUT),
@@ -1613,7 +1631,7 @@ void encode(std::shared_ptr<Session> s) noexcept {
                 for (auto& frame : s->cpu)
                     frame.pixels.resize(std::size_t(s->width) * s->height * 4);
                 if (SUCCEEDED(s->error.load())) {
-                    s->state.store(State::recording, std::memory_order_release);
+                    set_state(*s, State::recording);
                     s->ready.store(true, std::memory_order_release);
                 }
             }
@@ -1631,7 +1649,7 @@ void encode(std::shared_ptr<Session> s) noexcept {
             apply_deferred_stop(*s);
             const bool stopping = s->stopping.load(std::memory_order_acquire);
             if (stopping && !stop_deadline) {
-                s->state.store(State::finalizing, std::memory_order_release);
+                set_state(*s, State::finalizing);
                 stop_deadline = GetTickCount64() + 250;
             }
             const auto read = s->consumed.load(std::memory_order_relaxed);
@@ -1726,10 +1744,9 @@ void encode(std::shared_ptr<Session> s) noexcept {
     }
     if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
         remember_capture_rate(*s);
-    s->state.store(FAILED(s->error.load())  ? State::failed
-                   : (cancelled || !created) ? State::cancelled
-                                             : State::completed,
-                   std::memory_order_release);
+    set_state(*s, FAILED(s->error.load())    ? State::failed
+                  : (cancelled || !created) ? State::cancelled
+                                            : State::completed);
     s->done.store(true, std::memory_order_release);
     clear_cached_plate(s.get());
 }
@@ -1816,7 +1833,7 @@ bool initialize_resources(Session& s, IDXGISwapChain* swapchain, ID3D11Device* d
     s.height = desc.Height;
     s.rgba = rgba;
     s.configured.store(true, std::memory_order_release);
-    s.wake.notify_one();
+    notify_one_locked(s);
     return true;
 }
 }
@@ -1978,6 +1995,11 @@ void stop(bool cancel) noexcept {
     const unsigned wanted = cancel ? 2 : 1;
     while (request < wanted && !deferred_stop.compare_exchange_weak(request, wanted)) {
     }
+}
+State current_state() noexcept {
+    if (const auto owner = std::atomic_load(&cached_owner))
+        return owner->state.load(std::memory_order_acquire);
+    return State::idle;
 }
 Status status() noexcept {
     std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
@@ -2521,7 +2543,7 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
         s.written.store(count + 1, std::memory_order_release);
         if (count + 1 == s.max_frames)
             request_stop(s, false);
-        s.wake.notify_one();
+        notify_one_locked(s);
         return;
     }
     if (gpu.swapchain != swapchain || gpu.device != device || desc.Width != gpu.description.Width ||
@@ -2647,11 +2669,15 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
             fail(s, E_FAIL, L"DirectX 11 returned an invalid video row stride.");
             return;
         }
-        for (std::uint32_t row = 0; row < s.height; ++row)
-            std::memcpy(frame.pixels.data() + row * row_bytes,
-                        static_cast<const std::uint8_t*>(mapped.pData) +
-                            std::size_t(row) * mapped.RowPitch,
-                        row_bytes);
+        if (mapped.RowPitch == row_bytes) {
+            std::memcpy(frame.pixels.data(), mapped.pData, row_bytes * s.height);
+        } else {
+            for (std::uint32_t row = 0; row < s.height; ++row)
+                std::memcpy(frame.pixels.data() + row * row_bytes,
+                            static_cast<const std::uint8_t*>(mapped.pData) +
+                                std::size_t(row) * mapped.RowPitch,
+                            row_bytes);
+        }
         context->Unmap(slot.staging.p, 0);
         frame.pts = slot.pts;
         frame.stamp = slot.stamp;
@@ -2663,7 +2689,7 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
         s.capture_produced.fetch_add(1, std::memory_order_relaxed);
         ++gpu.drained;
         s.gpu_pending.store(gpu.submitted - gpu.drained, std::memory_order_release);
-        s.wake.notify_one();
+        notify_one_locked(s);
     }
     if (s.stopping.load(std::memory_order_acquire))
         return;

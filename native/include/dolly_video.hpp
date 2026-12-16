@@ -117,6 +117,9 @@ bool start(const Options& options) noexcept;
 bool start(const wchar_t* path, std::uint32_t fps, std::uint32_t bitrate) noexcept;
 void stop(bool cancel = false) noexcept;
 Status status() noexcept;
+// Lock-free snapshot of the recorder's current lifecycle state for per-frame
+// render/view callbacks that do not need dimensions, counts or error text.
+State current_state() noexcept;
 // Whether the active recording requested the paired depth master. Used by the
 // overlay to decide when live scene observation is armed.
 bool wants_depth() noexcept;

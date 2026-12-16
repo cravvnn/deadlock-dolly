@@ -300,13 +300,13 @@ bool write_exr(std::ostream& output, const Frame& frame, const float* pixels, st
         append(header, first_row + y * (row_bytes + 8), 8);
     output.write(header.data(), static_cast<std::streamsize>(header.size()));
     std::string row;
-    row.reserve(static_cast<std::size_t>(row_bytes + 8));
+    row.resize(static_cast<std::size_t>(row_bytes + 8));
+    static_assert(sizeof(float) == 4, "IEEE-754 32-bit float required for EXR scanlines");
     for (std::uint32_t y = 0; y < frame.height && output; ++y) {
-        row.clear();
-        append(row, y);
-        append(row, row_bytes);
-        for (std::uint32_t x = 0; x < frame.width; ++x)
-            floating(row, pixels[std::size_t(y) * frame.width + x]);
+        const std::uint32_t row_header[2] = {y, static_cast<std::uint32_t>(row_bytes)};
+        std::memcpy(row.data(), row_header, 8);
+        std::memcpy(row.data() + 8, pixels + std::size_t(y) * frame.width,
+                    static_cast<std::size_t>(row_bytes));
         output.write(row.data(), static_cast<std::streamsize>(row.size()));
     }
     return bool(output);

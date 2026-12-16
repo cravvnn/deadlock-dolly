@@ -23,7 +23,7 @@ constexpr double kDepthPreviewMax = video::kDepthUnitMax;
 // the entire write. A standard ofstream would reopen/truncate a reserved path.
 class FileBuffer final : public std::streambuf {
     HANDLE handle;
-    std::array<char, 65536> bytes{};
+    std::array<char, 262144> bytes{};
     std::uint64_t position = 0;
     bool flush() {
         const auto length = static_cast<DWORD>(pptr() - pbase());

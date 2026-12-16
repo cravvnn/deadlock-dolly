@@ -47,6 +47,7 @@ void stop(bool) noexcept {
     video_state.state = stop_leaves_finalizing && active ? State::finalizing : State::completed;
 }
 Status status() noexcept { return video_state; }
+State current_state() noexcept { return video_state.state; }
 }
 EditorSnapshot editor_snapshot() noexcept { return {}; }
 bool reshade_initialize_async(const wchar_t*, const wchar_t*) noexcept { return true; }

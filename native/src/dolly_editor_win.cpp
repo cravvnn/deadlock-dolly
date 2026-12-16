@@ -4261,11 +4261,26 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             state.dropped_events);
     for (unsigned i = 0; i < 7; ++i)
         status.applied_pose[i] = state.pose[i];
-    if (gEventLock.test_and_set(std::memory_order_acquire))
-        return;
-    status.last_event = gLastEvent;
-    std::memcpy(status.events, gEvents, sizeof(gEvents));
-    gEventLock.clear(std::memory_order_release);
+    static std::uint32_t cached_last_event = 0;
+    static EditorEvent cached_events[kEditorEventCount]{};
+    bool locked = false;
+    for (unsigned attempt = 0; attempt < 16; ++attempt) {
+        if (!gEventLock.test_and_set(std::memory_order_acquire)) {
+            locked = true;
+            break;
+        }
+        YieldProcessor();
+    }
+    if (locked) {
+        status.last_event = gLastEvent;
+        std::memcpy(status.events, gEvents, sizeof(gEvents));
+        gEventLock.clear(std::memory_order_release);
+        cached_last_event = status.last_event;
+        std::memcpy(cached_events, status.events, sizeof(cached_events));
+    } else {
+        status.last_event = cached_last_event;
+        std::memcpy(status.events, cached_events, sizeof(cached_events));
+    }
     publish_seqlocked(memory + kEditorStatusOffset, status);
 }
 } // namespace dolly

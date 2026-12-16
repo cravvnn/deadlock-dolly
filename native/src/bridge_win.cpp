@@ -2070,7 +2070,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                 command && command->wire.mode != std::uint32_t(Mode::Release);
             bool capture_active = false;
             if (editor_stage_mode() && !faulted && admitted && !lease_active) {
-                const auto recorder = video::status().state;
+                const auto recorder = video::current_state();
                 capture_active = player_capture::is_capture_active() ||
                                  recorder == video::State::starting ||
                                  recorder == video::State::recording;

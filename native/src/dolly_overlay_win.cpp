@@ -1298,7 +1298,7 @@ void render_overlay(IDXGISwapChain* chain) {
     // and the Kara overlay (drawers and guides are never graded or warped).
     if (!pip_skip_effects && post_fx_runtime::wants_render()) {
         const auto ed = editor_snapshot();
-        const auto recording = video::status().state;
+        const auto recording = video::current_state();
         // Warp moves pixels: while an export also records layers or depth, the
         // Color take stays unwarped so every layer lines up with it.
         const bool layered_export =
