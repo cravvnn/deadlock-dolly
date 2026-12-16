@@ -282,6 +282,11 @@ struct ImageAdmissionFailure {
     std::uint64_t epoch = 0, generation = 0, pinned_generation = 0;
 } firstImageFailure;
 ULONGLONG firstSeal = 0, lastSeal = 0;
+ULONGLONG lastGpuPollMs = 0;
+unsigned producerProbeCount = 0;
+unsigned drawProbeCount = 0;
+unsigned captureLogCount = 0;
+bool timelineStarted = false;
 // Kept for the life of the process: a static writer would join its worker
 // inside DLL detach. The explicit finish in tick() still closes the file.
 SequenceWriter* sequenceWriterInstance = nullptr;
@@ -618,17 +623,16 @@ std::optional<ProducerEntry> producer_lookup(std::uint64_t frame, std::uint64_t 
 // computes and whether it hits the live table, so a stream reorder is visible.
 void producer_probe(std::uint64_t frame, const Event* e) noexcept {
 
-    static unsigned count = 0;
-    if (count >= 8)
+    if (producerProbeCount >= 8)
         return;
-    ++count;
+    ++producerProbeCount;
     const auto producerSnapshot = producers.snapshot();
     const auto& producerTable = producerSnapshot.entries;
     const auto producerTableCount = producerSnapshot.count;
     try {
         std::ofstream f(directory + L"dolly_owner_producers.txt",
-                        count > 1 ? (std::ios::out | std::ios::app)
-                                  : (std::ios::out | std::ios::trunc));
+                        producerProbeCount > 1 ? (std::ios::out | std::ios::app)
+                                               : (std::ios::out | std::ios::trunc));
         if (!f)
             return;
         unsigned sameFrame = 0;
@@ -953,14 +957,24 @@ bool install(void* target) noexcept {
 }
 void status(const char* text) noexcept {
     try {
-        std::ofstream f(directory + L"dolly_owner_status.txt", std::ios::trunc);
+        const auto path = directory + L"dolly_owner_status.txt";
+        const auto tmp = path + L".tmp";
+        std::ofstream f(tmp, std::ios::trunc);
         f << text << '\n';
         if (!captureRequest.empty())
             f << "request " << captureRequest << '\n';
         if (sequenceV4 && !scratchHex.empty()) f << "scratch " << scratchHex << '\n';
+        f.close();
+        if (f)
+            MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
         if (scratchReady) {
-            std::ofstream retained(captureDirectory + L"capture-status.txt", std::ios::trunc);
+            const auto retainedPath = captureDirectory + L"capture-status.txt";
+            const auto retainedTmp = retainedPath + L".tmp";
+            std::ofstream retained(retainedTmp, std::ios::trunc);
             retained << text << '\n' << "request " << captureRequest << '\n';
+            retained.close();
+            if (retained)
+                MoveFileExW(retainedTmp.c_str(), retainedPath.c_str(), MOVEFILE_REPLACE_EXISTING);
         }
     } catch (...) {
     }
@@ -1268,6 +1282,9 @@ void reset_capture() noexcept {
     sequenceSlotWaitMax = 0;
     firstImageFailure = {};
     firstSeal = lastSeal = drainStarted = 0;
+    lastGpuPollMs = 0;
+    producerProbeCount = drawProbeCount = captureLogCount = 0;
+    timelineStarted = false;
     lastSealedReplayTime = -1.0;
     meshFrameSet = false;
     meshFrame = meshProducerFrame = 0;
@@ -1923,10 +1940,13 @@ bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noex
     }
     return true;
 }
-void gpu_poll(ID3D11DeviceContext* c) noexcept {
+void gpu_poll(ID3D11DeviceContext* c, bool force = true) noexcept {
     if (c->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
         return;
     const auto now = GetTickCount64();
+    if (!force && now == lastGpuPollMs)
+        return;
+    lastGpuPollMs = now;
     for (auto& slot : colorFrames)
         if (slot.capture.pending && slot.polled != now) {
             slot.polled = now;
@@ -2127,16 +2147,15 @@ void gpu_poll(ID3D11DeviceContext* c) noexcept {
 // It names the reason a draw was not captured and keeps the raw binding
 // fields, so a game update's layout drift is visible instead of silent.
 void draw_probe(const char* reason, const Event* e) noexcept {
-    static unsigned count = 0;
-    if (!aggregateMode || count >= 48)
+    if (!aggregateMode || drawProbeCount >= 48)
         return;
     try {
         std::ofstream f(directory + L"dolly_owner_draws.txt",
-                        count ? (std::ios::out | std::ios::app)
-                              : (std::ios::out | std::ios::trunc));
+                        drawProbeCount ? (std::ios::out | std::ios::app)
+                                       : (std::ios::out | std::ios::trunc));
         if (!f)
             return;
-        if (!count)
+        if (!drawProbeCount)
             f << "reason frame epoch type method vertices instances first records ids mask packed w112 w113 w114 w115 w116 w121 w122 w123 w125 w126 w127 w128 w129 w131 w132 w133 w134 w27 w28 w29\n";
         const auto slot = static_cast<unsigned>(e->w[114]);
         // Rejected layouts can carry an invalid slot. Diagnostic logging must
@@ -2151,7 +2170,7 @@ void draw_probe(const char* reason, const Event* e) noexcept {
           << e->w[132] << ' ' << e->w[133] << ' ' << e->w[134] << ' ' << e->w[27] << ' ' << e->w[28]
           << ' ' << e->w[29] << " request " << captureRequest << '\n';
         f.flush();
-        ++count;
+        ++drawProbeCount;
     } catch (...) {
     }
 }
@@ -2562,12 +2581,48 @@ void draw(ID3D11DeviceContext* c, unsigned method, unsigned vertices, unsigned i
     if (!c)
         return;
     if (sequenceV2) {
+        if (c->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+            return;
+        // Poll at most once per millisecond during draw loops; Present and
+        // drain still poll unconditionally.
+        gpu_poll(c, false);
+        const auto epoch = presentEpoch.load(std::memory_order_relaxed);
+        lastDrawEpoch = epoch;
+        const auto& currentSlot = colorFrames[colorIndex];
+        if (sequenceMode &&
+            (epoch == startPresent || framesSealed >= sequenceCap || sequenceStall ||
+             currentSlot.sealed || currentSlot.capture.pending || currentSlot.capture.complete)) {
+            ++dbg[0];
+            return;
+        }
+        if (sequenceV3) {
+            const double authored = authoredReplayTime.load(std::memory_order_acquire);
+            if (!capture_draw_phase(lastSealedReplayTime, authored)) {
+                ++dbg[1];
+                return;
+            }
+        }
+        if (matteMode && (method != 2 || (!meshMode && vertices < 10000))) {
+            ++dbg[2];
+            return;
+        }
+        if (meshMode && meshFrameSet && epoch != meshFrame) {
+            ++dbg[3];
+            return;
+        }
+        // Once the frame's scene target is already prepared, non-indexed or
+        // multi-instance draws can never satisfy the player ownership gate.
+        if (sequenceV3 && currentSlot.prepared &&
+            (instances != 1 || (method != 2 && method != 3))) {
+            ++dbg[12];
+            ++dbg[5];
+            return;
+        }
         // Capture-only events: gather into a scratch record and commit it only
         // when the draw is selected, so unselected draws cannot exhaust the
         // bounded event buffer during a sequence. The scratch needs the same
         // standard header words a Write would have produced, because the
         // producer match compares its engine frame.
-        gpu_poll(c);
         Event scratch{};
         scratch.w[0] = 2;
         scratch.w[1] = GetCurrentThreadId();
@@ -2652,15 +2707,14 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
         // Bounded record of what the aggregate redirects: draw shape, blend
         // class and pixel shader tell a prepass from the shaded character pass
         // when a frame reads back empty.
-        static unsigned captureLog = 0;
         const auto& gpuStart = gpuSlots[pendingMatteSlot];
-        if (captureLog < 48 && gpuStart.startEvent &&
+        if (captureLogCount < 48 && gpuStart.startEvent &&
             gpuStart.startEvent <= used.load(std::memory_order_acquire)) {
             const auto& draw = events[selected - 1];
             const auto& startEvent = events[gpuStart.startEvent - 1];
             std::ofstream g(directory + L"dolly_owner_captures.txt",
-                            captureLog ? (std::ios::out | std::ios::app)
-                                       : (std::ios::out | std::ios::trunc));
+                            captureLogCount ? (std::ios::out | std::ios::app)
+                                            : (std::ios::out | std::ios::trunc));
             if (g)
                 g << "capture frame " << draw.w[4] << " index " << startEvent.w[8] << " owner "
                   << startEvent.w[9] << " producerFrame " << startEvent.w[26] << " method "
@@ -2670,7 +2724,7 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
                                         : "other")
                   << " ps " << draw.w[120] << " target " << colorSlot.capture.width << "x"
                   << colorSlot.capture.height << " request " << captureRequest << "\n";
-            ++captureLog;
+            ++captureLogCount;
         }
     }
     Write transaction(10);
@@ -2981,7 +3035,10 @@ void present_boundary(ID3D11DeviceContext* c) noexcept {
         if (now - lastTimeline >= 1000) {
             lastTimeline = now;
             try {
-                std::ofstream t(directory + L"dolly_owner_timeline.txt", std::ios::app);
+                std::ofstream t(directory + L"dolly_owner_timeline.txt",
+                                timelineStarted ? (std::ios::out | std::ios::app)
+                                                : (std::ios::out | std::ios::trunc));
+                timelineStarted = true;
                 t << (now - started) << " draw " << drawHookCalls.load() << " producers "
                   << producerCalls.load() << " known " << producerKnownCalls.load() << " draws "
                   << drawHookCalls.load() << " sealed " << framesSealed << " written "

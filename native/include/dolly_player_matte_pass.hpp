@@ -99,14 +99,19 @@ bool redirect_matte(ID3D11DeviceContext* c, ID3D11RenderTargetView* target,
             const bool modulation = rt.SrcBlend == D3D11_BLEND_ZERO &&
                                     rt.DestBlend == D3D11_BLEND_SRC_COLOR &&
                                     rt.BlendOp == D3D11_BLEND_OP_ADD;
-            desc.RenderTarget[0].SrcBlendAlpha =
+            const auto targetSrcAlpha =
                 modulation ? D3D11_BLEND_ZERO : D3D11_BLEND_INV_DEST_ALPHA;
-            desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
-            desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-            Microsoft::WRL::ComPtr<ID3D11Device> device;
-            c->GetDevice(&device);
-            if (FAILED(device->CreateBlendState(&desc, &coverageBlend)))
-                return false;
+            if (rt.SrcBlendAlpha != targetSrcAlpha ||
+                rt.DestBlendAlpha != D3D11_BLEND_ONE ||
+                rt.BlendOpAlpha != D3D11_BLEND_OP_ADD) {
+                desc.RenderTarget[0].SrcBlendAlpha = targetSrcAlpha;
+                desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+                desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+                Microsoft::WRL::ComPtr<ID3D11Device> device;
+                c->GetDevice(&device);
+                if (FAILED(device->CreateBlendState(&desc, &coverageBlend)))
+                    return false;
+            }
         }
     }
     c->OMSetRenderTargets(1, &target, preserveDepth ? restore.depth : nullptr);

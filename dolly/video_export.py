@@ -611,7 +611,8 @@ class VideoOptions:
         result = VideoOptions(path, self.fps, self.bitrate, self.codec, self.quality, self.preset,
                               ffmpeg, self.fixed_step, speed, self.depth, self.depth_exr,
                               self.layers, self.white_clear, self.shot_only,
-                              self.full_resolution or self.depth, self.bundle_audio, self.max_frames, scratch, self.camera_track,
+                              self.full_resolution or self.depth or ("players" in self.layers),
+                              self.bundle_audio, self.max_frames, scratch, self.camera_track,
                               container=container, plate=self.plate,
                               clean_world_plate=self.clean_world_plate,
                               shutter_samples=self.shutter_samples,
@@ -1074,12 +1075,14 @@ class VideoExport:
             clear()
 
     def start(self, options: VideoOptions, project=None, *, frozen=False,
-              before_record=None, capture_only=False, pov=False, start_time=0.0) -> dict:
+              before_record=None, capture_only=False, pov=False, start_time=0.0,
+              duration_seconds=None) -> dict:
         if self.status().get("state") in ACTIVE_STATES or self.finish_pending:
             raise RuntimeError("Finish the current recording before starting another.")
         try:
             return self._start(options, project, frozen=frozen, before_record=before_record,
-                               capture_only=capture_only, pov=pov, start_time=start_time)
+                               capture_only=capture_only, pov=pov, start_time=start_time,
+                               duration_seconds=duration_seconds)
         except Exception:
             try:
                 self._clear_export_resolution()
@@ -1100,7 +1103,8 @@ class VideoExport:
         return encoder, codec_id, f"Auto → {CODEC_BY_KEY[_auto_key(options)][0]}"
 
     def _start(self, options: VideoOptions, project=None, *, frozen=False,
-               before_record=None, capture_only=False, pov=False, start_time=0.0) -> dict:
+               before_record=None, capture_only=False, pov=False, start_time=0.0,
+               duration_seconds=None) -> dict:
         options = options.validated()
         if options.camera_only and (project is None or frozen or capture_only or pov
                                     or getattr(project, "speed_keys", None)):
@@ -1139,10 +1143,18 @@ class VideoExport:
                 raise RuntimeError("Could not check Players temporary space. Show the game window "
                                    "and choose a camera path before exporting.")
             from . import speed_curve
-            speed_map = speed_curve.project_map(project, options.speed)
-            frames = (math.ceil(speed_map.out_duration * options.fps - 1e-6) + 2
-                      if speed_map is not None else
-                      math.ceil(project.duration * options.fps / options.speed - 1e-6) + 2)
+            if duration_seconds is not None and duration_seconds > 0:
+                end_time = float(start_time) + float(duration_seconds)
+                if getattr(project, "speed_keys", None):
+                    out_sec = speed_curve.window_seconds(project, float(start_time), end_time, options.speed)
+                    frames = math.ceil(out_sec * options.fps - 1e-6) + 2
+                else:
+                    frames = math.ceil(float(duration_seconds) * options.fps / options.speed - 1e-6) + 2
+            else:
+                speed_map = speed_curve.project_map(project, options.speed)
+                frames = (math.ceil(speed_map.out_duration * options.fps - 1e-6) + 2
+                          if speed_map is not None else
+                          math.ceil(project.duration * options.fps / options.speed - 1e-6) + 2)
             player_layer.check_capture_space(options.players_scratch or deployment, *dimensions, frames)
         prepare = getattr(self.controller, "prepare_native_recording", None)
         self._pov = bool(pov)

@@ -180,7 +180,7 @@ def validate_engine_rate(fps: int, speed: float) -> float:
 def check_capture_space(deployment: Path, width: int, height: int, frames: int) -> int:
     """Preflight the known raw bundle size on the game deployment's volume."""
     if (type(width) is not int or type(height) is not int or
-            not 1 <= width <= 16384 or not 1 <= height <= 16384 or
+            not 1 <= width <= 8192 or not 1 <= height <= 8192 or
             type(frames) is not int or not MIN_FRAMES <= frames <= MAX_FRAMES):
         raise RuntimeError("The Players layer needs the completed color take's capture dimensions.")
     required = frames * (64 + width * height * 8)
@@ -291,17 +291,19 @@ def capture_status(deployment: Path, *, request_id: str | None = None) -> str:
     if not path.is_file():
         return ""
     text = path.read_text(encoding="ascii", errors="replace").strip()
-    if request_id is not None and "request " + request_id not in text.splitlines():
+    lines = text.splitlines()
+    if request_id is not None and "request " + request_id not in lines:
         return ""  # A removed/replaced marker cannot authorize another take's status.
     marker = Path(deployment) / MARKER_NAME
     if marker.is_file():
-        match = re.search(r" request ([0-9a-f]{32})", marker.read_text(encoding="ascii"))
-        if match and "request " + match[1] not in text.splitlines():
+        marker_text_raw = marker.read_text(encoding="ascii")
+        match = re.search(r" request ([0-9a-f]{32})", marker_text_raw)
+        if match and "request " + match[1] not in lines:
             return ""  # Never accept another take's status/bundle.
-    if marker.is_file() and marker.read_text(encoding="ascii").startswith('color-sequence-v4 '):
-        requested = re.search(r' scratch ([0-9a-f]+)', marker.read_text(encoding="ascii"))
-        if text.startswith(('armed', 'complete')) and (not requested or 'scratch ' + requested[1] not in text.splitlines()):
-            return 'rejected scratch directory was not acknowledged by the native capture'
+        if marker_text_raw.startswith('color-sequence-v4 '):
+            requested = re.search(r' scratch ([0-9a-f]+)', marker_text_raw)
+            if text.startswith(('armed', 'complete')) and (not requested or 'scratch ' + requested[1] not in lines):
+                return 'rejected scratch directory was not acknowledged by the native capture'
     return text
 
 
@@ -334,7 +336,7 @@ def iter_frames(bundle: Path):
             pixels = source.read(size)
             if len(pixels) != size:
                 raise RuntimeError("The player layer bundle is truncated.")
-            if not draws and any(pixels):
+            if not draws and pixels.count(0) != len(pixels):
                 raise RuntimeError("The player layer's empty scene frame contains unexpected pixels.")
             yield width, height, pixels
 
@@ -397,7 +399,7 @@ def encode_bundle(ffmpeg: Path, bundle: Path, output: Path, *, fps: int = 60,
             with external_program_environment() as environment:
                 process = subprocess.Popen(
                     command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                    stderr=errors, env=environment,
+                    stderr=errors, env=environment, bufsize=4 * 1024 * 1024,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | priority)
             def watch_cancel():
                 while not monitor_stop.wait(.1):

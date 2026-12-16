@@ -3015,6 +3015,7 @@ class DollyApp:
                 status = self.video_export.start(
                     options, project=project, frozen=frozen, pov=pov,
                     start_time=take_start_time,
+                    duration_seconds=take_seconds if path_range else None,
                     before_record=audio.start_movie if audio is not None else None)
             except BaseException:
                 if audio:
@@ -3138,29 +3139,11 @@ class DollyApp:
                 # The color take of a layered run just landed. Say so, because
                 # the selected pass takes start immediately afterwards.
                 self.status_text.set("Color take saved. Recording the selected passes…")
-            else:
-                # All passes, audio alignment, and auditing for this take are finished:
-                # finalize or clean up the internal timing sidecar and optional project copy.
-                policy = getattr(self, "_take_sidecar_policy", None)
-                if policy is not None and self.video_export.output_path is not None:
-                    keep_timing, save_proj, proj_copy = policy
-                    self._take_sidecar_policy = None
-                    base = getattr(self, "_base_capture", None)
-                    take_output = base.path if base is not None else self.video_export.output_path
-                    take_folder = getattr(self.video_export, "_layer_folder", None)
-                    if base is not None and base.path.parent.is_dir():
-                        take_folder = base.path.parent
-                    res = finalize_take_sidecar(
-                        take_output,
-                        folder=take_folder,
-                        keep_timing_sidecar=keep_timing,
-                        project=proj_copy,
-                        save_project_copy=save_proj,
-                    )
-                    if res.get("project_copy"):
-                        self._log("Reloadable shot project saved to " + str(res["project_copy"]))
-                    if res.get("timing_sidecar"):
-                        self._log("NLE timing sidecar saved to " + str(res["timing_sidecar"]))
+            elif not self.layer_pipeline.is_active():
+                # Single-pass take finished: finalize or clean up the internal
+                # timing sidecar and optional project copy. Layered runs defer
+                # this until _finalize_layered_take runs after export_audit.
+                self._finalize_pending_take_sidecar()
         elif state in ("failed", "cancelled"):
             self._take_sidecar_policy = None
             self._ae_camera_take = self._usd_camera_take = self._sfx_ref_take = None
@@ -3288,6 +3271,36 @@ class DollyApp:
                            + " Completed takes and Players scratch data were kept. "
                              "Record a new take after correcting the reported problem." + pending)
 
+    def _finalize_pending_take_sidecar(self, base=None):
+        policy = getattr(self, "_take_sidecar_policy", None)
+        if policy is None:
+            return
+        output_path = base.path if base is not None else self.video_export.output_path
+        if output_path is None:
+            return
+        keep_timing, save_proj, proj_copy = policy
+        self._take_sidecar_policy = None
+        if base is not None:
+            candidate = base.path.with_suffix("")
+            take_folder = candidate if candidate.is_dir() else getattr(self.video_export, "_layer_folder", None)
+        else:
+            take_folder = getattr(self.video_export, "_layer_folder", None)
+        res = finalize_take_sidecar(
+            output_path,
+            folder=take_folder,
+            keep_timing_sidecar=keep_timing,
+            project=proj_copy,
+            save_project_copy=save_proj,
+        )
+        if res.get("project_copy"):
+            self._log("Reloadable shot project saved to " + str(res["project_copy"]))
+        if res.get("timing_sidecar"):
+            self._log("NLE timing sidecar saved to " + str(res["timing_sidecar"]))
+
+    def _finalize_layered_take(self, base):
+        screenshot_ui.audit(self, base)
+        self._finalize_pending_take_sidecar(base)
+
     def _advance_layer_pipeline(self):
         self.layer_pipeline.advance(
             busy=self.busy,
@@ -3298,7 +3311,7 @@ class DollyApp:
             combine=self._combine_layer,
             start_next=self._start_next_layer_take,
             complete=self._video_operation_done,
-            audit=lambda base: screenshot_ui.audit(self, base),
+            audit=self._finalize_layered_take,
             restore=lambda: screenshot_ui.restore(self),
             restored=lambda folder: screenshot_ui.restored(self, folder),
         )
@@ -3520,11 +3533,15 @@ class DollyApp:
         if deployment is None:
             raise RuntimeError("The players layer capture directory is gone.")
         try:
+            request_id = player_layer.capture_request_id(deployment)
+        except (OSError, RuntimeError):
+            request_id = None
+        try:
             player_layer.request_stop(deployment)
         except OSError as exc:
             LOG.warning("Players layer stop request failed: %s", exc)
         layer_dir = base.path.with_suffix("") / layer
-        status = player_layer.wait_for_capture(deployment, timeout=180.0)
+        status = player_layer.wait_for_capture(deployment, timeout=180.0, request_id=request_id)
         if not status.startswith("complete"):
             # Do not leave an empty Players folder behind when the capture
             # aborts before producing a frame. The color take and diagnostics

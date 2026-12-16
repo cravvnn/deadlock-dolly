@@ -16,7 +16,12 @@ MODES = ('Background', 'Balanced', 'Fast')
 def resource_policy(mode):
     if mode not in MODES:
         raise ValueError('Choose Background, Balanced or Fast Players processing.')
-    threads = {'Background': 1, 'Balanced': 2, 'Fast': 4}[mode]
+    cores = max(1, os.cpu_count() or 4)
+    threads = {
+        'Background': max(1, min(2, cores // 4)),
+        'Balanced': max(2, min(4, cores // 2)),
+        'Fast': max(4, min(8, cores - 2)),
+    }[mode]
     priority = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0) if mode == 'Background' else 0
     return threads, priority
 

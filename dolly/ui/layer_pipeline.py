@@ -28,6 +28,13 @@ class LayerPipeline:
         self.queue = []
         self.active_take = None
 
+    def is_active(self) -> bool:
+        """Return whether a layered export still has passes or finalization pending."""
+        return (self.base_capture is not None or bool(self.queue)
+                or self.pending_capture is not None
+                or self.pending_combine is not None
+                or self.active_take is not None)
+
     def completed(self, status):
         """Record a finished take; return whether color yielded to layer takes."""
         taken = self.active_take

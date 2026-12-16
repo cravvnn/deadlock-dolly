@@ -7166,6 +7166,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self.reset_layer_modes()
             except (RuntimeError, ValueError, OSError) as exc:
                 LOG.warning("Could not restore scene classes: %s", exc)
+                restoration_error = ((restoration_error or "")
+                                     + " Scene classes could not be restored; use Stop / restore to retry. "
+                                     + str(exc))
         if restoration_error:
             self._message(restoration_error, playing=False)
 
@@ -7754,64 +7757,66 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         seasonal ConVars.
         """
         from . import stage_mode
+        import contextlib
 
-        bridge = self._native_bridge()
-        if bridge is None or not self._alive():
-            raise RuntimeError("Open in Stage requires an active Deadlock session.")
-        resolved_map = stage_mode.validate_stage_map(stage_map)
-        # Release any armed Replay camera command BEFORE stopping the demo so
-        # DollyNative.dll transitions cleanly to "stopped" instead of faulting
-        # with "Replay changed, stopped or is seeking" during _enter_stage_map.
-        release_fn = getattr(bridge, "release", None)
-        if callable(release_fn):
-            try:
-                release_fn()
-            except Exception:  # noqa: BLE001 - best-effort disarm before demo_stop
-                pass
-        self._native_active = self._native_manual = False
-        if callable(getattr(self, "_fast_active", None)) and self._fast_active():
-            fast = getattr(self, "_fast", None)
-            if fast is not None and callable(getattr(fast, "pause", None)):
+        with (self._op_lock if hasattr(self, "_op_lock") else contextlib.nullcontext()):
+            bridge = self._native_bridge()
+            if bridge is None or not self._alive():
+                raise RuntimeError("Open in Stage requires an active Deadlock session.")
+            resolved_map = stage_mode.validate_stage_map(stage_map)
+            # Release any armed Replay camera command BEFORE stopping the demo so
+            # DollyNative.dll transitions cleanly to "stopped" instead of faulting
+            # with "Replay changed, stopped or is seeking" during _enter_stage_map.
+            release_fn = getattr(bridge, "release", None)
+            if callable(release_fn):
                 try:
-                    fast.pause()
-                except Exception:  # noqa: BLE001 - still close the stream below
+                    release_fn()
+                except Exception:  # noqa: BLE001 - best-effort disarm before demo_stop
                     pass
-            try:
-                self._close_fast_replay()
-            except Exception:  # noqa: BLE001 - continue cleanly into stage map load
-                pass
-        # Flush replay-only UI/session journals before _stage_map switches
-        # _restore_game_ui_settings() into Stage mode's no-op override.
-        if getattr(self, "_game_ui_restore", None) or getattr(self, "_game_hero_restore", None) is not None:
-            restore_ui = getattr(self, "_restore_game_ui_settings", None)
-            if callable(restore_ui):
+            self._native_active = self._native_manual = False
+            if callable(getattr(self, "_fast_active", None)) and self._fast_active():
+                fast = getattr(self, "_fast", None)
+                if fast is not None and callable(getattr(fast, "pause", None)):
+                    try:
+                        fast.pause()
+                    except Exception:  # noqa: BLE001 - still close the stream below
+                        pass
                 try:
-                    restore_ui()
-                except Exception:  # noqa: BLE001 - map reload supersedes replay HUD
+                    self._close_fast_replay()
+                except Exception:  # noqa: BLE001 - continue cleanly into stage map load
                     pass
-        for journal_name in ("_game_ui_restore", "_playback_restore", "_replay_hud_restore", "_restore"):
-            journal = getattr(self, journal_name, None)
-            if isinstance(journal, dict):
-                journal.clear()
-        self._game_hero_restore = None
-        self._participant_follow = None
-        self._classic_f9_handoff = False
-        self._fast_handoff = None
-        try:
-            self._request("demo_stop", timeout=4.0, allow_error=True)
-            self._request("sv_cheats 1", timeout=4.0, allow_error=True)
-        except Exception:  # noqa: BLE001 - best-effort stop before map load
-            pass
-        self._demo = None
-        self._stage_map = resolved_map
-        self._enter_stage_map(bridge, cancel_event)
-        self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
-        self._publish_stage_weather_map(bridge)
-        self._native_active = self._native_manual = False
-        self._game_ui_visible = True
-        bridge.configure_editor(enabled=True, stage=True, owner="panel")
-        self.probe()
-        return self.status()
+            # Flush replay-only UI/session journals before _stage_map switches
+            # _restore_game_ui_settings() into Stage mode's no-op override.
+            if getattr(self, "_game_ui_restore", None) or getattr(self, "_game_hero_restore", None) is not None:
+                restore_ui = getattr(self, "_restore_game_ui_settings", None)
+                if callable(restore_ui):
+                    try:
+                        restore_ui()
+                    except Exception:  # noqa: BLE001 - map reload supersedes replay HUD
+                        pass
+            for journal_name in ("_game_ui_restore", "_playback_restore", "_replay_hud_restore", "_restore"):
+                journal = getattr(self, journal_name, None)
+                if isinstance(journal, dict):
+                    journal.clear()
+            self._game_hero_restore = None
+            self._participant_follow = None
+            self._classic_f9_handoff = False
+            self._fast_handoff = None
+            try:
+                self._request("demo_stop", timeout=4.0, allow_error=True)
+                self._request("sv_cheats 1", timeout=4.0, allow_error=True)
+            except Exception:  # noqa: BLE001 - best-effort stop before map load
+                pass
+            self._demo = None
+            self._stage_map = resolved_map
+            self._enter_stage_map(bridge, cancel_event)
+            self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
+            self._publish_stage_weather_map(bridge)
+            self._native_active = self._native_manual = False
+            self._game_ui_visible = True
+            bridge.configure_editor(enabled=True, stage=True, owner="panel")
+            self.probe()
+            return self.status()
 
     def close(self):
         try:

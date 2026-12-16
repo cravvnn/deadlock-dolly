@@ -136,9 +136,15 @@ class LayerModesMixin:
 
     # Screen post-processing that contaminates black/white matte passes.
     # Bloom spills over the layer and the forced white clear; eye-adaptation
-    # then washes the layer out of the white pass and makes the derived alpha
-    # opaque. Tonemapping itself stays on so the white clear stays white.
-    MATTE_CVARS = ("r_effects_bloom", "r_post_bloom", "r_post_bloom_strength")
+    # (auto-exposure) otherwise drifts in opposite directions between black and
+    # white passes and corrupts the derived alpha. Tonemapping itself stays on
+    # so the white clear stays white while mat_tonemap_force_rate=0 locks exposure.
+    MATTE_CVARS = (
+        "r_effects_bloom",
+        "r_post_bloom",
+        "r_post_bloom_strength",
+        "mat_tonemap_force_rate",
+    )
 
     def begin_matte_layer(self):
         """Disable screen post-processing for clean matte passes.

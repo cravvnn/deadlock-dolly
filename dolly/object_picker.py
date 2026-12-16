@@ -409,6 +409,7 @@ def toggle_hero_prop(project, index, identity):
                         scale=float(prop.scale), kind="prop",
                         name=f"{label} {prop.label}"[:NAME_MAX], uid=_next_uid(existing),
                         cast_shadows=character.cast_shadows,
+                        include_in_players=character.include_in_players,
                         attach_uid=existing[index].uid, attach_bone=prop.point)
     candidate.objects = existing + [item]
     candidate.validate()

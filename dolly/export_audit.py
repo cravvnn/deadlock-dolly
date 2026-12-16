@@ -29,7 +29,7 @@ from dolly.camera_bundle import (
 
 SIDECAR_FORMAT = "deadlock-dolly-shot"
 SIDECAR_VERSION = 1
-_LAYERS = ("depth", "world", "players")
+_LAYERS = ("depth", "world", "players", "effects", "sky")
 
 
 def _load(path: Path):

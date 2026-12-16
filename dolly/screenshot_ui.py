@@ -182,12 +182,16 @@ def finish_player_capture(app, layer):
     if deployment is None:
         raise RuntimeError("The players capture directory is gone.")
     try:
+        request_id = player_layer.capture_request_id(deployment)
+    except (OSError, RuntimeError):
+        request_id = None
+    try:
         player_layer.request_stop(deployment)
     except OSError as exc:
         LOG.warning("Players stop request failed: %s", exc)
     from .player_scratch import from_marker
     data_dir = from_marker(deployment)
-    status = player_layer.wait_for_capture(deployment, timeout=180.0)
+    status = player_layer.wait_for_capture(deployment, timeout=180.0, request_id=request_id)
     folder = run.take_folder
     index = screenshot.settled_index(folder, Path(run.options.path).name)
     if not status.startswith("complete"):
