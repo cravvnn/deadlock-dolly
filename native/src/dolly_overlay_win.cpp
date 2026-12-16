@@ -1563,7 +1563,7 @@ void render_overlay(IDXGISwapChain* chain) {
     if (editor_anim_camera_lock() &&
         (!camera_lock_dock_open || state.playing ||
          state.attach_preview || !state.camera_count || state.owner != EditorOwner::Panel ||
-         (!state.paused && !state.stage)))
+         (!state.paused && !state.stage && !panel_ui.anim_replay_scrub_settling())))
         editor_set_anim_camera_lock(false);
     if (!panel) panel_ui.cancel_position_graph();
     if (draw_loading)

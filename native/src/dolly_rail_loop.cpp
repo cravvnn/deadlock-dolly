@@ -92,7 +92,9 @@ float x_of_tick(const Frame& f, double tick) {
 }
 double tick_of_x(const Frame& f, float x) {
     const double span = std::max(1e-9, f.view_end - f.view_start);
-    return f.view_start + double(x - f.track_x0) / std::max(1.f, f.track_x1 - f.track_x0) * span;
+    const double v =
+        f.view_start + double(x - f.track_x0) / std::max(1.f, f.track_x1 - f.track_x0) * span;
+    return f.shot ? f.start_tick + v * std::max(1.0, f.tick_rate) : v;
 }
 
 void tick_label(const Frame& f, std::int64_t tick, char* out, std::size_t cap) {
@@ -136,7 +138,7 @@ void OverlayPanel::draw_replay_loop_handles(const EditorSnapshot& state, const R
     (void)state;
     loop_rects_[kLoopInHandle] = loop_rects_[kLoopOutHandle] = ImVec4();
     const auto ws = loop_ws_;
-    if (!ws || fr.shot) {
+    if (!ws || (fr.shot && !fr.have_rate)) {
         loop_drag_ = 0;
         return;
     }
@@ -224,7 +226,7 @@ void OverlayPanel::draw_replay_loop_handles(const EditorSnapshot& state, const R
         if (ImGui::InvisibleButton(which == 1 ? "##loop-in-chevron" : "##loop-out-chevron",
                                    ImVec2((chevron.x1 - chevron.x0) * s, kRulerH * s))) {
             const float width = timeline_view_end_ - timeline_view_start_;
-            const float target = float(which == 1 ? p.in : p.out);
+            const float target = float(view_of_tick(fr, double(which == 1 ? p.in : p.out)));
             const float start = std::clamp(target - width * .5f, fr.range_min,
                                            fr.range_min + fr.full_range - width);
             timeline_view_start_ = start;
@@ -248,7 +250,7 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
     auto* dl = ImGui::GetWindowDrawList();
     const float s = fr.s;
     auto screen = [&](float x, float y) { return ImVec2(fr.origin.x + x * s, fr.origin.y + y * s); };
-    const LoopPoints p = fr.shot ? loop_points(*ws, 0, 0) : loop_points(*ws, loop_drag_, loop_drag_tick_);
+    const LoopPoints p = loop_points(*ws, loop_drag_, loop_drag_tick_);
     const bool on = ws->loop_on(), held = ws->loop_held();
     dl->PushClipRect(screen(fr.track_x0, kRulerY), screen(fr.track_x1, kLaneY + kLaneH), true);
     // Shaded span (complete region) under the kill markers and the playhead.
@@ -290,15 +292,15 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
     const float alpha = p.complete() ? (on ? 1.f : .6f) : .6f;
     auto hot_rect = [&](unsigned slot) {
         const ImVec4 r = loop_rects_[slot];
-        return !fr.shot && r.z > r.x && io.MousePos.x >= r.x && io.MousePos.x <= r.z &&
+        return r.z > r.x && io.MousePos.x >= r.x && io.MousePos.x <= r.z &&
                io.MousePos.y >= r.y && io.MousePos.y <= r.w;
     };
     if (p.has_in)
         bracket(x_of_tick(fr, double(p.in)), true, alpha,
-                !fr.shot && (loop_drag_ == 1 || hot_rect(kLoopInHandle)));
+                loop_drag_ == 1 || hot_rect(kLoopInHandle));
     if (p.has_out)
         bracket(x_of_tick(fr, double(p.out)), false, alpha,
-                !fr.shot && (loop_drag_ == 2 || hot_rect(kLoopOutHandle)));
+                loop_drag_ == 2 || hot_rect(kLoopOutHandle));
     // Bookmarks: a 7 x 6 downward flag at the lane top and a faint stem, both
     // in the bookmark's colour, under the kill markers' lines.
     int hovered_flag = -1;
@@ -335,7 +337,7 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
     dl->PopClipRect();
 
     // Off-view brackets: 5 px accent chevrons pinned just outside the ruler.
-    if (!fr.shot) {
+    if (!fr.shot || fr.have_rate) {
         const auto h = dw::handle_layout(p.has_in, x_of_tick(fr, double(p.in)), p.has_out,
                                          x_of_tick(fr, double(p.out)), fr.track_x0, fr.track_x1);
         for (const auto& [edge, span] : {std::pair{h.in_edge, h.in_chevron},
@@ -350,7 +352,7 @@ bool OverlayPanel::draw_replay_loop_lane(const EditorSnapshot& state, const Repl
     }
 
     // Drag readout bubble above the ruler, following the handle.
-    if (loop_drag_ && !fr.shot) {
+    if (loop_drag_) {
         char at[64];
         tick_label(fr, loop_drag_tick_, at, sizeof(at));
         const float w = std::ceil(k::TextWidth(at, k::Role::Small) + 14.f);
@@ -404,7 +406,7 @@ void OverlayPanel::draw_replay_loop_minimap(const ReplayLoopFrame& fr) {
             float((view_of_tick(fr, tick) - fr.range_min) / std::max(1e-4f, fr.full_range)), 0.f, 1.f);
         return fr.track_x0 + frac * track_w;
     };
-    const LoopPoints p = fr.shot ? loop_points(*ws, 0, 0) : loop_points(*ws, loop_drag_, loop_drag_tick_);
+    const LoopPoints p = loop_points(*ws, loop_drag_, loop_drag_tick_);
     if (p.complete()) {
         const float xi = bar_x(double(p.in));
         const float xo = std::max(xi + 1.f, bar_x(double(p.out)));

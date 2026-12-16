@@ -6,6 +6,7 @@
 #include "dolly_cinema.hpp"
 #include "dolly_clip_ui.hpp"
 #include "dolly_cut_thumbs.hpp"
+#include "dolly_lite.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_design.hpp"
 #include "dolly_sandbox_catalog.hpp"
@@ -185,7 +186,8 @@ constexpr float kGripX0 = 542, kGripX1 = 578, kGripY0 = 3, kGripY1 = 6;
 // timeline, the viewport (RMB flight, modal transforms), cameras and cuts,
 // the Graph Editor and the blocking overlays.
 constexpr k::HelpRow kHelpPlayback[]{{"[Space]", "Play / pause"},
-                                     {"Drag playhead", "Scrub ([Shift] snaps)"},
+                                     {"Drag playhead", "Scrub + sync replay ([Shift] snaps)"},
+                                     {"Right-click ruler", "Clip In/Out, length & replay sync"},
                                      {"[Home] / [End]", "Playhead to start / end"},
                                      {"[C]", "Camera preview / free view"},
                                      {"[M] / [Shift]+[M]", "Drop / drag marker, toggle waveform"}};
@@ -547,6 +549,7 @@ void OverlayPanel::cancel_anim_interaction() noexcept {
     // No ImGui here: a device loss or a hidden overlay calls this too.
     if (anim_.drag == DragScrub)
         sr::clear_anim_scrub();
+    anim_.last_replay_scrub_tick = -1;
     if (anim_.pan_button >= 0 && anim_.pan_active) {
         const double span = std::max(0.05, anim_.view_end - anim_.view_start);
         anim_.view_start = anim_.pan_view_start;
@@ -599,6 +602,11 @@ void OverlayPanel::stop_anim_transport() noexcept {
 
 float OverlayPanel::anim_dock_height() const noexcept {
     return std::clamp(anim_.height, 190.0f, 560.0f);
+}
+
+bool OverlayPanel::anim_replay_scrub_settling() const noexcept {
+    return !stage_ui_ && anim_view_ && anim_.replay_sync &&
+           (anim_.drag == DragScrub || ImGui::GetTime() < anim_.replay_scrub_settle_until);
 }
 
 void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
@@ -758,10 +766,20 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const bool loop_range_override =
         anim_.loop_range_custom || eff_loop_out < play_end - 1e-4;
     sr::set_anim_loop_range(transport && loop && loop_range_override, eff_loop_in, eff_loop_out);
+    // Replay metadata and workspace for live replay frame sync + Clip In/Out.
+    EditorLiteReplayInfo replay_info{};
+    const bool have_replay_info = !stage_ui_ && editor_lite_replay_info(replay_info) &&
+                                  (replay_info.flags & kLiteFlagStartTick);
+    const auto replay_ws = stage_ui_ ? nullptr : editor_demo_workspace_snapshot();
+    const bool replay_fast = replay_ws && replay_ws->available() && replay_ws->seamless();
+    const bool replay_scrub_settling =
+        !stage_ui_ && anim_.replay_sync && ImGui::GetTime() < anim_.replay_scrub_settle_until;
+    if (state.paused && anim_.drag != DragScrub && !replay_scrub_settling)
+        anim_.last_replay_scrub_tick = -1;
     // Stage Collab: while the Anim clock mirrors the followed peer's timeline
     // the dock only watches (no Play, scrub, key, clip or cue edits of its own).
-    const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
-                          !state.attach_preview && !state.blender_exporting &&
+    const bool editable = state.ready && !state.busy && (state.paused || replay_scrub_settling) &&
+                          !state.playing && !state.attach_preview && !state.blender_exporting &&
                           !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
     // A read-only Stage Collab Viewer sees cut blends but gets no blend handle.
@@ -852,15 +870,64 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         scene && selected < scene_count ? &scene->items[selected] : nullptr;
     const bool chosen_character = chosen && chosen->rig();
 
-    auto send_playhead = [&](double time, double limit = -1.0) {
+    auto replay_tick_at = [&](double time_s, std::int64_t& out_tick) -> bool {
+        if (!have_replay_info)
+            return false;
+        double snapped = 0.0;
+        std::int64_t tick = 0;
+        if (!snap_camera_time(std::max(0.0, time_s), replay_info, snapped, tick))
+            return false;
+        const std::int64_t total =
+            (replay_info.flags & kLiteFlagTotalTicks) ? replay_info.total_ticks : -1;
+        if (!valid_lite_seek_tick(double(tick), total))
+            return false;
+        out_tick = tick;
+        return true;
+    };
+    auto sync_replay_at = [&](double time_s, bool live_drag) {
+        if (!anim_.replay_sync || !have_replay_info || !state.ready || state.busy ||
+            state.playing || state.attach_preview || collab_tl_.mirroring ||
+            editor_recording_locks_cameras(editor_recording_status().state))
+            return;
+        std::int64_t tick = 0;
+        if (!replay_tick_at(time_s, tick))
+            return;
+        const double now_ui = ImGui::GetTime();
+        if (live_drag) {
+            if (!replay_fast)
+                return;
+            if (tick == anim_.last_replay_scrub_tick ||
+                (anim_.last_replay_scrub_tick >= 0 && now_ui - anim_.last_replay_scrub_sent < 0.033))
+                return;
+            if (d.send(EditorAction::SeekReplayTick, double(tick))) {
+                anim_.last_replay_scrub_tick = tick;
+                anim_.last_replay_scrub_sent = now_ui;
+                anim_.replay_scrub_settle_until = now_ui + 0.65;
+            }
+            return;
+        }
+        if (tick == std::int64_t(state.tick) ||
+            (replay_fast && tick == anim_.last_replay_scrub_tick))
+            return;
+        if (d.send(EditorAction::SeekReplayTick, double(tick))) {
+            anim_.last_replay_scrub_tick = tick;
+            anim_.last_replay_scrub_sent = now_ui;
+            if (replay_fast)
+                anim_.replay_scrub_settle_until = now_ui + 0.65;
+        }
+    };
+    auto send_playhead = [&](double time, double limit = -1.0, bool sync_replay = true) {
         CameraPose p{};
         p[0] = 1;
-        p[1] = std::clamp(time, 0.0, limit > 0.0 ? limit : double(duration));
+        const double clamped = std::clamp(time, 0.0, limit > 0.0 ? limit : double(duration));
+        p[1] = clamped;
         if (d.send(EditorAction::SceneAnimTimeline, 0, &p)) {
             gDockPlayheadSequence.store(timeline ? timeline->sequence : 0u,
                                         std::memory_order_release);
             gDockPlayheadPending.store(true, std::memory_order_release);
         }
+        if (sync_replay)
+            sync_replay_at(clamped, false);
     };
     // + Muzzle flash: the editor picks the hero's stock flash and stamps a
     // short burst on its Muzzle at `time` (one Undo step).
@@ -1032,9 +1099,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             if (loop && anim_.loop_range_custom) {
                 if (now < eff_loop_in - 1e-3 || now >= eff_loop_out - 1e-3)
-                    send_playhead(eff_loop_in);
+                    send_playhead(eff_loop_in, -1.0, false);
             } else if (now >= play_end - 1e-3) {
-                send_playhead(0.0);
+                send_playhead(0.0, -1.0, false);
             }
             sr::set_anim_playing(true);
         };
@@ -2519,6 +2586,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.fx_lane_menu_uid = lane_hit->uid;
             anim_.fx_lane_menu_track = lane_hit->fx_track;
         }
+        // Ruler: Clip In/Out, timeline duration, loop range & Replay sync (kind 12).
+        if (hit_kind == 0 && in_ruler && mouse_x >= kTrackX && mouse_x <= track_end) {
+            anim_.pan_hit_kind = 12;
+            anim_.pan_hit_time = std::clamp(time_of(mouse.x), 0.0, double(duration));
+        }
         // Object / character header in the left gutter: Rename / Delete menu (kind 11).
         if (hit_kind == 0 && lane_hit && lane_hit->first && lane_hit->uid && mouse_x < kTrackX) {
             anim_.pan_hit_kind = 11;
@@ -2821,6 +2893,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.drag = DragScrub;
             anim_.scrub_time = scrub_at(mouse.x);
             sr::set_anim_scrub(anim_.scrub_time);
+            sync_replay_at(anim_.scrub_time, true);
         } else if (transport && !collab_tl_.mirroring && lane_hit && hit_kind == 0 &&
                    mouse_x >= kTrackX) {
             // Empty lane space: dragging draws an After Effects marquee box to
@@ -2831,6 +2904,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.drag = DragScrub;
                 anim_.scrub_time = scrub_at(mouse.x);
                 sr::set_anim_scrub(anim_.scrub_time);
+                sync_replay_at(anim_.scrub_time, true);
             } else {
                 anim_.drag = DragMarquee;
                 anim_.marquee_active = false;
@@ -2947,6 +3021,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 send_playhead(anim_.scrub_time);
                 anim_.drag = DragNone;
                 anim_.scrub_snapped = false;
+            } else {
+                sync_replay_at(anim_.scrub_time, true);
             }
             break;
         case DragStripMove:
@@ -3553,7 +3629,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const int kind = anim_.pan_hit_kind;
         const bool allowed = kind == 4   ? camera_editable
                              : kind == 5 ? editable && state.owner == EditorOwner::Panel
-                             : kind == 7 || kind == 8 || kind == 9 || kind == 10 || kind == 11
+                             : kind == 7 || kind == 8 || kind == 9 || kind == 10 || kind == 11 ||
+                                     kind == 12
                                  ? editable
                                  : gestures;
         if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind == 6 && fx &&
@@ -3574,7 +3651,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             ImGui::OpenPopup("##anim-fx-menu");
         } else if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind > 0 &&
                    kind != 6) {
-            if (kind != 5 && kind != 7 && kind != 9 && kind != 10 && kind != 11) {
+            if (kind != 5 && kind != 7 && kind != 9 && kind != 10 && kind != 11 && kind != 12) {
                 set_single_sel(kind, anim_.pan_hit_index);
                 if (kind == 4)
                     anim_.sel_camera_time = anim_.pan_hit_time;
@@ -3721,6 +3798,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const bool fx_lane_menu = editable && anim_.menu_kind == 7;
         const bool clip_lane_menu = editable && anim_.menu_kind == 10 && anim_.fx_lane_menu_uid;
         const bool obj_header_menu = editable && anim_.menu_kind == 11 && anim_.obj_menu_uid != 0;
+        const bool ruler_menu = editable && anim_.menu_kind == 12;
         const double menu_at = std::clamp(anim_.menu_time, 0.0, double(duration));
         // Add FX on a character's own FX track at `time`: the track lane shows
         // at once, then Browse FX places the pick there.
@@ -4348,6 +4426,91 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     d.send(EditorAction::SceneSandboxDelete, double(found_idx));
                     clear_sel();
                 }
+            }
+        } else if (ruler_menu) {
+            std::int64_t menu_tick = 0;
+            const bool have_menu_tick = replay_tick_at(menu_at, menu_tick);
+            char hdr[96];
+            if (have_menu_tick)
+                std::snprintf(hdr, sizeof(hdr), "Timeline \xC2\xB7 %.2f s \xC2\xB7 Tick %lld", menu_at,
+                              static_cast<long long>(menu_tick));
+            else
+                std::snprintf(hdr, sizeof(hdr), "Timeline \xC2\xB7 %.2f s", menu_at);
+            popup_header(hdr);
+            ImGui::Separator();
+            if (have_menu_tick && replay_ws && replay_ws->available() && !replay_ws->read_only()) {
+                popup_section("Clip range (Replay In / Out)");
+                if (kara_menu_item("Set Clip Start (In) here"))
+                    d.send(EditorAction::SetLoopIn, double(menu_tick));
+                if (kara_menu_item("Set Clip End (Out) here"))
+                    d.send(EditorAction::SetLoopOut, double(menu_tick));
+                const bool range_complete = replay_ws->complete();
+                const bool range_export = replay_ws->range_on();
+                if (kara_menu_check("Export Clip In/Out range", nullptr, range_export,
+                                    range_complete))
+                    d.send(EditorAction::SetExportLoopRange, range_export ? 0.0 : 1.0);
+                if (kara_menu_item("Clear Clip In / Out", false,
+                                   replay_ws->has_in() || replay_ws->has_out()))
+                    d.send(EditorAction::ClearLoopRegion, 0.0);
+                ImGui::Separator();
+            }
+            popup_section("Timeline length & loop");
+            const double rounded_at = std::round(menu_at * 100.0) / 100.0;
+            char end_lbl[64];
+            std::snprintf(end_lbl, sizeof(end_lbl), "Set timeline end here (%.2f s)", rounded_at);
+            if (kara_menu_item(end_lbl, false,
+                               rounded_at >= double(anim::kDurationMin) &&
+                                   rounded_at <= double(anim::kDurationMax))) {
+                CameraPose p{};
+                p[0] = 0;
+                p[1] = rounded_at;
+                d.send(EditorAction::SceneAnimTimeline, 0, &p);
+            }
+            if (state.duration >= double(anim::kDurationMin) &&
+                state.duration <= double(anim::kDurationMax)) {
+                const double rounded_shot = std::round(state.duration * 100.0) / 100.0;
+                char fit_lbl[64];
+                std::snprintf(fit_lbl, sizeof(fit_lbl), "Fit timeline to shot (%.2f s)",
+                              rounded_shot);
+                if (kara_menu_item(fit_lbl, false, std::abs(rounded_shot - duration) > 0.01)) {
+                    CameraPose p{};
+                    p[0] = 0;
+                    p[1] = rounded_shot;
+                    d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                }
+            }
+            if (kara_menu_item("Set Loop In here", false,
+                               menu_at <= double(duration) - loop_min_span)) {
+                anim_.loop_range_custom = true;
+                anim_.loop_in = std::clamp(menu_at, 0.0, std::max(0.0, double(duration) - loop_min_span));
+                anim_.loop_out = std::clamp(std::max(eff_loop_out, anim_.loop_in + loop_min_span),
+                                            anim_.loop_in + loop_min_span, double(duration));
+                if (!loop) {
+                    CameraPose p{};
+                    p[0] = 2;
+                    p[1] = 1;
+                    d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                }
+            }
+            if (kara_menu_item("Set Loop Out here", false, menu_at >= loop_min_span)) {
+                anim_.loop_range_custom = true;
+                anim_.loop_out = std::clamp(menu_at, loop_min_span, double(duration));
+                anim_.loop_in = std::clamp(std::min(eff_loop_in, anim_.loop_out - loop_min_span),
+                                           0.0, anim_.loop_out - loop_min_span);
+                if (!loop) {
+                    CameraPose p{};
+                    p[0] = 2;
+                    p[1] = 1;
+                    d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                }
+            }
+            if (anim_.loop_range_custom && kara_menu_item("Reset Loop range")) {
+                anim_.loop_range_custom = false;
+                sr::set_anim_loop_range(false, 0.0, 0.0);
+            }
+            if (have_replay_info) {
+                ImGui::Separator();
+                kara_menu_toggle("Sync Replay on scrub", &anim_.replay_sync);
             }
         } else {
             ImGui::CloseCurrentPopup();
@@ -5372,10 +5535,58 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         t::U32(t::border_default), s);
         }
     }
-    // The timeline's end.
+    // The timeline's end, plus gold shot-end tick and amber Replay Clip In/Out range.
     if (duration < anim_.view_end)
         dl->AddRectFilled(screen(x_of(duration), kRulerY), screen(track_end, lanes_bottom),
                           ImGui::GetColorU32(ImVec4(0, 0, 0, .18f)));
+    if (state.duration > 0.05 && state.duration < double(duration) - 0.05) {
+        const float sx = x_of(state.duration);
+        if (sx >= kTrackX && sx <= track_end) {
+            const float cx = std::round(o.x + sx * s) + .5f;
+            dl->AddLine(ImVec2(cx, o.y + (kRulerY + 2) * s),
+                        ImVec2(cx, o.y + (kRulerY + kRulerH) * s),
+                        IM_COL32(232, 200, 121, 185), std::max(1.0f, 1.25f * s));
+        }
+    }
+    if (have_replay_info && replay_ws && replay_ws->available() &&
+        (replay_ws->has_in() || replay_ws->has_out())) {
+        const double clip_in_s =
+            double(std::int64_t(replay_ws->in_tick) - replay_info.start_tick) /
+            replay_info.tick_rate;
+        const double clip_out_s =
+            double(std::int64_t(replay_ws->out_tick) - replay_info.start_tick) /
+            replay_info.tick_rate;
+        const ImU32 clip_col = IM_COL32(238, 178, 76, 210);
+        const ImU32 clip_hair = IM_COL32(238, 178, 76, 80);
+        if (replay_ws->complete()) {
+            const float c0 = std::clamp(x_of(clip_in_s), kTrackX, track_end);
+            const float c1 = std::clamp(x_of(clip_out_s), kTrackX, track_end);
+            if (c1 > c0) {
+                dl->AddRectFilled(screen(c0, kRulerY + kRulerH - 2.5f),
+                                  screen(c1, kRulerY + kRulerH),
+                                  IM_COL32(238, 178, 76, 150));
+            }
+        }
+        auto draw_clip_edge = [&](double edge_s, bool is_in) {
+            const float ex = x_of(edge_s);
+            if (ex < kTrackX - 1 || ex > track_end + 1)
+                return;
+            const float cx = std::round(o.x + ex * s) + .5f;
+            dl->AddLine(ImVec2(cx, o.y + kRulerY * s), ImVec2(cx, o.y + lanes_bottom * s),
+                        clip_hair, std::max(1.0f, s));
+            dl->AddLine(ImVec2(cx, o.y + kRulerY * s),
+                        ImVec2(cx, o.y + (kRulerY + kRulerH) * s), clip_col,
+                        std::max(1.5f, 1.5f * s));
+            const float dir = is_in ? 1.0f : -1.0f;
+            dl->AddLine(ImVec2(cx, o.y + (kRulerY + kRulerH - 1.0f) * s),
+                        ImVec2(cx + dir * 5.0f * s, o.y + (kRulerY + kRulerH - 1.0f) * s),
+                        clip_col, std::max(1.5f, 1.5f * s));
+        };
+        if (replay_ws->has_in())
+            draw_clip_edge(clip_in_s, true);
+        if (replay_ws->has_out())
+            draw_clip_edge(clip_out_s, false);
+    }
     // Draggable loop range [ in ... out ] on the ruler: shown when Loop is ON
     // (defaulting to 0 .. content end including Camera Cuts), hidden when Loop is OFF.
     anim_.loop_in_x = 0;
@@ -7492,12 +7703,28 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                             t::U32(t::Rgb(0xF3F6FF, .85f)), s);
         }
         anim_.playhead_x = o.x + x * s;
+        if (anim_.drag == DragScrub && have_replay_info) {
+            std::int64_t scrub_tick = 0;
+            if (replay_tick_at(now, scrub_tick)) {
+                char tip[96];
+                if (anim_.replay_sync)
+                    std::snprintf(tip, sizeof(tip), "%.2f s \xC2\xB7 Tick %lld", now,
+                                  static_cast<long long>(scrub_tick));
+                else
+                    std::snprintf(tip, sizeof(tip), "%.2f s \xC2\xB7 Tick %lld (Sync off)", now,
+                                  static_cast<long long>(scrub_tick));
+                k::ShowTooltip(tip);
+            }
+        }
     }
-    // ----- Default Move-key easing toggle (bottom left gutter, aligned with Trails/Ghosts/Bones) ---
+    // ----- Default Move-key easing + Replay Sync pills (bottom left gutter) ---
+    anim_.replay_sync_rect = ImVec4();
     {
         const bool is_linear = d.anim_default_move_easing == 0;
+        const bool show_sync = !stage_ui_;
+        const float ease_x1 = show_sync ? (kTrailsX0 + 68.0f) : kBonesX1;
         const ImVec2 lo = screen(kTrailsX0, bar_top - 2.0f);
-        const ImVec2 hi = screen(kBonesX1, bar_bottom + 2.0f);
+        const ImVec2 hi = screen(ease_x1, bar_bottom + 2.0f);
         ImGui::SetCursorScreenPos(lo);
         ImGui::InvisibleButton("##anim-default-move-ease", ImVec2(hi.x - lo.x, hi.y - lo.y));
         const bool ease_hot = ImGui::IsItemHovered();
@@ -7510,11 +7737,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         dl->AddRectFilled(lo, hi, t::U32(fill), 3.0f * s);
         dl->AddRect(ImVec2(lo.x + 0.5f * s, lo.y + 0.5f * s),
                     ImVec2(hi.x - 0.5f * s, hi.y - 0.5f * s), t::U32(edge), 2.5f * s, 0, s);
-        const char* prefix = "Move: ";
-        const char* mode_lbl = is_linear ? "Linear" : "Smooth";
+        const char* prefix = show_sync ? "Key: " : "Move: ";
+        const char* mode_lbl = show_sync ? (is_linear ? "Lin" : "Smo")
+                                         : (is_linear ? "Linear" : "Smooth");
         const float pw = k::TextWidth(prefix, k::Role::Small);
         const float mw = k::TextWidth(mode_lbl, k::Role::Small);
-        const float tx = kTrailsX0 + ((kBonesX1 - kTrailsX0) - (pw + mw)) * 0.5f;
+        const float tx = kTrailsX0 + ((ease_x1 - kTrailsX0) - (pw + mw)) * 0.5f;
         const float ty = bar_top - 1.0f;
         k::PaintText(dl, k::Role::Small, prefix, screen(tx, ty), 14, t::U32(t::text_dim));
         k::PaintText(dl, k::Role::Small, mode_lbl, screen(tx + pw, ty), 14,
@@ -7525,6 +7753,42 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                  "skating). Pose keys stay Smooth. Click to switch to Smooth."
                                : "New Move keys default to Smooth (ease in / ease out). Pose keys "
                                  "stay Smooth. Click to switch back to Linear.");
+        }
+        if (show_sync) {
+            const float sx0 = ease_x1 + 4.0f;
+            const ImVec2 slo = screen(sx0, bar_top - 2.0f);
+            const ImVec2 shi = screen(kBonesX1, bar_bottom + 2.0f);
+            ImGui::SetCursorScreenPos(slo);
+            ImGui::InvisibleButton("##anim-replay-sync", ImVec2(shi.x - slo.x, shi.y - slo.y));
+            const bool sync_hot = ImGui::IsItemHovered();
+            if (ImGui::IsItemClicked()) {
+                anim_.replay_sync = !anim_.replay_sync;
+                anim_.last_replay_scrub_tick = -1;
+            }
+            anim_.replay_sync_rect = ImVec4(slo.x, slo.y, shi.x, shi.y);
+            const bool on = anim_.replay_sync;
+            const ImVec4 sfill = on ? t::Mix(t::bg_field, t::accent_default, sync_hot ? .30f : .20f)
+                                    : (sync_hot ? t::button_hover : t::bg_field);
+            const ImVec4 sedge = on ? t::accent_default : t::border_default;
+            dl->AddRectFilled(slo, shi, t::U32(sfill), 3.0f * s);
+            dl->AddRect(ImVec2(slo.x + 0.5f * s, slo.y + 0.5f * s),
+                        ImVec2(shi.x - 0.5f * s, shi.y - 0.5f * s), t::U32(sedge), 2.5f * s, 0, s);
+            const char* lbl = "Sync";
+            const float lw = k::TextWidth(lbl, k::Role::Small);
+            const float dot_r = 2.6f * s;
+            const float content_w = 10.0f + lw;
+            const float cx0 = sx0 + ((kBonesX1 - sx0) - content_w) * 0.5f;
+            dl->AddCircleFilled(ImVec2(o.x + (cx0 + 3.0f) * s, (slo.y + shi.y) * 0.5f), dot_r,
+                                t::U32(on ? t::accent_hover : t::text_dim), 10);
+            k::PaintText(dl, k::Role::Small, lbl, screen(cx0 + 10.0f, ty), 14,
+                         t::U32(on ? t::text_primary : t::text_muted));
+            if (sync_hot && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+                k::ShowTooltip(
+                    on ? "Replay sync on: scrubbing Anim seeks the game replay to start tick + "
+                         "time (click to decouple). Right-click ruler for Clip In/Out."
+                       : "Replay sync off: scrubbing Anim only previews Stage objects & cameras "
+                         "(click to sync the game replay frame).");
+            }
         }
     }
     // ----- Zoom / scroll bar visuals ---------------------------------------------
@@ -8057,10 +8321,20 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
         }
         return;
     }
+    // Replay metadata and workspace for live replay frame sync + Clip In/Out.
+    EditorLiteReplayInfo replay_info{};
+    const bool have_replay_info = !stage_ui_ && editor_lite_replay_info(replay_info) &&
+                                  (replay_info.flags & kLiteFlagStartTick);
+    const auto replay_ws = stage_ui_ ? nullptr : editor_demo_workspace_snapshot();
+    const bool replay_fast = replay_ws && replay_ws->available() && replay_ws->seamless();
+    const bool replay_scrub_settling =
+        !stage_ui_ && anim_.replay_sync && ImGui::GetTime() < anim_.replay_scrub_settle_until;
+    if (state.paused && anim_.drag != DragScrub && !replay_scrub_settling)
+        anim_.last_replay_scrub_tick = -1;
     // Stage Collab: while the Anim clock mirrors the followed peer's timeline
     // the dock only watches (no Play, scrub, key, clip or cue edits of its own).
-    const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
-                          !state.attach_preview && !state.blender_exporting &&
+    const bool editable = state.ready && !state.busy && (state.paused || replay_scrub_settling) &&
+                          !state.playing && !state.attach_preview && !state.blender_exporting &&
                           !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
     if (!editable || rail_picker_mode_) {

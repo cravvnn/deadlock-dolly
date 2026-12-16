@@ -752,6 +752,10 @@ public:
     bool anim_scrub_snapped() const noexcept { return anim_.scrub_snapped; }
     bool anim_snap_shown() const noexcept { return anim_.snap_shown; }
     double anim_scrub_time() const noexcept { return anim_.scrub_time; }
+    bool anim_replay_sync() const noexcept { return anim_.replay_sync; }
+    void set_anim_replay_sync(bool on) noexcept { anim_.replay_sync = on; }
+    ImVec4 anim_replay_sync_rect() const noexcept { return anim_.replay_sync_rect; }
+    bool anim_replay_scrub_settling() const noexcept;
     int anim_drag() const noexcept { return anim_.drag; }
     int anim_selection_kind() const noexcept { return anim_.sel_kind; }
     int anim_selection_index() const noexcept { return anim_.sel_index; }
@@ -1346,6 +1350,13 @@ private:
         bool wave_hi_res = false;     // the waveform drew DLYWAV01 bins
         int loop_hover = 0;           // the ruler's loop handle under the pointer
         ImVec4 marker_menu_rects[3]{};  // Jump, Rename, Delete (screen px)
+        // Replay frame sync on Anim scrub (Replay mode only): defaults on so
+        // scrubbing Anim shows the matching replay tick.
+        bool replay_sync = true;
+        std::int64_t last_replay_scrub_tick = -1;
+        double last_replay_scrub_sent = 0.0;
+        double replay_scrub_settle_until = 0.0;
+        ImVec4 replay_sync_rect{};
     } anim_;
     // The viewport's blocking overlays (motion trail and onion-skin ghosts)
     // as drawn last frame.

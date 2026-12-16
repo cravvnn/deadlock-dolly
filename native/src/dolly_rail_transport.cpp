@@ -456,7 +456,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             loop.player_filter = replay_player_filter_;
             loop.editable = loop_ws_ && state.ready && !state.busy && !state.playing && !locked &&
                             !loop_ws_->read_only();
-            if (loop_ws_ && !shot)
+            if (loop_ws_ && loop_anchored)
                 draw_replay_loop_handles(state, loop);
 
             // Interactive NLE ruler (y = 54..74): scrub, wheel zoom, right/middle pan,

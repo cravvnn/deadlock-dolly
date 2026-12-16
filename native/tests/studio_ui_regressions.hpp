@@ -1844,12 +1844,16 @@ static void replay_loop_rail_regressions() {
                 if (mode)
                     require(panel.replay_loop_rect(P::kLoopInPill).x >= 279 - .5f,
                             "Loop bar (Campaths): the pills did not shift +93");
-                // The bracket handles: both hit rects on Replay, disjoint; none
-                // on the read-only Campaths span.
+                // The bracket handles: both hit rects on Replay and anchored
+                // Campaths (any on-view handles are disjoint and full ruler height).
                 const ImVec4 in = panel.replay_loop_rect(P::kLoopInHandle);
                 const ImVec4 out = panel.replay_loop_rect(P::kLoopOutHandle);
                 if (mode) {
-                    require(empty(in) && empty(out), "Loop bar (Campaths): handles are editable");
+                    require(!empty(in) || !empty(out),
+                            "Loop bar (Campaths): anchored bracket handles are missing");
+                    if (!empty(in) && !empty(out))
+                        require(in.z <= out.x + .01f && std::abs((in.w - in.y) - 20) < .5f,
+                                "Loop bar (Campaths): bracket hit rects overlap");
                 } else {
                     require(!empty(in) && !empty(out) && in.z <= out.x + .01f &&
                                 std::abs((in.w - in.y) - 20) < .5f,
@@ -1895,6 +1899,31 @@ static void replay_loop_rail_regressions() {
             frame();
             frame();
             require(observed_actions.empty(), "Loop drag: Escape did not cancel the drag");
+            io.AddMousePosEvent(-100, -100);
+            settle(2);
+            // Dragging In on anchored Campaths converts shot seconds back to replay ticks.
+            panel.set_dock_mode(1);
+            panel.set_timeline_view_for_test(0.f, 32.f);
+            settle(4);
+            const ImVec4 cin = panel.replay_loop_rect(P::kLoopInHandle);
+            require(!empty(cin), "Loop drag (Campaths): In handle is missing");
+            const ImVec2 cat((cin.x + cin.z) * .5f, (cin.y + cin.w) * .5f);
+            observed_actions.clear();
+            io.AddMousePosEvent(cat.x, cat.y);
+            frame();
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMousePosEvent(cat.x + 30, cat.y);
+            frame();
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            frame();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SetLoopRange &&
+                        observed_actions[0].pose[0] > 3600 && observed_actions[0].pose[1] == 5200,
+                    "Loop drag (Campaths): In did not commit SetLoopRange in replay ticks");
             io.AddMousePosEvent(-100, -100);
             settle(2);
         }

@@ -474,11 +474,14 @@ static void anim_dock_regressions(const char* output) {
         button(0, false);
         require(panel.anim_drag() == 0 && sr::anim_scrub_clears > clears,
                 "Anim dock: the release did not end the scrub");
-        require(observed_actions.size() == 1 &&
+        require(observed_actions.size() == 2 &&
                     observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
                     observed_actions[0].pose[0] == 1 &&
-                    std::abs(observed_actions[0].pose[1] - 2.0) < 0.02,
-                "Anim dock: the release did not commit the playhead once");
+                    std::abs(observed_actions[0].pose[1] - 2.0) < 0.02 &&
+                    observed_actions[1].action == dolly::EditorAction::SeekReplayTick &&
+                    std::abs(observed_actions[1].value -
+                             (3389.0 + std::round(observed_actions[0].pose[1] * 64.0))) <= 1.0,
+                "Anim dock: the release did not commit the playhead and sync replay tick once");
 
         // 3b. Loop repeats at the end of the longest animation: Hideout Stand
         //     Idle ends at 3.85 s of the 4 s timeline, and the ruler marks it
@@ -523,10 +526,14 @@ static void anim_dock_regressions(const char* output) {
             move(ImVec2(x_at(2.2) - 6.0f * s, mid_ruler));
             require(snaps_to(2.2), "Anim dock: Shift + drag did not snap to the clip / move key");
             button(0, false);
-            require(observed_actions.size() == 1 && observed_actions[0].pose[0] == 1 &&
+            require(observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
+                        observed_actions[0].pose[0] == 1 &&
                         std::abs(observed_actions[0].pose[1] - 2.2) < 1e-4 &&
+                        observed_actions[1].action == dolly::EditorAction::SeekReplayTick &&
+                        std::abs(observed_actions[1].value - (3389.0 + std::round(2.2 * 64.0))) <= 1.0 &&
                         !panel.anim_scrub_snapped(),
-                    "Anim dock: the release did not commit the snapped playhead once");
+                    "Anim dock: the release did not commit the snapped playhead and sync replay once");
             // A lone move key snaps too.
             {
                 const auto saved = dolly::anim_timeline_stub;
@@ -568,10 +575,12 @@ static void anim_dock_regressions(const char* output) {
         button(0, false);
         require(panel.anim_selection_kind() == 2 && panel.anim_selection_index() == 0,
                 "Anim dock: a diamond click did not select the pose key");
-        require(observed_actions.size() == 1 &&
+        require(observed_actions.size() == 2 &&
                     observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
-                    std::abs(observed_actions[0].pose[1] - 1.4) < 0.01,
-                "Anim dock: a diamond click did not jump the playhead");
+                    std::abs(observed_actions[0].pose[1] - 1.4) < 0.01 &&
+                    observed_actions[1].action == dolly::EditorAction::SeekReplayTick &&
+                    std::abs(observed_actions[1].value - (3389.0 + std::round(1.4 * 64.0))) <= 1.0,
+                "Anim dock: a diamond click did not jump the playhead and sync replay");
         observed_actions.clear();
         move(ImVec2(x_at(1.4), pose_y));
         button(0, true);
@@ -954,11 +963,13 @@ static void anim_dock_regressions(const char* output) {
             require(sr::anim_clock_stub.playing && observed_actions.empty(),
                     "Anim dock: Space did not start playback");
             space();
-            require(!sr::anim_clock_stub.playing && observed_actions.size() == 1 &&
+            require(!sr::anim_clock_stub.playing && observed_actions.size() == 2 &&
                         observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
                         observed_actions[0].pose[0] == 1 &&
-                        std::abs(observed_actions[0].pose[1] - 1.0) < 1e-6,
-                    "Anim dock: Space did not pause and commit the playhead");
+                        std::abs(observed_actions[0].pose[1] - 1.0) < 1e-6 &&
+                        observed_actions[1].action == dolly::EditorAction::SeekReplayTick &&
+                        observed_actions[1].value == 3389.0 + 64.0,
+                    "Anim dock: Space did not pause, commit the playhead, and sync replay");
             set_loop(false);
             require(!panel.anim_loop_shown(), "Anim dock: Loop off still shows on");
             sr::anim_clock_stub.time = 4.0;
@@ -2764,16 +2775,22 @@ static void anim_dock_regressions(const char* output) {
             require(strip_edit(0.0, 0.5), "Anim dock: Alt+] did not trim the out point to the playhead");
             observed_actions.clear();
             chord(ImGuiKey_End, false, false);
-            require(!observed_actions.empty() &&
-                        observed_actions.back().action == dolly::EditorAction::SceneAnimTimeline &&
-                        observed_actions.back().pose[0] == 1 &&
-                        std::abs(observed_actions.back().pose[1] - 4.0) < 1e-6,
-                    "Anim dock: End did not jump the playhead to the end");
+            require(observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
+                        observed_actions[0].pose[0] == 1 &&
+                        std::abs(observed_actions[0].pose[1] - 4.0) < 1e-6 &&
+                        observed_actions[1].action == dolly::EditorAction::SeekReplayTick &&
+                        observed_actions[1].value == 3389.0 + 256.0,
+                    "Anim dock: End did not jump the playhead to the end and sync replay");
             observed_actions.clear();
             chord(ImGuiKey_Home, false, false);
-            require(!observed_actions.empty() && observed_actions.back().pose[0] == 1 &&
-                        observed_actions.back().pose[1] == 0.0,
-                    "Anim dock: Home did not jump the playhead to the start");
+            require(observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
+                        observed_actions[0].pose[0] == 1 &&
+                        observed_actions[0].pose[1] == 0.0 &&
+                        observed_actions[1].action == dolly::EditorAction::SeekReplayTick &&
+                        observed_actions[1].value == 3389.0,
+                    "Anim dock: Home did not jump the playhead to the start and sync replay");
             observed_actions.clear();
             sr::anim_clock_stub.time = 2.0;
             move(ImVec2(-100, -100));
@@ -2941,11 +2958,13 @@ static void anim_dock_regressions(const char* output) {
             observed_actions.clear();
             button(0, true);
             button(0, false);
-            require(observed_actions.size() == 1 &&
+            require(observed_actions.size() == 2 &&
                         observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
                         observed_actions[0].pose[0] == 1 &&
-                        std::abs(observed_actions[0].pose[1] - 3.0) < 1e-4,
-                    "Anim audio: a click on a marker pin did not jump the playhead there");
+                        std::abs(observed_actions[0].pose[1] - 3.0) < 1e-4 &&
+                        observed_actions[1].action == dolly::EditorAction::SeekReplayTick &&
+                        observed_actions[1].value == 3389.0 + 192.0,
+                    "Anim audio: a click on a marker pin did not jump the playhead and sync replay");
             // A drag retimes it: one MoveMarker on release, at the dragged time.
             move(pin_at);
             frame();
@@ -3191,11 +3210,14 @@ static void anim_dock_regressions(const char* output) {
                         std::abs(sr::anim_clock_stub.time - target) < 0.05,
                     "Anim dock: an empty timeline does not scrub");
             button(0, false);
-            require(observed_actions.size() == 1 &&
+            require(observed_actions.size() == 2 &&
                         observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
                         observed_actions[0].pose[0] == 1 &&
-                        std::abs(observed_actions[0].pose[1] - target) < 0.05,
-                    "Anim dock: an empty timeline's scrub did not commit its playhead");
+                        std::abs(observed_actions[0].pose[1] - target) < 0.05 &&
+                        observed_actions[1].action == dolly::EditorAction::SeekReplayTick &&
+                        std::abs(observed_actions[1].value -
+                                 (3389.0 + std::round(observed_actions[0].pose[1] * 64.0))) <= 1.0,
+                    "Anim dock: an empty timeline's scrub did not commit its playhead and sync replay");
             require(panel.anim_loop_shown(), "Anim dock: Loop is off on an empty timeline");
             observed_actions.clear();
             io.AddKeyEvent(ImGuiKey_Space, true);
@@ -3207,8 +3229,10 @@ static void anim_dock_regressions(const char* output) {
             frame();
             io.AddKeyEvent(ImGuiKey_Space, false);
             frame();
-            require(!sr::anim_clock_stub.playing && observed_actions.size() == 1,
-                    "Anim dock: Space did not pause an empty timeline");
+            require(!sr::anim_clock_stub.playing && observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
+                        observed_actions[1].action == dolly::EditorAction::SeekReplayTick,
+                    "Anim dock: Space did not pause an empty timeline and sync replay");
             move(ImVec2(-100, -100));
             dolly::anim_timeline_stub = saved_timeline;
             sr::anim_clock_stub = saved_clock;
@@ -3233,6 +3257,100 @@ static void anim_dock_regressions(const char* output) {
                 "Anim dock: cancelling without a context left the scrub");
         ImGui::SetCurrentContext(ctx);
         button(0, false);
+        // 13. Anim Replay Sync pill, Fast Replay live drag, Ruler right-click
+        //     Clip In/Out & duration menu, and Stage-mode isolation.
+        {
+            const auto saved_ws = dolly::demo_workspace_stub;
+            const bool saved_stage_flag = snapshot.stage;
+            settle(2);
+            const ImVec4 sync_pill = panel.anim_replay_sync_rect();
+            require(!empty(sync_pill) && panel.anim_replay_sync(),
+                    "Anim dock: Replay Sync pill is missing or off by default in Replay mode");
+            const ImVec4 r_now = panel.anim_rect(9);
+            const double vs = panel.anim_view_start(), ve = panel.anim_view_end();
+            auto xr_sync = [&](double t) {
+                return r_now.x + float((t - vs) / std::max(1e-6, ve - vs)) * (r_now.z - r_now.x);
+            };
+            const float r_mid = (r_now.y + r_now.w) * 0.5f;
+
+            // 13a. Fast Replay seamless live drag streams SeekReplayTick during drag.
+            auto ws = std::make_shared<demo_workspace_wire::Snapshot>();
+            ws->flags = demo_workspace_wire::kFlagAvailable | demo_workspace_wire::kFlagSeamless |
+                        demo_workspace_wire::kFlagHasIn | demo_workspace_wire::kFlagHasOut;
+            ws->in_tick = 3389 + 32;
+            ws->out_tick = 3389 + 192;
+            dolly::demo_workspace_stub = ws;
+            settle(2);
+            observed_actions.clear();
+            move(ImVec2(xr_sync(1.0), r_mid));
+            button(0, true);
+            for (int f = 0; f < 4; ++f) {
+                move(ImVec2(xr_sync(1.0 + 0.4 * (f + 1)), r_mid));
+                frame();
+            }
+            bool saw_live_seek = false;
+            for (const auto& ev : observed_actions)
+                saw_live_seek |= ev.action == dolly::EditorAction::SeekReplayTick;
+            require(saw_live_seek && panel.anim_replay_scrub_settling(),
+                    "Anim dock: Fast Replay drag did not stream live SeekReplayTick");
+            button(0, false);
+            settle(2);
+
+            // 13b. Right-clicking the ruler opens Clip In/Out & timeline length menu.
+            move(ImVec2(xr_sync(1.5), r_mid));
+            button(1, true);
+            button(1, false);
+            settle(2);
+            ImGuiWindow* rmenu = nullptr;
+            for (auto* w : ctx->Windows)
+                if (w->Active && std::strstr(w->Name, "##Popup"))
+                    rmenu = w;
+            require(rmenu != nullptr, "Anim dock: right-clicking the ruler did not open a menu");
+            observed_actions.clear();
+            ctx->NavNextActivateId = rmenu->GetID("Set Clip Start (In) here");
+            settle(3);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SetLoopIn &&
+                        std::abs(observed_actions[0].value - (3389.0 + 96.0)) <= 2.0,
+                    "Anim dock: Set Clip Start (In) here did not send SetLoopIn at ruler tick");
+
+            // 13c. Toggling Sync OFF decouples Anim scrubbing from SeekReplayTick.
+            auto click_rect = [&](const ImVec4& rect) {
+                move(ImVec2((rect.x + rect.z) * 0.5f, (rect.y + rect.w) * 0.5f));
+                button(0, true);
+                button(0, false);
+                settle(2);
+            };
+            click_rect(sync_pill);
+            require(!panel.anim_replay_sync(), "Anim dock: clicking Sync pill did not toggle off");
+            observed_actions.clear();
+            move(ImVec2(xr_sync(2.2), r_mid));
+            button(0, true);
+            move(ImVec2(xr_sync(2.6), r_mid));
+            button(0, false);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline,
+                    "Anim dock: scrubbing with Sync off still sent SeekReplayTick");
+            click_rect(sync_pill);
+            require(panel.anim_replay_sync(), "Anim dock: clicking Sync pill did not restore on");
+
+            // 13d. Stage mode hides Sync pill and never emits SeekReplayTick.
+            snapshot.stage = true;
+            settle(2);
+            require(empty(panel.anim_replay_sync_rect()),
+                    "Anim dock: Replay Sync pill still showed in Stage mode");
+            observed_actions.clear();
+            move(ImVec2(xr_sync(1.8), r_mid));
+            button(0, true);
+            button(0, false);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline,
+                    "Anim dock: Stage scrub emitted SeekReplayTick");
+
+            snapshot.stage = saved_stage_flag;
+            dolly::demo_workspace_stub = saved_ws;
+            settle(2);
+        }
         // Back to Replay: the 188 px dock returns.
         activate("Replay");
         require(panel.timeline_mode() == 0, "Anim dock: Replay did not return");
