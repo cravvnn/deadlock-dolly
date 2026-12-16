@@ -14,11 +14,13 @@ depends on struct offsets and vtables that a signature alone cannot prove.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
 import struct
+import threading
 from typing import Any, Callable, Iterable
 import uuid
 
@@ -56,12 +58,26 @@ def manifest_path(source_root: Path | None = None) -> Path:
     return root / "native" / "profiles" / "manifest.json"
 
 
+_HASH_CACHE_LOCK = threading.Lock()
+_HASH_CACHE: dict[tuple[str, int, int, int, int], str] = {}
+_HASH_CACHE_MAX = 64
+
+
 def hash_file(path: Path, chunk: int = 1024 * 1024) -> str:
-    hasher = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(chunk), b""):
-            hasher.update(block)
-    return hasher.hexdigest()
+    target = Path(path)
+    st = target.stat()
+    key = (str(target), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    with _HASH_CACHE_LOCK:
+        cached = _HASH_CACHE.get(key)
+        if cached is not None:
+            return cached
+    with target.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    with _HASH_CACHE_LOCK:
+        if len(_HASH_CACHE) >= _HASH_CACHE_MAX:
+            _HASH_CACHE.clear()
+        _HASH_CACHE[key] = digest
+    return digest
 
 
 def pe_timestamp(path: Path) -> int | None:
@@ -301,12 +317,26 @@ def scan_game_modules(
     digest_of = hash_file if hasher is None else hasher
     timestamp_of = pe_timestamp if timestamp_reader is None else timestamp_reader
     game_dir = Path(game_dir)
+    installed_paths = {
+        relative: game_dir / relative
+        for relative in MODULE_RELATIVES
+        if (game_dir / relative).is_file()
+    }
+    digests: dict[str, str] = {}
+    if hasher is None and len(installed_paths) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(installed_paths))) as pool:
+            futures = {rel: pool.submit(digest_of, p) for rel, p in installed_paths.items()}
+            for rel, fut in futures.items():
+                digests[rel] = fut.result()
+    else:
+        for rel, p in installed_paths.items():
+            digests[rel] = digest_of(p)
     statuses: list[ModuleStatus] = []
     for relative in MODULE_RELATIVES:
         entry = document["modules"][relative]
         accepted = tuple(entry["accepted"])
-        path = game_dir / relative
-        if not path.is_file():
+        path = installed_paths.get(relative)
+        if path is None:
             statuses.append(ModuleStatus(
                 relative=relative,
                 role=entry.get("role", ""),
@@ -319,7 +349,7 @@ def scan_game_modules(
                 latest_timestamp=entry["latest_timestamp"],
             ))
             continue
-        digest = digest_of(path)
+        digest = digests[relative]
         statuses.append(ModuleStatus(
             relative=relative,
             role=entry.get("role", ""),

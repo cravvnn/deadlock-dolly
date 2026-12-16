@@ -10,6 +10,7 @@ from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass
 import math
+import mmap
 import os
 from pathlib import Path
 import stat
@@ -130,11 +131,10 @@ def _fields(data):
     return values
 
 
-def _scan(stream, size, check_cancelled):
-    header = stream.read(16)
-    if len(header) != 16 or header[:8] != _MAGIC:
+def _scan_buffer(data, size, check_cancelled):
+    if size < 16 or data[:8] != _MAGIC:
         raise _InvalidIndex("Unsupported replay header")
-    info_offset, spawn_offset = struct.unpack_from("<II", header, 8)
+    info_offset, spawn_offset = struct.unpack_from("<II", data, 8)
     if not 16 <= info_offset < size or not 16 <= spawn_offset < size:
         raise _InvalidIndex("Incomplete replay header")
     ticks = array("I")
@@ -145,21 +145,81 @@ def _scan(stream, size, check_cancelled):
     seen_header = False
     last_record_tick = -1
     records = 0
-    while stream.tell() < size:
+    pos = 16
+    while pos < size:
         if records >= _MAX_RECORDS:
             raise _InvalidIndex("Replay record limit exceeded")
-        if records % 1024 == 0 and check_cancelled is not None:
+        if records & 1023 == 0 and check_cancelled is not None:
             check_cancelled()
         records += 1
-        offset = stream.tell()
-        command, tick, payload_size = _varint(stream), _varint(stream), _varint(stream)
+        offset = pos
+        if pos >= size:
+            raise _InvalidIndex("Truncated varint")
+        b = data[pos]; pos += 1
+        if b < 128:
+            command = b
+        else:
+            command = b & 127
+            shift = 7
+            while True:
+                if pos >= size:
+                    raise _InvalidIndex("Truncated varint")
+                b = data[pos]; pos += 1
+                if shift == 28 and b > 15:
+                    raise _InvalidIndex("Oversized uint32 varint")
+                command |= (b & 127) << shift
+                if b < 128:
+                    break
+                shift += 7
+                if shift > 28:
+                    raise _InvalidIndex("Unterminated uint32 varint")
+        if pos >= size:
+            raise _InvalidIndex("Truncated varint")
+        b = data[pos]; pos += 1
+        if b < 128:
+            tick = b
+        else:
+            tick = b & 127
+            shift = 7
+            while True:
+                if pos >= size:
+                    raise _InvalidIndex("Truncated varint")
+                b = data[pos]; pos += 1
+                if shift == 28 and b > 15:
+                    raise _InvalidIndex("Oversized uint32 varint")
+                tick |= (b & 127) << shift
+                if b < 128:
+                    break
+                shift += 7
+                if shift > 28:
+                    raise _InvalidIndex("Unterminated uint32 varint")
+        if pos >= size:
+            raise _InvalidIndex("Truncated varint")
+        b = data[pos]; pos += 1
+        if b < 128:
+            payload_size = b
+        else:
+            payload_size = b & 127
+            shift = 7
+            while True:
+                if pos >= size:
+                    raise _InvalidIndex("Truncated varint")
+                b = data[pos]; pos += 1
+                if shift == 28 and b > 15:
+                    raise _InvalidIndex("Oversized uint32 varint")
+                payload_size |= (b & 127) << shift
+                if b < 128:
+                    break
+                shift += 7
+                if shift > 28:
+                    raise _InvalidIndex("Unterminated uint32 varint")
         # Known Source 2 demo commands plus the compression bit. Future command
         # formats deliberately fall back to exact seeking instead of guessing.
         kind = command & ~64
         if not 0 <= kind <= 18:
             raise _InvalidIndex("Unsupported replay command")
         compressed = bool(command & 64)
-        payload_end = stream.tell() + payload_size
+        payload_end = pos + payload_size
         if payload_size > _MAX_PAYLOAD or payload_end > size:
             raise _InvalidIndex("Replay payload outside file")
         if records == 1:
@@ -167,7 +227,7 @@ def _scan(stream, size, check_cancelled):
             # player's own ``record`` demo stamps it with tick 0.
             if command != 1 or tick not in (0, 0xffffffff) or payload_size > _MAX_HEADER:
                 raise _InvalidIndex("Missing initial file header")
-            fields = _fields(stream.read(payload_size))
+            fields = _fields(bytes(data[pos:payload_end]))
             if fields.get(1) != (2, _MAGIC):
                 raise _InvalidIndex("Mismatched file stamp")
             seen_header = True
@@ -197,7 +257,7 @@ def _scan(stream, size, check_cancelled):
         if offset == info_offset:
             if command != 2 or stop_tick is None or payload_size > _MAX_METADATA:
                 raise _InvalidIndex("Invalid completed FileInfo")
-            fields = _fields(stream.read(payload_size))
+            fields = _fields(bytes(data[pos:payload_end]))
             if fields.get(2) != (0, tick):
                 raise _InvalidIndex("Mismatched playback tick count")
             info_tick = tick
@@ -208,11 +268,28 @@ def _scan(stream, size, check_cancelled):
                     playback_time = float(seconds)
         elif kind == 2:
             raise _InvalidIndex("Mismatched FileInfo offset")
-        stream.seek(payload_end)
+        pos = payload_end
     if (not seen_header or not spawn_seen or not ticks or info_tick is None or
             stop_tick != info_tick or ticks[-1] > info_tick):
         raise _InvalidIndex("Incomplete replay packet index")
     return PacketIndex(ticks, info_tick, playback_time)
+
+
+def _scan(stream, size, check_cancelled):
+    if size < 16:
+        raise _InvalidIndex("Unsupported replay header")
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        fd = -1
+    if fd >= 0:
+        try:
+            with mmap.mmap(fd, size, access=mmap.ACCESS_READ) as mapped:
+                return _scan_buffer(mapped, size, check_cancelled)
+        except (OSError, ValueError):
+            pass
+    raw = stream.read(size)
+    return _scan_buffer(raw, len(raw), check_cancelled)
 
 
 def replay_header(path) -> dict | None:

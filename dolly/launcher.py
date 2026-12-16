@@ -482,13 +482,26 @@ def _listener_table_rows(data: bytes, family: int) -> list[tuple[int, int]]:
     return listeners
 
 
+_IPHLPAPI_GET_TCP_TABLE = None
+
+
+def _get_extended_tcp_table():
+    global _IPHLPAPI_GET_TCP_TABLE
+    if _IPHLPAPI_GET_TCP_TABLE is None:
+        from ctypes import wintypes
+        iphelper = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        fn = iphelper.GetExtendedTcpTable
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+                       wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
+        fn.restype = wintypes.DWORD
+        _IPHLPAPI_GET_TCP_TABLE = fn
+    return _IPHLPAPI_GET_TCP_TABLE
+
+
 def _tcp_listeners() -> list[tuple[int, int]]:
     _check_runtime()
     from ctypes import wintypes
-    iphelper = ctypes.WinDLL("iphlpapi", use_last_error=True)
-    get_table = iphelper.GetExtendedTcpTable
-    get_table.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL, wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
-    get_table.restype = wintypes.DWORD
+    get_table = _get_extended_tcp_table()
     listeners: list[tuple[int, int]] = []
     for family in (2, 23):  # Windows AF_INET and AF_INET6.
         size = wintypes.DWORD()

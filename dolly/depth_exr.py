@@ -93,12 +93,25 @@ def read_distances(path) -> np.ndarray:
     width, height = x_max - x_min + 1, y_max - y_min + 1
     if width <= 0 or height <= 0 or width * height > 64 * 1024 * 1024:
         raise DepthExrError("unsupported frame dimensions")
-    if offset + 8 * height > len(data):
+    table_end = offset + 8 * height
+    if table_end > len(data):
         raise DepthExrError("truncated scanline table")
+    offsets = np.frombuffer(data, dtype="<u8", count=height, offset=offset)
+    row_stride = 8 + width * 4
+    first_off = int(offsets[0])
+    if (first_off >= table_end
+            and first_off + height * row_stride <= len(data)
+            and np.array_equal(offsets, first_off + np.arange(height, dtype=np.uint64) * row_stride)):
+        row_dtype = np.dtype([("y", "<i4"), ("size", "<i4"), ("z", "<f4", (width,))])
+        block = np.frombuffer(data, dtype=row_dtype, count=height, offset=first_off)
+        expected_y = np.arange(y_min, y_min + height, dtype="<i4")
+        if not np.array_equal(block["y"], expected_y) or not np.all(block["size"] == width * 4):
+            raise DepthExrError("unexpected scanline shape")
+        return np.array(block["z"], dtype=np.float32, copy=True)
     rows = np.empty((height, width), dtype=np.float32)
     for index in range(height):
-        row_offset = struct.unpack_from("<Q", data, offset + index * 8)[0]
-        if row_offset < offset + 8 * height or row_offset + 8 > len(data):
+        row_offset = int(offsets[index])
+        if row_offset < table_end or row_offset + 8 > len(data):
             raise DepthExrError("scanline offset out of range")
         y, size = struct.unpack_from("<2i", data, row_offset)
         if y != y_min + index or size != width * 4:

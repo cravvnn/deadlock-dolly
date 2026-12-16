@@ -65,6 +65,7 @@ PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
 STATUS = struct.Struct("<8s6IQ3diI14d2dQ256s512s2d2IQd")
+_ZERO_STATUS = b"\0" * STATUS.size
 CONTROL_MAGIC = b"DLYCAM01"
 STATUS_MAGIC = b"DLYSTAT1"
 STATES = ("starting", "probe", "armed", "playing", "completed", "stopped", "fault", "unsupported")
@@ -571,7 +572,7 @@ class NativeBridge(MediaTransport):
                 self._sleep(0.0005)
             else:
                 raise NativeStatusBusy("Native camera status is busy; retry the operation")
-            if data == b"\0" * STATUS.size:
+            if data == _ZERO_STATUS:
                 return {"state": "starting", "state_code": 0, "abi": ABI,
                         "game_pid": self.game_pid, "ack_command": 0, "complete": False,
                         "frame_count": 0, "phase": 0.0,

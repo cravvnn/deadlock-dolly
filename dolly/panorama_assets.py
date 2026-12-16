@@ -7,6 +7,11 @@ from pathlib import Path, PurePosixPath
 import binascii
 import struct
 import hashlib
+import threading
+
+_VPK_TREE_CACHE_LOCK = threading.Lock()
+_VPK_TREE_CACHE_KEY = None
+_VPK_TREE_CACHE_VAL = None
 
 # These current stock inputs were reviewed alongside the content-preserving
 # loading layout. A game UI update must refresh the override and these pins.
@@ -40,9 +45,15 @@ def verify_stock_ui_assets(citadel_dir):
 
 def _read_vpk_tree(index_path, max_tree_bytes):
     """Read one validated VPK directory tree: (header size, tree size, tree)."""
+    global _VPK_TREE_CACHE_KEY, _VPK_TREE_CACHE_VAL
     index = Path(index_path)
     if not index.name.casefold().endswith('_dir.vpk'):
         raise ValueError('Expected a VPK directory index.')
+    st = index.stat()
+    cache_key = (str(index.resolve()), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, int(max_tree_bytes))
+    with _VPK_TREE_CACHE_LOCK:
+        if _VPK_TREE_CACHE_KEY == cache_key and _VPK_TREE_CACHE_VAL is not None:
+            return _VPK_TREE_CACHE_VAL
     with index.open('rb') as stream:
         header = stream.read(12)
         if len(header) != 12:
@@ -56,35 +67,70 @@ def _read_vpk_tree(index_path, max_tree_bytes):
         tree = stream.read(tree_size)
         if len(tree) != tree_size:
             raise ValueError('Truncated VPK directory tree.')
-    return header_size, tree_size, tree
+    result = (header_size, tree_size, tree)
+    with _VPK_TREE_CACHE_LOCK:
+        _VPK_TREE_CACHE_KEY = cache_key
+        _VPK_TREE_CACHE_VAL = result
+    return result
 
 
-def _iter_vpk_tree(tree):
-    """Yield one ``(key, crc, preload, archive, offset, length)`` per entry."""
+def _iter_vpk_tree(tree, *, extensions=None):
+    """Yield one ``(key, crc, preload, archive, offset, length)`` per entry.
+
+    When ``extensions`` is supplied (a frozenset/set of lowercase extensions),
+    non-matching extension groups are still structurally validated so corrupt
+    trees fail closed, while skipping UTF-8 string decoding and key joins.
+    """
     position = 0
-    def word():
-        nonlocal position
+    tree_len = len(tree)
+    index_fn = tree.index
+    unpack_entry = struct.Struct('<IHHIIH').unpack_from
+    while True:
         try:
-            end = tree.index(b'\0', position)
+            end = index_fn(b'\0', position)
         except ValueError as exc:
             raise ValueError('Unterminated VPK tree string.') from exc
-        result = tree[position:end].decode('utf-8')
+        if end == position:
+            position = end + 1
+            break
+        extension = tree[position:end].decode('utf-8')
         position = end + 1
-        return result
-    while extension := word():
-        while directory := word():
-            while name := word():
-                if position + 18 > len(tree):
+        want_ext = extensions is None or extension in extensions
+        ext_suffix = '.' + extension if want_ext else ''
+        while True:
+            try:
+                end = index_fn(b'\0', position)
+            except ValueError as exc:
+                raise ValueError('Unterminated VPK tree string.') from exc
+            if end == position:
+                position = end + 1
+                break
+            if want_ext:
+                directory = tree[position:end].decode('utf-8')
+                dir_prefix = (directory + '/') if directory != ' ' else ''
+            position = end + 1
+            while True:
+                try:
+                    end = index_fn(b'\0', position)
+                except ValueError as exc:
+                    raise ValueError('Unterminated VPK tree string.') from exc
+                if end == position:
+                    position = end + 1
+                    break
+                name_start = position
+                position = end + 1
+                if position + 18 > tree_len:
                     raise ValueError('Truncated VPK entry.')
-                crc, preload_size, archive, offset, length, terminator = struct.unpack_from('<IHHIIH', tree, position)
+                crc, preload_size, archive, offset, length, terminator = unpack_entry(tree, position)
                 position += 18
-                if terminator != 0xffff or position + preload_size > len(tree):
+                if terminator != 0xffff or position + preload_size > tree_len:
                     raise ValueError('Invalid VPK entry.')
-                preload = tree[position:position+preload_size]
+                if want_ext:
+                    preload = tree[position:position + preload_size]
+                    key = dir_prefix + tree[name_start:end].decode('utf-8') + ext_suffix
+                    yield key, crc, preload, archive, offset, length
                 position += preload_size
-                key = (directory + '/' if directory != ' ' else '') + name + '.' + extension
-                yield key, crc, preload, archive, offset, length
-    if position != len(tree):
+    if position != tree_len:
         raise ValueError('VPK tree length mismatch.')
 
 
@@ -99,14 +145,19 @@ def list_vpk_entries(index_path, *, prefixes=(), suffixes=(), max_tree_bytes=64*
     so malformed indexes still fail closed.
     """
     index = Path(index_path)
-    if not prefixes and not suffixes:
+    prefixes_t = tuple(prefixes)
+    suffixes_t = tuple(suffixes)
+    if not prefixes_t and not suffixes_t:
         raise ValueError('Expected a prefix or suffix filter.')
     _header, _tree_size, tree = _read_vpk_tree(index, max_tree_bytes)
+    exts = None
+    if suffixes_t and all('.' in s for s in suffixes_t):
+        exts = frozenset(s.rsplit('.', 1)[1] for s in suffixes_t)
     found = {}
-    for key, _crc, _preload, archive, offset, length in _iter_vpk_tree(tree):
-        if prefixes and not key.startswith(tuple(prefixes)):
+    for key, _crc, _preload, archive, offset, length in _iter_vpk_tree(tree, extensions=exts):
+        if prefixes_t and not key.startswith(prefixes_t):
             continue
-        if suffixes and not key.endswith(tuple(suffixes)):
+        if suffixes_t and not key.endswith(suffixes_t):
             continue
         if archive == 0x7fff and length == 0 and not _preload:
             continue
@@ -122,16 +173,18 @@ def read_vpk_entries(index_path, virtual_paths, *, max_tree_bytes=64*1024*1024,
                      max_payload_bytes=16*1024*1024):
     index = Path(index_path)
     requested = tuple(virtual_paths)
-    if not requested or len(set(requested)) != len(requested):
+    requested_set = frozenset(requested)
+    if not requested or len(requested_set) != len(requested):
         raise ValueError('Expected distinct named VPK resources.')
     for name in requested:
         path = PurePosixPath(name)
         if not isinstance(name, str) or path.is_absolute() or '..' in path.parts or '\\' in name or str(path) != name:
             raise ValueError('Invalid VPK resource path.')
     header_size, tree_size, tree = _read_vpk_tree(index, max_tree_bytes)
+    exts = frozenset(name.rsplit('.', 1)[1] for name in requested) if all('.' in name for name in requested) else None
     matches = {}
-    for key, crc, preload, archive, offset, length in _iter_vpk_tree(tree):
-        if key not in requested:
+    for key, crc, preload, archive, offset, length in _iter_vpk_tree(tree, extensions=exts):
+        if key not in requested_set:
             continue
         preload_size = len(preload)
         if key in matches or length + preload_size > max_payload_bytes:
@@ -146,8 +199,8 @@ def read_vpk_entries(index_path, virtual_paths, *, max_tree_bytes=64*1024*1024,
         if len(payload) != preload_size + length or binascii.crc32(payload) & 0xffffffff != crc:
             raise ValueError('VPK payload CRC mismatch.')
         matches[key] = payload
-    if set(matches) != set(requested):
-        raise ValueError('Named VPK resource missing: ' + ', '.join(sorted(set(requested)-set(matches))))
+    if len(matches) != len(requested_set):
+        raise ValueError('Named VPK resource missing: ' + ', '.join(sorted(requested_set - set(matches))))
     return matches
 
 def read_vpk_entry(index_path, virtual_path, **limits):

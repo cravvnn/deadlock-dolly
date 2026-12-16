@@ -88,18 +88,34 @@ def engine_dll(game_path) -> Path:
     return citadel_dir(game_path).parent / "bin" / "win64" / "engine2.dll"
 
 
+_WIN_KERNEL32 = None
+_WIN_KERNEL32_LOCK = threading.Lock()
+
+
+def _win_kernel32():
+    global _WIN_KERNEL32
+    if _WIN_KERNEL32 is not None:
+        return _WIN_KERNEL32
+    with _WIN_KERNEL32_LOCK:
+        if _WIN_KERNEL32 is None:
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.WaitForSingleObject.restype = wintypes.DWORD
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            _WIN_KERNEL32 = kernel
+    return _WIN_KERNEL32
+
+
 def process_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if os.name == "nt":
         import ctypes
-        from ctypes import wintypes
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel.OpenProcess.restype = wintypes.HANDLE
-        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        kernel.WaitForSingleObject.restype = wintypes.DWORD
-        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel = _win_kernel32()
         handle = kernel.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED
         if not handle:
             return ctypes.get_last_error() == 5  # access denied: it exists
@@ -351,7 +367,11 @@ class FastReplay:
         with self._scrub_lock:
             self._closed = True
             self._scrub_target = None
+            scrub_thread = self._scrub_thread
+            self._scrub_thread = None
             self._scrub_lock.notify_all()
+        if scrub_thread is not None and scrub_thread is not threading.current_thread():
+            scrub_thread.join(timeout=1.0)
         client, self.client = self.client, None
         if client is None:
             return

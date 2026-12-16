@@ -978,14 +978,14 @@ class ReplayCatalog:
         params: list[Any] = []
 
         if hero and hero.strip():
-            clauses.append("(LOWER(m.hero) = LOWER(?) OR LOWER(m.player_name) = LOWER(?))")
+            clauses.append("(m.hero = ? COLLATE NOCASE OR m.player_name = ? COLLATE NOCASE)")
             clean_hero = hero.strip()
             params.extend((clean_hero, clean_hero))
         if kind and kind.strip():
-            clauses.append("LOWER(m.kind) = LOWER(?)")
+            clauses.append("m.kind = ? COLLATE NOCASE")
             params.append(kind.strip())
         if map_name and map_name.strip():
-            clauses.append("LOWER(d.map_name) = LOWER(?)")
+            clauses.append("d.map_name = ? COLLATE NOCASE")
             params.append(map_name.strip())
         if match_id and match_id.strip():
             clauses.append("d.match_id = ?")

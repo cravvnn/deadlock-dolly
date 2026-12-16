@@ -169,7 +169,8 @@ def _one(nodes, name, *, block=False):
 
 
 def _video(paths, pins):
-    from .panorama_assets import _read_vpk_tree, _iter_vpk_tree, read_vpk_entries
+    import binascii
+    from .panorama_assets import _read_vpk_tree, _iter_vpk_tree
     if (not isinstance(pins, dict) or set(pins) != VIDEO_RESOURCES
             or any(not isinstance(value, str) or re.fullmatch('[a-f0-9]{64}', value) is None for value in pins.values())):
         raise ValueError('Invalid pinned stock video inventory')
@@ -177,14 +178,30 @@ def _video(paths, pins):
     if not _plain_ancestors(index) or not stat.S_ISREG(index.stat().st_mode):
         raise ValueError('Linked stock video index')
     snapshots = {index: _identity(index.stat())}
-    _header, _size, tree = _read_vpk_tree(index, 64 * 1024 * 1024)
-    for name, _crc, _preload, archive, _offset, _length in _iter_vpk_tree(tree):
-        if name in pins:
-            source = index if archive == 0x7fff else index.with_name(index.name[:-8] + '_' + f'{archive:03d}' + '.vpk')
-            if not _plain_ancestors(source) or not stat.S_ISREG(source.stat().st_mode):
-                raise ValueError('Linked or non-file stock video archive')
-            snapshots.setdefault(source, _identity(source.stat()))
-    actual = read_vpk_entries(index, sorted(pins), max_payload_bytes=128 * 1024)
+    header_size, tree_size, tree = _read_vpk_tree(index, 64 * 1024 * 1024)
+    max_payload_bytes = 128 * 1024
+    actual = {}
+    for name, crc, preload, archive, offset, length in _iter_vpk_tree(tree, extensions=frozenset(('txt',))):
+        if name not in pins:
+            continue
+        preload_size = len(preload)
+        if name in actual or length + preload_size > max_payload_bytes:
+            raise ValueError('Duplicate or oversized named VPK resource.')
+        source = index if archive == 0x7fff else index.with_name(index.name[:-8] + '_' + f'{archive:03d}' + '.vpk')
+        if not _plain_ancestors(source) or not stat.S_ISREG(source.stat().st_mode):
+            raise ValueError('Linked or non-file stock video archive')
+        snapshots.setdefault(source, _identity(source.stat()))
+        start = offset + header_size + tree_size if archive == 0x7fff else offset
+        if start + length > source.stat().st_size:
+            raise ValueError('Truncated VPK resource payload.')
+        with source.open('rb') as stream:
+            stream.seek(start)
+            payload = preload + stream.read(length)
+        if len(payload) != preload_size + length or binascii.crc32(payload) & 0xffffffff != crc:
+            raise ValueError('VPK payload CRC mismatch.')
+        actual[name] = payload
+    if len(actual) != len(pins):
+        raise ValueError('Named VPK resource missing: ' + ', '.join(sorted(set(pins) - set(actual))))
     if any(hashlib.sha256(data).hexdigest() != pins[name] for name, data in actual.items()):
         raise ValueError('Current stock video defaults changed; update Dolly before launching')
     if any(not _plain_ancestors(path) or _identity(path.stat()) != stamp for path, stamp in snapshots.items()):

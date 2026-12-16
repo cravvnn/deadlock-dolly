@@ -3299,7 +3299,7 @@ class DollyApp:
 
     def _finalize_layered_take(self, base):
         screenshot_ui.audit(self, base)
-        self._finalize_pending_take_sidecar(base)
+        DollyApp._finalize_pending_take_sidecar(self, base)
 
     def _advance_layer_pipeline(self):
         self.layer_pipeline.advance(
@@ -3311,7 +3311,7 @@ class DollyApp:
             combine=self._combine_layer,
             start_next=self._start_next_layer_take,
             complete=self._video_operation_done,
-            audit=self._finalize_layered_take,
+            audit=lambda base: DollyApp._finalize_layered_take(self, base),
             restore=lambda: screenshot_ui.restore(self),
             restored=lambda folder: screenshot_ui.restored(self, folder),
         )
@@ -6636,9 +6636,11 @@ class DollyApp:
             _set_widget_state(self.play_replay_button,
                               "normal" if not self.busy and not self.playing else "disabled")
             view = getattr(self, "library_view", None)
-            self.play_replay_button.configure(
-                text="Check startup again" if stage == "waiting_game_screen"
-                else view.start_title() if view is not None else "Open replay in Dolly")
+            play_text = ("Check startup again" if stage == "waiting_game_screen"
+                         else view.start_title() if view is not None else "Open replay in Dolly")
+            if getattr(self, "_last_play_replay_text", None) != play_text:
+                self.play_replay_button.configure(text=play_text)
+                self._last_play_replay_text = play_text
             _set_widget_state(self.cancel_startup_button,
                               "normal" if self.startup_cancel is not None
                               and not self.startup_cancel.is_set() else "disabled")

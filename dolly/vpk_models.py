@@ -557,28 +557,47 @@ def _mod_mounts_cache_key(mod_mounts) -> tuple[str, ...] | None:
     return tuple(out)
 
 
+_MOD_FP_TTL_S = 2.0
+_MOD_FP_CACHE: dict[tuple[str, tuple[str, ...] | None], tuple[float, str]] = {}
+_MOD_FP_GUARD = threading.Lock()
+
+
 def mod_fingerprint(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> str:
     """Deterministic fingerprint of active custom mod VPKs and loose models."""
     if skip_mods:
         return "vanilla|shadow2"
+    import time
+    cache_key = (str(Path(vpk_path).resolve()).casefold(),
+                 tuple(str(m) for m in mod_mounts) if mod_mounts is not None else None)
+    now = time.monotonic()
+    with _MOD_FP_GUARD:
+        cached = _MOD_FP_CACHE.get(cache_key)
+        if cached is not None and now - cached[0] < _MOD_FP_TTL_S:
+            return cached[1]
     mods = discover_mod_vpks(vpk_path, mod_mounts=mod_mounts)
     loose = discover_loose_mod_models(vpk_path, mod_mounts=mod_mounts)
     if not mods and not loose:
-        return ""
-    hasher = hashlib.sha1()
-    for vpk in mods:
-        try:
-            st = vpk.stat()
-        except OSError:
-            continue
-        hasher.update(f"vpk|{vpk.resolve()}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
-    for rel, file_path, _folder in loose:
-        try:
-            st = file_path.stat()
-        except OSError:
-            continue
-        hasher.update(f"loose|{rel}|{file_path.resolve()}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
-    return hasher.hexdigest()[:16] + "|shadow2"
+        result = ""
+    else:
+        hasher = hashlib.sha1()
+        for vpk in mods:
+            try:
+                st = vpk.stat()
+            except OSError:
+                continue
+            hasher.update(f"vpk|{vpk.resolve()}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
+        for rel, file_path, _folder in loose:
+            try:
+                st = file_path.stat()
+            except OSError:
+                continue
+            hasher.update(f"loose|{rel}|{file_path.resolve()}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
+        result = hasher.hexdigest()[:16] + "|shadow2"
+    with _MOD_FP_GUARD:
+        if len(_MOD_FP_CACHE) >= 32:
+            _MOD_FP_CACHE.clear()
+        _MOD_FP_CACHE[cache_key] = (now, result)
+    return result
 
 
 class _StockIndex:
@@ -724,6 +743,8 @@ def clear_entry_cache() -> None:
     with _ENTRY_CACHE_GUARD:
         _ENTRY_CACHE.clear()
         _CLIP_CACHE.clear()
+    with _MOD_FP_GUARD:
+        _MOD_FP_CACHE.clear()
 
 
 _CLIP_CACHE: dict[str, tuple[tuple[int, int], dict[int, str]]] = {}

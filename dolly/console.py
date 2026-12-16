@@ -130,18 +130,28 @@ class ConsoleTimeout(ConsoleError, TimeoutError):
     """A response was not completed within the requested deadline."""
 
 
+_ERROR_RE = re.compile(
+    "|".join((
+        r"(?:\bunknown (?:command|convar|cvar)\b)",
+        r"(?:\bno such (?:command|convar|cvar)\b)",
+        r"(?:\bno (?:cvar|convar) or command named\b)",
+        r"(?:\b(?:command|convar|cvar).+\bnot found\b)",
+        r"(?:\bis cheat protected\b)",
+        r"(?:\bcheat command.+\bignored\b)",
+        r"(?:\b(?:cannot|can't) (?:change|set|use)\b)",
+        r"(?:\bnot currently playing back a demo\b)",
+        r"(?:^\s*(?:\[[^\]]*\]\s*)*error\s*[:\-])",
+        r"(?:\bnot allowed\b)",
+        r"(?:\brequires?\s+sv_cheats\b)",
+    )),
+    re.IGNORECASE,
+)
+
+
 def error_text(output: str) -> str | None:
     """Return a recognizable console rejection, or None (not proof of success)."""
-    patterns = (
-        r"\bunknown (?:command|convar|cvar)\b", r"\bno such (?:command|convar|cvar)\b",
-        r"\bno (?:cvar|convar) or command named\b",
-        r"\b(?:command|convar|cvar).+\bnot found\b", r"\bis cheat protected\b",
-        r"\bcheat command.+\bignored\b", r"\b(?:cannot|can't) (?:change|set|use)\b",
-        r"\bnot currently playing back a demo\b", r"^\s*(?:\[[^\]]*\]\s*)*error\s*[:\-]",
-        r"\bnot allowed\b", r"\brequires?\s+sv_cheats\b",
-    )
     for line in _ANSI.sub("", output).splitlines():
-        if any(re.search(pattern, line, re.IGNORECASE) for pattern in patterns):
+        if _ERROR_RE.search(line):
             return line.strip()
     return None
 
@@ -533,6 +543,7 @@ class ConsoleClient:
             self._send_commands_locked(('echo ""', "echo " + begin, command,
                                         'echo ""', "echo " + end))
             output = ""
+            output_bytes = 0
             began = False
             ended = False
             warning_filter = _ReplayWarningFilter()
@@ -540,12 +551,20 @@ class ConsoleClient:
                 with self._condition:
                     if self._events and cursor < self._events[0][0] - 1:
                         raise ConsoleError("Console log overflowed while waiting for a response.")
-                    new = [(seq, text) for seq, text in self._events if seq > cursor]
+                    new = []
+                    for seq, text in reversed(self._events):
+                        if seq <= cursor:
+                            break
+                        new.append((seq, text))
                     if new:
+                        new.reverse()
                         cursor = new[-1][0]
                     failure = self._failure
                 for _, chunk in new:
-                    output += warning_filter.feed(chunk)
+                    filtered = warning_filter.feed(chunk)
+                    if filtered:
+                        output += filtered
+                        output_bytes += len(filtered.encode("utf-8"))
                 if warning_filter.suppressed and not self._replay_warning_logged:
                     LOG.warning("Game reported missing replay user commands; repeated warnings are omitted "
                                 "from command replies but remain in the bounded console diagnostics.")
@@ -554,6 +573,7 @@ class ConsoleClient:
                     found = _find_printed_marker(output, begin_re)
                     if found:
                         output = output[found[1]:]
+                        output_bytes = len(output.encode("utf-8"))
                         began = True
                 if began and not ended:
                     found = _find_printed_marker(output, end_re)
@@ -567,8 +587,9 @@ class ConsoleClient:
                         # it prints END itself. Keep delimiters out of results.
                         output = "".join(line for line in response.splitlines(keepends=True)
                                          if not (end in line and "echo" in line))
+                        output_bytes = len(output.encode("utf-8"))
                         ended = True
-                if len(output.encode("utf-8")) > self.max_response_bytes:
+                if output_bytes > self.max_response_bytes:
                     if not allow_truncated:
                         raise ConsoleError(
                             "Console response exceeds the configured size limit "
@@ -581,6 +602,7 @@ class ConsoleClient:
                     # preserved without unbounded growth.
                     if len(output) > 2 * self.max_response_bytes:
                         output = output[-self.max_response_bytes:]
+                        output_bytes = len(output.encode("utf-8"))
                 if ended and (not patterns or error_text(output)
                               or all(pattern.search(output) for pattern in patterns)):
                     if allow_truncated:

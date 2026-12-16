@@ -653,7 +653,7 @@ def _png_bytes(width: int, height: int, pixels: bytearray) -> bytes:
 
     header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
     return (PNG_SIGNATURE + chunk(b"IHDR", header)
-            + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 3)) + chunk(b"IEND", b""))
 
 
 def _clamp(value, low, high):
@@ -948,8 +948,6 @@ def _atomic_write(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         try:
@@ -1012,6 +1010,21 @@ def _read_payload(vpk_path, model: str) -> bytes | None:
 
 
 _MOD_STAMPS_NAME = ".mod_thumbs.json"
+_MOD_STAMPS_CACHE: dict[str, tuple[tuple[int, int] | None, dict[str, str]]] = {}
+_PRUNE_WRITES: dict[str, int] = {}
+_PRUNE_GUARD = threading.Lock()
+
+
+def _maybe_prune_thumbs(root: Path) -> int:
+    stride = 64 if MAX_CACHED_THUMBNAILS >= 64 else 1
+    if stride > 1:
+        key = str(root).casefold()
+        with _PRUNE_GUARD:
+            count = _PRUNE_WRITES.get(key, 0) + 1
+            _PRUNE_WRITES[key] = count
+        if count % stride != 0:
+            return 0
+    return _prune_thumbs(root)
 
 
 def _sync_mod_thumb_stamp(cache_dir, model: str, stamp: str, path: Path) -> bool:
@@ -1019,14 +1032,24 @@ def _sync_mod_thumb_stamp(cache_dir, model: str, stamp: str, path: Path) -> bool
     import json
     root = Path(cache_dir) if cache_dir is not None else path.parent.parent
     stamp_file = root / _MOD_STAMPS_NAME
+    root_key = str(root).casefold()
     key = model.casefold()
     with _VERSION_GUARD:
         try:
-            stamps = json.loads(stamp_file.read_text(encoding="utf-8"))
-            if not isinstance(stamps, dict):
+            st = stamp_file.stat()
+            file_sig: tuple[int, int] | None = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            file_sig = None
+        cached = _MOD_STAMPS_CACHE.get(root_key)
+        if cached is not None and cached[0] == file_sig:
+            stamps = cached[1]
+        else:
+            try:
+                loaded = json.loads(stamp_file.read_text(encoding="utf-8"))
+                stamps = loaded if isinstance(loaded, dict) else {}
+            except (OSError, ValueError):
                 stamps = {}
-        except (OSError, ValueError):
-            stamps = {}
+            _MOD_STAMPS_CACHE[root_key] = (file_sig, stamps)
         previous = str(stamps.get(key, ""))
         if previous == stamp:
             return False
@@ -1041,8 +1064,10 @@ def _sync_mod_thumb_stamp(cache_dir, model: str, stamp: str, path: Path) -> bool
             pass
         try:
             _atomic_write(stamp_file, json.dumps(stamps, separators=(",", ":")).encode("utf-8"))
+            st = stamp_file.stat()
+            _MOD_STAMPS_CACHE[root_key] = ((st.st_size, st.st_mtime_ns), stamps)
         except OSError:
-            pass
+            _MOD_STAMPS_CACHE.pop(root_key, None)
         return True
 
 
@@ -1083,7 +1108,7 @@ def ensure_thumbnail(model: str, category: str = "Misc", *, cache_dir=None,
             model, category, payload=data, vpk_path=vpk_path))
         if vpk_path is not None:
             ensure_hero_portrait(model, cache_dir=cache_dir, vpk_path=vpk_path)
-        _prune_thumbs(path.parent.parent)
+        _maybe_prune_thumbs(path.parent.parent)
     return path
 
 

@@ -107,6 +107,36 @@ def helper_path() -> Path:
     return resource_root() / 'native/bin/win64/DollyReplayServer.exe'
 
 
+_KERNEL32_LOCK = threading.Lock()
+_KERNEL32 = None
+
+
+def _kernel32():
+    global _KERNEL32
+    if _KERNEL32 is not None:
+        return _KERNEL32
+    with _KERNEL32_LOCK:
+        if _KERNEL32 is None:
+            import ctypes as c
+            from ctypes import wintypes as w
+            api = c.WinDLL('kernel32', use_last_error=True)
+            api.OpenFileMappingW.argtypes = [w.DWORD, w.BOOL, w.LPCWSTR]
+            api.OpenFileMappingW.restype = w.HANDLE
+            api.MapViewOfFile.argtypes = [w.HANDLE, w.DWORD, w.DWORD, w.DWORD, c.c_size_t]
+            api.MapViewOfFile.restype = c.c_void_p
+            api.UnmapViewOfFile.argtypes = [c.c_void_p]
+            api.UnmapViewOfFile.restype = w.BOOL
+            api.CloseHandle.argtypes = [w.HANDLE]
+            api.CloseHandle.restype = w.BOOL
+            api.PeekNamedPipe.argtypes = [
+                w.HANDLE, c.c_void_p, w.DWORD, c.POINTER(w.DWORD),
+                c.POINTER(w.DWORD), c.POINTER(w.DWORD),
+            ]
+            api.PeekNamedPipe.restype = w.BOOL
+            _KERNEL32 = api
+    return _KERNEL32
+
+
 class RingView:
     """Read access to the shared ring header, mapped by name."""
 
@@ -114,17 +144,9 @@ class RingView:
         if os.name != 'nt':
             raise ReplayStreamError('The replay stream ring needs Windows')
         import ctypes as c
-        from ctypes import wintypes as w
-        api = c.WinDLL('kernel32', use_last_error=True)
-        api.OpenFileMappingW.argtypes = [w.DWORD, w.BOOL, w.LPCWSTR]
-        api.OpenFileMappingW.restype = w.HANDLE
-        api.MapViewOfFile.argtypes = [w.HANDLE, w.DWORD, w.DWORD, w.DWORD, c.c_size_t]
-        api.MapViewOfFile.restype = c.c_void_p
-        api.UnmapViewOfFile.argtypes = [c.c_void_p]
-        api.UnmapViewOfFile.restype = w.BOOL
-        api.CloseHandle.argtypes = [w.HANDLE]
-        api.CloseHandle.restype = w.BOOL
+        api = _kernel32()
         self._c, self._api = c, api
+        self._ring_lock = threading.RLock()
         self._handle = api.OpenFileMappingW(0x000F001F, False, name)
         if not self._handle:
             raise ReplayStreamError(f'Replay ring {name} is not available: {c.WinError(c.get_last_error())}')
@@ -151,29 +173,44 @@ class RingView:
             self.close()
             raise
 
+    def _require_open(self) -> int:
+        address = self.address
+        if not address:
+            raise ReplayStreamError('The replay ring is closed')
+        return address
+
     def field(self, name: str):
         offset, fmt = HEADER[name]
         size = struct.calcsize(fmt)
-        value = struct.unpack(fmt, self._c.string_at(self.address + offset, size))[0]
-        return value
+        with self._ring_lock:
+            address = self._require_open()
+            return struct.unpack(fmt, self._c.string_at(address + offset, size))[0]
 
     def header(self) -> dict:
-        data = self._c.string_at(self.address, _HEADER_FIELDS_END)
+        with self._ring_lock:
+            address = self._require_open()
+            data = self._c.string_at(address, _HEADER_FIELDS_END)
+            stub = self._text_locked(address, STUB_NAME_OFFSET, STUB_NAME_BYTES)
+            replay = self._text_locked(address, REPLAY_NAME_OFFSET, REPLAY_NAME_BYTES)
         out = {name: struct.unpack_from(fmt, data, offset)[0] for name, (offset, fmt) in HEADER.items()}
         out['flags'] = sorted(k for k, bit in FLAGS.items() if out['state_flags'] & bit)
         out['active_replay_time'] = struct.unpack('<f', struct.pack('<I', out['active_replay_time_bits']))[0]
         out['tick_interval'] = struct.unpack('<f', struct.pack('<I', out['tick_interval_bits']))[0]
-        out['stub_name'] = self.stub_name()
-        out['replay_name'] = self._text(REPLAY_NAME_OFFSET, REPLAY_NAME_BYTES)
+        out['stub_name'] = stub
+        out['replay_name'] = replay
         out['client_gate'] = replay_stream_gate(out['client_status'])
         return out
 
     def stub_name(self) -> str:
         return self._text(STUB_NAME_OFFSET, STUB_NAME_BYTES)
 
-    def _text(self, offset: int, size: int) -> str:
-        raw = self._c.string_at(self.address + offset, size)
+    def _text_locked(self, address: int, offset: int, size: int) -> str:
+        raw = self._c.string_at(address + offset, size)
         return raw.split(b'\0', 1)[0].decode('utf-8', 'replace')
+
+    def _text(self, offset: int, size: int) -> str:
+        with self._ring_lock:
+            return self._text_locked(self._require_open(), offset, size)
 
     def read(self, position: int, size: int) -> bytes:
         """Copy ``size`` ring bytes starting at logical offset ``position``."""
@@ -181,31 +218,35 @@ class RingView:
             raise ValueError('read larger than the ring')
         at = position & (self.capacity - 1)
         first = min(size, self.capacity - at)
-        base = self.address + HEADER_BYTES
-        data = self._c.string_at(base + at, first)
-        if first < size:
-            data += self._c.string_at(base, size - first)
-        return data
+        with self._ring_lock:
+            base = self._require_open() + HEADER_BYTES
+            data = self._c.string_at(base + at, first)
+            if first < size:
+                data += self._c.string_at(base, size - first)
+            return data
 
     def store_u32(self, name: str, value: int) -> None:
         offset, fmt = HEADER[name]
         if fmt != '<I':
             raise ValueError(name)
-        self._c.c_uint32.from_address(self.address + offset).value = value
+        with self._ring_lock:
+            self._c.c_uint32.from_address(self._require_open() + offset).value = value
 
     def store_u64(self, name: str, value: int) -> None:
         offset, fmt = HEADER[name]
         if fmt != '<Q':
             raise ValueError(name)
-        self._c.c_uint64.from_address(self.address + offset).value = value
+        with self._ring_lock:
+            self._c.c_uint64.from_address(self._require_open() + offset).value = value
 
     def close(self) -> None:
-        if self.address:
-            self._api.UnmapViewOfFile(self.address)
-            self.address = 0
-        if self._handle:
-            self._api.CloseHandle(self._handle)
-            self._handle = None
+        with self._ring_lock:
+            if self.address:
+                self._api.UnmapViewOfFile(self.address)
+                self.address = 0
+            if self._handle:
+                self._api.CloseHandle(self._handle)
+                self._handle = None
 
 
 def _cleanup(state: dict) -> None:
@@ -393,12 +434,15 @@ class ReplayStreamClient:
         """Ask the helper to stop, then make sure it is gone and the stub removed."""
         pipe = self._state.get('pipe')
         if pipe is not None:
-            try:
-                with self._lock:
+            acquired = self._lock.acquire(timeout=1.0)
+            if acquired:
+                try:
                     self._send({'op': 'close'})
-                    self._receive()
-            except (OSError, ReplayStreamError, ValueError):
-                pass
+                    self._receive(timeout=1.5)
+                except (OSError, ReplayStreamError, ValueError):
+                    pass
+                finally:
+                    self._lock.release()
         self._finalizer()
         self.info = None
 
@@ -439,12 +483,39 @@ class ReplayStreamClient:
             raise ReplayStreamError('The replay stream is not running')
         pipe.write(json.dumps(message, separators=(',', ':')).encode('utf-8') + b'\n')
 
-    def _receive(self) -> dict:
+    def _wait_pipe_readable(self, pipe, deadline: float) -> None:
+        if os.name != 'nt':
+            return
+        try:
+            import ctypes as c
+            from ctypes import wintypes as w
+            import msvcrt
+            handle = msvcrt.get_osfhandle(pipe.fileno())
+        except (AttributeError, OSError, ValueError, ImportError):
+            return
+        api = _kernel32()
+        avail = w.DWORD(0)
+        while True:
+            ok = api.PeekNamedPipe(handle, None, 0, None, c.byref(avail), None)
+            if not ok:
+                err = c.get_last_error()
+                if err in (109, 232, 233):  # ERROR_BROKEN_PIPE / NO_DATA / PIPE_NOT_CONNECTED
+                    raise ReplayStreamError('DollyReplayServer.exe closed the control pipe')
+                return  # Non-pipe handle in tests; fall through to read().
+            if avail.value > 0:
+                return
+            if time.monotonic() > deadline:
+                raise ReplayStreamError('DollyReplayServer.exe did not answer in time')
+            time.sleep(0.002)
+
+    def _receive(self, *, timeout: float | None = None) -> dict:
         pipe = self._state.get('pipe')
-        deadline = time.monotonic() + self.request_timeout
+        limit = self.request_timeout if timeout is None else float(timeout)
+        deadline = time.monotonic() + limit
         while b'\n' not in self._buffer:
             if time.monotonic() > deadline:
                 raise ReplayStreamError('DollyReplayServer.exe did not answer in time')
+            self._wait_pipe_readable(pipe, deadline)
             chunk = pipe.read(65536)
             if not chunk:
                 raise ReplayStreamError('DollyReplayServer.exe closed the control pipe')
