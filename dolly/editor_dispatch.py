@@ -4629,8 +4629,21 @@ def _post_fx_action(app, event, publish):
     elif action == "reset_post_fx":
         if event.get("value") != 0:
             raise ValueError("Reset Post-FX takes no value.")
+        from . import wave2_wire
+        w2 = dict(getattr(app, "_wave2_post_fx", None) or wave2_wire.default_post_fx_ext())
+        rays_were_on = bool(w2.get("god_rays"))
+        if rays_were_on:
+            w2["god_rays"] = False
+            w2["god_rays_intensity"] = 0.55
+            w2["god_rays_decay"] = 0.94
+            w2["god_rays_tint"] = 0.35
+            app._wave2_post_fx = w2
+            bridge_obj = getattr(getattr(app, "controller", None), "native_bridge", None)
+            if bridge_obj is not None and hasattr(bridge_obj, "configure_wave2_post_fx"):
+                bridge_obj.configure_wave2_post_fx(w2)
         if current == post_fx.POST_FX_DEFAULT:
-            app.status_text.set("Post-FX is already off.")
+            app.status_text.set("Post-FX reset; every effect is off." if rays_were_on
+                                else "Post-FX is already off.")
             publish()
             return
         _post_fx_commit(app, post_fx.POST_FX_DEFAULT, publish, "Post-FX reset; every effect is off.")
@@ -4906,20 +4919,20 @@ def dispatch(app, event, bridge, *, publish):
     previous = getattr(app, "_history_edit_group", None)
     if action == "apply_camera_rig":
         _dispatch_apply_camera_rig(app, event, publish)
-        return
+        return True
     if action == "scene_stage_constraint":
         _dispatch_stage_constraint(app, event, publish)
-        return
+        return True
     if action == "scene_hero_take":
         _dispatch_hero_take(app, event, publish)
-        return
+        return True
     if action == "scene_ragdoll_settle":
         _dispatch_ragdoll_settle(app, event, publish)
-        return
+        return True
     if action in ("set_wave2_post_fx", "set_wave2_camera", "move_spline_node",
                   "set_shader_curve", "set_cut_attach", "scene_pose_library_v2"):
         _dispatch_wave2_action(app, action, event, bridge, publish)
-        return
+        return True
     if action == "replay_lift_to_stage":
         from . import replay_lift
         raw_val = _whole(event.get("value", 0), 0, 11, "replay lift op")
@@ -4929,7 +4942,7 @@ def dispatch(app, event, bridge, *, publish):
             app._replay_lift_pending_path = None
             app._replay_lift_pending_project = None
             publish()
-            return
+            return True
         # 10 = Open the freshly lifted Stage shot in-place without restarting Deadlock.
         if raw_val == 10:
             pending_proj = getattr(app, "_replay_lift_pending_project", None)
@@ -4938,7 +4951,7 @@ def dispatch(app, event, bridge, *, publish):
                 app.controller._replay_lift_state = 0
                 app.status_text.set("No lifted Stage shot is waiting to open.")
                 publish()
-                return
+                return True
             app.controller._replay_lift_state = 3  # OpeningStage
             app.status_text.set("Loading Midtown & spawning lifted heroes...")
             publish()
@@ -4985,11 +4998,11 @@ def dispatch(app, event, bridge, *, publish):
                 bridge,
                 complete=finish_open_stage,
             )
-            return
+            return True
 
         if app.controller.stage_session is not None:
             app.status_text.set("Lift to Stage is available only in Replay sessions.")
-            return
+            return True
         mode_id = _whole(raw_val, 0, 2, "hero filter")
         pose = event.get("pose") or ()
         s_tick = int(pose[0]) if len(pose) > 0 and pose[0] > 0 else None
@@ -5063,7 +5076,7 @@ def dispatch(app, event, bridge, *, publish):
             bridge,
             complete=finish_lift,
         )
-        return
+        return True
 
     if action == "set_camera_roll":
         # A bank drag names its camera. The first step also selects that
@@ -5581,7 +5594,7 @@ def _dispatch(app, event, bridge, *, publish):
             # so PlayPath starts directly without a stop-snap-restart hiccup.
             bridge.configure_editor_cinematic(token, revision, 2)
             app._set_time(0)
-            return
+            return True
 
         def prepare():
             try:

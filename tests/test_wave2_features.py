@@ -238,58 +238,74 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         app = _StubApp(proj)
         pub = lambda: setattr(app, "published", app.published + 1)
 
-        # 251: SetWave2PostFx (op 0 = toggle God rays on)
-        editor_dispatch.dispatch(
-            app,
-            {"action": "set_wave2_post_fx", "value": 0.0, "pose": [0.0, 1.0, 0, 0, 0, 0, 0]},
-            app.bridge,
-            publish=pub,
+        # 251: SetWave2PostFx (op 0 = toggle God rays on) must return True so
+        # editor_session.poll acknowledges the native event and never stalls the UI.
+        self.assertIs(
+            editor_dispatch.dispatch(
+                app,
+                {"action": "set_wave2_post_fx", "value": 0.0, "pose": [0.0, 1.0, 0, 0, 0, 0, 0]},
+                app.bridge,
+                publish=pub,
+            ),
+            True,
         )
         self.assertTrue(app._wave2_post_fx["god_rays"])
 
         # 252: SetWave2Camera (op 0 = toggle collision guard)
-        editor_dispatch.dispatch(
-            app,
-            {"action": "set_wave2_camera", "value": 0.0, "pose": [0.0, 1.0, 0, 0, 0, 0, 0]},
-            app.bridge,
-            publish=pub,
+        self.assertIs(
+            editor_dispatch.dispatch(
+                app,
+                {"action": "set_wave2_camera", "value": 0.0, "pose": [0.0, 1.0, 0, 0, 0, 0, 0]},
+                app.bridge,
+                publish=pub,
+            ),
+            True,
         )
         self.assertTrue(app._wave2_camera["collision_guard"])
 
         # 253: MoveSplineNode (move keyframe 0)
-        editor_dispatch.dispatch(
-            app,
-            {
-                "action": "move_spline_node",
-                "value": 0.0,
-                "pose": [42.0, 15.0, 88.0, 5.0, 30.0, 0.0, 90.0],
-            },
-            app.bridge,
-            publish=pub,
+        self.assertIs(
+            editor_dispatch.dispatch(
+                app,
+                {
+                    "action": "move_spline_node",
+                    "value": 0.0,
+                    "pose": [42.0, 15.0, 88.0, 5.0, 30.0, 0.0, 90.0],
+                },
+                app.bridge,
+                publish=pub,
+            ),
+            True,
         )
         self.assertAlmostEqual(app.project.keyframes[0].x, 42.0, places=3)
         self.assertAlmostEqual(app.project.keyframes[0].z, 88.0, places=3)
 
         # 254: SetShaderCurve (op 0 = pin preset 0 "Exposure")
-        editor_dispatch.dispatch(
-            app,
-            {"action": "set_shader_curve", "value": 0.0, "pose": [0.0, 0.0, 0.75, 0, 0, 0, 0]},
-            app.bridge,
-            publish=pub,
+        self.assertIs(
+            editor_dispatch.dispatch(
+                app,
+                {"action": "set_shader_curve", "value": 0.0, "pose": [0.0, 0.0, 0.75, 0, 0, 0, 0]},
+                app.bridge,
+                publish=pub,
+            ),
+            True,
         )
         self.assertEqual(len(app._wave2_shader_curves), 1)
         self.assertEqual(app._wave2_shader_curves[0]["uniform_name"], "Exposure")
 
         # 255: SetCutAttach (bind camera 0 to role 1)
-        editor_dispatch.dispatch(
-            app,
-            {
-                "action": "set_cut_attach",
-                "value": 0.0,
-                "pose": [1.0, 1.0, 0.0, float(app.project.objects[0].uid), 0.0, 0.0, 0.0],
-            },
-            app.bridge,
-            publish=pub,
+        self.assertIs(
+            editor_dispatch.dispatch(
+                app,
+                {
+                    "action": "set_cut_attach",
+                    "value": 0.0,
+                    "pose": [1.0, 1.0, 0.0, float(app.project.objects[0].uid), 0.0, 0.0, 0.0],
+                },
+                app.bridge,
+                publish=pub,
+            ),
+            True,
         )
         self.assertIn(0, app._wave2_cut_attach)
         self.assertTrue(app._wave2_cut_attach[0]["enabled"])

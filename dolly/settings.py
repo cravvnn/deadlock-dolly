@@ -63,6 +63,9 @@ class AppSettings:
     # Live replay stream engine: enabled by default with automatic classic fallback.
     # Persisted in library.json beside skip_game_mods for settings.json compatibility.
     fast_replay_engine: bool = True
+    # Desktop interface scale preference ("auto" or "0.85".."2.0").
+    # Persisted in library.json beside skip_game_mods for settings.json compatibility.
+    ui_scale: str = "auto"
     nvidia_dlss: bool = False
     discord_presence: bool = True
     migration_warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
@@ -87,6 +90,9 @@ class AppSettings:
             raise ValueError("classic_map_no_snow must be a boolean.")
         if type(self.fast_replay_engine) is not bool:
             raise ValueError("fast_replay_engine must be a boolean.")
+        from .ui.scale import UI_SCALE_IDS
+        if self.ui_scale not in UI_SCALE_IDS:
+            raise ValueError("ui_scale must be 'auto' or a supported display scale factor.")
         if type(self.nvidia_dlss) is not bool:
             raise ValueError("nvidia_dlss must be a boolean.")
         if type(self.discord_presence) is not bool:
@@ -215,8 +221,13 @@ def _library_values(raw: dict) -> dict:
         values["stage_map"] = raw["stage_map"]
     if type(raw.get("skip_game_mods")) is bool:
         values["skip_game_mods"] = raw["skip_game_mods"]
+    if type(raw.get("classic_map_no_snow")) is bool:
+        values["classic_map_no_snow"] = raw["classic_map_no_snow"]
     if type(raw.get("fast_replay_engine")) is bool:
         values["fast_replay_engine"] = raw["fast_replay_engine"]
+    from .ui.scale import UI_SCALE_IDS
+    if raw.get("ui_scale") in UI_SCALE_IDS:
+        values["ui_scale"] = raw["ui_scale"]
     for name in COLLAB_PREF_FIELDS:
         if name in raw and _valid_collab_pref(name, raw[name]):
             values[name] = raw[name]
@@ -439,6 +450,22 @@ def save_fast_replay_engine(enabled: bool, path: str | os.PathLike[str] | None =
     if type(enabled) is not bool:
         raise ValueError("fast_replay_engine must be a boolean.")
     _save_library_state({"fast_replay_engine": enabled}, path)
+
+
+def load_ui_scale(path: str | os.PathLike[str] | None = None) -> str:
+    """Saved desktop interface scale choice; ``"auto"`` when missing or invalid."""
+    from .ui.scale import UI_SCALE_IDS
+    target = Path(path) if path is not None else library_state_path()
+    value = _read_library_state(target).get("ui_scale")
+    return value if value in UI_SCALE_IDS else "auto"
+
+
+def save_ui_scale(scale_id: str, path: str | os.PathLike[str] | None = None) -> None:
+    """Atomically save the desktop interface scale choice beside the settings file."""
+    from .ui.scale import UI_SCALE_IDS
+    if scale_id not in UI_SCALE_IDS:
+        raise ValueError("ui_scale must be 'auto' or a supported display scale factor.")
+    _save_library_state({"ui_scale": scale_id}, path)
 
 
 def load_replay_sort(path: str | os.PathLike[str] | None = None) -> str:
@@ -672,10 +699,12 @@ def _with_library_prefs(settings: AppSettings, target: Path) -> AppSettings:
     skip = load_skip_game_mods(library)
     fast = load_fast_replay_engine(library)
     classic = load_classic_map_no_snow(library)
+    scale_pref = load_ui_scale(library)
     if (skip == settings.skip_game_mods and fast == settings.fast_replay_engine
-            and classic == settings.classic_map_no_snow):
+            and classic == settings.classic_map_no_snow and scale_pref == settings.ui_scale):
         return settings
-    return replace(settings, skip_game_mods=skip, fast_replay_engine=fast, classic_map_no_snow=classic)
+    return replace(settings, skip_game_mods=skip, fast_replay_engine=fast,
+                   classic_map_no_snow=classic, ui_scale=scale_pref)
 
 
 # Settings files whose last load failed with an I/O error in this process.
@@ -777,6 +806,8 @@ def save_settings(
             save_fast_replay_engine(settings.fast_replay_engine, library)
         if load_classic_map_no_snow(library) != settings.classic_map_no_snow:
             save_classic_map_no_snow(settings.classic_map_no_snow, library)
+        if load_ui_scale(library) != settings.ui_scale:
+            save_ui_scale(settings.ui_scale, library)
     finally:
         if temporary is not None:
             try:

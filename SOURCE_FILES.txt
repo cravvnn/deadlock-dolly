@@ -305,6 +305,7 @@ docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.30-beta.md
 docs/RELEASE_NOTES_0.8.31-beta.md
 docs/RELEASE_NOTES_0.8.32-beta.md
+docs/RELEASE_NOTES_0.8.33-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
 docs/RELEASE_NOTES_0.8.5-beta.md
 docs/RELEASE_NOTES_0.8.6-beta.md
@@ -1671,6 +1672,7 @@ tests/test_stage_weather.py
 tests/test_startup_audit_boundaries.py
 tests/test_tls.py
 tests/test_track_path.py
+tests/test_ui_scaling_and_search.py
 tests/test_update_handoff_process.py
 tests/test_visual_regressions.py
 tests/test_vpk_clip_events.py

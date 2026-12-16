@@ -1049,15 +1049,22 @@ bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* contex
     context->Unmap(constants_.Get(), 0);
 
     ID3D11ShaderResourceView* no_views[kSrvSlots]{};
+    ID3D11Buffer* no_buffer = nullptr;
+    UINT zero = 0;
     context->PSSetShaderResources(0, kSrvSlots, no_views);
     context->IASetInputLayout(nullptr);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->IASetVertexBuffers(0, 1, &no_buffer, &zero, &zero);
     context->RSSetState(raster_.Get());
+    context->RSSetScissorRects(0, nullptr);
     context->OMSetDepthStencilState(no_depth_.Get(), 0);
     context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
     context->VSSetShader(vs_.Get(), nullptr, 0);
     context->GSSetShader(nullptr, nullptr, 0);
+    context->HSSetShader(nullptr, nullptr, 0);
+    context->DSSetShader(nullptr, nullptr, 0);
     ID3D11Buffer* cbuf = constants_.Get();
+    context->VSSetConstantBuffers(0, 1, &cbuf);
     context->PSSetConstantBuffers(0, 1, &cbuf);
     ID3D11SamplerState* smp = linear_.Get();
     context->PSSetSamplers(0, 1, &smp);
@@ -1126,15 +1133,22 @@ bool Renderer::render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* cont
     context->Unmap(constants_.Get(), 0);
 
     ID3D11ShaderResourceView* no_views[kSrvSlots]{};
+    ID3D11Buffer* no_buffer = nullptr;
+    UINT zero = 0;
     context->PSSetShaderResources(0, kSrvSlots, no_views);
     context->IASetInputLayout(nullptr);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->IASetVertexBuffers(0, 1, &no_buffer, &zero, &zero);
     context->RSSetState(raster_.Get());
+    context->RSSetScissorRects(0, nullptr);
     context->OMSetDepthStencilState(no_depth_.Get(), 0);
     context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
     context->VSSetShader(vs_.Get(), nullptr, 0);
     context->GSSetShader(nullptr, nullptr, 0);
+    context->HSSetShader(nullptr, nullptr, 0);
+    context->DSSetShader(nullptr, nullptr, 0);
     ID3D11Buffer* cbuf = constants_.Get();
+    context->VSSetConstantBuffers(0, 1, &cbuf);
     context->PSSetConstantBuffers(0, 1, &cbuf);
     ID3D11SamplerState* smp = linear_.Get();
     context->PSSetSamplers(0, 1, &smp);

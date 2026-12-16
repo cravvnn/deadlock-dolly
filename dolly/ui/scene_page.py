@@ -368,11 +368,15 @@ class ScenePage:
 
         # Row 2: Search input + contextual category dropdown (no tab wall).
         row = catalog.row(top=SECTION_GAP)
+        self._search_var = self._object_var(state, "search", tk.StringVar, "")
         self.catalog_search = row.widget(
-            ttk.Entry(row.host, textvariable=self._object_var(state, "search", tk.StringVar, ""),
+            ttk.Entry(row.host, textvariable=self._search_var,
                       style="Kit.TEntry"),
             width="fill")
-        self.catalog_search.bind("<KeyRelease>", lambda _event: commands.catalog_changed(), add="+")
+        self._search_trace = self._search_var.trace_add(
+            "write", lambda *_args: None if self._refreshing else commands.catalog_changed())
+        self.catalog_search.bind(
+            "<Destroy>", lambda _e: self._cleanup_search_trace(), add="+")
         row.gap(CLUSTER_GAP)
         self._category = state.category or tk.StringVar(page, "All")
         from .. import vpk_models
@@ -891,7 +895,7 @@ class ScenePage:
         pad = px(s, 8)
         gap = px(s, 8)
         usable = max(px(s, 200), width - 2 * pad)
-        cols = max(3, min(5, usable // px(s, 102)))
+        cols = max(3, usable // px(s, 108))
         tile_w = max(px(s, 86), (usable - gap * (cols - 1)) // cols)
         tile_h = px(s, 110)
         thumb_sz = px(s, 70)
@@ -1076,7 +1080,8 @@ class ScenePage:
             elif self._catalog_source != "lights":
                 self._selected_asset_var.set("Double-click a tile or click Add to place.")
             if self._tile_rows:
-                self._commands.request_thumbnails(self._tile_rows[:45])
+                # Request enough thumbnails to fill a maximized multi-column grid too.
+                self._commands.request_thumbnails(self._tile_rows[:120])
                 self._schedule_thumbs()
             self.catalog_grid.yview_moveto(0.0)
             self._redraw_tile_grid()
@@ -1174,6 +1179,16 @@ class ScenePage:
                         self._category.set("All")
                     self._filter_var.set(cur)
             except tk.TclError:
+                pass
+
+    def _cleanup_search_trace(self):
+        trace = getattr(self, "_search_trace", None)
+        var = getattr(self, "_search_var", None)
+        if trace is not None and var is not None:
+            self._search_trace = None
+            try:
+                var.trace_remove("write", trace)
+            except (tk.TclError, ValueError):
                 pass
 
     def _cancel_thumbs(self, _event=None):

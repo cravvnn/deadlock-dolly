@@ -34,7 +34,8 @@ from .ui.confirm import ask_reconstructed_helper
 from .ui import text_dialog as simpledialog
 from .ui import question_dialog as messagebox
 from .ui.kit_page import KitPage
-from .ui.scale import chars, enable_dpi_awareness, even_px, px, ui_scale
+from .ui.scale import (UI_SCALE_ID_TO_LABEL, UI_SCALE_LABEL_TO_ID, apply_ui_scale,
+                       chars, enable_dpi_awareness, even_px, px, ui_scale)
 from .ui.stage_page import end_gap
 from .ui.sidebar import Sidebar
 from dolly.editor_actions import (ACTION_LABELS, ACTION_ORDER, OBJECT_PICKER_ENABLED, SCENE_BUILDER_ACTIONS,
@@ -620,6 +621,9 @@ class DollyApp:
         self.window_chrome.prepare()
         apply_window_icon(root)
         self.root.title("Deadlock Dolly — Untitled shot")
+        if not hasattr(self.root, "_dolly_ui_scale"):
+            from .settings import load_ui_scale
+            apply_ui_scale(self.root, load_ui_scale())
         self.ui_scale = ui_scale(self.root)
         self._operations = OperationQueue()
         self._memory_watch = PausedMemoryWatch()
@@ -684,7 +688,7 @@ class DollyApp:
         self.scene_catalog_status = tk.StringVar(
             value="Open Objects and lights to browse Deadlock's stock models.")
         self.scene_object_vars = {
-            "search": tk.StringVar(),
+            "search": self.scene_object_search,
             "name": tk.StringVar(),
             "pos_x": tk.StringVar(value="0"), "pos_y": tk.StringVar(value="0"),
             "pos_z": tk.StringVar(value="0"),
@@ -864,7 +868,7 @@ class DollyApp:
         # The Figma frame: a 1200 x 810 design px page area (1800 x 1215 screen pixels at
         # 150 %) between the 26 px title bar and the 29 px link bar (Frame 79, [design reference]).
         self.root.geometry(self._main_size(1200, 810, centered=True))
-        self.root.minsize(*self._main_dimensions(1000, 700))
+        self._apply_main_minsize()
         self._build_window()
         self._refresh_project()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -952,6 +956,24 @@ class DollyApp:
             height = min(height, max(self.root.winfo_screenheight(), bottom - top) - self._px(80))
         return width, height
 
+    def _main_minsize(self):
+        """Comfortable minimum main window size that fits Windows half-screen tiling
+        and never locks a high-DPI or small screen at 100% height."""
+        left, top, right, bottom = chrome.work_area(self.root)
+        frame_width, frame_height = self._frame_size()
+        work_w = max(480, right - left - frame_width)
+        work_h = max(420, bottom - top - frame_height)
+        min_w = min(self._px(920), int(work_w * 0.90))
+        min_h = min(self._px(640) + self._bars_px(), int(work_h * 0.90))
+        return max(480, min_w), max(420, min_h)
+
+    def _apply_main_minsize(self):
+        min_w, min_h = self._main_minsize()
+        self.root.minsize(min_w, min_h)
+        window = getattr(self, "window_chrome", None)
+        if window is not None and hasattr(window, "set_min_size"):
+            window.set_min_size(min_w, min_h)
+
     def _main_size(self, width, height, *, centered=False):
         """Tk geometry of the main window for a design-px page area; ``centered`` centres it on the work area."""
         width, height = self._main_dimensions(width, height)
@@ -992,7 +1014,7 @@ class DollyApp:
             # The window was sized and centred for no frame (it may fill the work area exactly):
             # size it again so the framed window fits the work area.
             self.title_bar.set_caption_buttons(False)
-            self.root.minsize(*self._main_dimensions(1000, 700))
+            self._apply_main_minsize()
             self.root.geometry(self._main_size(1200, 810, centered=True))
             chrome.style_title_bar(self.root)
 
@@ -2370,6 +2392,47 @@ class DollyApp:
             self._error("Save NVIDIA DLSS preference", exc)
             return
         self.status_text.set("NVIDIA DLSS support preference saved for the next launch.")
+
+    def _save_ui_scale_preference(self):
+        choice_var = getattr(self, "ui_scale_choice", None)
+        if choice_var is None:
+            return
+        label = str(choice_var.get() or "")
+        scale_id = UI_SCALE_LABEL_TO_ID.get(label, "auto")
+        try:
+            self._commit_settings(ui_scale=scale_id)
+        except Exception as exc:
+            choice_var.set(UI_SCALE_ID_TO_LABEL.get(getattr(self.app_settings, "ui_scale", "auto"), "Auto (Windows DPI)"))
+            self._error("Save interface scale", exc)
+            return
+        status_var = getattr(self, "ui_scale_status", None)
+        if status_var is not None:
+            status_var.set(f"Saved ({label}). Click Restart Dolly to apply the new interface scale.")
+        self.status_text.set(f"Interface scale set to {label}. Restart Dolly to apply.")
+
+    def _restart_for_ui_scale(self):
+        if self.busy:
+            self.status_text.set("Wait for the current operation to finish before restarting Dolly.")
+            return
+        if self.dirty and not messagebox.askyesno(
+            "Restart Dolly?",
+            "You have unsaved shot changes. Restart Dolly now to apply the new interface scale?",
+            parent=self.root,
+        ):
+            return
+        import subprocess
+        try:
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable]
+            else:
+                cmd = [sys.executable, "-m", "dolly"]
+            if self.file_path is not None and self.file_path.exists():
+                cmd.append(str(self.file_path))
+            subprocess.Popen(cmd, cwd=str(Path.cwd()))
+        except Exception as exc:
+            self._error("Restart Dolly", exc)
+            return
+        self._on_close()
 
     def _save_mod_preference(self):
         def save():
@@ -5678,23 +5741,24 @@ class DollyApp:
         from . import vpk_models, vpk_thumbnails
         def operation():
             catalog = self._ensure_vpk_catalog()
-            if row is None:
+            selected = row
+            if selected is None:
                 view = getattr(self, "scene_view", None)
-                row = view.selected_catalog() if view is not None else None
-            if row is None:
+                selected = view.selected_catalog() if view is not None else None
+            if selected is None:
                 raise ValueError("Choose a stock model first")
             cache = vpk_models.default_cache_dir()
-            favorite = vpk_models.toggle_favorite(row.model, cache_dir=cache)
+            favorite = vpk_models.toggle_favorite(selected.model, cache_dir=cache)
             self._vpk_catalog = vpk_models.apply_user_favorites(catalog, cache)
             if favorite:
                 vpk_thumbnails.shared_queue(cache_dir=cache, vpk_path=catalog.vpk).submit(
-                    row.model, row.category)
-            self._refresh_scene_catalog(select=row.id)
+                    selected.model, selected.category)
+            self._refresh_scene_catalog(select=selected.id)
             self._native_sandbox_bridge = None
             self._native_sandbox_cache = None
             self._push_scene_sandbox()
             self.status_text.set(
-                f"{row.name} is {'now a favorite' if favorite else 'no longer a favorite'}.")
+                f"{selected.name} is {'now a favorite' if favorite else 'no longer a favorite'}.")
         self._guard("Changing favorite", operation)
 
     def _scene_favorites_changed(self, row, _favorite=False):

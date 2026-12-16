@@ -73,15 +73,24 @@ class ColumnSpec:
 def column_layout(spec: ColumnSpec, content: int, scale: float) -> tuple[bool, int, int, int]:
     """``(two_columns, main px, side x px, block px)`` for ``content`` px of width (PLAN-5 3.0.2).
 
-    The side column shrinks first (to ``side_min``), then the main column; below
-    ``main_min`` the page is one column ``min(content, main)`` wide. Positions are
-    rounded from design px, so the block is exactly ``px(main + gap + side)`` at full size.
+    At the design width (``main + gap + side``) the columns keep their exact Figma
+    proportions. Below that, the side column shrinks first (to ``side_min``), then
+    the main column; below ``main_min`` the page becomes one column. Above the
+    design width (widened or maximized windows) both columns expand smoothly to
+    fill the window without dead voids, capping side width so inspectors stay crisp.
     """
     c = content / scale
     need = spec.main + spec.gap + spec.side
     full = c >= need - 1e-6
     if full:
-        main, side = spec.main, spec.side
+        extra = max(0.0, c - need)
+        if extra > 1.0:
+            side_extra = min(160.0, extra * 0.25)
+            main_extra = extra - side_extra
+            main = spec.main + main_extra
+            side = spec.side + side_extra
+        else:
+            main, side = spec.main, spec.side
     else:
         side = max(spec.side_min, c - spec.gap - spec.main)
         main = min(spec.main, c - spec.gap - side)
@@ -690,7 +699,12 @@ class KitPage(ttk.Frame):
         if self.spec is not None:
             two, main, side_x, block = column_layout(self.spec, content, s)
         else:
-            two, main, side_x, block = False, min(content, px(s, 613)), 0, min(content, px(s, 613))
+            # Keep the exact 613 design px column at the default 1200x810 window,
+            # and expand cleanly up to 1120 design px when the window is widened/maximized.
+            c = content / s
+            target = 613.0 if c <= 930.0 else min(1120.0, 613.0 + (c - 930.0))
+            block = min(content, px(s, target))
+            two, main, side_x = False, block, 0
         self.two_columns, self.content_width = two, block
         self.main_width = main if two else block
         width = block + gutter
@@ -722,7 +736,12 @@ class KitPage(ttk.Frame):
         fulls = [card for card in self.cards if card.column is None]
         top = y + (gap if above and any(card.visible for card in mains + sides) else 0)
         if two and self._bento is not None:
-            y = self._bento_rows(top, main, side_x, block, plates)
+            page_h = self.winfo_height()
+            viewport_h = 0
+            if page_h > 1:
+                bottom_h = dock_height if (docked is not None and docked.mode == "dock") else self.end_gap()
+                viewport_h = max(0, page_h - bottom_h)
+            y = self._bento_rows(top, main, side_x, block, plates, viewport_h=viewport_h)
         elif two:
             self._natural_heights()
             bottoms = [top]
@@ -797,12 +816,18 @@ class KitPage(ttk.Frame):
             target.extra = extra
             card._dirty = True
 
-    def _bento_rows(self, top, main, side_x, block, plates) -> int:
-        """Place the bento rows from ``top``: each side of a row ends on the row's bottom (see :meth:`bento`)."""
+    def _bento_rows(self, top, main, side_x, block, plates, *, viewport_h: int = 0) -> int:
+        """Place the bento rows from ``top``: each side of a row ends on the row's bottom (see :meth:`bento`).
+
+        When a single-row bento page has a growable block (such as Scene's Asset
+        browser) and the window is taller than the row's natural height, expand
+        the row to fill ``viewport_h`` so maximizing Dolly shows more items on screen.
+        """
         s = self.scale
         gap = px(s, self.CARD_GAP)
         rows, grow = self._bento
         y = top
+        single_grow_row = len(rows) == 1 and bool(grow) and viewport_h > top
         for main_cards, side_cards in rows:
             sides = ((tuple(card for card in main_cards if card.visible), 0, main),
                      (tuple(card for card in side_cards if card.visible), side_x, block - side_x))
@@ -815,6 +840,8 @@ class KitPage(ttk.Frame):
                 heights = [card.measure(width) for card in cards]
                 natural.append(sum(heights) + gap * max(0, len(heights) - 1))
             row_height = max(natural)
+            if single_grow_row:
+                row_height = max(row_height, viewport_h - top)
             for (cards, x, width), height in zip(sides, natural):
                 if cards and height < row_height:
                     # The spare height goes to a card that can show more (its table), else the last card.

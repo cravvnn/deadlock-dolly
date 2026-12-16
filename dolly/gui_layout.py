@@ -336,6 +336,7 @@ def build_settings(app):
         allow_mod_overrides_initial=app.app_settings.allow_mod_overrides,
         discord_presence_initial=app.app_settings.discord_presence,
         nvidia_dlss_initial=app.app_settings.nvidia_dlss,
+        ui_scale_initial=getattr(app.app_settings, "ui_scale", "auto"),
     )
     commands = SettingsActions(
         browse_game=app._browse_game,
@@ -360,6 +361,8 @@ def build_settings(app):
         show_reshade_keybinds=lambda: app._show_keybinds("reshade"),
         check_dof=getattr(app, "_check_dof", None),
         refresh_previews=getattr(app, "_refresh_character_previews", None),
+        save_ui_scale=getattr(app, "_save_ui_scale_preference", None),
+        restart_app=getattr(app, "_restart_for_ui_scale", None),
     )
     view = SettingsPage(app.settings_tab, state, commands, root=app.root, on_error=app._error)
     app.settings_view = view
@@ -382,6 +385,10 @@ def build_settings(app):
     app.game_card = view.game_card
     app.profiles_card = view.profiles_card
     app.updates_card = view.updates_card
+    app.display_card = view.display_card
+    app.ui_scale_choice = view.ui_scale_choice
+    app.ui_scale_combo = view.ui_scale_combo
+    app.ui_scale_status = view.ui_scale_status
     app.tools_card = view.tools_card
 
 

@@ -1002,7 +1002,12 @@ class StagePage(ttk.Frame):
         available = self.winfo_width()
         if available <= 1:
             available = px(s, self.CARD_MAX) + reserve  # not laid out yet
-        self.card_width = card = max(px(s, 160), min(available - reserve, px(s, self.CARD_MAX)))
+        usable = max(px(s, 160), available - reserve)
+        usable_design = usable / s
+        # Keep the exact 613 design px Replay column at the default 1200x810 window,
+        # and expand smoothly up to 1120 design px when the window is widened/maximized.
+        card_max = self.CARD_MAX if usable_design <= 930.0 else min(1120.0, self.CARD_MAX + (usable_design - 930.0))
+        self.card_width = card = max(px(s, 160), min(usable, px(s, card_max)))
         width = card + reserve
         if canvas.winfo_reqwidth() != width:
             canvas.configure(width=width)   # the column; the side canvas takes the rest

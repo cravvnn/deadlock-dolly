@@ -22,7 +22,7 @@ from tkinter import ttk
 
 from .kit_fields import elide_at_rest
 from .kit_page import KitPage
-from .scale import chars, scaler
+from .scale import UI_SCALE_ID_TO_LABEL, UI_SCALE_LABELS, chars, scaler
 from .widgets import GAP, card
 
 TITLE = "Settings"
@@ -77,6 +77,7 @@ class SettingsState:
     allow_mod_overrides_initial: bool = False
     discord_presence_initial: bool = True
     nvidia_dlss_initial: bool = False
+    ui_scale_initial: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,8 @@ class SettingsActions:
     show_reshade_keybinds: Callable[..., object]
     check_dof: Callable[..., object] | None = None
     refresh_previews: Callable[..., object] | None = None
+    save_ui_scale: Callable[..., object] | None = None
+    restart_app: Callable[..., object] | None = None
 
 
 class SettingsPage:
@@ -126,6 +129,30 @@ class SettingsPage:
         self.updates_info = row.info(UPDATES_INFO)
         self.update_check_button, = self._buttons(updates, (("Check for updates", commands.check_updates),))
         self.update_status_text = updates.text(textvariable=self.update_status, top=15)
+
+        display = self.display_card = page.add_card(
+            "Interface Scale",
+            info="Adjusts the desktop app's zoom for 1080p, 1440p, ultrawide, and high-DPI monitors. "
+                 "Auto follows your Windows display scale.")
+        self.ui_scale_choice = tk.StringVar(
+            page, value=UI_SCALE_ID_TO_LABEL.get(state.ui_scale_initial, UI_SCALE_LABELS[0]))
+        self.ui_scale_status = tk.StringVar(
+            page, value="Changes apply on the next launch. Drag window edges or maximize to expand layouts.")
+        row = display.row()
+        row.label("Desktop scale", width=LABEL_WIDTH)
+        row.gap(10)
+        self.ui_scale_combo = row.widget(
+            ttk.Combobox(row.host, textvariable=self.ui_scale_choice, values=UI_SCALE_LABELS,
+                         state="readonly", style="Kit.TCombobox"),
+            width="fill")
+        if commands.save_ui_scale is not None:
+            self.ui_scale_combo.bind("<<ComboboxSelected>>", lambda _e: commands.save_ui_scale(), add="+")
+        if commands.restart_app is not None:
+            row.gap(10)
+            self.ui_scale_restart_button = row.button("Restart Dolly", commands.restart_app, width=LABEL_WIDTH)
+        else:
+            self.ui_scale_restart_button = None
+        display.text(textvariable=self.ui_scale_status, top=15)
 
         # Always open (it was a closed disclosure); one button per row, as the frame draws it.
         tools = self.tools_card = page.add_card("Troubleshooting & Recovery")

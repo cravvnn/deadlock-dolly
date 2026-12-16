@@ -4899,26 +4899,41 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
                 }
                 k::EndRow();
                 k::VGap(6);
-                float fdist = w2p.focus_distance;
+                auto& n_fdist = d.number("Focus dist###vf-fdist", w2p.focus_distance);
+                float fdist = float(n_fdist.value);
                 const auto ed = f::SliderLine("Focus dist###vf-fdist", &fdist, 10.f, 2500.f,
                                               "%.0f u", 72, 0, f::Resets(320.f));
-                if (ed.released && !d.measuring)
+                n_fdist.value = fdist;
+                n_fdist.active = ed.active;
+                if (ed.released && !d.measuring) {
                     send_w2p(5, double(fdist), double(w2p.focus_band), double(w2p.peaking_strength));
+                    n_fdist.pending_until = ImGui::GetTime() + 1.0;
+                }
                 k::VGap(6);
-                float band_pct = w2p.focus_band * 100.0f;
+                auto& n_band = d.number("Focus band###vf-band", w2p.focus_band * 100.0);
+                float band_pct = float(n_band.value);
                 const auto eb = f::SliderLine("Focus band###vf-band", &band_pct, 2.f, 50.f,
                                               "%.0f %%", 72, 0, f::Resets(12.f));
-                if (eb.released && !d.measuring)
+                n_band.value = band_pct;
+                n_band.active = eb.active;
+                if (eb.released && !d.measuring) {
                     send_w2p(5, double(w2p.focus_distance), double(band_pct * 0.01f),
                              double(w2p.peaking_strength));
+                    n_band.pending_until = ImGui::GetTime() + 1.0;
+                }
             }
             if (zebra) {
                 k::VGap(6);
-                float z_pct = w2p.zebra_threshold * 100.0f;
+                auto& n_zebra = d.number("Zebra clip###vf-zthresh", w2p.zebra_threshold * 100.0);
+                float z_pct = float(n_zebra.value);
                 const auto ez = f::SliderLine("Zebra clip###vf-zthresh", &z_pct, 70.f, 100.f,
                                               "%.0f %%", 72, 0, f::Resets(92.f));
-                if (ez.released && !d.measuring)
+                n_zebra.value = z_pct;
+                n_zebra.active = ez.active;
+                if (ez.released && !d.measuring) {
                     send_w2p(6, double(z_pct * 0.01f));
+                    n_zebra.pending_until = ImGui::GetTime() + 1.0;
+                }
             }
         }
     }
@@ -5525,6 +5540,8 @@ std::string post_fx_summary(const post_fx::Settings& p) {
     };
     add(p.on(post_fx::kToggleLut), "LUT");
     add(p.on(post_fx::kToggleHalation), "Halation");
+    const auto w2p_ptr = editor_wave2_post_fx();
+    add(w2p_ptr && w2p_ptr->god_rays(), "God rays");
     add(p.on(post_fx::kToggleFlare), "Flare");
     add(p.warp == post_fx::kWarpFisheye, "Fisheye");
     add(p.warp == post_fx::kWarpPanini, "Panini");
@@ -5665,23 +5682,38 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
         k::EndRow();
         if (rays) {
             k::VGap(kPostFxGap);
-            float inten = w2p.god_rays_intensity;
+            auto& n_int = d.number("Intensity###pfx-gr-int", w2p.god_rays_intensity);
+            float inten = float(n_int.value);
             const auto ei = f::SliderLine("Intensity###pfx-gr-int", &inten, 0.f, 2.f, "%.2f",
                                           kPostFxLabel, kPostFxIndent, f::Resets(0.55f));
-            if (ei.released && !d.measuring)
+            n_int.value = inten;
+            n_int.active = ei.active;
+            if (ei.released && !d.measuring) {
                 send_w2p(1, double(inten), double(w2p.god_rays_decay), double(w2p.god_rays_tint));
+                n_int.pending_until = ImGui::GetTime() + 1.0;
+            }
             k::VGap(kPostFxGap);
-            float dec = w2p.god_rays_decay;
+            auto& n_dec = d.number("Decay###pfx-gr-dec", w2p.god_rays_decay);
+            float dec = float(n_dec.value);
             const auto ed = f::SliderLine("Decay###pfx-gr-dec", &dec, 0.70f, 0.99f, "%.2f",
                                           kPostFxLabel, kPostFxIndent, f::Resets(0.94f));
-            if (ed.released && !d.measuring)
+            n_dec.value = dec;
+            n_dec.active = ed.active;
+            if (ed.released && !d.measuring) {
                 send_w2p(1, double(w2p.god_rays_intensity), double(dec), double(w2p.god_rays_tint));
+                n_dec.pending_until = ImGui::GetTime() + 1.0;
+            }
             k::VGap(kPostFxGap);
-            float tint = w2p.god_rays_tint;
+            auto& n_tint = d.number("Warmth###pfx-gr-tint", w2p.god_rays_tint);
+            float tint = float(n_tint.value);
             const auto et = f::SliderLine("Warmth###pfx-gr-tint", &tint, 0.f, 1.f, "%.2f",
                                           kPostFxLabel, kPostFxIndent, f::Resets(0.35f));
-            if (et.released && !d.measuring)
+            n_tint.value = tint;
+            n_tint.active = et.active;
+            if (et.released && !d.measuring) {
                 send_w2p(1, double(w2p.god_rays_intensity), double(w2p.god_rays_decay), double(tint));
+                n_tint.pending_until = ImGui::GetTime() + 1.0;
+            }
         }
     }
     // Classic Rail compact inline Shader Curves summary (no floating popup).
@@ -5878,7 +5910,8 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
         slider("Amount###pfx-vig-amount", post_fx::kVignetteAmount, "%.2f", nullptr);
         slider("Softness###pfx-vig-softness", post_fx::kVignetteSoftness, "%.2f", nullptr);
     }
-    if (p.any_active()) {
+    const auto w2p_reset = editor_wave2_post_fx();
+    if (p.any_active() || (w2p_reset && w2p_reset->god_rays())) {
         k::VGap(kPostFxGap);
         k::BeginRow(30, 0);
         const float w = std::ceil(k::TextWidth("Reset Post-FX") + 22.0f);

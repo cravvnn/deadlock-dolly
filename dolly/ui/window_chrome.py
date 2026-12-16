@@ -62,7 +62,7 @@ _WS_POPUP = 0x80000000
 _WS_CAPTION, _WS_THICKFRAME, _WS_SYSMENU = 0x00C00000, 0x00040000, 0x00080000
 _WS_MINIMIZEBOX, _WS_MAXIMIZEBOX = 0x00020000, 0x00010000
 _WS_EX_TOOLWINDOW, _WS_EX_APPWINDOW, _WS_EX_LAYERED = 0x00000080, 0x00040000, 0x00080000
-_WM_CLOSE, _WM_WINDOWPOSCHANGING, _WM_NCCALCSIZE = 0x0010, 0x0046, 0x0083
+_WM_CLOSE, _WM_GETMINMAXINFO, _WM_WINDOWPOSCHANGING, _WM_NCCALCSIZE = 0x0010, 0x0024, 0x0046, 0x0083
 _WM_NCDESTROY = 0x0082
 _WM_NCLBUTTONDOWN, _WM_SYSCOMMAND, _WM_POPUPSYSTEMMENU = 0x00A1, 0x0112, 0x0313
 _WM_ENTERSIZEMOVE, _WM_EXITSIZEMOVE = 0x0231, 0x0232
@@ -164,11 +164,17 @@ class _Win32:
             _fields_ = [("hwnd", wintypes.HWND), ("hwndInsertAfter", wintypes.HWND), ("x", ctypes.c_int),
                         ("y", ctypes.c_int), ("cx", ctypes.c_int), ("cy", ctypes.c_int), ("flags", wintypes.UINT)]
 
+        class MINMAXINFO(ctypes.Structure):
+            _fields_ = [("ptReserved", wintypes.POINT), ("ptMaxSize", wintypes.POINT),
+                        ("ptMaxPosition", wintypes.POINT), ("ptMinTrackSize", wintypes.POINT),
+                        ("ptMaxTrackSize", wintypes.POINT)]
+
         class APPBARDATA(ctypes.Structure):
             _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uCallbackMessage", wintypes.UINT),
                         ("uEdge", wintypes.UINT), ("rc", wintypes.RECT), ("lParam", wintypes.LPARAM)]
 
-        self.MONITORINFO, self.WINDOWPOS, self.APPBARDATA = MONITORINFO, WINDOWPOS, APPBARDATA
+        self.MONITORINFO, self.WINDOWPOS, self.MINMAXINFO, self.APPBARDATA = (
+            MONITORINFO, WINDOWPOS, MINMAXINFO, APPBARDATA)
         self.shell32 = ctypes.WinDLL("shell32")
         self.shell32.SHAppBarMessage.argtypes = (wintypes.DWORD, ctypes.c_void_p)
         self.shell32.SHAppBarMessage.restype = ctypes.c_size_t
@@ -241,6 +247,8 @@ class WindowChrome:
         self._proc = None            # keep the callback alive for as long as the window exists
         self._old_proc = None
         self._refresh_job = None
+        self._min_size: tuple[int, int] | None = None
+        self._last_size: tuple[int, int] | None = None
         self._surface_bindings: list[tuple[str, str, str]] = []
         # :func:`release` finds it here when the app fails or stops before it could clean up.
         root._dolly_window_chrome = self
@@ -362,8 +370,12 @@ class WindowChrome:
         self._schedule_surface_refresh()
         return True
 
+    def set_min_size(self, width: int, height: int) -> None:
+        """Enforce a comfortable minimum track size in Win32 WM_GETMINMAXINFO too."""
+        self._min_size = (max(320, int(width)), max(240, int(height)))
+
     def _watch_surface_refresh(self) -> None:
-        """Repaint retained WS_EX_LAYERED child sheets whenever the window restores or activates."""
+        """Repaint retained WS_EX_LAYERED child sheets whenever the window restores, activates, or tiles."""
         if self._surface_bindings:
             return
         try:
@@ -371,8 +383,18 @@ class WindowChrome:
             for seq in ("<Map>", "<Activate>", "<FocusIn>"):
                 bid = self.root.bind_class(tag, seq, self._schedule_surface_refresh, add="+")
                 self._surface_bindings.append((tag, seq, bid))
+            bid = self.root.bind_class(tag, "<Configure>", self._on_root_configure, add="+")
+            self._surface_bindings.append((tag, "<Configure>", bid))
         except (tk.TclError, AttributeError):
             pass
+
+    def _on_root_configure(self, event=None) -> None:
+        if event is None or event.widget is not self.root:
+            return
+        size = (int(getattr(event, "width", 0)), int(getattr(event, "height", 0)))
+        if size[0] > 1 and size[1] > 1 and size != self._last_size:
+            self._last_size = size
+            self._schedule_surface_refresh()
 
     def _schedule_surface_refresh(self, _event=None) -> None:
         if self._refresh_job is not None:
@@ -485,6 +507,18 @@ class WindowChrome:
         try:
             if msg == _WM_NCCALCSIZE:
                 return 0   # no frame: the client area is the whole window (as Tk already assumes)
+            if msg == _WM_GETMINMAXINFO and self._min_size is not None:
+                # Enforce the comfortable minimum size even under Windows Snap/Tiling
+                # and manual edge-drag, clamped to the current monitor's work area.
+                mmi = api.MINMAXINFO.from_address(lparam)
+                min_w, min_h = self._min_size
+                area = api.maximized_area(hwnd)
+                if area:
+                    min_w = min(min_w, max(320, area[2]))
+                    min_h = min(min_h, max(240, area[3]))
+                mmi.ptMinTrackSize.x = max(mmi.ptMinTrackSize.x, min_w)
+                mmi.ptMinTrackSize.y = max(mmi.ptMinTrackSize.y, min_h)
+                return 0
             if msg in (_WM_ENTERSIZEMOVE, _WM_EXITSIZEMOVE):
                 self.sizing = msg == _WM_ENTERSIZEMOVE
             if msg == _WM_SYSCOMMAND and (wparam & 0xFFF0) == _SC_KEYMENU and lparam in _SWALLOWED_MENU_KEYS:

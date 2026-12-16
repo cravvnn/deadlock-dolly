@@ -203,7 +203,7 @@ def poll(app):
                     # freeze Tk); the message goes to the status line instead.
                     app._error("In-game editor", exc)
                     accepted = True  # Do not replay a failed action on every tick.
-                if not accepted:
+                if accepted is False:
                     break
                 bridge.acknowledge_editor_event(event["sequence"])
         finally:
