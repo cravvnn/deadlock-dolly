@@ -1130,7 +1130,7 @@
     },
     {
       "path": "dolly/compatibility.py",
-      "sha256": "c453a4f32a6437442f5ea492b6d9dbf61152a4100a2f6a3b826323138a955456",
+      "sha256": "9a011d270aafcf0007c1cd870db866a220679fe2faee1d18d4eec293f828e395",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "stateful partial/open",
@@ -5026,7 +5026,7 @@
     },
     {
       "path": "dolly/panorama_assets.py",
-      "sha256": "556f6594d1d7019a25caa649c28210ff1129f1ff69b5def9edae7fd9371c22d0",
+      "sha256": "3f34e450045820aee58e7167ebe3ee25ec49558fa4dce82c91cd92b2b3596d58",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",

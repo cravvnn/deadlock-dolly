@@ -8,6 +8,7 @@ import binascii
 import struct
 import hashlib
 import threading
+import time
 
 _VPK_TREE_CACHE_LOCK = threading.Lock()
 _VPK_TREE_CACHE_KEY = None
@@ -50,10 +51,14 @@ def _read_vpk_tree(index_path, max_tree_bytes):
     if not index.name.casefold().endswith('_dir.vpk'):
         raise ValueError('Expected a VPK directory index.')
     st = index.stat()
+    # Guard against Windows coarse (~15.6 ms) mtime ticks when small files are
+    # overwritten in-place at identical size: only cache large, settled VPKs.
+    cacheable = st.st_size >= 65536 and (time.time_ns() - st.st_mtime_ns) >= 2_000_000_000
     cache_key = (str(index.resolve()), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, int(max_tree_bytes))
-    with _VPK_TREE_CACHE_LOCK:
-        if _VPK_TREE_CACHE_KEY == cache_key and _VPK_TREE_CACHE_VAL is not None:
-            return _VPK_TREE_CACHE_VAL
+    if cacheable:
+        with _VPK_TREE_CACHE_LOCK:
+            if _VPK_TREE_CACHE_KEY == cache_key and _VPK_TREE_CACHE_VAL is not None:
+                return _VPK_TREE_CACHE_VAL
     with index.open('rb') as stream:
         header = stream.read(12)
         if len(header) != 12:
@@ -68,9 +73,10 @@ def _read_vpk_tree(index_path, max_tree_bytes):
         if len(tree) != tree_size:
             raise ValueError('Truncated VPK directory tree.')
     result = (header_size, tree_size, tree)
-    with _VPK_TREE_CACHE_LOCK:
-        _VPK_TREE_CACHE_KEY = cache_key
-        _VPK_TREE_CACHE_VAL = result
+    if cacheable:
+        with _VPK_TREE_CACHE_LOCK:
+            _VPK_TREE_CACHE_KEY = cache_key
+            _VPK_TREE_CACHE_VAL = result
     return result
 
 

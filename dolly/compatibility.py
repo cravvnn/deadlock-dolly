@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 import struct
 import threading
+import time
 from typing import Any, Callable, Iterable
 import uuid
 
@@ -66,17 +67,22 @@ _HASH_CACHE_MAX = 64
 def hash_file(path: Path, chunk: int = 1024 * 1024) -> str:
     target = Path(path)
     st = target.stat()
-    key = (str(target), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
-    with _HASH_CACHE_LOCK:
-        cached = _HASH_CACHE.get(key)
-        if cached is not None:
-            return cached
+    # Guard against Windows coarse (~15.6 ms) mtime ticks when small files are
+    # overwritten in-place at identical size: only cache large, settled modules.
+    cacheable = st.st_size >= 65536 and (time.time_ns() - st.st_mtime_ns) >= 2_000_000_000
+    key = (str(target.resolve()), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    if cacheable:
+        with _HASH_CACHE_LOCK:
+            cached = _HASH_CACHE.get(key)
+            if cached is not None:
+                return cached
     with target.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    with _HASH_CACHE_LOCK:
-        if len(_HASH_CACHE) >= _HASH_CACHE_MAX:
-            _HASH_CACHE.clear()
-        _HASH_CACHE[key] = digest
+    if cacheable:
+        with _HASH_CACHE_LOCK:
+            if len(_HASH_CACHE) >= _HASH_CACHE_MAX:
+                _HASH_CACHE.clear()
+            _HASH_CACHE[key] = digest
     return digest
 
 
