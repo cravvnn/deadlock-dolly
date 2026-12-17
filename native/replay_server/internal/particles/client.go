@@ -25,6 +25,11 @@ type Client struct {
 // maxFading bounds the released particles a client mirror remembers.
 const maxFading = 2048
 
+// maxControlledSkip caps SKIP_TO_TIME on re-created server-controlled particles so a seek
+// advances past frame-0 spawn bursts and halos without simulating minutes of a persistent
+// system in one frame.
+const maxControlledSkip float32 = 5.0
+
 // NewClient returns a mirror whose fresh indices start at first.
 func NewClient(first uint32) *Client {
 	return &Client{next: first, byReplay: map[uint32]uint32{}, live: map[uint32]uint32{},
@@ -205,9 +210,20 @@ func (c *Client) PlanSeekFiltered(ix *Index, t uint32, tickRate float32, f Filte
 	for _, ci := range live {
 		p.Teardown = append(p.Teardown, DestroyMsg(ci, true), ReleaseMsg(ci))
 	}
+	if len(c.fading) > 0 {
+		fading := make([]uint32, 0, len(c.fading))
+		for ci := range c.fading {
+			fading = append(fading, ci)
+		}
+		slices.Sort(fading)
+		for _, ci := range fading {
+			p.Teardown = append(p.Teardown, DestroyMsg(ci, true))
+		}
+	}
 	clear(c.live)
 	clear(c.byReplay)
 	clear(c.hash)
+	clear(c.fading)
 	var active []*Rec
 	for _, r := range ix.Active(t) {
 		if !f.Suppressed(r.NameHash) {
@@ -237,6 +253,11 @@ func (c *Client) PlanSeekFiltered(ix *Index, t uint32, tickRate float32, f Filte
 		msgs, err := c.recreate(r, t)
 		if err != nil {
 			return nil, err
+		}
+		if !r.Signon && t > r.Create && tickRate > 0 {
+			ci, _ := c.Lookup(r.Index)
+			age := min(float32(t-r.Create)/tickRate, maxControlledSkip)
+			msgs = append(msgs, SkipMsg(ci, age))
 		}
 		p.Controlled = append(p.Controlled, msgs...)
 		p.Count++

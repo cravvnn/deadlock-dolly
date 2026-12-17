@@ -99,12 +99,17 @@ func TestPlanSeek(t *testing.T) {
 	if skip.GetType() != protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_SKIP_TO_TIME || skip.GetParticleSkipToTime().GetSkipToTime() != 40.0/64 {
 		t.Fatalf("skip: %v", skip)
 	}
-	// Particle 1: create, latest transform of cp 0, transform of cp 3.
-	if len(p.Controlled) != 3 {
-		t.Fatalf("controlled has %d messages, want 3", len(p.Controlled))
+	// Particle 1: create, latest transform of cp 0, transform of cp 3, and skip to its age (50 ticks).
+	if len(p.Controlled) != 4 {
+		t.Fatalf("controlled has %d messages, want 4", len(p.Controlled))
 	}
 	if x := decode(t, p.Controlled[1]).GetUpdateParticleTransform().GetPosition().GetX(); x != 2 {
 		t.Fatalf("control point 0 replayed at %v, want the latest (2)", x)
+	}
+	cskip := decode(t, p.Controlled[3])
+	if cskip.GetType() != protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_SKIP_TO_TIME ||
+		cskip.GetParticleSkipToTime().GetSkipToTime() != 50.0/64 {
+		t.Fatalf("controlled skip: %v", cskip)
 	}
 	if p.Count != 2 {
 		t.Fatalf("re-created %d, want 2", p.Count)
@@ -181,4 +186,67 @@ func TestActive(t *testing.T) {
 		}
 	}
 	t.Logf("%d particles, %d orphan events", len(ix.Recs), ix.Orphans)
+}
+
+// TestPlanSeekTearsDownFadingParticles verifies repeated paused seeks destroy previously
+// released fire-and-forget particles so they never stack additively across scrubs.
+func TestPlanSeekTearsDownFadingParticles(t *testing.T) {
+	b := particles.NewBuilder()
+	_ = b.Add(10, create(1, 222, 7), false)
+	_ = b.Add(12, particles.ReleaseMsg(1), false)
+	ix := b.Build()
+
+	c := particles.NewClient(500)
+	p1, err := c.PlanSeek(ix, 20, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p1.FireAndForget) != 3 {
+		t.Fatalf("first seek fire-and-forget=%d, want 3", len(p1.FireAndForget))
+	}
+	_, firstIdx := particles.TypeIndex(p1.FireAndForget[0])
+
+	p2, err := c.PlanSeek(ix, 21, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p2.Teardown) != 1 {
+		t.Fatalf("second seek teardown=%d, want 1 destroy for fading particle", len(p2.Teardown))
+	}
+	td := decode(t, p2.Teardown[0])
+	if td.GetIndex() != firstIdx ||
+		td.GetType() != protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_DESTROY ||
+		!td.GetDestroyParticle().GetDestroyImmediately() {
+		t.Fatalf("unexpected fading teardown: %v", td)
+	}
+}
+
+// TestPlanSeekSkipsControlledParticlesWithCap verifies controlled non-signon particles
+// skip ahead to clear frame-0 spawn bursts (capped at 5s), while signon and age-0 do not.
+func TestPlanSeekSkipsControlledParticlesWithCap(t *testing.T) {
+	b := particles.NewBuilder()
+	_ = b.Add(0, create(1, 100, 0xffffff), true) // signon: never skipped
+	_ = b.Add(10, create(2, 200, 7), false)      // old controlled: capped at 5s
+	_ = b.Add(1000, create(3, 300, 7), false)    // exact create tick: no skip
+	ix := b.Build()
+
+	c := particles.NewClient(100)
+	p, err := c.PlanSeek(ix, 1000, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skips := map[uint32]float32{}
+	for _, raw := range p.Controlled {
+		m := decode(t, raw)
+		if m.GetType() == protocol.PARTICLE_MESSAGE_GAME_PARTICLE_MANAGER_EVENT_SKIP_TO_TIME {
+			skips[m.GetIndex()] = m.GetParticleSkipToTime().GetSkipToTime()
+		}
+	}
+	ci2, ok := c.Lookup(2)
+	if !ok {
+		t.Fatal("particle 2 not mapped")
+	}
+	if len(skips) != 1 || skips[ci2] != 5.0 {
+		t.Fatalf("controlled skips=%v (ci2=%d), want only ci2=5.0", skips, ci2)
+	}
 }
