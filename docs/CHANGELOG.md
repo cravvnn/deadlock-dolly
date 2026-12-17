@@ -1,3 +1,13 @@
+### Deadlock Dolly v0.8.36-beta
+
+**0.8.36-beta**
+
+- **Fixed Unsecured Souls Bag, Carried Soul Urn & Child-Attachment Cutouts in Players Layer.** *Before:* exporting the isolated `Players` layer while a hero carried unsecured souls (`holding_gold_neutral.vpcf` -> `soul_container.vmdl`), the Soul Urn (`idol_carry.vpcf` -> `idol_urn.vmdl`), or a child scene-node attachment skipped the attached model while its depth still occluded the hero behind it, punching a circular transparent hole through the hero's back. *After:* `Players` capture traverses `CGameSceneNode.m_pParent` chains, inspects live player-attached `C_OP_RenderModels` particle models, promotes rigid particle `CMDL`s safely into the animatable scene path (including off-screen players resolved via `CGameEntitySystem` during warmup), and captures hanging soul bags, carried urns, and child attachments cleanly with zero cutout holes.
+
+- **Searchable `Souls Bag (Unsecured)` & `Soul Urn (Carried)` Toggles on the FX Tab.** *Before:* unsecured souls bag and carried urn effects appeared on the live FX tab under raw internal paths (`Holding Gold Neutral`, `Idol Carry`), so searching `soul`, `bag`, or `urn` found nothing when trying to hide them. *After:* both Python and `DollyReplayServer` label them clearly as `Souls Bag (Unsecured)` and `Soul Urn (Carried)` under `Player` so editors can search and toggle them on or off live in Fast Replay and exports with clean transparency in both states.
+
+- **Guarded Windows Stat Caches Against Coarse Mtime Ticks.** *Before:* rapid back-to-back file edits within a single coarse Windows filesystem mtime tick could return a stale cached entry from VPK or metadata stat caches. *After:* stat cache keys guard against coarse Windows mtime granularity so same-tick updates invalidate reliably.
+
 ### Deadlock Dolly v0.8.35-beta
 
 **0.8.35-beta**
