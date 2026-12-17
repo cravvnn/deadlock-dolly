@@ -35,6 +35,7 @@ from .runtime import external_program_environment
 CAPTURE_MODE = "color-sequence-v3"
 OWNER_LAYOUT_CLASS = "CGameSceneNode"
 OWNER_FIELD_NAME = "m_pOwner"
+PARENT_FIELD_NAME = "m_pParent"
 PLAYER_CLASS_NAME = "CitadelPlayerPawn"
 ENTITY_LAYOUT_CLASS = "C_BaseEntity"
 ENTITY_SCENE_NODE_FIELD = "m_pGameSceneNode"
@@ -101,15 +102,30 @@ def parse_owner_offset(layout_text: str) -> int:
     return _field_offset(layout_text, OWNER_FIELD_NAME)
 
 
+def parse_parent_offset(layout_text: str) -> int | None:
+    """Return CGameSceneNode.m_pParent's byte offset, or None if unavailable.
+
+    Optional so older or customized schemas degrade gracefully without blocking
+    the capture, while current builds walk parent nodes for attached wearables
+    and child equipment.
+    """
+    try:
+        return _field_offset(layout_text, PARENT_FIELD_NAME)
+    except RuntimeError:
+        return None
+
+
 def parse_scene_node_offset(layout_text: str) -> int:
     """Return C_BaseEntity.m_pGameSceneNode's byte offset (back-link check)."""
     return _field_offset(layout_text, ENTITY_SCENE_NODE_FIELD)
 
 
 def marker_text(owner_offset: int, frames: int, back_offset: int = SCENE_NODE_FIELD_OFFSET,
-                *, fps: int = 60, request_id: str = "", speed: float = 1.0) -> str:
+                *, fps: int = 60, request_id: str = "", speed: float = 1.0,
+                parent_offset: int | None = None) -> str:
     """Marker for a players-only capture: no fixed handles, class-discovered."""
-    for value in (owner_offset, back_offset):
+    offsets = (owner_offset, back_offset) if parent_offset is None else (owner_offset, back_offset, parent_offset)
+    for value in offsets:
         if not _MIN_OFFSET <= value <= _MAX_OFFSET:
             raise ValueError("A schema offset is outside the reviewed range.")
     if not MIN_FRAMES <= frames <= MAX_FRAMES:
@@ -122,10 +138,11 @@ def marker_text(owner_offset: int, frames: int, back_offset: int = SCENE_NODE_FI
         raise ValueError("A custom capture clock requires a capture request ID.")
     if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
         raise ValueError("Invalid capture request ID.")
+    parent_part = (" parent %d" % parent_offset) if parent_offset is not None else ""
     suffix = (" fps %d request %s" % (fps, request_id)) if request_id else ""
     if speed != 1:
         suffix += " speed %.9g" % speed
-    return "%s 0 %d players %d %d%s\n" % (CAPTURE_MODE, frames, owner_offset, back_offset, suffix)
+    return "%s 0 %d players %d %d%s%s\n" % (CAPTURE_MODE, frames, owner_offset, back_offset, parent_part, suffix)
 
 
 def reference_frame_count(color_path: Path, fps: int) -> int:
@@ -201,17 +218,19 @@ def check_capture_space(deployment: Path, width: int, height: int, frames: int) 
 
 def begin_capture(deployment: Path, owner_offset: int, frames: int,
                   back_offset: int = SCENE_NODE_FIELD_OFFSET, *, fps: int = 60, speed: float = 1.0,
-                  scratch_root=None, output=None) -> Path:
+                  scratch_root=None, output=None, parent_offset: int | None = None) -> Path:
     """Write the capture marker beside the deployed native DLL."""
     marker = Path(deployment) / MARKER_NAME
     temporary = marker.with_name(marker.name + ".tmp")
     request_id = uuid.uuid4().hex
-    text = marker_text(owner_offset, frames, back_offset, fps=fps, request_id=request_id, speed=speed)
+    text = marker_text(owner_offset, frames, back_offset, fps=fps, request_id=request_id, speed=speed,
+                       parent_offset=parent_offset)
     folder = None
     if scratch_root is not None:
         from . import player_scratch
         folder, request_id = player_scratch.create(scratch_root, fps=fps, frames=frames, output=output)
-        text = marker_text(owner_offset, frames, back_offset, fps=fps, request_id=request_id, speed=1.0)
+        text = marker_text(owner_offset, frames, back_offset, fps=fps, request_id=request_id, speed=1.0,
+                           parent_offset=parent_offset)
         text = text.replace('color-sequence-v3', 'color-sequence-v4').strip()
         text += ' speed %.9g scratch %s\n' % (speed, str(folder).encode('utf-8').hex())
     try:

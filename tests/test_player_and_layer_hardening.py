@@ -356,6 +356,36 @@ class RuntimeHardeningTests(unittest.TestCase):
             finally:
                 cat.close()
 
+    def test_player_layer_parent_offset_parsing_and_marker(self):
+        schema_text = (
+            "  0  48  CGameSceneNode  m_pOwner   CEntityInstance* (layout)\n"
+            "  0  56  CGameSceneNode  m_pParent  CGameSceneNode*  (layout)\n"
+        )
+        self.assertEqual(player_layer.parse_owner_offset(schema_text), 48)
+        self.assertEqual(player_layer.parse_parent_offset(schema_text), 56)
+        self.assertIsNone(player_layer.parse_parent_offset("no parent field here"))
+        req = "a" * 32
+        marker_with_parent = player_layer.marker_text(48, 120, 816, fps=60, request_id=req, parent_offset=56)
+        self.assertIn(" players 48 816 parent 56 fps 60 request " + req, marker_with_parent)
+        marker_without_parent = player_layer.marker_text(48, 120, 816, fps=60, request_id=req)
+        self.assertIn(" players 48 816 fps 60 request " + req, marker_without_parent)
+        self.assertNotIn(" parent ", marker_without_parent)
+        with self.assertRaises(ValueError):
+            player_layer.marker_text(48, 120, 816, fps=60, request_id=req, parent_offset=4)
+        with tempfile.TemporaryDirectory(prefix="dolly-parent-marker-") as tmp:
+            deploy = Path(tmp) / "deploy"
+            scratch = Path(tmp) / "scratch"
+            deploy.mkdir()
+            scratch.mkdir()
+            marker = player_layer.begin_capture(
+                deploy, 48, 60, 816, fps=60, speed=0.5,
+                scratch_root=scratch, output=Path(tmp) / "out" / "players.mov",
+                parent_offset=56,
+            )
+            raw = marker.read_text(encoding="ascii")
+            self.assertTrue(raw.startswith("color-sequence-v4 0 60 players 48 816 parent 56 fps 60 request "))
+            self.assertIn(" speed 0.5 scratch ", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

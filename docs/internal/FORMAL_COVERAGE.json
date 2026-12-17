@@ -3716,7 +3716,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "f881ded2a6e46b51cd4920cd70747e39a30a31926cad9fff8ebc78c36fc7a353",
+      "sha256": "173f7538a4b11d3b6d435ee7717158d986a9a0440793269e60f0846c1950bdb0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -5324,7 +5324,7 @@
     },
     {
       "path": "dolly/player_layer.py",
-      "sha256": "c9f2a0ac33855cbe94908b51160a2ab8e07b676e61e54f2ba81227f1e4f22644",
+      "sha256": "5de3be0bd3cb5afe2bdc1d1e3ef935fcc7b0aa1690c3b2ea442df586d31a4c94",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -10236,7 +10236,7 @@
     },
     {
       "path": "native/include/dolly_confetti.hpp",
-      "sha256": "2ef606b14c0b27e2f27eb26168ead36779b56fd4cbaff4fff3ac8a2d2c65d0cb",
+      "sha256": "4d07dafd7b33794b1e16392814e0e7466ccf19dcd21ed1009b267e03deec0771",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11012,7 +11012,7 @@
     },
     {
       "path": "native/include/dolly_player_capture.hpp",
-      "sha256": "9649867e31cc9d3b87b34fee812727cc12821e71926c26808e3bad445b079fbc",
+      "sha256": "c28f603da61571c70363f895e716d7b37d8e6dc5a0b3495bd2f6ee58e05e89df",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -13868,7 +13868,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "b5b2e1a25fcba1158dd2da31ed21905640af6165def9b50141387ae17e220f0a",
+      "sha256": "7534c34acd1139b923df3d6b0eb15f102118c80a42db87f658e559461f2d238a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14567,7 +14567,7 @@
     },
     {
       "path": "native/src/dolly_confetti.cpp",
-      "sha256": "2c85834f6f5a79141c1a0a7efa3be29f48114416590dac582c8c584d32eca1d6",
+      "sha256": "55451b7e77f5ac4039ab6fc20ade94b92918ecf06c12993160881b7ec6ec68a0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15694,7 +15694,7 @@
     },
     {
       "path": "native/src/dolly_player_capture.cpp",
-      "sha256": "0dc22b1db1788c33a4554d663bc1f145a7ff40543bec320a3966b27e145c6e5f",
+      "sha256": "f56875ef6d94d552d294a77def072e11694b53c8a899a32843cb5fbe7c254fe7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -19618,7 +19618,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "f881ded2a6e46b51cd4920cd70747e39a30a31926cad9fff8ebc78c36fc7a353"
+      "owner_utf8_lf_sha256": "173f7538a4b11d3b6d435ee7717158d986a9a0440793269e60f0846c1950bdb0"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -19682,7 +19682,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "f881ded2a6e46b51cd4920cd70747e39a30a31926cad9fff8ebc78c36fc7a353"
+      "owner_utf8_lf_sha256": "173f7538a4b11d3b6d435ee7717158d986a9a0440793269e60f0846c1950bdb0"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -19721,7 +19721,7 @@
       "instances": [
         "EncoderUnwindApi"
       ],
-      "owner_utf8_lf_sha256": "c9f2a0ac33855cbe94908b51160a2ab8e07b676e61e54f2ba81227f1e4f22644"
+      "owner_utf8_lf_sha256": "5de3be0bd3cb5afe2bdc1d1e3ef935fcc7b0aa1690c3b2ea442df586d31a4c94"
     },
     "dolly/ExportCleanup.tla": {
       "path": "dolly/camera_export.py",
@@ -20022,7 +20022,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "f881ded2a6e46b51cd4920cd70747e39a30a31926cad9fff8ebc78c36fc7a353"
+      "owner_utf8_lf_sha256": "173f7538a4b11d3b6d435ee7717158d986a9a0440793269e60f0846c1950bdb0"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -20153,7 +20153,7 @@
       "instances": [
         "ScratchCompletionApi"
       ],
-      "owner_utf8_lf_sha256": "c9f2a0ac33855cbe94908b51160a2ab8e07b676e61e54f2ba81227f1e4f22644"
+      "owner_utf8_lf_sha256": "5de3be0bd3cb5afe2bdc1d1e3ef935fcc7b0aa1690c3b2ea442df586d31a4c94"
     },
     "dolly/ScratchCreate.tla": {
       "path": "dolly/player_scratch.py",
@@ -20375,7 +20375,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "b5b2e1a25fcba1158dd2da31ed21905640af6165def9b50141387ae17e220f0a"
+      "owner_utf8_lf_sha256": "7534c34acd1139b923df3d6b0eb15f102118c80a42db87f658e559461f2d238a"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -20395,7 +20395,7 @@
         "native/src/CaptureFailure.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "0dc22b1db1788c33a4554d663bc1f145a7ff40543bec320a3966b27e145c6e5f"
+      "owner_utf8_lf_sha256": "f56875ef6d94d552d294a77def072e11694b53c8a899a32843cb5fbe7c254fe7"
     },
     "native/src/DrawProof.tla": {
       "path": "native/src/dolly_player_capture.cpp",
@@ -20404,7 +20404,7 @@
         "native/src/DrawProof.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "0dc22b1db1788c33a4554d663bc1f145a7ff40543bec320a3966b27e145c6e5f"
+      "owner_utf8_lf_sha256": "f56875ef6d94d552d294a77def072e11694b53c8a899a32843cb5fbe7c254fe7"
     },
     "native/src/MediaDetach.tla": {
       "path": "native/src/dolly_media_win.cpp",
@@ -20423,7 +20423,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "b5b2e1a25fcba1158dd2da31ed21905640af6165def9b50141387ae17e220f0a"
+      "owner_utf8_lf_sha256": "7534c34acd1139b923df3d6b0eb15f102118c80a42db87f658e559461f2d238a"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -20534,7 +20534,7 @@
         "native/src/PlayerCaptureRingCadence.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "0dc22b1db1788c33a4554d663bc1f145a7ff40543bec320a3966b27e145c6e5f"
+      "owner_utf8_lf_sha256": "f56875ef6d94d552d294a77def072e11694b53c8a899a32843cb5fbe7c254fe7"
     }
   },
   "export_census": [

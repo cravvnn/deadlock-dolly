@@ -51,6 +51,7 @@ SceneLayout sceneLayout{};
 const SceneProfile* sceneProfile = nullptr;
 std::atomic<PoseObserver> poseObserver{nullptr};
 std::atomic<SceneWorldObserver> sceneWorldObserver{nullptr};
+std::atomic<ParticleEffectSnapshotFn> particleSnapshotFn{nullptr};
 bool configured = false, hashesOk = false, attempted = false, captured = false,
      producerInstalled = false;
 std::atomic<bool> wantDrawHooks{false};
@@ -262,6 +263,10 @@ unsigned sequenceCap = 2, framesSealed = 0, framesWritten = 0, framesDropped = 0
 bool playersOnly = false;
 std::uint32_t ownerFieldOffset = 0;
 std::uint32_t sceneNodeFieldOffset = 0;
+std::uint32_t parentFieldOffset = 0;
+// Reserved non-zero owner tag for C_OP_RenderModels CSceneObjects proven
+// attached to a live CitadelPlayerPawn (e.g. hanging soul bag / carried urn).
+constexpr std::uint32_t kPlayerParticleOwner = 0x7F000001u;
 std::atomic<bool> sequenceStall{false};
 // First named cause of a sequence stall, for the terminal status line.
 std::atomic<const char*> sequenceStallReason{nullptr};
@@ -538,25 +543,53 @@ unsigned ownerClassCount = 0, ownerClassRotate = 0;
 // window and every later one reuses the pair. A player is only ever accepted
 // on an exact player-pawn class match; a wrong pair cannot produce one.
 unsigned discoveredLinkOffset = 0, discoveredLinkDelta = 0;
-bool classifies_as_player(std::uintptr_t scene, unsigned link_offset, unsigned delta) noexcept {
+std::uintptr_t stageHiddenPawnEntity = 0;
+bool node_resolves_to_player(std::uintptr_t node, bool allow_parent,
+                             std::uintptr_t* out_pawn = nullptr) noexcept {
+    if (node < 0x10000 || !ownerFieldOffset)
+        return false;
+    const unsigned max_hops = (allow_parent && parentFieldOffset) ? 8u : 1u;
+    std::uintptr_t cur = node;
+    for (unsigned hop = 0; hop < max_hops && cur >= 0x10000; ++hop) {
+        const auto entity = value<std::uintptr_t>(cur + ownerFieldOffset);
+        if (entity >= 0x10000 &&
+            (!sceneNodeFieldOffset || value<std::uintptr_t>(entity + sceneNodeFieldOffset) == cur) &&
+            class_name_contains(entity, "CitadelPlayerPawn")) {
+            if (out_pawn)
+                *out_pawn = entity;
+            return true;
+        }
+        if (!allow_parent || !parentFieldOffset)
+            break;
+        const auto next = value<std::uintptr_t>(cur + parentFieldOffset);
+        if (next < 0x10000 || next == cur)
+            break;
+        cur = next;
+    }
+    return false;
+}
+bool entity_is_player(std::uintptr_t entity, std::uintptr_t* out_pawn = nullptr) noexcept {
+    if (entity < 0x10000 || !ownerFieldOffset || !sceneNodeFieldOffset)
+        return false;
+    const auto node = value<std::uintptr_t>(entity + sceneNodeFieldOffset);
+    if (node < 0x10000 || value<std::uintptr_t>(node + ownerFieldOffset) != entity)
+        return false;
+    return node_resolves_to_player(node, true, out_pawn);
+}
+bool classifies_as_player(std::uintptr_t scene, unsigned link_offset, unsigned delta,
+                          bool allow_parent = false,
+                          std::uintptr_t* out_pawn = nullptr) noexcept {
     if (!scene)
         return false;
     const auto link = value<std::uintptr_t>(scene + link_offset);
-    if (!link || link < 0x10000)
+    if (!link || link < 0x10000 || link < delta)
         return false;
-    const auto node = link - delta;
-    const auto entity = value<std::uintptr_t>(node + ownerFieldOffset);
-    if (!entity || entity < 0x10000)
-        return false;
-    // The owner entity must point back at the node it was read from; a wrong
-    // link cannot satisfy both directions of the schema relation.
-    if (sceneNodeFieldOffset && value<std::uintptr_t>(entity + sceneNodeFieldOffset) != node)
-        return false;
-    return class_name_contains(entity, "CitadelPlayerPawn");
+    return node_resolves_to_player(link - delta, allow_parent, out_pawn);
 }
 // Players-only mode classifies each owner handle through the scene graph:
-// scene object -> scene node -> owner entity (schema m_pOwner offset) -> RTTI.
-// Attachments share the pawn handle, so they classify with their player.
+// scene object -> scene node -> (optional m_pParent chain) -> owner entity -> RTTI.
+// Both direct pawn draws and child attachments (wearables, weapons, carried props)
+// classify with their player pawn.
 bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
     // Placed sandbox characters opted into the Players matte carry the
     // reserved owner. Accept it before the allowed list and the class cache so
@@ -564,22 +597,40 @@ bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
     if (handle == scene_sandbox::kSandboxPlayersOwner)
         return true;
     const std::uint32_t stage = stageHidden.load(std::memory_order_relaxed);
-    if (stage && handle == stage)
+    if (stage && handle == stage) {
+        if (scene && playersOnly) {
+            std::lock_guard<std::mutex> ownerLock(ownerClassMutex);
+            if (discoveredLinkOffset && !stageHiddenPawnEntity) {
+                std::uintptr_t pawn = 0;
+                if (classifies_as_player(scene, discoveredLinkOffset, discoveredLinkDelta, false,
+                                         &pawn))
+                    stageHiddenPawnEntity = pawn;
+            }
+        }
         return false;
+    }
     if (!playersOnly) {
         for (unsigned n = 0; n < allowedCount; ++n)
             if (handle == allowedHandles[n])
                 return true;
         return false;
     }
+    // Unowned scene objects share 0 / kNoOwner across unrelated world and
+    // particle meshes; never cache them by handle in ownerClasses.
+    if (handle == 0 || handle == scene_sandbox::kNoOwner)
+        return false;
     std::lock_guard<std::mutex> ownerLock(ownerClassMutex);
     for (unsigned i = 0; i < ownerClassCount; ++i)
         if (ownerClasses[i].handle == handle)
             return ownerClasses[i].player;
     bool player = false;
+    std::uintptr_t pawn = 0;
     {
         if (discoveredLinkOffset) {
-            player = classifies_as_player(scene, discoveredLinkOffset, discoveredLinkDelta);
+            player = classifies_as_player(scene, discoveredLinkOffset, discoveredLinkDelta, true,
+                                          &pawn);
+            if (player && stage && stageHiddenPawnEntity && pawn == stageHiddenPawnEntity)
+                player = false;
         } else {
             // The scene object is stable, so its link is tried first; the
             // scene node layout moves with client updates, so the node base is
@@ -590,16 +641,389 @@ bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
                 0x130, 0x138, 0x140, 0x148, 0x150, 0x158, 0x160, 0x168, 0x170, 0x178};
             for (unsigned link_offset : link_offsets)
                 for (unsigned delta = 0; delta <= 0x200 && !player; delta += 8)
-                    if (classifies_as_player(scene, link_offset, delta)) {
+                    if (classifies_as_player(scene, link_offset, delta, false, &pawn)) {
                         discoveredLinkOffset = link_offset;
                         discoveredLinkDelta = delta;
                         player = true;
                         break;
                     }
         }
-        owner_class_remember(ownerClasses, ownerClassCount, ownerClassRotate, handle, player);
+        // Only cache negative classifications once the scene->node link layout
+        // has been discovered, so child attachments seen on frame 0 before the
+        // first hero body draw are never permanently blacklisted.
+        if (player || discoveredLinkOffset)
+            owner_class_remember(ownerClasses, ownerClassCount, ownerClassRotate, handle, player);
     }
     return player;
+}
+
+// Player-attached particle models (e.g. hanging unsecured souls bag
+// `holding_gold_neutral_model.vpcf` -> `soul_container.vmdl` and carried Soul
+// Urn `idol_carry_model.vpcf` -> `idol_urn.vmdl`) render via C_OP_RenderModels
+// -> CMDL -> CSceneAnimatableObject with `m_hOwner == kNoOwner` and
+// `[scene_obj + discoveredLinkOffset] == cmdl + 8`. Once per engine frame
+// during a Players-only capture, walk active player-attached particle effects
+// and collect their verified CMDL CSceneObject* pointers.
+struct ParticleModelOffsets {
+    bool collResolved = false;
+    std::uintptr_t collVtable = 0;
+    std::uint32_t activeCountOff = 0;
+    std::uint32_t cpCountOff = 0;
+    std::uint32_t cpMaxOff = 0;
+    std::uint32_t cpMapOff = 0;
+    std::uint32_t cpArrayOff = 0;
+    std::uint32_t cpStride = 0;
+    std::uint32_t cpEntityOff = 0;
+    std::uint32_t firstChildOff = 0;
+    std::uint32_t nextSiblingOff = 0;
+    bool renderModelsResolved = false;
+    std::uintptr_t renderModelsVtable = 0;
+    std::uint32_t modelAttrOff = 0;
+    std::uint32_t attrTableOff = 0;
+    bool cmdlResolved = false;
+    std::uintptr_t cmdlVtable = 0;
+    std::uint32_t cmdlSceneObjOff = 0;
+};
+ParticleModelOffsets particleOffsets{};
+std::mutex particleScenesMutex;
+std::array<std::uintptr_t, 256> particleScenes{};
+std::atomic<unsigned> particleScenesCount{0};
+std::atomic<std::uint32_t> particleScenesFrame{0};
+std::atomic<unsigned> particleScenesHits{0};
+std::atomic<unsigned> particleCpPlayers{0};
+std::atomic<unsigned> particleOwnerOnlyModels{0};
+
+bool addr_in_range(std::uintptr_t addr, std::uintptr_t base, std::uintptr_t size) noexcept {
+    return base != 0 && size != 0 && addr >= base && addr < base + size;
+}
+std::size_t find_bytes(const unsigned char* haystack, std::size_t hlen,
+                       const unsigned char* needle, std::size_t nlen,
+                       std::size_t start = 0) noexcept {
+    if (!haystack || !needle || nlen == 0 || start + nlen > hlen)
+        return hlen;
+    for (std::size_t i = start; i + nlen <= hlen; ++i)
+        if (std::memcmp(haystack + i, needle, nlen) == 0)
+            return i;
+    return hlen;
+}
+bool resolve_collection_offsets(std::uintptr_t coll_vt, std::uintptr_t pbase,
+                                std::uintptr_t psize) noexcept {
+    if (particleOffsets.collResolved && particleOffsets.collVtable == coll_vt)
+        return true;
+    if (!addr_in_range(coll_vt, pbase, psize))
+        return false;
+    const auto set_ent_fn = value<std::uintptr_t>(coll_vt + 0x90);
+    const auto sim_fn = value<std::uintptr_t>(coll_vt + 0x108);
+    const auto hier_fn = value<std::uintptr_t>(coll_vt + 0x408);
+    if (!addr_in_range(set_ent_fn, pbase, psize) || !addr_in_range(sim_fn, pbase, psize) ||
+        !addr_in_range(hier_fn, pbase, psize))
+        return false;
+    unsigned char set_ent[112]{};
+    unsigned char sim[96]{};
+    unsigned char hier[128]{};
+    if (!read(set_ent_fn, set_ent) || !read(sim_fn, sim) || !read(hier_fn, hier))
+        return false;
+    // SetControlPointEntity (+0x90):
+    //   cmp edi, [rcx + cpMaxOff]         (3b b9 <u32>)
+    //   mov rax, [rcx + cpMapOff]         (48 8b 81 <u32>)
+    //   imul rcx, rcx, cpStride           (48 69 c9 <u32>)
+    //   add rcx, [rbx + cpArrayOff]       (48 03 8b <u32>)
+    //   mov [rcx + cpEntityOff], r8       (4c 89 41 <u8>)
+    const unsigned char pat_max[2]{0x3b, 0xb9};
+    const unsigned char pat_map[3]{0x48, 0x8b, 0x81};
+    const unsigned char pat_mul[3]{0x48, 0x69, 0xc9};
+    const unsigned char pat_add[3]{0x48, 0x03, 0x8b};
+    const unsigned char pat_ent[3]{0x4c, 0x89, 0x41};
+    const std::size_t p_max = find_bytes(set_ent, sizeof(set_ent), pat_max, 2);
+    const std::size_t p_map = find_bytes(set_ent, sizeof(set_ent), pat_map, 3, p_max);
+    const std::size_t p_mul = find_bytes(set_ent, sizeof(set_ent), pat_mul, 3, p_map);
+    const std::size_t p_add = find_bytes(set_ent, sizeof(set_ent), pat_add, 3, p_mul);
+    const std::size_t p_ent = find_bytes(set_ent, sizeof(set_ent), pat_ent, 3, p_add);
+    if (p_max + 6 > sizeof(set_ent) || p_map + 7 > sizeof(set_ent) ||
+        p_mul + 7 > sizeof(set_ent) || p_add + 7 > sizeof(set_ent) ||
+        p_ent + 4 > sizeof(set_ent))
+        return false;
+    std::uint32_t cp_max_off = 0, cp_map_off = 0, cp_stride = 0, cpa_off = 0;
+    std::memcpy(&cp_max_off, set_ent + p_max + 2, 4);
+    std::memcpy(&cp_map_off, set_ent + p_map + 3, 4);
+    std::memcpy(&cp_stride, set_ent + p_mul + 3, 4);
+    std::memcpy(&cpa_off, set_ent + p_add + 3, 4);
+    const std::uint32_t cp_ent_off = set_ent[p_ent + 3];
+    // Simulate (+0x108): activeCountOff and cpCountOff (cross-checks cpArrayOff + cpStride).
+    const unsigned char pat_act[2]{0x83, 0x7b};
+    const unsigned char pat_cpc[3]{0x44, 0x39, 0x8b};
+    const unsigned char pat_cpa[3]{0x48, 0x8b, 0x83};
+    const unsigned char pat_cps[3]{0x4d, 0x8d, 0x80};
+    const std::size_t p_act = find_bytes(sim, sizeof(sim), pat_act, 2);
+    const std::size_t p_cpc = find_bytes(sim, sizeof(sim), pat_cpc, 3);
+    const std::size_t p_cpa = find_bytes(sim, sizeof(sim), pat_cpa, 3);
+    const std::size_t p_cps = find_bytes(sim, sizeof(sim), pat_cps, 3);
+    if (p_act + 4 > sizeof(sim) || sim[p_act + 3] != 0x00 || p_cpc + 7 > sizeof(sim) ||
+        p_cpa + 7 > sizeof(sim) || p_cps + 7 > sizeof(sim) ||
+        !(p_act < p_cpc && p_cpc < p_cpa && p_cpa < p_cps))
+        return false;
+    const std::uint32_t act_off = sim[p_act + 2];
+    std::uint32_t cpc_off = 0, sim_cpa_off = 0, sim_stride = 0;
+    std::memcpy(&cpc_off, sim + p_cpc + 3, 4);
+    std::memcpy(&sim_cpa_off, sim + p_cpa + 3, 4);
+    std::memcpy(&sim_stride, sim + p_cps + 3, 4);
+    if (sim_cpa_off != cpa_off || sim_stride != cp_stride || act_off < 0x30 ||
+        cpc_off < 0x100 || cpc_off > 0x400 || cp_max_off < 0x100 || cp_max_off > 0x400 ||
+        cp_map_off < 0x100 || cp_map_off > 0x400 || cpa_off <= cpc_off || cpa_off > 0x400 ||
+        cp_stride < 0x80 || cp_stride > 0x200 || cp_ent_off < 0x20 || cp_ent_off >= cp_stride)
+        return false;
+    const unsigned char pat_walk[3]{0x48, 0x8b, 0x5b};
+    const std::size_t p_child = find_bytes(hier, sizeof(hier), pat_walk, 3, 0);
+    if (p_child + 4 > sizeof(hier))
+        return false;
+    const std::size_t p_sib = find_bytes(hier, sizeof(hier), pat_walk, 3, p_child + 4);
+    if (p_sib + 4 > sizeof(hier))
+        return false;
+    const std::uint32_t child_off = hier[p_child + 3];
+    const std::uint32_t sib_off = hier[p_sib + 3];
+    if (child_off < 0x10 || child_off > 0x80 || sib_off < 0x10 || sib_off > 0x80 ||
+        child_off == sib_off)
+        return false;
+    particleOffsets.collVtable = coll_vt;
+    particleOffsets.activeCountOff = act_off;
+    particleOffsets.cpCountOff = cpc_off;
+    particleOffsets.cpMaxOff = cp_max_off;
+    particleOffsets.cpMapOff = cp_map_off;
+    particleOffsets.cpArrayOff = cpa_off;
+    particleOffsets.cpStride = cp_stride;
+    particleOffsets.cpEntityOff = cp_ent_off;
+    particleOffsets.firstChildOff = child_off;
+    particleOffsets.nextSiblingOff = sib_off;
+    particleOffsets.collResolved = true;
+    return true;
+}
+bool resolve_render_models_offsets(std::uintptr_t renderer, std::uintptr_t pbase,
+                                   std::uintptr_t psize) noexcept {
+    const auto vt = value<std::uintptr_t>(renderer);
+    if (!addr_in_range(vt, pbase, psize))
+        return false;
+    if (particleOffsets.renderModelsResolved)
+        return vt == particleOffsets.renderModelsVtable;
+    if (!class_name_contains(renderer, "C_OP_RenderModels"))
+        return false;
+    const auto slot30 = value<std::uintptr_t>(vt + 30 * 8);
+    const auto slot49 = value<std::uintptr_t>(vt + 49 * 8);
+    if (!addr_in_range(slot30, pbase, psize) || !addr_in_range(slot49, pbase, psize))
+        return false;
+    unsigned char b30[20]{};
+    unsigned char b49[48]{};
+    if (!read(slot30, b30) || !read(slot49, b49))
+        return false;
+    // slot30: mov ecx, [rcx + modelAttrOff]; mov eax, 1; shl rax, cl
+    if (b30[0] != 0x8b || b30[1] != 0x89 || b30[6] != 0xb8 || b30[7] != 0x01 ||
+        b30[8] != 0x00 || b30[9] != 0x00 || b30[10] != 0x00 || b30[11] != 0x48 ||
+        b30[12] != 0xd3 || b30[13] != 0xe0)
+        return false;
+    std::uint32_t model_attr_off = 0;
+    std::memcpy(&model_attr_off, b30 + 2, 4);
+    if (model_attr_off < 0x100 || model_attr_off > 0x8000)
+        return false;
+    // slot49: movsxd rax, [rcx + modelAttrOff]; ... mov rdi, [rdx + rax*8 + attrTableOff]; cmp [rdx + activeCountOff], ebx
+    const unsigned char pat_attr[3]{0x48, 0x63, 0x81};
+    const unsigned char pat_tbl[4]{0x48, 0x8b, 0xbc, 0xc2};
+    const unsigned char pat_cnt[2]{0x39, 0x5a};
+    const std::size_t p_attr = find_bytes(b49, sizeof(b49), pat_attr, 3);
+    const std::size_t p_tbl = find_bytes(b49, sizeof(b49), pat_tbl, 4);
+    const std::size_t p_cnt = find_bytes(b49, sizeof(b49), pat_cnt, 2);
+    if (p_attr + 7 > sizeof(b49) || p_tbl + 8 > sizeof(b49) || p_cnt + 3 > sizeof(b49) ||
+        !(p_attr < p_tbl && p_tbl < p_cnt))
+        return false;
+    std::uint32_t attr_off_check = 0, attr_table_off = 0;
+    std::memcpy(&attr_off_check, b49 + p_attr + 3, 4);
+    std::memcpy(&attr_table_off, b49 + p_tbl + 4, 4);
+    if (attr_off_check != model_attr_off || b49[p_cnt + 2] != particleOffsets.activeCountOff ||
+        attr_table_off < 0x100 || attr_table_off > 0x1000)
+        return false;
+    particleOffsets.renderModelsVtable = vt;
+    particleOffsets.modelAttrOff = model_attr_off;
+    particleOffsets.attrTableOff = attr_table_off;
+    particleOffsets.renderModelsResolved = true;
+    return true;
+}
+bool resolve_cmdl_scene_object(std::uintptr_t cmdl, unsigned link_offset,
+                               std::uintptr_t& out_scene) noexcept {
+    if (cmdl < 0x10000 || (cmdl & 7) || !link_offset)
+        return false;
+    const auto vt = value<std::uintptr_t>(cmdl);
+    if (vt < 0x10000)
+        return false;
+    if (!particleOffsets.cmdlResolved) {
+        if (!class_name_contains(cmdl, "CMDL"))
+            return false;
+        const auto get_fn = value<std::uintptr_t>(vt + 0xb0);
+        unsigned char body[8]{};
+        if (get_fn < 0x10000 || !read(get_fn, body) || body[0] != 0x48 || body[1] != 0x8b ||
+            body[2] != 0x81 || body[7] != 0xc3)
+            return false;
+        std::uint32_t off = 0;
+        std::memcpy(&off, body + 3, 4);
+        if (off < 0x40 || off > 0x200)
+            return false;
+        particleOffsets.cmdlVtable = vt;
+        particleOffsets.cmdlSceneObjOff = off;
+        particleOffsets.cmdlResolved = true;
+    } else if (vt != particleOffsets.cmdlVtable) {
+        return false;
+    }
+    const auto scene_obj = value<std::uintptr_t>(cmdl + particleOffsets.cmdlSceneObjOff);
+    if (scene_obj < 0x10000 || (scene_obj & 7))
+        return false;
+    // Bidirectional proof: CMDL sets [scene_obj + link_offset] = cmdl + 8.
+    if (value<std::uintptr_t>(scene_obj + link_offset) != cmdl + 8)
+        return false;
+    out_scene = scene_obj;
+    return true;
+}
+void refresh_player_particle_scenes_locked(std::uint32_t engineFrame,
+                                           unsigned link_offset) noexcept {
+    unsigned count = 0;
+    const auto snapshot_fn = particleSnapshotFn.load(std::memory_order_acquire);
+    if (!snapshot_fn || !link_offset || !ownerFieldOffset || !sceneNodeFieldOffset) {
+        particleScenesCount.store(0, std::memory_order_release);
+        particleScenesFrame.store(engineFrame, std::memory_order_release);
+        return;
+    }
+    ActiveParticleEffect effects[512]{};
+    std::uintptr_t pbase = 0, psize = 0;
+    const std::size_t n = snapshot_fn(effects, 512, &pbase, &psize);
+    const std::uint32_t stage = stageHidden.load(std::memory_order_relaxed);
+    std::uintptr_t hidden_pawn = 0;
+    if (stage) {
+        std::lock_guard<std::mutex> ownerLock(ownerClassMutex);
+        hidden_pawn = stageHiddenPawnEntity;
+    }
+    for (std::size_t i = 0; i < n && count < particleScenes.size(); ++i) {
+        const std::uintptr_t effect = effects[i].effect;
+        const std::uintptr_t root = effects[i].collection;
+        if (effect < 0x10000 || root < 0x10000)
+            continue;
+        const auto root_vt = value<std::uintptr_t>(root);
+        if (!resolve_collection_offsets(root_vt, pbase, psize))
+            continue;
+        // Prefer CP0's attached entity (SetControlPointEntity -> cp_info + cpEntityOff,
+        // used by holding_gold_neutral.vpcf and idol_carry.vpcf) via m_pControlPointMap[0],
+        // so world-origin spells cast by a player do not leak into the Players layer.
+        std::uintptr_t pawn = 0;
+        bool attached_to_player = false;
+        const auto cp_count = value<std::int32_t>(root + particleOffsets.cpCountOff);
+        const auto cp_max = value<std::int32_t>(root + particleOffsets.cpMaxOff);
+        const auto cp_map = value<std::uintptr_t>(root + particleOffsets.cpMapOff);
+        const auto cp_array = value<std::uintptr_t>(root + particleOffsets.cpArrayOff);
+        if (cp_count >= 1 && cp_count <= 128 && cp_max >= 0 && cp_map >= 0x10000 &&
+            cp_array >= 0x10000) {
+            const auto slot = value<std::uint8_t>(cp_map);
+            if (slot != 0xffu && static_cast<std::int32_t>(slot) < cp_count) {
+                const auto cp0_info =
+                    cp_array + static_cast<std::uintptr_t>(slot) * particleOffsets.cpStride;
+                const auto cp0_ent = value<std::uintptr_t>(cp0_info + particleOffsets.cpEntityOff);
+                if (entity_is_player(cp0_ent, &pawn))
+                    attached_to_player = true;
+            }
+        }
+        if (!attached_to_player) {
+            // Diagnostic counter only: track if an owner-only effect holds models.
+            const auto eff_owner = value<std::uintptr_t>(effect + 0x50);
+            std::uintptr_t owner_pawn = 0;
+            if (entity_is_player(eff_owner, &owner_pawn))
+                particleOwnerOnlyModels.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        if (stage && hidden_pawn && pawn == hidden_pawn)
+            continue;
+        particleCpPlayers.fetch_add(1, std::memory_order_relaxed);
+        // Walk root and its child CParticleCollections (bounded DFS).
+        std::uintptr_t stack[64]{};
+        unsigned sp = 0, visited = 0;
+        stack[sp++] = root;
+        while (sp > 0 && visited < 64 && count < particleScenes.size()) {
+            const std::uintptr_t coll = stack[--sp];
+            ++visited;
+            if (coll < 0x10000 || value<std::uintptr_t>(coll) != root_vt)
+                continue;
+            const auto first_child = value<std::uintptr_t>(coll + particleOffsets.firstChildOff);
+            for (std::uintptr_t ch = first_child, sib_lim = 0;
+                 ch >= 0x10000 && sib_lim < 32 && sp < 64; ++sib_lim) {
+                if (value<std::uintptr_t>(ch) != root_vt)
+                    break;
+                stack[sp++] = ch;
+                const auto next_ch = value<std::uintptr_t>(ch + particleOffsets.nextSiblingOff);
+                if (next_ch == ch)
+                    break;
+                ch = next_ch;
+            }
+            const auto active = value<std::int32_t>(coll + particleOffsets.activeCountOff);
+            if (active <= 0 || active > 256)
+                continue;
+            const auto def_handle = value<std::uintptr_t>(coll + 0x18);
+            const auto def = def_handle >= 0x10000 ? value<std::uintptr_t>(def_handle) : 0;
+            if (def < 0x10000)
+                continue;
+            const auto rcount = value<std::int32_t>(def + 0x28);
+            const auto rarr = value<std::uintptr_t>(def + 0x30);
+            if (rcount <= 0 || rcount > 64 || rarr < 0x10000)
+                continue;
+            for (std::int32_t r = 0; r < rcount && count < particleScenes.size(); ++r) {
+                const auto renderer = value<std::uintptr_t>(rarr + std::size_t(r) * 8);
+                if (renderer < 0x10000 || !resolve_render_models_offsets(renderer, pbase, psize))
+                    continue;
+                const auto attr = value<std::int32_t>(renderer + particleOffsets.modelAttrOff);
+                if (attr < 0 || attr >= 64)
+                    continue;
+                const auto arr = value<std::uintptr_t>(coll + particleOffsets.attrTableOff +
+                                                       std::size_t(attr) * 8);
+                if (arr < 0x10000)
+                    continue;
+                for (std::int32_t p = 0; p < active && count < particleScenes.size(); ++p) {
+                    const auto cmdl = value<std::uintptr_t>(arr + std::size_t(p) * 8);
+                    std::uintptr_t scene_obj = 0;
+                    if (!resolve_cmdl_scene_object(cmdl, link_offset, scene_obj))
+                        continue;
+                    bool dup = false;
+                    for (unsigned k = 0; k < count; ++k)
+                        if (particleScenes[k] == scene_obj) {
+                            dup = true;
+                            break;
+                        }
+                    if (!dup)
+                        particleScenes[count++] = scene_obj;
+                }
+            }
+        }
+    }
+    particleScenesCount.store(count, std::memory_order_release);
+    particleScenesFrame.store(engineFrame, std::memory_order_release);
+}
+bool particle_scene_is_player(std::uintptr_t scene_obj, std::uint32_t engineFrame) noexcept {
+    if (scene_obj < 0x10000 || !playersOnly)
+        return false;
+    unsigned link_offset = 0;
+    {
+        std::lock_guard<std::mutex> ownerLock(ownerClassMutex);
+        link_offset = discoveredLinkOffset;
+    }
+    if (!link_offset)
+        return false;
+    if (particleScenesFrame.load(std::memory_order_acquire) != engineFrame) {
+        std::lock_guard<std::mutex> lock(particleScenesMutex);
+        if (particleScenesFrame.load(std::memory_order_relaxed) != engineFrame)
+            refresh_player_particle_scenes_locked(engineFrame, link_offset);
+    }
+    const unsigned count = particleScenesCount.load(std::memory_order_acquire);
+    if (count == 0)
+        return false;
+    std::lock_guard<std::mutex> lock(particleScenesMutex);
+    const unsigned live = particleScenesCount.load(std::memory_order_relaxed);
+    for (unsigned i = 0; i < live; ++i)
+        if (particleScenes[i] == scene_obj) {
+            particleScenesHits.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+    return false;
 }
 // A players-only capture admits every player, so the same producer record is
 // re-submitted many times inside one renderer frame. Exact duplicates are
@@ -800,22 +1224,33 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
                                 mode, flag, outA, outB, outC);
     // Bounded sequences record only reviewed-player producers; every other
     // producer is forwarded exactly once without consuming the event buffer.
+    const auto rawOwner = value<std::uint32_t>(obj + sceneLayout.owner);
+    std::uint32_t effectiveOwner = rawOwner;
     if (captureActive.load(std::memory_order_acquire)) {
-        const auto owner = value<std::uint32_t>(obj + sceneLayout.owner);
+        const auto engineFrame = frame();
         const bool stage_hiding = stageHidden.load(std::memory_order_relaxed) != 0;
-        if (!owner_is_player(owner, obj)) {
+        bool isPlayer = false;
+        if (rawOwner == 0 || rawOwner == scene_sandbox::kNoOwner) {
+            if (playersOnly && particle_scene_is_player(obj, engineFrame)) {
+                isPlayer = true;
+                effectiveOwner = kPlayerParticleOwner;
+            }
+        } else {
+            isPlayer = owner_is_player(rawOwner, obj);
+        }
+        if (!isPlayer) {
             const int result = forward_producer(original, originalSeptember, a, object, mesh,
                                                 opaque, params, mode, flag, outA, outB, outC);
             if (stage_hiding)
-                remember_hide_owner(result, owner, frame());
+                remember_hide_owner(result, rawOwner, engineFrame);
             // Instance indices are recycled, including within one frame. A
             // non-selected owner must replace any old selected-owner entry.
             // Otherwise equal GPU record words can validate a stale identity.
             if (result >= 0 && static_cast<unsigned>(result) <
                                    value<std::uint32_t>(sceneBase + sceneLayout.capacity)) {
                 const std::uint32_t empty[8]{};
-                producer_store(frame(), static_cast<unsigned>(result), buffer(sceneLayout.records),
-                               0, empty, 0);
+                producer_store(engineFrame, static_cast<unsigned>(result),
+                               buffer(sceneLayout.records), 0, empty, 0);
             }
             return result;
         }
@@ -828,8 +1263,7 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
             const int preResult = forward_producer(original, originalSeptember, a, object, mesh,
                                                    opaque, params, mode, flag, outA, outB, outC);
             if (stageHidden.load(std::memory_order_relaxed) != 0)
-                remember_hide_owner(preResult, value<std::uint32_t>(obj + sceneLayout.owner),
-                                    frame());
+                remember_hide_owner(preResult, rawOwner, frame());
             return preResult;
         }
         ++producerKnownCalls;
@@ -841,9 +1275,8 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         const auto engineFrame = frame();
         const int sequenceResult = forward_producer(original, originalSeptember, a, object, mesh,
                                                     opaque, params, mode, flag, outA, outB, outC);
-        const auto ownerHandle = value<std::uint32_t>(obj + sceneLayout.owner);
         if (stageHidden.load(std::memory_order_relaxed) != 0)
-            remember_hide_owner(sequenceResult, ownerHandle, engineFrame);
+            remember_hide_owner(sequenceResult, rawOwner, engineFrame);
         const auto stack = value<std::uintptr_t>(sceneBase + sceneLayout.stack);
         const auto base = value<std::uintptr_t>(stack + 0x18);
         const auto end = value<std::uintptr_t>(stack + 8);
@@ -858,7 +1291,7 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
                 producer_store(
                     engineFrame,
                     static_cast<std::uint64_t>(static_cast<std::uint32_t>(sequenceResult)),
-                    recordsBuffer, ownerHandle, sequenceRecord, 0);
+                    recordsBuffer, effectiveOwner, sequenceRecord, 0);
         }
         return sequenceResult;
     }
@@ -1180,6 +1613,9 @@ void stall_report() noexcept {
         if (producerTable[i].frame == frame())
             ++tableNow;
     f << " players " << players << " producers " << producerTableCount << " tableNow " << tableNow
+      << " parent " << parentFieldOffset << " particleScenes " << particleScenesCount.load()
+      << " particleHits " << particleScenesHits.load() << " particleCpPlayers "
+      << particleCpPlayers.load() << " particleOwnerOnly " << particleOwnerOnlyModels.load()
       << "\n";
     f << "slotWaits " << sequenceSlotWaits << " slotWaitMaxMs " << sequenceSlotWaitMax
       << " slotWaitTimeouts " << sequenceSlotTimeouts << "\n";
@@ -1296,7 +1732,7 @@ void reset_capture() noexcept {
     scratchReady = sequenceV4 = false;
     scratchHex.clear();
     captureDirectory = directory;
-    ownerFieldOffset = sceneNodeFieldOffset = 0;
+    ownerFieldOffset = sceneNodeFieldOffset = parentFieldOffset = 0;
     recordValid = recordInvalid = validateStall = 0;
     blendOver = blendDarken = blendOther = blendSkip = 0;
     for (auto& x : dbg)
@@ -1304,6 +1740,15 @@ void reset_capture() noexcept {
     {
         std::lock_guard<std::mutex> lock(ownerClassMutex);
         ownerClassCount = ownerClassRotate = discoveredLinkOffset = discoveredLinkDelta = 0;
+        stageHiddenPawnEntity = 0;
+    }
+    {
+        std::lock_guard<std::mutex> lock(particleScenesMutex);
+        particleScenesCount.store(0, std::memory_order_relaxed);
+        particleScenesFrame.store(0, std::memory_order_relaxed);
+        particleScenesHits.store(0, std::memory_order_relaxed);
+        particleCpPlayers.store(0, std::memory_order_relaxed);
+        particleOwnerOnlyModels.store(0, std::memory_order_relaxed);
     }
     frameMeta.clear();
     eventSlots.reset();
@@ -1409,16 +1854,29 @@ void tick() noexcept {
             }
             std::string clockOption;
             if (marker >> clockOption) {
-                std::string requestOption;
-                if (clockOption != "fps" ||
-                    !(marker >> captureFps >> requestOption >> captureRequest) ||
-                    (captureFps != 30 && captureFps != 60 && captureFps != 120 &&
-                     captureFps != 300 && captureFps != 600) ||
-                    requestOption != "request" || captureRequest.size() != 32 ||
-                    captureRequest.find_first_not_of("0123456789abcdef") != std::string::npos) {
-                    status("rejected capture clock/request");
-                    captured = true;
-                    return;
+                if (clockOption == "parent") {
+                    unsigned parent = 0;
+                    if (!playersOnly || !(marker >> parent) || parent < 8 || parent > 0x4000) {
+                        status("rejected GPU marker parent option");
+                        captured = true;
+                        return;
+                    }
+                    parentFieldOffset = parent;
+                    clockOption.clear();
+                    marker >> clockOption;
+                }
+                if (!clockOption.empty()) {
+                    std::string requestOption;
+                    if (clockOption != "fps" ||
+                        !(marker >> captureFps >> requestOption >> captureRequest) ||
+                        (captureFps != 30 && captureFps != 60 && captureFps != 120 &&
+                         captureFps != 300 && captureFps != 600) ||
+                        requestOption != "request" || captureRequest.size() != 32 ||
+                        captureRequest.find_first_not_of("0123456789abcdef") != std::string::npos) {
+                        status("rejected capture clock/request");
+                        captured = true;
+                        return;
+                    }
                 }
             }
             std::string speedOption;
@@ -1709,6 +2167,9 @@ void set_scene_world_observer(SceneWorldObserver observer) noexcept {
     if (observer)
         producerHideRequested.store(true, std::memory_order_release);
 }
+void set_particle_effect_snapshot(ParticleEffectSnapshotFn fn) noexcept {
+    particleSnapshotFn.store(fn, std::memory_order_release);
+}
 std::uint32_t pose_scene_frame() noexcept {
     return frame();
 }
@@ -1817,6 +2278,10 @@ void set_stage_hidden_handle(std::uint32_t handle) noexcept {
     if (handle == stageHidden.load(std::memory_order_acquire))
         return;
     stageHidden.store(handle, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(ownerClassMutex);
+        stageHiddenPawnEntity = 0;
+    }
     if (handle) {
         stageHideVerified.store(0, std::memory_order_relaxed);
         stageHideRecycled.store(0, std::memory_order_relaxed);

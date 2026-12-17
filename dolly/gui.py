@@ -3492,6 +3492,7 @@ class DollyApp:
         layout = self.controller._request(
             "schema_detailed_class_layout " + player_layer.OWNER_LAYOUT_CLASS, timeout=5)
         owner_offset = player_layer.parse_owner_offset(str(layout))
+        parent_offset = player_layer.parse_parent_offset(str(layout))
         entity_layout = self.controller._request(
             "schema_detailed_class_layout " + player_layer.ENTITY_LAYOUT_CLASS, timeout=5)
         back_offset = player_layer.parse_scene_node_offset(str(entity_layout))
@@ -3504,13 +3505,14 @@ class DollyApp:
         def arm_capture():
             player_layer.begin_capture(deployment, owner_offset, frames, back_offset, fps=base.fps, speed=base.speed,
                                        scratch_root=base.players_scratch,
-                                       output=base.path.with_suffix("") / layer / (layer + ".mov"))
+                                       output=base.path.with_suffix("") / layer / (layer + ".mov"),
+                                       parent_offset=parent_offset)
             if base.players_scratch is not None:
                 from .player_scratch import from_marker
                 LOG.info("Players scratch capture created: %s", from_marker(deployment))
             player_layer.wait_until_armed(deployment)
-        LOG.info("Players layer capture armed: %d frames, owner offset %d, back link %d",
-                 frames, owner_offset, back_offset)
+        LOG.info("Players layer capture armed: %d frames, owner offset %d, back link %d, parent offset %s",
+                 frames, owner_offset, back_offset, parent_offset)
         folder = base.path.with_suffix("")
         # Match the color take's container: lossless FFV1 takes (stills) need .mkv.
         target = folder / layer / (layer + base.path.suffix)

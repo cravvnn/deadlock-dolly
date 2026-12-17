@@ -3351,6 +3351,20 @@ static DWORD WINAPI worker(void*) {
         }
         attach_runtime::configure_client(client);
         confetti::initialize(gClient);
+        player_capture::set_particle_effect_snapshot(
+            [](player_capture::ActiveParticleEffect* out, std::size_t max_out,
+               std::uintptr_t* particles_base, std::uintptr_t* particles_size) noexcept -> std::size_t {
+                if (!out || max_out == 0)
+                    return 0;
+                constexpr std::size_t kBatch = 512;
+                const std::size_t limit = max_out < kBatch ? max_out : kBatch;
+                confetti::ActiveEffect tmp[kBatch];
+                const std::size_t n =
+                    confetti::api_snapshot_active_effects(tmp, limit, particles_base, particles_size);
+                for (std::size_t i = 0; i < n; ++i)
+                    out[i] = {tmp[i].effect, tmp[i].collection};
+                return n;
+            });
         // Scene sandbox: fail-closed on the reviewed build-6883 modules. The
         // first call may run before meshsystem.dll is resident; the worker
         // retries while a module is merely missing.

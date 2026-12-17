@@ -1298,6 +1298,50 @@ bool api_simulate_paused(int handle, float dt) noexcept {
     eff_bytes[0x30] &= static_cast<std::uint8_t>(~0x08u);
     return true;
 }
+std::size_t api_snapshot_active_effects(ActiveEffect* out, std::size_t max_out,
+                                        std::uintptr_t* particles_base,
+                                        std::uintptr_t* particles_size) noexcept {
+    if (!out || max_out == 0)
+        return 0;
+    std::scoped_lock lock(mutex);
+    if (!client || !paused_sim.ready)
+        return 0;
+    void* mgr = manager();
+    if (!mgr)
+        return 0;
+    const auto mgr_addr = reinterpret_cast<std::uintptr_t>(mgr);
+    std::int32_t count = 0;
+    std::uintptr_t base = 0;
+    if (!readMem(mgr_addr + paused_sim.count_off, count) || count <= 0 || count > 65536 ||
+        !readMem(mgr_addr + paused_sim.base_off, base) || !base)
+        return 0;
+    std::size_t written = 0;
+    for (std::int32_t i = 0; i < count && written < max_out; ++i) {
+        std::uintptr_t entry = 0;
+        if (!readMem(base + static_cast<std::uintptr_t>(i) * sizeof(void*), entry) || !entry)
+            continue;
+        std::uintptr_t effect_addr = 0;
+        if (!readMem(entry + paused_sim.effect_off, effect_addr) || effect_addr < 0x10000)
+            continue;
+        std::uint8_t flags30 = 0, flags31 = 0;
+        std::uintptr_t eff_vt = 0, coll_addr = 0, coll_vt = 0;
+        if (!readMem(effect_addr, eff_vt) || !readMem(effect_addr + 0x30, flags30) ||
+            !readMem(effect_addr + 0x31, flags31) ||
+            !readMem(effect_addr + paused_sim.coll_off, coll_addr) || coll_addr < 0x10000 ||
+            !readMem(coll_addr, coll_vt))
+            continue;
+        if (!(flags30 & 0x20) || (flags30 & 0x02) || (flags31 & 0x20))
+            continue;
+        if (!verifyPausedVtablesLocked(eff_vt, coll_vt))
+            continue;
+        out[written++] = {effect_addr, coll_addr};
+    }
+    if (particles_base)
+        *particles_base = paused_sim.particles_base;
+    if (particles_size)
+        *particles_size = paused_sim.particles_size;
+    return written;
+}
 Diagnostics diagnostics() noexcept {
     std::scoped_lock lock(mutex);
     Diagnostics result;

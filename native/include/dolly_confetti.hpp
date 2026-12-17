@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace dolly::confetti {
@@ -70,5 +71,16 @@ bool api_paused_simulate_available() noexcept;
 // while a paused replay holds gpGlobals->frametime at zero. Returns true only
 // when the handle was found and stepped through fingerprinted vtable entries.
 bool api_simulate_paused(int handle, float dt) noexcept;
+
+struct ActiveEffect {
+    std::uintptr_t effect = 0;     // verified CNewParticleEffect*
+    std::uintptr_t collection = 0; // verified root CParticleCollection*
+};
+// Read-only snapshot of live particle effects from CGameParticleManager for
+// Players-layer attachment resolution (e.g. hanging soul bag / carried urn).
+// Never mutates engine state or invokes effect/collection virtual methods.
+std::size_t api_snapshot_active_effects(ActiveEffect* out, std::size_t max_out,
+                                        std::uintptr_t* particles_base = nullptr,
+                                        std::uintptr_t* particles_size = nullptr) noexcept;
 
 } // namespace dolly::confetti

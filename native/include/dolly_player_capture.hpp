@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include "dolly_player_scene_generated.hpp"
 struct ID3D11Device;
@@ -36,6 +37,17 @@ std::uint32_t pose_scene_frame() noexcept;
 // hook forwards the raw pointer without validating or dereferencing it.
 using SceneWorldObserver = void (*)(void* world) noexcept;
 void set_scene_world_observer(SceneWorldObserver) noexcept;
+// Optional read-only snapshot of live particle effects from CGameParticleManager
+// so Players capture can include player-attached C_OP_RenderModels meshes
+// (such as the hanging unsecured souls bag and carried Soul Urn).
+struct ActiveParticleEffect {
+    std::uintptr_t effect = 0;
+    std::uintptr_t collection = 0;
+};
+using ParticleEffectSnapshotFn = std::size_t (*)(ActiveParticleEffect* out, std::size_t max_out,
+                                                 std::uintptr_t* particles_base,
+                                                 std::uintptr_t* particles_size) noexcept;
+void set_particle_effect_snapshot(ParticleEffectSnapshotFn) noexcept;
 void present_boundary(ID3D11DeviceContext*) noexcept;
 bool layout_hook_requested() noexcept;
 bool install_layout_hook(ID3D11Device*) noexcept;

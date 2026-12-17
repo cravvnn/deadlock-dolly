@@ -145,6 +145,269 @@ int main() {
     const unsigned cachedBefore = ownerClassCount;
     CHECK(owner_is_player(dolly::scene_sandbox::kSandboxPlayersOwner, 0));
     CHECK(ownerClassCount == cachedBefore);
+    // Unowned handles (0 / kNoOwner) must never enter ownerClasses.
+    CHECK(!owner_is_player(0, 0));
+    CHECK(!owner_is_player(dolly::scene_sandbox::kNoOwner, 0));
+    CHECK(ownerClassCount == cachedBefore);
+    // Scene-graph parent traversal: a child attachment (wearable / carried prop)
+    // whose CGameSceneNode::m_pParent chains to a CitadelPlayerPawn must classify
+    // as a player once link layout is discovered, and must NOT be poisoned if
+    // encountered before discovery.
+    {
+        struct FakeCitadelPlayerPawn {
+            virtual ~FakeCitadelPlayerPawn() = default;
+            std::uintptr_t pad[3]{};
+            std::uintptr_t sceneNode = 0;
+        };
+        struct FakeWearableAttachment {
+            virtual ~FakeWearableAttachment() = default;
+            std::uintptr_t pad[3]{};
+            std::uintptr_t sceneNode = 0;
+        };
+        struct FakeWorldProp {
+            virtual ~FakeWorldProp() = default;
+            std::uintptr_t pad[3]{};
+            std::uintptr_t sceneNode = 0;
+        };
+        struct FakeSceneNode {
+            std::uintptr_t pad0[6]{};
+            std::uintptr_t owner = 0;  // +0x30 (48)
+            std::uintptr_t parent = 0; // +0x38 (56)
+            std::uintptr_t pad1[4]{};
+            std::uintptr_t embeddedLink = 0; // +0x60 (96)
+        };
+        struct FakeSceneObject {
+            std::uintptr_t pad[34]{};
+            std::uintptr_t link = 0; // +0x110 (272)
+        };
+        FakeCitadelPlayerPawn pawn{};
+        FakeWearableAttachment wearable{};
+        FakeWorldProp prop{};
+        // Keep test nodes > 0x200 bytes apart so the bounded discovery delta scan
+        // on childScene cannot accidentally step onto the adjacent pawnNode on the stack.
+        struct PaddedNode {
+            FakeSceneNode node{};
+            std::uintptr_t gap[96]{};
+        };
+        PaddedNode nodes[4]{};
+        FakeSceneNode& pawnNode = nodes[0].node;
+        FakeSceneNode& childNode = nodes[1].node;
+        FakeSceneNode& secondaryPawnNode = nodes[2].node;
+        FakeSceneNode& propNode = nodes[3].node;
+        pawnNode.owner = reinterpret_cast<std::uintptr_t>(&pawn);
+        pawn.sceneNode = reinterpret_cast<std::uintptr_t>(&pawnNode);
+        childNode.owner = reinterpret_cast<std::uintptr_t>(&wearable);
+        childNode.parent = reinterpret_cast<std::uintptr_t>(&pawnNode);
+        wearable.sceneNode = reinterpret_cast<std::uintptr_t>(&childNode);
+        secondaryPawnNode.owner = reinterpret_cast<std::uintptr_t>(&pawn);
+        secondaryPawnNode.parent = reinterpret_cast<std::uintptr_t>(&pawnNode);
+        propNode.owner = reinterpret_cast<std::uintptr_t>(&prop);
+        prop.sceneNode = reinterpret_cast<std::uintptr_t>(&propNode);
+        FakeSceneObject pawnScene{}, childScene{}, secondaryScene{}, propScene{};
+        pawnScene.link = reinterpret_cast<std::uintptr_t>(&pawnNode.embeddedLink);
+        childScene.link = reinterpret_cast<std::uintptr_t>(&childNode.embeddedLink);
+        secondaryScene.link = reinterpret_cast<std::uintptr_t>(&secondaryPawnNode.embeddedLink);
+        propScene.link = reinterpret_cast<std::uintptr_t>(&propNode.embeddedLink);
+
+        ownerFieldOffset = static_cast<std::uint32_t>(offsetof(FakeSceneNode, owner));
+        parentFieldOffset = static_cast<std::uint32_t>(offsetof(FakeSceneNode, parent));
+        sceneNodeFieldOffset = static_cast<std::uint32_t>(offsetof(FakeCitadelPlayerPawn, sceneNode));
+        ownerClassCount = ownerClassRotate = discoveredLinkOffset = discoveredLinkDelta = 0;
+        stageHiddenPawnEntity = 0;
+        // Seeing the child attachment before discovery must not permanently cache false.
+        CHECK(!owner_is_player(0x5002, reinterpret_cast<std::uintptr_t>(&childScene)));
+        CHECK(ownerClassCount == 0);
+        // Pawn triggers link discovery, then child + secondary node both classify true.
+        CHECK(owner_is_player(0x5001, reinterpret_cast<std::uintptr_t>(&pawnScene)));
+        CHECK(discoveredLinkOffset == offsetof(FakeSceneObject, link));
+        CHECK(discoveredLinkDelta == offsetof(FakeSceneNode, embeddedLink));
+        CHECK(owner_is_player(0x5002, reinterpret_cast<std::uintptr_t>(&childScene)));
+        CHECK(owner_is_player(0x5003, reinterpret_cast<std::uintptr_t>(&secondaryScene)));
+        CHECK(!owner_is_player(0x5004, reinterpret_cast<std::uintptr_t>(&propScene)));
+        // Hiding the Stage pawn must also exclude its child attachments.
+        ownerClassCount = ownerClassRotate = 0;
+        set_stage_hidden_handle(0x5001);
+        CHECK(!owner_is_player(0x5001, reinterpret_cast<std::uintptr_t>(&pawnScene)));
+        CHECK(stageHiddenPawnEntity == reinterpret_cast<std::uintptr_t>(&pawn));
+        CHECK(!owner_is_player(0x5002, reinterpret_cast<std::uintptr_t>(&childScene)));
+
+        // Particle-attached C_OP_RenderModels (soul bag / carried urn):
+        // verify dynamic prologue extraction, CP0 map lookup, child collection
+        // walk, bidirectional CMDL <-> CSceneObject proof, and Stage hide exclusion.
+        {
+            // Minimal synthetic prologues matching live particles.dll and scenesystem.dll.
+            alignas(16) unsigned char fakeParticlesMem[4096]{};
+            // Put fake vtables & code inside fakeParticlesMem so addr_in_range succeeds.
+            auto* collVt = reinterpret_cast<std::uintptr_t*>(fakeParticlesMem + 0x000);
+            auto* setEntCode = fakeParticlesMem + 0x500;
+            auto* simCode = fakeParticlesMem + 0x600;
+            auto* hierCode = fakeParticlesMem + 0x700;
+            auto* slot30Code = fakeParticlesMem + 0x800;
+            auto* slot49Code = fakeParticlesMem + 0x900;
+            auto* getSceneCode = fakeParticlesMem + 0xa00;
+            const unsigned char kSetEnt[] = {
+                0x3b, 0xb9, 0x6c, 0x01, 0x00, 0x00, // cmp edi, [rcx+0x16c]
+                0x48, 0x8b, 0x81, 0x70, 0x01, 0x00, 0x00, // mov rax, [rcx+0x170]
+                0x48, 0x69, 0xc9, 0xe0, 0x00, 0x00, 0x00, // imul rcx, rcx, 0xe0
+                0x48, 0x03, 0x8b, 0x78, 0x01, 0x00, 0x00, // add rcx, [rbx+0x178]
+                0x4c, 0x89, 0x41, 0x60,                   // mov [rcx+0x60], r8
+            };
+            const unsigned char kSim[] = {
+                0x83, 0x7b, 0x74, 0x00,                   // cmp dword [rbx+0x74], 0
+                0x44, 0x39, 0x8b, 0x68, 0x01, 0x00, 0x00, // cmp [rbx+0x168], r9d
+                0x48, 0x8b, 0x83, 0x78, 0x01, 0x00, 0x00, // mov rax, [rbx+0x178]
+                0x4d, 0x8d, 0x80, 0xe0, 0x00, 0x00, 0x00, // lea r8, [r8+0xe0]
+            };
+            const unsigned char kHier[] = {
+                0x48, 0x8b, 0x5b, 0x20, // mov rbx, [rbx+0x20]
+                0x90, 0x90,
+                0x48, 0x8b, 0x5b, 0x30, // mov rbx, [rbx+0x30]
+            };
+            const unsigned char kSlot30[] = {
+                0x8b, 0x89, 0x20, 0x01, 0x00, 0x00, // mov ecx, [rcx+0x120]
+                0xb8, 0x01, 0x00, 0x00, 0x00,       // mov eax, 1
+                0x48, 0xd3, 0xe0,                   // shl rax, cl
+            };
+            const unsigned char kSlot49[] = {
+                0x48, 0x63, 0x81, 0x20, 0x01, 0x00, 0x00, // movsxd rax, [rcx+0x120]
+                0x48, 0x8b, 0xbc, 0xc2, 0xe0, 0x02, 0x00, 0x00, // mov rdi, [rdx+rax*8+0x2e0]
+                0x39, 0x5a, 0x74,                         // cmp [rdx+0x74], ebx
+            };
+            const unsigned char kGetScene[] = {
+                0x48, 0x8b, 0x81, 0xa0, 0x00, 0x00, 0x00, 0xc3, // mov rax, [rcx+0xa0]; ret
+            };
+            std::memcpy(setEntCode, kSetEnt, sizeof(kSetEnt));
+            std::memcpy(simCode, kSim, sizeof(kSim));
+            std::memcpy(hierCode, kHier, sizeof(kHier));
+            std::memcpy(slot30Code, kSlot30, sizeof(kSlot30));
+            std::memcpy(slot49Code, kSlot49, sizeof(kSlot49));
+            std::memcpy(getSceneCode, kGetScene, sizeof(kGetScene));
+            collVt[0x90 / 8] = reinterpret_cast<std::uintptr_t>(setEntCode);
+            collVt[0x108 / 8] = reinterpret_cast<std::uintptr_t>(simCode);
+            collVt[0x408 / 8] = reinterpret_cast<std::uintptr_t>(hierCode);
+
+            // Real C++ RTTI objects whose class names contain C_OP_RenderModels and CMDL.
+            struct FakeC_OP_RenderModels {
+                virtual ~FakeC_OP_RenderModels() = default;
+                unsigned char pad[0x118]{};
+                std::int32_t modelAttr = 3; // at +0x120
+            };
+            struct FakeCMDL {
+                virtual ~FakeCMDL() = default;
+                unsigned char pad[0x98]{};
+                std::uintptr_t sceneObj = 0; // at +0xa0
+            };
+            FakeC_OP_RenderModels fakeRenderer{};
+            FakeCMDL fakeCmdl{};
+            FakeSceneObject bagScene{}, unrelatedScene{};
+            fakeCmdl.sceneObj = reinterpret_cast<std::uintptr_t>(&bagScene);
+            bagScene.link = reinterpret_cast<std::uintptr_t>(&fakeCmdl) + 8;
+
+            // Pre-seed resolved renderModels/CMDL vtables using real RTTI check helpers
+            // on fakeRenderer and fakeCmdl, while collVt exercises full prologue parsing.
+            CHECK(class_name_contains(reinterpret_cast<std::uintptr_t>(&fakeRenderer), "C_OP_RenderModels"));
+            CHECK(class_name_contains(reinterpret_cast<std::uintptr_t>(&fakeCmdl), "CMDL"));
+            // Synthetic vtable slot buffers for renderer & CMDL inside fakeParticlesMem:
+            auto* rmVt = reinterpret_cast<std::uintptr_t*>(fakeParticlesMem + 0xb00);
+            rmVt[30] = reinterpret_cast<std::uintptr_t>(slot30Code);
+            rmVt[49] = reinterpret_cast<std::uintptr_t>(slot49Code);
+            auto* cmdlVt = reinterpret_cast<std::uintptr_t*>(fakeParticlesMem + 0xd00);
+            cmdlVt[0xb0 / 8] = reinterpret_cast<std::uintptr_t>(getSceneCode);
+
+            // Build root collection (CP0 -> pawn) + child collection (holding_gold_neutral_model).
+            alignas(16) unsigned char rootColl[0x400]{};
+            alignas(16) unsigned char childColl[0x400]{};
+            alignas(16) unsigned char cpInfo[0xe0]{};
+            std::uint8_t cpMap[4]{0, 0xff, 0xff, 0xff};
+            std::uintptr_t rendererPtrs[1]{reinterpret_cast<std::uintptr_t>(&fakeRenderer)};
+            alignas(16) unsigned char defObj[0x40]{};
+            std::int32_t one = 1;
+            std::memcpy(defObj + 0x28, &one, 4);
+            std::uintptr_t rarrPtr = reinterpret_cast<std::uintptr_t>(rendererPtrs);
+            std::memcpy(defObj + 0x30, &rarrPtr, 8);
+            std::uintptr_t defHandle = reinterpret_cast<std::uintptr_t>(defObj);
+            std::uintptr_t defHandlePtr = reinterpret_cast<std::uintptr_t>(&defHandle);
+            std::uintptr_t cmdlArray[1]{reinterpret_cast<std::uintptr_t>(&fakeCmdl)};
+            std::uintptr_t cmdlArrayPtr = reinterpret_cast<std::uintptr_t>(cmdlArray);
+
+            std::uintptr_t collVtPtr = reinterpret_cast<std::uintptr_t>(collVt);
+            std::uintptr_t childPtr = reinterpret_cast<std::uintptr_t>(childColl);
+            std::uintptr_t cpMapPtr = reinterpret_cast<std::uintptr_t>(cpMap);
+            std::uintptr_t cpInfoPtr = reinterpret_cast<std::uintptr_t>(cpInfo);
+            std::uintptr_t pawnPtr = reinterpret_cast<std::uintptr_t>(&pawn);
+            std::memcpy(rootColl + 0x00, &collVtPtr, 8);
+            std::memcpy(rootColl + 0x20, &childPtr, 8);
+            std::memcpy(rootColl + 0x168, &one, 4);
+            std::int32_t cpMax = 0;
+            std::memcpy(rootColl + 0x16c, &cpMax, 4);
+            std::memcpy(rootColl + 0x170, &cpMapPtr, 8);
+            std::memcpy(rootColl + 0x178, &cpInfoPtr, 8);
+            std::memcpy(cpInfo + 0x60, &pawnPtr, 8);
+
+            std::memcpy(childColl + 0x00, &collVtPtr, 8);
+            std::memcpy(childColl + 0x18, &defHandlePtr, 8);
+            std::memcpy(childColl + 0x74, &one, 4);
+            std::memcpy(childColl + 0x2e0 + 3 * 8, &cmdlArrayPtr, 8);
+
+            // Point renderer/cmdl vtables to the synthetic vtables for the prologue-parsed path,
+            // and install a test snapshot callback returning {effect, rootColl}.
+            particleOffsets = {};
+            particleOffsets.renderModelsResolved = true;
+            particleOffsets.renderModelsVtable = value<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(&fakeRenderer));
+            particleOffsets.modelAttrOff = static_cast<std::uint32_t>(offsetof(FakeC_OP_RenderModels, modelAttr));
+            particleOffsets.attrTableOff = 0x2e0;
+            particleOffsets.cmdlResolved = true;
+            particleOffsets.cmdlVtable = value<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(&fakeCmdl));
+            particleOffsets.cmdlSceneObjOff = static_cast<std::uint32_t>(offsetof(FakeCMDL, sceneObj));
+            // Verify resolve_collection_offsets + resolve_cmdl_scene_object directly.
+            CHECK(resolve_collection_offsets(collVtPtr,
+                reinterpret_cast<std::uintptr_t>(fakeParticlesMem), sizeof(fakeParticlesMem)));
+            CHECK(particleOffsets.cpMapOff == 0x170 && particleOffsets.cpEntityOff == 0x60);
+            std::uintptr_t resolvedScene = 0;
+            CHECK(resolve_cmdl_scene_object(reinterpret_cast<std::uintptr_t>(&fakeCmdl),
+                                            discoveredLinkOffset, resolvedScene));
+            CHECK(resolvedScene == reinterpret_cast<std::uintptr_t>(&bagScene));
+
+            // Temporarily wire a snapshot returning {&rootColl, &rootColl} and verify:
+            // (a) excluded while stageHidden hides &pawn, (b) matched once unhidden!
+            static std::uintptr_t sRoot = 0, sBase = 0, sSize = 0;
+            sRoot = reinterpret_cast<std::uintptr_t>(rootColl);
+            sBase = reinterpret_cast<std::uintptr_t>(fakeParticlesMem);
+            sSize = sizeof(fakeParticlesMem);
+            set_particle_effect_snapshot(
+                [](ActiveParticleEffect* out, std::size_t max_out,
+                   std::uintptr_t* pb, std::uintptr_t* ps) noexcept -> std::size_t {
+                    if (!out || !max_out) return 0;
+                    out[0] = {sRoot, sRoot};
+                    if (pb) *pb = sBase;
+                    if (ps) *ps = sSize;
+                    return 1;
+                });
+            // Because renderer vtable isn't inside fakeParticlesMem when using real C++ vtable,
+            // widen range to include fakeRenderer's vtable only via resolved cache check:
+            sBase = (std::min)(sBase, particleOffsets.renderModelsVtable);
+            const auto endAddr = (std::max)(reinterpret_cast<std::uintptr_t>(fakeParticlesMem) + sizeof(fakeParticlesMem),
+                                            particleOffsets.renderModelsVtable + 0x400);
+            sSize = endAddr - sBase;
+
+            particleScenesFrame.store(0);
+            // Still stage-hidden on &pawn -> bag must be excluded!
+            CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 100));
+            set_stage_hidden_handle(0);
+            // Unhidden -> bag matches and unrelated scene object does not!
+            CHECK(particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 101));
+            CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&unrelatedScene), 101));
+            set_particle_effect_snapshot(nullptr);
+            particleOffsets = {};
+            particleScenesFrame.store(0);
+            particleScenesCount.store(0);
+        }
+
+        set_stage_hidden_handle(0);
+        ownerFieldOffset = parentFieldOffset = sceneNodeFieldOffset = 0;
+        ownerClassCount = ownerClassRotate = discoveredLinkOffset = discoveredLinkDelta = 0;
+        stageHiddenPawnEntity = 0;
+    }
     playersOnly = false;
     allowedCount = 0;
     CHECK(owner_is_player(dolly::scene_sandbox::kSandboxPlayersOwner, 0));
