@@ -179,6 +179,7 @@ int main() {
         struct FakeSceneObject {
             std::uintptr_t pad[34]{};
             std::uintptr_t link = 0; // +0x110 (272)
+            std::uintptr_t tail[32]{}; // keep size > 0x180 so discovery scan stays inside object
         };
         FakeCitadelPlayerPawn pawn{};
         FakeWearableAttachment wearable{};
