@@ -48,6 +48,11 @@ using ParticleEffectSnapshotFn = std::size_t (*)(ActiveParticleEffect* out, std:
                                                  std::uintptr_t* particles_base,
                                                  std::uintptr_t* particles_size) noexcept;
 void set_particle_effect_snapshot(ParticleEffectSnapshotFn) noexcept;
+// Optional O(1) CEntityHandle -> C_BaseEntity* resolver (from CGameEntitySystem)
+// so off-screen players' particle CMDLs are promoted during warmup before they
+// first enter the camera frustum.
+using EntityHandleResolverFn = std::uintptr_t (*)(std::uint32_t handle) noexcept;
+void set_entity_handle_resolver(EntityHandleResolverFn) noexcept;
 void present_boundary(ID3D11DeviceContext*) noexcept;
 bool layout_hook_requested() noexcept;
 bool install_layout_hook(ID3D11Device*) noexcept;

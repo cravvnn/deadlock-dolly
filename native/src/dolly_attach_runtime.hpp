@@ -303,6 +303,38 @@ inline bool locate_entity_system(HMODULE client, std::uintptr_t& out) noexcept {
     return scan_entity_window(first, last, base, size, vtable, out);
 }
 
+// Lock-free O(1) CEntityHandle -> C_BaseEntity* lookup against the reviewed
+// CGameEntitySystem identity chunks. Verifies both the entity backlink and the
+// full 32-bit handle (index + serial) before returning a live pointer.
+inline std::uintptr_t resolve_entity_handle(std::uint32_t handle) noexcept {
+    if (!handle || handle == 0xffffffffu || !configured_client)
+        return 0;
+    std::uintptr_t entity_system = 0;
+    if (!locate_entity_system(configured_client, entity_system) || !entity_system)
+        return 0;
+    const unsigned index = handle & 0x3fffu;
+    const unsigned chunk_index = index >> 9;
+    const unsigned slot = index & 0x1ffu;
+    if (chunk_index >= 0x20u)
+        return 0;
+    for (std::uintptr_t chunks_base : {std::uintptr_t{0x10}, std::uintptr_t{0x0}}) {
+        std::uintptr_t chunk = 0;
+        if (!read_value(entity_system + chunks_base + 8 * chunk_index, chunk) || chunk < 0x10000)
+            continue;
+        const std::uintptr_t identity =
+            chunk + dolly::reviewed::FollowTarget::IDENTITY_STRIDE * slot;
+        std::uintptr_t instance = 0, backlink = 0;
+        std::uint32_t id_handle = 0;
+        if (read_value(identity, instance) && instance >= 0x10000 &&
+            read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) &&
+            backlink == identity &&
+            read_value(identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, id_handle) &&
+            id_handle == handle)
+            return instance;
+    }
+    return 0;
+}
+
 inline bool scan_identity_players(std::uintptr_t entity_system, std::vector<PlayerEntity>& out) noexcept {
     // The linked-list heads moved/renamed on 6817. Walk the regular identity
     // chunks instead, accepting only reviewed player/clone pawn instances.

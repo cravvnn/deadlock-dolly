@@ -436,11 +436,27 @@ int main() {
             set_stage_hidden_handle(0x5001u);
             CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 103));
             set_stage_hidden_handle(0);
+            // Off-screen player 32-bit CEntityHandle (never seen by owner_is_player yet)
+            // resolves immediately via set_entity_handle_resolver so warmup promotes its
+            // CMDL before the hero first enters the camera frustum.
+            static std::uintptr_t sOffscreenPawn = 0;
+            sOffscreenPawn = reinterpret_cast<std::uintptr_t>(&pawn);
+            set_entity_handle_resolver([](std::uint32_t handle) noexcept -> std::uintptr_t {
+                return handle == 0x6002u ? sOffscreenPawn : 0;
+            });
+            std::uintptr_t offscreenHandleVal = 0x6002u;
+            std::memcpy(cpInfo + 0x60, &offscreenHandleVal, 8);
+            CHECK(particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 104));
+            // Stage-hidden handle still excludes off-screen handle match.
+            set_stage_hidden_handle(0x6002u);
+            CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 105));
+            set_stage_hidden_handle(0);
             // Unknown 32-bit handle (non-player / world) must not match.
             std::uintptr_t worldHandleVal = 0x9999u;
             std::memcpy(cpInfo + 0x60, &worldHandleVal, 8);
-            CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 104));
+            CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 106));
 
+            set_entity_handle_resolver(nullptr);
             set_particle_effect_snapshot(nullptr);
             particleOffsets = {};
             particleScenesFrame.store(0);

@@ -3365,6 +3365,7 @@ static DWORD WINAPI worker(void*) {
                     out[i] = {tmp[i].effect, tmp[i].collection};
                 return n;
             });
+        player_capture::set_entity_handle_resolver(&attach_runtime::resolve_entity_handle);
         // Scene sandbox: fail-closed on the reviewed build-6883 modules. The
         // first call may run before meshsystem.dll is resident; the worker
         // retries while a module is merely missing.

@@ -151,6 +151,13 @@ _COMBAT_TOKENS = ("muzzle", "tracer", "impact", "bullet", "headshot", "lifesteal
 _OWNER_FOLDERS = ("particles/abilities/", "particles/weapon_fx/", "particles/heroes/",
                   "particles/upgrades/", "particles/items/")
 _UPPER_WORDS = frozenset(("fx", "vfx", "ui", "hud", "aoe", "npc", "cp", "lod"))
+_FRIENDLY_EFFECTS = {
+    "particles/generic/holding_gold_neutral.vpcf": ("Souls Bag (Unsecured)", "Player", 2),
+    "particles/generic/holding_gold_neutral_model.vpcf": ("Souls Bag Model", "Player", 2),
+    "particles/generic/idol_carry.vpcf": ("Soul Urn (Carried)", "Player", 2),
+    "particles/generic/idol_carry_model.vpcf": ("Soul Urn Model", "Player", 2),
+    "particles/generic/holding_gold_idol.vpcf": ("Soul Urn Glow", "Player", 2),
+}
 
 
 def _words(text: str) -> str:
@@ -165,6 +172,9 @@ def _words(text: str) -> str:
 def classify(path: str) -> tuple[str, str, int]:
     """``(friendly name, owner, category index)`` of an effect path."""
     p = normalize_path(path)
+    friendly = _FRIENDLY_EFFECTS.get(p)
+    if friendly is not None:
+        return friendly
     fallback = _FALLBACK.fullmatch(p)
     if fallback:
         return f"Effect {fallback.group(1)[:8]}", "Unknown", CATEGORIES.index("World")

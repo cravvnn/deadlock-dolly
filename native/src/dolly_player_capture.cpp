@@ -52,6 +52,7 @@ const SceneProfile* sceneProfile = nullptr;
 std::atomic<PoseObserver> poseObserver{nullptr};
 std::atomic<SceneWorldObserver> sceneWorldObserver{nullptr};
 std::atomic<ParticleEffectSnapshotFn> particleSnapshotFn{nullptr};
+std::atomic<EntityHandleResolverFn> entityHandleResolverFn{nullptr};
 bool configured = false, hashesOk = false, attempted = false, captured = false,
      producerInstalled = false;
 std::atomic<bool> wantDrawHooks{false};
@@ -952,12 +953,12 @@ bool resolve_cmdl_scene_object(std::uintptr_t cmdl,
     out_scene = scene_obj;
     return true;
 }
-void refresh_player_particle_scenes_locked(std::uint32_t engineFrame,
-                                           unsigned link_offset) noexcept {
+void refresh_player_particle_scenes_locked(std::uint32_t engineFrame) noexcept {
     unsigned count = 0;
     const unsigned player_gen = ownerClassPlayerVersion.load(std::memory_order_acquire);
     const auto snapshot_fn = particleSnapshotFn.load(std::memory_order_acquire);
-    if (!snapshot_fn || !link_offset || !ownerFieldOffset || !sceneNodeFieldOffset) {
+    const auto handle_resolver = entityHandleResolverFn.load(std::memory_order_acquire);
+    if (!snapshot_fn || !ownerFieldOffset || !sceneNodeFieldOffset) {
         particleScenesCount.store(0, std::memory_order_release);
         particleScenesPlayerGen.store(player_gen, std::memory_order_release);
         particleScenesFrame.store(engineFrame, std::memory_order_release);
@@ -984,8 +985,9 @@ void refresh_player_particle_scenes_locked(std::uint32_t engineFrame,
             return false;
         // Source 2 SetControlPointEntity and CNewParticleEffect::m_hOwner store
         // 32-bit CEntityHandles (matching scene_obj.m_hOwner) zero-extended in
-        // a 64-bit slot; fall back to direct C_BaseEntity* pointers when upper
-        // bits are non-zero.
+        // a 64-bit slot; fall back to O(1) CGameEntitySystem handle lookup so
+        // off-screen players' CMDLs are promoted during warmup before they first
+        // enter the camera frustum.
         if ((val >> 32) == 0) {
             const auto handle = static_cast<std::uint32_t>(val);
             if (stage && handle == stage)
@@ -993,7 +995,17 @@ void refresh_player_particle_scenes_locked(std::uint32_t engineFrame,
             for (unsigned k = 0; k < knownPlayerCount; ++k)
                 if (knownPlayers[k] == handle)
                     return true;
-            return false;
+            if (!handle_resolver)
+                return false;
+            const std::uintptr_t ent = handle_resolver(handle);
+            if (ent < 0x10000)
+                return false;
+            std::uintptr_t pawn = 0;
+            if (!entity_is_player(ent, &pawn))
+                return false;
+            if (stage && hidden_pawn && pawn == hidden_pawn)
+                return false;
+            return true;
         }
         std::uintptr_t pawn = 0;
         if (!entity_is_player(val, &pawn))
@@ -1111,20 +1123,22 @@ void refresh_player_particle_scenes_locked(std::uint32_t engineFrame,
     particleScenesPlayerGen.store(player_gen, std::memory_order_release);
     particleScenesFrame.store(engineFrame, std::memory_order_release);
 }
-bool particle_scene_is_player(std::uintptr_t scene_obj, std::uint32_t engineFrame) noexcept {
-    if (scene_obj < 0x10000 || !playersOnly)
-        return false;
-    const unsigned link_offset = discoveredLinkOffsetAtomic.load(std::memory_order_acquire);
-    if (!link_offset)
-        return false;
+void warm_player_particle_scenes(std::uint32_t engineFrame) noexcept {
+    if (!playersOnly)
+        return;
     const unsigned cur_gen = ownerClassPlayerVersion.load(std::memory_order_acquire);
     if (particleScenesFrame.load(std::memory_order_acquire) != engineFrame ||
         particleScenesPlayerGen.load(std::memory_order_acquire) != cur_gen) {
         std::lock_guard<std::mutex> lock(particleScenesMutex);
         if (particleScenesFrame.load(std::memory_order_relaxed) != engineFrame ||
             particleScenesPlayerGen.load(std::memory_order_relaxed) != cur_gen)
-            refresh_player_particle_scenes_locked(engineFrame, link_offset);
+            refresh_player_particle_scenes_locked(engineFrame);
     }
+}
+bool particle_scene_is_player(std::uintptr_t scene_obj, std::uint32_t engineFrame) noexcept {
+    if (scene_obj < 0x10000 || !playersOnly)
+        return false;
+    warm_player_particle_scenes(engineFrame);
     const unsigned live = particleScenesCount.load(std::memory_order_acquire);
     for (unsigned i = 0; i < live; ++i)
         if (particleScenes[i].load(std::memory_order_relaxed) == scene_obj) {
@@ -2057,6 +2071,9 @@ void tick() noexcept {
         return;
     if (sequenceV3 && sequenceWriterReady && sequence_writer().error())
         sequenceStall = true;
+    if (playersOnly && armed.load(std::memory_order_acquire) &&
+        !samplingDone.load(std::memory_order_acquire))
+        warm_player_particle_scenes(frame());
     publish_pacing();
     const auto elapsed = GetTickCount64() - started;
     const auto sinceFirstSeal = firstSeal ? GetTickCount64() - firstSeal : 0;
@@ -2198,7 +2215,10 @@ void tick() noexcept {
         captured = true;
         producerCapture.finish();
         pacingStage.store(0);
-        publish_pacing();
+        if (playersOnly && armed.load(std::memory_order_acquire) &&
+        !samplingDone.load(std::memory_order_acquire))
+        warm_player_particle_scenes(frame());
+    publish_pacing();
     }
 }
 bool layout_hook_requested() noexcept {
@@ -2290,6 +2310,9 @@ void set_scene_world_observer(SceneWorldObserver observer) noexcept {
 }
 void set_particle_effect_snapshot(ParticleEffectSnapshotFn fn) noexcept {
     particleSnapshotFn.store(fn, std::memory_order_release);
+}
+void set_entity_handle_resolver(EntityHandleResolverFn fn) noexcept {
+    entityHandleResolverFn.store(fn, std::memory_order_release);
 }
 std::uint32_t pose_scene_frame() noexcept {
     return frame();
@@ -3771,7 +3794,10 @@ void present_boundary(ID3D11DeviceContext* c) noexcept {
             }
             if (pacingStage.load() != 1)
                 pacingStage.store(2);
-            publish_pacing();
+            if (playersOnly && armed.load(std::memory_order_acquire) &&
+        !samplingDone.load(std::memory_order_acquire))
+        warm_player_particle_scenes(frame());
+    publish_pacing();
             Sleep(pacingStage.load() == 1 ? 5 : 1);
         }
         pacingStage.store(0);

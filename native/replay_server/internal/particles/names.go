@@ -138,6 +138,14 @@ type Info struct {
 	Category int
 }
 
+var friendlyEffects = map[string]Info{
+	"particles/generic/holding_gold_neutral.vpcf":       {Name: "Souls Bag (Unsecured)", Owner: "Player", Category: CategoryWorld},
+	"particles/generic/holding_gold_neutral_model.vpcf": {Name: "Souls Bag Model", Owner: "Player", Category: CategoryWorld},
+	"particles/generic/idol_carry.vpcf":                 {Name: "Soul Urn (Carried)", Owner: "Player", Category: CategoryWorld},
+	"particles/generic/idol_carry_model.vpcf":           {Name: "Soul Urn Model", Owner: "Player", Category: CategoryWorld},
+	"particles/generic/holding_gold_idol.vpcf":          {Name: "Soul Urn Glow", Owner: "Player", Category: CategoryWorld},
+}
+
 // fallbackHex returns the 16 lower-case hex digits of a fallback path ("fx_<16 hex>.vpcf").
 func fallbackHex(p string) (string, bool) {
 	if len(p) != 3+16+5 || !strings.HasPrefix(p, "fx_") || !strings.HasSuffix(p, ".vpcf") {
@@ -157,6 +165,9 @@ func fallbackHex(p string) (string, bool) {
 // dolly/fx_filter.py classify(); both are tested against the same vectors.
 func Classify(path string) Info {
 	p := NormalizePath(path)
+	if info, ok := friendlyEffects[p]; ok {
+		return info
+	}
 	if hex, ok := fallbackHex(p); ok {
 		return Info{Name: "Effect " + hex[:8], Owner: "Unknown", Category: CategoryWorld}
 	}
