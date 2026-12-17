@@ -15694,7 +15694,7 @@
     },
     {
       "path": "native/src/dolly_player_capture.cpp",
-      "sha256": "f56875ef6d94d552d294a77def072e11694b53c8a899a32843cb5fbe7c254fe7",
+      "sha256": "15b820c81cd41f75ece03e10af19f6b0a6ef9f374b1bbe5d05137824951ea5c4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -20395,7 +20395,7 @@
         "native/src/CaptureFailure.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "f56875ef6d94d552d294a77def072e11694b53c8a899a32843cb5fbe7c254fe7"
+      "owner_utf8_lf_sha256": "15b820c81cd41f75ece03e10af19f6b0a6ef9f374b1bbe5d05137824951ea5c4"
     },
     "native/src/DrawProof.tla": {
       "path": "native/src/dolly_player_capture.cpp",
@@ -20404,7 +20404,7 @@
         "native/src/DrawProof.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "f56875ef6d94d552d294a77def072e11694b53c8a899a32843cb5fbe7c254fe7"
+      "owner_utf8_lf_sha256": "15b820c81cd41f75ece03e10af19f6b0a6ef9f374b1bbe5d05137824951ea5c4"
     },
     "native/src/MediaDetach.tla": {
       "path": "native/src/dolly_media_win.cpp",
@@ -20534,7 +20534,7 @@
         "native/src/PlayerCaptureRingCadence.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "f56875ef6d94d552d294a77def072e11694b53c8a899a32843cb5fbe7c254fe7"
+      "owner_utf8_lf_sha256": "15b820c81cd41f75ece03e10af19f6b0a6ef9f374b1bbe5d05137824951ea5c4"
     }
   },
   "export_census": [

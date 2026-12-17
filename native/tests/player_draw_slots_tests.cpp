@@ -213,6 +213,7 @@ int main() {
         parentFieldOffset = static_cast<std::uint32_t>(offsetof(FakeSceneNode, parent));
         sceneNodeFieldOffset = static_cast<std::uint32_t>(offsetof(FakeCitadelPlayerPawn, sceneNode));
         ownerClassCount = ownerClassRotate = discoveredLinkOffset = discoveredLinkDelta = 0;
+        discoveredLinkOffsetAtomic.store(0);
         stageHiddenPawnEntity = 0;
         // Seeing the child attachment before discovery must not permanently cache false.
         CHECK(!owner_is_player(0x5002, reinterpret_cast<std::uintptr_t>(&childScene)));
@@ -296,6 +297,10 @@ int main() {
                 virtual ~FakeCMDL() = default;
                 unsigned char pad[0x98]{};
                 std::uintptr_t sceneObj = 0; // at +0xa0
+                unsigned char pad2[0x88]{};
+                std::int32_t animMode = 0;   // at +0x130
+                unsigned char pad3[0x0d]{};
+                std::uint16_t dirty = 0;     // at +0x141
             };
             FakeC_OP_RenderModels fakeRenderer{};
             FakeCMDL fakeCmdl{};
@@ -320,11 +325,11 @@ int main() {
             alignas(16) unsigned char cpInfo[0xe0]{};
             std::uint8_t cpMap[4]{0, 0xff, 0xff, 0xff};
             std::uintptr_t rendererPtrs[1]{reinterpret_cast<std::uintptr_t>(&fakeRenderer)};
-            alignas(16) unsigned char defObj[0x40]{};
+            alignas(16) unsigned char defObj[0xc0]{};
             std::int32_t one = 1;
-            std::memcpy(defObj + 0x28, &one, 4);
+            std::memcpy(defObj + 0xa0, &one, 4);
             std::uintptr_t rarrPtr = reinterpret_cast<std::uintptr_t>(rendererPtrs);
-            std::memcpy(defObj + 0x30, &rarrPtr, 8);
+            std::memcpy(defObj + 0xa8, &rarrPtr, 8);
             std::uintptr_t defHandle = reinterpret_cast<std::uintptr_t>(defObj);
             std::uintptr_t defHandlePtr = reinterpret_cast<std::uintptr_t>(&defHandle);
             std::uintptr_t cmdlArray[1]{reinterpret_cast<std::uintptr_t>(&fakeCmdl)};
@@ -357,16 +362,36 @@ int main() {
             particleOffsets.modelAttrOff = static_cast<std::uint32_t>(offsetof(FakeC_OP_RenderModels, modelAttr));
             particleOffsets.attrTableOff = 0x2e0;
             particleOffsets.cmdlResolved = true;
+            particleOffsets.cmdlCanPromote = true;
             particleOffsets.cmdlVtable = value<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(&fakeCmdl));
             particleOffsets.cmdlSceneObjOff = static_cast<std::uint32_t>(offsetof(FakeCMDL, sceneObj));
+            particleOffsets.cmdlAnimModeOff = static_cast<std::uint32_t>(offsetof(FakeCMDL, animMode));
+            particleOffsets.cmdlDirtyOff = static_cast<std::uint32_t>(offsetof(FakeCMDL, dirty));
             // Verify resolve_collection_offsets + resolve_cmdl_scene_object directly.
             CHECK(resolve_collection_offsets(collVtPtr,
                 reinterpret_cast<std::uintptr_t>(fakeParticlesMem), sizeof(fakeParticlesMem)));
             CHECK(particleOffsets.cpMapOff == 0x170 && particleOffsets.cpEntityOff == 0x60);
             std::uintptr_t resolvedScene = 0;
+            fakeCmdl.animMode = 0;
+            fakeCmdl.dirty = 0;
             CHECK(resolve_cmdl_scene_object(reinterpret_cast<std::uintptr_t>(&fakeCmdl),
-                                            discoveredLinkOffset, resolvedScene));
+                                            resolvedScene));
             CHECK(resolvedScene == reinterpret_cast<std::uintptr_t>(&bagScene));
+            // Rigid/static CMDL (mode 0, e.g. soul_container.vmdl) is promoted to mode 1 + dirty 0x0101.
+            CHECK(fakeCmdl.animMode == 1 && fakeCmdl.dirty == 0x0101u);
+            // Animated CMDL (mode 2) must be left untouched.
+            fakeCmdl.animMode = 2;
+            fakeCmdl.dirty = 0;
+            bagScene.link = 0x123456789abcde00ULL;
+            resolvedScene = 0;
+            CHECK(resolve_cmdl_scene_object(reinterpret_cast<std::uintptr_t>(&fakeCmdl),
+                                            resolvedScene));
+            CHECK(resolvedScene == reinterpret_cast<std::uintptr_t>(&bagScene));
+            CHECK(fakeCmdl.animMode == 2 && fakeCmdl.dirty == 0);
+            // Non-CMDL object must still be rejected.
+            CHECK(!resolve_cmdl_scene_object(reinterpret_cast<std::uintptr_t>(&fakeRenderer),
+                                             resolvedScene));
+            bagScene.link = reinterpret_cast<std::uintptr_t>(&fakeCmdl) + 8;
 
             // Temporarily wire a snapshot returning {&rootColl, &rootColl} and verify:
             // (a) excluded while stageHidden hides &pawn, (b) matched once unhidden!
@@ -397,15 +422,37 @@ int main() {
             // Unhidden -> bag matches and unrelated scene object does not!
             CHECK(particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 101));
             CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&unrelatedScene), 101));
+
+            // Real Source 2 path: CP0 stores a 32-bit CEntityHandle (zero-extended in 64-bit)
+            // matching scene_obj.m_hOwner in ownerClasses.
+            std::uintptr_t playerHandleVal = 0x5001u;
+            std::memcpy(cpInfo + 0x60, &playerHandleVal, 8);
+            // Before 0x5001 is registered in ownerClasses, CP0 handle does not match;
+            // once owner_is_player registers 0x5001, even the SAME engine frame refreshes!
+            CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 102));
+            CHECK(owner_is_player(0x5001u, reinterpret_cast<std::uintptr_t>(&pawnScene)));
+            CHECK(particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 102));
+            // Stage-hidden handle must exclude its particle models too.
+            set_stage_hidden_handle(0x5001u);
+            CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 103));
+            set_stage_hidden_handle(0);
+            // Unknown 32-bit handle (non-player / world) must not match.
+            std::uintptr_t worldHandleVal = 0x9999u;
+            std::memcpy(cpInfo + 0x60, &worldHandleVal, 8);
+            CHECK(!particle_scene_is_player(reinterpret_cast<std::uintptr_t>(&bagScene), 104));
+
             set_particle_effect_snapshot(nullptr);
             particleOffsets = {};
             particleScenesFrame.store(0);
             particleScenesCount.store(0);
+            particleScenesPlayerGen.store(0);
         }
 
         set_stage_hidden_handle(0);
         ownerFieldOffset = parentFieldOffset = sceneNodeFieldOffset = 0;
         ownerClassCount = ownerClassRotate = discoveredLinkOffset = discoveredLinkDelta = 0;
+        discoveredLinkOffsetAtomic.store(0);
+        ownerClassPlayerVersion.store(0);
         stageHiddenPawnEntity = 0;
     }
     playersOnly = false;
