@@ -2,7 +2,7 @@
   "base": "24cfc52688f356110d26e25549a609522afa5746",
   "accounted_units": 587,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
-  "classification": "0.8.34-beta overnight audit & hardening; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
+  "classification": "0.8.35-beta release; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 6,
     "no independent lifecycle": 83,
@@ -110,7 +110,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "86b69a9e86f5d83ceef57500bbb4a50728fc72d6c45d1629f347d8420dd5326f",
+      "sha256": "89072aedeb938fc65fc7c18b1453ccbd2abd07d2c0936baccf962f78fbcb9e2e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -22056,6 +22056,10 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.8.34-beta.md",
+      "category": "docs"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.8.35-beta.md",
       "category": "docs"
     },
     {
