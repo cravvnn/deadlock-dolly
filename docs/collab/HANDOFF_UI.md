@@ -14,6 +14,8 @@
 
 It is a game-free HTML prototype of the whole overlay as Kara wants it: the Replay bar v5 (timeline), every drawer, the Stage view tools, and how they all move. Where this note and the prototype disagree, the prototype wins. Kara will judge your build against it.
 
+**Kara (2026-12-18): the prototype is probably final.** Build it as it is; expect only small fixes from her side, not another redesign round.
+
 - **Open it:** double-click `docs/collab/prototype/index.html` in Edge or Chrome. Or run `python -m http.server 8000` in that folder and open `http://localhost:8000/`. Install Inter and VALVE Oracle for the right fonts; it falls back to Segoe UI.
 - **Getting around:** the top bar switches Replay and Stage. Right-click the bar and pick **Customise** to see every part it has. The bar's (i) button lists the shortcuts.
 - **Code map:**
