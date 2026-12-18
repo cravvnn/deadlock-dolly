@@ -1,14 +1,138 @@
 ﻿# UI Relay Handoff (`collab/kara-ui`)
 
 - **Relay Rules:** Read `docs/collab/UI_RELAY.md` before editing.
-- **TURN:** `KARA`
-- **Last Handoff Commit:** `e6572cad` (merged `origin/main` `0.8.24-beta` via `777bf90d`, built preview app + Motion Guide fixes + Stage FX + cross-edge drag + checkbox contrast in `4ad387c4`, then fixed Anim Voice/SFX clip-header clipping & added interactive `+ Library → Audio` + realistic waveforms in `e6572cad`)
-- **Needs Native DLL Rebuild:** `no` (already rebuilt on `0.8.24-beta` with Deadlock builds 6912 & 6913 support; `native/bin/win64/DollyNative.dll` + `native/build_info.json` + `docs/internal/FORMAL_COVERAGE.json` are all up to date)
-- **Active Surfaces:** In-game Stage / Replay overlay (`native/src/dolly_rail_*`, `dolly_overlay_panel.hpp`, `dolly_ui_layout.cpp`, `dolly_studio_panel.cpp`, `dolly_studio_kit.hpp`) + standalone preview (`docs/collab/preview/DollyOverlayPreview.exe`)
+- **TURN:** `ANDREW`
+- **Last Handoff Commit:** `fe5927ef` (Kara → Andrew, 2026-12-18: prototype + desktop prompt padding). Base is still `fd62bdfb` (`0.8.24-beta`). `origin/main` (`0.8.36-beta`, 92 commits ahead) is **not** merged here.
+- **Needs Native DLL Rebuild:** `no` for this commit (no native files changed). Building the prototype into the overlay will need one.
+- **Active Surfaces:** In-game Stage / Replay overlay (C++), the desktop prompt dialogs (`dolly/ui/question_dialog.py`, `dolly/ui/text_dialog.py`), and the new prototype `docs/collab/prototype/`.
 
 ---
 
-## IMPORTANT — Tell Kara First: What's New From Main (`0.8.22`–`0.8.24-beta`)
+## From Kara (2026-12-18): build the prototype into the overlay
+
+### 1. The prototype is the spec: `docs/collab/prototype/`
+
+It is a game-free HTML prototype of the whole overlay as Kara wants it: the Replay bar v5 (timeline), every drawer, the Stage view tools, and how they all move. Where this note and the prototype disagree, the prototype wins. Kara will judge your build against it.
+
+- **Open it:** double-click `docs/collab/prototype/index.html` in Edge or Chrome. Or run `python -m http.server 8000` in that folder and open `http://localhost:8000/`. Install Inter and VALVE Oracle for the right fonts; it falls back to Segoe UI.
+- **Getting around:** the top bar switches Replay and Stage. Right-click the bar and pick **Customise** to see every part it has. The bar's (i) button lists the shortcuts.
+- **Code map:**
+  - `index.html`: the Replay bar, the Stage view and its tools.
+  - `overlay/js/kit.js` + `overlay/css/kit.css`: the shared controls and tokens. These are the closest match to `dolly_studio_kit.hpp` / `dolly_rail_kit`.
+  - `overlay/js/rail.js` + `layout.js`: rail buttons, drawer open and close, saved layout.
+  - `overlay/js/motion.js`: every spring, with its numbers.
+  - `overlay/drawers/*.js`: one file per drawer.
+  - Comments explain each choice. Quoted lines are Kara's own words.
+- `heroes/` and `overlay/heroes/` are hero portraits for the mock data only.
+
+### 2. What is new compared with your 0.8.24 overlay
+
+**Replay bar (timeline)**
+- **Tabs:** there are three (Replay, Curves, Anim). The Campaths tab is gone, and Seek here sits next to the camera arrows.
+- **Top bar:**
+  - Kara's top bar is 549 × 45.5. Collapsed, it still shows the current mode's name.
+  - The chevron beside it drops the whole timeline out of the window, while the top bar stays.
+  - The bar drags anywhere; a double-click sends it home.
+- **Cameras and jumps:**
+  - Camera numbers never disappear, at any zoom or lane height. Click a number, or Alt-drag it.
+  - There are jumps to kills and deaths, zoom to In/Out, and match In/Out to cameras.
+  - Fights are tinted in the preview strip.
+- **Lanes and marks:**
+  - Lanes can be made taller. Numbers, pins, clips, keys and curve dots grow with them.
+  - Marks show a pencil on hover. A double-click opens a name box with colours and Delete.
+- **Curves:**
+  - Click a number to type it.
+  - Normalize, Custom ease (after dragging a gold handle), and Speed keys (add, delete, reset to 1x, "Plays for").
+  - The X/Y/Z list is plain coloured letters; click one to show only that line. Curves are thin lines with small diamond keys.
+  - Only typed values for the Camera curves are new work for you. The rest already exists in the app.
+- **Anim:**
+  - It starts at 0 s, and its length can be changed (drag the end or type it).
+  - Lift to Stage works by In/Out, with a way back.
+  - Transitions can be dragged at both edges.
+  - The clip tool strip has Split, Slip and Stretch.
+  - Right-click a block to give it a colour from the marks palette.
+  - The names column is 140 px, with a lock per row.
+  - Record is red when on.
+- **Blend:** the number scrubs. Drag = 0.005 s per px, Shift is finer, a click types, Esc puts it back.
+- **Customise:**
+  - It hides any part of the bar, plus drawer buttons, side strips and the view ring.
+  - Presets are Full, Minimal and Mine (Mine remembers your own hidden set).
+  - While it is open, clicking parts on the bar never hides them.
+  - Customise and the shortcuts panel drag by their background, snap to the middle, go home on a double-click, and remember their place across restarts.
+
+**Drawers and rail**
+- **Over the bar:** drawers may lie over the bar and reach the window bottom. The bar fades to 40 % under them, and comes back on hover, while dragging, or with its own menus open.
+- **Stacking:** last used is on top. Open or press a drawer and it comes over Customise or the shortcuts panel; press one of those and it comes back over.
+- **Replay drawers** open like Stage: first the neighbouring pills glide aside, then the drawer wipes down from the top. Closing is the reverse.
+- **Stage only:**
+  - An open side drawer sends the other buttons of its edge away in a wave, nearest first. The chosen button glides to the centre, then the drawer slides out. Closing reverses it.
+  - Replay keeps the other pills visible.
+  - Stage side buttons are centred on the window height and reorder by an up-down drag (while no drawer of that edge is open).
+  - An open drawer drags along its edge by its handle. It snaps to the middle and is remembered per drawer.
+- **Rail:**
+  - The camera window button comes before Export in both modes, so Export is last.
+  - There is no Settings drawer in the prototype.
+- **Camera viewport:** a third right button in Replay, also in Stage.
+  - It opens a raw 16:9 window (no title, no x) that draws the scene through the camera path at the playhead.
+  - Drag it from the picture and resize it from the corner. Esc or its button closes it.
+- **Scene:**
+  - A 3D double-click on an object opens the Scene drawer at its Inspector; one click only selects.
+  - The Inspector has Drop to ground and a Constraints section.
+- **Weather and FX:** Weather has a fourth tab, Particles (the ambient particles). FX has a Preview on the left.
+- **Empty clicks:** in Replay an empty click closes all drawers. In Stage it closes only the right-edge drawer. Esc closes all.
+- **See-through:**
+  - Holding the right mouse button makes the whole overlay see-through; a short right-click is still the menu.
+  - Moving an object in 3D by more than 3 px does the same. The camera window stays solid.
+
+**Stage view tools (new for the app)**
+- Left and right tool strips (34 px buttons), the all-in-one gizmo, and a view ring on the floor with pan and zoom buttons.
+- All of them drag, a double-click sends them home, and they can be removed by right-click or in Customise.
+- Clip tools and view overlays share one look: grey fill when on, no bright outline.
+
+**Design system rules (please apply them to the C++ kit too)**
+- **Checkboxes:** a ticked checkbox is grey like the bar's: fill `#29292D`, a 1 px rim `#5D5D5D`, white tick. **Never blue.** Unticked keeps your `#666972` rim.
+- **Blue** is only for the one primary button per panel, the playhead, and slider fills.
+- **Steppers** use the bar's look: one box `[value ⌄ | ‹ ›]`. The value comes first, then a full-height divider, then both arrows together (28 px). This covers Camera Step and View, Bone Target, Weather preset, the Campaths pager, and the bar's player and camera pickers.
+- **Lists:**
+  - Rows are 34 high (40 with a portrait, 48 with two lines), padding 0 8, gap 8, and a `#29292D` line under each.
+  - Selected is `#1F2027`, with no outline and no blue edge.
+  - They sit inside a well: field fill, `#29292D` rim, radius 4, 2 px scrollbar.
+- **Collapsibles:**
+  - Only section-title rows get the chevron in a 24 px box at the row end. Smaller rows keep the small 8 px chevron.
+  - Title collapsibles are movable sections (drag, reorder, pop out).
+- **Colours:** dim text `#8B8B93`, one red `#E0705F`, key gold `#E8B44A`.
+- **Picture pickers** (Bone Target's hero) start the picture 8 px in.
+
+**Motion**
+- Use the springs in `overlay/js/motion.js`. Add no overshoot on open or close. Everything is interruptible and respects reduced motion.
+
+### 3. Desktop prompts (Python, in this commit)
+- `dolly/ui/question_dialog.py` and `dolly/ui/text_dialog.py`:
+  - 24 design px from the window edge to the icon, and to the text and last button, on both sides.
+  - The icon is centred on the title's first line.
+  - The three-choice quiet button sits under the text column.
+  - Buttons stay on the right (Kara's choice).
+- **Verified:** `tests/test_window_chrome_dialogs.py` 8/8 PASS.
+- **Not verified:** `tests/test_recovery_updater_boundaries.py` could not import on Kara's PC (no `numpy` there); please run it. `test_camera_session_contracts.py` will flag the two changed `.py` hashes. `FORMAL_COVERAGE.json` was not edited from Kara's side, per the relay rules.
+
+### 4. Found while designing (your code, from reading it, not tested in game)
+- **Delete in Curves:** with a Scene object selected and the Curves tab in use, Delete can remove the whole Scene object. The `ImGuiKey_Delete` branch in `native/src/dolly_sandbox_scene_ui.cpp` (around line 5017 on `main`) only checks `anim_owns_keys`.
+- **Lift to Stage** squeezes the camera path and stops at 10 s (`MAX_SPAN_SECONDS` in `dolly/replay_lift.py`).
+
+### 5. Still waiting for Kara (please don't guess these)
+- The motion items marked **ask Kara** (A6, A8, A9, A11, A16, A19, A20 and the rest, listed further down).
+- The app's other popups, such as the selected-prop panel, are not designed yet.
+
+### 6. Exact next step (Andrew)
+1. Merge `origin/main` (`0.8.36-beta`). The DLL and `build_info.json` conflicts are yours.
+2. Add the 79 new files under `docs/collab/prototype/` to `SOURCE_FILES.txt` / `FORMAL_COVERAGE.json` if your tooling needs them.
+3. Build sections 2 and 4 into the overlay. Then hand back like last time: the preview exe, screenshots of every changed screen, and a "Kara, please check" table. Set `TURN: KARA` and push.
+
+---
+
+# Earlier: Andrew → Kara handback (0.8.24-beta), kept for reference
+
+## (Then) Tell Kara First: What's New From Main (`0.8.22`–`0.8.24-beta`)
 
 > **Agent instruction (from `UI_RELAY.md`):** Summarize these newly merged features to Kara **before** starting new UI/Figma work, especially because she is starting **timeline polishing in Figma** next.
 
@@ -29,7 +153,7 @@
 
 ---
 
-## How to Open the Game-Free Overlay Preview
+## (Then) How to Open the Game-Free Overlay Preview
 
 You no longer need Deadlock running to test layout or motion:
 
@@ -45,7 +169,7 @@ You no longer need Deadlock running to test layout or motion:
 
 ---
 
-## Kara, please check
+## (Then) Kara, please check
 
 Screenshots and 60 Hz motion contact strips are committed in `docs/collab/screenshots/`:
 
@@ -74,7 +198,7 @@ Every item marked **ask Kara** in `docs/collab/KARA_MOTION_GUIDE.md` was intenti
 
 ---
 
-## Verified / Not Yet Verified
+## (Then) Verified / Not Yet Verified
 - **Native builds (MSVC Release x64):** `DollyNative.dll`, `overlay_smoke.exe`, and `DollyOverlayPreview.exe` all built cleanly.
 - **Native automated checks (all PASS):**
   - `overlay_smoke.exe` (full DX11 WARP overlay/layout/picker/PiP smoke)
@@ -88,7 +212,7 @@ Every item marked **ask Kara** in `docs/collab/KARA_MOTION_GUIDE.md` was intenti
   - `test_build_tooling.py`, `test_replay_tracks.py`, `test_ingame_audio_bus.py` (48/48 PASS).
 - **Not yet updated:** Legacy pre-spec tests inside `overlay_smoke --rail-check` that assume old Replay Campaths-on-right / Scene-in-Replay layout (still intentionally deferred until Kara signs off before merging PR #58 to `main`).
 
-## Exact Next Step (Kara)
+## (Then) Exact Next Step (Kara)
 1. Review the **"What's New From Main (`0.8.22`–`0.8.24-beta`)"** summary above — especially `07_new_0824_anim_multibus_audio.png` and `08_new_0824_library_audio.png` before your Figma timeline polishing.
 2. Open **`docs/collab/preview/DollyOverlayPreview.exe`** and review the screenshots/motion strips in `docs/collab/screenshots/` against the **"Kara, please check"** table.
 3. Reply with your decisions on the **ask Kara** motion items (and any Figma timeline specs / tweaks), flip `TURN:` back to `ANDREW`, and push `collab/kara-ui`.
