@@ -1,0 +1,608 @@
+/* Dolly overlay prototype - kit.css
+ * Tokens and controls read from Kara's Figma components
+ * (Foundation page 772:2, section 772:5 "3 · Overlay components" and 2066:8471 "6 · New drawer style",
+ * and the instances inside section 2185:11158 "Final drawers"). Solid hex only, no guessed colours.
+ * Numbers are listed again in ENGINE.md > Tokens.
+ */
+
+/* ---------------------------------------------------------------- fonts
+ * Inter: local first, Google Fonts <link> in index.html as fallback, then Segoe UI.
+ * Section titles: VALVE Oracle Medium via local() only (never shipped). The face declares the whole weight
+ * range so the 600 used for the Inter fallback never makes the browser fake-bold Oracle. */
+@font-face { font-family: 'Dolly Inter'; src: local('Inter'), local('Inter Regular'), local('Inter-Regular'); font-weight: 400; font-style: normal; }
+@font-face { font-family: 'Dolly Inter'; src: local('Inter Medium'), local('Inter-Medium'); font-weight: 500; font-style: normal; }
+@font-face { font-family: 'Dolly Inter'; src: local('Inter SemiBold'), local('Inter Semi Bold'), local('Inter-SemiBold'); font-weight: 600; font-style: normal; }
+@font-face { font-family: 'Dolly Oracle'; src: local('VALVE Oracle Medium'), local('VALVEOracle-Medium'), local('VALVE Oracle-Medium'); font-weight: 100 900; font-style: normal; }
+
+:root {
+  --font-ui: 'Dolly Inter', 'Inter', 'Segoe UI', sans-serif;
+  --font-title: 'Dolly Oracle', 'Inter', 'Segoe UI', sans-serif;
+
+  /* surfaces */
+  --c-screen: #14171A;          /* frame fill 2085:7825 */
+  --c-card: #0F1012;            /* Drawer card, Handle, Rail pill, dropdown list */
+  --c-card-border: #161616;     /* Drawer card / Handle / Rail pill inside stroke */
+  --c-divider: #161616;         /* Divider instances in the final drawers (main component default #29292D) */
+  --c-field: #0E0E0E;           /* Dropdown 34, Drag field 34, Segmented container, Shortcut chip 34 */
+  --c-field-border: #29292D;    /* Dropdown 34 / Drag field 34 stroke, list stroke */
+  --c-chip-border: #1B1B1B;     /* Segmented container / Shortcut chip 34 stroke */
+  --c-field-soft: #17171A;      /* Checkbox box off, disabled fills, Tooltip, typing entry */
+
+  /* text */
+  --c-text: #FFFFFF;
+  --c-text-label: #A6A6A6;      /* field labels, quiet buttons, unselected segments, list rows */
+  --c-text-muted: #8B8B93;      /* disabled text, Focus ranges caption, column titles, hints */
+  --c-text-hover: #D4D4D8;      /* segment hover (design rules) */
+
+  /* buttons */
+  --c-primary: #2F5CB7;
+  --c-primary-hover: #3D6CC9;
+  --c-primary-pressed: #284F9D;
+  --c-primary-shortcut: #9398A8;  /* shortcut text in "Capture camera here" (drawer override; component #E6EBFC) */
+  --c-secondary: #29292D;
+  --c-secondary-hover: #34343A;
+  --c-secondary-pressed: #222226;
+  --c-disabled: #17171A;
+  --c-danger: #E0705F;          /* Toolbar button Tone=Danger */
+  --c-icon-disabled: #5D5D5D;   /* Icon button State=Disabled */
+
+  /* lists */
+  --c-row-hover: #34343A;
+  --c-row-selected: #29292D;     /* menus */
+  --c-list-selected: #1F2027;    /* list/row_selected 2185:11156: the selected row of every list */
+  --c-list-hover: #17171A;       /* a list row under the pointer (quieter than selected) */
+  --c-check-rim: #666972;        /* an unticked checkbox's 1 px rim: 3.5:1 on the card (Dec 18, was three looks) */
+  --c-check-on-rim: #5D5D5D;    /* a ticked checkbox's 1 px rim on its grey fill, as on the replay bar (Dec 18) */
+  --c-key: #E8B44A;              /* a key at the playhead: drawer key diamonds and the timeline's (the app's kGold) */
+  --c-thumb: #26272D;            /* a picture that has not loaded (Library tiles) */
+
+  --c-accent: #2F5CB7;          /* slider fill, typing stroke, info hover, drop line */
+
+  /* radii */
+  --r-control: 4px;
+  --r-list: 6px;
+  --r-tooltip: 7px;
+  --r-float: 10px;              /* floating panel (Status pill top radius, the floating overlay element in Figma) */
+  --r-handle: 31px;
+
+  /* motion (UX4). Things that move in space use springs (js/motion.js). Colour and opacity use these: fast in,
+   * slow out, pressed at once. Never `transition: all`, never ease-in, never a layout property, never a built-in
+   * easing keyword. */
+  --ease-out: cubic-bezier(.16, 1, .3, 1);     /* strong ease-out: hover in, things that appear (Radix Themes) */
+  --ease-soft: cubic-bezier(.2, 0, 0, 1);      /* colour letting go (Material standard) */
+  --t-hover-in: 70ms;                          /* colour reaches the hover state: attached to the pointer (Carbon 70, WinUI 83) */
+  --t-hover-out: 150ms;                        /* and lets go softly (Linear 150; no shipped system holds a hover longer) */
+  --t-reveal-in: 120ms;                        /* section grip and tools appear ... */
+  --t-reveal-delay: 120ms;                     /* ... only if the pointer stays (shipped hover-intent filters start at 100 ms) */
+  --t-reveal-out: 180ms;
+  --t-pop-in: 140ms;                           /* menus, lists, toast: from --pop-scale at their origin (Radix 160, Base UI 100) */
+  --t-pop-out: 90ms;                           /* they leave faster than they arrive */
+  --pop-scale: .97;                            /* never from 0, never from the centre */
+  --t-press-in: 80ms;                          /* a pressed button gives at once ... */
+  --t-press-out: 160ms;                        /* ... and comes back a little slower */
+  --t-press-hold: 100ms;                       /* a very fast click still shows the pressed look this long (the action is never delayed) */
+  --press-scale: .97;                          /* a pressed button gives a little (1 = off) */
+  --press-scale-wide: .985;                    /* the same for full-width buttons */
+  --press-wide-at: 200px;                      /* ... which means wider than this */
+  --press-scale-small: .95;                    /* square icon buttons up to 34 px: about the same give in pixels */
+  --press-scale-check: .9;                     /* the 12 px checkbox box */
+  --t-check: 100ms;                            /* checkbox colour, check mark fading in */
+  --t-check-out: 80ms;                         /* check mark fading out */
+  --check-pop-from: .5;                        /* the check mark pops in from this scale (spring `pop`) */
+  --t-tip-in: 120ms;                           /* tooltip, the first one */
+  --t-tip-out: 80ms;
+  --t-tip-warm: 300ms;                         /* the next tooltip within this time appears at once */
+  --tip-rise: 2px;
+  --t-toast-out: 150ms;
+  --toast-rise: 8px;
+
+  /* sizes */
+  --h-control: 34px;
+  --h-control-sm: 32px;
+}
+/* Reduced motion: nothing moves or scales, colour and opacity changes stay. html.is-reduced-motion is kept in step
+ * with Dolly.motion.reduced (system setting, ?motion=reduced, setReduced) by js/motion.js. */
+@media (prefers-reduced-motion: reduce) {
+  :root { --press-scale: 1; --press-scale-wide: 1; --press-scale-small: 1; --press-scale-check: 1; --pop-scale: 1; --check-pop-from: 1; --tip-rise: 0px; --toast-rise: 0px; }
+}
+:root.is-reduced-motion { --press-scale: 1; --press-scale-wide: 1; --press-scale-small: 1; --press-scale-check: 1; --pop-scale: 1; --check-pop-from: 1; --tip-rise: 0px; --toast-rise: 0px; }
+
+.dk-tnum { font-variant-numeric: tabular-nums; }
+.dk-icon { display: block; flex: none; }
+.dk-spring { flex: 1 1 auto; min-width: 0; }
+
+.dk-btn, .dk-tbtn, .dk-ibtn, .dk-chev, .dk-dd, .dk-seg__item, .dk-disc {
+  -webkit-appearance: none; appearance: none; margin: 0; font-family: var(--font-ui);
+}
+
+/* ---------------------------------------------------------------- hover and press clocks (UX4)
+ * Two clocks per control: colour (--dk-tc, --dk-te) and the press scale (--dk-tp). The base rule holds the way OUT
+ * (slow, soft), the hover rule the way IN (fast), the pressed rule 0 s: the pressed colour is there in the same
+ * frame. The custom properties are not animated; they only pick the timing of the transition that starts.
+ * .is-hover is the same thing as :hover (a hook for tests and films: CSS :hover cannot be triggered by a script).
+ * .is-pressed is set by js/kit.js from pointer-down (pointer only: a key press changes colour but nothing moves). */
+.dk-btn, .dk-tbtn, .dk-ibtn, .dk-chev, .dk-seg__item, .dk-info, .dk-slider__value, .dk-check, .dk-disc {
+  --dk-tc: var(--t-hover-out); --dk-te: var(--ease-soft); --dk-tp: var(--t-press-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-btn:is(:hover, .is-hover):not(:disabled), .dk-tbtn:is(:hover, .is-hover):not(:disabled), .dk-ibtn:is(:hover, .is-hover):not(:disabled),
+  .dk-chev:is(:hover, .is-hover):not(:disabled), .dk-seg__item:is(:hover, .is-hover):not(:disabled), .dk-info:is(:hover, .is-hover),
+  .dk-slider__value:is(:hover, .is-hover) { --dk-tc: var(--t-hover-in); --dk-te: var(--ease-out); }
+}
+.dk-btn:is(:active, .is-pressed):not(:disabled), .dk-tbtn:is(:active, .is-pressed):not(:disabled), .dk-chev:is(:active, .is-pressed):not(:disabled) { --dk-tc: 0s; }
+.dk-btn.is-pressed:not(:disabled), .dk-tbtn.is-pressed:not(:disabled), .dk-ibtn.is-pressed:not(:disabled), .dk-chev.is-pressed:not(:disabled),
+.dk-check.is-pressed:not(.is-disabled) { --dk-tp: var(--t-press-in); }
+
+/* ---------------------------------------------------------------- Overlay / Button */
+.dk-btn {
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 16px;
+  height: 34px; padding: 0 16px; border: 0; border-radius: var(--r-control);
+  background: var(--c-secondary); color: var(--c-text);
+  font: 400 12px/18px var(--font-ui); white-space: nowrap; cursor: pointer; user-select: none; flex: none;
+  transition: background-color var(--dk-tc) var(--dk-te), color var(--dk-tc) var(--dk-te), transform var(--dk-tp) var(--ease-out);
+}
+.dk-btn--32 { height: 32px; padding: 0 12px; }
+.dk-btn--shortcut { justify-content: space-between; }
+.dk-btn--fill { display: flex; width: 100%; flex: 1 1 auto; }
+.dk-btn__main { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.dk-btn__label { overflow: hidden; text-overflow: ellipsis; }
+.dk-btn__shortcut { font-size: 11px; line-height: 13px; color: var(--c-text-label); transition: color var(--dk-tc) var(--dk-te); }
+.dk-btn--primary { background: var(--c-primary); }
+.dk-btn--primary .dk-btn__shortcut { color: var(--c-primary-shortcut); }
+.dk-btn--quiet { background: transparent; padding: 0; color: var(--c-text-label); }
+.dk-btn--field { background: var(--c-field-soft); }
+@media (hover: hover) and (pointer: fine) {
+  .dk-btn--primary:is(:hover, .is-hover):not(:disabled) { background: var(--c-primary-hover); }
+  .dk-btn--secondary:is(:hover, .is-hover):not(:disabled) { background: var(--c-secondary-hover); }
+  .dk-btn--quiet:is(:hover, .is-hover):not(:disabled) { color: var(--c-text); }
+}
+.dk-btn--primary:is(:active, .is-pressed):not(:disabled) { background: var(--c-primary-pressed); }
+.dk-btn--secondary:is(:active, .is-pressed):not(:disabled) { background: var(--c-secondary-pressed); }
+.dk-btn.is-pressed:not(:disabled) { transform: scale(var(--press-scale)); }
+.dk-btn--fill.is-pressed:not(:disabled), .dk-btn.is-pressed.is-wide:not(:disabled) { transform: scale(var(--press-scale-wide)); }
+.dk-btn:disabled { background: var(--c-disabled); color: var(--c-text-muted); cursor: default; }
+.dk-btn--quiet:disabled { background: transparent; }
+.dk-btn:disabled .dk-btn__shortcut { color: var(--c-text-muted); }
+
+/* ---------------------------------------------------------------- Overlay / Toolbar button */
+.dk-tbtn {
+  box-sizing: border-box; display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px;
+  border: 0; border-radius: var(--r-control); background: transparent; color: var(--c-text);
+  font: 500 12px/15px var(--font-ui); white-space: nowrap; cursor: pointer; user-select: none; flex: none;
+  transition: background-color var(--dk-tc) var(--dk-te), color var(--dk-tc) var(--dk-te), transform var(--dk-tp) var(--ease-out);
+}
+.dk-tbtn--quiet { color: var(--c-text-label); padding: 0; }
+.dk-tbtn--muted { color: var(--c-text-muted); }
+.dk-tbtn--danger { color: var(--c-danger); }
+.dk-tbtn--filled { height: 34px; padding: 0 16px; background: var(--c-secondary); font-weight: 400; }
+@media (hover: hover) and (pointer: fine) {
+  .dk-tbtn--quiet:is(:hover, .is-hover):not(:disabled) { color: var(--c-text); }
+  .dk-tbtn--default:is(:hover, .is-hover):not(:disabled), .dk-tbtn--muted:is(:hover, .is-hover):not(:disabled),
+  .dk-tbtn--danger:is(:hover, .is-hover):not(:disabled) { background: var(--c-secondary); }
+  .dk-tbtn--filled:is(:hover, .is-hover):not(:disabled) { background: var(--c-secondary-hover); }
+}
+.dk-tbtn--filled:is(:active, .is-pressed):not(:disabled) { background: var(--c-secondary-pressed); }
+.dk-tbtn.is-pressed:not(:disabled) { transform: scale(var(--press-scale)); }
+.dk-tbtn.is-pressed.is-wide:not(:disabled) { transform: scale(var(--press-scale-wide)); }
+.dk-tbtn:disabled { color: var(--c-icon-disabled); background: transparent; cursor: default; }   /* (as a disabled icon button: muted was the enabled colour of --muted; fixer 12-11) */
+.dk-tbtn--filled:disabled { background: var(--c-disabled); }
+
+/* ---------------------------------------------------------------- Overlay / Icon button */
+.dk-ibtn {
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+  padding: 0; border: 0; border-radius: var(--r-control); background: transparent; color: var(--c-text-label); cursor: pointer; flex: none;
+  transition: color var(--dk-tc) var(--dk-te), transform var(--dk-tp) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-ibtn:is(:hover, .is-hover):not(:disabled) { color: var(--c-text); }
+}
+.dk-ibtn.is-pressed:not(:disabled) { transform: scale(var(--press-scale-small)); }
+.dk-ibtn:disabled { color: var(--c-icon-disabled); cursor: default; }
+
+/* ---------------------------------------------------------------- Overlay / Chevron button */
+.dk-chev {
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
+  padding: 0; border: 0; border-radius: var(--r-control); background: var(--c-secondary); color: var(--c-text); cursor: pointer; flex: none;
+  transition: background-color var(--dk-tc) var(--dk-te), color var(--dk-tc) var(--dk-te), transform var(--dk-tp) var(--ease-out);
+}
+.dk-chev--32 { width: 32px; height: 32px; }
+.dk-chev--field { background: var(--c-field-soft); }
+@media (hover: hover) and (pointer: fine) {
+  .dk-chev:is(:hover, .is-hover):not(:disabled) { background: var(--c-secondary-hover); }
+}
+.dk-chev:is(:active, .is-pressed):not(:disabled) { background: var(--c-secondary-pressed); }
+.dk-chev.is-pressed:not(:disabled) { transform: scale(var(--press-scale-small)); }
+.dk-chev:disabled { background: var(--c-disabled); color: var(--c-text-muted); cursor: default; }
+
+/* ---------------------------------------------------------------- Overlay / Shortcut chip */
+.dk-chip {
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; height: 34px; min-width: 34px;
+  padding: 3px 8px; background: var(--c-field); border: 1px solid var(--c-chip-border); border-radius: var(--r-control);
+  color: var(--c-text-label); font: 500 11px/14px var(--font-ui); white-space: nowrap; flex: none;
+}
+.dk-chip--32 { height: 32px; min-width: 32px; background: transparent; border-color: var(--c-field-border); }
+
+/* ---------------------------------------------------------------- Overlay / Dropdown (Size 34)
+ * No hover or pressed state in the design, so none here: the answer to a press is the list, which opens on
+ * pointer-down (js/kit.js). */
+.dk-dd {
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: space-between; gap: 10px;
+  height: 34px; padding: 0 12px; background: var(--c-field); border: 1px solid var(--c-field-border); border-radius: var(--r-control);
+  color: var(--c-text); font: 500 12px/18px var(--font-ui); text-align: left; cursor: pointer; flex: none; min-width: 0; max-width: 100%;
+}
+.dk-dd--32 { height: 32px; background: var(--c-field-soft); border-color: transparent; }
+.dk-dd--32 .dk-dd__value { color: var(--c-text-label); }
+.dk-dd__main { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.dk-dd__lead { display: inline-flex; flex: none; }
+.dk-dd__icon { display: block; width: 20px; height: 20px; object-fit: cover; }
+.dk-dd__value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-dd__chev { display: inline-flex; flex: none; color: var(--c-text-label); }
+.dk-dd:disabled { opacity: .5; cursor: default; }
+.dk-dd:disabled .dk-dd__value { color: var(--c-text-label); }
+
+/* ---------------------------------------------------------------- list / menu (Dropdown State=Open > List, Dropdown list row)
+ * Enter (pointer only; a list opened from the keyboard is simply there): from opacity 0 and --pop-scale, growing
+ * out of the edge that touches its field, or out of the pointer for a context menu (transform-origin is set per
+ * list in js/kit.js). Leave: opacity only, faster, and the list takes no clicks while it fades. The row highlight
+ * has no transition: it follows the pointer and the arrow keys at once. */
+.dk-layer { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+.dk-layer--menu { z-index: 50; }
+.dk-layer--tooltip { z-index: 70; }
+.dk-layer--toast { z-index: 80; }
+/* Kara 12-18 (motion everywhere): a page that takes the place of another (Rig Pose / Clips / Cloth, Library
+ * sources, a hero's sounds) fades in while the card's height goes to its new size; the old one is gone at once,
+ * so the switch answers on the click. Opacity only: nothing moves under the pointer. */
+@keyframes dk-enter { from { opacity: 0; } }
+.dk-enter { animation: dk-enter var(--t-reveal-out) var(--ease-out); }
+:root.is-reduced-motion .dk-enter { animation: none; }
+@media (prefers-reduced-motion: reduce) { .dk-enter { animation: none; } }
+.dk-menu {
+  position: fixed; box-sizing: border-box; padding: 4px; background: var(--c-card); border: 1px solid var(--c-field-border);
+  border-radius: var(--r-list); pointer-events: auto; max-height: 320px; overflow-y: auto; outline: none;
+  scrollbar-width: thin; scrollbar-color: var(--c-secondary) transparent;
+  transition: opacity var(--t-pop-in) var(--ease-out), transform var(--t-pop-in) var(--ease-out);
+}
+.dk-menu.is-entering { opacity: 0; transform: scale(var(--pop-scale)); transition: none; }
+.dk-menu.is-leaving { opacity: 0; pointer-events: none; transition: opacity var(--t-pop-out) var(--ease-soft), transform var(--t-pop-out) var(--ease-soft); }
+.dk-menu__row {
+  box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border-radius: var(--r-control);
+  color: var(--c-text-label); font: 400 12px/18px var(--font-ui); white-space: nowrap; cursor: pointer; user-select: none;
+}
+.dk-menu__row.is-selected { background: var(--c-row-selected); color: var(--c-text); }
+.dk-menu__row.is-active { background: var(--c-row-hover); color: var(--c-text); }
+.dk-menu__row.is-disabled { background: transparent; color: var(--c-text-muted); cursor: default; }
+.dk-menu__label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dk-menu__icon { display: block; width: 20px; height: 20px; object-fit: cover; flex: none; }
+/* 16 px leading glyph (kit icon) or its empty slot; a checkbox row centres its 12 px box in the same slot */
+.dk-menu__glyph { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: none; }
+.dk-menu__row.is-disabled .dk-menu__glyph { color: var(--c-icon-disabled); }
+/* separator: the list stroke colour, edge to edge */
+.dk-menu__sep { height: 1px; margin: 4px -4px; background: var(--c-field-border); }
+.dk-menu__sub { display: inline-flex; margin-left: 8px; color: var(--c-text-label); flex: none; }
+
+/* ---------------------------------------------------------------- segmented (container + Overlay / Segment)
+ * At rest the selected segment paints its own fill, exactly as in Figma. While the selection travels, one element
+ * (.dk-seg__thumb) carries the fill from the old segment to the new one on the `thumb` spring and the labels ride
+ * to their new places on the same spring (the selected segment is 26 px wider, so every label shifts a little). */
+.dk-seg {
+  position: relative; box-sizing: border-box; display: flex; align-items: center; gap: 2px; height: 34px; padding: 2px; width: 100%;
+  background: var(--c-field); border: 1px solid var(--c-chip-border); border-radius: var(--r-list);
+}
+.dk-seg__item {
+  box-sizing: border-box; flex: 1 1 0; min-width: 0; height: 28px; padding: 0; border: 0; border-radius: var(--r-control);
+  background: transparent; color: var(--c-text-label); font: 400 12px/18px var(--font-ui); white-space: nowrap; cursor: pointer;
+  transition: color var(--dk-tc) var(--dk-te);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-seg__item:is(:hover, .is-hover):not(:disabled) { color: var(--c-text-hover); }
+}
+.dk-seg__item.is-selected, .dk-seg__item.is-selected:is(:hover, .is-hover) {
+  background: var(--c-secondary); color: var(--c-text); padding: 0 13px; --dk-tc: var(--t-hover-in); --dk-te: var(--ease-out);
+}
+.dk-seg__thumb {
+  display: none; position: absolute; z-index: -1; left: 0; top: 2px; height: 28px; border-radius: var(--r-control);
+  background: var(--c-secondary); pointer-events: none;
+}
+.dk-seg.is-gliding { isolation: isolate; }
+.dk-seg.is-gliding .dk-seg__thumb { display: block; will-change: transform; }
+.dk-seg.is-gliding .dk-seg__item.is-selected { background: transparent; }
+.dk-seg.is-disabled { opacity: .5; }
+.dk-seg__item:disabled { cursor: default; }
+
+/* ---------------------------------------------------------------- Overlay / Checkbox
+ * Box colour over --t-check; the check mark fades in with it (and pops on the `pop` spring after a click, js/kit.js)
+ * and fades out a little faster; the box gives while the pointer is held on the checkbox. */
+.dk-check {
+  display: inline-flex; align-items: center; gap: 8px; height: 18px; color: var(--c-text); font: 400 12px/18px var(--font-ui);
+  cursor: pointer; user-select: none; outline: none; white-space: nowrap;
+}
+.dk-check__box {
+  box-sizing: border-box; display: inline-flex; width: 12px; height: 12px; flex: none; border-radius: var(--r-control);
+  background: var(--c-field-soft); box-shadow: inset 0 0 0 1px var(--c-check-rim); color: var(--c-text);
+  transition: background-color var(--t-check) var(--ease-out), box-shadow var(--t-check) var(--ease-out), transform var(--dk-tp, var(--t-press-out)) var(--ease-out);
+}
+.dk-check__box .dk-icon { opacity: 0; transition: opacity var(--t-check-out) var(--ease-soft); }
+/* Ticked = grey like the replay bar's checkbox (Kara 12-18 "Grey, like the bar"): blue stays for the primary button,
+   the playhead and sliders. */
+.dk-check__box.is-on { background: var(--c-secondary); box-shadow: inset 0 0 0 1px var(--c-check-on-rim); }
+.dk-check__box.is-on .dk-icon { opacity: 1; transition: opacity var(--t-check) var(--ease-out); }
+.dk-check.is-pressed:not(.is-disabled) .dk-check__box { transform: scale(var(--press-scale-check)); }
+.dk-check.is-disabled { opacity: .5; cursor: default; }
+.dk-check.is-disabled:not(.is-checked) .dk-check__box { box-shadow: inset 0 0 0 1px var(--c-field-border); }
+.dk-checkrow { display: inline-flex; align-items: center; gap: 8px; }
+
+/* ---------------------------------------------------------------- Overlay / Info icon, Tooltip, toast
+ * Tooltip: the first one fades in from --pop-scale, 2 px nearer to its control (it grows out of the control);
+ * js/kit.js sets --dk-dir (-1 under the control, 1 above it) and the transform-origin. While tooltips are "warm"
+ * the next one is simply there. It leaves by fading. Keyboard focus shows it at once. */
+.dk-info { display: inline-flex; width: 13px; height: 13px; flex: none; color: var(--c-text-muted); cursor: help; outline: none; transition: color var(--dk-tc) var(--dk-te); }
+@media (hover: hover) and (pointer: fine) {
+  .dk-info:is(:hover, .is-hover) { color: var(--c-text); }   /* Kara 12-12: blue only for the primary button and the playhead */
+}
+.dk-info:focus-visible { color: var(--c-text); --dk-tc: 0s; }
+.dk-tip {
+  position: fixed; box-sizing: border-box; max-width: 320px; padding: 6px 10px; background: var(--c-field-soft); border-radius: var(--r-tooltip);
+  color: var(--c-text); font: 400 12px/16px var(--font-ui); pointer-events: none; white-space: pre-line;   /* a newline starts a line (status pill tooltip) */
+  transition: opacity var(--t-tip-in) var(--ease-out), transform var(--t-tip-in) var(--ease-out);
+}
+.dk-tip.is-entering { opacity: 0; transform: translateY(calc(var(--tip-rise) * var(--dk-dir, -1))) scale(var(--pop-scale)); transition: none; }
+.dk-tip.is-leaving { opacity: 0; transition: opacity var(--t-tip-out) var(--ease-soft), transform var(--t-tip-out) var(--ease-soft); }
+/* Toast: centred by js/kit.js on a whole pixel (left), so the transform is free for the rise and the text is sharp.
+ * In: rises --toast-rise and fades in. Out: fades only; the transform goes back after the fade (0 s, delayed). */
+.dk-toast {
+  position: fixed; left: 0; bottom: 40px; box-sizing: border-box; padding: 6px 10px;
+  background: var(--c-field-soft); border: 1px solid var(--c-field-border); border-radius: var(--r-tooltip);
+  color: var(--c-text); font: 400 12px/16px var(--font-ui); white-space: nowrap; pointer-events: none;
+  opacity: 0; transform: translateY(var(--toast-rise));
+  transition: opacity var(--t-toast-out) var(--ease-soft), transform 0s var(--ease-soft) var(--t-toast-out);
+}
+.dk-toast.is-on { opacity: 1; transform: none; transition: opacity var(--t-pop-in) var(--ease-out), transform var(--t-pop-in) var(--ease-out); }
+
+/* ---------------------------------------------------------------- Overlay / Slider line + stacked slider
+ * Dragging and keys: the thumb is under the hand, no easing at all. A value set by something else (Reset, Snap,
+ * setValue) lands at once in the layout and the thumb and the fill glide there on the `value` spring by transform
+ * (.is-gliding, only while they move: the fill is then drawn as a fixed round cap plus a body that scales, so the
+ * cap keeps its shape). */
+.dk-slider { position: relative; display: flex; align-items: center; width: 100%; height: 18px; font: 400 12px/18px var(--font-ui); }
+.dk-slider__label { flex: none; box-sizing: border-box; padding-right: 8px; color: var(--c-text-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-slider__track { position: relative; flex: none; height: 12px; cursor: pointer; outline: none; touch-action: none; }
+.dk-slider__track::before { content: ''; position: absolute; left: 0; right: 0; top: 4px; height: 4px; border-radius: 2px; background: var(--c-secondary); }
+.dk-slider__fill { position: absolute; left: 0; top: 4px; height: 4px; border-radius: 2px 0 0 2px; background: var(--c-accent); }
+.dk-slider__thumb { position: absolute; top: 0; width: 12px; height: 12px; border-radius: 50%; background: var(--c-text); }
+.dk-slider.is-gliding .dk-slider__thumb { will-change: transform; }
+.dk-slider.is-gliding .dk-slider__fill { background: transparent; }
+.dk-slider.is-gliding .dk-slider__fill::before { content: ''; position: absolute; left: 0; top: 0; width: 3px; height: 100%; border-radius: 2px 0 0 2px; background: var(--c-accent); }
+.dk-slider.is-gliding .dk-slider__fill::after {
+  content: ''; position: absolute; left: 2px; right: 0; top: 0; height: 100%; background: var(--c-accent);
+  transform-origin: 0 50%; transform: scaleX(var(--dk-fill, 1));
+}
+.dk-slider__value { position: relative; z-index: 0; margin-left: auto; color: var(--c-text); white-space: nowrap; text-align: right; cursor: text; }
+.dk-slider__value::before {
+  content: ''; position: absolute; z-index: -1; left: -5px; right: -5px; top: -1px; bottom: -1px; border-radius: var(--r-control); background: var(--c-secondary); opacity: 0;
+  transition: opacity var(--dk-tc) var(--dk-te);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-slider__value:is(:hover, .is-hover)::before { opacity: 1; }
+}
+.dk-slider--stacked { flex-direction: column; align-items: stretch; height: auto; gap: 15px; }
+.dk-slider__head { position: relative; display: flex; align-items: center; justify-content: space-between; height: 18px; }
+.dk-slider--stacked .dk-slider__label { padding-right: 0; }
+.dk-slider--stacked .dk-slider__track { width: 100%; }
+.dk-slider.is-disabled .dk-slider__label, .dk-slider.is-disabled .dk-slider__value { color: var(--c-text-muted); }
+.dk-slider.is-disabled .dk-slider__track { opacity: .5; cursor: default; }
+.dk-slider.is-disabled .dk-slider__value { cursor: default; }
+.dk-slider.is-disabled .dk-slider__value::before { display: none; }
+.dk-slider.is-typing:not(.dk-slider--stacked) .dk-slider__track,
+.dk-slider.is-typing .dk-slider__value { visibility: hidden; }
+.dk-entry {
+  position: absolute; top: -3px; right: 0; box-sizing: border-box; height: 24px; margin: 0; padding: 0 0 0 8px;
+  background: var(--c-field-soft); border: 1px solid var(--c-accent); border-radius: var(--r-control);
+  color: var(--c-text); font: 500 12px/18px var(--font-ui); outline: none; min-width: 0;
+}
+.dk-entry--stacked { left: auto; width: 96px; }
+.dk-entry::selection, .dk-num__input::selection { background: var(--c-accent); color: var(--c-text); }
+
+/* ---------------------------------------------------------------- Overlay / Drag field (Size 34): no animation, it is being dragged */
+.dk-num {
+  position: relative; box-sizing: border-box; display: inline-flex; align-items: center; height: 34px; padding: 0 12px;
+  background: var(--c-field); border: 1px solid var(--c-field-border); border-radius: var(--r-control);
+  color: var(--c-text-label); font: 500 12px/18px var(--font-ui); white-space: nowrap; overflow: hidden;
+  cursor: ew-resize; outline: none; flex: none; touch-action: none; user-select: none;
+}
+.dk-num.is-typing { border-color: var(--c-accent); cursor: text; }
+.dk-num.is-typing .dk-num__text { visibility: hidden; }
+.dk-num__input {
+  position: absolute; left: 0; top: 0; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 0 0 0 12px;
+  border: 0; background: transparent; color: var(--c-text); font: inherit; outline: none;
+}
+.dk-num.is-disabled { opacity: .5; cursor: default; }
+
+/* ---------------------------------------------------------------- Overlay / Disclosure row (Weight = Body)
+ * The chevron turns and the content height opens on the `expand` / `collapse` springs (js/kit.js); .is-animating
+ * is on the clip only while it moves. The label colour follows the hover clock. */
+.dk-disc {
+  display: flex; align-items: center; width: 100%; height: 18px; padding: 0; border: 0; background: transparent;
+  color: var(--c-text-label); font: 400 12px/18px var(--font-ui); text-align: left; cursor: pointer;
+}
+/* Weight = Body (Figma Drawer / Disclosure row 2498:133, Kara 12-18 "here": Scene's Transform and layers): an 8 px chevron,
+ * 6 px, the name (12 px), the summary (11 px muted) at the row's end, no box.
+ * Kara 12-18 "i didnt mean that you should make every dropdown like title dropdown, redo the smaller ones": only Weight =
+ * Section (a title row) has the box below. */
+.dk-disc__chev { display: inline-flex; width: 8px; height: 8px; margin-right: 6px; flex: none; color: var(--c-text-label); }
+.dk-disc__label { white-space: nowrap; transition: color var(--dk-tc) var(--dk-te); }
+.dk-disc.is-open { --dk-tc: var(--t-hover-in); --dk-te: var(--ease-out); }
+.dk-disc.is-open .dk-disc__label { color: var(--c-text); }
+.dk-disc__summary { margin-left: auto; font-size: 11px; line-height: 18px; color: var(--c-text-muted); white-space: nowrap; }
+/* Weight = Section: the chevron sits in the section title row's 24 px box (css/overlay.css .dl-tool) at the row's end, with
+ * the same manners: closed, it is always there (as on a collapsed section); open, it comes when the pointer stays on the row
+ * (--t-reveal-delay, then --t-reveal-in) and leaves over --t-reveal-out. Focus shows it at once. */
+.dk-disc--section .dk-disc__label { flex: 1 1 auto; min-width: 0; }
+.dk-disc--section .dk-disc__summary { flex: none; margin-left: 8px; }
+.dk-disc--section .dk-disc__chev { width: auto; height: auto; margin: 0; color: inherit; }
+.dk-disc__box {
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 24px; height: 24px; margin: -3px 0 -3px 8px; border-radius: var(--r-control);
+  background: var(--c-secondary); color: var(--c-text);
+  --dk-ot: var(--t-reveal-out); --dk-oe: var(--ease-soft); --dk-od: 0ms; --dk-bt: var(--t-hover-out); --dk-be: var(--ease-soft);
+  opacity: 0; transition: opacity var(--dk-ot) var(--dk-oe) var(--dk-od), background-color var(--dk-bt) var(--dk-be);
+}
+.dk-disc:not(.is-open) .dk-disc__box { opacity: 1; transition-duration: 0s, var(--dk-bt); transition-delay: 0s; }
+@media (hover: hover) and (pointer: fine) {
+  .dk-disc:hover .dk-disc__box { opacity: 1; background: var(--c-secondary-hover); --dk-ot: var(--t-reveal-in); --dk-oe: var(--ease-out); --dk-od: var(--t-reveal-delay); --dk-bt: var(--t-hover-in); --dk-be: var(--ease-out); }
+}
+.dk-disc:active .dk-disc__box { background: var(--c-secondary-pressed); --dk-bt: 0ms; }
+.dk-disc:focus-visible .dk-disc__box { opacity: 1; transition-duration: 0s, var(--dk-bt); transition-delay: 0s; }
+@media (hover: none) { .dk-disc__box { opacity: 1; } }
+.dk-disc__clip.is-animating { overflow: hidden; }
+
+/* ---------------------------------------------------------------- divider, labels, layout helpers */
+.dk-divider { flex: none; width: 100%; height: 1px; background: var(--c-divider); }
+.dk-label { font: 400 12px/18px var(--font-ui); color: var(--c-text-label); white-space: nowrap; }
+.dk-label--medium { font-weight: 500; }
+.dk-label--muted { color: var(--c-text-muted); }
+.dk-label--text { color: var(--c-text); }
+.dk-row { display: flex; align-items: center; min-width: 0; }
+.dk-stack { display: flex; flex-direction: column; min-width: 0; }
+.dk-field { display: inline-flex; align-items: center; min-width: 0; }
+.dk-stepper { display: inline-flex; align-items: center; gap: 8px; }
+.dk-stepper__chevs { display: inline-flex; gap: 8px; }
+.dk-pager { display: inline-flex; align-items: center; gap: 10px; color: var(--c-text); font: 400 12px/18px var(--font-ui); white-space: nowrap; }
+
+/* ---------------------------------------------------------------- tabs (kit.tabs: Library sources, Rig pages) */
+.dk-tabs { position: relative; display: flex; gap: 20px; border-bottom: 1px solid var(--c-field-border); }
+.dk-tab { -webkit-appearance: none; appearance: none; position: relative; height: 26px; margin: 0; padding: 0 0 10px; border: 0; background: transparent;
+  color: var(--c-text-label); font: 400 12px/16px var(--font-ui); cursor: pointer; outline: none; transition: color var(--t-hover-out) var(--ease-soft); }
+@media (hover: hover) and (pointer: fine) { .dk-tab:hover { color: var(--c-text-hover); transition: color var(--t-hover-in) var(--ease-out); } }
+.dk-tab.is-selected { color: var(--c-text); }
+.dk-tab.is-selected::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--c-text); }
+.dk-tab:focus-visible { outline: 1px solid var(--c-accent); outline-offset: 2px; border-radius: 2px; }
+.dk-tabs__bar { display: none; position: absolute; left: 0; bottom: 0; width: 100px; height: 2px; background: var(--c-text); transform-origin: 0 0; pointer-events: none; }
+.dk-tabs.is-gliding .dk-tabs__bar { display: block; will-change: transform; }
+.dk-tabs.is-gliding .dk-tab.is-selected::after { display: none; }
+
+/* ---------------------------------------------------------------- Overlay / Section title */
+.dk-stitle { display: flex; align-items: center; gap: 6px; width: 100%; height: 18px; }
+.dk-stitle__title {
+  font-family: var(--font-title); font-size: 18px; line-height: 18px; font-weight: 600; font-synthesis: none;
+  color: var(--c-text); white-space: nowrap;
+}
+.dk-stitle__spring { flex: 1 1 auto; min-width: 0; }
+
+/* ---------------------------------------------------------------- keyboard focus (no Figma state; accent ring, keyboard only).
+ * Focus rings appear and disappear at once: outline is in no transition list. */
+.dk-btn:focus-visible, .dk-tbtn:focus-visible, .dk-ibtn:focus-visible, .dk-chev:focus-visible, .dk-dd:focus-visible,
+.dk-seg__item:focus-visible, .dk-check:focus-visible, .dk-slider__track:focus-visible, .dk-num:focus-visible, .dk-disc:focus-visible {
+  outline: 1px solid var(--c-accent); outline-offset: 2px;
+}
+.dk-btn:focus:not(:focus-visible), .dk-dd:focus:not(:focus-visible) { outline: none; }
+
+/* ---------------------------------------------------------------- data colours (OVERLAY-SPEC Part 2.5)
+ * Marks, temperatures and the halo keep the app's values: they are data, not chrome. */
+:root {
+  --c-mark-gold: #E8C879; --c-mark-kill: #65B5FF; --c-mark-death: #FF727A; --c-mark-x: #50AAFF; --c-mark-y: #A9C3A4;
+  --c-mark-cam: #9CAEB8; --c-temp-3200: #FFD9A6; --c-temp-5600: #F4F7FF; --c-temp-8000: #9EC8FF; --c-temp-2200: #FF9F4A;
+  --c-halo: #080A0C;
+}
+
+/* ---------------------------------------------------------------- colour swatch, temperature dots, HSV popup (js/kit-color.js)
+ * Colour field [F] Foundation 2984:7064 (Kara 12-18 "its not according design": the old filled swatch is gone): a 34 px field
+ *   (--c-field, 1 px --c-field-border, radius 6, padding 0 12 0 10, gap 8) with a 16 px chip (radius 3, a 25 % white
+ *   inner rim) and the hex without # in Inter 12 white. The same field for a light's colour, fog colour and sky tint.
+ * Dots [F] 813:273: 16 px buttons 12 apart, a 10 px dot; the matching one has a 1 px white ring (no blue: Kara's 12-12
+ *   rule keeps blue for the primary button and the playhead).
+ * HSV [F] 813:294 / 2099:8376: 262 x 300, --c-field-soft (app #131418, O14), 1 px --c-field-border, radius 6, padding 10. */
+.dk-swatch {
+  -webkit-appearance: none; appearance: none; margin: 0; box-sizing: border-box; display: inline-flex; align-items: center; gap: 8px;
+  height: 34px; padding: 0 12px 0 10px; background: var(--c-field); border: 1px solid var(--c-field-border); border-radius: var(--r-list);
+  color: var(--c-text); font: 400 12px/18px var(--font-ui); font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; flex: none; outline: none;
+}
+.dk-swatch:focus-visible { outline: 1px solid var(--c-accent); outline-offset: 2px; }
+.dk-swatch__chip { width: 16px; height: 16px; flex: none; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25); }
+.dk-swatch:disabled { cursor: default; opacity: .5; }
+.dk-temps { display: flex; align-items: center; gap: 12px; }
+.dk-temp {
+  position: relative; box-sizing: border-box; width: 16px; height: 16px; padding: 0; border: 1px solid transparent; border-radius: 50%;
+  background: transparent; cursor: pointer; flex: none; display: flex; align-items: center; justify-content: center;
+}
+.dk-temp.is-selected { border-color: var(--c-text); }
+.dk-temp__dot { display: block; width: 10px; height: 10px; border-radius: 50%; }
+.dk-hsv {
+  position: fixed; box-sizing: content-box; width: 242px; padding: 10px; display: flex; flex-direction: column; gap: 6px;
+  background: var(--c-field-soft); border: 1px solid var(--c-field-border); border-radius: var(--r-list); pointer-events: auto;
+  transition: opacity var(--t-pop-in) var(--ease-out), transform var(--t-pop-in) var(--ease-out);
+}
+.dk-hsv.is-entering { opacity: 0; transform: scale(var(--pop-scale)); transition: none; }
+.dk-hsv.is-leaving { opacity: 0; pointer-events: none; transition: opacity var(--t-pop-out) var(--ease-soft); }
+.dk-hsv__top { display: flex; gap: 8px; height: 218px; }
+.dk-hsv__sv { position: relative; width: 210px; height: 100%; border-radius: 2px; cursor: crosshair; touch-action: none; }
+.dk-hsv__svw, .dk-hsv__svb { position: absolute; inset: 0; border-radius: 2px; pointer-events: none; }
+.dk-hsv__svw { background: linear-gradient(to right, #FFFFFF, rgba(255, 255, 255, 0)); }
+.dk-hsv__svb { background: linear-gradient(to top, #000000, rgba(0, 0, 0, 0)); }
+.dk-hsv__knob {
+  position: absolute; box-sizing: border-box; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #FFFFFF; border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); pointer-events: none;
+}
+.dk-hsv__hue {
+  position: relative; width: 24px; height: 100%; border-radius: 2px; cursor: ns-resize; touch-action: none;
+  background: linear-gradient(to bottom, #FF0000 0%, #FFFF00 16.67%, #00FF00 33.33%, #00FFFF 50%, #0000FF 66.67%, #FF00FF 83.33%, #FF0000 100%);
+}
+.dk-hsv__hueknob { position: absolute; left: -2px; right: -2px; height: 4px; margin-top: -2px; border-radius: 1px; background: #FFFFFF; box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); pointer-events: none; }
+.dk-hsv__hex {
+  box-sizing: border-box; width: 242px; height: 24px; padding: 0 8px; border: 1px solid var(--c-field-border); border-radius: var(--r-control);
+  background: var(--c-field); color: var(--c-text); font: 400 12px/18px var(--font-ui); outline: none;
+}
+.dk-hsv__hex:focus { border-color: var(--c-accent); }
+.dk-hsv__presets { display: flex; gap: 6px; }
+.dk-hsv__preset {
+  box-sizing: border-box; width: 56px; height: 26px; padding: 0; border: 0; border-radius: var(--r-control);
+  background: var(--c-secondary); color: var(--c-text-label); font: 400 12px/18px var(--font-ui); cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) { .dk-hsv__preset:hover { background: var(--c-secondary-hover); color: var(--c-text); } }
+
+/* ---------------------------------------------------------------- lists (Dec 18, one look for every list)
+ * A row: 8 px each side, 8 px between its parts, a 1 px line under it, #1F2027 when selected, #17171A under the
+ * pointer. 34 high with one line, 40 with a portrait, 48 with two lines. A list with a fixed height sits in a well
+ * (the field fill and rim) with a thin 2 px scroll thumb. Scene, Library, FX and Rig clips use these.
+ *   <div class="dk-well"> <div class="dk-lrow [dk-lrow--portrait | dk-lrow--two] [is-selected]"> */
+.dk-well {
+  box-sizing: border-box; overflow-x: hidden; overflow-y: auto;
+  background: var(--c-field); border: 1px solid var(--c-field-border); border-radius: var(--r-control);
+}
+.dk-well::-webkit-scrollbar { width: 10px; background: transparent; }
+.dk-well::-webkit-scrollbar-thumb { background: var(--c-field-border); background-clip: content-box; border: 0 solid transparent; border-width: 3px 4px; }
+.dk-lrow {
+  box-sizing: border-box; display: flex; align-items: center; gap: 8px; flex: none; min-height: 34px; padding: 0 8px;
+  border-bottom: 1px solid var(--c-field-border); color: var(--c-text-label); cursor: pointer; outline: none;
+  transition: background-color var(--t-hover-out) var(--ease-soft), color var(--t-hover-out) var(--ease-soft);
+}
+.dk-lrow--portrait { min-height: 40px; }
+.dk-lrow--two { min-height: 48px; }
+.dk-lrow[hidden] { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .dk-lrow:not(.is-selected):hover { background: var(--c-list-hover); color: var(--c-text); transition: background-color var(--t-hover-in) var(--ease-out), color var(--t-hover-in) var(--ease-out); }
+}
+.dk-lrow.is-selected { background: var(--c-list-selected); color: var(--c-text); }
+.dk-lrow:focus-visible { box-shadow: inset 0 0 0 1px var(--c-accent); }
+
+/* ---------------------------------------------------------------- joined field: [ value | < > ] in one box, the
+ * Replay bar's player and camera pickers (Kara 12-18 "Bar is the standard"): Camera Step and View, Weather Preset,
+ * Bone Target, the Campaths pager. 34 high, the field fill and rim, a full-height divider in the rim colour, then the
+ * two 28 x 28 arrows side by side, 2 px from the divider and from the rim. */
+.dk-joined {
+  box-sizing: border-box; display: inline-flex; align-items: stretch; height: 34px; min-width: 0; max-width: 100%; flex: none;
+  background: var(--c-field); border: 1px solid var(--c-field-border); border-radius: var(--r-control);
+}
+.dk-joined--fill { display: flex; flex: 1 1 auto; }
+.dk-joined__main { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
+.dk-joined__text { padding: 0 12px; color: var(--c-text); font: 500 12px/18px var(--font-ui); white-space: nowrap; }
+.dk-joined__text b { font-weight: 400; color: var(--c-text-label); }
+.dk-joined .dk-dd { height: 32px; flex: 1 1 auto; border: 0; background: transparent; }
+/* A picker that leads with a picture (Bone Target's hero) starts it 8 px in, like the replay bar's hero picker:
+   the bar is the standard for steppers (Kara 12-18). Text-only pickers keep 12. */
+.dk-joined .dk-dd:has(.dk-dd__lead img) { padding-left: 8px; }
+.dk-joined { align-items: center; padding: 0 2px 0 0; }
+.dk-joined__vr { flex: none; align-self: stretch; width: 1px; margin-right: 2px; background: var(--c-field-border); }
+.dk-joined > .dk-chev { flex: none; }
+.dk-joined .dk-chev { width: 28px; height: 28px; background: transparent; color: var(--c-text-label); }
+@media (hover: hover) and (pointer: fine) { .dk-joined .dk-chev:is(:hover, .is-hover):not(:disabled) { background: var(--c-secondary); color: var(--c-text); } }
+.dk-joined .dk-chev:disabled { background: transparent; color: var(--c-icon-disabled); }

@@ -7,7 +7,7 @@ from tkinter import simpledialog, ttk
 from .. import ui_theme
 from . import fonts
 from .chrome import style_title_bar
-from .question_dialog import restoring_grab
+from .question_dialog import SIDE, body_padding, restoring_grab
 from .scale import ui_scale, px
 
 
@@ -23,7 +23,7 @@ class _TextDialog(simpledialog.Dialog):
         self.configure(bg=ui_theme.TOKENS["bg"])
         master.configure(bg=ui_theme.TOKENS["bg"])
         style_title_bar(self)
-        content = ttk.Frame(master, padding=dp((19, 17, 19, 19)))
+        content = ttk.Frame(master, padding=body_padding(dp, 17, 19))
         content.grid(row=0, column=0, sticky="nsew")
         content.columnconfigure(0, minsize=dp(330), weight=1)
         tk.Label(content, text=self.title(), bg=ui_theme.TOKENS["bg"], fg=ui_theme.TOKENS["text"],
@@ -41,7 +41,7 @@ class _TextDialog(simpledialog.Dialog):
     def buttonbox(self):
         scale = ui_scale(self)
         dp = lambda value: px(scale, value)  # noqa: E731
-        actions = ttk.Frame(self, padding=dp((24, 0, 24, 20)))
+        actions = ttk.Frame(self, padding=(dp(SIDE), 0, dp(SIDE), dp(20)))
         actions.pack(fill="x")
         ttk.Button(actions, text="OK", style="Primary.TButton", command=self.ok).pack(side="right")
         ttk.Button(actions, text="Cancel", command=self.cancel).pack(side="right", padx=dp((0, 10)))

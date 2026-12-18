@@ -10,6 +10,30 @@ from . import fonts
 from .chrome import style_title_bar
 from .scale import px, ui_scale
 
+# Side padding of every Dolly prompt, in design px: the window edge to the status icon on the left
+# and to the text and the last button on the right, the same on both sides (the icon is content,
+# not padding). simpledialog.Dialog packs body() with padx=5 raw px and the button row straight into
+# the window, so the body's own side padding is that much smaller.
+SIDE = 24
+BODY_PADX = 5
+ICON = 22
+ICON_GAP = 14
+
+
+def body_padding(dp, top, bottom):
+    """``ttk.Frame`` padding inside body() that puts its content :data:`SIDE` from both window edges."""
+    side = max(0, dp(SIDE) - BODY_PADX)
+    return (side, dp(top), side, dp(bottom))
+
+
+def first_line_inset(label, line_font, height):
+    """Top offset that centres an item ``height`` px tall on the first text line of ``label``.
+
+    A wrapped title keeps its icon on the first line, not the middle of the block.
+    """
+    inset = sum(label.winfo_pixels(label.cget(option)) for option in ("borderwidth", "highlightthickness", "pady"))
+    return max(0, inset + (line_font.metrics("linespace") - height + 1) // 2)
+
 
 class _QuestionDialog(simpledialog.Dialog):
     def __init__(self, parent, title, message, *, cancel, kind="question", labels=("Yes", "No")):
@@ -25,13 +49,19 @@ class _QuestionDialog(simpledialog.Dialog):
         self.configure(bg=bg)
         master.configure(bg=bg)
         style_title_bar(self)
-        content = ttk.Frame(master, padding=dp((19, 17, 41, 19)))
+        content = ttk.Frame(master, padding=body_padding(dp, 17, 19))
         content.grid(row=0, column=0, sticky="nsew")
         text_width = 438 if (self.title() == "Native DOF support" or len(self.labels) >= 3) else 318
         content.columnconfigure(1, minsize=dp(text_width), weight=1)
-        icon = tk.Canvas(content, width=dp(22), height=dp(22), bg=bg,
+        title_font = fonts.font(self, "page_title")
+        title = tk.Label(content, text=self.title(), bg=bg, fg=ui_theme.TOKENS["text"],
+                         font=title_font, anchor="w", justify="left", wraplength=dp(text_width))
+        title.grid(row=0, column=1, sticky="ew", pady=dp((0, 15)))
+        icon = tk.Canvas(content, width=dp(ICON), height=dp(ICON), bg=bg,
                          highlightthickness=0, borderwidth=0, takefocus=0)
-        icon.grid(row=0, column=0, sticky="nw", padx=dp((0, 14)))
+        # Centred on the title's first line (it used to hang at the row's top, above the words).
+        icon.grid(row=0, column=0, sticky="nw", padx=dp((0, ICON_GAP)),
+                  pady=(first_line_inset(title, title_font, dp(ICON)), 0))
         ink = ui_theme.TOKENS["warn"] if self.kind == "warning" else ui_theme.TOKENS["accent"]
         if self.kind == "warning":
             icon.create_polygon(dp(11), dp(1), dp(21), dp(19), dp(1), dp(19),
@@ -40,9 +70,6 @@ class _QuestionDialog(simpledialog.Dialog):
             icon.create_oval(dp(1), dp(1), dp(21), dp(21), outline=ink, width=max(1, dp(1)))
         icon.create_text(dp(11), dp(11), text={"question": "?", "info": "i", "warning": "!"}[self.kind], fill=ink,
                          font=(ui_theme.FONT_FAMILY, -dp(13)))
-        tk.Label(content, text=self.title(), bg=bg, fg=ui_theme.TOKENS["text"],
-                 font=fonts.font(self, "page_title"), anchor="w", justify="left", wraplength=dp(text_width)).grid(
-                     row=0, column=1, sticky="ew", pady=dp((0, 15)))
         if len(self.message) > 400 or self.message.count("\n") > 8:
             # Reports can be much longer than a screen; retain all text and
             # make it scrollable instead of clipping diagnostic details.
@@ -84,7 +111,7 @@ class _QuestionDialog(simpledialog.Dialog):
 
     def buttonbox(self):
         dp = lambda value: px(ui_scale(self), value)  # noqa: E731
-        actions = ttk.Frame(self, padding=dp((24, 0, 46, 20)))
+        actions = ttk.Frame(self, padding=(dp(SIDE), 0, dp(SIDE), dp(20)))
         actions.pack(fill="x")
         ttk.Button(actions, text=self.labels[0], style="Primary.TButton", command=self.yes).pack(side="right")
         ttk.Button(actions, text=self.labels[1], command=self.no).pack(side="right", padx=dp((0, 10)))
@@ -156,7 +183,8 @@ class _ThreeChoiceDialog(_QuestionDialog):
 
     def buttonbox(self):
         dp = lambda value: px(ui_scale(self), value)  # noqa: E731
-        actions = ttk.Frame(self, padding=dp((55, 6, 41, 22)))
+        # The quiet third choice starts under the text column, the other two end at the right side.
+        actions = ttk.Frame(self, padding=(dp(SIDE) + dp(ICON) + dp(ICON_GAP), dp(6), dp(SIDE), dp(22)))
         actions.pack(fill="x")
         pad = dp((14, 6))
         b3 = ttk.Button(actions, text=self.labels[2], style="Quiet.TButton",
@@ -238,7 +266,7 @@ class _NoticeDialog(_QuestionDialog):
 
     def buttonbox(self):
         dp = lambda value: px(ui_scale(self), value)  # noqa: E731
-        actions = ttk.Frame(self, padding=dp((24, 0, 46, 20)))
+        actions = ttk.Frame(self, padding=(dp(SIDE), 0, dp(SIDE), dp(20)))
         actions.pack(fill="x")
         ttk.Button(actions, text="OK", style="Primary.TButton", command=self.ok).pack(side="right")
         self.bind("<Return>", self.ok)

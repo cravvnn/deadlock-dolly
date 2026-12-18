@@ -1,0 +1,405 @@
+/* Dolly overlay prototype - overlay.css
+ * Screen, rail, drawers (Drawer card + Handle), sections and the customization chrome.
+ * Values from Figma: frame 2085:7825 (screen #14171A, rail at x 59, pills 5 px apart), Overlay / Rail pill 808:41,
+ * Final drawers 2185:11158 (card padding 20 20 0 20, gap 20, columns 360 + 50 gap, handle 64, radius 31).
+ * Inside strokes are drawn with inset box-shadows so they never change the layout (Figma strokeAlign INSIDE).
+ */
+
+:where(.dl-stage, .dl-draglayer, .dk-layer) { font: 400 12px/18px var(--font-ui); color: var(--c-text); text-align: left; user-select: none; -webkit-user-select: none; }
+.dl-stage input, .dl-stage textarea { user-select: text; -webkit-user-select: text; }
+
+.dl-stage { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; z-index: 1; overflow: hidden; pointer-events: none; }
+.dl-stage.no-anim, .dl-stage.no-anim * { transition: none !important; }
+
+/* ---------------------------------------------------------------- rail */
+/* Stacking inside the stage: open drawers and floating panels (30) swap places, the last used is on top: a drawer
+ * that opens or is pressed goes above the panels (.dl-drawers-top, z 35), a panel that is pressed, popped out, dropped
+ * or shown goes above the drawers (drawer z 1). Rail pills (40) are always on top: the rail makes no stacking context,
+ * so a closed pill stays reachable above a panel. Menus, tooltips, toasts and the drag layer (the section being
+ * held) are layers above the whole stage (kit.css / below).
+ * A pill or an open drawer that is dragged stays in the rail (UX5): its slot slides along the edge with the hand and
+ * is above every other pill, drawer and panel (.is-held, 41) until it rests in its place again. The other pills pass
+ * behind it. */
+.dl-rail { position: absolute; top: 0; display: flex; align-items: flex-start; gap: 5px; height: 65px; pointer-events: none; }
+.dl-rail > .dl-slot { pointer-events: auto; }
+.dl-rail--left { left: 59px; }
+.dl-rail--right { right: 59px; }
+/* A slot takes its width at once; the other slots slide (translateX springs, rail.js), so only transforms animate */
+.dl-slot { position: relative; flex: none; width: 65px; height: 65px; }
+/* While it is held or still sliding into its place (.dl-rail-drag on the stage) every slot is its own layer: a closed
+ * pill 39, an open (or opening, or closing) drawer 40, the held one 41. A slot that slides has a transform, so without
+ * this its pill would drop to level 0 for the length of the slide and dive under a floating panel (30) that lies over
+ * the rail. A drawer stays above the pills, as it is when a click opens or closes it: pills that a drawer's open or
+ * close moves slide out from under it (fixer, 12-11: with the drawers at 35 under the pills at 40, a drawer that Esc
+ * opened again had the pills slide over its content). Nothing changes for a slot that rests. */
+.dl-stage.dl-rail-drag .dl-slot { z-index: 39; }
+.dl-stage.dl-rail-drag .dl-slot.is-open, .dl-stage.dl-rail-drag .dl-slot.is-closing { z-index: 40; }
+/* (the second selector: an open drawer that is held must beat the .is-open line above, which is more specific) */
+.dl-stage .dl-slot.is-held, .dl-stage.dl-rail-drag .dl-slot.is-held { z-index: 41; will-change: transform; }
+
+/* Overlay / Rail pill: Default 65 x 65, Hover 65 x 90, icon 23 px 21 px from the bottom.
+ * .dl-pill is the pointer target: a fixed 65 x 65 box that never moves. What you see is .dl-pill__body, 65 x 90,
+ * hanging 25 px above the screen edge: rest shows its lower 65 px, hover lets it drop 25 px. The drop and the press
+ * scale are springs (rail.js: one transform on the body, about the screen edge); nothing here animates a size.
+ * Hover has no fill of its own (Kara, 12-10: the grey hover felt off): the body keeps the card colour, the hover is
+ * the drop and the icon going from the label grey to white. The icon colour has its own clock: it arrives fast and
+ * lets go slowly (hover tokens, css/kit.css). .is-hover is set by rail.js (mouse / pen only, never while something is
+ * dragged), by a dragged section held over the pill (.is-spring) and on the pill that is itself held (it keeps this
+ * shape for the whole drag); while it is on, the target reaches down over the dropped part, so the pill does not let
+ * go when the pointer moves onto it. */
+.dl-pill {
+  position: absolute; top: 0; left: 0; width: 65px; height: 65px;
+  cursor: pointer; outline: none; touch-action: none; z-index: 40;
+  transition: opacity var(--t-reveal-in) var(--ease-out);                 /* back, under its closing drawer */
+}
+.dl-pill__body {
+  position: absolute; left: 0; top: -25px; box-sizing: border-box; width: 65px; height: 90px; padding-bottom: 21px;
+  display: flex; align-items: flex-end; justify-content: center; pointer-events: none;
+  border-radius: 0 0 var(--r-handle) var(--r-handle); background: var(--c-card); color: var(--c-text-label);
+  box-shadow: inset 1px 0 0 var(--c-card-border), inset -1px 0 0 var(--c-card-border), inset 0 -1px 0 var(--c-card-border);
+  transform-origin: 50% 25px;                                             /* the screen edge: the press scale hangs from it */
+  transition: color var(--t-hover-out) var(--ease-soft);
+}
+.dl-rail--right .dl-pill { left: auto; right: 0; }
+.dl-pill.is-hover .dl-pill__body { color: var(--c-text); transition: color var(--t-hover-in) var(--ease-out); }
+.dl-pill.is-hover::after { content: ''; position: absolute; left: 0; top: 100%; width: 100%; height: 25px; }
+/* keyboard focus: the same 1 px ring as before, at once: three sides ride on the body, the top line stays on the edge */
+.dl-pill:focus-visible .dl-pill__body { box-shadow: inset 0 0 0 1px var(--c-accent); }
+.dl-pill:focus-visible::before { content: ''; position: absolute; left: 0; top: 0; width: 100%; height: 1px; background: var(--c-accent); z-index: 1; pointer-events: none; }
+.dl-handle:focus-visible { box-shadow: inset 0 0 0 1px var(--c-accent); }
+/* A pill never draws over its own drawer. While the drawer is open, opening or closing, the pill is stacked under it
+ * (the slot makes no stacking context, so the drawer's 1 / 35 wins): the drawer slides down over the pill and, on
+ * the way out, uncovers it, like the other pills that slide out from under a closing drawer. It is back on top (40)
+ * only when the slide has come to rest closed (.is-closing, rail.js). */
+.dl-slot.is-open .dl-pill, .dl-slot.is-closing .dl-pill { z-index: 0; }
+.dl-slot.is-open .dl-pill { opacity: 0; pointer-events: none; transition: opacity var(--t-pop-out) var(--ease-soft); }   /* leaves faster than it comes back */
+
+/* ---------------------------------------------------------------- drawer = Drawer card + Handle, hanging from the top
+ * Open / closed are the CSS end states; the slide between them is a spring (rail.js) that writes an inline transform
+ * only while it moves. */
+.dl-drawer {
+  position: absolute; top: 0; left: 0; z-index: 1; display: flex; flex-direction: column; width: 400px;
+  transform: translateY(-100%); visibility: hidden;
+}
+.dl-rail--right .dl-drawer { left: auto; right: 0; }
+.dl-slot.is-open .dl-drawer { transform: none; visibility: visible; }
+.dl-stage.dl-drawers-top .dl-drawer { z-index: 35; }
+
+.dl-card {
+  box-sizing: border-box; padding: 20px 20px 0; background: var(--c-card);
+  box-shadow: inset 1px 0 0 var(--c-card-border), inset -1px 0 0 var(--c-card-border);
+  max-height: var(--dl-cap, calc(100vh - 80px)); overflow-x: hidden; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: var(--c-secondary) transparent;
+}
+/* Columns stretch to the tallest one and every column's end divider sits at the bottom, on one line above the handle
+ * (Kara 12-18: the shorter column's end divider used to hang mid-air under its last section). */
+.dl-cols { display: flex; align-items: stretch; gap: 50px; }
+.dl-col > .dl-divider.is-end { margin-top: auto; }
+.dl-col { position: relative; display: flex; flex-direction: column; gap: 20px; width: 360px; flex: none; }
+.dl-col.is-hidden { display: none; }
+/* empty drawer / emptied column: a neutral dashed drop zone; a dragged section over it opens a real slot instead */
+.dl-empty {
+  box-sizing: border-box; display: flex; align-items: center; justify-content: center; width: 360px; height: 56px; margin-bottom: 20px;
+  border: 1px dashed var(--c-field-border); border-radius: var(--r-control);
+  color: var(--c-text-muted); font: 400 12px/18px var(--font-ui);
+}
+
+.dl-handle {
+  box-sizing: border-box; flex: none; height: 64px; padding-top: 21px; display: flex; justify-content: center; align-items: flex-start;
+  border-radius: 0 0 var(--r-handle) var(--r-handle); background: var(--c-card); color: var(--c-text);
+  box-shadow: inset 1px 0 0 var(--c-card-border), inset -1px 0 0 var(--c-card-border), inset 0 -1px 0 var(--c-card-border);
+  cursor: pointer; outline: none; touch-action: none;
+}
+
+/* ---------------------------------------------------------------- sections */
+.dl-section { position: relative; width: 360px; flex: none; }
+.dl-trow { position: relative; isolation: isolate; cursor: grab; outline: none; touch-action: none; }
+/* "near the title" (Kara, 12-10): the row answers 8 px above and below itself and in the gutter left of it. The
+ * strip lies under the row's own children and over nothing but the empty gaps around the row. */
+.dl-trow::before { content: ''; position: absolute; z-index: -1; left: -20px; right: 0; top: -8px; bottom: -8px; }
+.dl-trow:focus-visible { outline: 1px solid var(--c-accent); outline-offset: 4px; border-radius: 2px; }
+.dl-trow .dk-stitle__title { cursor: pointer; }      /* a click on the row collapses; a drag moves the section */
+/* ctx.setAside: a summary, a reset icon or a small control at the row's end, before the tools (Kara 12-18, Rig) */
+.dl-aside { display: inline-flex; align-items: center; gap: 8px; flex: none; margin: -8px 8px -8px 0; }
+/* among the tools, right before Collapse (js/layout.js setAside): their 4 px apart; a summary that ends it gets 8 */
+.dl-tools > .dl-aside { margin: -5px 0; }
+.dl-tools > .dl-aside > .dl-aside__summary:last-child { margin-right: 4px; }
+.dl-aside__summary { font: 400 11px/18px var(--font-ui); color: var(--c-text-muted); white-space: nowrap; cursor: pointer; }
+/* a section its drawer does not show on the page that drawer is on (Rig: Pose only sections under Clips and Cloth), with the
+ * divider above it; it keeps its place, its state and its saved order */
+.dl-section.is-concealed, .dl-divider.is-sep:has(+ .dl-section.is-concealed) { display: none; }
+.dl-locked .dl-trow { cursor: pointer; }
+
+/* Section header tools (UX3, 12-10): [grip in the left gutter] [title][info] ...... docked [Pop out][Collapse],
+ * floating [Collapse][x = Return]; no More, no Hide. They look like Kara's ‹ › buttons: filled #29292D, white 16 px icon, radius 4. The tools end
+ * at the right edge of the row (the grey detail text that used to follow them is gone, 12-10).
+ * Nothing here ever moves the title or the body: the grip is out of flow, the tools take their place in the row at
+ * all times (the spring before them gives the room) and only their opacity changes. */
+
+/* Grip: a 14 x 24 button centred in the 20 px gutter left of the title and on the 18 px row; #A6A6A6 dots, white
+ * on its own hover. Press and move drags; a click opens the section menu. */
+.dl-grip {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box; position: absolute; left: -17px; top: -3px; width: 14px; height: 24px;
+  display: flex; align-items: center; justify-content: center; margin: 0; padding: 0; border: 0; border-radius: var(--r-control);
+  background: var(--c-secondary); color: var(--c-text-label); cursor: grab; outline: none; opacity: 0;
+  /* opacity: leaves over --t-reveal-out; colour: lets go over --t-hover-out. The rules that show it swap the
+   * variables for the way in (see "when they show"). */
+  --dl-ot: var(--t-reveal-out); --dl-oe: var(--ease-soft); --dl-od: 0ms; --dl-ct: var(--t-hover-out); --dl-ce: var(--ease-soft); --dl-pt: var(--t-press-out);
+  transition: opacity var(--dl-ot) var(--dl-oe) var(--dl-od), color var(--dl-ct) var(--dl-ce);
+}
+.dl-grip::after { content: ''; position: absolute; left: 100%; top: 0; width: 3px; height: 100%; }   /* no dead 3 px between grip and title */
+@media (hover: hover) and (pointer: fine) { .dl-grip:hover { color: var(--c-text); --dl-ct: var(--t-hover-in); --dl-ce: var(--ease-out); } }
+.dl-grip.is-open { color: var(--c-text); }
+.dl-grip:focus-visible { outline: 1px solid var(--c-accent); outline-offset: 2px; }
+
+/* Tools: 24 x 24, 4 px apart, centred on the 18 px row (-3 px margins keep the row 18) */
+.dl-tools { display: flex; align-items: center; gap: 4px; flex: none; margin: -3px 0; }
+.dl-tool {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; flex: none; margin: 0; padding: 0; border: 0; border-radius: var(--r-control);
+  background: var(--c-secondary); color: var(--c-text); cursor: pointer; outline: none; opacity: 0;
+  --dl-ot: var(--t-reveal-out); --dl-oe: var(--ease-soft); --dl-od: 0ms; --dl-ct: var(--t-hover-out); --dl-ce: var(--ease-soft); --dl-pt: var(--t-press-out);
+  transition: opacity var(--dl-ot) var(--dl-oe) var(--dl-od), background-color var(--dl-ct) var(--dl-ce), transform var(--dl-pt) var(--ease-out);
+}
+/* hover colour comes fast and lets go slowly; the pressed colour is there at once, and the button gives a little
+ * from pointer-down (.is-pressed comes from the kit: pointer only, held at least --t-press-hold; the scale token
+ * is 1 under reduced motion) */
+@media (hover: hover) and (pointer: fine) { .dl-tool:is(:hover, .is-hover) { background: var(--c-secondary-hover); --dl-ct: var(--t-hover-in); --dl-ce: var(--ease-out); } }
+.dl-tool.is-open { background: var(--c-secondary-hover); }
+.dl-tool:active, .dl-tool.is-pressed { background: var(--c-secondary-pressed); --dl-ct: 0ms; }
+.dl-tool.is-pressed { transform: scale(var(--press-scale-small)); --dl-pt: var(--t-press-in); }
+.dl-tool:focus-visible { outline: 1px solid var(--c-accent); outline-offset: 2px; }
+
+/* which tools exist: docked = Pop out, Collapse; floating = Collapse, Return (drawn as an x, the last in the row) */
+.dl-tool--return { display: none; }
+.dl-section.is-floating .dl-tool--return { display: inline-flex; }
+.dl-section.is-floating .dl-tool--popout { display: none; }
+/* locked layout: only Collapse stays. The x keeps its (invisible) place on a floating panel, so locking does not
+ * move the Collapse tool. */
+body.dl-locked .dl-section .dl-grip, body.dl-locked .dl-section .dl-tool--popout { display: none; }
+body.dl-locked .dl-section .dl-tool--return { visibility: hidden; }
+
+/* when they show. Docked and floating alike: while the pointer is on or near the title row (not anywhere in the
+ * section: Kara, 12-10; .dl-section.is-hover is a hook for tests, films and the landing hold), while its menu is open,
+ * or while keyboard focus is in its title row. A collapsed section always shows its Expand tool. Touch (no hover):
+ * always.
+ * How: under the pointer they fade in over --t-reveal-in, but only after the pointer has stayed --t-reveal-delay
+ * (a pointer that just crosses the drawer shows nothing); once one section has shown them the next ones do not
+ * wait (body.dl-warm, js/layout.js). They leave over --t-reveal-out. Everything that is not the pointer (focus,
+ * an open menu, the Expand tool) shows them at once. */
+body:not(.dl-dragging) .dl-trow:hover .dl-grip, body:not(.dl-dragging) .dl-trow:hover .dl-tool,
+.dl-section.is-hover .dl-grip, .dl-section.is-hover .dl-tool {
+  opacity: 1; --dl-ot: var(--t-reveal-in); --dl-oe: var(--ease-out); --dl-od: var(--t-reveal-delay);
+}
+body.dl-warm .dl-trow:hover .dl-grip, body.dl-warm .dl-trow:hover .dl-tool,
+body.dl-warm .dl-section.is-hover .dl-grip, body.dl-warm .dl-section.is-hover .dl-tool { --dl-od: 0ms; }
+.dl-section.is-menu-open .dl-grip, .dl-section.is-menu-open .dl-tool,
+.dl-trow:focus-visible .dl-grip, .dl-trow:focus-visible .dl-tool,
+.dl-section.is-collapsed .dl-tool--collapse { opacity: 1; transition-duration: 0s, var(--dl-ct), var(--dl-pt); transition-delay: 0s; }
+.dl-trow:has(:focus-visible) .dl-grip, .dl-trow:has(:focus-visible) .dl-tool { opacity: 1; transition-duration: 0s, var(--dl-ct), var(--dl-pt); transition-delay: 0s; }
+@supports not selector(:has(*)) { .dl-trow:focus-within .dl-grip, .dl-trow:focus-within .dl-tool { opacity: 1; } }
+@media (hover: none) { .dl-grip, .dl-tool { opacity: 1; } }
+
+/* the body's height is driven by a spring while it opens or closes (js/layout.js): no CSS transition */
+.dl-bodywrap.is-animating { overflow: hidden; }
+.dl-section.is-collapsed .dl-bodywrap { height: 0; overflow: hidden; }
+.dl-body { padding-top: 20px; }
+
+/* ---------------------------------------------------------------- floating panels (same card as a drawer, but they float:
+ * the field stroke and a shadow; a held section outside every drawer takes the same look) */
+.dl-floats { position: fixed; left: 0; top: 0; width: 0; height: 0; z-index: 30; }
+.dl-float {
+  pointer-events: auto; position: absolute; box-sizing: border-box; width: 400px; padding: 20px; background: var(--c-card);
+  border-radius: var(--r-float); box-shadow: inset 0 0 0 1px var(--c-field-border), 0 12px 32px rgba(0, 0, 0, .45);
+}
+.dl-float.is-hidden { display: none; }
+.dl-float.is-drag-source, .dl-float.is-landing { visibility: hidden; }    /* its section is in the drag layer */
+
+.dl-holder { display: none; }
+
+/* ---------------------------------------------------------------- drag (UX3): the real thing, lifted
+ * The held section is the real node, moved into a carrier in the drag layer. (A pill or drawer never comes here: it
+ * stays in the rail, see .dl-slot.is-held.) The carrier is a 400 px card
+ * like a floating panel: its background stops 1 px short of the sides (so a drawer's own side strokes show through
+ * when it lands), the lift shadow and the floating rim are separate layers whose opacity springs animate. Nothing is
+ * dimmed, nothing is blue, nothing is a copy. */
+.dl-draglayer { position: fixed; left: 0; top: 0; width: 0; height: 0; z-index: 60; pointer-events: none; }
+.dl-carrier {
+  position: fixed; left: 0; top: 0; box-sizing: border-box; width: 400px; padding: 20px; pointer-events: none;
+  border-radius: var(--r-float); will-change: transform;
+}
+.dl-carrier__lift, .dl-carrier__bg, .dl-carrier__rim { position: absolute; top: 0; bottom: 0; left: 0; right: 0; border-radius: var(--r-float); pointer-events: none; }
+.dl-carrier__lift { opacity: 0; box-shadow: 0 14px 28px rgba(0, 0, 0, .5), 0 4px 8px rgba(0, 0, 0, .35); }
+.dl-carrier__bg { left: 1px; right: 1px; background: var(--c-card); }
+.dl-carrier__rim { opacity: 0; box-shadow: inset 0 0 0 1px var(--c-field-border), 0 12px 32px rgba(0, 0, 0, .45); }
+/* let go and on its way to its slot it takes the pointer again (js/layout.js: a press on its title row catches it) */
+.dl-carrier.is-landing { pointer-events: auto; }
+/* the held section shows its grip (white: it is what is being held) and its tools */
+.dl-carrier .dl-grip, .dl-carrier .dl-tool { opacity: 1; transition: none; }
+.dl-carrier .dl-grip { color: var(--c-text); }
+
+/* the slot a held section came from or is flying to; spacers let a column grow or shrink smoothly; the extra divider
+ * closes a gap opened in a column the section is not from */
+.dl-ph { position: relative; flex: none; width: 360px; pointer-events: none; }
+.dl-spacer { flex: none; width: 360px; height: 0; margin-top: -20px; pointer-events: none; }
+.dl-xdiv { position: absolute; left: 0; top: 0; pointer-events: none; }
+
+body.dl-dragging, body.dl-dragging * { cursor: grabbing !important; }
+
+/* ---------------------------------------------------------------- stub placeholder (removed when a drawer is built) */
+.dl-stub {
+  box-sizing: border-box; display: flex; align-items: center; justify-content: center; width: 100%;
+  border: 1px dashed var(--c-field-border); border-radius: var(--r-control); color: var(--c-text-muted); font: 400 12px/18px var(--font-ui);
+}
+
+/* ---------------------------------------------------------------- self test output (only with ?selftest=1) */
+#selftest-out {
+  position: fixed; right: 8px; bottom: 8px; z-index: 90; max-width: 900px; max-height: 70vh; overflow: auto; margin: 0; padding: 8px 10px;
+  background: var(--c-field-soft); border: 1px solid var(--c-field-border); border-radius: var(--r-tooltip);
+  color: var(--c-text); font: 400 11px/15px Consolas, 'Cascadia Mono', monospace; white-space: pre-wrap; user-select: text;
+}
+#selftest-out[hidden] { display: none; }
+
+/* ================================================================ OVERLAY-SPEC group A (12-11): modes, side edges,
+ * action pills, the status pill. Nothing here applies to the Replay layout's six drawers at rest. */
+.dl-rail-park { display: none; }
+
+/* Action pills (Stage on the top rail, Dolly on the right edge): a pill without a drawer. The Stage icon (the app's
+ * cloud over cube, 20 x 44) is taller than the 23 px rail icons: it sits in the middle of the pill's 65 px. */
+.dl-pill__body--tall { padding-bottom: 11px; }
+/* Kara's Dolly mark [F] 811:413 (20 x 20 raster), drawn in the icon colour through a mask (inline PNG: a mask image
+ * from a file would need CORS on file://) */
+.dl-mark {
+  display: block; flex: none; width: 20px; height: 20px; background: currentColor;
+  -webkit-mask: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAABcUlEQVR4nK3TsUuWURTHccda7F8Q2iQpHXRwKUjchGhyksAhVyULFGtsULQoRcGyIiUCTTBtSMWloc3BgpqcrV00+PQ8cB68vKTv8/Z64fIcuL/7fX7nnnMa0FByd+FaNV1Z2K3s+wiP0XkewPu4g1EMnAfws5O1VS+wPUBjmIm4tR5g7u4ITWgL4Pv/BV4PwEa83wh2znJZDbgeoNd4hleYDPBKGeDFJO7BMnqzCu9jFp/wDbexlrm9kegvVAI78DNpizdYytwcowV9AeqOlF/gbWjv4Ufm+moKnEpaIxd/wV3czOCXMY3nWcqXoifzs++YT+49rEx5MTncw5NwnVd4CP3RRr+jjX4l+qenFWUzEU2Gsw8YxHi0zHS8abEWTitKI14m0INIbzegX+Msf+c/oVkt3P0LeAXNEa/GheP4yTAe4F1FBsU0NZXpw4/J5YmoaiWs5tEroIdJmhP1zHIxMarBagHmextz1XS1AEvtvyqZFHQnDKuFAAAAAElFTkSuQmCC") center / 20px 20px no-repeat;
+  mask: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAABcUlEQVR4nK3TsUuWURTHccda7F8Q2iQpHXRwKUjchGhyksAhVyULFGtsULQoRcGyIiUCTTBtSMWloc3BgpqcrV00+PQ8cB68vKTv8/Z64fIcuL/7fX7nnnMa0FByd+FaNV1Z2K3s+wiP0XkewPu4g1EMnAfws5O1VS+wPUBjmIm4tR5g7u4ITWgL4Pv/BV4PwEa83wh2znJZDbgeoNd4hleYDPBKGeDFJO7BMnqzCu9jFp/wDbexlrm9kegvVAI78DNpizdYytwcowV9AeqOlF/gbWjv4Ufm+moKnEpaIxd/wV3czOCXMY3nWcqXoifzs++YT+49rEx5MTncw5NwnVd4CP3RRr+jjX4l+qenFWUzEU2Gsw8YxHi0zHS8abEWTitKI14m0INIbzegX+Msf+c/oVkt3P0LeAXNEa/GheP4yTAe4F1FBsU0NZXpw4/J5YmoaiWs5tEroIdJmhP1zHIxMarBagHmextz1XS1AEvtvyqZFHQnDKuFAAAAAElFTkSuQmCC") center / 20px 20px no-repeat;
+}
+
+/* ---------------------------------------------------------------- side edges (Stage layout, OVERLAY-SPEC A3)
+ * The two rail groups turned 90 degrees: columns flush with the screen edges, first pill top at y 390, 5 px apart.
+ * The pill body is 90 x 65 and reaches 25 px past the edge: rest shows its inner 65 px, hover slides it 25 px out
+ * (rail.js), the press scales it about the edge. Icon 21 px from the screen edge, centred vertically. */
+.dl-mode-stage .dl-rail { top: 390px; flex-direction: column; height: auto; width: 65px; }
+.dl-mode-stage .dl-rail--left { left: 0; }
+.dl-mode-stage .dl-rail--right { right: 0; align-items: flex-end; }
+.dl-mode-stage .dl-pill__body {
+  left: -25px; top: 0; width: 90px; height: 65px; padding: 0 21px 0 0; align-items: center; justify-content: flex-end;
+  border-radius: 0 var(--r-handle) var(--r-handle) 0;
+  box-shadow: inset 0 1px 0 var(--c-card-border), inset 0 -1px 0 var(--c-card-border), inset -1px 0 0 var(--c-card-border);
+  transform-origin: 25px 50%;                                             /* the screen edge */
+}
+.dl-mode-stage .dl-rail--right .dl-pill__body {
+  left: auto; right: -25px; padding: 0 0 0 21px; justify-content: flex-start;
+  border-radius: var(--r-handle) 0 0 var(--r-handle);
+  box-shadow: inset 0 1px 0 var(--c-card-border), inset 0 -1px 0 var(--c-card-border), inset 1px 0 0 var(--c-card-border);
+  transform-origin: 65px 50%;
+}
+.dl-mode-stage .dl-rail--right .dl-mark { margin-left: 3px; }           /* its near side 21 px from the edge, like a 23 px icon */
+.dl-mode-stage .dl-pill.is-hover::after { left: 100%; top: 0; width: 25px; height: 100%; }
+.dl-mode-stage .dl-rail--right .dl-pill.is-hover::after { left: auto; right: 100%; }
+.dl-mode-stage .dl-pill:focus-visible::before { width: 1px; height: 100%; }
+.dl-mode-stage .dl-rail--right .dl-pill:focus-visible::before { left: auto; right: 0; }
+.dl-pill.is-receded { pointer-events: none; }                            /* pushed out of the band: gone until it comes back */
+
+/* Side drawer: Drawer card + a 64 px handle strip on the outer side, as tall as the card, radius 31 on its outer
+ * corners. Closed it is out past the edge; the slide is a spring (rail.js). The card is as wide as its columns; its
+ * height is capped by rail.js so the drawer fits the band (it scrolls past that). */
+.dl-mode-stage .dl-drawer { flex-direction: row; width: auto !important; transform: translateX(-100%); }
+.dl-mode-stage .dl-rail--right .dl-drawer { flex-direction: row-reverse; transform: translateX(100%); }
+.dl-mode-stage .dl-rail .dl-slot.is-open .dl-drawer { transform: none; }
+.dl-mode-stage .dl-card { flex: none; box-shadow: inset 0 1px 0 var(--c-card-border), inset 0 -1px 0 var(--c-card-border); }
+.dl-mode-stage .dl-handle {
+  width: 64px; height: auto; padding: 0 21px 0 0; align-items: center; justify-content: flex-end;
+  border-radius: 0 var(--r-handle) var(--r-handle) 0;
+  box-shadow: inset 0 1px 0 var(--c-card-border), inset 0 -1px 0 var(--c-card-border), inset -1px 0 0 var(--c-card-border);
+}
+.dl-mode-stage .dl-rail--right .dl-handle {
+  padding: 0 0 0 21px; justify-content: flex-start; border-radius: var(--r-handle) 0 0 var(--r-handle);
+  box-shadow: inset 0 1px 0 var(--c-card-border), inset 0 -1px 0 var(--c-card-border), inset 1px 0 0 var(--c-card-border);
+}
+.dl-mode-stage .dl-rail--right .dl-handle .dl-mark { margin-left: 3px; }
+
+/* ---------------------------------------------------------------- status pill (OVERLAY-SPEC A6, [F] 808:171)
+ * Bottom-left tab at x 59, 42 tall, top corners 10; inner pill 21 tall at (18, 11); dot 6, label Inter 500 12 / 15;
+ * Replay adds "Replay tick N" 12 px after it. Under the drawers and floating panels (z 0): a tall drawer covers it. */
+.dl-status {
+  position: absolute; left: 59px; bottom: 0; z-index: 0; box-sizing: border-box; height: 42px;
+  display: flex; align-items: flex-start; gap: 12px; padding: 11px 18px 0 18px;
+  background: var(--c-card); border-radius: var(--r-float) var(--r-float) 0 0; box-shadow: inset 0 0 0 1px var(--c-card-border);
+  white-space: nowrap; cursor: default;
+}
+.dl-status__pill {
+  position: relative; display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 21px; padding: 0 9px 0 8px;
+  border-radius: 10.5px; background: var(--c-secondary);
+}
+.dl-status__dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--c-text-label); }
+.dl-status__label { color: var(--c-text); font: 500 12px/15px var(--font-ui); }
+.dl-status__tick { margin-top: 3px; color: var(--c-text-label); font: 400 12px/16px var(--font-ui); }
+.dl-status.is-active .dl-status__pill { background: color-mix(in srgb, var(--c-accent) 22%, transparent); }
+.dl-status.is-active .dl-status__dot { background: var(--c-primary-hover); }
+
+/* F8 (OVERLAY-SPEC A7): the whole overlay is hidden; nothing of it takes the pointer */
+.dl-stage.is-chrome-hidden .dl-chrome, .dl-stage.is-chrome-hidden .dl-chrome * { pointer-events: none !important; }
+
+/* ================================================================ Stage drawers (OVERLAY-SPEC B1-B5), from the kit's tokens
+ * Kara's After frames: Scene 2099:7639, Library 2099:8638, Weather 2099:9064, Rig 2101:8255 / 8518 / 10187. */
+.dl-note { font: 400 12px/18px var(--font-ui); color: var(--c-text-muted); white-space: normal; }
+/* Weather presets (Kara's After frame 2099:9064): one inset box (the segmented container) that holds two rows of
+ * four; the rows are the kit's segmented controls without their own box (fixer 12-11, F5) */
+.dl-seg2 {
+  box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 2px; width: 100%;
+  background: var(--c-field); border: 1px solid var(--c-chip-border); border-radius: var(--r-list);
+}
+.dl-seg2 > .dk-seg { height: 28px; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.dl-seg2 > .dk-seg .dk-seg__thumb { top: 0; }
+/* in her frame the four columns line up across the two rows: the selected segment is not wider here */
+.dl-seg2 > .dk-seg .dk-seg__item.is-selected { padding: 0; }
+.dl-note[hidden], .dl-objlist[hidden], .dl-tiles[hidden], .dk-row[hidden], .dk-dd[hidden] { display: none; }
+.dl-readonly {
+  box-sizing: border-box; flex: 1 1 auto; min-width: 0; height: 34px; padding: 0 12px; display: flex; align-items: center;
+  background: var(--c-field); border: 1px solid var(--c-field-border); border-radius: var(--r-control);
+  font: 400 12px/18px var(--font-ui); color: var(--c-text-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dl-search {
+  box-sizing: border-box; flex: 1 1 auto; min-width: 0; height: 34px; padding: 0 12px; background: var(--c-field);
+  border: 1px solid var(--c-field-border); border-radius: var(--r-control); color: var(--c-text); font: 400 12px/18px var(--font-ui); outline: none;
+}
+.dl-search::placeholder { color: var(--c-text-muted); }
+.dl-search:focus { border-color: var(--c-accent); }
+
+
+
+.dk-btn.is-on { background: var(--c-row-hover); }
+
+/* Browse clips window (B5): the floating panel's card */
+.dl-clipwin-layer { position: fixed; left: 0; top: 0; width: 0; height: 0; z-index: 31; }
+.dl-clipwin {
+  position: absolute; box-sizing: border-box; display: flex; flex-direction: column; padding: 0 20px 20px; background: var(--c-card);
+  border-radius: var(--r-float); box-shadow: inset 0 0 0 1px var(--c-field-border), 0 12px 32px rgba(0, 0, 0, .45); pointer-events: auto;
+}
+.dl-clipwin[hidden] { display: none; }
+.dl-clipwin__grip { position: absolute; right: 4px; bottom: 4px; width: 12px; height: 12px; cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 45%, var(--c-text-muted) 45%, var(--c-text-muted) 52%, transparent 52%, transparent 70%, var(--c-text-muted) 70%, var(--c-text-muted) 77%, transparent 77%); }
+
+/* ================================================================ 3D marks (OVERLAY-SPEC D, js/marks.js)
+ * One layer, the first child of the stage: above the screen, under every piece of chrome. It takes no pointer: a press
+ * on the bare screen is hit-tested by js/marks.js. Marks are SVG (Kara's 820:1076 .. 820:1171); the pills (820:1181:
+ * card fill, 1 px #29292D, radius 4, Inter 11 white) and the axis letter are HTML in the same layer. */
+.dl-marks { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+.dl-marks__svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }
+.dl-marks__html { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.dl-mpill {
+  position: absolute; box-sizing: border-box; height: 22px; padding: 3px 0 0 11px; background: var(--c-card);
+  border-radius: var(--r-control); box-shadow: inset 0 0 0 1px var(--c-field-border);
+  color: var(--c-text); font: 400 11px/16px var(--font-ui); white-space: pre;
+}
+.dl-mpill--readout { padding-left: 10px; line-height: 15px; }
+.dl-mpill--drop { height: 24px; padding-top: 4px; }
+.dl-mlabel { position: absolute; color: var(--c-text); font: 400 11px/14px var(--font-ui); white-space: pre; }
+.dl-mpill__measure { position: absolute; left: -9999px; top: 0; visibility: hidden; font: 400 11px/16px var(--font-ui); white-space: pre; }
+
+/* ================================================================ inside the replay bar page
+ * The page behind (the Stage view) keeps the pointer; only buttons, drawers and panels take it. */
+.dl-clipwin-layer > * { pointer-events: auto; }
+.dl-slot.is-off { display: none; }
+.dl-slot.is-new .dl-pill { opacity: 0; }
