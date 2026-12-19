@@ -156,7 +156,8 @@ int JoinedTextStepper(const char* id, const char* text, float w = 0, bool disabl
 int JoinedTextStepper(const char* id, const char* text, const char* dimText, float w,
                       bool disabled = false, bool prevDisabled = false, bool nextDisabled = false);
 // Kara segmented control: 34 px #0E0E0E + 1 px #1B1B1B container, 28 px items 2 apart; the items share the width
-// and the selected one is 26 px wider; the #29292D fill and the labels glide on the `thumb` spring.
+// and the selected one is 26 px wider; the #29292D fill and the labels glide on the `thumb` spring. The hit cells
+// are equal shares whatever is selected, so they never move under the pointer.
 bool Segmented(const char* id, int* current, const char* const* labels, int count, float w = 0,
                bool disabled = false);
 // `equalCells`: every item the same width, the selected one too (Kara rig.js .rig-eq: Limb, Hand, Base pose).
@@ -178,8 +179,10 @@ void Field(const char* value, float w = 0, bool disabled = false);
 // name over 28 characters keeps its first and last 13. Writes into `out` and returns it (use before Field).
 const char* CutPath(const char* path, char* out, size_t outSize);
 bool InputField(const char* id, char* buf, int bufSize, float w = 0); // same look, editable
-bool Slider(const char* id, float* v, float vmin, float vmax, float w = 0,
-            bool disabled = false); // 12 tall
+// 12 tall. Disabled, the track, fill and thumb show at `disabledAlpha`, blended against the card and drawn
+// opaque (one solid thumb colour, kit.css .5).
+bool Slider(const char* id, float* v, float vmin, float vmax, float w = 0, bool disabled = false,
+            float disabledAlpha = 0.5f);
 // Label + value row (18 tall) with a slider 15 px below (Kara .dk-slider--stacked): "Movement speed ... 400".
 bool SliderRow(const char* label, float* v, float vmin, float vmax, const char* fmt = "%.0f",
                bool disabled = false);

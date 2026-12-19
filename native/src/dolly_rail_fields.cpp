@@ -325,17 +325,37 @@ void PaintReadout(const ImRect& r, const char* text, const ImVec4& col, bool hov
 }
 
 // Slider look of kit::Slider (Figma: 4 px track radius 2, accent fill up to a 12 px white thumb on whole px).
-void DrawSlider(const ImRect& r, float t, bool hideFill = false) {
+// Disabled (o.disabled, or inside a dimmed Greyed scope) the track is one layer at `o.disabledAlpha`
+// (kit.css .dk-slider.is-disabled .dk-slider__track { opacity: .5 }; look.js lines .4): each part is blended
+// against the card once and drawn opaque at the alpha outside the dim, so the thumb is one solid colour
+// (#6F7071 at .4) and never shows the fill through it.
+void DrawSlider(const ImRect& r, float t, const SliderOpts& o) {
     const float s = S();
     const float thumbX = r.Min.x + std::round(t * (r.GetWidth() / s - 12.0f)) * s;
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGuiContext& gc = *GImGui;
+    float dim = 1.0f, base = gc.Style.Alpha;
+    if (o.disabled) {
+        dim = o.disabledAlpha;
+    } else if ((gc.CurrentItemFlags & ImGuiItemFlags_Disabled) &&
+               gc.Style.Alpha < gc.DisabledAlphaBackup * 0.999f) {
+        dim = o.disabledAlpha;
+        base = gc.DisabledAlphaBackup;
+    }
+    dim = ImClamp(dim, 0.0f, 1.0f);
+    const float saved = gc.Style.Alpha;
+    gc.Style.Alpha = base;
+    auto col = [&](const ImVec4& c) {
+        return C(dim < 1.0f ? theme::Mix(theme::bg_surface, c, dim) : c);
+    };
     const ImVec2 a(r.Min.x, r.Min.y + 4.0f * s), b(r.Max.x, r.Min.y + 8.0f * s);
-    dl->AddRectFilled(a, b, C(theme::button_default), 2.0f * s);
-    if (!hideFill && thumbX + 6.0f * s > a.x)
-        dl->AddRectFilled(a, ImVec2(thumbX + 6.0f * s, b.y), C(theme::accent_default), 2.0f * s,
+    dl->AddRectFilled(a, b, col(theme::button_default), 2.0f * s);
+    if (!o.hideFill && thumbX + 6.0f * s > a.x)
+        dl->AddRectFilled(a, ImVec2(thumbX + 6.0f * s, b.y), col(theme::accent_default), 2.0f * s,
                           ImDrawFlags_RoundCornersLeft);
     dl->AddCircleFilled(ImVec2(thumbX + 6.0f * s, r.Min.y + 6.0f * s), 6.0f * s,
-                        C(theme::text_primary), 32);
+                        col(theme::text_primary), 32);
+    gc.Style.Alpha = saved;
 }
 
 void SavePreType(ImGuiID id, float v) {
@@ -491,10 +511,8 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
         st->SetFloat(id ^ 0x5c02u, sc.anchorT);
         st->SetInt(id ^ 0x5c03u, int(sc.mods));
     }
-    if (track_visible) {
-        AlphaScope dim(o.disabled);
-        DrawSlider(r, scrub::ToT(*v, vmin, vmax, o.map), o.hideFill);
-    }
+    if (track_visible)
+        DrawSlider(r, scrub::ToT(*v, vmin, vmax, o.map), o);
     return e;
 }
 

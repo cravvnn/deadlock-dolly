@@ -2063,6 +2063,12 @@ static void anim_dock_regressions(const char* output) {
                                     panel.curve_speed_rect(3).z <= panel.curve_fullscreen_rect().x &&
                                     panel.curve_speed_rect(4).z <= plot.z,
                                 "Speed curve: the plot or its readouts are missing or overlap");
+                        // Fit stays in the Speed view (prototype part 'fitx'), between Reset to 1x
+                        // and the expand cell.
+                        require(!empty(panel.curve_fit_rect()) &&
+                                    panel.curve_fit_rect().x >= panel.curve_speed_rect(2).z &&
+                                    panel.curve_fit_rect().z <= panel.curve_fullscreen_rect().x,
+                                "Speed curve: Fit is missing or overlaps its neighbours");
                         for (unsigned i = 0; i < 3; ++i)
                             require(!empty(panel.curve_speed_rect(i)) &&
                                         !overlap(panel.curve_speed_rect(i),
@@ -2691,6 +2697,28 @@ static void anim_dock_regressions(const char* output) {
                             std::abs(panel.curve_anim_time_end() -
                                      dolly::anim_timeline_stub->duration) < 1e-6,
                         "Curves: Fit did not restore the whole timeline");
+            }
+            // A double-click on the gutter's value labels fits again (0.9.1's value ruler).
+            {
+                const ImVec4 plot_now = panel.curve_anim_plot_rect();
+                const float mid_y = (plot_now.y + plot_now.w) * .5f;
+                move(ImVec2((plot_now.x + plot_now.z) * .5f, mid_y));
+                io.AddMouseWheelEvent(0, 2);
+                settle(20);
+                require(panel.curve_anim_time_end() - panel.curve_anim_time_start() <
+                            dolly::anim_timeline_stub->duration * .9,
+                        "Curves: the wheel did not zoom the Move graph again");
+                move(ImVec2(plot_now.x - 12.0f * s, mid_y));
+                button(0, true);
+                button(0, false);
+                button(0, true);
+                button(0, false);
+                settle(2);
+                require(std::abs(panel.curve_anim_time_start()) < 1e-9 &&
+                            std::abs(panel.curve_anim_time_end() -
+                                     dolly::anim_timeline_stub->duration) < 1e-6,
+                        "Curves: double-clicking the value labels did not fit");
+                settle(20); // out of the double-click window
             }
             // Normalize toggles; the plot stays.
             click_at(center(panel.curve_normalize_rect()));
