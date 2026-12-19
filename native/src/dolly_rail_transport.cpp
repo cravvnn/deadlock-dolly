@@ -224,7 +224,10 @@ ImU32 fade_u32(ImU32 col, float a) {
 float paint_oracle(ImDrawList* dl, const char* text, ImVec2 top_left, float px, float lh, ImU32 col,
                    float s) {
     ImFont* f = rail_fonts::Get(rail_fonts::Role::Title);
-    const float size = px * s;
+    // `px` is Kara's CSS font size (the em). ImGui sizes a font by its ascent-to-descent height, so
+    // take the kit's exact Title size for 18 px (which has Oracle's em ratio in it) and scale that.
+    const float title_px = rail_fonts::PixelSize(rail_fonts::Role::Title);
+    const float size = px * s * (title_px > 0.f ? title_px / 18.f : 1.f);
     const float line = size * (f->Ascent - f->Descent) / f->FontSize;
     const ImVec2 pos(std::floor(top_left.x + .5f), std::round(top_left.y + (lh * s - line) * .5f));
     dl->AddText(f, size, pos, col, text);
@@ -269,12 +272,11 @@ void kara_pop_sep(float s) {
 void kara_pop_kbd(ImDrawList* dl, ImVec2 at, float s, const char* key, float& w) {
     const float tw = rail_kit::TextWidth(key, rail_kit::Role::Small);
     w = std::max(18.f, std::ceil(tw) + 12.f);
-    const ImVec2 b(at.x + w * s, at.y + 17.f * s);
-    dl->AddRectFilled(at, b, rail_theme::U32(rail_theme::bg_field_soft), 4.f * s);
-    const float h = std::max(1.f, s) * .5f;
-    dl->AddRect(ImVec2(at.x + h, at.y + h), ImVec2(b.x - h, b.y - h),
-                rail_theme::U32(rail_theme::border_default), 4.f * s, 0, std::max(1.f, s));
-    rail_kit::PaintText(dl, rail_kit::Role::Small, key, ImVec2(at.x + (w - tw) * .5f * s, at.y + 2.f * s),
+    const ImVec2 a(std::round(at.x), std::round(at.y));
+    const ImVec2 b(a.x + std::round(w * s), a.y + std::round(17.f * s));
+    dl->AddRectFilled(a, b, rail_theme::U32(rail_theme::bg_field_soft), 4.f * s);
+    dl->AddRect(a, b, rail_theme::U32(rail_theme::border_default), 4.f * s, 0, std::max(1.f, std::round(s)));
+    rail_kit::PaintText(dl, rail_kit::Role::Small, key, ImVec2(a.x + (w - tw) * .5f * s, a.y + 2.f * s),
                         13.f, rail_theme::U32(rail_theme::text_primary));
 }
 // One row: returns true when clicked (and closes the menu). `keys` ends with nullptr.
@@ -321,13 +323,13 @@ bool kara_pop_tick(const char* id, const char* label, bool* v, float s) {
     if (hov)
         dl->AddRectFilled(p, ImVec2(p.x + w, p.y + 28.f * s), rail_theme::U32(rail_theme::button_default),
                           4.f * s);
-    const ImVec2 b0(p.x + 8.f * s, p.y + 8.f * s), b1(b0.x + 12.f * s, b0.y + 12.f * s);
+    const ImVec2 b0(std::round(p.x + 8.f * s), std::round(p.y + 8.f * s));
+    const ImVec2 b1(b0.x + std::round(12.f * s), b0.y + std::round(12.f * s));
     dl->AddRectFilled(b0, b1, rail_theme::U32(*v ? rail_theme::button_default : rail_theme::bg_field_soft),
                       4.f * s);
-    const float h = std::max(1.f, s) * .5f;
-    dl->AddRect(ImVec2(b0.x + h, b0.y + h), ImVec2(b1.x - h, b1.y - h),
-                rail_theme::U32(*v ? rail_theme::check_on_rim : rail_theme::check_rim), 4.f * s, 0,
-                std::max(1.f, s));
+    // AddRect puts the 1 px line half a pixel in by itself: crisp on whole-pixel corners.
+    dl->AddRect(b0, b1, rail_theme::U32(*v ? rail_theme::check_on_rim : rail_theme::check_rim), 4.f * s, 0,
+                std::max(1.f, std::round(s)));
     if (*v) {
         const ImVec2 o(b0.x + 2.5f * s, b0.y + 3.f * s);
         const ImVec2 tick[3]{ImVec2(o.x + .35f * s, o.y + 2.35f * s), ImVec2(o.x + 2.35f * s, o.y + 4.35f * s),
@@ -3410,14 +3412,18 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         }
 
         k::BeginRegion(to, content_w);
-        const float pill_y = 6.5f - fold_t;
+        // The modes .seg on whole pixels (Chrome lays it out at 20 / 6 in a 45.5 tab), so its 1 px
+        // #1B1B1B rim, the thumb and the divider after it stay crisp; everything in the tab follows.
+        const float pill_x_px = std::round(to.x + pill_x * s);
+        const float pill_y_px = std::floor(to.y + (6.5f - fold_t) * s);
+        const float pill_xd = (pill_x_px - to.x) / s;
+        const float pill_y = (pill_y_px - to.y) / s;
         const float pill_h = 34.f;
-        tdl->AddRectFilled(ImVec2(to.x + pill_x * s, to.y + pill_y * s),
-                           ImVec2(to.x + (pill_x + modes_w) * s, to.y + (pill_y + pill_h) * s),
-                           t::U32(t::bg_field), 6.f * s);
-        kara_stroke_rect(tdl, ImVec2(to.x + pill_x * s, to.y + pill_y * s),
-                         ImVec2(to.x + (pill_x + modes_w) * s, to.y + (pill_y + pill_h) * s),
-                         t::U32(t::border_chip), 6.f * s, ImDrawFlags_RoundCornersAll, s);
+        const ImVec2 pill_a(pill_x_px, pill_y_px);
+        const ImVec2 pill_b(pill_x_px + std::round(modes_w * s), pill_y_px + std::round(pill_h * s));
+        tdl->AddRectFilled(pill_a, pill_b, t::U32(t::bg_field), 6.f * s);
+        kara_stroke_rect(tdl, pill_a, pill_b, t::U32(t::border_chip), 6.f * s,
+                         ImDrawFlags_RoundCornersAll, std::max(1.f, std::round(s)));
 
         const int active_slot = mode == 2u ? 1 : mode == 3u ? 2 : 0;
         if (!d.tab_glide_spring.initialized)
@@ -3427,9 +3433,10 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             d.tab_glide_spring.step(io.DeltaTime, 22.f, reduced_motion_, true, 0.002f, 0.02f);
         }
         const float thumb_w = 72.f;
-        const float thumb_x = pill_x + 3.f + d.tab_glide_spring.value * 74.f;
-        tdl->AddRectFilled(ImVec2(to.x + thumb_x * s, to.y + (pill_y + 3.f) * s),
-                           ImVec2(to.x + (thumb_x + thumb_w) * s, to.y + (pill_y + 31.f) * s),
+        const float thumb_x = std::round((3.f + d.tab_glide_spring.value * 74.f) * s);
+        tdl->AddRectFilled(ImVec2(pill_x_px + thumb_x, pill_y_px + std::round(3.f * s)),
+                           ImVec2(pill_x_px + thumb_x + std::round(thumb_w * s),
+                                  pill_y_px + std::round(31.f * s)),
                            t::U32(t::button_default), 4.f * s);
 
         dock_mode_rects_[0] = ImVec4();
@@ -3466,15 +3473,17 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
 
         // Kara #4: keep Replay | Curves | Anim in both modes (in Stage-only sessions,
         // Replay stays in its fixed slot, gently muted until a replay is loaded).
-        draw_mode_btn(0u, "Replay", pill_x + 3.f, 72.f, !stage_ui_ && (mode == 0u || mode == 1u),
+        draw_mode_btn(0u, "Replay", pill_xd + 3.f, 72.f, !stage_ui_ && (mode == 0u || mode == 1u),
                       stage_ui_, "Open a replay to use Replay mode.");
-        draw_mode_btn(2u, "Curves", pill_x + 77.f, 72.f, mode == 2u);
-        draw_mode_btn(3u, "Anim", pill_x + 151.f, 72.f, mode == 3u);
+        draw_mode_btn(2u, "Curves", pill_xd + 77.f, 72.f, mode == 2u);
+        draw_mode_btn(3u, "Anim", pill_xd + 151.f, 72.f, mode == 3u);
 
-        float tx = pill_x + modes_w + 13.f;
-        tdl->AddRectFilled(ImVec2(to.x + tx * s, to.y + pill_y * s),
-                           ImVec2(to.x + (tx + 1.f) * s, to.y + (pill_y + pill_h) * s),
-                           t::U32(t::border_default));
+        float tx = pill_xd + modes_w + 13.f;
+        {
+            const float vx = std::round(to.x + tx * s);
+            tdl->AddRectFilled(ImVec2(vx, pill_a.y), ImVec2(vx + std::max(1.f, std::round(s)), pill_b.y),
+                               t::U32(t::border_default));
+        }
         tx += 1.f;
         auto draw_tab_tool = [&](const char* id, const char* lbl, float w, bool active,
                                  int part_id, int icon_kind, const char* tip_txt,
@@ -3749,10 +3758,14 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         ImGui::SetWindowFontScale(s / rail_font_dpi_);
         const ImVec2 po = ImGui::GetWindowPos();
         auto* pdl = ImGui::GetWindowDrawList();
-        pdl->AddRectFilled(po, ImVec2(po.x + cw, po.y + ch), t::U32(t::bg_surface), 6.f * s);
-        pdl->AddRect(ImVec2(po.x + 0.5f * s, po.y + 0.5f * s),
-                     ImVec2(po.x + cw - 0.5f * s, po.y + ch - 0.5f * s),
-                     t::U32(t::border_default), 6.f * s, 0, s);
+        {
+            // Kara .panel: 1 px #29292D rim inside the box, on whole pixels so it stays one crisp line.
+            const ImVec2 pa(std::round(po.x), std::round(po.y));
+            const ImVec2 pb(pa.x + std::round(cw), pa.y + std::round(ch));
+            pdl->AddRectFilled(pa, pb, t::U32(t::bg_surface), 6.f * s);
+            kara_stroke_rect(pdl, pa, pb, t::U32(t::border_default), 6.f * s, ImDrawFlags_RoundCornersAll,
+                             std::max(1.f, std::round(s)));
+        }
         k::BeginRegion(po, 1120.f);
         {
             const float title_w = paint_oracle(pdl, "Customise", ImVec2(po.x + 21.f * s, po.y + 19.f * s),
@@ -4030,10 +4043,14 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         ImGui::SetWindowFontScale(s / rail_font_dpi_);
         const ImVec2 po = ImGui::GetWindowPos();
         auto* pdl = ImGui::GetWindowDrawList();
-        pdl->AddRectFilled(po, ImVec2(po.x + kw, po.y + kh), t::U32(t::bg_surface), 6.f * s);
-        pdl->AddRect(ImVec2(po.x + 0.5f * s, po.y + 0.5f * s),
-                     ImVec2(po.x + kw - 0.5f * s, po.y + kh - 0.5f * s),
-                     t::U32(t::border_default), 6.f * s, 0, s);
+        {
+            // Kara .panel: 1 px #29292D rim inside the box, on whole pixels so it stays one crisp line.
+            const ImVec2 pa(std::round(po.x), std::round(po.y));
+            const ImVec2 pb(pa.x + std::round(kw), pa.y + std::round(kh));
+            pdl->AddRectFilled(pa, pb, t::U32(t::bg_surface), 6.f * s);
+            kara_stroke_rect(pdl, pa, pb, t::U32(t::border_default), 6.f * s, ImDrawFlags_RoundCornersAll,
+                             std::max(1.f, std::round(s)));
+        }
         k::BeginRegion(po, 1120.f);
         const char* mode_title =
             curve_view_ ? "Curves" : anim_view_ ? "Anim" : "Replay timeline";
