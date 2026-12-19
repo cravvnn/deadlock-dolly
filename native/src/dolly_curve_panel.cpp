@@ -312,7 +312,11 @@ CurveCard curve_card(float s) {
     c.right = c.w - 20;
     c.side = g_curve_side;
     c.plot_r = c.side ? c.right - kCurveSideW - 6 : c.right;
-    c.lane = g_curve_lane;
+    // The prototype's card grows with the lane; while the bar gives a shorter card, the lane
+    // stops where the graph would get under 136 px (never below 32), so the gutter's rows
+    // always fit. Keys and chips scale with the lane actually drawn.
+    c.lane = std::min(g_curve_lane, std::max(32.f, c.h - 108 - kCurveCamsY - 136));
+    g_curve_key_zoom = 1.f + (c.lane - 32.f) / 90.f;
     c.graph_y = kCurveCamsY + c.lane;
     c.graph_b = std::max(c.graph_y + 40, c.h - 108);
     c.strip_y = c.h - 88;
@@ -1075,7 +1079,6 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     g_curve_lane = rail_design_ ? std::clamp(rail_design_->bar_lane_h, 24.f, 64.f) : 32.f;
     g_curve_side =
         !rail_design_ || rail_part_visible(rail_design_->bar_hidden_mask, kPartSide);
-    g_curve_key_zoom = 1.f + (g_curve_lane - 32.f) / 90.f;
     curve_ease_key_live_ = false;
     for (auto& rect : curve_ease_rects_)
         rect = ImVec4();
