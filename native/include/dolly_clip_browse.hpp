@@ -27,13 +27,15 @@ namespace dolly::clip_browse {
 
 enum class Badge : std::uint8_t { Ok = 0, Retarget, Additive, Static, Count };
 inline constexpr std::size_t kBadgeCount = std::size_t(Badge::Count);
-inline constexpr const char* kBadgeLabels[kBadgeCount] = {"OK", "RETARGET", "ADDITIVE",
-                                                          "STATIC"};
+// The one label source for clip status: Browse clips' badges and the Studio
+// clip Status dropdown both read these words (the prototype's).
+inline constexpr const char* kBadgeLabels[kBadgeCount] = {"OK", "Retarget", "Additive",
+                                                          "Static"};
 
 // One word per clip, first match wins:
-//   STATIC    a one-frame pose clip (frames <= 1);
-//   ADDITIVE  an additive-only clip (no +non_additive sibling to play);
-//   RETARGET  another hero's or a shared clip, retargeted by bone name;
+//   Static    a one-frame pose clip (frames <= 1);
+//   Additive  an additive-only clip (no +non_additive sibling to play);
+//   Retarget  another hero's or a shared clip, retargeted by bone name;
 //   OK        the character's own skeleton, non-additive, frames > 1.
 Badge classify(const scene_sandbox_runtime::ClipRow& row) noexcept;
 const char* badge_label(Badge badge) noexcept;

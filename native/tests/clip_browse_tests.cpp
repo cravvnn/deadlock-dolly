@@ -63,10 +63,11 @@ void badges() {
     auto folded = row("Reload", 2, 48, true, false, 7);
     folded.additive = true;
     require(cb::classify(folded) == cb::Badge::Ok, "a folded additive clip is OK");
+    // The prototype's words (Browse clips badges and the Studio Status dropdown).
     require(std::string(cb::badge_label(cb::Badge::Ok)) == "OK" &&
-                std::string(cb::badge_label(cb::Badge::Retarget)) == "RETARGET" &&
-                std::string(cb::badge_label(cb::Badge::Additive)) == "ADDITIVE" &&
-                std::string(cb::badge_label(cb::Badge::Static)) == "STATIC" &&
+                std::string(cb::badge_label(cb::Badge::Retarget)) == "Retarget" &&
+                std::string(cb::badge_label(cb::Badge::Additive)) == "Additive" &&
+                std::string(cb::badge_label(cb::Badge::Static)) == "Static" &&
                 std::string(cb::badge_label(cb::Badge::Count)).empty(),
             "one word per badge");
 }
