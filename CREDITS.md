@@ -9,6 +9,7 @@ the people and projects behind it, from the original camera editor onward.
 | Contributor | Contribution |
 | --- | --- |
 | [Cravvnn](https://github.com/cravvnn) | Project creation, direction, ongoing development, game-update compatibility research, testing and releases. |
+| [**@ux-kara**](https://github.com/ux-kara) (Kara) | Complete 0.9.0 in-game Replay and Stage UI/UX redesign (Replay Bar, spring-driven drawers, customisable timeline, Curves/Anim workspace, motion system), desktop interface design, artwork treatments, and desktop dialog polish. See [`08963cab`](https://github.com/cravvnn/deadlock-dolly/commit/08963cab5c04a4b516faca7bc3e077ee4e85164e) and [`3436c5a5`](https://github.com/cravvnn/deadlock-dolly/commit/3436c5a551cbc68cd285655bbaa5497f1c5cd313). |
 | [**EsteemFPS**](https://www.youtube.com/@EsteemFPS) | Created a community [Dolly tutorial](https://www.youtube.com/watch?v=6l0pWXf1sVo) to help players get started with the editor. |
 | [**@zero-r3x1**](https://github.com/zero-r3x1) | Much faster camera exports for After Effects and USD by preparing camera curves once per export, Unicode shot names preserved in USD camera files ([PR #32](https://github.com/cravvnn/deadlock-dolly/pull/32)), and the original Circle/Orbit camera rig concept that inspired Dolly's parametric Orbit rig ([PR #51](https://github.com/cravvnn/deadlock-dolly/pull/51)). |
 | [**@spookyisnapping**](https://github.com/spookyisnapping) | Clarified ReShade setup instructions to extract the runtime DLL instead of running the installer against Deadlock. See [PR #31](https://github.com/cravvnn/deadlock-dolly/pull/31). |
@@ -67,7 +68,7 @@ The early workflow research is recorded in
 
 ## Interface design
 
-**Kara** designed the desktop interface, artwork treatments and in-game top rail.
+[**@ux-kara**](https://github.com/ux-kara) (Kara) designed the desktop interface, artwork treatments, and the 0.9.0 in-game Replay and Stage UI/UX overhaul.
 The bundled [**Inter**](https://github.com/rsms/inter) typefaces are by The Inter Project Authors, under the
 [SIL Open Font License 1.1](assets/fonts/inter/LICENSE.txt).
 
