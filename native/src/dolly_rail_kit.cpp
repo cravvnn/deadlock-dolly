@@ -1727,14 +1727,19 @@ bool SegmentedImpl(const char* idStr, int* current, const char* const* labels, i
     tx = ImClamp(tx, cellX[0], cellX[n - 1] + cellW[n - 1] - cellW[active]);
     dl->AddRectFilled(ImVec2(tx, r.Min.y + pad), ImVec2(tx + cellW[active], r.Max.y - pad),
                       C(theme::button_default), 4.0f * s);
+    // Hit cells stay equal shares whatever is selected: the selected item's extra 26 px and the label glide are
+    // looks only, so a quick second click at the same spot never lands on a neighbour.
+    const float eqW = innerW / float(n);
     for (int i = 0; i < n; ++i) {
         const ImRect cell(ImVec2(cellX[i], r.Min.y + pad),
                           ImVec2(cellX[i] + cellW[i], r.Max.y - pad));
+        const float hx = r.Min.x + pad + float(i) * (eqW + gap);
+        const ImRect hit(ImVec2(hx, r.Min.y + pad), ImVec2(hx + eqW, r.Max.y - pad));
         ImGuiID cid = ImGui::GetID(i);
         bool hov = false, held = false;
-        if (ImGui::ItemAdd(cell, cid)) {
+        if (ImGui::ItemAdd(hit, cid)) {
             // a segment has no pressed look: the selection is the answer
-            if (!disabled && SafeButtonBehavior(cell, cid, &hov, &held)) {
+            if (!disabled && SafeButtonBehavior(hit, cid, &hov, &held)) {
                 if (current && *current != i) {
                     *current = i;
                     changed = true;
