@@ -42,12 +42,14 @@ struct ConversationChain {
     std::string title_lower;
     std::string search_lower;
     std::vector<std::string> hero_names;
+    std::vector<std::string> hero_keys;
     std::vector<std::string> hero_lowers;
     std::vector<int> row_indices;  // indices into Catalog::rows
 };
 
 struct ConvoPartnerGroup {
     std::string partner_name;
+    std::string partner_key;
     std::string partner_lower;
     std::string preview_quote;
     std::vector<int> convo_indices;  // indices into Catalog::conversations
@@ -55,6 +57,7 @@ struct ConvoPartnerGroup {
 
 struct ConvoHeroGroup {
     std::string hero_name;
+    std::string hero_key;
     std::string hero_lower;
     int total_convos = 0;
     std::vector<ConvoPartnerGroup> partners;
@@ -231,6 +234,7 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
         }
         chain.subtitle = num_label;
         chain.hero_names = seen_names;
+        chain.hero_keys = seen_keys;
         if (seen_names.size() > 1) {
             for (std::size_t i = 0; i < seen_names.size(); ++i) {
                 if (i)
@@ -276,6 +280,7 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
             continue;
         for (std::size_t hi = 0; hi < c.hero_names.size(); ++hi) {
             const std::string& hname = c.hero_names[hi];
+            const std::string& hkey = hi < c.hero_keys.size() ? c.hero_keys[hi] : std::string();
             const std::string& hlow = c.hero_lowers[hi];
             auto it = hero_group_idx.find(hlow);
             std::size_t gi = 0;
@@ -284,6 +289,7 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
                 hero_group_idx[hlow] = gi;
                 ConvoHeroGroup g;
                 g.hero_name = hname;
+                g.hero_key = hkey;
                 g.hero_lower = hlow;
                 fresh.convo_heroes.push_back(std::move(g));
             } else {
@@ -294,6 +300,7 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
 
             // Partner name is the other speaker (or "Solo" if single-speaker chain).
             std::string pname = "Solo";
+            std::string pkey;
             std::string plow = "solo";
             if (c.hero_names.size() > 1) {
                 pname.clear();
@@ -303,6 +310,8 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
                     if (!pname.empty())
                         pname += " & ";
                     pname += c.hero_names[pj];
+                    if (pkey.empty() && pj < c.hero_keys.size())
+                        pkey = c.hero_keys[pj];
                 }
                 plow = to_lower_ascii(pname);
             }
@@ -311,6 +320,7 @@ inline bool load_index(const std::string& cache_dir, Catalog& out) {
             if (pit == grp.partners.end()) {
                 ConvoPartnerGroup pg;
                 pg.partner_name = std::move(pname);
+                pg.partner_key = std::move(pkey);
                 pg.partner_lower = std::move(plow);
                 pg.preview_quote = c.first_quote;
                 pg.convo_indices.push_back(ci);

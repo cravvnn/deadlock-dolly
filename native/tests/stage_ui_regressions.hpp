@@ -617,7 +617,7 @@ static void stage_ui_captures(const char* output) {
         // dedicated FX 2 lane without crossfading against track 0.
         {
             const float prev_h = panel.anim_dock_height();
-            panel.set_anim_dock_height(300.0f);
+            panel.set_anim_dock_height(380.0f);
             auto blended = std::make_shared<fxw::Config>(*cues);
             blended->sequence = 5;
             blended->cues[2] = cue(3, "particles/world/fire/fire_large.vpcf", 2.0f, 1.5f,
@@ -640,17 +640,15 @@ static void stage_ui_captures(const char* output) {
             panel.set_anim_dock_height(prev_h);
             settle(2);
         }
-        const ImVec4 pill = panel.anim_rect(23), strip = panel.anim_rect(24);
+        // Kara #18: inline [+ FX] pill removed from Stage FX gutter; Add / FX drawer / RMB add FX.
+        const ImVec4 strip = panel.anim_rect(24);
         const ImVec4 lanes = panel.anim_rect(10), dock = panel.anim_rect(0);
-        require(!empty_rect(pill) && !empty_rect(strip) && inside(pill, lanes) &&
-                    inside(strip, lanes) && !overlap(pill, strip),
-                "Stage FX: the + FX pill or the first strip is out of place");
+        require(empty_rect(panel.anim_rect(23)) && !empty_rect(strip) && inside(strip, lanes),
+                "Stage FX: the inline + FX pill returned or the first strip is out of place");
         for (unsigned index : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 13u, 19u, 22u})
-            require(!overlap(pill, panel.anim_rect(index)) &&
-                        !overlap(strip, panel.anim_rect(index)),
-                    "Stage FX: the FX lane overlaps the Anim toolbar, ruler or Camera lane");
-        require(pill.z <= strip.x && inside(lanes, dock),
-                "Stage FX: the + FX pill does not sit in the lane gutter");
+            require(!overlap(strip, panel.anim_rect(index)),
+                    "Stage FX: the FX strip overlaps the Anim toolbar, ruler or Camera lane");
+        require(inside(lanes, dock), "Stage FX: the lanes leave the Anim dock");
         // A click selects the attached strip (cue 1) and sends nothing.
         observed_actions.clear();
         click(center(strip));
@@ -692,10 +690,22 @@ static void stage_ui_captures(const char* output) {
         }
         SetEnvironmentVariableA("DOLLY_PARTICLE_CATALOG_DIR", catalog_dir.u8string().c_str());
         observed_actions.clear();
-        click(center(panel.anim_rect(23)));
+        // Open Browse FX via the Anim Add menu -> Stage effect
+        if (auto* anim_win = find("##lite-timeline")) {
+            ctx->NavNextActivateId = anim_win->GetID("##anim-add-menu-btn");
+            frame();
+            ImGuiWindow* add_pop = nullptr;
+            for (auto* w : ctx->Windows)
+                if (w->Active && std::strstr(w->Name, "##Popup"))
+                    add_pop = w;
+            if (add_pop) {
+                ctx->NavNextActivateId = add_pop->GetID("Stage effect");
+                frame();
+            }
+        }
         settle(3);
         require(panel.fx_browser_open() && observed_actions.empty(),
-                "Stage FX: + FX did not open Browse FX (or it sent an action)");
+                "Stage FX: Add -> Stage FX... did not open Browse FX (or it sent an action)");
         const ImVec4 browser = panel.fx_browser_rect(0), first_row = panel.fx_browser_rect(4);
         require(!empty_rect(browser) && !empty_rect(first_row) && inside(first_row, browser) &&
                     !empty_rect(panel.fx_browser_rect(2)) && !empty_rect(panel.fx_browser_rect(1)),

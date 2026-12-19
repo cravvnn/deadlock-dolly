@@ -816,23 +816,32 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         }
         k::At(context_x, 64);
         k::Text(camera_context, t::text_muted);
-        k::At(fit_x, 57);
-        if (k::Button("Fit###Fit", 46, k::Btn::Secondary, !showing))
-            frame_all();
-        auto lo = GetItemRectMin(), hi = GetItemRectMax();
-        curve_frame_all_rect_ = curve_fit_rect_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
-        // A hairline keeps Fit apart from the Ease label.
-        dl->AddRectFilled(ImVec2(o.x + (552 + center_shift) * s, o.y + 61 * s),
-                          ImVec2(o.x + (553 + center_shift) * s, o.y + 83 * s),
-                          t::U32(t::border_default));
-        k::ItemTooltip("Fit: show every camera key and the whole curve (or double-click a "
-                       "ruler). Edits keep your zoom and value range.");
+        const std::uint64_t cmask = rail_design_ ? rail_design_->bar_hidden_mask : 0u;
+        const bool show_cfit = rail_part_visible(cmask, kPartCurveFit);
+        const bool show_cease = rail_part_visible(cmask, kPartCurveEase);
+        if (show_cfit) {
+            k::At(fit_x, 57);
+            if (k::Button("Fit###Fit", 46, k::Btn::Secondary, !showing))
+                frame_all();
+            auto lo = GetItemRectMin(), hi = GetItemRectMax();
+            curve_frame_all_rect_ = curve_fit_rect_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
+            k::ItemTooltip("Fit: show every camera key and the whole curve (or double-click a "
+                           "ruler). Edits keep your zoom and value range.");
+        } else {
+            curve_frame_all_rect_ = curve_fit_rect_ = ImVec4();
+        }
+        if (show_cfit && show_cease) {
+            // A hairline keeps Fit apart from the Ease label.
+            dl->AddRectFilled(ImVec2(o.x + (552 + center_shift) * s, o.y + 61 * s),
+                              ImVec2(o.x + (553 + center_shift) * s, o.y + 83 * s),
+                              t::U32(t::border_default));
+        }
         // Ease bar (After Effects style) on every camera group (Position,
         // Rotation, Framing): the selected key's outgoing segment (the last
         // key's incoming one) eases with the 2D cubic Bezier of Linear (1/3,
         // 1/3, 2/3, 2/3), Easy Ease (1/3, 0, 2/3, 1) or Step for all of its
         // channels. A key without one keeps the shot's interpolation.
-        {
+        if (show_cease) {
             int target = -1;
             if (shown_selected && shown_graph->graph_keys().size() > 1)
                 target = state.selected_camera + 1 < shown_graph->graph_keys().size()
@@ -2900,11 +2909,14 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
             }
         }
     }
-    k::At(135, y);
-    if (k::Button("Seek here", 92, k::Btn::Secondary,
-                  !state.ready || state.busy || locked || state.playing ||
-                      state.attach_preview || !matching))
-        d.send(EditorAction::SeekShot, lite_shot_time_);
+    const std::uint64_t fmask = d.bar_hidden_mask;
+    if (rail_part_visible(fmask, kPartSeek)) {
+        k::At(135, y);
+        if (k::Button("Seek here", 92, k::Btn::Secondary,
+                      !state.ready || state.busy || locked || state.playing ||
+                          state.attach_preview || !matching))
+            d.send(EditorAction::SeekShot, lite_shot_time_);
+    }
     char shot[64];
     if (state.stage && stage_tl) {
         const double shown_t = stage_clk.running ? stage_clk.time : double(stage_tl->playhead);
@@ -2916,15 +2928,19 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
     } else {
         std::snprintf(shot, sizeof(shot), "%.2f / %.2f s", lite_shot_time_, state.duration);
     }
-    k::At(237, y + 7);
-    k::Text(shot, t::text_muted);
+    if (rail_part_visible(fmask, kPartReadout)) {
+        k::At(237, y + 7);
+        k::Text(shot, t::text_muted);
+    }
     CameraPose p{};
     p[0] = list.revision;
-    k::At(326, y);
-    if (k::Button("Undo", 60, k::Btn::Secondary, !can_select || !(list.flags & 1))) {
-        clear_sandbox_override();
-        clear_curve_and_anim_holds();
-        d.send(EditorAction::UndoShot, 0, &p);
+    if (rail_part_visible(fmask, kPartCurveUndo)) {
+        k::At(326, y);
+        if (k::Button("Undo", 60, k::Btn::Secondary, !can_select || !(list.flags & 1))) {
+            clear_sandbox_override();
+            clear_curve_and_anim_holds();
+            d.send(EditorAction::UndoShot, 0, &p);
+        }
     }
     k::At(394, y);
     if (k::Button("More", 60))
@@ -3087,63 +3103,68 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
             : nullptr;
     const char* sel_name =
         sel_item && sel_item->name[0] ? sel_item->name : "selected object";
+    const std::uint64_t hmask = rail_design_ ? rail_design_->bar_hidden_mask : 0u;
     auto* dl = ImGui::GetWindowDrawList();
     curve_source_rect_ = ImVec4(1e9f, 1e9f, -1e9f, -1e9f);
-    for (int source = 0; source < 3; ++source) {
-        const bool available = (curve_sources_mask_ & (1u << source)) != 0;
-        k::At(kCurveSourceX[source] + center_shift, 17);
-        if (k::Tab(kIds[source], curve_source_ == source, kCurveSourceW[source], !available) &&
-            available && curve_source_ != source) {
-            cancel_position_graph();
-            ImGui::ClearActiveID();
-            curve_anim_drag_ = {};
-            curve_bezier_drag_ = {};
-            curve_source_ = source;
-        }
-        const auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
-        if (source > 0 && available && curve_source_ == 0) {
-            dl->AddCircleFilled(ImVec2(hi.x - 5.0f * s, lo.y + 5.0f * s), 2.5f * s,
-                                rail_theme::U32(rail_theme::key_gold));
-        }
-        curve_source_rect_ = ImVec4(std::min(curve_source_rect_.x, lo.x),
-                                    std::min(curve_source_rect_.y, lo.y),
-                                    std::max(curve_source_rect_.z, hi.x),
-                                    std::max(curve_source_rect_.w, hi.y));
-        if (source == 0) {
-            k::ItemTooltip("Camera: the shot camera's position, rotation and framing curves.");
-        } else if (available) {
-            std::size_t key_count = 0;
-            if (anim_timeline && sel_item) {
-                if (source == 1) {
-                    for (const auto& m : anim_timeline->moves)
-                        if (m.uid == sel_item->uid)
-                            ++key_count;
-                } else {
-                    for (const auto& p : anim_timeline->poses)
-                        if (p.uid == sel_item->uid)
-                            ++key_count;
-                }
+    if (rail_part_visible(hmask, kPartCurveSource)) {
+        for (int source = 0; source < 3; ++source) {
+            const bool available = (curve_sources_mask_ & (1u << source)) != 0;
+            k::At(kCurveSourceX[source] + center_shift, 17);
+            if (k::Tab(kIds[source], curve_source_ == source, kCurveSourceW[source], !available) &&
+                available && curve_source_ != source) {
+                cancel_position_graph();
+                ImGui::ClearActiveID();
+                curve_anim_drag_ = {};
+                curve_bezier_drag_ = {};
+                curve_source_ = source;
             }
-            char tip[192];
-            std::snprintf(tip, sizeof(tip),
-                          source == 1
-                              ? "Move curves for %s (%zu keys): position, rotation and scale."
-                              : "Face curves for %s (%zu keys): face sliders on Pose keys.",
-                          sel_name, key_count);
-            k::ItemTooltip(tip);
-        } else {
-            k::ItemTooltip(
-                source == 1
-                    ? "Move: add Move keys on an object in Anim (or right-click a root-motion clip "
-                      "-> Bake movement to Move keys), then select it or right-click a key -> Edit "
-                      "Move curves."
-                    : "Face: add Pose keys on a character in Anim, then select it or right-click "
-                      "a Pose key -> Edit Face curves.");
+            const auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+            if (source > 0 && available && curve_source_ == 0) {
+                dl->AddCircleFilled(ImVec2(hi.x - 5.0f * s, lo.y + 5.0f * s), 2.5f * s,
+                                    rail_theme::U32(rail_theme::key_gold));
+            }
+            curve_source_rect_ = ImVec4(std::min(curve_source_rect_.x, lo.x),
+                                        std::min(curve_source_rect_.y, lo.y),
+                                        std::max(curve_source_rect_.z, hi.x),
+                                        std::max(curve_source_rect_.w, hi.y));
+            if (source == 0) {
+                k::ItemTooltip("Camera: the shot camera's position, rotation and framing curves.");
+            } else if (available) {
+                std::size_t key_count = 0;
+                if (anim_timeline && sel_item) {
+                    if (source == 1) {
+                        for (const auto& m : anim_timeline->moves)
+                            if (m.uid == sel_item->uid)
+                                ++key_count;
+                    } else {
+                        for (const auto& p : anim_timeline->poses)
+                            if (p.uid == sel_item->uid)
+                                ++key_count;
+                    }
+                }
+                char tip[192];
+                std::snprintf(tip, sizeof(tip),
+                              source == 1
+                                  ? "Move curves for %s (%zu keys): position, rotation and scale."
+                                  : "Face curves for %s (%zu keys): face sliders on Pose keys.",
+                              sel_name, key_count);
+                k::ItemTooltip(tip);
+            } else {
+                k::ItemTooltip(
+                    source == 1
+                        ? "Move: add Move keys on an object in Anim (or right-click a root-motion clip "
+                          "-> Bake movement to Move keys), then select it or right-click a key -> Edit "
+                          "Move curves."
+                        : "Face: add Pose keys on a character in Anim, then select it or right-click "
+                          "a Pose key -> Edit Face curves.");
+            }
         }
+    } else {
+        curve_source_rect_ = ImVec4();
     }
     // Normalize (hidden on the Camera graph's Speed group, whose Output
     // pill takes its place).
-    if (curve_source_ != 0 || curve_group_ != 3) {
+    if ((curve_source_ != 0 || curve_group_ != 3) && rail_part_visible(hmask, kPartCurveNorm)) {
         k::At(642 + center_shift, 23);
         k::Checkbox("Normalize", &curve_normalize_);
         {
@@ -3152,22 +3173,28 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
         }
         k::ItemTooltip("Normalize: scale each channel to its own range (0 to 100%) so curves "
                        "of different sizes overlay. The active channel stays editable.");
+    } else {
+        curve_normalize_rect_ = ImVec4();
     }
     // Expand / Restore (After Effects-style fullscreen graph) + formatted Kara
     // help card, anchored cleanly at the top-right in both docked and expanded views.
-    k::At(win_w - 122, 17);
-    if (k::Button(curve_fullscreen_ ? "Restore###curve-fullscreen" : "Expand###curve-fullscreen", 80,
-                  k::Btn::Secondary)) {
-        curve_fullscreen_ = !curve_fullscreen_;
+    if (rail_part_visible(hmask, kPartCurveFit)) {
+        k::At(win_w - 122, 17);
+        if (k::Button(curve_fullscreen_ ? "Restore###curve-fullscreen" : "Expand###curve-fullscreen",
+                      80, k::Btn::Secondary)) {
+            curve_fullscreen_ = !curve_fullscreen_;
+        }
+        {
+            const auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+            curve_fullscreen_rect_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
+        }
+        k::ItemTooltip(curve_fullscreen_
+                           ? "Restore Curves to the bottom dock (Shift+` or Esc)."
+                           : "Expand Curves to fill the Deadlock window (Shift+` while hovering). "
+                             "Press Shift+` or Esc to restore.");
+    } else {
+        curve_fullscreen_rect_ = ImVec4();
     }
-    {
-        const auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
-        curve_fullscreen_rect_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
-    }
-    k::ItemTooltip(curve_fullscreen_
-                       ? "Restore Curves to the bottom dock (Shift+` or Esc)."
-                       : "Expand Curves to fill the Deadlock window (Shift+` while hovering). "
-                         "Press Shift+` or Esc to restore.");
     static constexpr k::HelpRow kCurveHelpEdit[]{
         {"Drag key diamond", "Edit value (and time on Move / Face)"},
         {"Drag Bezier handles", "Shape 2D Bezier ease (-0.5 to 1.5, all axes)"},
@@ -3506,51 +3533,60 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             k::At(cx + 10, 64);
             k::Text(context, t::text_muted);
         }
-        k::At(502 + center_shift, 57);
-        if (k::Button("Fit###curve-anim-fit", 46, k::Btn::Secondary, keys.empty()))
-            request_fit();
-        {
-            const auto lo = GetItemRectMin(), hi = GetItemRectMax();
-            curve_fit_rect_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
+        const std::uint64_t amask = rail_design_ ? rail_design_->bar_hidden_mask : 0u;
+        if (rail_part_visible(amask, kPartCurveFit)) {
+            k::At(502 + center_shift, 57);
+            if (k::Button("Fit###curve-anim-fit", 46, k::Btn::Secondary, keys.empty()))
+                request_fit();
+            {
+                const auto lo = GetItemRectMin(), hi = GetItemRectMax();
+                curve_fit_rect_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
+            }
+            k::ItemTooltip("Fit: show every key and the whole curve (or double-click a ruler). "
+                           "Edits keep your zoom and value range.");
+        } else {
+            curve_fit_rect_ = ImVec4();
         }
-        k::ItemTooltip("Fit: show every key and the whole curve (or double-click a ruler). "
-                       "Edits keep your zoom and value range.");
-        k::At(556 + center_shift, 64);
-        k::Text("Ease", t::text_muted);
-        k::ItemTooltip("Key ease (all axes): shapes the selected key's timing curve across all "
-                       "channels so 3D motion stays on path.");
-        // A key with custom Bezier handles lights none of the presets ("Custom").
-        const bool custom = curve_anim_key_ >= 0 && key_bezier(curve_anim_key_).on;
-        const anim::Easing current = curve_anim_key_ >= 0 && !custom
-                                         ? key_easing(curve_anim_key_)
-                                         : anim::Easing::Count;
-        struct EaseButton {
-            const char* label;
-            anim::Easing easing;
-            float x, w;
-            const char* tip;
-        };
-        const EaseButton buttons[3]{
-            {"Linear###curve-ease-linear", anim::Easing::Linear, 592, 62,
-             "Linear (all axes): constant speed into the next key."},
-            {"Easy Ease###curve-ease-smooth", anim::Easing::Smooth, 658, 78,
-             "Easy Ease (F9, all axes): slow out of the key and into the next."},
-            {"Step###curve-ease-step", anim::Easing::Step, 740, 52,
-             "Step (all axes): hold the value, then jump at the next key."}};
-        for (unsigned i = 0; i < 3; ++i) {
-            k::At(buttons[i].x + center_shift, 57);
-            if (k::Tab(buttons[i].label, current == buttons[i].easing, buttons[i].w,
-                       !editable || curve_anim_key_ < 0))
-                send_easing(curve_anim_key_, buttons[i].easing);
-            const auto lo = GetItemRectMin(), hi = GetItemRectMax();
-            curve_ease_rects_[i] = ImVec4(lo.x, lo.y, hi.x, hi.y);
-            k::ItemTooltip(curve_anim_key_ < 0 ? "Select a key to set its easing."
-                                               : buttons[i].tip);
-        }
-        if (custom || curve_bezier_drag_.active) {
-            k::At(800 + center_shift, 64);
-            k::Text("Custom", t::text_primary);
-            k::ItemTooltip("Custom Bezier key ease (applies across all axes).");
+        if (rail_part_visible(amask, kPartCurveEase)) {
+            k::At(556 + center_shift, 64);
+            k::Text("Ease", t::text_muted);
+            k::ItemTooltip("Key ease (all axes): shapes the selected key's timing curve across all "
+                           "channels so 3D motion stays on path.");
+            // A key with custom Bezier handles lights none of the presets ("Custom").
+            const bool custom = curve_anim_key_ >= 0 && key_bezier(curve_anim_key_).on;
+            const anim::Easing current = curve_anim_key_ >= 0 && !custom
+                                             ? key_easing(curve_anim_key_)
+                                             : anim::Easing::Count;
+            struct EaseButton {
+                const char* label;
+                anim::Easing easing;
+                float x, w;
+                const char* tip;
+            };
+            const EaseButton buttons[3]{
+                {"Linear###curve-ease-linear", anim::Easing::Linear, 592, 62,
+                 "Linear (all axes): constant speed into the next key."},
+                {"Easy Ease###curve-ease-smooth", anim::Easing::Smooth, 658, 78,
+                 "Easy Ease (F9, all axes): slow out of the key and into the next."},
+                {"Step###curve-ease-step", anim::Easing::Step, 740, 52,
+                 "Step (all axes): hold the value, then jump at the next key."}};
+            for (unsigned i = 0; i < 3; ++i) {
+                k::At(buttons[i].x + center_shift, 57);
+                if (k::Tab(buttons[i].label, current == buttons[i].easing, buttons[i].w,
+                           !editable || curve_anim_key_ < 0))
+                    send_easing(curve_anim_key_, buttons[i].easing);
+                const auto lo = GetItemRectMin(), hi = GetItemRectMax();
+                curve_ease_rects_[i] = ImVec4(lo.x, lo.y, hi.x, hi.y);
+                k::ItemTooltip(curve_anim_key_ < 0 ? "Select a key to set its easing."
+                                                   : buttons[i].tip);
+            }
+            if (custom || curve_bezier_drag_.active) {
+                k::At(800 + center_shift, 64);
+                k::Text("Custom", t::text_primary);
+                k::ItemTooltip("Custom Bezier key ease (applies across all axes).");
+            }
+        } else {
+            curve_ease_rects_[0] = curve_ease_rects_[1] = curve_ease_rects_[2] = ImVec4();
         }
         const char* channel_label =
             face ? anim::kFaceCurveLabels[channel] : anim::kMoveCurveLabels[channel];

@@ -586,7 +586,7 @@ ImTextureID lookup_hero_portrait(const char* model_path) noexcept {
             return 0;
         if (const auto it = hero_portrait_views.find(key); it != hero_portrait_views.end())
             return reinterpret_cast<ImTextureID>(it->second);
-        if (hero_portrait_views.size() >= 64)
+        if (hero_portrait_views.size() >= 128)
             return 0;
         const auto decoded = editor_hero_portrait(model_path);
         if (!decoded || decoded->bgra.empty() || !decoded->width || !decoded->height)
@@ -941,6 +941,7 @@ bool initialize_device(IDXGISwapChain* chain) {
         panel_ui.initialize_layout();
         const float panel_scale = std::clamp(ImGui_ImplWin32_GetDpiScaleForHwnd(game_window), 1.0f, 2.5f);
         panel_ui.load_panel_fonts(panel_scale);
+        panel_ui.set_display_dpi_scale(panel_scale);
         ImGui::GetStyle().ScaleAllSizes(panel_scale);
         win32_ready = ImGui_ImplWin32_Init(game_window);
         if (win32_ready)

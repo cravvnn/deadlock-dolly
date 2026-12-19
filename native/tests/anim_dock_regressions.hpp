@@ -363,7 +363,7 @@ static void anim_dock_regressions(const char* output) {
         require(find("##lite-timeline")->Size.y > 300.0f * s,
                 "Anim dock: the dock did not grow");
         guards_dock("560 px");
-        panel.set_anim_dock_height(280.0f);
+        panel.set_anim_dock_height(310.0f);
         settle(3);
         dock = find("##lite-timeline");
 
@@ -387,27 +387,31 @@ static void anim_dock_regressions(const char* output) {
                 require(r.x >= panel.anim_rect(kToolbar[at - 1]).z - 1.0f,
                         "Anim dock: the toolbar is not one left-to-right row");
         }
-        // 2'. Balanced margins: the (i) button ends 17 px from the dock's
-        //     1120 px design edge, with clear air before it and around Blend.
+        // 2'. Balanced margins: the (i) button ends flush with kTrackEnd = 1100
+        //     (20 px from the 1120 px dock edge, matching Kara #top padding), with
+        //     clear air around Blend and Overlays.
         {
             const ImVec4 info = panel.anim_rect(8), blend = panel.anim_rect(11),
                          time_r = panel.anim_rect(3);
             const float right_margin = dock->Pos.x + 1120.0f * s - info.z;
-            if (std::abs(right_margin - 17.0f * s) > 1.5f) {
+            if (std::abs(right_margin - 20.0f * s) > 1.5f) {
                 std::fprintf(stderr, "%s: toolbar right margin %.1f (expected %.1f)\n", config.tag,
-                             right_margin, 17.0f * s);
-                require(false, "Anim dock: the (i) button's right margin is not 17 px");
+                             right_margin, 20.0f * s);
+                require(false, "Anim dock: the (i) button's right margin is not 20 px");
             }
-            require(info.x - panel.anim_audio_button_rect().z >= 6.0f * s - .5f &&
-                        blend.x - time_r.z >= 10.0f * s - .5f,
-                    "Anim dock: the toolbar's right groups are cramped");
+            require(empty(panel.anim_audio_button_rect()) &&
+                        blend.x - time_r.z >= 10.0f * s - .5f && info.x > blend.z,
+                    "Anim dock: the toolbar's right groups are cramped or extra audio pill returned");
         }
         const ImVec4 ruler = panel.anim_rect(9), lanes = panel.anim_rect(10);
         require(!empty(ruler) && !empty(lanes) && ruler.w <= lanes.y + 1.0f &&
                     lanes.w <= area.w,
                 "Anim dock: ruler and lanes out of place");
         const float x0 = ruler.x, x1 = ruler.z;
-        auto x_at = [&](double time) { return x0 + float(time / 4.0) * (x1 - x0); };
+        auto x_at = [&](double time) {
+            const float pad = 14.0f * s;
+            return (x0 + pad) + float(time / 4.0) * ((x1 - x0) - 2.0f * pad);
+        };
         // Lane centres in design px: with 0 markers the marker strip collapses
         // to 0 px (ruler at 57, lanes at 79).
         auto y_at = [&](float design) { return dock->Pos.y + design * s; };
@@ -435,7 +439,7 @@ static void anim_dock_regressions(const char* output) {
 
         // 2b. Option A crossfades: two fused bands with an X, no trim handle
         //     at rest, handles only where the pointer is.
-        const float lane_y = y_at(115.0f);  // Abrams' Clip lane centre
+        const float lane_y = y_at(129.0f);  // Abrams' Clip lane centre
         move(ImVec2(-100, -100));
         frame();
         require(panel.anim_crossfades_drawn() == 2, "Anim dock: the two crossfades are not drawn");
@@ -577,7 +581,7 @@ static void anim_dock_regressions(const char* output) {
         settle(2);
 
         // 4. Diamond: a click selects and jumps; a drag retimes in one action.
-        const float pose_y = y_at(140.0f);  // Abrams' Pose lane centre
+        const float pose_y = y_at(162.0f);  // Abrams' Pose lane centre
         observed_actions.clear();
         move(ImVec2(x_at(1.4), pose_y));
         button(0, true);
@@ -608,7 +612,7 @@ static void anim_dock_regressions(const char* output) {
                 "Anim dock: a released key drag stepped back before it published");
 
         // 5. Clip bar: a body drag moves the melee in one edit action.
-        const float clip_y = y_at(115.0f);  // Abrams' Clip lane centre
+        const float clip_y = y_at(129.0f);  // Abrams' Clip lane centre
         observed_actions.clear();
         move(ImVec2(x_at(1.4), clip_y));
         button(0, true);
@@ -706,7 +710,7 @@ static void anim_dock_regressions(const char* output) {
             require(key_deleted && !sandbox_deleted(),
                     "Anim dock: Backspace did not delete only the selected pose key");
             // Nothing selected, the pointer over the dock: neither key acts.
-            move(ImVec2(x_at(2.5), y_at(88.0f)));
+            move(ImVec2(x_at(2.5), y_at(95.0f)));
             observed_actions.clear();
             press(ImGuiKey_Delete);
             press(ImGuiKey_Backspace);
@@ -1044,7 +1048,7 @@ static void anim_dock_regressions(const char* output) {
                 require(std::abs(thumb.x - bar.x) <= 1.0f && std::abs(thumb.z - bar.z) <= 1.0f,
                         "Anim dock: the fitted thumb does not fill the trough");
             }
-            const float pose_lane = y_at(140.0f);
+            const float pose_lane = y_at(162.0f);
             move(ImVec2(x_at(1.0), pose_lane));
             wheel(4);
             require(span() < 4.0 - 1e-3 && panel.anim_view_start() >= 0.0 &&
@@ -1110,7 +1114,7 @@ static void anim_dock_regressions(const char* output) {
                         return true;
                 return false;
             };
-            const float camera_y = y_at(88.0f);
+            const float camera_y = y_at(95.0f);
             for (int which : {1, 2}) {
                 const double start = panel.anim_view_start();
                 const double width = span();
@@ -1132,7 +1136,7 @@ static void anim_dock_regressions(const char* output) {
             // Right-drag starting on a strip pans too, with no menu.
             {
                 const double start = panel.anim_view_start();
-                const float clip_lane = y_at(115.0f);
+                const float clip_lane = y_at(129.0f);
                 // The Clip lane is strips from 0 to 3.85 s.
                 const double on_strip =
                     std::clamp((panel.anim_view_start() + panel.anim_view_end()) * .5, 0.1, 3.8);
@@ -1258,17 +1262,20 @@ static void anim_dock_regressions(const char* output) {
                         vthumb.w - vthumb.y < trough.w - trough.y - 1.0f,
                     "Anim dock: the vertical thumb is out of its trough or the wrong size");
             {
-                const ImVec4 grip = panel.anim_rect(18);
-                require(!empty(grip) && std::abs(grip.x - (dock_v.x + 542.0f * s)) <= 1.0f &&
-                            std::abs((grip.z - grip.x) - 36.0f * s) <= 1.0f &&
-                            std::abs(grip.y - (dock_v.y + 3.0f * s)) <= 1.0f &&
-                            std::abs((grip.w - grip.y) - 3.0f * s) <= 1.0f,
-                        "Anim dock: the top resize grip pill is missing or out of place");
+                // Kara right-edge #side lane-height slider (x = 1084..1100, ruler_v.y..lanes_v.w).
+                const ImVec4 side = panel.anim_rect(18);
+                require(!empty(side) && std::abs(side.x - (dock_v.x + 1084.0f * s)) <= 1.5f &&
+                            std::abs((side.z - side.x) - 16.0f * s) <= 1.5f &&
+                            std::abs(side.y - ruler_v.y) <= 1.5f &&
+                            std::abs(side.w - lanes_v.w) <= 1.5f && !overlap(side, trough),
+                        "Anim dock: the right-edge #side lane-height slider is missing or out of place");
             }
             auto x_v = [&](double time) {
-                return ruler_v.x + float((time - panel.anim_view_start()) /
-                                         (panel.anim_view_end() - panel.anim_view_start())) *
-                                       (ruler_v.z - ruler_v.x);
+                const float pad = 14.0f * s;
+                return (ruler_v.x + pad) +
+                       float((time - panel.anim_view_start()) /
+                             (panel.anim_view_end() - panel.anim_view_start())) *
+                           ((ruler_v.z - ruler_v.x) - 2.0f * pad);
             };
             auto span = [&] { return panel.anim_view_end() - panel.anim_view_start(); };
             auto wheel = [&](float notches) {
@@ -1581,24 +1588,34 @@ static void anim_dock_regressions(const char* output) {
                     "Camera lane: the four cameras are not drawn as diamonds");
             const ImVec4 first = panel.anim_rect(20);
             const float camera_y = center(first).y;
-            require(!empty(first) && std::abs(center(first).x - x_at(0.0)) <= 1.5f &&
+            // Kara #21: the active white camera chip at 0 s stays completely inside the lane
+            // (never cut in half at the left edge), so first.x >= ruler.x and centered near x_at(0).
+            require(!empty(first) && first.x >= ruler.x &&
+                        std::abs(center(first).x - x_at(0.0)) <= 12.0f * s + 1.0f &&
                         first.y >= lanes.y && first.w <= panel.anim_rect(10).w,
-                    "Camera lane: the first camera diamond is out of place");
-            const ImVec4 pill = panel.anim_rect(19);
-            require(!empty(pill) && pill.z < first.x && pill.x >= dock->Pos.x &&
-                        std::abs(center(pill).y - camera_y) <= 2.0f * s,
-                    "Camera lane: the Cam / Free pill collides with the 0 s diamond or gutter");
+                    "Camera lane: the first camera chip is out of place");
+            // Kara #11: [Free] pill removed from gutter; toggle via hotkey C or Cam A menu.
+            require(empty(panel.anim_rect(19)),
+                    "Camera lane: legacy [Free] pill should not draw in gutter");
+            auto toggle_cam_lock = [&] {
+                move(ImVec2(x_at(2.0), camera_y));
+                io.AddKeyEvent(ImGuiKey_C, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_C, false);
+                settle(2);
+            };
             require(!panel.anim_camera_lock_shown(), "Camera lane: the lock starts on");
-            // Shift + drag playhead snaps to a camera diamond (3.00 s).
+            // Shift + drag playhead snaps to a camera chip (3.00 s).
             {
                 const double saved_time = sr::anim_clock_stub.time;
                 const ImVec4 ruler_now = panel.anim_rect(9);
-            // The ruler as laid out now (the open drawer can add the lane scrollbar).
-            auto xr = [&](double time) {
-                return ruler_now.x + float(time / 4.0) * (ruler_now.z - ruler_now.x);
-            };
+                const float pad = 14.0f * s;
+                auto xr = [&](double time) {
+                    return (ruler_now.x + pad) +
+                           float(time / 4.0) * ((ruler_now.z - ruler_now.x) - 2.0f * pad);
+                };
                 io.AddKeyEvent(ImGuiMod_Shift, true);
-                move(ImVec2(x_at(3.0) + 6.0f * s, (ruler_now.y + ruler_now.w) * .5f));
+                move(ImVec2(xr(3.0) + 6.0f * s, (ruler_now.y + ruler_now.w) * .5f));
                 button(0, true);
                 require(panel.anim_scrub_snapped() &&
                             std::abs(sr::anim_clock_stub.time - 3.0) < 1e-4,
@@ -1641,10 +1658,10 @@ static void anim_dock_regressions(const char* output) {
                 move(ImVec2(-100, -100));
                 settle(20);  // out of the double-click window
             }
-            // The pill toggles the lock: on (Cam), then off (Free).
-            click(center(pill));
+            // Hotkey C toggles the camera lock: on (Cam), then off (Free).
+            toggle_cam_lock();
             require(dolly::anim_camera_lock_stub && panel.anim_camera_lock_shown(),
-                    "Camera lane: the pill did not turn the camera lock on");
+                    "Camera lane: hotkey C did not turn the camera lock on");
             move(ImVec2(-100, -100));
             settle(2);
             capture("anim_camera_lock_on_warp");
@@ -1655,10 +1672,10 @@ static void anim_dock_regressions(const char* output) {
                 const ImVec4 guides = panel.anim_rect(21), label = panel.anim_rect(22);
                 require(!empty(guides) && !empty(label),
                         "Camera lane: the Guides pill or Camera label is missing under Cam");
-                require(pill.z < first.x - 2.0f * s && guides.x >= dock->Pos.x &&
+                require(label.z < first.x && guides.x >= dock->Pos.x &&
                             guides.z <= dock->Pos.x + dock->Size.x &&
                             guides.y >= dock->Pos.y && guides.w <= ruler.y,
-                        "Camera lane: Camera, Guides, Cam and the 0 s diamond overlap");
+                        "Camera lane: Camera, Guides and the 0 s chip overlap");
                 require(!panel.anim_camera_preview_guides() && !panel.anim_guides_shown() &&
                             panel.camera_preview_clean() && !panel.guides_visible(snapshot),
                         "Camera lane: Camera Preview does not start clean");
@@ -1692,16 +1709,16 @@ static void anim_dock_regressions(const char* output) {
                 require(!dolly::anim_camera_lock_stub && !panel.camera_preview_clean() &&
                             panel.guides_visible(snapshot),
                         "Camera lane: middle-mouse orbit did not unlock a clean Camera Preview");
-                // Re-lock Cam for the pill toggle-off check below.
-                click(center(pill));
+                // Re-lock Cam for the toggle-off check below.
+                toggle_cam_lock();
                 require(dolly::anim_camera_lock_stub && panel.camera_preview_clean(),
                         "Camera lane: re-locking Cam did not restore clean preview");
                 move(ImVec2(-100, -100));
                 settle(2);
             }
-            click(center(pill));
+            toggle_cam_lock();
             require(!dolly::anim_camera_lock_stub && !panel.anim_camera_lock_shown(),
-                    "Camera lane: the pill did not turn the camera lock off");
+                    "Camera lane: hotkey C did not turn the camera lock off");
             require(!empty(panel.anim_rect(21)) && panel.anim_guides_shown() &&
                         !panel.camera_preview_clean() && find("##sandbox-scene") != nullptr,
                     "Camera lane: Free did not keep Guides visible and restore the scene overlays");
@@ -1720,9 +1737,9 @@ static void anim_dock_regressions(const char* output) {
                 };
                 const ImVec4 cam_pill = panel.anim_rect(26);
                 require(!empty(cam_pill) && cam_pill.x >= dock->Pos.x &&
-                            cam_pill.z + 3.0f * s <= pill.x && cam_pill.z < first.x - 2.0f * s &&
+                            cam_pill.z < first.x - 2.0f * s &&
                             std::abs(center(cam_pill).y - camera_y) <= 2.0f * s,
-                        "Cut switcher: the camera selector pill is missing or overlaps the lane");
+                        "Cut switcher: the camera selector is missing or overlaps the lane");
                 require(panel.anim_rect(22).x == cam_pill.x && panel.anim_rect(22).z == cam_pill.z,
                         "Cut switcher: the Camera label rect is not the selector pill");
                 require(!panel.anim_cuts_lane_shown() && panel.anim_cut_strips_drawn() == 0,
@@ -1755,7 +1772,9 @@ static void anim_dock_regressions(const char* output) {
                 // then narrows the track): place times on the current ruler.
                 const ImVec4 track = panel.anim_rect(9);
                 auto cut_x = [&](double time) {
-                    return track.x + float(time / 4.0) * (track.z - track.x);
+                    const float pad = 14.0f * s;
+                    return (track.x + pad) +
+                           float(time / 4.0) * ((track.z - track.x) - 2.0f * pad);
                 };
                 const ImVec4 strip = panel.anim_rect(27);
                 require(!empty(strip) && strip.y > first.w - 1.0f &&
@@ -2273,11 +2292,11 @@ static void anim_dock_regressions(const char* output) {
                 snapshot = saved_view;
                 settle(2);
             }
-            // Not while flying: the pill is dim and inert.
+            // Not while flying: hotkey C stays inert.
             snapshot.owner = dolly::EditorOwner::Flight;
             settle(20);
-            click(center(pill));
-            require(!dolly::anim_camera_lock_stub, "Camera lane: the pill locked while flying");
+            toggle_cam_lock();
+            require(!dolly::anim_camera_lock_stub, "Camera lane: hotkey C locked while flying");
             snapshot.owner = dolly::EditorOwner::Panel;
             settle(20);
 
@@ -2397,7 +2416,8 @@ static void anim_dock_regressions(const char* output) {
                         observed_actions[0].action == dolly::EditorAction::DeleteCamera &&
                         observed_actions[0].value == 1 && observed_actions[0].pose[3] == 1.0,
                     "Camera lane: the menu's Delete camera is not one full-shot delete");
-            choose(open_menu(ImVec2(x_at(2.5), camera_y)), "Capture camera here (2.50 s)");
+            choose(open_menu(ImVec2(std::round(x_at(2.5)), camera_y)),
+                   "Capture camera here (2.50 s)");
             require(observed_actions.size() == 2 &&
                         observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
                         std::abs(observed_actions[0].pose[1] - 2.5) < 0.01 &&
@@ -2743,10 +2763,10 @@ static void anim_dock_regressions(const char* output) {
                         return std::uint64_t(a.pose[2]);
                 return std::uint64_t(0);
             };
-            const float clip_lane = y_at(115.0f);
+            const float clip_lane = y_at(129.0f);
             sr::anim_clock_stub.playing = false;
             sr::anim_clock_stub.time = 2.0;
-            move(ImVec2(x_at(3.6), y_at(165.0f)));
+            move(ImVec2(x_at(3.6), y_at(195.0f)));
             settle(2);
             require(panel.anim_shortcuts_live(), "Anim dock: the After Effects keys are not live");
             observed_actions.clear();
@@ -2788,7 +2808,7 @@ static void anim_dock_regressions(const char* output) {
                        std::abs(observed_actions[0].pose[2] - length) < 1e-4;
             };
             sr::anim_clock_stub.time = 2.0;
-            move(ImVec2(x_at(3.6), y_at(165.0f)));
+            move(ImVec2(x_at(3.6), y_at(195.0f)));
             observed_actions.clear();
             chord(ImGuiKey_LeftBracket, false, false);
             require(strip_edit(2.0, 1.0), "Anim dock: [ did not move the strip start to the playhead");
@@ -2851,22 +2871,16 @@ static void anim_dock_regressions(const char* output) {
                          a.pose[0] == op;
                 return n;
             };
-            const ImVec4 m_btn = panel.anim_audio_button_rect();
-            require(!empty(m_btn) && m_btn.x >= area.x && m_btn.z <= area.z,
-                    "Anim audio: the M pill is missing or leaves the dock");
-            for (const unsigned tool : kToolbar)
-                require(!overlap(m_btn, panel.anim_rect(tool)),
-                        "Anim audio: the M pill overlaps a toolbar control");
-            for (unsigned pill = 0; pill < 4; ++pill)
-                require(!overlap(m_btn, panel.dock_mode_rect(pill)),
-                        "Anim audio: the M pill overlaps a mode pill");
+            // Kara #6: extra #top waveform button removed; Audio & markers opens from Add / Music RMB / Shift+M.
+            require(empty(panel.anim_audio_button_rect()),
+                    "Anim audio: legacy #top waveform button should stay removed");
             require(panel.anim_audio_drawer_height() == 0.0f && !panel.anim_waveform_open() &&
                         panel.anim_beat_pins_drawn() == 0 && panel.anim_marker_flags_drawn() == 0,
                     "Anim audio: the dock at rest is not the plain layout");
             const ImVec4 lanes_rest = panel.anim_rect(10);
             sr::anim_clock_stub.playing = false;
             sr::anim_clock_stub.time = 1.5;
-            move(ImVec2(x_at(3.6), y_at(165.0f)));
+            move(ImVec2(x_at(3.6), y_at(195.0f)));
             settle(2);
             observed_actions.clear();
             chord(ImGuiKey_M, false);
@@ -2954,7 +2968,9 @@ static void anim_dock_regressions(const char* output) {
             const ImVec4 ruler_now = panel.anim_rect(9);
             // The ruler as laid out now (the open drawer can add the lane scrollbar).
             auto xr = [&](double time) {
-                return ruler_now.x + float(time / 4.0) * (ruler_now.z - ruler_now.x);
+                const float pad = 14.0f * s;
+                return (ruler_now.x + pad) +
+                       float(time / 4.0) * ((ruler_now.z - ruler_now.x) - 2.0f * pad);
             };
             require(!empty(flag), "Anim audio: the marker pin has no hit rect");
             require(flag.w <= ruler_now.y + .5f && flag.y >= ruler_now.y - 12.0f * s - .5f &&
@@ -3075,21 +3091,23 @@ static void anim_dock_regressions(const char* output) {
             }
             move(ImVec2(-100, -100));
             settle(2);
-            // The M menu opens above its pill.
-            move(ImVec2((m_btn.x + m_btn.z) * .5f, (m_btn.y + m_btn.w) * .5f));
-            button(0, true);
-            button(0, false);
+            // Right-clicking the Music gutter opens the Audio & markers menu.
+            const ImVec4 wave_g = panel.anim_waveform_rect();
+            move(ImVec2(dock->Pos.x + 60.0f * s, (wave_g.y + wave_g.w) * .5f));
+            button(1, true);
+            button(1, false);
             settle(2);
-            require(panel.anim_audio_menu_open(), "Anim audio: the M pill did not open its menu");
+            require(panel.anim_audio_menu_open(), "Anim audio: Music gutter RMB did not open its menu");
             capture((std::string("anim_audio_menu_") + config.tag + "_warp").c_str());
-            // A click outside (here the pill itself) closes it again.
+            // A click outside closes it again.
+            move(ImVec2(dock->Pos.x + 12.0f * s, dock->Pos.y + 12.0f * s));
             button(0, true);
             button(0, false);
             settle(2);
-            require(!panel.anim_audio_menu_open(), "Anim audio: a click outside left the M menu open");
+            require(!panel.anim_audio_menu_open(), "Anim audio: a click outside left the Audio menu open");
             // Shift+M again collapses the drawer to no height at all (markers still
             // hold their 10 px strip until cleared, then lanes return to lanes_rest.y).
-            move(ImVec2(x_at(3.6), y_at(165.0f) + 64.0f * s));
+            move(ImVec2(x_at(3.6), y_at(195.0f) + 64.0f * s));
             settle(2);
             chord(ImGuiKey_M, true);
             move(ImVec2(-100, -100));
@@ -3231,7 +3249,9 @@ static void anim_dock_regressions(const char* output) {
             const double vs = panel.anim_view_start(), ve = panel.anim_view_end();
             require(!empty(bare_ruler) && ve > vs, "Anim dock: an empty timeline has no ruler");
             const double target = vs + (ve - vs) * 0.6;
-            const float tx = bare_ruler.x + float((target - vs) / (ve - vs)) * (bare_ruler.z - bare_ruler.x);
+            const float tx = (bare_ruler.x + 14.0f * s) +
+                             float((target - vs) / (ve - vs)) *
+                                 ((bare_ruler.z - bare_ruler.x) - 28.0f * s);
             observed_actions.clear();
             const auto bare_sets = sr::anim_scrub_sets;
             move(ImVec2(tx, (bare_ruler.y + bare_ruler.w) * .5f));
@@ -3302,7 +3322,10 @@ static void anim_dock_regressions(const char* output) {
             const ImVec4 r_now = panel.anim_rect(9);
             const double vs = panel.anim_view_start(), ve = panel.anim_view_end();
             auto xr_sync = [&](double t) {
-                return r_now.x + float((t - vs) / std::max(1e-6, ve - vs)) * (r_now.z - r_now.x);
+                const float pad = 14.0f * s;
+                return (r_now.x + pad) +
+                       float((t - vs) / std::max(1e-6, ve - vs)) *
+                           ((r_now.z - r_now.x) - 2.0f * pad);
             };
             const float r_mid = (r_now.y + r_now.w) * 0.5f;
 

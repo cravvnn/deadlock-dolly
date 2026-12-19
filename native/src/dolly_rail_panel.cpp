@@ -118,8 +118,17 @@ void apply_contact_push(std::vector<float>& drawn, std::size_t held_idx, float h
 }
 } // namespace
 
-float rail_layout_scale(ImVec2 display) noexcept {
-    return std::max(.25f, std::min(display.x / 1920.f, display.y / 1080.f));
+float rail_layout_scale(ImVec2 display, float dpi) noexcept {
+    const float base = std::max(.25f, std::min(display.x / 1920.f, display.y / 1080.f));
+    if (dpi <= 1.0f)
+        return base;
+    // Follow Windows display scale (Kara #1: match the browser prototype at the
+    // same Windows scale, e.g. 1.5x on 2560x1600 16:10 @ 150% DPI instead of
+    // shrinking to 1.333x), clamped only so the 1120 px bar (+ 32 px margin)
+    // and 820 px vertical budget fit cleanly inside the viewport.
+    const float dpi_fit = std::min(
+        {dpi, std::max(.25f, (display.x - 32.0f * dpi) / 1120.0f), display.y / 820.0f});
+    return std::max(base, dpi_fit);
 }
 void OverlayPanel::open_rail_tab(unsigned tab, bool animate) noexcept {
     if (tab >= kRailTabs || rail_is_action(tab))
@@ -262,9 +271,9 @@ void OverlayPanel::draw_rail_picker(const EditorSnapshot& state, float bar_offse
         rail_design_ = std::make_shared<RailDesignState>();
     rail_kit::Scope scope(rail_design_->kit);
     rail_kit::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_,
-                       rail_font_dpi_, rail_label_);
+                       rail_font_dpi_, rail_label_, rail_font_px_);
     const float old_scale = panel_scale;
-    panel_scale = rail_layout_scale(ImGui::GetIO().DisplaySize);
+    panel_scale = rail_layout_scale(ImGui::GetIO().DisplaySize, rail_display_dpi_);
     rail_kit::SetScale(panel_scale);
     const auto old_heading = heading_font, old_title = title_font;
     rail_drawing_ = true;
@@ -306,12 +315,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     update_collab_timeline(state);
     k::Scope scope(d.kit);
     k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_,
-                rail_label_);
+                rail_label_, rail_font_px_);
     auto& io = ImGui::GetIO();
     const float old_scale = panel_scale;
     const auto old_font = panel_font, old_heading = heading_font;
-    const float s = rail_layout_scale(io.DisplaySize);
+    const float s = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
     const float origin = (io.DisplaySize.x - 1920 * s) * .5f;
+    const float rail_left = std::max(28.f * s, origin + 59.f * s);
+    const float rail_right = std::min(io.DisplaySize.x - 28.f * s, origin + 1861.f * s);
     panel_scale = s;
     rail_drawing_ = true;
     rail_background_ = background;
@@ -355,10 +366,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
 
     // Drawer card widths (design px) and tooltip names for all kRailTabs (15).
     // 1-col = 400 (360 content + 20/20 pad), 2-col = 810 (360 + 50 + 360 + 20/20),
-    // FX = 720 (265 + 30 + 385 + 20/20), actions = 65.
+    // actions = 65.
     constexpr float widths[kRailTabs]{
         400, 400, 400, 810, 810, 400, // 0..5 Camera, Follow, Bone, Look, Export, Campaths
-        400, 400, 720,                // 6..8 Scene, Rig, FX
+        400, 400, 810,                // 6..8 Scene, Rig, FX (Stage FX + Live FX filter)
         400, 400, 400,                // 9..11 Settings, Library, Weather
         65,  65,  65                  // 12..14 Stage, Camera, Camera viewport
     };
@@ -459,7 +470,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         const float pill_width = 29 + std::ceil(k::TextWidth(status, k::Role::BodyMedium));
         const float status_width =
             36 + pill_width + (tick[0] ? 12 + std::ceil(k::TextWidth(tick)) : 0.f);
-        ImGui::SetNextWindowPos(ImVec2(origin + 59 * s, io.DisplaySize.y - 42 * s));
+        ImGui::SetNextWindowPos(ImVec2(rail_left, io.DisplaySize.y - 42 * s));
         ImGui::SetNextWindowSize(ImVec2(status_width * s, 42 * s));
         ImGui::Begin("##rail-status", nullptr, flags | ImGuiWindowFlags_NoBringToFrontOnFocus);
         ImGui::SetWindowFontScale(font_scale);
@@ -682,8 +693,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     if (!studio_mode && rail_mode_ == 0) {
         bool drag_just_released = false;
         if (d.drag.pending && d.drag.mode == 0) {
-            const float min_x = origin + 59.f * s;
-            const float max_x = origin + 1861.f * s - kRailClosedSize * s;
+            const float min_x = rail_left;
+            const float max_x = rail_right - kRailClosedSize * s;
             if (!ImGui::IsMouseDown(0)) {
                 if (d.drag.active) {
                     // A7: 100 ms ring-buffer throw velocity + projection (0.1 s * v),
@@ -696,7 +707,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                         const float group_x0 =
                             d.drag.current_group == 0
                                 ? min_x
-                                : origin + 1861.f * s -
+                                : rail_right -
                                       (float(vec.size()) * kRailClosedSize +
                                        float(vec.size() > 0 ? vec.size() - 1 : 0) * kRailGap) *
                                           s;
@@ -749,7 +760,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     const float left_end =
                         min_x + float(rail_replay_left_.size()) * kRailPitch * s;
                     const float right_start =
-                        origin + 1861.f * s - float(rail_replay_right_.size()) * kRailPitch * s;
+                        rail_right - float(rail_replay_right_.size()) * kRailPitch * s;
                     const float mid = (left_end + right_start) * 0.5f;
                     if (d.drag.current_group == 0 && cx > mid && rail_replay_left_.size() > 1) {
                         auto it = std::find(rail_replay_left_.begin(), rail_replay_left_.end(),
@@ -777,7 +788,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                         const float group_x0 =
                             d.drag.current_group == 0
                                 ? min_x
-                                : origin + 1861.f * s -
+                                : rail_right -
                                       (float(vec.size()) * kRailClosedSize +
                                        float(vec.size() > 0 ? vec.size() - 1 : 0) * kRailGap) *
                                           s;
@@ -891,8 +902,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             return it;
         };
 
-        // Left group: flows left -> right starting at origin + 59 * s.
-        float lx = origin + 59.f * s;
+        // Left group: flows left -> right starting at rail_left.
+        float lx = rail_left;
         for (unsigned tab : rail_replay_left_) {
             if (rail_picker_mode_ && tab != kRailTabCampaths)
                 continue;
@@ -911,7 +922,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 total_w += it.width + (i ? kRailGap * s : 0.f);
                 right_items.push_back(it);
             }
-            float rx = origin + 1861.f * s - total_w;
+            float rx = rail_right - total_w;
             for (auto& it : right_items) {
                 it.target_x = rx;
                 rx += it.width + kRailGap * s;

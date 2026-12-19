@@ -5,6 +5,7 @@
 #include <vector>
 #include <bcrypt.h>
 #include <fstream>
+#include <cmath>
 #include <string>
 #include <cstdint>
 
@@ -48,29 +49,38 @@ const void* resource(unsigned id, DWORD& size) {
     return LockResource(LoadResource(module, info));
 }
 }
-ImFont* load_rail_font(float size, bool heading) {
+ImFont* load_rail_font(float size, bool heading, float* exact_px_out) {
     DWORD length = 0;
     const void* data = resource(heading ? 102 : 101, length);
     if (!data || !length)
         return nullptr;
+    const float target = size * em_height(data, length);
+    if (exact_px_out)
+        *exact_px_out = target;
     ImFontConfig config;
     config.FontDataOwnedByAtlas = false;
     config.OversampleH = config.OversampleV = 2;
-    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), int(length),
-                                                      size * em_height(data, length), &config);
+    // Keep exact `target` in rail_fonts::PixelSize so ImFontAtlas::AddFont's ImTrunc
+    // never shrinks 11/12 px Inter body fonts by 3.6-4.8%, while rasterizing from
+    // `target` (2x oversampled) avoids ImCeil's 15 px ascent cliff (12.0097 -> 13).
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), int(length), target,
+                                                      &config);
 }
-ImFont* load_rail_medium(float size) {
+ImFont* load_rail_medium(float size, float* exact_px_out) {
     DWORD length = 0;
     const void* data = resource(104, length);
     if (!data || !length)
-        return load_rail_font(size);
+        return load_rail_font(size, false, exact_px_out);
+    const float target = size * em_height(data, length);
+    if (exact_px_out)
+        *exact_px_out = target;
     ImFontConfig config;
     config.FontDataOwnedByAtlas = false;
     config.OversampleH = config.OversampleV = 2;
-    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), int(length),
-                                                      size * em_height(data, length), &config);
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), int(length), target,
+                                                      &config);
 }
-ImFont* load_rail_title(float size) {
+ImFont* load_rail_title(float size, float* exact_px_out) {
     // Oracle is supplied by the user's game, cached and verified by the desktop.
     // Never embed or redistribute Valve's private fonts in Dolly's DLL.
     static std::vector<unsigned char> cached;
@@ -109,13 +119,15 @@ ImFont* load_rail_title(float size) {
         }
     }
     if (cached.empty())
-        return load_rail_font(size, true);
+        return load_rail_font(size, true, exact_px_out);
+    const float target = size * em_height(cached.data(), cached.size());
+    if (exact_px_out)
+        *exact_px_out = target;
     void* owned = IM_ALLOC(cached.size());
     memcpy(owned, cached.data(), cached.size());
     ImFontConfig config;
     config.OversampleH = config.OversampleV = 2;
-    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
-        owned, int(cached.size()), size * em_height(cached.data(), cached.size()), &config);
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(owned, int(cached.size()), target, &config);
 }
 namespace {
 // An embedded PNG (RCDATA `resource_id`) decoded through WIC into an immutable

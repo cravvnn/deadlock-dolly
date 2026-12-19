@@ -93,24 +93,26 @@ static void stage_dock_regressions() {
             auto* bar = find("##lite-timeline");
             auto* tab = find("##kara-bar-tab");
             require(bar != nullptr && tab != nullptr, "Stage dock: bottom dock or tab window missing");
-            require(empty(panel.dock_mode_rect(0)), "Stage dock: the Replay pill is still drawn");
+            // Kara #4: keep Replay | Curves | Anim in both modes (Replay stays muted/inert in Stage).
             require(empty(panel.dock_mode_rect(1)), "Stage dock: the Campaths pill is still drawn");
-            const ImVec4 anim_pill = panel.dock_mode_rect(3);
+            const ImVec4 replay_pill = panel.dock_mode_rect(0);
             const ImVec4 curves_pill = panel.dock_mode_rect(2);
-            for (const ImVec4& pill : {anim_pill, curves_pill}) {
-                require(!empty(pill), "Stage dock: an Anim / Curves pill is missing");
+            const ImVec4 anim_pill = panel.dock_mode_rect(3);
+            for (const ImVec4& pill : {replay_pill, curves_pill, anim_pill}) {
+                require(!empty(pill), "Stage dock: a Replay / Curves / Anim pill is missing");
                 require(pill.x >= tab->Pos.x && pill.z <= tab->Pos.x + tab->Size.x &&
                             pill.y >= tab->Pos.y && pill.w <= tab->Pos.y + tab->Size.y,
                         "Stage dock: a mode pill leaves the tab bar");
             }
-            require(!overlap(anim_pill, curves_pill), "Stage dock: Anim and Curves pills overlap");
-            require(anim_pill.x <= tab->Pos.x + 24 * s,
-                    "Stage dock: Anim does not start the strip");
-            require(anim_pill.z < curves_pill.x,
-                    "Stage dock: Anim does not precede Curves");
-            if (curves_pill.z > tab->Pos.x + 312 * s + .5f) {
-                std::fprintf(stderr, "%s %s: Curves pill ends %.1f, next starts %.1f\n", config.tag,
-                             mode, curves_pill.z, tab->Pos.x + 312 * s);
+            require(!overlap(replay_pill, curves_pill) && !overlap(curves_pill, anim_pill),
+                    "Stage dock: mode pills overlap");
+            require(replay_pill.x <= tab->Pos.x + 26 * s,
+                    "Stage dock: Replay does not start the strip");
+            require(replay_pill.z < curves_pill.x && curves_pill.z < anim_pill.x,
+                    "Stage dock: Replay | Curves | Anim pills are out of order");
+            if (anim_pill.z > tab->Pos.x + 312 * s + .5f) {
+                std::fprintf(stderr, "%s %s: Anim pill ends %.1f, next starts %.1f\n", config.tag,
+                             mode, anim_pill.z, tab->Pos.x + 312 * s);
                 require(false, "Stage dock: the strip runs into the controls after it");
             }
             require(bar->Pos.x >= 0 && bar->Pos.y >= 0 &&

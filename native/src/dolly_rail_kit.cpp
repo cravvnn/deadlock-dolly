@@ -45,6 +45,7 @@ struct ContextState {
     ListLook list;
     TooltipLook tooltip;
     ImFont* fonts[6]{};
+    float exact_px[6]{};
     float atlas_scale = 1;
     std::unordered_map<ImGuiID, HoverPress> hover_state;
 };
@@ -189,7 +190,7 @@ Scope::~Scope() {
     active = previous_;
 }
 void SetFonts(ImFont* body, ImFont* medium, ImFont* small, ImFont* chip, ImFont* title,
-              float atlas_scale, ImFont* label) {
+              float atlas_scale, ImFont* label, const float* exact_design_px) {
     g.atlas_scale = atlas_scale;
     g.fonts[0] = body;
     g.fonts[1] = medium;
@@ -197,12 +198,17 @@ void SetFonts(ImFont* body, ImFont* medium, ImFont* small, ImFont* chip, ImFont*
     g.fonts[3] = chip;
     g.fonts[4] = title;
     g.fonts[5] = label ? label : medium;
+    for (unsigned i = 0; i < 6; ++i)
+        g.exact_px[i] = exact_design_px ? exact_design_px[i] : 0.0f;
 }
 ImFont* ActiveFont(unsigned role) {
     return role < 6 && g.fonts[role] ? g.fonts[role] : ImGui::GetFont();
 }
 float AtlasScale() {
     return g.atlas_scale;
+}
+float ExactFontPixelSize(unsigned role) {
+    return role < 6 ? g.exact_px[role] : 0.0f;
 }
 void SetScale(float s) {
     g.scale = s;
@@ -432,20 +438,12 @@ void PaintInfoGlyph(ImDrawList* dl, ImVec2 origin, float boxDesign, bool filledB
     const float t = std::max(1.0f, std::round(1.0f * s));
 
     ImU32 ink = customCol;
-    if (filledButton) {
-        dl->AddCircleFilled(
-            c, D * 0.5f, C(theme::Mix(theme::button_default, theme::button_hover, hover_t)), 32);
-        // AddCircle subtracts 0.5 px from its radius internally, so add +0.5 px back.
-        dl->AddCircle(c, (D - t) * 0.5f + 0.5f,
-                      C(theme::Mix(theme::border_default, theme::text_muted, hover_t)), 32, t);
-        if (ink == 0)
-            ink = C(theme::Mix(theme::text_muted, theme::text_primary, hover_t));
-    } else {
-        // A17: no blue hover indicator on (i) info icon; ink fades text_dim -> text_primary.
-        if (ink == 0)
-            ink = C(theme::Mix(theme::text_dim, theme::text_primary, hover_t));
-        dl->AddCircle(c, (D - t) * 0.5f + 0.5f, ink, 32, t);
-    }
+    // Kara #17: use the clean outline (i) everywhere (drawers, Curve/Anim/Replay bars, sub-headers),
+    // never a filled grey circle.
+    if (ink == 0)
+        ink = C(theme::Mix(filledButton ? theme::text_muted : theme::text_dim, theme::text_primary,
+                           hover_t));
+    dl->AddCircle(c, (D - t) * 0.5f + 0.5f, ink, 32, t);
 
     int wInt = std::max(1, int(std::round((filledButton ? 1.4f : 1.1f) * s)));
     if ((wInt ^ int(D)) & 1)
@@ -1426,7 +1424,7 @@ bool UnderlineTabs(const char* idStr, int* current, const char* const* labels, i
     float x = r.Min.x;
     ImGui::PushID(idStr);
     for (int i = 0; i < count; ++i) {
-        const float tw = std::ceil(TextWidth(labels[i], Role::BodyMedium) * s);
+        const float tw = std::ceil(TextWidth(labels[i], Role::Body) * s);
         const ImRect cell(ImVec2(x, r.Min.y), ImVec2(x + tw, r.Max.y));
         ImGuiID cid = ImGui::GetID(i);
         bool hov = false, held = false;
@@ -1442,7 +1440,7 @@ bool UnderlineTabs(const char* idStr, int* current, const char* const* labels, i
         const bool sel = (i == active);
         const ImVec4 ink = sel ? theme::text_primary
                                : theme::Mix(theme::text_muted, theme::text_hover, hp.hover);
-        PaintText(dl, Role::BodyMedium, labels[i], ImVec2(x, r.Min.y + 2.0f * s), 18.0f, C(ink));
+        PaintText(dl, Role::Body, labels[i], ImVec2(x, r.Min.y + 2.0f * s), 18.0f, C(ink));
         if (sel) {
             dl->AddRectFilled(ImVec2(x, r.Max.y - 2.0f * s), ImVec2(x + tw, r.Max.y),
                               C(theme::text_primary), 1.0f * s);
@@ -2325,7 +2323,8 @@ ImFont* Get(Role role) {
     return rail_kit::ActiveFont(unsigned(role));
 }
 float PixelSize(Role role) {
-    return Get(role)->FontSize / rail_kit::AtlasScale();
+    const float exact = rail_kit::ExactFontPixelSize(unsigned(role));
+    return exact > 0.0f ? exact : (Get(role)->FontSize / rail_kit::AtlasScale());
 }
 float BaselineOffset(Role role, float line) {
     const float size = role == Role::Title                         ? 18.f

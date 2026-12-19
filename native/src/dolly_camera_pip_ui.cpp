@@ -185,7 +185,7 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     // scope: k::TextWidth / k::PaintText read the active kit's fonts and scale
     // and would dereference a null kit without one. Rail layout scale, like
     // every other Kara surface; panel_scale is restored on every return.
-    const float s = rail_layout_scale(io.DisplaySize);
+    const float s = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
     struct PanelScaleRestore {
         float& scale;
         const float previous;
@@ -196,7 +196,7 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         rail_design_ = std::make_shared<RailDesignState>();
     k::Scope kit_scope(rail_design_->kit);
     k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_,
-                rail_label_);
+                rail_label_, rail_font_px_);
     k::SetScale(s);
     const ImVec2 display = io.DisplaySize;
     if (display.x < 64 || display.y < 64)

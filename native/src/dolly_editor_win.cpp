@@ -1775,7 +1775,7 @@ void editor_store_hero_portrait(const char* model_path,
         return;
     try {
         std::lock_guard<std::mutex> lock(gPlayerHeroMutex);
-        if (gHeroPortraits.size() >= 64 && gHeroPortraits.find(key) == gHeroPortraits.end())
+        if (gHeroPortraits.size() >= 128 && gHeroPortraits.find(key) == gHeroPortraits.end())
             return;
         gHeroPortraits[key] = std::move(portrait);
     } catch (...) {

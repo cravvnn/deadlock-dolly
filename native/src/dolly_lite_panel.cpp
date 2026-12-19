@@ -26,7 +26,7 @@ void OverlayPanel::draw_shader_notice() {
         rail_design_ = std::make_shared<RailDesignState>();
     k::Scope scope(rail_design_->kit);
     k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_,
-                rail_label_);
+                rail_label_, rail_font_px_);
     const auto display = ImGui::GetIO().DisplaySize;
     const float scale = std::min(display.x / 1920.f, display.y / 1080.f);
     k::SetScale(scale);

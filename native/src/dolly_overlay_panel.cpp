@@ -143,12 +143,16 @@ void OverlayPanel::load_panel_fonts(float scale) {
     title_font = installed_font("seguisb.ttf", 22.0f * scale);
     if (!title_font)
         title_font = heading_font;
-    rail_font_ = load_rail_font(12.0f * scale);
-    rail_medium_ = load_rail_medium(12.0f * scale);
-    rail_small_ = load_rail_font(11.0f * scale);
-    rail_chip_ = load_rail_medium(11.0f * scale);
-    rail_heading_ = load_rail_title(18.0f * scale);
-    rail_label_ = load_rail_title(12.0f * scale);
+    const float inv = scale > 0.0f ? (1.0f / scale) : 1.0f;
+    float px[6]{};
+    rail_font_ = load_rail_font(12.0f * scale, false, &px[0]);
+    rail_medium_ = load_rail_medium(12.0f * scale, &px[1]);
+    rail_small_ = load_rail_font(11.0f * scale, false, &px[2]);
+    rail_chip_ = load_rail_medium(11.0f * scale, &px[3]);
+    rail_heading_ = load_rail_title(18.0f * scale, &px[4]);
+    rail_label_ = load_rail_title(12.0f * scale, &px[5]);
+    for (int i = 0; i < 6; ++i)
+        rail_font_px_[i] = px[i] * inv;
     rail_loading_title_ = load_rail_title(21.0f * scale);
     ImGui::GetIO().FontDefault = panel_font;
 }

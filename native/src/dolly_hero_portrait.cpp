@@ -121,15 +121,20 @@ std::string portrait_stem(const char* model) {
     // stem (panorama images compile as <name>.<ext> -> <name>_<ext>).
     static constexpr const char* portraits[][2] = {
         {"abrams", "bull_sm_psd"},
+        {"apollo", "fencer_sm_psd"},
         {"archer", "archer_sm_psd"},
         {"archer_v2", "archer_sm_psd"},
+        {"artist", "artist_sm_psd"},
         {"astro", "astro_sm_psd"},
         {"atlas", "bull_sm_psd"},
         {"atlas_detective", "bull_sm_psd"},
         {"baba", "baba_sm_psd"},
         {"bebop", "bebop_sm_psd"},
+        {"billy", "punkgoat_sm_psd"},
         {"boho", "hornet_sm_png"},
         {"bookworm", "bookworm_sm_psd"},
+        {"calico", "nano_sm_psd"},
+        {"celeste", "unicorn_sm_psd"},
         {"chessmaster", "chessmaster_sm_psd"},
         {"chrono", "swan_sm_psd"},
         {"digger", "digger_sm_psd"},
@@ -150,32 +155,51 @@ std::string portrait_stem(const char* model) {
         {"gigawatt", "gigawatt_sm_psd"},
         {"gigawatt_prisoner", "gigawatt_sm_psd"},
         {"graffiti_girl", "graf_sm_psd"},
+        {"graves", "necro_sm_psd"},
+        {"grey_talon", "archer_sm_psd"},
         {"haze", "haze_sm_psd"},
+        {"holliday", "astro_sm_psd"},
         {"hornet", "hornet_sm_png"},
         {"inferno", "inferno_sm_psd"},
+        {"infernus", "inferno_sm_psd"},
         {"ivy", "tengu_sm_psd"},
         {"kelvin", "kelvin_sm_psd"},
         {"krill", "digger_sm_psd"},
+        {"lady_geist", "spectre_sm_psd"},
         {"lash", "skyrunner_sm_psd"},
         {"magician", "magician_sm_psd"},
         {"mcginnis", "engineer_sm_psd"},
+        {"mina", "vampirebat_sm_psd"},
         {"mirage", "mirage_sm_psd"},
+        {"mo_krill", "digger_sm_psd"},
+        {"mokrill", "digger_sm_psd"},
         {"nano", "nano_sm_psd"},
         {"necro", "necro_sm_psd"},
         {"operative", "operative_sm_psd"},
         {"orion", "archer_sm_psd"},
+        {"paige", "bookworm_sm_psd"},
+        {"paradox", "swan_sm_psd"},
         {"pocket", "synth_sm_psd"},
         {"priest", "priest_sm_psd"},
         {"prof_dynamo", "sumo_sm_psd"},
         {"punkgoat", "punkgoat_sm_psd"},
         {"ratking", "ratking_sm_psd"},
+        {"rem", "familiar_sm_psd"},
+        {"seven", "gigawatt_sm_psd"},
         {"shiv", "shiv_sm_psd"},
+        {"silver", "werewolf_sm_psd"},
+        {"sinclair", "magician_sm_psd"},
+        {"skyrunner", "skyrunner_sm_psd"},
         {"synth", "synth_sm_psd"},
         {"tengu", "tengu_sm_psd"},
         {"unicorn", "unicorn_sm_psd"},
         {"vampirebat", "vampirebat_sm_psd"},
+        {"venator", "priest_sm_psd"},
+        {"victor", "frank_sm_psd"},
+        {"vindicta", "hornet_sm_png"},
         {"viper", "kali_sm_psd"},
         {"viscous", "viscous_sm_psd"},
+        {"vyper", "kali_sm_psd"},
         {"warden", "warden_sm_psd"},
         {"werewolf", "werewolf_sm_psd"},
         {"werewolf_transform", "werewolf_sm_psd"},
@@ -196,6 +220,25 @@ std::string hero_portrait_key(const char* model_path) noexcept {
     } catch (...) {
         return {};
     }
+}
+
+const std::vector<std::string>& known_hero_portrait_keys() noexcept {
+    static const std::vector<std::string> kKeys = {
+        "abrams",     "apollo",     "archer",     "artist",     "astro",      "atlas",
+        "baba",       "bebop",      "billy",      "bookworm",   "calico",     "celeste",
+        "chessmaster","chrono",     "digger",     "doorman",    "drifter",    "dynamo",
+        "engineer",   "familiar",   "fencer",     "forge",      "fortuna",    "frank",
+        "geist",      "ghost",      "gigawatt",   "graves",     "grey_talon", "haze",
+        "holliday",   "hornet",     "inferno",    "infernus",   "ivy",        "kelvin",
+        "krill",      "lady_geist", "lash",       "magician",   "mcginnis",   "mina",
+        "mirage",     "mo_krill",   "mokrill",    "nano",       "necro",      "operative",
+        "orion",      "paige",      "paradox",    "pocket",     "priest",     "punkgoat",
+        "ratking",    "rem",        "seven",      "shiv",       "silver",     "sinclair",
+        "skyrunner",  "synth",      "tengu",      "unicorn",    "vampirebat", "venator",
+        "victor",     "vindicta",   "viper",      "viscous",    "vyper",      "warden",
+        "werewolf",   "wraith",     "wrecker",    "yamato",
+    };
+    return kKeys;
 }
 
 HeroPortrait decode_hero_portrait(const Bytes& b) noexcept {
@@ -252,7 +295,7 @@ std::vector<std::pair<std::string, HeroPortrait>> load_hero_portraits(
         std::vector<Request> requests;
         requests.reserve(models.size());
         for (const auto& model : models) {
-            if (requests.size() >= 64)
+            if (requests.size() >= 128)
                 break;
             const auto key = hero_stem(model.c_str());
             const auto wanted = portrait_stem(model.c_str());

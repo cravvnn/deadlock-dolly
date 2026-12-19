@@ -1365,6 +1365,37 @@ inline void publish_roster(unsigned char* mapping, HMODULE client,
             }
         }
     }
+    // One-shot worker-thread preload of all stock Deadlock hero head portraits so
+    // Asset Browser -> Audio -> Convos, Anim rows, and Replay pickers show real hero
+    // icons immediately (including in Stage mode with 0 replay players).
+    try {
+        static bool preloaded_stock_portraits = false;
+        if (!preloaded_stock_portraits) {
+            preloaded_stock_portraits = true;
+            std::vector<std::string> missing;
+            for (const auto& key : dolly::known_hero_portrait_keys()) {
+                if (!dolly::editor_has_hero_portrait(key.c_str()))
+                    missing.push_back(key);
+            }
+            if (!missing.empty()) {
+                const auto exe = std::filesystem::path(module_path(nullptr));
+                const auto vpk =
+                    exe.parent_path().parent_path().parent_path() / "citadel/pak01_dir.vpk";
+                auto decoded = dolly::load_hero_portraits(vpk, missing);
+                for (const auto& key : missing) {
+                    std::shared_ptr<const dolly::HeroPortrait> found;
+                    for (auto& item : decoded) {
+                        if (item.first == key && !item.second.bgra.empty()) {
+                            found = std::make_shared<const dolly::HeroPortrait>(item.second);
+                            break;
+                        }
+                    }
+                    dolly::editor_store_hero_portrait(key.c_str(), std::move(found));
+                }
+            }
+        }
+    } catch (...) {
+    }
     attach_runtime::publish_seqlocked(mapping + kEditorRosterOffset, roster);
     if (heroes)
         // A stable order: the wake shader blends heroes in sequence.

@@ -380,6 +380,115 @@ static void kara_overlay_spec_regressions(const char* output) {
                 "Kara Replay -> Anim: switching dock to Anim did not animate to Stage rail layout");
     }
 
+    // ---- Kara 0.9.0-beta handoff regressions (#1, #4, #16, #24-#27) ----
+    {
+        // #1: Windows DPI scaling matches the browser prototype on 16:10 hi-DPI screens
+        // (2560x1600 @ 150% DPI -> 1.5x instead of 1.333x) while keeping 4K / 1080p safe.
+        require(std::abs(dolly::rail_layout_scale(ImVec2(2560, 1600), 1.5f) - 1.5f) < 1e-4f,
+                "Kara #1: 2560x1600 @ 150% DPI did not scale to 1.5x");
+        const float s_1080_150 = dolly::rail_layout_scale(ImVec2(1920, 1080), 1.5f);
+        require(s_1080_150 > 1.30f && s_1080_150 <= 1.33f,
+                "Kara #1: 1920x1080 @ 150% DPI was not clamped cleanly to vertical fit");
+        require(std::abs(dolly::rail_layout_scale(ImVec2(3840, 2160), 1.5f) - 2.0f) < 1e-4f,
+                "Kara #1: 4K @ 150% DPI shrank below 2.0x");
+        require(std::abs(dolly::rail_layout_scale(ImVec2(2560, 1440), 1.0f) - 2560.f / 1920.f) <
+                    1e-4f,
+                "Kara #1: 1440p @ 100% DPI changed unexpectedly");
+
+        // #4: Stage mode keeps all three mode pills (Replay | Curves | Anim) in order.
+        snapshot.stage = true;
+        settle(12);
+        const ImVec4 rp = panel.dock_mode_rect(0);
+        const ImVec4 cp = panel.dock_mode_rect(2);
+        const ImVec4 ap = panel.dock_mode_rect(3);
+        require(rect_w(rp) > 40.f && rect_w(cp) > 40.f && rect_w(ap) > 40.f && rp.z < cp.x &&
+                    cp.z < ap.x,
+                "Kara #4: Stage mode did not keep Replay | Curves | Anim tabs in order");
+
+        // #16: Tab-filtered Customise panel exposes Anim parts on Anim tab and toggles them live.
+        auto* tab_w = ImGui::FindWindowByName("##kara-bar-tab");
+        require(tab_w != nullptr, "Kara #16: top tab window missing");
+        ctx->NavNextActivateId = tab_w->GetID("##tab-customise");
+        frame();
+        settle(6);
+        auto* cust_w = ImGui::FindWindowByName("##kara-customise-panel");
+        require(cust_w != nullptr && cust_w->Active,
+                "Kara #16: clicking Customise in top bar did not open Customise panel");
+        const ImVec4 trails_before = panel.anim_rect(28);
+        require(rect_w(trails_before) > 10.f,
+                "Kara #16: Anim Overlays (Trails) missing before Customise toggle");
+        // Toggle View overlays (kPartAnimOverlays = 27) off then back on via Customise.
+        ctx->NavNextActivateId = cust_w->GetID("##custom-part-27");
+        frame();
+        settle(4);
+        require(rect_w(panel.anim_rect(28)) <= 0.5f,
+                "Kara #16: toggling View overlays in Anim Customise did not hide Trails");
+        ctx->NavNextActivateId = cust_w->GetID("##custom-part-27");
+        frame();
+        settle(4);
+        require(rect_w(panel.anim_rect(28)) > 10.f,
+                "Kara #16: toggling View overlays back on did not restore Trails");
+        // Close Customise cleanly.
+        ctx->NavNextActivateId = cust_w->GetID("##kara-custom-close");
+        frame();
+        settle(6);
+
+        // #24/#25/#26: Collapsing #bar keeps all tabs + Outliner + Customise and lets the
+        // collapsed #tab drag all the way to the right screen edge without sticky center-snap.
+        ctx->NavNextActivateId = tab_w->GetID("##kara-bar-fold");
+        frame();
+        settle(45);
+        tab_w = ImGui::FindWindowByName("##kara-bar-tab");
+        require(tab_w != nullptr && tab_w->Active,
+                "Kara #24: collapsing #bar hid the top tab strip");
+        require(rect_w(panel.dock_mode_rect(0)) > 40.f && rect_w(panel.dock_mode_rect(2)) > 40.f &&
+                    rect_w(panel.dock_mode_rect(3)) > 40.f,
+                "Kara #24: collapsed #bar.low dropped mode pills");
+        const float pre_drag_right = tab_w->Pos.x + tab_w->Size.x;
+        // Drag from unused gap beside the fold chevron (or top-right inside tab bar background).
+        const ImVec2 grab(tab_w->Pos.x + tab_w->Size.x - 42.f, tab_w->Pos.y + 4.f);
+        io.AddMousePosEvent(grab.x, grab.y);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        for (int step = 1; step <= 12; ++step) {
+            io.AddMousePosEvent(grab.x + float(step) * 55.f, grab.y);
+            frame();
+        }
+        io.AddMouseButtonEvent(0, false);
+        settle(4);
+        tab_w = ImGui::FindWindowByName("##kara-bar-tab");
+        require(tab_w != nullptr && (tab_w->Pos.x + tab_w->Size.x) > pre_drag_right + 300.f &&
+                    (tab_w->Pos.x + tab_w->Size.x) <= 1920.f,
+                "Kara #25: collapsed #bar.low could not drag cleanly to the right screen edge");
+        // Uncollapse and reset bar position via double-click / Customise Reset.
+        io.AddMousePosEvent(-100.f, -100.f);
+        ctx->NavNextActivateId = tab_w->GetID("##kara-bar-fold");
+        frame();
+        settle(45);
+        tab_w = ImGui::FindWindowByName("##kara-bar-tab");
+        ctx->NavNextActivateId = tab_w->GetID("##tab-customise");
+        frame();
+        settle(6);
+        if (auto* cw2 = ImGui::FindWindowByName("##kara-customise-panel")) {
+            ctx->NavNextActivateId = cw2->GetID("##kara-custom-reset");
+            frame();
+            settle(4);
+            ctx->NavNextActivateId = cw2->GetID("##kara-custom-close");
+            frame();
+            settle(6);
+        }
+
+        // #27: FX drawer opens at 810 px width with real Stage FX browser + Live FX filter.
+        click_tab(8);
+        settle(55);
+        const ImVec4 fx_r = panel.rail_drawer_rect(8);
+        require(rect_w(fx_r) > 750.f,
+                "Kara #27: FX drawer did not widen to 810 px for Stage FX browser + Live FX filter");
+        click_tab(8);
+        settle(55);
+    }
+
     // ---- 0.8.24-beta Anim Multi-Bus Audio preview capture (for Kara's Figma timeline polish) ----
     if (output) {
         snapshot.stage = true;

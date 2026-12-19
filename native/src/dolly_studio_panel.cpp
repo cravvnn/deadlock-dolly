@@ -2621,7 +2621,7 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
         k::BeginRow(34, 8);
         const ImRect field = k::Place(k::Avail() - hide_w - 8.0f, 34);
         search_field("##fx-filter-query", fx_filter_query_, int(sizeof(fx_filter_query_)), field,
-                     s, "Search effects, heroes, files");
+                     s, "Search effects, heroes...");
         bool pressed = false;
         {
             f::Greyed dim(off);
@@ -2700,6 +2700,7 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
                       ImGuiWindowFlags_NoBackground | (scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
     auto* rdl = ImGui::GetWindowDrawList();
     if (rows.empty()) {
+        // Kara #15: unified boxed (i) notice inside empty Live FX filter list.
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const char* line = !fx.available() ? "No effects to list yet."
                            : count == 0    ? "Nothing is emitting right now."
@@ -2709,9 +2710,20 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
                                              : "Load a replay; effects list as they play.")
                           : count == 0 ? "Scrub or play to a moment with effects."
                                        : "Clear the search or pick another tab.";
-        k::PaintText(rdl, k::Role::Body, line, ImVec2(at.x + 10.0f * s, at.y + 10.0f * s), 18,
+        const float pad = 10.0f * s;
+        const float box_w = std::max(60.0f * s, list_size.x - 2.0f * pad);
+        const float box_h = 48.0f * s;
+        const ImVec2 b0(at.x + pad, at.y + pad);
+        const ImVec2 b1(b0.x + box_w, b0.y + box_h);
+        rdl->AddRectFilled(b0, b1, t::U32(t::bg_field_soft), 4.0f * s);
+        rdl->AddRect(ImVec2(b0.x + 0.5f * s, b0.y + 0.5f * s),
+                     ImVec2(b1.x - 0.5f * s, b1.y - 0.5f * s), t::U32(t::border_default),
+                     3.5f * s, 0, s);
+        k::StaticInfoIcon(rdl, ImVec2(b0.x + 10.0f * s, b0.y + 9.5f * s),
+                          t::U32(t::text_muted));
+        k::PaintText(rdl, k::Role::Body, line, ImVec2(b0.x + 31.0f * s, b0.y + 8.0f * s), 16,
                      t::U32(t::text_muted));
-        k::PaintText(rdl, k::Role::Small, sub, ImVec2(at.x + 10.0f * s, at.y + 29.0f * s), 16,
+        k::PaintText(rdl, k::Role::Small, sub, ImVec2(b0.x + 31.0f * s, b0.y + 25.0f * s), 15,
                      t::U32(t::text_dim));
     }
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -2829,7 +2841,7 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
 
     k::VGap(10);
     k::Text(view_only ? "Viewers browse the list; the host sets the filter."
-                      : "Applies to the live view and to exports. Saved with the shot.",
+                      : "Applies to live view and exports. Saved with shot.",
             t::text_dim, k::Role::Small, 16);
 }
 

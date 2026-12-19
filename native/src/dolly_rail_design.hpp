@@ -868,6 +868,51 @@ inline rig::LimbIk& ik_shown(SandboxUiState& sandbox, std::uint32_t uid, const r
     }
     return edit.value;
 }
+// Kara Replay Bar v5 customisable parts (bit positions in RailDesignState::bar_hidden_mask).
+enum RailBarPart : unsigned {
+    kPartSearch = 0,
+    kPartCollab = 1,
+    kPartOutliner = 2,
+    kPartCams = 3,
+    kPartKills = 4,
+    kPartFights = 5,
+    kPartSide = 6,
+    kPartPreview = 7,
+    kPartPlayer = 8,
+    kPartCamera = 9,
+    kPartSeek = 10,
+    kPartPauseAfter = 11,
+    kPartSpeed = 12,
+    kPartFov = 13,
+    kPartCine = 14,
+    kPartReadout = 15,
+    kPartMarks = 16,
+    kPartEdit = 17,
+    kPartLift = 18,
+    kPartResume = 19,
+    // Stage view tool bits (shared with dolly_sandbox_scene_ui.cpp via bar_hidden_mask):
+    kPartVTools = 20,
+    kPartVNav = 21,
+    kPartVBall = 22,
+    // Anim tab parts (Kara HANDOFF_UI.md #16 / index.html PARTS):
+    kPartAnimAdd = 23,
+    kPartAnimRec = 24,
+    kPartAnimTools = 25,
+    kPartAnimBlend = 26,
+    kPartAnimOverlays = 27,
+    // Curves tab parts (Kara HANDOFF_UI.md #16 / index.html PARTS):
+    kPartCurveSource = 28,
+    kPartCurveNorm = 29,
+    kPartCurveFit = 30,
+    kPartCurveEase = 31,
+    kPartCurveUndo = 32,
+    kPartCount = 33
+};
+
+inline bool rail_part_visible(std::uint64_t mask, unsigned part) noexcept {
+    return part >= kPartCount ? true : ((mask & (std::uint64_t(1) << part)) == 0u);
+}
+
 struct RailDesignState {
     rail_kit::Context kit;
     struct Number {
@@ -961,15 +1006,25 @@ struct RailDesignState {
     std::uint32_t rig_last_char_uid = 0;
     // Replay Bar v5 / Customise / Shortcuts / Anim clip tinting state (Kara prototype).
     bool bar_collapsed = false;
+    bool bar_drag_active = false;
+    ImVec2 bar_drag_raw_offset{};
+    bool custom_panel_drag_active = false;
+    ImVec2 custom_panel_raw_offset{};
+    bool keys_panel_drag_active = false;
+    ImVec2 keys_panel_raw_offset{};
     float bar_lane_h = 32.f;
     bool bar_side_dragging = false;
     float bar_side_grab_y = 0.f;
     float bar_side_origin_h = 32.f;
+    bool anim_len_dragging = false;
+    float anim_len_grab_x = 0.f;
+    float anim_len_origin = 0.f;
+    float anim_len_live = 0.f;
     bool customise_open = false;
     bool shortcuts_open = false;
     int customise_preset = 0; // 0 Full, 1 Minimal, 2 Mine
-    std::uint32_t bar_hidden_mask = 0;
-    std::uint32_t bar_mine_mask = 0;
+    std::uint64_t bar_hidden_mask = 0;
+    std::uint64_t bar_mine_mask = 0;
     int customise_hover_part = -1;
     bool jump_early_3s = true;
     std::uint32_t jump_filter_mask = 0x7u; // bit0=Marks, bit1=Kills, bit2=Deaths, bit3=Fights

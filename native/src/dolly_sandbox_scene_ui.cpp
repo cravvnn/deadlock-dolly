@@ -1474,7 +1474,7 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
     const SceneSandboxConfig& scene = scene_ptr ? *scene_ptr : kEmptyScene;
     const unsigned scene_count =
         std::min<unsigned>(scene_ptr ? scene.count : 0u, unsigned(ss::kMaxItems));
-    const float scale = rail_layout_scale(io.DisplaySize);
+    const float scale = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
     const bool gesture = sandbox.busy() || pip_interaction_active();
     if (!ImGui::IsMouseDown(2) || gesture) {
         orbit.active = false;
@@ -1736,7 +1736,7 @@ void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_ch
         editor_consume_boundless_look_delta(stale_x, stale_y);
         return;
     }
-    const float scale = rail_layout_scale(io.DisplaySize);
+    const float scale = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
     // Boundless RMB look: while the window thread holds the cursor parked,
     // the turn comes from raw mouse counts (no screen edge stops it); else
     // (no raw input, headless tests) from the pointer's on-screen motion.
@@ -1893,7 +1893,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // The scene window covers the stage and is created before the rail, so the
     // rail, its drawers and the transport stay on top for input and pixels.
     // Drops and gizmos are refused geometrically over any of that chrome.
-    const float scale = rail_layout_scale(io.DisplaySize);
+    const float scale = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
     const float top = (studio_mode || rail_stage_layout()) ? 0.0f : 74 * scale;
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
     bool over_drawer = false;
@@ -2091,7 +2091,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     panel_scale = scale;
     k::Scope scope(d.kit);
     k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_,
-                rail_font_dpi_, rail_label_);
+                rail_font_dpi_, rail_label_, rail_font_px_);
     k::SetScale(scale);
     // Peers' camera frustums, name tags and soft-lock rings sit on the stage,
     // under every card and gizmo.
@@ -5713,7 +5713,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
     auto& d = *rail_design_;
     auto& sandbox = d.sandbox;
     auto& io = ImGui::GetIO();
-    const float s = rail_layout_scale(io.DisplaySize);
+    const float s = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
     const bool want_stage_tools =
         rail_mode_ == 1 && !studio_layout_active(state) && !state.playing &&
         !rail_picker_mode_ && !anim_whisper_;
@@ -5752,9 +5752,9 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
     const auto tool_flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
                             ImGuiWindowFlags_NoScrollWithMouse;
-    const bool show_vtools = (d.bar_hidden_mask & (1u << 20)) == 0u;
-    const bool show_vnav = (d.bar_hidden_mask & (1u << 21)) == 0u;
-    const bool show_vball = (d.bar_hidden_mask & (1u << 22)) == 0u;
+    const bool show_vtools = rail_part_visible(d.bar_hidden_mask, kPartVTools);
+    const bool show_vnav = rail_part_visible(d.bar_hidden_mask, kPartVNav);
+    const bool show_vball = rail_part_visible(d.bar_hidden_mask, kPartVBall);
 
     const float strip_w = std::round(40.f * s);
     const float strip_h = std::round((16.f + 4.f * 34.f + 3.f * 2.f + 4.f) * s);

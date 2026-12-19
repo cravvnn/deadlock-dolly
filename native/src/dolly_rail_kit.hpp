@@ -53,7 +53,8 @@ public:
     ~Scope();
 };
 void SetFonts(ImFont* body, ImFont* medium, ImFont* small, ImFont* chip, ImFont* title,
-              float atlas_scale = 1, ImFont* label = nullptr);
+              float atlas_scale = 1, ImFont* label = nullptr,
+              const float* exact_design_px = nullptr);
 
 constexpr float HUG = -1.0e9f;
 

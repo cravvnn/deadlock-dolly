@@ -2308,7 +2308,9 @@ static int kara_overlay_preview_window() {
     panel.set_studio_layout(false);
     panel.style_panel();
     panel.initialize_layout();
-    panel.load_panel_fonts(1.0f);
+    const float preview_dpi = std::clamp(ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd), 1.0f, 2.5f);
+    panel.load_panel_fonts(preview_dpi);
+    panel.set_display_dpi_scale(preview_dpi);
     io.Fonts->Build();
 
     ImTextureID background = reinterpret_cast<ImTextureID>(dolly::load_rail_background(g_dev));

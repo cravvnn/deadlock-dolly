@@ -47,7 +47,7 @@ void anim_capture_hint(CaptureHint kind, const char* camera, std::uint16_t vk,
                        std::uint32_t modifiers, char* out, std::size_t capacity) noexcept;
 // Rail layout scale against the 1920x1080 design, clamped so tiny displays
 // still lay out (the rail and both pickers share it).
-float rail_layout_scale(ImVec2 display) noexcept;
+float rail_layout_scale(ImVec2 display, float dpi = 0.0f) noexcept;
 // World length of the Scene gizmo's Move arrows at `origin` so they span about
 // 64 design px on screen at UI `scale` (clamped to 8 .. 4096 world units).
 double gizmo_axis_world_length(const VisualizationView& view, const double origin[3], float scale);
@@ -77,6 +77,7 @@ public:
     // truncate-in-place file writer. force also flushes pending shutdown state.
     bool flush_layout(bool force = false) noexcept;
     void load_panel_fonts(float scale);
+    void set_display_dpi_scale(float dpi) noexcept { rail_display_dpi_ = dpi; }
     // Font pointers borrow the current ImGui atlas. Guide preference and widget
     // edit caches deliberately survive device recreation, as they did before.
     void reset_fonts() noexcept {
@@ -977,7 +978,9 @@ private:
     ImFont* rail_chip_ = nullptr;
     ImFont* rail_label_ = nullptr;
     ImFont* rail_loading_title_ = nullptr;
+    float rail_font_px_[6]{};
     float rail_font_dpi_=1;
+    float rail_display_dpi_ = 0.0f;
     std::shared_ptr<RailDesignState> rail_design_;
     void draw_kara_drawer(const EditorSnapshot& state, unsigned tab, bool measuring = false);
     // Left Rig drawer (tab 7). `header` draws the sticky character header
@@ -991,6 +994,8 @@ private:
                                   float height);
     // Browse FX, drawn right after the Browse clips popup.
     void draw_fx_browser(const EditorSnapshot& state);
+    // Real 3D Stage FX browser embedded as Column 0 of the FX drawer (tab 8).
+    void draw_stage_fx_browser_column(const EditorSnapshot& state, bool measuring);
     ImVec4 clip_popup_rect_{};
     // The Library panel's root window as drawn by the last rail frame (the
     // scene overlay runs before the rail, so it reads the previous frame).
