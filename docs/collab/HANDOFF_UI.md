@@ -37,6 +37,14 @@ Checked against `docs/collab/prototype/`, using Kara's in-game screenshots (not 
 13. The **playhead** runs down through the zoom bar and crosses the empty-timeline hint. The zoom bar has no key marks or playhead tick. Both should match the prototype.
 14. In drawers, body text ("Placement options", its summary, "Surface", "Snap grid (16 units)", card names) is about 4–5 % smaller than the title and tabs compared with the prototype.
 
+15. **Hints must all look the same.** Today they come in three looks:
+    - The placement hint is a box with an (i) icon ("Drag a prop or light into the scene to place it.").
+    - Rig's empty state is plain dim text under the title ("Place a hero or NPC from the Library to pose it here.").
+    - Live FX filter's empty list has two lines inside the list ("Nothing is emitting right now." / "Scrub or play to a moment with effects.").
+    - The empty Anim timeline hint is plain text in the lane.
+
+    **Kara chose the box with the (i) icon for every hint.** Use it for Rig, the Live FX filter empty list, the Anim timeline and any other hint or empty state.
+
 **Please explain (Kara will decide)**
 - **"Free / Cam"** on the camera row (view through the camera or free) is useful, but it reads like a label there. Could it live with the Stage view tools?
 - The **clip tool** icons and the **right-hand icon group** differ from the prototype: no hand tool, and an extra waveform ▾. What does each do?
