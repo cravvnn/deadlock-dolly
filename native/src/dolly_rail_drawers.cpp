@@ -540,12 +540,44 @@ bool stage_hug_segmented(const char* id, int* current, const char* const* labels
         total += natural[i];
     }
     float cx[16]{}, cw[16]{};
-    {
+    if (total <= inner) {
         const float spare = (inner - total) / float(n);
-        const float squeeze = total > inner ? inner / total : 1.0f;
+        for (int i = 0; i < n; ++i)
+            cw[i] = natural[i] + spare;
+    } else {
+        // Too narrow for every name with its padding (the FX browser's seven categories in the
+        // 265 px Preview column): the padding gives way first, down to 2 px a side; then only the
+        // longest names give way, equally, and are cut with an ellipsis (short names stay whole).
+        float tight[16]{}, tight_total = 0.0f, text_total = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const float tw = k::TextWidth(labels[i], k::Role::Body) * s;
+            text_total += tw;
+            tight[i] = tw + 4.0f * s;
+            tight_total += tight[i];
+        }
+        if (tight_total <= inner) {
+            const float each = (inner - text_total) / float(n);
+            for (int i = 0; i < n; ++i)
+                cw[i] = tight[i] - 4.0f * s + each;
+        } else {
+            float sorted[16]{};
+            std::copy(tight, tight + n, sorted);
+            std::sort(sorted, sorted + n);
+            float left = inner, cap = sorted[n - 1];
+            for (int i = 0; i < n; ++i) {
+                if (sorted[i] * float(n - i) > left) {
+                    cap = left / float(n - i);
+                    break;
+                }
+                left -= sorted[i];
+            }
+            for (int i = 0; i < n; ++i)
+                cw[i] = std::min(tight[i], cap);
+        }
+    }
+    {
         float x = r.Min.x + inset;
         for (int i = 0; i < n; ++i) {
-            cw[i] = total > inner ? natural[i] * squeeze : natural[i] + spare;
             cx[i] = x;
             x += cw[i] + gap;
         }
@@ -747,8 +779,11 @@ void stage_colour_field(ImDrawList* dl, const ImRect& r, const ImVec4& colour, c
 bool stage_check_info(const char* label, bool* v, const char* info, bool disabled) {
     k::BeginRow(18.0f, 4.5f);
     const bool changed = k::Checkbox(label, v, disabled);
+    // A "###" label keeps its id when its wording changes; the (i) takes the part after the
+    // "###" so it never shares the checkbox's id.
+    const char* stable = std::strstr(label, "###");
     char id[96];
-    std::snprintf(id, sizeof(id), "##info-%s", label);
+    std::snprintf(id, sizeof(id), "##info-%s", stable ? stable + 3 : label);
     k::InfoButton(id, info);
     k::EndRow();
     return changed;
@@ -6792,13 +6827,17 @@ bool tool_button(const char* label, Glyph glyph, Tone tone, bool disabled, float
     return pressed;
 }
 // kit.js iconButton at Campaths' 16 x 16 (.cp-ibtn): the glyph #A6A6A6 -> white, #5D5D5D disabled.
+// The glyph takes the prototype's 16 px place; the hit box is 24 x 24 around it, as in 0.9.1.
+// Two of them 6 apart share 2 px of hit box; ImGui gives that strip to the first one.
 bool icon_button(const char* id_str, Glyph glyph, bool disabled, const char* tip) {
     const ImRect r = k::Place(16.0f, 16.0f);
+    ImRect hit = r;
+    hit.Expand(4.0f * k::Scale());
     const ImGuiID id = ImGui::GetID(id_str);
-    if (!ImGui::ItemAdd(r, id))
+    if (!ImGui::ItemAdd(hit, id))
         return false;
     bool hov = false, held = false;
-    const bool pressed = behave(r, id, disabled, &hov, &held);
+    const bool pressed = behave(hit, id, disabled, &hov, &held);
     const k::HoverPress hp = k::HoverT(id, hov, held);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float give = disabled ? 0.0f : press_give(id, held);
@@ -10748,7 +10787,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     sandbox.key_rects[2], 30);
                         k::EndRow();
                         k::VGap(10);
-                        if (k::Checkbox("Include in Players##sandbox-flag", &players))
+                        if (k::Checkbox("Include in players###sandbox-flag-players", &players))
                             send_flags(visible, shadows, players);
                         k::ItemTooltip(
                             "Off by default: custom lights and props stay in Color and World, "
@@ -11455,7 +11494,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                              false))
                             send_flags(visible, shadows, players);
                         k::VGap(10);
-                        if (stage_check_info("Include in players##sandbox-prop", &players,
+                        if (stage_check_info("Include in players###sandbox-prop-players", &players,
                                              "Off by default: custom lights and props stay in "
                                              "Color and World, never the Players layer.",
                                              false))
@@ -12636,7 +12675,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             float pct = std::round(std::clamp(sandbox.gizmo_scale, 0.5f, 2.0f) * 100.0f);
             auto opts = f::Resets(100.0f);
             opts.snapStep = 10.0f;
-            const auto e = replay_ui::slider_line("3D gizmos and rings##rail-gizmo-size", &pct, 50.0f,
+            const auto e = replay_ui::slider_line("3D gizmos and rings###rail-gizmo-size", &pct, 50.0f,
                                                   200.0f, "%.0f %%", 132, 174, opts);
             if (!measuring && (e.changed || e.released)) {
                 sandbox.gizmo_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
@@ -12649,7 +12688,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             float pct = std::round(std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f) * 100.0f);
             auto opts = f::Resets(100.0f);
             opts.snapStep = 10.0f;
-            const auto e = replay_ui::slider_line("Bone dots and IK##rail-bone-size", &pct, 50.0f,
+            const auto e = replay_ui::slider_line("Bone dots and IK###rail-bone-size", &pct, 50.0f,
                                                   200.0f, "%.0f %%", 132, 174, opts);
             if (!measuring && (e.changed || e.released)) {
                 sandbox.bone_dot_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
@@ -12739,10 +12778,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 else
                     std::snprintf(out, cap, "%lld:%02lld", total / 60, total % 60);
             };
+            // export.js Camera source: the row is the first of the checkbox group (18 px rows, 10
+            // apart), so it brings the 10 px gap to the next checkbox with it.
             auto loop_range_row = [&] {
                 if (!loop_region)
                     return;
-                k::VGap(10);
                 char line[112];
                 const bool ok = loop_ws->range_ok() && !loop_ws->read_only();
                 if (loop_ws->range_ok() || !loop_rate) {
@@ -12772,6 +12812,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                "linearly. Session only; the shot is not changed.");
                 k::Text(line, t::text_muted, k::Role::Small, 18, 0);
                 k::EndRow();
+                k::VGap(10);
             };
             auto pov_duration_row = [&](const char* id) {
                 if (loop_range_on) {
@@ -13171,12 +13212,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             d.send(EditorAction::SetVideoSource, src_i);
                         k::EndRow();
                     }
-                    loop_range_row();
+                    // export.js: the fields 15 apart (Source; the kept Replay duration), then 15
+                    // to the checkbox group, its rows 10 apart: Use In/Out range (kept), .jsx, .usda.
                     if (!s.stage && (pov || (s.camera_count == 1 && s.attach_selected))) {
-                        k::VGap(10);
+                        k::VGap(15);
                         pov_duration_row("##duration");
                     }
                     k::VGap(15);
+                    loop_range_row();
                     check("Export After Effects camera (.jsx)", s.video_ae_camera,
                           EditorAction::SetVideoAeCamera);
                     k::VGap(10);
@@ -13633,6 +13676,33 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
     }
     d.used_height = k::EndRegion();
+    // layout.js mountDrawer: every drawer column ends with divider('end'), and overlay.css
+    // `.dl-col > .dl-divider.is-end { margin-top: auto }` pushes it to the column's bottom, so the
+    // columns of a two-column drawer end on one line (Kara 12-18). The card has no bottom padding
+    // (.dl-card padding 20 20 0): the 1 px #161616 line sits 20 under the tallest column and is
+    // the card's last row. Rail drawers only; the Studio hosts these bodies in its own cards.
+    if (!studio_hide_footer_ && d.used_height > 0.0f) {
+        if (rail_stage_layout()) {
+            // Side edges: the card's last row is its 1 px #161616 rim, so the line is that rim;
+            // the rail panel closes the card `pad` under the body with the rim as its last row.
+            d.used_height += 1.0f;
+        } else {
+            // Top rail: the line right above the 64 px handle. The rail panel puts the handle
+            // (pad - 1) = 19 under the body, so the body reaches 2 px past its last section and
+            // the line is drawn in the row above the handle (inside the scroll extent too).
+            const float body = d.used_height;
+            const float full = k::Avail();
+            const bool two = tab == kRailTabLook || tab == kRailTabExport;
+            const float col_w = two ? std::floor((full - 50.0f) * 0.5f) : full;
+            ImDrawList* end_dl = ImGui::GetWindowDrawList();
+            for (int c = 0; c < (two ? 2 : 1); ++c) {
+                k::At(c ? full - col_w : 0.0f, body + 20.0f);
+                const ImRect line = k::Place(col_w, 1.0f);
+                end_dl->AddRectFilled(line.Min, line.Max, t::U32(t::border_soft));
+            }
+            d.used_height = body + 2.0f;
+        }
+    }
     // Confirmation binds to the camera publication that was actually reviewed.
     if (tab == 0) {
         if (d.reset && !measuring) {
