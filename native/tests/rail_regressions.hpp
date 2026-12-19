@@ -4976,9 +4976,11 @@ static void rig_tab_regressions(const char* output) {
                 const ImVec4 canvas = panel.clip_popup_widget_rect(6);
                 require(!empty(canvas),
                         "Browse clips: the 3D preview canvas is missing");
-                require(!empty(deck) && deck.y > list_rect.w && deck.x == list_rect.x &&
-                            deck.z <= win.z && deck.w < win.w,
-                        "Browse clips: the deck does not sit under the list");
+                // Kara clips-window.js: the deck sits under the 3D view in the
+                // preview column, right of the list.
+                require(!empty(deck) && deck.y > canvas.w && deck.x == canvas.x &&
+                            deck.x > list_rect.z && deck.z <= win.z && deck.w < win.w,
+                        "Browse clips: the deck does not sit under the 3D view");
                 capture("stage40_browse_clips_compact_warp");
             }
             require(panel.clip_popup_rect().z > panel.clip_popup_rect().x,
@@ -5000,11 +5002,13 @@ static void rig_tab_regressions(const char* output) {
             const ImVec4 list_rect = panel.clip_popup_widget_rect(3);
             const ImVec4 canvas = panel.clip_popup_widget_rect(6);
             const ImVec4 first_row = panel.clip_popup_widget_rect(4);
+            // Kara .cw-view: the stage is 286 x 222 at the top of its column.
             require(!empty(list_rect) && !empty(canvas) && list_rect.x > win.x &&
                         canvas.z < win.z && canvas.x > list_rect.z && list_rect.w < win.w &&
                         canvas.w < win.w && canvas.y < list_rect.y + 1.0f &&
-                        canvas.w > panel.clip_popup_widget_rect(42).w - 1.0f,
-                    "Browse clips: a pane spills out of the popup or the stage is short");
+                        std::abs((canvas.z - canvas.x) - std::round(286 * s)) <= 1.0f &&
+                        std::abs((canvas.w - canvas.y) - std::round(222 * s)) <= 1.0f,
+                    "Browse clips: a pane spills out of the popup or the stage is not 286 x 222");
             require(std::abs((first_row.w - first_row.y) - std::round(28 * s)) <= 0.5f &&
                         whole(first_row.x) && whole(first_row.y),
                     "Browse clips: list rows are not 28 px on whole pixels");

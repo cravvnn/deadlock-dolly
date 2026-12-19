@@ -390,6 +390,16 @@ float anim_pop_in(ImGuiID key, bool appearing, float seconds) {
     return 1.0f - u * u * u * u;
 }
 
+// The design width an anim_pop_row needs: label at 32, 16 px air, the
+// keycaps (3 px apart) and 8 px in from the right.
+float anim_pop_row_width(const char* label, const char* key1, const char* key2) {
+    float w = 32.0f + k::TextWidth(label, k::Role::Body) + 16.0f + 8.0f;
+    for (const char* key : {key1, key2})
+        if (key && *key)
+            w += std::max(18.0f, k::TextWidth(key, k::Role::Small) + 12.0f) + 3.0f;
+    return w;
+}
+
 // .pop hr: 1 px #29292D with 4 px above and below.
 void anim_pop_rule() {
     const float s = k::Scale();
@@ -1431,7 +1441,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const float add_in = anim_pop_in(aid + 1, apressed, reduced_motion_ ? 0.0f : 0.16f);
         ImGui::SetNextWindowPos(ImVec2(ar.Min.x, ar.Min.y - 4.0f * s), ImGuiCond_Always,
                                 ImVec2(0.0f, 1.0f));
-        ImGui::SetNextWindowSize(ImVec2(196.0f * s, 0.0f));
+        // 196 px unless a kept 0.9.1 row needs more room for its name.
+        const float add_w = std::max({196.0f, anim_pop_row_width("Audio & markers...", "Shift", "M") + 8.0f,
+                                      anim_pop_row_width("New Move keys: Smooth", nullptr, nullptr) + 8.0f,
+                                      anim_pop_row_width("Focus selected object", nullptr, nullptr) + 8.0f});
+        ImGui::SetNextWindowSize(ImVec2(std::round(add_w) * s, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * add_in);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f * s, 4.0f * s));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
