@@ -1,3 +1,15 @@
+### Deadlock Dolly v0.9.2-beta
+
+**0.9.2-beta**
+
+- **1:1 Kara Curves Tab & Speed Curve Editor.** *Before:* the in-game `Curves` tab diverged from Kara's ([@ux-kara](https://github.com/ux-kara)) redesign in toolbar layout, channel controls, easing bar, and Speed mode controls. *After:* `Curves` matches Kara's layout across `[Camera | Move | Face]`, 6-button transport, `1x` speed picker, `Normalize` and `Fit`, blue ruler, active `Cam A` chip, `Position` / `Rotation` / `Framing` / `Speed` groups with smooth RGB curves and hollow tangent handles, logarithmic Speed curve (`Reset to 1x`, `Add key`, trash), `#side` lane resizer, `#preview` zoom bar, and `[Camera n/N | < >]`, `Seek here`, `Ease [Linear | Easy ease | Step]`, undo/redo, `Pause after capture`, and `Play cinematic` footer.
+
+- **1:1 Stage 3D View Ring (`#ball`) & Viewport Tool Strips.** *Before:* Stage mode's floating viewport widget and tool strips missed several icons, depth-sorted ring cues, and snap labels compared to Kara's prototype. *After:* `#vtools` (`Move`, `Rotate`, `Scale`, `All`) and `#vnav` (`Zoom`, `Pan`, `Camera`, `Grid`) render crisp 22x22 vector icons from Kara's paths inside 40 px pills, and `#ball` renders a depth-sorted front/back orbit ring with RGB axes, 6-face hover snapping, and an unclipped face label below the disc.
+
+- **Customise Drawers Column, Full-Height Stage Drawers & 10-Drawer 1:1 Polish.** *Before:* `Customise` omitted per-drawer visibility toggles and truncated long labels, tall Stage drawers stopped early above the dimmed bottom bar, `FX` clipped its `Hidden` chip against `Reset`, and icons/copy drifted across `Scene`, `Weather`, `Rig`, `Look`, `Camera`, `Follow`, `Bone`, and `Campaths`. *After:* `Customise` adds the `Drawers` column with vector rail icons and live visibility toggles across Replay, Curves, and Anim (with stacked `Tab` + `Stage view` groups in Stage), Stage drawers expand to full viewport height over the dimmed dock, `FX` widens to Kara's 810 px dual-column symmetry (`360 + 50 + 360`), Replay `FOV` displays `90.00°`, `Anim` fixes `||` duration dragging and Hand/Bones/Padlock/Camera icons, and all 10 drawers align with Kara's layout and iconography.
+
+- **Midtown Stage Startup Crash Mitigation & Clear Crash Diagnostics.** *Before:* launching Midtown Stage sent `changeteam 2` immediately after `citadel_destroy_all_npcs` with no settle delay, which could crash Deadlock (`0xC0000005`), and when Deadlock exited unexpectedly the desktop dialog only reported `"The console is disconnected"`. *After:* Midtown Stage waits a brief interruptible settle window with liveness checks between clearing NPCs and switching teams, and `_require_connection()` waits briefly for the exited game process so real crash exit codes are surfaced instead of a generic disconnect message.
+
 ### Deadlock Dolly v0.9.1-beta
 
 **0.9.1-beta**
