@@ -1,3 +1,15 @@
+### Deadlock Dolly v0.9.1-beta
+
+**0.9.1-beta**
+
+- **True Windows DPI Scaling, Exact Body Typography & Unified Overlay Hints.** *Before:* on 16:10 and hi-DPI screens (such as 2560x1600 at 150% Windows scaling) the overlay drew ~12% smaller than intended, drawer body copy shrank another 4–5% relative to headings, info icons mixed filled grey circles with outlines, and empty states appeared in three different styles. *After:* `rail_layout_scale` follows Windows display DPI while keeping rail margins inside the viewport, body fonts render at exact untruncated design sizes, every info button uses Kara's crisp outline `(i)`, and all empty states share the boxed `(i)` notice look.
+
+- **1:1 Kara Anim Timeline, Tab-Filtered Customise & Collapsed Bar Dragging.** *Before:* Stage mode hid the `Replay` tab and `Outliner` pill, `Customise` always listed Replay parts on every tab, Anim rows were cramped in bold Oracle with mixed lock icons and clipped `0 s` camera chips, and collapsing the bar hid tools and blocked dragging to the screen edges behind sticky center-snap. *After:* `Replay | Curves | Anim` and `Outliner [N]` stay visible in both modes, `Customise` filters cleanly by active tab with live Anim and Curves part toggles, Anim uses ~36 px rows with Inter labels, aligned icons, outline padlocks, `#side` lane-height slider, bracket-clear ruler ticks, and unclipped `0 s` camera chips, and the collapsed bar keeps all tabs while dragging smoothly to every screen edge.
+
+- **Live 3D Stage FX Browser Inside the FX Drawer.** *Before:* opening the Stage `FX` drawer showed a fake 2D placeholder illustration beside `Live FX filter`, and browsing real effects required a separate popup. *After:* the widened 810 px `FX` drawer pairs `Live FX filter` directly with the real 3D `Stage FX` particle catalog (hover for live in-world 3D particle previews and click to place at the playhead).
+
+- **Flush Asset Browser Tiles & Real Hero Portraits in Audio Convos.** *Before:* Asset Browser prop/character cards rendered thumbnails inside a nested container box, and `Audio -> Convos` rows showed generic letter badges under a single-line summary. *After:* Asset Browser thumbnails sit flush edge-to-edge on their cards, and `Audio -> Convos` matches Kara's split header (`N conversations` / `Adds to Voice at playhead`) with flat 40 px rows and preloaded 22x22 Deadlock hero portraits across the full roster.
+
 ### Deadlock Dolly v0.9.0-beta
 
 **0.9.0-beta**
