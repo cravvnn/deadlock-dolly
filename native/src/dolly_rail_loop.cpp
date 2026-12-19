@@ -718,7 +718,7 @@ void OverlayPanel::draw_replay_loop_marker_popup(const EditorSnapshot& state) {
             }
             // Bin (Kara I.bin, 16 px, stroke 1): deletes the mark.
             ImGui::SetCursorScreenPos(ImVec2(row0.x + inner_w - 24 * s, row0.y - 2 * s));
-            const bool remove = ImGui::InvisibleButton("##loop-marker-delete", ImVec2(24 * s, 24 * s));
+            const bool remove = ImGui::InvisibleButton("Delete##loop-marker-delete", ImVec2(24 * s, 24 * s));
             {
                 const bool hov = ImGui::IsItemHovered();
                 const ImVec2 c(row0.x + inner_w - 12 * s, row0.y + 10 * s);
@@ -737,7 +737,7 @@ void OverlayPanel::draw_replay_loop_marker_popup(const EditorSnapshot& state) {
             // The app's Save, as a Kara .quiet button (28 tall, 500 #A6A6A6, white on hover).
             const float save_w = std::ceil(k::TextWidth("Save", k::Role::BodyMedium)) + 16.f;
             ImGui::SetCursorScreenPos(ImVec2(row0.x + inner_w - save_w * s, row0.y + 26 * s));
-            const bool save = ImGui::InvisibleButton("##loop-marker-save", ImVec2(save_w * s, 28 * s));
+            const bool save = ImGui::InvisibleButton("Save##loop-marker-save", ImVec2(save_w * s, 28 * s));
             {
                 const bool hov = ImGui::IsItemHovered();
                 const ImVec2 mn = ImGui::GetItemRectMin();
