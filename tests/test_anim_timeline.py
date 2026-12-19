@@ -115,8 +115,8 @@ class LayoutTests(unittest.TestCase):
         # The playhead sends (op 1) that are not a rewind to 0 clamp their time
         # into [0, duration] so Replay/long-shot scrubs never exceed the timeline.
         self.assertEqual(
-            curve.count("tp[1] = std::clamp(stage_clk.time, 0.0, double(stage_tl->duration));"), 2)
-        self.assertEqual(curve.count("p[1] = anim_t;"), 1)
+            curve.count("tp[1] = std::clamp(stage_clk.time, 0.0, double(stage_tl->duration));"), 4)
+        self.assertEqual(curve.count("p[1] = anim_t;"), 2)
         self.assertEqual(curve.count("p[1] = t;"), 1)
 
 
