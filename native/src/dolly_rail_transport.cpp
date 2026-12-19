@@ -3780,22 +3780,57 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                   : d.bar_hidden_mask == 0u                ? 0
                   : d.bar_hidden_mask == kMinimalBarMask   ? 1
                                                            : 2;
-        // Kara's presets hug their labels (161 wide); the kit's cells share the width, so it is as
-        // wide as three of the widest label padded 8, plus the selected one's 26, the rim and gaps.
+        // Kara #presets (a plain .seg, no glide): each item hugs its label (.seg>button padding 0 10),
+        // 2 px inside the 1 px #1B1B1B rim and 2 px apart, 34 tall; the selected one #29292D, hover
+        // #1C1C1F. It sits 16 px before Reset, right-aligned in the header.
         const float reset_w = 8.f + 16.f + 8.f + std::ceil(k::TextWidth("Reset", k::Role::BodyMedium)) + 8.f;
-        float preset_cell = 0.f;
-        for (const char* lbl : kPresetLabels)
-            preset_cell = std::max(preset_cell, std::ceil(k::TextWidth(lbl)) + 16.f);
-        const float preset_w = 3.f * preset_cell + 26.f + 6.f + 4.f;
-        k::At(1071.f - 16.f - reset_w - 16.f - preset_w, 18);
-        if (k::Segmented("##kara-custom-presets", &pre, kPresetLabels, 3, preset_w)) {
-            d.customise_preset = pre;
-            if (pre == 0)
-                d.bar_hidden_mask = 0u;
-            else if (pre == 1)
-                d.bar_hidden_mask = kMinimalBarMask;
-            else
-                d.bar_hidden_mask = d.bar_mine_mask;
+        {
+            static const char* const kPresetTips[3]{"Every part", "Only what a shot needs",
+                                                    "Your own mix, kept as you hide and show parts"};
+            float cell_w[3]{};
+            float preset_w = 1.f + 2.f + 2.f * 2.f + 2.f + 1.f;
+            for (int i = 0; i < 3; ++i) {
+                cell_w[i] = std::ceil(k::TextWidth(kPresetLabels[i])) + 20.f;
+                preset_w += cell_w[i];
+            }
+            const float px0 = std::round(po.x + (1071.f - 16.f - reset_w - 16.f - preset_w) * s);
+            const float py0 = std::round(po.y + 18.f * s);
+            const ImVec2 sa(px0, py0), sb(px0 + std::round(preset_w * s), py0 + std::round(34.f * s));
+            pdl->AddRectFilled(sa, sb, t::U32(t::bg_field), 6.f * s);
+            kara_stroke_rect(pdl, sa, sb, t::U32(t::border_chip), 6.f * s, ImDrawFlags_RoundCornersAll,
+                             std::max(1.f, std::round(s)));
+            ImGui::PushID("##kara-custom-presets");
+            float cx = 3.f;
+            int picked = -1;
+            for (int i = 0; i < 3; ++i) {
+                const ImVec2 c0(std::round(px0 + cx * s), py0 + std::round(3.f * s));
+                const ImVec2 c1(std::round(px0 + (cx + cell_w[i]) * s), py0 + std::round(31.f * s));
+                ImGui::SetCursorScreenPos(c0);
+                if (ImGui::InvisibleButton(kPresetLabels[i], ImVec2(c1.x - c0.x, c1.y - c0.y)))
+                    picked = i;
+                const bool hov = ImGui::IsItemHovered();
+                const bool on = pre == i;
+                if (on || hov)
+                    pdl->AddRectFilled(c0, c1, on ? t::U32(t::button_default) : IM_COL32(28, 28, 31, 255),
+                                       4.f * s);
+                k::PaintText(pdl, k::Role::Body, kPresetLabels[i],
+                             ImVec2(c0.x + 10.f * s, c0.y + 6.5f * s), 15.f,
+                             t::U32(on || hov ? t::text_primary : t::text_muted));
+                if (hov)
+                    k::ShowTooltip(kPresetTips[i]);
+                cx += cell_w[i] + 2.f;
+            }
+            ImGui::PopID();
+            if (picked >= 0 && picked != pre) { // like the kit's .seg: the current one does nothing
+                pre = picked;
+                d.customise_preset = pre;
+                if (pre == 0)
+                    d.bar_hidden_mask = 0u;
+                else if (pre == 1)
+                    d.bar_hidden_mask = kMinimalBarMask;
+                else
+                    d.bar_hidden_mask = d.bar_mine_mask;
+            }
         }
         const bool reset_disabled = d.bar_hidden_mask == 0u && rail_bar_offset_.x == 0.f &&
                                     rail_bar_offset_.y == 0.f && d.bar_lane_h == 32.f;
