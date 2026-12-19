@@ -1128,9 +1128,23 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     }
 
     // Track per-part bounding boxes in screen space for Customise hover #ring.
-    ImVec4 part_rects[kPartCount]{};
+    // Past the Customise parts: the single buttons and timeline areas a Shortcuts row points at
+    // (Kara's #keys [data-h] rows light them with the same #ring).
+    enum : int {
+        kHiPlay = kPartCount,
+        kHiBack,
+        kHiNext,
+        kHiLoop,
+        kHiAdd,
+        kHiSetIn,
+        kHiRuler,
+        kHiTime,
+        kHiRange,
+        kHiCount
+    };
+    ImVec4 part_rects[kHiCount]{};
     auto record_part = [&](int part, ImVec2 mn, ImVec2 mx) {
-        if (part >= 0 && part < kPartCount)
+        if (part >= 0 && part < kHiCount)
             part_rects[part] = ImVec4(mn.x, mn.y, mx.x, mx.y);
     };
 
@@ -1459,7 +1473,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                  ImDrawFlags_RoundCornersAll, s);
                 const bool can_edit = !state.playing && !state.attach_preview && !locked;
                 auto seg_btn = [&](const char* id, const char* lbl, float bx, float bw,
-                                   const char* tip_txt) -> bool {
+                                   const char* tip_txt, bool is_set = false) -> bool {
                     const ImVec2 b0 = screen(bx, kTopY + 3.f);
                     const ImVec2 b1 = screen(bx + bw, kTopY + 31.f);
                     ImGui::SetCursorScreenPos(b0);
@@ -1472,6 +1486,12 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     k::PaintText(dl, k::Role::Body, lbl,
                                  ImVec2(b0.x + (bw - tw) * 0.5f * s, b0.y + 6.5f * s), 15.f,
                                  can_edit ? ink : fade_u32(ink, .35f));
+                    // 0.9.1's "is set" mark: a #D4D4D8 underline (the In / Out grip colour) under In
+                    // or Out while that point exists; the prototype has none, so it keeps 0.9.1's.
+                    if (is_set)
+                        dl->AddRectFilled(ImVec2(std::round(b0.x + 8.f * s), std::round(b1.y - 3.f * s)),
+                                          ImVec2(std::round(b1.x - 8.f * s), std::round(b1.y - 1.f * s)),
+                                          fade_u32(t::U32(t::pin_kill), can_edit ? 1.f : .35f), s);
                     if (hov && tip_txt)
                         k::ShowTooltip(tip_txt);
                     return clk && can_edit;
@@ -1486,13 +1506,15 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     loop_rects_[slot] = ImVec4(a0.x, a0.y, a1.x, a1.y);
                     ++loop_items_;
                 };
+                record_part(kHiAdd, screen(x_add, kTopY + 3.f), screen(x_add + w_add, kTopY + 31.f));
+                record_part(kHiSetIn, screen(x_in, kTopY + 3.f), screen(x_in + w_in, kTopY + 31.f));
                 if (ws_available)
                     loop_rect(kLoopMarkPill, x_add, w_add);
-                if (seg_btn("##kara-set-in", "In", x_in, w_in, "Set In \xC2\xB7 ["))
+                if (seg_btn("##kara-set-in", "In", x_in, w_in, "Set In \xC2\xB7 [", has_in))
                     d.send(EditorAction::SetLoopIn, double(cursor_tick));
                 if (ws_available)
                     loop_rect(kLoopInPill, x_in, w_in);
-                if (seg_btn("##kara-set-out", "Out", x_out, w_out, "Set Out \xC2\xB7 ]"))
+                if (seg_btn("##kara-set-out", "Out", x_out, w_out, "Set Out \xC2\xB7 ]", has_out))
                     d.send(EditorAction::SetLoopOut, double(cursor_tick));
                 if (ws_available)
                     loop_rect(kLoopOutPill, x_out, w_out);
@@ -1573,6 +1595,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                     : (bi < 2)  ? bi
                                                 : bi + 1;
                     draw_transport_glyph(dl, c, s, glyph, ic);
+                    if (bi == 1 || bi == 2 || bi == 4 || bi == 5)
+                        record_part(bi == 1 ? kHiBack : bi == 2 ? kHiPlay : bi == 4 ? kHiNext : kHiLoop,
+                                    b0, b1);
                     if (ws_available && !stage) {
                         if (bi == 0) {
                             loop_rects_[kLoopPrevPill] = ImVec4(b0.x, b0.y, b1.x, b1.y);
@@ -1831,6 +1856,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             const float kKillsH = show_kills ? kLaneH : 0.f;
             cur_y += kKillsH;
             const float kTimeBottom = cur_y;
+            record_part(kHiRuler, screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH));
+            record_part(kHiTime, screen(kTrackX, kRulerY), screen(track_end, kTimeBottom));
             const float kBarY = show_preview ? (cur_y + kBarPreviewGap) : cur_y;
             constexpr float kBarH = 20.f;
             if (show_preview)
@@ -1960,11 +1987,14 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const float box_right = draw_lbl ? (mx + 8.f + lw + 16.f) : (mx + 5.f);
                     mboxes.push_back({box_left, box_right});
 
-                    const float hit_w = std::max(12.f, box_right - box_left);
-                    ImGui::SetCursorScreenPos(screen(box_left, kMarksY));
+                    // The flag stays Kara's 14 px tall shape; the hit box is the whole 20 px #marks
+                    // row (as in 0.9.1) and at least 18 px wide round the flag, so it is easy to hit.
+                    const float hit_left = std::min(box_left, mx - 9.f);
+                    const float hit_w = std::max(box_right, mx + 9.f) - hit_left;
+                    ImGui::SetCursorScreenPos(screen(hit_left, kMarksY));
                     char mid[40];
                     std::snprintf(mid, sizeof(mid), "##kara-mark-%u", mi);
-                    const bool mclk = ImGui::InvisibleButton(mid, ImVec2(hit_w * s, 14.f * s));
+                    const bool mclk = ImGui::InvisibleButton(mid, ImVec2(hit_w * s, kMarksH * s));
                     const bool mhov = ImGui::IsItemHovered();
                     // Kara flag(): a 10x12 shield, 1 px down.
                     const ImVec2 shield[5]{
@@ -1992,10 +2022,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         }
                     }
                     if (mhov) {
-                        char mtip[160];
+                        // Kara's "Double-click to rename" with 0.9.1's other hints kept.
+                        char mtip[200];
                         std::snprintf(mtip, sizeof(mtip),
-                                      draw_lbl ? "Double-click to rename"
-                                               : "%s \xC2\xB7 Double-click to rename",
+                                      "%s \xC2\xB7 Click to seek\nDouble-click to rename, right-click "
+                                      "to rename or recolour",
                                       lbl);
                         k::ShowTooltip(mtip);
                         if ((ImGui::IsMouseDoubleClicked(0) ||
@@ -2351,9 +2382,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             if (loop_complete) {
                 const float xi = std::max(kTrackX, x_of(view_of_tick(double(loop_in))));
                 const float xo = std::min(track_end, x_of(view_of_tick(double(loop_out))));
-                if (xo > xi)
+                if (xo > xi) {
                     dl->AddRectFilled(screen(xi, kRulerY), screen(xo, kRulerY + kRulerIn),
                                       IM_COL32(47, 92, 183, 107));
+                    record_part(kHiRange, screen(xi, kRulerY), screen(xo, kRulerY + kRulerIn));
+                }
             }
             // Kara seconds-based STEPS ruler (00:00, 05:00, 10:00... with 5 px label offset).
             double major_sec = 60.0, minor_sec = 15.0;
@@ -2590,7 +2623,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     dl->PopClipRect();
                     if (hovered_cam >= 0) {
                         char ctip[96];
-                        std::snprintf(ctip, sizeof(ctip), "Camera %d \xC2\xB7 %.2f s",
+                        std::snprintf(ctip, sizeof(ctip),
+                                      "Camera %d \xC2\xB7 %.2f s\nClick to jump to this camera.",
                                       hovered_cam + 1, cams[std::size_t(hovered_cam)].time);
                         k::ShowTooltip(ctip);
                         if (!state.playing && !state.attach_preview && ImGui::IsMouseClicked(0)) {
@@ -2644,6 +2678,18 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                             hovered = int(i);
                         }
                     }
+                    if (hovered >= 0) {
+                        // 0.9.1: the pin under the pointer turns white and a little bigger.
+                        const auto& ev = events.kills[hovered];
+                        const bool is_kill =
+                            replay_event_kind(ev, replay_player_filter_) == ReplayEventKind::Kill;
+                        const float x = o.x + x_of(view_of_tick(double(ev.tick))) * s;
+                        dl->AddLine(ImVec2(x, marker_top - s), ImVec2(x, marker_bot + s),
+                                    t::U32(t::text_primary), pin_w + s);
+                        dl->AddCircleFilled(
+                            ImVec2(x, is_kill ? (marker_top + pin_r) : (marker_bot - pin_r)),
+                            pin_r + 0.8f * s, t::U32(t::text_primary), 14);
+                    }
                     dl->PopClipRect();
                 }
                 if (hovered >= 0) {
@@ -2652,8 +2698,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         replay_event_kind(ev, replay_player_filter_) == ReplayEventKind::Kill;
                     char mmss[20], tip[256];
                     format_replay_mmss(double(ev.tick) / rate, mmss, sizeof(mmss));
-                    std::snprintf(tip, sizeof(tip), "%s \xC2\xB7 %s\n%s killed %s",
-                                  is_kill ? "Kill" : "Death", mmss,
+                    std::snprintf(tip, sizeof(tip),
+                                  "%s \xC2\xB7 %s (tick %d)\n%s killed %s\nClick to jump here.",
+                                  is_kill ? "Kill" : "Death", mmss, int(ev.tick),
                                   replay_player_name(events, ev.killer),
                                   replay_player_name(events, ev.victim));
                     k::ShowTooltip(tip);
