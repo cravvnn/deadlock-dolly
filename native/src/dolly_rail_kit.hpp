@@ -156,7 +156,8 @@ int JoinedTextStepper(const char* id, const char* text, float w = 0, bool disabl
 int JoinedTextStepper(const char* id, const char* text, const char* dimText, float w,
                       bool disabled = false, bool prevDisabled = false, bool nextDisabled = false);
 // Kara segmented control: 34 px #0E0E0E + 1 px #1B1B1B container, 28 px items 2 apart; the items share the width
-// and the selected one is 26 px wider; the #29292D fill and the labels glide on the `thumb` spring.
+// and the selected one is 26 px wider; the #29292D fill and the labels glide on the `thumb` spring. The hit cells
+// are equal shares whatever is selected, so they never move under the pointer.
 bool Segmented(const char* id, int* current, const char* const* labels, int count, float w = 0,
                bool disabled = false);
 // `equalCells`: every item the same width, the selected one too (Kara rig.js .rig-eq: Limb, Hand, Base pose).

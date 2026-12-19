@@ -7050,6 +7050,53 @@ static void rail_regressions(const char* output, bool motion = false) {
                 io.AddMousePosEvent(-100, -100);
                 run_clipped();
             }
+            // Segmented: the hit cells stay put whatever is selected (the selected item is only drawn
+            // 26 px wider), so the same spot always picks the same item.
+            {
+                dolly::rail_kit::Context seg_kit;
+                static const char* const seg_labels[3]{"One", "Two", "Three"};
+                int seg_current = 0;
+                auto run_seg = [&] {
+                    io.DeltaTime = 1.0f / 60.0f;
+                    ImGui::NewFrame();
+                    dolly::rail_kit::Scope kscope(seg_kit);
+                    dolly::rail_kit::SetScale(1.0f);
+                    ImGui::SetNextWindowPos(ImVec2(20, 20));
+                    ImGui::SetNextWindowSize(ImVec2(340, 60));
+                    if (ImGui::Begin("##segmented-hit-test", nullptr,
+                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                         ImGuiWindowFlags_NoSavedSettings |
+                                         ImGuiWindowFlags_NoScrollbar)) {
+                        dolly::rail_kit::BeginRegion(ImGui::GetCursorScreenPos(), 300.0f);
+                        dolly::rail_kit::Segmented("##seg-hit", &seg_current, seg_labels, 3, 300.0f);
+                        dolly::rail_kit::EndRegion();
+                    }
+                    ImGui::End();
+                    ImGui::Render();
+                };
+                const ImVec2 seg_origin(20.0f + ImGui::GetStyle().WindowPadding.x,
+                                        20.0f + ImGui::GetStyle().WindowPadding.y);
+                // 110 px in: inside the first item while it is the wide selected one, inside the
+                // second item's equal share.
+                int picked[3]{-1, -1, -1};
+                for (int start = 0; start < 3; ++start) {
+                    seg_current = start;
+                    io.AddMousePosEvent(-100, -100);
+                    for (int w = 0; w < 30; ++w)
+                        run_seg();
+                    io.AddMousePosEvent(seg_origin.x + 110.0f, seg_origin.y + 17.0f);
+                    run_seg();
+                    io.AddMouseButtonEvent(0, true);
+                    run_seg();
+                    io.AddMouseButtonEvent(0, false);
+                    run_seg();
+                    picked[start] = seg_current;
+                }
+                require(picked[0] == 1 && picked[1] == 1 && picked[2] == 1,
+                        "Segmented: a hit cell moved with the selection");
+                io.AddMousePosEvent(-100, -100);
+                run_seg();
+            }
             // Right-click on the readout resets to the slider's default.
             snapshot.citadel_dof_enabled = true;
             snapshot.citadel_dof_sensor = 2;
