@@ -183,12 +183,20 @@ static void rail_motion_regressions() {
         io.AddMousePosEvent(-100, -100);
         frames(60);
         choose(0);
-        float prev_open_w = 65.f * scale;
+        // Kara rail.js topOpen(): room first (the slot takes the drawer's width at once,
+        // the pills beside it glide), then the drawer slides down from the top edge with
+        // its card held still. The window grows in height; its width is the pill's, then
+        // the drawer's.
+        float prev_open_w = 65.f * scale, prev_open_h = 0.f;
         for (int step = 0; step < 55; ++step) {
             frame();
-            const float w = window(0)->Size.x;
+            const float w = window(0)->Size.x, h = window(0)->Size.y;
             require(w >= prev_open_w - 1.f && w <= 400.f * scale + 1.5f,
                     "Rail opening spring overshot or oscillated");
+            if (w > 300.f * scale) {
+                require(h >= prev_open_h - 1.f, "Rail opening slide overshot or oscillated");
+                prev_open_h = h;
+            }
             if (step == 3)
                 require(text_alpha(window(0)) == 0,
                         "Drawer text appears before the drawer clears half its opening progress");
@@ -196,27 +204,33 @@ static void rail_motion_regressions() {
         }
         require(std::abs(window(0)->Size.x - 400.f * scale) < 2.f && text_alpha(window(0)) == 255,
                 "Rail opening spring did not settle cleanly at 400 px with opaque text");
+        const float open_h0 = window(0)->Size.y;
         panel.close_rail_drawers();
-        float prev_close_w = window(0)->Size.x;
+        // Closing plays it back: the drawer slides up first (its width stays the slot's).
+        float prev_close_h = window(0)->Size.y;
         for (int step = 0; step < 10; ++step) {
             frame();
-            const float w = window(0)->Size.x;
-            require(w <= prev_close_w + 1.f && w >= 65.f * scale - 1.f,
+            const float h = window(0)->Size.y;
+            require(h <= prev_close_h + 1.f && h >= 65.f * scale - 1.f,
                     "Closing drawer overshot or moved backward");
-            prev_close_w = w;
+            prev_close_h = h;
         }
-        require(window(0)->Size.x < 360.f * scale && window(0)->Size.x > 80.f * scale,
+        require(window(0)->Size.y < open_h0 * 0.6f && window(0)->Size.y >= 64.f * scale,
                 "Closing drawer did not progress smoothly on its spring");
-        // Reversing a closing drawer resumes smoothly from its current width with no jump/overshoot.
-        const float before_rev = window(0)->Size.x;
+        // Reversing a closing drawer resumes smoothly from where it is, with no jump/overshoot.
+        const float before_rev = window(0)->Size.y;
         choose(0);
         frame();
-        require(window(0)->Size.x >= before_rev - 2.f && window(0)->Size.x < 400.f * scale,
+        require(window(0)->Size.y >= before_rev - 2.f && window(0)->Size.y < open_h0,
                 "Reversing a closing drawer jumped instead of continuing smoothly");
         frames(50);
         choose(1);
         frames(14);
-        require(window(0)->Size.x < 350.f * scale && window(1)->Size.x > 160.f * scale,
+        // The drawer it replaces goes up first; the new one waits for its room.
+        require(window(0)->Size.y < open_h0 * 0.5f && window(1)->Size.x < 70.f * scale,
+                "Switching tabs does not animate both drawers smoothly");
+        frames(16);
+        require(window(1)->Size.x > 395.f * scale && window(1)->Size.y > 70.f * scale,
                 "Switching tabs does not animate both drawers smoothly");
         frames(50);
         require(observed_actions.empty(),
@@ -3660,10 +3674,26 @@ static void rail_ui_fix_regressions(const char* output) {
         frame();
         settle(20);
         require(panel.sandbox_pose_section() == 3, "Rail UI fixes: Extras did not open");
-        // Raise the Anim dock height so Extras exceeds the available Stage band
-        // and exercises real scrolling under the sticky Rig header at every resolution.
+        // Kara 12-18 (rail.js dropBottom): a Stage drawer reaches over a tall bottom
+        // dock (the bar fades under it) down to 12 px above the window's bottom, so the
+        // dock no longer squeezes it; a body taller than the window scrolls. Forty
+        // one-choice bodygroups make Appearance that tall, under the sticky Rig header,
+        // at every resolution.
         panel.set_dock_mode(3);
         panel.set_anim_dock_height(460.0f);
+        auto tall_rig = std::const_pointer_cast<dolly::scene_sandbox_runtime::RigInfo>(
+            dolly::scene_sandbox_runtime::rig_info_stub);
+        require(tall_rig != nullptr, "Rail UI fixes: the Rig stub is missing");
+        tall_rig->mesh_supported = tall_rig->mesh_loaded = true;
+        tall_rig->mesh_groups.clear();
+        for (int g = 0; g < 40; ++g) {
+            char group[48];
+            std::snprintf(group, sizeof(group), "part%02d_@0_#&shown", g);
+            tall_rig->mesh_groups.emplace_back(group);
+        }
+        tall_rig->mesh_default = tall_rig->mesh_mask = 0xFFFFFFFFFFull;
+        ctx->NavNextActivateId = drawer()->GetID("Appearance##rig-section-appearance");
+        frame();
         settle(40);
         auto* scroll = find("##drawer-scroll");
         require(scroll != nullptr && scroll->ScrollbarY,
@@ -3673,10 +3703,8 @@ static void rail_ui_fix_regressions(const char* output) {
             require(!empty(header) && header.w <= scroll->InnerClipRect.Min.y + .5f,
                     "Rail UI fixes: the Rig header is not above its scrolling body");
             const ImVec4 open = panel.rail_drawer_rect(7);
-            const ImGuiWindow* dock_tab = find("##kara-bar-tab");
-            const float dock_y = dock_tab ? dock_tab->Pos.y : find("##lite-timeline")->Pos.y;
-            require(open.w <= dock_y - 9.0f * s,
-                    "Rail UI fixes: the Rig drawer overlaps the bottom dock");
+            require(open.w <= io.DisplaySize.y - 12.0f * s + .5f,
+                    "Rail UI fixes: the Rig drawer runs past 12 px above the window's bottom");
         }
         ImGui::SetScrollY(scroll, 0.0f);
         settle(8);
@@ -3690,6 +3718,9 @@ static void rail_ui_fix_regressions(const char* output) {
         require(std::abs(handle.z - handle.x - 64.0f * s) < 1.0f,
                 "The left drawer handle strip is no longer 64 px");
         capture("left_scrollbar");
+        tall_rig->mesh_loaded = false;
+        tall_rig->mesh_groups.clear();
+        panel.set_sandbox_pose_section(3);
         panel.set_anim_dock_height(210.0f);
         panel.set_dock_mode(2);
         settle(10);
@@ -4223,15 +4254,26 @@ static void rig_tab_regressions(const char* output) {
         require(panel.timeline_mode() == 2, "Rig tab: Curves did not open");
         panel.set_dock_mode(3);
         panel.set_anim_dock_height(460.0f);
+        // Kara 12-18 (rail.js dropBottom): the drawer reaches over the tall dock to 12 px
+        // above the window's bottom; a body taller than the window scrolls. Forty
+        // one-choice bodygroups make Appearance that tall.
+        info->mesh_supported = info->mesh_loaded = true;
+        info->mesh_groups.clear();
+        for (int g = 0; g < 40; ++g) {
+            char group[48];
+            std::snprintf(group, sizeof(group), "part%02d_@0_#&shown", g);
+            info->mesh_groups.emplace_back(group);
+        }
+        info->mesh_default = info->mesh_mask = 0xFFFFFFFFFFull;
+        ctx->NavNextActivateId = drawer()->GetID("Appearance##rig-section-appearance");
+        frame();
         settle(40);
         auto* body = find("##drawer-scroll");
         require(body != nullptr && body->ScrollbarY,
-                "Rig tab: the Extras section does not scroll over the tall bottom dock");
+                "Rig tab: a body taller than the window does not scroll over the tall bottom dock");
         const ImVec4 open = panel.rail_drawer_rect(7);
-        const ImGuiWindow* dock_tab = find("##kara-bar-tab");
-        const float dock_y = dock_tab ? dock_tab->Pos.y : find("##lite-timeline")->Pos.y;
-        require(open.w <= dock_y - 9.0f * s,
-                "Rig tab: the drawer overlaps the docked timeline bar");
+        require(open.w <= io.DisplaySize.y - 12.0f * s + .5f,
+                "Rig tab: the drawer runs past 12 px above the window's bottom");
         const ImVec4 header = panel.rail_rig_header_rect();
         auto* host = find("##rail-tab7");
         require(!empty(header) && host != nullptr && header.y >= host->ClipRect.Min.y &&
@@ -4252,6 +4294,9 @@ static void rig_tab_regressions(const char* output) {
         ImGui::SetScrollY(body, 0.0f);
         settle(4);
         require(!panel.rail_rig_hairline(), "Rig tab: the hairline stayed at the top");
+        info->mesh_loaded = false;
+        info->mesh_groups.clear();
+        panel.set_sandbox_pose_section(3);
         panel.set_anim_dock_height(210.0f);
         settle(20);
         require(panel.timeline_mode() == 3, "Rig tab: Anim dock did not stay active");

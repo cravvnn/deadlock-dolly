@@ -60,7 +60,7 @@ constexpr float kRailPushGive = 10.0f;        // resistance G = 10 px*s (e*G/(G+
 constexpr float kRailWallD = 16.0f;           // rubber-band D = 16 px*s, c = 0.55
 constexpr float kRailPitch = kRailClosedSize + kRailGap; // 70 px
 constexpr float kStageBandTop = 12.0f;
-constexpr float kStageMinDrawerHeight = 160.0f;
+constexpr float kStageMinDrawerHeight = 200.0f; // rail.js capCard: max(200, room)
 constexpr float kThrowMaxSpeed = 2500.0f;
 
 // A5: rubber-band clamping past rail/band ends (c = 0.55, D = 16 px*s).
@@ -187,6 +187,9 @@ void OverlayPanel::set_rail_mode(int mode, bool animate) noexcept {
             d.stage_recede_want[i] = false;
             d.icon_hover[i] = 0.f;
             d.alpha[i] = 0.f;
+            d.top_phase[i] = 0;
+            d.top_room[i] = d.top_handover[i] = d.top_was_selected[i] = false;
+            d.pill_out[i] = 0.f;
         }
         d.stage_fit_spring[0].initialized = false;
         d.stage_fit_spring[1].initialized = false;
@@ -576,6 +579,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     d.slot_spring[i].initialized = false;
                     d.stage_recede_delay[i] = 0.f;
                     d.stage_recede_want[i] = false;
+                    d.top_phase[i] = 0;
+                    d.top_room[i] = d.top_handover[i] = d.top_was_selected[i] = false;
+                    d.pill_out[i] = 0.f;
                 }
                 d.stage_fit_spring[0].initialized = false;
                 d.stage_fit_spring[1].initialized = false;
@@ -818,16 +824,188 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             d.drag.suppress_click = false;
         }
 
-        // Step springs and lay out both top-rail groups (left flows right;
-        // right anchors flush at origin + 1861 * s).
+        // Kara rail.js topOpen() (12-18 "make replay like stage"): room first, then the
+        // drawer. The slot takes its drawer's width at once and the pills beside it glide
+        // aside (drawerClose); OUT_SEEN 110 ms later, if anything moved, the drawer comes
+        // down from the top edge with its card held still and uncovered by the moving
+        // handle. A drawer it replaces goes up first (inWait 120 / 185 ms) and hands its
+        // room over in the same glide. Closing plays it back: up first, then the room.
+        constexpr float kOutSeen = 0.110f;
+        constexpr float kHandoverWait = 1.0e9f;
+        auto in_wait = [&](unsigned tab) { return widths[tab] > 400.f ? 0.185f : 0.120f; };
+        auto top_selected = [&](unsigned tab) {
+            return !rail_is_action(tab) && !mode_switching &&
+                   (tab == kRailTabCampaths ? rail_paths_open_ : rail_selected_ == int(tab));
+        };
+        auto in_right = [&](unsigned tab) {
+            return std::find(rail_replay_right_.begin(), rail_replay_right_.end(), tab) !=
+                   rail_replay_right_.end();
+        };
+        auto slot_width = [&](unsigned tab) {
+            return d.top_room[tab] && !rail_is_action(tab) ? widths[tab] : kRailClosedSize;
+        };
+        // A right-rail slot hangs from its right edge: a change of its own width does not
+        // move it (rail.js flipSlots measures the right edge there).
+        auto set_room = [&](unsigned tab, bool on) {
+            if (d.top_room[tab] == on)
+                return;
+            const float before = slot_width(tab);
+            d.top_room[tab] = on;
+            auto& sp = d.slot_spring[tab];
+            if (sp.initialized && in_right(tab)) {
+                const float shift = (slot_width(tab) - before) * s;
+                sp.value -= shift;
+                sp.target -= shift;
+            }
+        };
+        auto slide_open = [&](unsigned tab) {
+            auto& sp = d.open_spring[tab];
+            if (!sp.initialized || reduced_motion_) {
+                sp.snap(1.f);
+                return;
+            }
+            if (sp.value <= 0.f) { // out of sight: back from the edge
+                sp.value = 0.f;
+                sp.velocity = std::max(sp.velocity, 0.f);
+            }
+            sp.set(1.f);
+            sp.kick(0.25f, widths[tab] > 400.f ? kDrawer810Omega : kDrawer400Omega);
+        };
+        auto slide_close = [&](unsigned tab, float past) {
+            auto& sp = d.open_spring[tab];
+            if (!sp.initialized || reduced_motion_) {
+                sp.snap(0.f);
+                return;
+            }
+            sp.set(-past);
+            sp.kick(0.25f, widths[tab] > 400.f ? kDrawerClose810Omega : kDrawerCloseOmega);
+        };
+        // The slot edge every tab hangs from, for "did anything move" (rail.js: moved).
+        auto anchors = [&](float* out) {
+            float x = 0.f;
+            for (unsigned tab : rail_replay_left_) {
+                out[tab] = x;
+                x += slot_width(tab) + kRailGap;
+            }
+            x = 0.f;
+            for (auto it = rail_replay_right_.rbegin(); it != rail_replay_right_.rend(); ++it) {
+                out[*it] = x;
+                x -= slot_width(*it) + kRailGap;
+            }
+        };
+        auto make_room = [&](unsigned tab, bool right) {
+            float before[kRailTabs]{}, after[kRailTabs]{};
+            anchors(before);
+            for (unsigned o = 0; o < kRailTabs; ++o)
+                if (o != tab && d.top_handover[o] && in_right(o) == right) {
+                    d.top_handover[o] = false;
+                    d.top_phase[o] = 0;
+                    set_room(o, false);
+                }
+            set_room(tab, true);
+            anchors(after);
+            bool moved = false;
+            for (unsigned o = 0; o < kRailTabs; ++o)
+                moved |= std::abs(after[o] - before[o]) >= 0.5f;
+            if (moved && !reduced_motion_) {
+                d.top_phase[tab] = 2;
+                d.open_delay[tab] = kOutSeen;
+            } else {
+                d.top_phase[tab] = 3;
+                slide_open(tab);
+            }
+        };
+        {
+            const unsigned order_n = unsigned(rail_replay_left_.size() + rail_replay_right_.size());
+            std::vector<unsigned> order;
+            order.reserve(order_n);
+            order.insert(order.end(), rail_replay_left_.begin(), rail_replay_left_.end());
+            order.insert(order.end(), rail_replay_right_.begin(), rail_replay_right_.end());
+            bool closed_now[kRailTabs]{};
+            for (unsigned tab : order) { // drawers that close this frame go up first
+                if (top_selected(tab) || !d.top_was_selected[tab])
+                    continue;
+                d.top_was_selected[tab] = false;
+                closed_now[tab] = true;
+                const unsigned char ph = d.top_phase[tab];
+                if (ph == 1) {
+                    d.top_phase[tab] = 0;
+                    for (unsigned o = 0; o < kRailTabs; ++o)
+                        if (d.top_handover[o]) { // nobody takes that room now: give it back
+                            d.top_handover[o] = false;
+                            d.top_phase[o] = 0;
+                            set_room(o, false);
+                        }
+                } else if (ph == 2 || reduced_motion_) {
+                    d.top_phase[tab] = 0;
+                    set_room(tab, false);
+                    slide_close(tab, 0.f);
+                } else if (ph == 3) {
+                    const float h = std::max(1.f, d.height_spring[tab].value);
+                    d.top_phase[tab] = 4;
+                    d.close_delay[tab] = in_wait(tab);
+                    slide_close(tab, 32.f / h);
+                }
+            }
+            for (unsigned tab : order) { // drawers that open this frame
+                if (!top_selected(tab) || d.top_was_selected[tab])
+                    continue;
+                d.top_was_selected[tab] = true;
+                const bool right = in_right(tab);
+                float wait = 0.f;
+                for (unsigned o : order)
+                    if (o != tab && closed_now[o] && in_right(o) == right && d.top_phase[o] == 4) {
+                        d.top_handover[o] = true;
+                        d.close_delay[o] = kHandoverWait;
+                        wait = std::max(wait, in_wait(o));
+                    }
+                if (d.top_phase[tab] == 4) // reopened while its room was still to be given back
+                    d.top_phase[tab] = 0;
+                d.top_handover[tab] = false;
+                if (wait > 0.f && !reduced_motion_) {
+                    d.top_phase[tab] = 1;
+                    d.open_delay[tab] = wait;
+                } else {
+                    make_room(tab, right);
+                }
+            }
+            const float dt = std::max(0.f, io.DeltaTime);
+            for (unsigned tab : order) {
+                switch (d.top_phase[tab]) {
+                case 1:
+                    if ((d.open_delay[tab] -= dt) <= 0.f)
+                        make_room(tab, in_right(tab));
+                    break;
+                case 2:
+                    if ((d.open_delay[tab] -= dt) <= 0.f) {
+                        d.top_phase[tab] = 3;
+                        slide_open(tab);
+                    }
+                    break;
+                case 4:
+                    if (d.close_delay[tab] < kHandoverWait * 0.5f &&
+                        (d.close_delay[tab] -= dt) <= 0.f) {
+                        d.top_phase[tab] = 0;
+                        set_room(tab, false);
+                    }
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+
+        // Step springs and lay out both top-rail groups (left flows right from
+        // rail_left; right hangs from rail_right).
         struct TopItem {
             unsigned tab;
             int group;
             bool selected;
-            float progress;
+            bool shown;       // the drawer is out (or on its way out / in)
+            float progress;   // the slide: 0 out of sight, 1 open
             float hover;
-            float width;
-            float height;
+            float slot_w;     // screen px
+            float drawer_h;   // screen px, card + handle
             float target_height;
             float max_height;
             float pad;
@@ -844,24 +1022,22 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             it.tab = tab;
             it.group = group;
             const bool action = rail_is_action(tab);
-            it.selected = !action && !mode_switching &&
-                          (tab == kRailTabCampaths ? rail_paths_open_
-                                                   : rail_selected_ == int(tab));
+            it.selected = top_selected(tab);
             if (tab == kRailTabCampaths && !it.selected)
                 d.clear = false;
             const bool wide = widths[tab] > 400.f;
             auto& open_sp = d.open_spring[tab];
             if (!open_sp.initialized)
                 open_sp.snap(0.f);
-            const float open_target = it.selected ? 1.f : 0.f;
-            const float open_omega =
-                it.selected ? (wide ? kDrawer810Omega : kDrawer400Omega)
-                            : (wide ? kDrawerClose810Omega : kDrawerCloseOmega);
-            if (open_sp.target != open_target) {
-                open_sp.set(open_target);
-                open_sp.kick(0.25f, open_omega);
-            }
-            open_sp.step(io.DeltaTime, open_omega, reduced_motion_);
+            const bool opening = open_sp.target > 0.5f;
+            const float open_omega = opening ? (wide ? kDrawer810Omega : kDrawer400Omega)
+                                             : (wide ? kDrawerClose810Omega : kDrawerCloseOmega);
+            // walls: never drawn below the top edge (no gap above the card), never further
+            // up than `past` beyond it
+            open_sp.step(io.DeltaTime, open_omega, reduced_motion_, true, 0.0005f, 0.005f, 1.f,
+                         std::min(0.f, open_sp.target), 1.f);
+            if (!opening && open_sp.settled())
+                open_sp.snap(0.f);
             auto& hov_sp = d.hover_spring[tab];
             if (!hov_sp.initialized)
                 hov_sp.snap(0.f);
@@ -873,7 +1049,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 prs_sp.snap(1.f);
             prs_sp.step(io.DeltaTime, kPressOmega, reduced_motion_, true, 0.001f, 0.004f);
             it.progress = std::clamp(open_sp.value, 0.f, 1.f);
-            it.hover = std::clamp(hov_sp.value, 0.f, 1.f) * (1.f - it.progress);
+            it.shown = !action && (it.progress > 0.f || d.top_phase[tab] == 3);
+            it.hover = std::clamp(hov_sp.value, 0.f, 1.f);
+            // the pill: out in --t-pop-out (90 ms) under its open drawer, back in
+            // --t-reveal-in (120 ms) under the closing one
+            const bool pill_gone = d.top_phase[tab] == 3;
+            d.pill_out[tab] = reduced_motion_ ? (pill_gone ? 1.f : 0.f)
+                              : pill_gone     ? std::min(1.f, d.pill_out[tab] + io.DeltaTime / 0.09f)
+                                              : std::max(0.f, d.pill_out[tab] - io.DeltaTime / 0.12f);
             it.pad = 20.f;
             it.content_width = action ? 0.f : (widths[tab] - 2.f * it.pad);
             measure_drawer(tab, it.content_width, false);
@@ -881,7 +1064,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 action ? kRailClosedSize
                        : (rail_body_height_[tab] + it.pad + (it.pad - 1.f) + 64.f);
             auto& h_sp = d.height_spring[tab];
-            if (!h_sp.initialized || it.progress <= 0.f)
+            if (!h_sp.initialized || !it.shown)
                 h_sp.snap(wanted_height);
             else {
                 h_sp.set(wanted_height);
@@ -892,13 +1075,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             // Kara 12-18: open drawers reach 12 px above window bottom (over transport bar).
             it.max_height = std::max(160 * s, io.DisplaySize.y - 12 * s);
             it.scroll = !action && (wanted_height * s > it.max_height + 0.5f);
-            const float closed_height = (kRailClosedSize + kRailHoverPeek * it.hover) * s;
-            it.width = (kRailClosedSize + (widths[tab] - kRailClosedSize) * it.progress) * s;
-            it.height =
-                action ? closed_height
-                       : closed_height +
-                             (std::min(it.target_height, it.max_height) - closed_height) *
-                                 it.progress;
+            it.drawer_h = std::min(it.target_height, it.max_height);
+            it.slot_w = slot_width(tab) * s;
             return it;
         };
 
@@ -909,47 +1087,51 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 continue;
             TopItem it = build_top_item(tab, 0);
             it.target_x = lx;
-            lx += it.width + kRailGap * s;
+            lx += it.slot_w + kRailGap * s;
             items.push_back(it);
         }
-        // Right group: anchored flush right at origin + 1861 * s.
+        // Right group: hangs flush right at origin + 1861 * s.
         if (!rail_picker_mode_) {
             std::vector<TopItem> right_items;
             right_items.reserve(rail_replay_right_.size());
             float total_w = 0.f;
             for (std::size_t i = 0; i < rail_replay_right_.size(); ++i) {
                 TopItem it = build_top_item(rail_replay_right_[i], 1);
-                total_w += it.width + (i ? kRailGap * s : 0.f);
+                total_w += it.slot_w + (i ? kRailGap * s : 0.f);
                 right_items.push_back(it);
             }
             float rx = rail_right - total_w;
             for (auto& it : right_items) {
                 it.target_x = rx;
-                rx += it.width + kRailGap * s;
+                rx += it.slot_w + kRailGap * s;
                 items.push_back(it);
             }
         }
 
-        // Resolve visual X: smooth FLIP slot glide whenever target_x shifts
-        // (opening/closing drawers or drag reorder), exact contact push during drag.
+        // Resolve visual X: every slot whose place changes glides there from where it
+        // was drawn (rail.js flipSlots: drawerClose, kick 0.25); exact contact push
+        // while a pill is dragged (makeRoom).
+        const bool top_drag = d.drag.active && d.drag.mode == 0;
         for (auto& it : items) {
             auto& sp = d.slot_spring[it.tab];
-            if (d.drag.active && d.drag.mode == 0 && d.drag.tab == it.tab) {
+            if (top_drag && d.drag.tab == it.tab) {
                 it.draw_x = d.drag.current_pos;
                 sp.snap(it.draw_x);
-            } else if (it.selected || it.progress > 0.001f) {
-                sp.snap(it.target_x);
-                it.draw_x = it.target_x;
-            } else {
-                if (!sp.initialized)
-                    sp.snap(it.target_x);
-                sp.set(it.target_x, true);
-                sp.step(io.DeltaTime, kRailSlotOmega, reduced_motion_, true, 0.5f, 2.0f);
-                it.draw_x = sp.value;
+                continue;
             }
+            if (!sp.initialized)
+                sp.snap(it.target_x);
+            const float omega = top_drag ? kRailSlotOmega : kDrawerCloseOmega;
+            if (std::abs(sp.target - it.target_x) > 0.01f) {
+                sp.set(it.target_x, true);
+                if (!top_drag && std::abs(sp.value - it.target_x) >= 0.5f)
+                    sp.kick(0.25f, omega);
+            }
+            sp.step(io.DeltaTime, omega, reduced_motion_, true, 0.5f, 2.0f);
+            it.draw_x = sp.value;
         }
         // A5: coupled 1:1 contact push on the active top-rail group while dragging.
-        if (d.drag.active && d.drag.mode == 0) {
+        if (top_drag) {
             std::vector<std::size_t> group_indices;
             std::vector<float> group_pos;
             std::size_t held_local = ~std::size_t(0);
@@ -972,19 +1154,34 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             }
         }
 
-        // Draw top-rail buttons/drawers (held dragged button drawn last so it sits on top).
+        // Draw top-rail pills and drawers (held dragged pill drawn last so it sits on top).
         auto draw_top_item = [&](const TopItem& it) {
             const unsigned tab = it.tab;
             const bool action = rail_is_action(tab);
-            const bool held = d.drag.active && d.drag.mode == 0 && d.drag.tab == tab;
+            const bool held = top_drag && d.drag.tab == tab;
             const float slide_y = std::round(90.f * s * mode_slide);
-            const float pixel_x = std::round(it.draw_x);
-            const float pixel_w = std::round(it.draw_x + it.width) - pixel_x;
-            const float pixel_h = std::round(it.height);
+            const float slot_x = std::round(it.draw_x);
+            const float slot_r = std::round(it.draw_x + it.slot_w);
+            // The pill sits at the slot's own edge (left rail: left, right rail: right).
+            const float pill_x = it.group == 1 ? slot_r - std::round(kRailClosedSize * s) : slot_x;
+            const float pill_r = pill_x + std::round(kRailClosedSize * s);
+            const float pill_h = std::round((kRailClosedSize + kRailHoverPeek * it.hover) * s);
+            const float pill_alpha = 1.f - d.pill_out[tab];
+            // The drawer: card + 64 px handle, pushed up out of sight by (1 - p) of its height.
+            const float drawer_bottom = std::round(it.drawer_h * it.progress);
+            const bool drawer_vis = it.shown && drawer_bottom > 0.5f;
+            const bool pill_vis = pill_alpha > 0.001f || !drawer_vis;
+            float wx0 = pill_x, wx1 = pill_r, wh = pill_vis ? pill_h : 0.f;
+            if (drawer_vis) {
+                wx0 = pill_vis ? std::min(wx0, slot_x) : slot_x;
+                wx1 = pill_vis ? std::max(wx1, slot_r) : slot_r;
+                wh = std::max(wh, drawer_bottom);
+            }
+            wh = std::max(wh, 1.f);
             char id[40];
             std::snprintf(id, sizeof(id), "##rail-tab%u", tab);
-            ImGui::SetNextWindowPos(ImVec2(pixel_x, -slide_y));
-            ImGui::SetNextWindowSize(ImVec2(pixel_w, pixel_h));
+            ImGui::SetNextWindowPos(ImVec2(wx0, -slide_y));
+            ImGui::SetNextWindowSize(ImVec2(wx1 - wx0, wh));
             const bool hidden = mode_slide > 0.99f;
             ImGui::Begin(id, nullptr,
                          flags | (hidden ? ImGuiWindowFlags_NoInputs : ImGuiWindowFlags_None));
@@ -994,32 +1191,61 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             auto* dl = ImGui::GetWindowDrawList();
             const ImVec2 a = ImGui::GetWindowPos();
             const ImVec2 b(a.x + ImGui::GetWindowWidth(), a.y + ImGui::GetWindowHeight());
+            const float top = a.y;
             const bool vp_active = (tab == kRailTabViewport && pip_open());
-            const ImVec4 pill_fill = vp_active ? t::button_default : t::bg_surface;
-            // No gray hover fill / no blue hover indicator (Kara's rule); active viewport pill uses #29292D.
-            dl->AddRectFilled(a, b, t::U32(t::border_soft), 31 * s, ImDrawFlags_RoundCornersBottom);
-            dl->AddRectFilled(ImVec2(a.x + s, a.y), ImVec2(b.x - s, b.y - s),
-                              t::U32(pill_fill), 30 * s, ImDrawFlags_RoundCornersBottom);
             hovered_ui |= ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
-            if (!action) {
-                const float fade_target = std::clamp((it.progress - 0.50f) / 0.38f, 0.f, 1.f);
-                const float alpha = d.alpha[tab] =
-                    reduced_motion_
-                        ? (it.selected ? 1.f : 0.f)
-                        : std::clamp(it.selected ? fade_target
-                                                 : std::min(d.alpha[tab], fade_target),
-                                     0.f, 1.f);
-                if (alpha > .001f) {
+
+            // ---- the pill (under its drawer): 65 x 90 body hanging 25 px above the edge,
+            // card fill, 1 px #161616 sides and bottom, icon 23 px 21 px from the bottom.
+            // No grey hover fill (Kara 12-10): hover is the drop and the icon going white.
+            // The press scales the body about the screen edge.
+            if (pill_vis) {
+                const int v0 = dl->VtxBuffer.Size;
+                auto faded = [&](ImVec4 c) {
+                    c.w *= pill_alpha;
+                    return t::U32(c);
+                };
+                const ImU32 rim = faded(t::border_soft);
+                const ImU32 fill = faded(vp_active ? t::button_default : t::bg_surface);
+                const ImVec2 p0(pill_x, top), p1(pill_r, top + pill_h);
+                dl->AddRectFilled(p0, p1, rim, 31 * s, ImDrawFlags_RoundCornersBottom);
+                dl->AddRectFilled(ImVec2(p0.x + s, p0.y), ImVec2(p1.x - s, p1.y - s), fill, 30 * s,
+                                  ImDrawFlags_RoundCornersBottom);
+                const float icon_lit = vp_active ? 1.f : d.icon_hover[tab];
+                rail_icons::DrawRail(dl, rail_icon_for(tab, false),
+                                     ImVec2((p0.x + p1.x) * .5f, p1.y - 32.5f * s), s,
+                                     faded(t::Mix(t::text_muted, t::text_primary, icon_lit)));
+                const float press = d.press_spring[tab].value;
+                if (std::abs(press - 1.f) > 0.0005f) {
+                    const ImVec2 o((p0.x + p1.x) * .5f, top);
+                    for (int v = v0; v < dl->VtxBuffer.Size; ++v) {
+                        ImVec2& p = dl->VtxBuffer[v].pos;
+                        p = ImVec2(o.x + (p.x - o.x) * press, o.y + (p.y - o.y) * press);
+                    }
+                }
+            }
+
+            // ---- the drawer: the card held still (drifting the last 24 px with the edge)
+            // and cut at the handle's top; its content settles in from transparent and
+            // 10 px up on the slide's own progress (rail.js REVEAL), top to bottom.
+            if (drawer_vis) {
+                const ImVec2 d0(slot_x, top), d1(slot_r, top + drawer_bottom);
+                dl->AddRectFilled(d0, d1, t::U32(t::border_soft), 31 * s,
+                                  ImDrawFlags_RoundCornersBottom);
+                dl->AddRectFilled(ImVec2(d0.x + s, d0.y), ImVec2(d1.x - s, d1.y - s),
+                                  t::U32(t::bg_surface), 30 * s, ImDrawFlags_RoundCornersBottom);
+                const float handle_top = d1.y - 64.f * s;
+                const float p = it.progress;
+                if (!action && handle_top > top + 0.5f) {
                     lite_page_ = legacy_page(tab);
-                    const float card_x =
-                        it.group == 1 ? (a.x + (pixel_w - widths[tab] * s)) : a.x;
-                    const float drift_y = (1.f - it.progress) * 18.f * s;
-                    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * alpha);
-                    ImGui::PushClipRect(a, ImVec2(b.x, std::max(a.y, b.y - 64 * s)), true);
+                    const float drift = reduced_motion_ ? 0.f : (1.f - p) * 24.f * s;
+                    const float content_top = top + it.pad * s - drift;
+                    ImGui::PushClipRect(ImVec2(d0.x, top), ImVec2(d1.x, handle_top), true);
                     ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);
-                    ImGui::BeginDisabled(!it.selected || it.progress < .75f);
-                    ImGui::SetCursorScreenPos(ImVec2(card_x + it.pad * s, a.y + it.pad * s - drift_y));
-                    const float body_height = std::max(1.f, pixel_h - (it.pad + 64.f) * s);
+                    ImGui::BeginDisabled(!it.selected || p < .75f);
+                    const int v0 = dl->VtxBuffer.Size;
+                    ImGui::SetCursorScreenPos(ImVec2(slot_x + it.pad * s, content_top));
+                    const float body_height = std::max(1.f, it.drawer_h - (it.pad + 64.f) * s);
                     if (it.scroll) {
                         const float scroll_width =
                             it.content_width * s + style.ScrollbarSize + 8 * s;
@@ -1038,25 +1264,46 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     ImGui::EndDisabled();
                     ImGui::PopStyleVar();
                     ImGui::PopClipRect();
-                    ImGui::PopStyleVar();
+                    if (p < 0.999f) {
+                        // REVEAL: unit at = its place top to bottom (~60 px a unit, max 7),
+                        // q = (p - 0.1 - 0.045 at) / 0.42, e = 1 - (1 - q)^3, 10 px shift.
+                        const float unit = 60.f * s;
+                        for (int v = v0; v < dl->VtxBuffer.Size; ++v) {
+                            ImDrawVert& vx = dl->VtxBuffer[v];
+                            const float at =
+                                std::clamp((vx.pos.y - content_top) / unit, 0.f, 7.f);
+                            const float q =
+                                reduced_motion_ ? p
+                                                : std::clamp((p - 0.1f - 0.045f * at) / 0.42f, 0.f, 1.f);
+                            const float e = 1.f - (1.f - q) * (1.f - q) * (1.f - q);
+                            if (!reduced_motion_)
+                                vx.pos.y -= (1.f - e) * 10.f * s;
+                            const unsigned al = (vx.col >> IM_COL32_A_SHIFT) & 0xFFu;
+                            vx.col = (vx.col & ~IM_COL32_A_MASK) |
+                                     (unsigned(float(al) * e + 0.5f) << IM_COL32_A_SHIFT);
+                        }
+                    }
                 }
+                // the handle: icon white, 21 px under the handle's top
+                if (!action)
+                    rail_icons::DrawRail(dl, rail_icon_for(tab, false),
+                                         ImVec2((d0.x + d1.x) * .5f, handle_top + 32.5f * s), s,
+                                         t::U32(t::text_primary));
             }
-            // Identical 23x23 icon placement for all top-rail buttons (incl. Stage).
-            // A4: icon ink rides fast-in / slow-out Fade channel (not peek spring).
-            const ImVec2 icon_center((a.x + b.x) * .5f, b.y - (32.5f - .5f * it.progress) * s);
-            const float icon_lit =
-                vp_active ? 1.f : std::max(it.progress, d.icon_hover[tab]);
-            rail_icons::DrawRail(dl, rail_icon_for(tab, false), icon_center, s,
-                                 t::U32(t::Mix(t::text_muted, t::text_primary, icon_lit)));
-            const ImRect hit(ImVec2(a.x, it.selected ? b.y - 64 * s : a.y), b);
+
+            // Hit: the closed pill (with its hover drop) or, while the drawer is out, its handle.
+            const bool on_handle = it.selected && drawer_vis;
+            const ImRect hit = on_handle
+                                   ? ImRect(ImVec2(slot_x, top + drawer_bottom - 64 * s),
+                                            ImVec2(slot_r, top + drawer_bottom))
+                                   : ImRect(ImVec2(pill_x, top), ImVec2(pill_r, top + pill_h));
             check_drag_start(tab, 0, it.group, it.draw_x, hit,
-                             !it.selected && it.progress < 0.05f && !rail_picker_mode_);
+                             !it.selected && !it.shown && !d.top_room[tab] && !rail_picker_mode_);
             ImGui::SetCursorScreenPos(hit.Min);
             const bool clicked =
                 !hidden &&
-                ImGui::InvisibleButton("##rail-button", hit.GetSize(),
-                                       ImGuiButtonFlags_None);
-            const bool pressed_now = !hidden && ImGui::IsItemActive();
+                ImGui::InvisibleButton("##rail-button", hit.GetSize(), ImGuiButtonFlags_None);
+            const bool pressed_now = !hidden && ImGui::IsItemActive() && !on_handle;
             if (pressed_now && d.press_spring[tab].target > 0.99f) {
                 d.press_spring[tab].set(0.96f);
                 d.press_spring[tab].kick(0.5f, kPressOmega);
@@ -1082,19 +1329,22 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                         lite_page_ = legacy_page(tab);
                 }
             }
+            const bool hit_hovered = !hidden && ImGui::IsItemHovered();
             if (!hidden) {
                 rail_tab_rects_[tab] = ImVec4(hit.Min.x, hit.Min.y, hit.Max.x, hit.Max.y);
                 rail_drawer_rects_[tab] = ImVec4(a.x, std::max(0.f, a.y), b.x, b.y);
             }
-            if (!hidden && !d.drag.active && ImGui::IsItemHovered())
+            if (hit_hovered && !d.drag.active)
                 k::ShowTooltip(names[tab]);
-            const bool is_hov = !hidden && !d.drag.active &&
+            // the pill lets go while its drawer is out (rail.js: it.over = false)
+            const bool is_hov = !hidden && !d.drag.active && !it.selected &&
                                 ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
-                                ImGui::IsMouseHoveringRect(a, b);
-            const float hov_t = is_hov ? 1.f : 0.f;
+                                ImGui::IsMouseHoveringRect(ImVec2(pill_x, top),
+                                                           ImVec2(pill_r, top + pill_h));
+            const float hov_t = is_hov || (held && d.drag.active) ? 1.f : 0.f;
             if (d.hover_spring[tab].target != hov_t) {
                 d.hover_spring[tab].set(hov_t);
-                if (is_hov)
+                if (hov_t > 0.5f)
                     d.hover_spring[tab].kick(0.5f, kHoverInOmega);
             }
             d.icon_hover[tab] = k::Fade(d.icon_hover[tab], hov_t, io.DeltaTime);
@@ -1102,11 +1352,11 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         };
 
         for (const auto& it : items) {
-            if (!(d.drag.active && d.drag.mode == 0 && d.drag.tab == it.tab))
+            if (!(top_drag && d.drag.tab == it.tab))
                 draw_top_item(it);
         }
         for (const auto& it : items) {
-            if (d.drag.active && d.drag.mode == 0 && d.drag.tab == it.tab)
+            if (top_drag && d.drag.tab == it.tab)
                 draw_top_item(it);
         }
     }
@@ -1122,21 +1372,27 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         constexpr float scroll_gap = 8.f, handle_gap = 12.f;
         const float scroll_lane = scroll_gap + style.ScrollbarSize / s + handle_gap;
         constexpr float header_gap = 12.f;
-        // Side buttons sit vertically centered; open drawers stay cleanly above
-        // the bottom dock (#tab + #card) so they never overlap timeline tabs.
-        const float band_top = kStageBandTop * s;
+        // Kara rail.js side edges: the band ends 22 px above the bar's docked top
+        // (bandBottom) and starts at max(12, min(84, bandBottom - 700)). The buttons
+        // of both edges sit in the middle of the window's height (the taller edge
+        // decides); only a bar with less than 75 px free beside it lifts them clear
+        // of it (pillBottom). An open drawer is centred too and may reach over the
+        // bar, down to 12 px above the window's bottom (dropBottom; the bar fades).
+        const float band_end = dock_top - 22.f * s;
+        const float band_top = std::max(kStageBandTop * s, std::min(84.f * s, band_end - 700.f * s));
+        const float bar_side = (io.DisplaySize.x - 1120.f * s) * .5f;
         const float band_bottom =
             std::max(band_top + kRailClosedSize * s,
-                     std::min(dock_top - 10.f * s, io.DisplaySize.y - 12.f * s));
+                     bar_side >= 75.f * s ? io.DisplaySize.y - 8.f * s : band_end);
         const float drop_bottom =
-            std::max(band_top + 280.f * s, std::min(dock_top - 10.f * s, io.DisplaySize.y - 12.f * s));
+            std::max(band_top + kStageMinDrawerHeight * s, io.DisplaySize.y - 12.f * s);
         const std::size_t max_edge_n =
             std::max<std::size_t>(1, std::max(rail_stage_left_.size(), rail_stage_right_.size()));
         const float max_edge_h =
             float(max_edge_n) * kRailClosedSize * s + float(max_edge_n - 1) * kRailGap * s;
-        const float centered_top = std::clamp(
-            std::round((io.DisplaySize.y - max_edge_h) * 0.5f), band_top,
-            std::max(band_top, band_bottom - max_edge_h));
+        const float centered_top =
+            std::max(band_top, std::min(std::round((io.DisplaySize.y - max_edge_h) * 0.5f),
+                                        band_bottom - max_edge_h));
 
         // Handle Stage vertical + cross-edge drag-to-reorder before computing slot coordinates.
         bool stage_drag_released = false;
@@ -1278,21 +1534,108 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 unsigned tab;
                 bool action;
                 bool selected;
-                float progress;
+                bool shown;        // the drawer is out (or on its way out / in)
+                float progress;    // the slide: 0 out past the edge, 1 open
                 float hover;
                 float content_width;
                 float body_width;
-                float open_width;
-                float open_height;
-                float width;
-                float height;
+                float open_width;  // design px, card + handle
+                float open_height; // screen px
+                float height;      // screen px, the slot: the drawer while shown, else the pill
                 float target_y;
                 float draw_y;
                 bool scroll;
             };
+            // Kara rail.js waveOpen() (Stage, solo edges): the other buttons of the edge
+            // leave first, ring by ring from the chosen one (40 ms, each ring x 0.84),
+            // while the chosen one glides to its place in the middle; the drawer comes
+            // out straight OUT_SEEN 110 ms after the last ring started. A drawer it
+            // replaces goes in first (inWait). Closing plays it back: the drawer goes in,
+            // inWait later the buttons return, the nearest first.
+            auto in_wait = [&](unsigned tab) { return widths[tab] > 400.f ? 0.185f : 0.120f; };
+            auto ring_delay = [](int ring) {
+                float t = 0.f, g = 0.040f;
+                for (int i = 1; i < ring; ++i) {
+                    t += g;
+                    g *= 0.84f;
+                }
+                return t;
+            };
+            auto slide_out = [&](unsigned tab) {
+                auto& sp = d.open_spring[tab];
+                if (!sp.initialized || reduced_motion_) {
+                    sp.snap(1.f);
+                    return;
+                }
+                sp.value = std::max(sp.value, 0.f); // out of sight: back from the edge
+                sp.velocity = std::max(sp.velocity, 0.f);
+                sp.set(1.f);
+                sp.kick(0.25f, widths[tab] > 400.f ? kDrawer810Omega : kDrawer400Omega);
+            };
+            {
+                float old_wait = 0.f;
+                for (std::size_t i = 0; i < n; ++i) { // drawers that close this frame go in first
+                    const unsigned tab = list[i];
+                    const bool sel =
+                        !rail_is_action(tab) && !mode_switching && rail_selected_ == int(tab);
+                    if (sel || !d.top_was_selected[tab])
+                        continue;
+                    d.top_was_selected[tab] = false;
+                    auto& sp = d.open_spring[tab];
+                    if (d.top_phase[tab] == 3 && !reduced_motion_ && sp.initialized) {
+                        d.top_phase[tab] = 4;
+                        d.close_delay[tab] = in_wait(tab);
+                        old_wait = std::max(old_wait, in_wait(tab));
+                        // aims 32 px past the edge, so it still moves as it leaves the screen
+                        sp.set(-32.f / std::max(1.f, widths[tab]));
+                        sp.kick(0.25f, widths[tab] > 400.f ? kDrawerClose810Omega
+                                                           : kDrawerCloseOmega);
+                    } else {
+                        d.top_phase[tab] = 0;
+                        if (sp.value <= 0.f || reduced_motion_)
+                            sp.snap(0.f);
+                        else
+                            sp.set(0.f);
+                    }
+                }
+                for (std::size_t i = 0; i < n; ++i) { // drawers that open this frame
+                    const unsigned tab = list[i];
+                    const bool sel =
+                        !rail_is_action(tab) && !mode_switching && rail_selected_ == int(tab);
+                    if (!sel || d.top_was_selected[tab])
+                        continue;
+                    d.top_was_selected[tab] = true;
+                    d.stage_anchor_tab[edge] = -1; // centre it afresh
+                    int last_ring = 0;
+                    for (std::size_t j = 0; j < n; ++j)
+                        if (j != i)
+                            last_ring = std::max(last_ring, std::abs(int(j) - int(i)));
+                    const bool reopened = d.top_phase[tab] == 4;
+                    const float wait =
+                        reopened ? 0.f
+                        : n > 1  ? old_wait + ring_delay(last_ring) + 0.110f
+                                 : old_wait;
+                    if (reduced_motion_ || wait <= 0.f) {
+                        d.top_phase[tab] = 3;
+                        slide_out(tab);
+                    } else {
+                        d.top_phase[tab] = 1;
+                        d.open_delay[tab] = wait;
+                    }
+                }
+                const float dt = std::max(0.f, io.DeltaTime);
+                for (std::size_t i = 0; i < n; ++i) {
+                    const unsigned tab = list[i];
+                    if (d.top_phase[tab] == 1 && (d.open_delay[tab] -= dt) <= 0.f) {
+                        d.top_phase[tab] = 3;
+                        slide_out(tab);
+                    } else if (d.top_phase[tab] == 4 && (d.close_delay[tab] -= dt) <= 0.f) {
+                        d.top_phase[tab] = 0;
+                    }
+                }
+            }
             std::vector<SideItem> items(n);
-            float stack_h = 0.f;
-            int open_idx = -1;
+            int open_idx = -1, closing_idx = -1;
             for (std::size_t i = 0; i < n; ++i) {
                 auto& it = items[i];
                 it.tab = list[i];
@@ -1300,6 +1643,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 it.selected = !it.action && !mode_switching && rail_selected_ == int(it.tab);
                 if (it.selected)
                     open_idx = int(i);
+                else if (d.top_phase[it.tab] == 4)
+                    closing_idx = int(i);
 
                 // Export (4) = 810 card (770 content), FX (8) = 720 card (680 content),
                 // Scene, Library, Weather, Rig, Settings = 400 card (360 content).
@@ -1317,15 +1662,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 auto& open_sp = d.open_spring[it.tab];
                 if (!open_sp.initialized)
                     open_sp.snap(0.f);
-                const float open_target = it.selected ? 1.f : 0.f;
-                const float open_omega =
-                    it.selected ? (wide ? kDrawer810Omega : kDrawer400Omega)
-                                : (wide ? kDrawerClose810Omega : kDrawerCloseOmega);
-                if (open_sp.target != open_target) {
-                    open_sp.set(open_target);
-                    open_sp.kick(0.25f, open_omega);
-                }
-                open_sp.step(io.DeltaTime, open_omega, reduced_motion_);
+                const bool opening = open_sp.target > 0.5f;
+                const float open_omega = opening ? (wide ? kDrawer810Omega : kDrawer400Omega)
+                                                 : (wide ? kDrawerClose810Omega : kDrawerCloseOmega);
+                // walls: never drawn off its edge, never further out than `past` beyond it
+                open_sp.step(io.DeltaTime, open_omega, reduced_motion_, true, 0.0005f, 0.005f, 1.f,
+                             std::min(0.f, open_sp.target), 1.f);
+                if (!opening && open_sp.settled())
+                    open_sp.snap(0.f);
 
                 auto& hov_sp = d.hover_spring[it.tab];
                 if (!hov_sp.initialized)
@@ -1333,14 +1677,26 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 const bool hov_in = hov_sp.target > 0.5f;
                 hov_sp.step(io.DeltaTime, hov_in ? kHoverInOmega : kHoverOutOmega, reduced_motion_,
                             true, 0.001f, 0.06f, hov_in ? 0.9f : 1.0f);
+                auto& prs_sp = d.press_spring[it.tab];
+                if (!prs_sp.initialized)
+                    prs_sp.snap(1.f);
+                prs_sp.step(io.DeltaTime, kPressOmega, reduced_motion_, true, 0.001f, 0.004f);
 
                 it.progress = std::clamp(open_sp.value, 0.f, 1.f);
-                it.hover = std::clamp(hov_sp.value, 0.f, 1.f) * (1.f - it.progress);
+                it.shown = !it.action && (it.progress > 0.f || d.top_phase[it.tab] == 3);
+                it.hover = std::clamp(hov_sp.value, 0.f, 1.f);
+                // the pill: out in --t-pop-out (90 ms) under its open drawer, back in
+                // --t-reveal-in (120 ms) under the closing one
+                const bool pill_gone = d.top_phase[it.tab] == 3;
+                d.pill_out[it.tab] =
+                    reduced_motion_ ? (pill_gone ? 1.f : 0.f)
+                    : pill_gone     ? std::min(1.f, d.pill_out[it.tab] + io.DeltaTime / 0.09f)
+                                    : std::max(0.f, d.pill_out[it.tab] - io.DeltaTime / 0.12f);
 
                 const float wanted_h =
                     it.action ? kRailClosedSize : (rail_body_height_[it.tab] + pad * 2.f);
                 auto& h_sp = d.height_spring[it.tab];
-                if (!h_sp.initialized || it.progress <= 0.f)
+                if (!h_sp.initialized || !it.shown)
                     h_sp.snap(wanted_h);
                 else {
                     h_sp.set(wanted_h);
@@ -1362,77 +1718,45 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 it.body_width = base_body_w + scroll_lane * std::clamp(gut_sp.value, 0.f, 1.f);
                 it.open_width =
                     std::min(it.body_width + handle_width, io.DisplaySize.x / s - 16.f);
-
-                const float closed_w = (kRailClosedSize + kRailHoverPeek * it.hover) * s;
-                const float closed_h = kRailClosedSize * s;
-                it.width = it.action ? closed_w
-                                     : closed_w + (it.open_width * s - closed_w) * it.progress;
-                it.height = it.action ? closed_h
-                                      : closed_h + (it.open_height - closed_h) * it.progress;
-                stack_h += it.height + (i ? kRailGap * s : 0.f);
+                it.height = it.shown ? it.open_height : kRailClosedSize * s;
             }
 
-            // Kara 12-18: while a Stage drawer on this edge is open (or still closing),
-            // keep it centered smoothly via slot_spring (never teleporting) and keep
-            // sibling buttons receded until the closing drawer clears (< 0.18).
-            int active_idx = open_idx;
-            if (active_idx < 0) {
-                float best_p = 0.05f;
-                for (std::size_t i = 0; i < n; ++i) {
-                    if (items[i].progress > best_p) {
-                        best_p = items[i].progress;
-                        active_idx = int(i);
-                    }
-                }
-            }
-            if (active_idx < 0)
-                d.stage_anchor_tab[edge] = -1;
-            else if (open_idx >= 0) {
-                const unsigned otab = items[std::size_t(open_idx)].tab;
+            // The edge's drawer (open, or closing with its buttons still away) sits in the
+            // middle of the window (rail.js: round((H - Hd) / 2) + the handle's drag),
+            // never above the band nor below dropBottom; the edge's buttons stack from
+            // it. Its button glides there before the drawer comes out.
+            const int active_idx = open_idx >= 0 ? open_idx : closing_idx;
+            if (active_idx >= 0) {
+                const unsigned atab = items[std::size_t(active_idx)].tab;
                 const float target_open_h =
-                    std::clamp((rail_body_height_[otab] + pad * 2.f) * s,
+                    std::clamp((rail_body_height_[atab] + pad * 2.f) * s,
                                kRailClosedSize * s, max_drawer_h);
-                if (d.stage_anchor_tab[edge] != int(otab)) {
+                // Until the drawer is fully out it follows its measured height (the
+                // body is measured only once it draws), so it lands centred.
+                const bool still_opening =
+                    open_idx >= 0 && items[std::size_t(open_idx)].progress < .999f;
+                if (d.stage_anchor_tab[edge] != int(atab) || still_opening) {
                     d.stage_anchor_y[edge] =
                         std::round((io.DisplaySize.y - target_open_h) * 0.5f);
-                    d.stage_anchor_tab[edge] = int(otab);
+                    d.stage_anchor_tab[edge] = int(atab);
                 }
                 const float fit_top = std::max(band_top, drop_bottom - target_open_h);
                 if (d.stage_anchor_y[edge] + d.stage_drawer_y_offset * s > fit_top)
                     d.stage_anchor_y[edge] = fit_top - d.stage_drawer_y_offset * s;
             }
-            const bool edge_drawer_busy =
-                open_idx >= 0 || (active_idx >= 0 && items[std::size_t(active_idx)].progress > 0.18f);
-            const float center_group_y =
-                active_idx >= 0
-                    ? std::clamp(
-                          d.stage_anchor_y[edge] + d.stage_drawer_y_offset * s,
-                          band_top,
-                          std::max(band_top, drop_bottom - items[std::size_t(active_idx)].height))
-                    : ((rest_top + stack_h > band_bottom)
-                           ? std::max(band_top, band_bottom - stack_h)
-                           : rest_top);
-
-            if (active_idx >= 0) {
-                const std::size_t oi = std::size_t(active_idx);
-                items[oi].target_y = center_group_y;
-                float up_y = center_group_y;
-                for (int k = active_idx - 1; k >= 0; --k) {
-                    up_y -= items[std::size_t(k)].height + kRailGap * s;
-                    items[std::size_t(k)].target_y = up_y;
-                }
-                float dn_y = center_group_y + items[oi].height + kRailGap * s;
-                for (std::size_t k = oi + 1; k < n; ++k) {
-                    items[k].target_y = dn_y;
-                    dn_y += items[k].height + kRailGap * s;
-                }
-            } else {
-                float cy = center_group_y;
-                for (std::size_t i = 0; i < n; ++i) {
-                    items[i].target_y = cy;
-                    cy += items[i].height + kRailGap * s;
-                }
-            }
+            // The other buttons leave and return where they stand (rail.js stay()); only
+            // the chosen one rides to the drawer's place and back. They come back once
+            // the drawer is in and inWait has passed.
+            const bool edge_drawer_busy = open_idx >= 0 || closing_idx >= 0;
+            const float rest_group_y = (rest_top + rest_stack_h > band_bottom)
+                                           ? std::max(band_top, band_bottom - rest_stack_h)
+                                           : rest_top;
+            for (std::size_t i = 0; i < n; ++i)
+                items[i].target_y = rest_group_y + float(i) * kRailPitch * s;
+            if (active_idx >= 0)
+                items[std::size_t(active_idx)].target_y = std::clamp(
+                    d.stage_anchor_y[edge] + d.stage_drawer_y_offset * s, band_top,
+                    std::max(band_top, drop_bottom - items[std::size_t(active_idx)].open_height));
 
             // Smooth vertical slot glide (never hard-snap on open/close; exact drag 1:1).
             for (auto& it : items) {
@@ -1473,13 +1797,19 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     }
                 }
             }
+            // The ring the waves count from: the edge's drawer, or the one that last was.
+            int ring_from = active_idx;
+            if (ring_from < 0)
+                for (std::size_t i = 0; i < n; ++i)
+                    if (int(items[i].tab) == d.stage_anchor_tab[edge])
+                        ring_from = int(i);
 
             auto draw_side_item = [&](const SideItem& it, std::size_t idx) {
                 const unsigned tab = it.tab;
                 const bool held = d.drag.active && d.drag.mode == 1 &&
                                   d.drag.current_group == edge && d.drag.tab == tab;
                 // Kara 12-18: wave-recede sibling pills on this edge (40 ms * 0.84^ring)
-                // and keep them receded until the closing drawer finishes clearing (< 0.18).
+                // and keep them away until the edge's drawer is in and inWait has passed.
                 const bool edge_solo_recede =
                     edge_drawer_busy && int(idx) != active_idx && !it.selected &&
                     it.progress < 0.05f;
@@ -1489,17 +1819,12 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                      (it.target_y + kRailClosedSize * s > band_bottom + 1.f));
                 if (overflows != d.stage_recede_want[tab]) {
                     d.stage_recede_want[tab] = overflows;
-                    const int ring = active_idx >= 0 ? std::abs(int(idx) - active_idx) : 1;
-                    float delay = 0.f;
-                    float step_ms = 0.040f;
-                    for (int r = 1; r < ring; ++r) {
-                        delay += step_ms;
-                        step_ms *= 0.84f;
-                    }
-                    d.stage_recede_delay[tab] = reduced_motion_ ? 0.f : delay;
+                    const int ring = ring_from >= 0 ? std::abs(int(idx) - ring_from) : 1;
+                    d.stage_recede_delay[tab] = reduced_motion_ ? 0.f : ring_delay(ring);
                 }
                 if (d.stage_recede_delay[tab] > 0.f)
-                    d.stage_recede_delay[tab] = std::max(0.f, d.stage_recede_delay[tab] - io.DeltaTime);
+                    d.stage_recede_delay[tab] =
+                        std::max(0.f, d.stage_recede_delay[tab] - io.DeltaTime);
                 auto& off_sp = d.off_edge_spring[tab];
                 if (!off_sp.initialized)
                     off_sp.snap(overflows ? 1.f : 0.f);
@@ -1515,24 +1840,37 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                             reduced_motion_);
                 const float slide_frac = std::max(mode_slide, std::clamp(off_sp.value, 0.f, 1.f));
                 const bool hidden = slide_frac > 0.99f && !it.selected;
-
                 const float slide_px = std::round(90.f * s * slide_frac);
-                const float pixel_y = std::round(it.draw_y);
-                const float pixel_h = std::round(it.draw_y + it.height) - pixel_y;
-                float pixel_x = 0.f;
-                float pixel_w = std::round(it.width);
-                if (edge == 0) {
-                    pixel_x = -slide_px;
-                } else {
-                    const float right_edge = io.DisplaySize.x + slide_px;
-                    pixel_x = std::round(right_edge - it.width);
-                    pixel_w = std::round(right_edge) - pixel_x;
-                }
+
+                // The pill: body 90 x 65 reaching 25 px past the edge; rest shows 65,
+                // hover slides it 25 px out, the press scales it about the edge. The
+                // drawer: card + 64 px handle on its outer side, pushed back past the
+                // edge by (1 - p) of its width. The window holds whichever shows.
+                const float y0 = std::round(it.draw_y);
+                const float pill_w = std::round((kRailClosedSize + kRailHoverPeek * it.hover) * s);
+                const float pill_h = std::round(kRailClosedSize * s);
+                const float pill_alpha = 1.f - d.pill_out[tab];
+                const float drawer_w = std::round(it.open_width * s * it.progress);
+                const float drawer_h = std::round(y0 + it.open_height) - y0;
+                const bool drawer_vis = it.shown && drawer_w > 0.5f;
+                const bool pill_vis = pill_alpha > 0.001f || !drawer_vis;
+                const float reach =
+                    std::max(pill_vis ? pill_w : 0.f, drawer_vis ? drawer_w : 0.f);
+                const float win_h =
+                    std::max(pill_vis ? pill_h : 0.f, drawer_vis ? drawer_h : 0.f);
+                // screen x of the edge, and the direction into the screen
+                const float edge_x = edge == 0 ? -slide_px : io.DisplaySize.x + slide_px;
+                const float dir = edge == 0 ? 1.f : -1.f;
+                auto span = [&](float from, float to) { // offsets in from the edge -> screen x
+                    const float x0 = edge_x + dir * from, x1 = edge_x + dir * to;
+                    return ImVec2(std::min(x0, x1), std::max(x0, x1));
+                };
+                const ImVec2 wx = span(0.f, reach);
 
                 char window_id[32];
                 std::snprintf(window_id, sizeof(window_id), "##rail-tab%u", tab);
-                ImGui::SetNextWindowPos(ImVec2(pixel_x, pixel_y));
-                ImGui::SetNextWindowSize(ImVec2(pixel_w, pixel_h));
+                ImGui::SetNextWindowPos(ImVec2(wx.x, y0));
+                ImGui::SetNextWindowSize(ImVec2(std::max(1.f, wx.y - wx.x), std::max(1.f, win_h)));
                 ImGui::Begin(window_id, nullptr,
                              flags | (hidden ? ImGuiWindowFlags_NoInputs : ImGuiWindowFlags_None));
                 if (held)
@@ -1544,51 +1882,72 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 const ImDrawFlags corners =
                     edge == 0 ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersLeft;
                 const bool vp_active = (tab == kRailTabViewport && pip_open());
-                const ImVec4 pill_fill = vp_active ? t::button_default : t::bg_surface;
-                // No gray hover fill / no blue hover indicator (Kara's rule); active viewport pill uses #29292D.
-                dl->AddRectFilled(a, b, t::U32(t::border_soft), 31 * s, corners);
-                if (edge == 0)
-                    dl->AddRectFilled(ImVec2(a.x, a.y + s), ImVec2(b.x - s, b.y - s),
-                                      t::U32(pill_fill), 30 * s, corners);
-                else
-                    dl->AddRectFilled(ImVec2(a.x + s, a.y + s), ImVec2(b.x, b.y - s),
-                                      t::U32(pill_fill), 30 * s, corners);
-
                 hovered_ui |= ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+                // card fill with #161616 top, bottom and outer side; radius 31 on the outer corners
+                auto rounded_card = [&](ImVec2 xs, float ya, float yb, ImVec4 fill, float alpha) {
+                    ImVec4 rim = t::border_soft;
+                    rim.w *= alpha;
+                    fill.w *= alpha;
+                    dl->AddRectFilled(ImVec2(xs.x, ya), ImVec2(xs.y, yb), t::U32(rim), 31 * s,
+                                      corners);
+                    if (edge == 0)
+                        dl->AddRectFilled(ImVec2(xs.x, ya + s), ImVec2(xs.y - s, yb - s),
+                                          t::U32(fill), 30 * s, corners);
+                    else
+                        dl->AddRectFilled(ImVec2(xs.x + s, ya + s), ImVec2(xs.y, yb - s),
+                                          t::U32(fill), 30 * s, corners);
+                };
 
-                const float closed_w = (kRailClosedSize + kRailHoverPeek * it.hover) * s;
-                const float handle_w =
-                    it.action ? closed_w
-                              : closed_w + (handle_width * s - closed_w) * it.progress;
-                const float handle_x = edge == 0 ? (b.x - handle_w) : a.x;
+                // No grey hover fill / no blue hover indicator (Kara's rule); the open
+                // Camera viewport's pill is #29292D.
+                if (pill_vis) {
+                    const int v0 = dl->VtxBuffer.Size;
+                    rounded_card(span(0.f, pill_w), y0, y0 + pill_h,
+                                 vp_active ? t::button_default : t::bg_surface, pill_alpha);
+                    // icon 21 px from the body's far side: 32.5 px in at rest, out with the hover
+                    const float icon_lit = vp_active ? 1.f : d.icon_hover[tab];
+                    ImVec4 ic = t::Mix(t::text_muted, t::text_primary, icon_lit);
+                    ic.w *= pill_alpha;
+                    rail_icons::DrawRail(dl, rail_icon_for(tab, true),
+                                         ImVec2(edge_x + dir * (pill_w - 32.5f * s),
+                                                y0 + pill_h * .5f),
+                                         s, t::U32(ic));
+                    const float press = d.press_spring[tab].value;
+                    if (std::abs(press - 1.f) > 0.0005f) {
+                        const ImVec2 o(edge_x, y0 + pill_h * .5f);
+                        for (int v = v0; v < dl->VtxBuffer.Size; ++v) {
+                            ImVec2& p = dl->VtxBuffer[v].pos;
+                            p = ImVec2(o.x + (p.x - o.x) * press, o.y + (p.y - o.y) * press);
+                        }
+                    }
+                }
 
-                if (!it.action) {
-                    const float fade_target = std::clamp((it.progress - 0.50f) / 0.38f, 0.f, 1.f);
-                    const float alpha = d.alpha[tab] =
-                        reduced_motion_
-                            ? (it.selected ? 1.f : 0.f)
-                            : std::clamp(it.selected ? fade_target
-                                                     : std::min(d.alpha[tab], fade_target),
-                                         0.f, 1.f);
-                    if (alpha > .001f) {
+                ImVec2 handle_x(0.f, 0.f);
+                if (drawer_vis) {
+                    rounded_card(span(0.f, drawer_w), y0, y0 + drawer_h, t::bg_surface, 1.f);
+                    handle_x = span(drawer_w - handle_width * s, drawer_w);
+                    const float p = it.progress;
+                    // the card held still (drifting its last 24 px with the edge) and cut at
+                    // the handle's inner side; content settles in (rail.js REVEAL)
+                    const float drift = reduced_motion_ ? 0.f : (1.f - p) * 24.f * s;
+                    if (!it.action && drawer_w > handle_width * s + 0.5f) {
                         lite_page_ = legacy_page(tab);
-                        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * alpha);
-                        const float clip_x0 = edge == 0 ? a.x : (a.x + handle_w);
-                        const float clip_x1 =
-                            edge == 0 ? (a.x + it.body_width * s) : b.x;
-                        ImGui::PushClipRect(ImVec2(clip_x0, a.y),
-                                            ImVec2(clip_x1, std::max(a.y, b.y - pad * s)), true);
+                        const ImVec2 cx = span(0.f, drawer_w - handle_width * s);
+                        ImGui::PushClipRect(ImVec2(cx.x, y0), ImVec2(cx.y, y0 + drawer_h - pad * s),
+                                            true);
                         ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);
-                        ImGui::BeginDisabled(!it.selected || it.progress < .75f);
+                        ImGui::BeginDisabled(!it.selected || p < .75f);
+                        const int v0 = dl->VtxBuffer.Size;
                         const float gut_px = std::clamp(d.gutter_spring[tab].value, 0.f, 1.f) *
                                              (scroll_gap * s + style.ScrollbarSize);
                         const float content_x =
-                            edge == 0 ? (a.x + pad * s)
-                                      : (b.x - (pad + it.content_width) * s - gut_px);
-                        ImGui::SetCursorScreenPos(ImVec2(content_x, a.y + pad * s));
+                            edge == 0 ? (edge_x + pad * s - drift)
+                                      : (edge_x - (pad + it.content_width) * s - gut_px + drift);
+                        const float content_y = y0 + pad * s;
+                        ImGui::SetCursorScreenPos(ImVec2(content_x, content_y));
                         float header_block = 0.f;
                         if (tab == kRailTabRig) {
-                            const ImVec2 at(content_x, a.y + pad * s);
+                            const ImVec2 at(content_x, content_y);
                             k::BeginRegion(at, it.content_width);
                             draw_rig_drawer(state, false, true);
                             rail_rig_header_height_ = k::EndRegion();
@@ -1599,7 +1958,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                             ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + header_block * s));
                         }
                         const float body_height =
-                            std::max(1.f, pixel_h - (2.f * pad + header_block) * s);
+                            std::max(1.f, it.open_height - (2.f * pad + header_block) * s);
                         float scroll_y = 0.f;
                         if (it.scroll) {
                             const float scroll_width =
@@ -1626,32 +1985,61 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                             if (rail_rig_hairline_) {
                                 const float hy = std::round(rail_rig_header_rect_.w +
                                                             header_gap * .5f * s);
-                                dl->AddRectFilled(ImVec2(clip_x0 + s, hy),
-                                                  ImVec2(clip_x1, hy + s),
+                                dl->AddRectFilled(ImVec2(cx.x + s, hy), ImVec2(cx.y, hy + s),
                                                   t::U32(t::border_soft));
                             }
                         }
                         ImGui::EndDisabled();
                         ImGui::PopStyleVar();
                         ImGui::PopClipRect();
-                        ImGui::PopStyleVar();
+                        if (p < 0.999f) {
+                            // REVEAL: units top to bottom (~60 px a unit, max 7), each
+                            // e = 1 - (1 - q)^3 with q = (p - 0.1 - 0.045 at) / 0.42,
+                            // from transparent and 10 px from the edge's side.
+                            const float unit = 60.f * s;
+                            for (int v = v0; v < dl->VtxBuffer.Size; ++v) {
+                                ImDrawVert& vx = dl->VtxBuffer[v];
+                                const float at =
+                                    std::clamp((vx.pos.y - content_y) / unit, 0.f, 7.f);
+                                const float q =
+                                    reduced_motion_
+                                        ? p
+                                        : std::clamp((p - 0.1f - 0.045f * at) / 0.42f, 0.f, 1.f);
+                                const float e = 1.f - (1.f - q) * (1.f - q) * (1.f - q);
+                                if (!reduced_motion_)
+                                    vx.pos.x -= dir * (1.f - e) * 10.f * s;
+                                const unsigned al = (vx.col >> IM_COL32_A_SHIFT) & 0xFFu;
+                                vx.col = (vx.col & ~IM_COL32_A_MASK) |
+                                         (unsigned(float(al) * e + 0.5f) << IM_COL32_A_SHIFT);
+                            }
+                        }
                     }
+                    // the handle's mark: white, 21 px from its outer side, centred
+                    rail_icons::DrawRail(dl, rail_icon_for(tab, true),
+                                         ImVec2(edge_x + dir * (drawer_w - 32.5f * s),
+                                                y0 + drawer_h * .5f),
+                                         s, t::U32(t::text_primary));
                 }
 
-                // Identical 23x23 icon placement for all side buttons (incl. Camera & Viewport).
-                const float icon_lit =
-                    vp_active ? 1.f : std::max(it.progress, d.icon_hover[tab]);
-                rail_icons::DrawRail(dl, rail_icon_for(tab, true),
-                                     ImVec2(handle_x + handle_w * .5f, (a.y + b.y) * .5f), s,
-                                     t::U32(t::Mix(t::text_muted, t::text_primary, icon_lit)));
-
-                const ImRect hit(ImVec2(handle_x, a.y), ImVec2(handle_x + handle_w, b.y));
+                // Hit: the pill (with its hover reach) or, while the drawer is out, its handle.
+                const bool on_handle = it.selected && drawer_vis;
+                const ImVec2 px = span(0.f, pill_w);
+                const ImRect hit = on_handle
+                                       ? ImRect(ImVec2(handle_x.x, y0), ImVec2(handle_x.y, y0 + drawer_h))
+                                       : ImRect(ImVec2(px.x, y0), ImVec2(px.y, y0 + pill_h));
                 check_drag_start(tab, 1, edge, it.draw_y, hit,
-                                 !hidden && !it.selected && it.progress < 0.05f);
+                                 !hidden && !it.selected && !it.shown);
                 ImGui::SetCursorScreenPos(hit.Min);
                 const bool clicked =
                     !hidden &&
                     ImGui::InvisibleButton("##rail-button", hit.GetSize(), ImGuiButtonFlags_None);
+                const bool pressed_now = !hidden && ImGui::IsItemActive() && !on_handle;
+                if (pressed_now && d.press_spring[tab].target > 0.99f) {
+                    d.press_spring[tab].set(0.96f);
+                    d.press_spring[tab].kick(0.5f, kPressOmega);
+                } else if (!pressed_now && d.press_spring[tab].target < 0.99f) {
+                    d.press_spring[tab].set(1.0f);
+                }
                 // Open Stage drawer vertical drag by its 64 px handle (24 px center snap; double-click resets).
                 bool handle_dragged = false;
                 if (!hidden && it.selected && it.progress > 0.9f) {
@@ -1697,20 +2085,24 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                         }
                     }
                 }
+                const bool hit_hovered = !hidden && ImGui::IsItemHovered();
                 if (!hidden) {
                     rail_tab_rects_[tab] = ImVec4(hit.Min.x, hit.Min.y, hit.Max.x, hit.Max.y);
                     rail_drawer_rects_[tab] = ImVec4(std::max(0.f, a.x), a.y,
                                                      std::min(io.DisplaySize.x, b.x), b.y);
                 }
-                if (!hidden && !d.drag.active && ImGui::IsItemHovered())
+                if (hit_hovered && !d.drag.active)
                     k::ShowTooltip(names[tab]);
+                // The pill keeps its hover shape until it is gone under its drawer.
                 const bool is_hov = !hidden && !d.drag.active &&
+                                    (!drawer_vis || pill_alpha > 0.001f) &&
                                     ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
-                                    ImGui::IsMouseHoveringRect(a, b);
-                const float hov_t = is_hov ? 1.f : 0.f;
+                                    ImGui::IsMouseHoveringRect(ImVec2(px.x, y0),
+                                                               ImVec2(px.y, y0 + pill_h));
+                const float hov_t = is_hov || (held && d.drag.active) ? 1.f : 0.f;
                 if (d.hover_spring[tab].target != hov_t) {
                     d.hover_spring[tab].set(hov_t);
-                    if (is_hov)
+                    if (hov_t > 0.5f)
                         d.hover_spring[tab].kick(0.5f, kHoverInOmega);
                 }
                 d.icon_hover[tab] = k::Fade(d.icon_hover[tab], hov_t, io.DeltaTime);

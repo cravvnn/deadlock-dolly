@@ -177,6 +177,8 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         control = ImVec4();
     if (!pip_.open) {
         cancel_pip_interaction();
+        if (rail_design_)
+            rail_design_->pip_shown = false;
         return;
     }
     auto& io = ImGui::GetIO();
@@ -411,8 +413,18 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     const ImVec2 image_b = b;
     pip_.image_rect = ImVec4(image_a.x, image_a.y, image_b.x, image_b.y);
 
+    // Kara window.PIP: it opens on the 'fade' token (T 0.16 s), from transparent and
+    // 0.97 of its size about its top-right corner.
+    auto& fade = rail_design_->pip_fade;
+    if (!rail_design_->pip_shown) {
+        rail_design_->pip_shown = true;
+        fade.snap(reduced_motion_ ? 1.f : 0.f);
+    }
+    fade.set(1.f);
+    fade.step(io.DeltaTime, 39.27f, reduced_motion_, true, 0.001f, 0.01f);
+    const float appear = std::clamp(fade.value, 0.f, 1.f);
     // RMB-hold see-through fades PiP to 0.30; 3D drag keeps PiP solid (1.0).
-    const float pip_alpha = rail_design_ ? rail_design_->see_through_alpha : 1.0f;
+    const float pip_alpha = (rail_design_ ? rail_design_->see_through_alpha : 1.0f) * appear;
     SmallWindows small_windows;
     ImGui::SetNextWindowPos(a);
     ImGui::SetNextWindowSize(ImVec2(b.x - a.x, b.y - a.y));
@@ -430,6 +442,7 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         return;
     }
     auto* dl = ImGui::GetWindowDrawList();
+    const int appear_v0 = dl->VtxBuffer.Size;
     const float radius = 4.0f * s;
     // Kara 12-18 raw picture viewport: #0E0E0E fill, soft lift shadow, 4 px radius,
     // 1 px inside #29292D rim drawn over the image so there is no chrome frame.
@@ -846,6 +859,13 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
 
+    if (appear < 0.999f) {
+        const float k = 0.97f + 0.03f * appear;
+        for (int v = appear_v0; v < dl->VtxBuffer.Size; ++v) {
+            ImVec2& p = dl->VtxBuffer[v].pos;
+            p = ImVec2(b.x + (p.x - b.x) * k, a.y + (p.y - a.y) * k);
+        }
+    }
     ImGui::End();
     if (close) {
         set_pip_open(false);
