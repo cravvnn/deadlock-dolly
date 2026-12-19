@@ -505,6 +505,255 @@ unsigned scene_fog_volume_count(const SceneSandboxConfig& scene, unsigned count)
         vols += scene.items[index].fog_volume() ? 1u : 0u;
     return vols;
 }
+}  // namespace
+
+// ---- Stage drawers (Scene, Library, Weather, FX, Rig): the prototype's drawer-level looks ---------------------------
+// Kara's prototype styles a few things per drawer (overlay/drawers/*.js) that the kit draws one way for all: these are
+// those looks, for the Stage drawers only. They draw with kit widgets and tokens; the ids are the kit's, so tests and
+// keyboard activation find the same items.
+
+// weather.js .wx-tabs / fx.js .fx-tabs: the kit's segmented box, but every item is its name plus `pad` each side and the
+// spare width is shared evenly (flex 1 1 auto); the selected item is not wider. The fill glides on the kit's thumb
+// spring (T .20, z .9). Ids as k::Segmented: PushID(id), then the item index.
+bool stage_hug_segmented(const char* id, int* current, const char* const* labels, int count,
+                         float w, float pad, bool disabled) {
+    if (!labels || count <= 0)
+        return false;
+    const float s = k::Scale();
+    const float row_h = k::RowHeight();
+    const float bh = row_h > 0.0f ? std::min(34.0f, row_h) : 34.0f;
+    const ImRect r = k::Place(w, bh);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (disabled)
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
+    dl->AddRectFilled(r.Min, r.Max, t::U32(t::bg_field), 6.0f * s);
+    dl->AddRect(ImVec2(r.Min.x + 0.5f * s - 0.5f, r.Min.y + 0.5f * s - 0.5f),
+                ImVec2(r.Max.x - 0.5f * s + 0.5f, r.Max.y - 0.5f * s + 0.5f),
+                t::U32(t::border_chip), 6.0f * s - 0.5f * s, 0, s);
+    const int n = std::min(count, 16);
+    const float inset = 3.0f * s, gap = 2.0f * s;
+    const float inner = std::max(1.0f, r.GetWidth() - 2.0f * inset - gap * float(n - 1));
+    float natural[16]{}, total = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        natural[i] = (k::TextWidth(labels[i], k::Role::Body) + 2.0f * pad) * s;
+        total += natural[i];
+    }
+    float cx[16]{}, cw[16]{};
+    {
+        const float spare = (inner - total) / float(n);
+        const float squeeze = total > inner ? inner / total : 1.0f;
+        float x = r.Min.x + inset;
+        for (int i = 0; i < n; ++i) {
+            cw[i] = total > inner ? natural[i] * squeeze : natural[i] + spare;
+            cx[i] = x;
+            x += cw[i] + gap;
+        }
+    }
+    const int active = (current && *current >= 0 && *current < n) ? *current : 0;
+    ImGui::PushID(id);
+    // The fill rides from the old item to the new one (x and width) on the thumb spring.
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID last_key = ImGui::GetID("##hseg_last");
+    const ImGuiID x_key = ImGui::GetID("##hseg_x"), xv_key = ImGui::GetID("##hseg_xv");
+    const ImGuiID w_key = ImGui::GetID("##hseg_w"), wv_key = ImGui::GetID("##hseg_wv");
+    const int last = st->GetInt(last_key, active);
+    float off_x = st->GetFloat(x_key, 0.0f), vel_x = st->GetFloat(xv_key, 0.0f);
+    float off_w = st->GetFloat(w_key, 0.0f), vel_w = st->GetFloat(wv_key, 0.0f);
+    if (last != active && last >= 0 && last < n) {
+        off_x = (cx[last] + off_x) - cx[active];
+        off_w = (cw[last] + off_w) - cw[active];
+    }
+    st->SetInt(last_key, active);
+    auto spring = [](float& x, float& v, float dt) {
+        dt = std::clamp(dt, 0.0f, 0.05f);
+        const float omega = 6.2831853f / 0.20f;
+        while (dt > 0.0f) {
+            const float h = std::min(dt, 1.0f / 480.0f);
+            v += (-omega * omega * x - 2.0f * 0.9f * omega * v) * h;
+            x += v * h;
+            dt -= h;
+        }
+        if (std::abs(x) < 0.25f && std::abs(v) < 2.0f)
+            x = v = 0.0f;
+    };
+    const float dt = ImGui::GetIO().DeltaTime;
+    spring(off_x, vel_x, dt);
+    spring(off_w, vel_w, dt);
+    st->SetFloat(x_key, off_x);
+    st->SetFloat(xv_key, vel_x);
+    st->SetFloat(w_key, off_w);
+    st->SetFloat(wv_key, vel_w);
+    const float tw_now = std::max(4.0f * s, cw[active] + off_w);
+    const float tx = std::clamp(cx[active] + off_x, cx[0], cx[n - 1] + cw[n - 1] - tw_now);
+    dl->AddRectFilled(ImVec2(tx, r.Min.y + inset), ImVec2(tx + tw_now, r.Max.y - inset),
+                      t::U32(t::button_default), 4.0f * s);
+    bool changed = false;
+    for (int i = 0; i < n; ++i) {
+        const ImRect cell(ImVec2(cx[i], r.Min.y + inset), ImVec2(cx[i] + cw[i], r.Max.y - inset));
+        const ImGuiID cid = ImGui::GetID(i);
+        bool hov = false, held = false;
+        if (ImGui::ItemAdd(cell, cid)) {
+            const bool inert = disabled || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
+            if (!inert && ImGui::ButtonBehavior(cell, cid, &hov, &held) && current &&
+                *current != i) {
+                *current = i;
+                changed = true;
+            }
+            if (hov && !inert)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        const k::HoverPress hp = k::HoverT(cid, !disabled && hov, false);
+        const bool sel = i == active;
+        const ImVec4 ink = sel ? t::text_primary
+                           : disabled ? t::text_muted
+                                      : t::Mix(t::text_muted, t::text_hover, hp.hover);
+        const float room = cell.GetWidth() - 4.0f * s;
+        const float text_w = std::min(k::TextWidth(labels[i], k::Role::Body) * s, room);
+        k::PaintFit(dl, k::Role::Body, labels[i],
+                    ImVec2(std::floor(cell.Min.x + (cell.GetWidth() - text_w) * 0.5f),
+                           cell.Min.y + (cell.GetHeight() - 18.0f * s) * 0.5f),
+                    18.0f, t::U32(ink), room);
+    }
+    ImGui::PopID();
+    if (disabled)
+        ImGui::PopStyleVar();
+    return changed;
+}
+
+// The prototype's divider between two Stage sections (scene.js / weather.js: the field stroke #29292D; the kit's
+// Divider is the quieter #161616), and the section pitch around it (.dl-col gap 20, divider, 20).
+void stage_divider() {
+    const ImRect r = k::Place(0.0f, 1.0f);
+    ImGui::GetWindowDrawList()->AddRectFilled(r.Min, r.Max, t::U32(t::border_default));
+}
+void stage_split() {
+    k::VGap(20);
+    stage_divider();
+    k::VGap(20);
+}
+// rig.js Pose sections: 20 between a title and the divider, 20 after it; the kit's section row is 24 tall with
+// its 18 px title 3 down, so 17 on each side of the (#161616) divider.
+void rig_split() {
+    k::VGap(17);
+    k::Divider();
+    k::VGap(17);
+}
+
+// kit.js slider with a labelWidth / trackWidth (weather.js 74 / 212, scene.js 86 / 220, rig.js 86 / 230): the label
+// box (its 8 px right padding included), the 12 px track, the value right-aligned in what is left. Same ids and
+// readout as f::SliderLine (PushID(label), "##slider", "##value").
+f::Edit stage_slider(const char* label, float* v, float lo, float hi, const char* fmt,
+                     float label_w, float track_w, const f::SliderOpts& o = f::SliderOpts{}) {
+    k::BeginRow(18.0f, 0.0f);
+    k::Text(label, o.disabled ? t::text_dim : t::text_muted, k::Role::Body, 18.0f, label_w);
+    const float value_w = std::max(30.0f, k::Avail() - track_w);
+    const f::Edit e = f::SliderValue(label, v, lo, hi, std::min(track_w, k::Avail() - 30.0f), fmt,
+                                     value_w, t::text_primary, o);
+    k::EndRow();
+    return e;
+}
+
+// The kit's 16 px reset glyph (kit.js icons 'reset': two arcs of r 5.4 around the middle, each with its corner arrow).
+void stage_reset_glyph(ImDrawList* dl, ImVec2 top_left, float s, ImU32 col) {
+    const ImVec2 c(top_left.x + 8.0f * s, top_left.y + 8.0f * s);
+    const float r = 5.37f * s, w = 1.0f * s;
+    dl->PathArcTo(c, r, -0.125f, -2.76f, 14);
+    dl->PathStroke(col, ImDrawFlags_None, w);
+    dl->PathArcTo(c, r, 3.017f, 0.38f, 14);
+    dl->PathStroke(col, ImDrawFlags_None, w);
+    auto pt = [&](float x, float y) { return ImVec2(top_left.x + x * s, top_left.y + y * s); };
+    dl->AddLine(pt(2.67f, 3.33f), pt(2.67f, 6.0f), col, w);
+    dl->AddLine(pt(2.67f, 6.0f), pt(5.33f, 6.0f), col, w);
+    dl->AddLine(pt(13.33f, 12.67f), pt(13.33f, 10.0f), col, w);
+    dl->AddLine(pt(13.33f, 10.0f), pt(10.67f, 10.0f), col, w);
+}
+
+// kit.toolbarButton({ icon: 'reset', tone: 'quiet' }) (.dk-tbtn--quiet): the 16 px glyph, 8 px, the label in Inter 500
+// 12 / 15, #A6A6A6 (white on hover), no fill, 28 tall, hugging. Same id as k::Button(label). Returns true when clicked.
+bool stage_reset_button(const char* label, bool disabled) {
+    const float s = k::Scale();
+    const char* end = ImGui::FindRenderedTextEnd(label);
+    const std::string text(label, end);
+    const float w = std::ceil(16.0f + 8.0f + k::TextWidth(text.c_str(), k::Role::BodyMedium));
+    const ImRect r = k::Place(w, 28.0f);
+    const ImGuiID id = ImGui::GetID(label);
+    if (!ImGui::ItemAdd(r, id))
+        return false;
+    bool hov = false, held = false, pressed = false;
+    const bool inert = disabled || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
+    if (!inert)
+        pressed = ImGui::ButtonBehavior(r, id, &hov, &held);
+    if (hov && !inert)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const k::HoverPress hp = k::HoverT(id, !inert && hov, !inert && held);
+    const ImVec4 ink = disabled ? t::icon_disabled
+                                : t::Mix(t::text_muted, t::text_primary, std::max(hp.hover, hp.press));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float cy = (r.Min.y + r.Max.y) * 0.5f;
+    stage_reset_glyph(dl, ImVec2(r.Min.x, std::round(cy - 8.0f * s)), s, t::U32(ink));
+    k::PaintText(dl, k::Role::BodyMedium, text.c_str(), ImVec2(r.Min.x + 24.0f * s, cy - 7.5f * s),
+                 15.0f, t::U32(ink));
+    return pressed;
+}
+
+// kit.iconButton({ icon: 'reset' }) (.dk-ibtn): 28 x 28, no fill, the 16 px glyph in #A6A6A6, white under the mouse;
+// `tip` on hover. Same id as k::Button(label).
+bool stage_icon_reset(const char* label, const char* tip, bool disabled = false) {
+    const float s = k::Scale();
+    const ImRect r = k::Place(28.0f, 28.0f);
+    const ImGuiID id = ImGui::GetID(label);
+    if (!ImGui::ItemAdd(r, id))
+        return false;
+    bool hov = false, held = false, pressed = false;
+    const bool inert = disabled || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
+    if (!inert)
+        pressed = ImGui::ButtonBehavior(r, id, &hov, &held);
+    else
+        hov = ImGui::IsItemHovered();
+    if (hov && !inert)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    if (hov && tip)
+        k::ShowTooltip(tip);
+    const k::HoverPress hp = k::HoverT(id, !inert && hov, !inert && held);
+    const ImVec4 ink = disabled ? t::icon_disabled
+                                : t::Mix(t::text_muted, t::text_primary, std::max(hp.hover, hp.press));
+    stage_reset_glyph(ImGui::GetWindowDrawList(),
+                      ImVec2(std::round(r.Min.x + 6.0f * s), std::round(r.Min.y + 6.0f * s)), s,
+                      t::U32(ink));
+    return pressed;
+}
+
+// kit-color.js colour field (.dk-swatch): 34 tall, #0E0E0E + 1 px #29292D, radius 6, padding 0 12 0 10, a 16 px chip
+// (radius 3, 25 % white inner rim), 8 px, the hex without # in Inter 400 12 white; it hugs. Paints at `r` (screen px).
+float stage_colour_field_width(const char* hex) {
+    return std::ceil(1.0f + 10.0f + 16.0f + 8.0f + k::TextWidth(hex, k::Role::Body) + 12.0f + 1.0f);
+}
+void stage_colour_field(ImDrawList* dl, const ImRect& r, const ImVec4& colour, const char* hex) {
+    const float s = k::Scale();
+    dl->AddRectFilled(r.Min, r.Max, t::U32(t::bg_field), 6.0f * s);
+    dl->AddRect(ImVec2(r.Min.x + 0.5f * s - 0.5f, r.Min.y + 0.5f * s - 0.5f),
+                ImVec2(r.Max.x - 0.5f * s + 0.5f, r.Max.y - 0.5f * s + 0.5f),
+                t::U32(t::border_default), 5.5f * s, 0, s);
+    const ImVec2 c0(std::round(r.Min.x + 11.0f * s), std::round((r.Min.y + r.Max.y) * 0.5f - 8.0f * s));
+    const ImVec2 c1(c0.x + 16.0f * s, c0.y + 16.0f * s);
+    dl->AddRectFilled(c0, c1, t::U32(ImVec4(colour.x, colour.y, colour.z, 1.0f)), 3.0f * s);
+    dl->AddRect(c0, c1, IM_COL32(255, 255, 255, 64), 3.0f * s, 0, s);
+    k::PaintText(dl, k::Role::Body, hex, ImVec2(c1.x + 8.0f * s, (r.Min.y + r.Max.y) * 0.5f - 9.0f * s),
+                 18.0f, t::U32(t::text_primary));
+}
+
+// kit.js checkbox with `info`: the box and its name, 6 px, the 13 px (i) that carries the tooltip.
+bool stage_check_info(const char* label, bool* v, const char* info, bool disabled) {
+    k::BeginRow(18.0f, 4.5f);
+    const bool changed = k::Checkbox(label, v, disabled);
+    char id[96];
+    std::snprintf(id, sizeof(id), "##info-%s", label);
+    k::InfoButton(id, info);
+    k::EndRow();
+    return changed;
+}
+
+namespace {
 // Rig drawer pieces. Angles snap to 15 degrees with Alt, Ctrl is fine and
 // Shift fast (the kit's unified scrub keys); right-click resets a slider to
 // the rest pose and a double-click on its value types one.
@@ -590,7 +839,7 @@ void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item
         std::snprintf(label, sizeof(label), "%s###rig-%u-c%zu", meta.label, item.uid, index);
         auto& n = d.scene_number(label, pose ? pose->controls[index] : 0.0);
         float value = float(n.value);
-        auto e = f::SliderLine(label, &value, meta.min_deg, meta.max_deg, "%.0f\xC2\xB0", 76, 0,
+        auto e = stage_slider(label, &value, meta.min_deg, meta.max_deg, "%.0f\xC2\xB0", 86, 230,
                                rig_angle_opts());
         n.value = value;
         n.active = e.active;
@@ -606,7 +855,7 @@ void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item
                 n.pending_until = now + 0.6;
             }
         }
-        k::VGap(4);
+        k::VGap(10);
     }
 }
 
@@ -668,14 +917,14 @@ void rig_root_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item&
         f::SliderOpts opt = f::Resets(0);
         if (at >= 3)
             opt.snapStep = 15;
-        auto e = f::SliderLine(label, &value, -channel.limit, channel.limit, channel.fmt, 76, 0,
+        auto e = stage_slider(label, &value, -channel.limit, channel.limit, channel.fmt, 86, 230,
                                opt);
         n.value = value;
         n.active = e.active;
         if ((e.changed || e.released) && !d.measuring &&
             (e.released || now - n.sent_at >= 0.03))
             send_now = true;
-        k::VGap(4);
+        k::VGap(10);
     }
     const bool resettable = moved || turned;
     k::BeginRow(30, 4);
@@ -719,8 +968,17 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
     int region = sandbox.rig_region >= int(rig::Region::Count) || sandbox.rig_region < 0
                      ? 0
                      : sandbox.rig_region + 1;
-    if (row_dropdown("Region", "##sandbox-rig-region", &region, kRigRegionLabels,
-                     int(std::size(kRigRegionLabels)), false, 0, 76))
+    // rig.js Selected bone: one row, [Region (10) dropdown] ... [Bone (10) dropdown], each
+    // dropdown hugging its value (13, value, 10, the 8 px chevron, 13).
+    auto hug_dropdown = [](const char* value) {
+        return std::ceil(k::TextWidth(value, k::Role::BodyMedium) + 44.0f);
+    };
+    k::BeginRow(34, 10);
+    k::Label("Region");
+    if (k::Dropdown("##sandbox-rig-region", &region, kRigRegionLabels,
+                    int(std::size(kRigRegionLabels)),
+                    hug_dropdown(kRigRegionLabels[std::clamp(
+                        region, 0, int(std::size(kRigRegionLabels)) - 1)])))
         sandbox.rig_bone_key = 0;
     sandbox.rig_region = region == 0 ? int(rig::Region::Count) : region - 1;
     // Helpers (IK targets, attachments, cloth) only show under Other; All
@@ -742,8 +1000,9 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
         bones.push_back(int(bone));
         names.push_back(info->names[bone].c_str());
     }
-    k::VGap(4);
     if (bones.empty()) {
+        k::EndRow();
+        k::VGap(10);
         sandbox.rig_bone_key = 0;
         f::Wrapped("No bones in this region.", t::text_dim, k::Role::Small);
         return;
@@ -752,12 +1011,16 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
     for (std::size_t index = 0; index < bones.size(); ++index)
         if (rig::bone_key(names[index]) == sandbox.rig_bone_key)
             current = int(index);
-    k::BeginRow(30, 10);
-    k::Label("Bone", 76);
-    const int picked = f::Combo("##sandbox-rig-bone", current, names.data(), int(names.size()),
-                                names[current]);
-    if (picked >= 0)
-        current = picked;
+    {
+        const float bone_w = std::min(hug_dropdown(names[current]),
+                                      std::max(80.0f, k::Avail() - k::TextWidth("Bone") - 20.0f));
+        k::Spring(k::TextWidth("Bone") + 10.0f + bone_w);
+        k::Label("Bone");
+        const int picked = f::Combo("##sandbox-rig-bone", current, names.data(),
+                                    int(names.size()), names[current], bone_w);
+        if (picked >= 0)
+            current = picked;
+    }
     k::EndRow();
     const std::uint32_t key = rig::bone_key(names[current]);
     sandbox.rig_bone_key = key;
@@ -783,7 +1046,7 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
     bool live_send = false;
     const double now = ImGui::GetTime();
     RailDesignState::Number* axis_nums[3]{};
-    k::VGap(6);
+    k::VGap(15);
     for (int axis = 0; axis < 3; ++axis) {
         char label[64];
         std::snprintf(label, sizeof(label), "%s###rig-%u-b%08x-%d", axes[axis], item.uid, key,
@@ -791,8 +1054,8 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
         auto& n = d.scene_number(label, values[axis]);
         axis_nums[axis] = &n;
         float value = float(n.value);
-        auto e = f::SliderLine(label, &value, -rig::kBoneAngleLimit, rig::kBoneAngleLimit,
-                               "%.0f\xC2\xB0", 76, 0, rig_angle_opts());
+        auto e = stage_slider(label, &value, -rig::kBoneAngleLimit, rig::kBoneAngleLimit,
+                               "%.0f\xC2\xB0", 86, 230, rig_angle_opts());
         n.value = value;
         n.active = e.active;
         edited[axis] = n.value;
@@ -800,7 +1063,8 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
             commit = true;
         else if (e.changed && !d.measuring && now - sandbox.rig_bone_sent_at >= 0.03)
             live_send = true;
-        k::VGap(4);
+        if (axis < 2)
+            k::VGap(10);
     }
     if ((commit || live_send) && !d.measuring) {
         CameraPose p{};
@@ -817,8 +1081,9 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
                 }
         }
     }
-    k::VGap(6);
-    k::BeginRow(30, 6);
+    // 0.9.1's Reset bone (not in the prototype): kept, the kit's secondary button, 15 under.
+    k::VGap(15);
+    k::BeginRow(34, 6);
     if (k::Button("Reset bone##sandbox-rig-bone-reset", k::HUG, k::Btn::Secondary, !published)) {
         CameraPose p{};
         p[0] = double(key);
@@ -2027,7 +2292,7 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
         float value = shown.*amount.field;
         f::SliderOpts opts = f::Resets(amount.reset, !shown.enabled);
         opts.snapStep = 0.05f;
-        const auto e = f::SliderLine(label, &value, 0.0f, amount.max, "%.2f", 76, 0, opts);
+        const auto e = stage_slider(label, &value, 0.0f, amount.max, "%.2f", 86, 230, opts);
         any_active |= e.active;
         sandbox.rig_rects[5] = last_item_rect();
         if ((e.changed || e.released) && !d.measuring) {
@@ -2042,7 +2307,7 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
                     edit.sent_at = now;
             }
         }
-        k::VGap(4);
+        k::VGap(10);
     }
     mark_drag(edit, any_active);
 }
@@ -2185,8 +2450,8 @@ bool detail_slider(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
     f::SliderOpts opts = f::Resets(0.0f, disabled);
     opts.snapStep = info.degrees ? 15.0f : 10.0f;
     opts.typeFmt = "%.0f";
-    const auto e = f::SliderLine(label, &value, float(info.min), float(info.max),
-                                 info.degrees ? "%.0f\xC2\xB0" : "%.0f%%", 76, 0, opts);
+    const auto e = stage_slider(label, &value, float(info.min), float(info.max),
+                                 info.degrees ? "%.0f\xC2\xB0" : "%.0f%%", 86, 230, opts);
     any_active |= e.active;
     sandbox.rig_rects[11] = last_item_rect();
     const bool changed = (e.changed || e.released) && !d.measuring && !disabled;
@@ -2202,7 +2467,7 @@ bool detail_slider(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
                 edit.sent_at = now;
         }
     }
-    k::VGap(4);
+    k::VGap(10);
     return changed;
 }
 
@@ -2815,8 +3080,8 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
         f::SliderOpts opts = f::Resets(0.0f, info == nullptr || pelvis_by_clip);
         opts.snapStep = 2.0f;
         opts.typeFmt = "%.1f";
-        const auto e = f::SliderLine("Pelvis height###rig-ik-pelvis", &z, -rig::kPelvisMax,
-                                     rig::kPelvisMax, "%.1f", 76, 0, opts);
+        const auto e = stage_slider("Pelvis height###rig-ik-pelvis", &z, -rig::kPelvisMax,
+                                     rig::kPelvisMax, "%.1f", 86, 230, opts);
         sandbox.rig_rects[17] = last_item_rect();
         if (pelvis_by_clip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             k::ShowTooltip("Playing clip owns the legs and pelvis. Pause or stop it, or turn on "
@@ -2975,8 +3240,8 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
             f::SliderOpts opts = f::Resets(0.0f, info == nullptr || leg_dead);
             opts.snapStep = 15.0f;
             opts.typeFmt = "%.0f";
-            const auto e = f::SliderLine(label, &roll, -rig::kIkRollMax, rig::kIkRollMax,
-                                         "%.0f\xC2\xB0", 76, 0, opts);
+            const auto e = stage_slider(label, &roll, -rig::kIkRollMax, rig::kIkRollMax,
+                                         "%.0f\xC2\xB0", 86, 230, opts);
             sandbox.rig_rects[19] = last_item_rect();
             dead_tip();
             active |= e.active && !leg_dead;
@@ -3443,7 +3708,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     // 1. Quick pose: three calm groups, at most one open. If the model is
     // already loaded in the world with no riggable skeleton (e.g. a static UI
     // mesh), show a clear note instead of non-functional sliders.
-    split();
+    rig_split();
     {
         const auto rt = scene_sandbox_runtime::status();
         const bool boneless_live = rt.world_ready && !rt.loading_models && !rig_info;
@@ -3472,7 +3737,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     }
     // 1b. Limb IK (only with at least one arm or leg chain).
     if (offered[kSectionIk]) {
-        split();
+        rig_split();
         char summary[32]{};
         int on = 0, last = -1;
         for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb)
@@ -3488,13 +3753,13 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
             std::snprintf(summary, sizeof(summary), "Pelvis %+.0f", double(ik.pelvis_z));
         if (pose_section_header(d, sandbox, item, selected_index, kSectionIk, summary,
                                 drawn_section)) {
-            k::VGap(10);
+            k::VGap(17);
             ik_section(d, sandbox, selected_index, rig_info, pose, ik_mask);
         }
     }
     // 2. Hands (only with finger chains).
     if (offered[kSectionHands]) {
-        split();
+        rig_split();
         char summary[48]{};
         int parts = 0;
         for (int side = 0; side < 2; ++side) {
@@ -3514,13 +3779,13 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         }
         if (pose_section_header(d, sandbox, item, selected_index, kSectionHands, summary,
                                 drawn_section)) {
-            k::VGap(10);
+            k::VGap(17);
             hands_section(d, sandbox, item, selected_index, features);
         }
     }
     // 3. Face (only with eyes, eyelids, lips, brows or a jaw).
     if (offered[kSectionFace]) {
-        split();
+        rig_split();
         // "Happy", "Looking · Happy", "Looking", "Posed" or nothing.
         const bool looking = shown[std::size_t(rig::Detail::LookAt)] != 0;
         const int expression = shown[std::size_t(rig::Detail::FacePreset)];
@@ -3544,35 +3809,35 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
             std::snprintf(summary, sizeof(summary), "Posed");
         if (pose_section_header(d, sandbox, item, selected_index, kSectionFace, summary,
                                 drawn_section)) {
-            k::VGap(10);
+            k::VGap(17);
             face_section(d, sandbox, item, selected_index, features,
                          rig_info && rig_info->looking);
         }
     }
     // 4. Extras (Krill, wings, a tail).
     if (offered[kSectionExtras]) {
-        split();
+        rig_split();
         const char* summary = group_edited(shown, rig::DetailGroup::Extras) ? "Posed" : "";
         if (pose_section_header(d, sandbox, item, selected_index, kSectionExtras, summary,
                                 drawn_section)) {
-            k::VGap(10);
+            k::VGap(17);
             extras_section(d, sandbox, item, selected_index, features);
         }
     }
     // 5. Appearance: bodygroups.
     if (offered[kSectionAppearance]) {
-        split();
+        rig_split();
         const bool custom = pose && pose->mesh.active &&
                             (!rig_info || pose->mesh.mask != rig_info->mesh_default);
         const char* summary = custom ? "Custom" : "";
         if (pose_section_header(d, sandbox, item, selected_index, kSectionAppearance, summary,
                                 drawn_section)) {
-            k::VGap(10);
+            k::VGap(17);
             appearance_section(d, sandbox, item, selected_index, rig_info, pose);
         }
     }
     // 6. Selected bone: opens by itself when a bone is picked in the viewport.
-    split();
+    rig_split();
     {
         const char* bone_name = nullptr;
         if (rig_info && sandbox.rig_bone_key)
@@ -3586,10 +3851,10 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
             detail = detail.substr(0, 21) + "...";
         if (pose_section_header(d, sandbox, item, selected_index, kSectionBone, detail.c_str(),
                                 drawn_section)) {
-            k::VGap(10);
+            k::VGap(17);
             rig_bone_card(d, sandbox, item, selected_index, rig_info, pose);
-            // Kara 12-18: Show bones sits at the bottom of Selected bone.
-            k::VGap(12);
+            // Kara 12-18: Show bones sits at the bottom of Selected bone (rig.js: 15 under).
+            k::VGap(15);
             k::BeginRow(18, 12);
             k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
             k::ItemTooltip("Click a control shape or bone dot to select it, drag a ring to turn it "
@@ -3854,13 +4119,18 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         } else {
             k::Text(item.name[0] ? item.name : "Character", t::text_primary, k::Role::Title, 18);
         }
-        const float seg_w = 112.0f;
-        const float rst_w = resettable ? (std::ceil(k::TextWidth("Reset")) + 16.0f) : 0.0f;
-        const float trail_w = seg_w + (rst_w > 0.f ? rst_w + 8.f : 0.f) + k::kInfoButtonSize + 8.f;
+        // rig.js: the (i) 6 px after the name (the 16 px button holds the 13 px glyph); then
+        // [Idle | Bind, 120, equal items] 8 [reset icon, 28, only while there is something to
+        // reset: its place is kept] and the 28 px of the section's tools slot.
+        k::HGap(-3.5f);
+        k::InfoButton("##rig-header-info", kRigHeaderInfo);
+        sandbox.rig_rects[3] = last_item_rect();
+        const float seg_w = 120.0f;
+        const float trail_w = seg_w + 8.0f + 28.0f + 28.0f;
         k::Spring(trail_w);
         int base_idx = (preset == int(rig::Preset::Bind)) ? 1 : 0;
         static const char* const kBaseLabels[2]{"Idle", "Bind"};
-        if (k::Segmented("##rig-base-seg", &base_idx, kBaseLabels, 2, seg_w)) {
+        if (k::Segmented("##rig-base-seg", &base_idx, kBaseLabels, 2, seg_w, false, true)) {
             const int target_id = base_idx == 1 ? int(rig::Preset::Bind) : int(rig::kPosed);
             if (target_id != preset) {
                 CameraPose p{};
@@ -3873,16 +4143,16 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             }
         }
         if (resettable) {
-            if (k::Button("Reset##sandbox-rig-reset", rst_w, k::Btn::Quiet)) {
+            if (stage_icon_reset("Reset##sandbox-rig-reset",
+                                 "Reset pose edits (Quick pose, Root, Bones, Limb IK, Hands, Face, "
+                                 "Extras). Keeps Anim timeline clips and the Idle | Bind mode.")) {
                 CameraPose p{};
                 if (d.send(EditorAction::SceneSandboxRigReset, selected_index, &p))
                     rig_reset_sent(d, item.uid, rig_poses ? rig_poses->sequence : 0u, now);
             }
-            k::ItemTooltip("Reset pose edits (Quick pose, Root, Bones, Limb IK, Hands, Face, "
-                           "Extras). Keeps Anim timeline clips and the Idle | Bind mode.");
+        } else {
+            k::Place(28.0f, 28.0f);
         }
-        k::InfoButton("##rig-header-info", kRigHeaderInfo);
-        sandbox.rig_rects[3] = last_item_rect();
         k::EndRow();
     }
     k::VGap(12);
@@ -7417,8 +7687,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::EndColumns();
         }
     } else if (tab == 8) {
-        // Real 2-column FX drawer (810 px = 360 px Stage FX 3D browser + 50 px gap + 360 px Live FX filter).
-        k::BeginColumns(50, 360);
+        // fx.js: two columns, 265 + 30 + 385 (the 680 px body). The prototype's Preview column holds the
+        // Stage FX 3D browser here (0.9.1: hover a row to preview it live in the world).
+        k::BeginColumns(30, 265);
         draw_stage_fx_browser_column(s, measuring);
         k::NextColumn();
         draw_live_fx_filter(s, locked, false);
@@ -7618,13 +7889,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::ItemTooltip("Keep the current model.");
                 k::EndRow();
             } else if (!studio_hide_titles_) {
-                k::SectionTitle(
-                    "Asset browser",
-                    s.stage ? "Search Deadlock stock models or lights and drag into the stage."
-                            : "Search Deadlock stock models or lights and drag into the replay.");
+                // library.js: the prototype's (i) text.
+                k::SectionTitle("Asset browser",
+                                "Drag a model, character or light into the scene, or double-click "
+                                "to place it. Sounds go to the timeline at the playhead.");
             }
-            if (swapping || !studio_hide_titles_)
+            // library.js: the tabs start 25 under the title (the body's 20 and the list's own 5).
+            if (swapping)
                 k::VGap(15);
+            else if (!studio_hide_titles_)
+                k::VGap(25);
             // Kara underlined tabs: Props | Characters | Lights | Audio (library.js).
             {
                 static const char* const kLibTabs[4]{"Props", "Characters", "Lights", "Audio"};
@@ -7669,20 +7943,32 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                 }
                 // Single flat filter row: [Search quotes...] [Category v] [Hero v] (no double tab wall).
-                k::BeginRow(30, 6);
+                // library.js: 34 tall, 8 apart; the dropdowns hug their value (13, value, 10, chevron, 13).
+                k::BeginRow(34, 8);
                 {
-                    constexpr float cat_w = 88;
-                    constexpr float hero_w = 104;
+                    constexpr const char* kCatNames[]{"Convos", "VO", "Abilities", "Weapons"};
+                    const bool heroes_listed = sb.catalog.loaded && !sb.catalog.hero_names.empty();
+                    const char* hero_text =
+                        heroes_listed && sb.hero_idx >= 0 &&
+                                sb.hero_idx < int(sb.catalog.hero_names.size())
+                            ? sb.catalog.hero_names[sb.hero_idx].c_str()
+                        : heroes_listed ? sb.catalog.hero_names[0].c_str()
+                                        : "All heroes";
+                    const float cat_w = std::ceil(
+                        k::TextWidth(kCatNames[std::clamp(sb.tab, 0, 3)], k::Role::BodyMedium) +
+                        44.0f);
+                    const float hero_w =
+                        std::ceil(k::TextWidth(hero_text, k::Role::BodyMedium) + 44.0f);
                     k::InputField("##sound-search", sb.search, int(sizeof(sb.search)),
-                                  k::Avail() - cat_w - hero_w - 12);
+                                  k::Avail() - cat_w - hero_w - 16);
                     if (!sb.search[0] && !ImGui::IsItemActive()) {
                         auto* dl = ImGui::GetWindowDrawList();
                         const ImVec2 min = ImGui::GetItemRectMin();
                         k::PaintText(dl, k::Role::BodyMedium, "Search quotes...",
-                                     ImVec2(min.x + 11 * scale, min.y + 6 * scale), 18,
-                                     t::U32(t::text_dim));
+                                     ImVec2(min.x + 13 * scale,
+                                            min.y + (ImGui::GetItemRectSize().y - 18 * scale) * .5f),
+                                     18, t::U32(t::text_dim));
                     }
-                    constexpr const char* kCatNames[]{"Convos", "VO", "Abilities", "Weapons"};
                     const int picked_cat = f::Combo("##sound-cat", sb.tab, kCatNames, 4,
                                                     kCatNames[std::clamp(sb.tab, 0, 3)], cat_w,
                                                     false);
@@ -7735,11 +8021,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                 }
                 k::EndRow();
-                k::VGap(6);
+                k::VGap(15);
 
                 if (!sb.catalog.loaded) {
                     k::Notice("Indexing Deadlock stock voicelines and SFX from pak01_dir.vpk...");
-                    k::VGap(8);
+                    k::VGap(10);
                     if (k::Button("Refresh index##sound-rescan", k::HUG) && !measuring) {
                         sb.scan_requested = true;
                         send_audio_op(kAnimAudioScanSounds);
@@ -7852,14 +8138,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         }
                         k::EndRow();
                     }
-                    k::VGap(6);
+                    // library.js .lib-audio: the summary, 10, the well (at most 234 tall).
+                    k::VGap(10);
 
                     // Dark recessed Kara list/script well (#0E0E0E, 1 px #29292D, r 4).
                     // 242 px (~6 x 40 px portrait rows, matching Kara library.js), taller in Level 3 script view.
                     const bool in_script_view =
                         sb.tab == 0 && sb.selected_convo >= 0 &&
                         sb.selected_convo < int(sb.catalog.conversations.size());
-                    const float well_h = in_script_view ? 340.0f : 242.0f;
+                    const float well_h = in_script_view ? 340.0f : 234.0f;
                     const ImRect well_box = k::Place(0, well_h);
                     ImGui::GetWindowDrawList()->AddRectFilled(
                         well_box.Min, well_box.Max, t::U32(t::bg_field), 4.0f * scale);
@@ -8672,9 +8959,21 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             } else {
             // One row: search plus Kara's flat category dropdown (hidden on Lights tab per Kara library.js).
             if (sandbox.source != 1) {
-                k::BeginRow(30, 8);
+                // library.js search row: [search, fills | filter dropdown, hugs its value], 8 apart, 34 tall.
+                k::BeginRow(34, 8);
                 {
-                    constexpr float filter_width = 136;
+                    const bool chars = sandbox.source == 2;
+                    const char* filter_text =
+                        chars ? sc::kCharFilterLabels[std::min<std::uint32_t>(
+                                    std::uint32_t(sandbox.char_filter), sc::kCharFilterCount - 1)]
+                              : sc::kFilterLabels[std::min<std::uint32_t>(
+                                    std::uint32_t(sandbox.filter == sc::Filter::Characters
+                                                      ? sc::Filter::All
+                                                      : sandbox.filter),
+                                    sc::kPropFilterCount - 1)];
+                    // The closed dropdown: 13, value (500 12), 10, the 8 px chevron, 13.
+                    const float filter_width =
+                        std::ceil(k::TextWidth(filter_text, k::Role::BodyMedium) + 44.0f);
                     k::InputField("##sandbox-search", sandbox.search, int(sizeof(sandbox.search)),
                                   k::Avail() - filter_width - 8);
                     if (!sandbox.search[0] && !ImGui::IsItemActive()) {
@@ -8683,11 +8982,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const char* hint = sandbox.source == 2 ? "Search characters"
                                                                : "Search models";
                         k::PaintText(dl, k::Role::BodyMedium, hint,
-                                     ImVec2(min.x + 13 * scale, min.y + 6 * scale), 18,
-                                     t::U32(t::text_dim));
+                                     ImVec2(min.x + 13 * scale,
+                                            min.y + (ImGui::GetItemRectSize().y - 18 * scale) * .5f),
+                                     18, t::U32(t::text_dim));
                     }
                     k::Spring(filter_width);
-                    const bool chars = sandbox.source == 2;
                     if (chars) {
                         int cf = int(std::min<std::uint32_t>(std::uint32_t(sandbox.char_filter),
                                                              sc::kCharFilterCount - 1));
@@ -8711,7 +9010,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                 }
                 k::EndRow();
-                k::VGap(10);
+                k::VGap(15);
             }
             // One flat tile: thumbnail, centered name, Kara's selected fill and
             // inset accent stroke. A press starts the drag; a double-click
@@ -8793,21 +9092,33 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                         ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 4 * scale,
                                         ImDrawFlags_RoundCornersTop);
                 } else {
-                    dl->AddRectFilled(tb_min, tb_max, t::U32(t::bg_field), 4 * scale,
+                    // library.js .lib-tile__thumb: #26272D with the 22 px line cube (a lamp on
+                    // Lights) in #8B8B93, stroke 1.2.
+                    dl->AddRectFilled(tb_min, tb_max, t::U32(t::thumb_placeholder), 4 * scale,
                                       ImDrawFlags_RoundCornersTop);
                     const ImU32 ink = t::U32(t::text_dim);
-                    const ImVec2 c((tb_min.x + tb_max.x) * .5f, (tb_min.y + tb_max.y) * .5f);
-                    const float r = 13 * scale;
-                    const ImVec2 top(c.x, c.y - r), right(c.x + r, c.y - r * .5f),
-                        bottom(c.x, c.y + r), left(c.x - r, c.y - r * .5f);
-                    dl->AddLine(left, top, ink, 1.1f * scale);
-                    dl->AddLine(top, right, ink, 1.1f * scale);
-                    dl->AddLine(right, bottom, ink, 1.1f * scale);
-                    dl->AddLine(bottom, left, ink, 1.1f * scale);
-                    dl->AddLine(c, top, ink, 1.1f * scale);
-                    dl->AddLine(c, bottom, ink, 1.1f * scale);
-                    dl->AddLine(c, left, ink, 1.1f * scale);
-                    dl->AddLine(c, right, ink, 1.1f * scale);
+                    const ImVec2 o(std::round((tb_min.x + tb_max.x) * .5f - 11 * scale),
+                                   std::round((tb_min.y + tb_max.y) * .5f - 11 * scale));
+                    auto at = [&](float x, float y) {
+                        return ImVec2(o.x + x * scale, o.y + y * scale);
+                    };
+                    const float lw = 1.2f * scale;
+                    if (kind == 1) {
+                        dl->AddCircle(at(11, 11), 3.6f * scale, ink, 20, lw);
+                        const float rays[8][4]{{11, 2.5f, 11, 4.5f},   {11, 17.5f, 11, 19.5f},
+                                               {2.5f, 11, 4.5f, 11},   {17.5f, 11, 19.5f, 11},
+                                               {5, 5, 6.4f, 6.4f},     {15.6f, 15.6f, 17, 17},
+                                               {17, 5, 15.6f, 6.4f},   {6.4f, 15.6f, 5, 17}};
+                        for (const auto& ray : rays)
+                            dl->AddLine(at(ray[0], ray[1]), at(ray[2], ray[3]), ink, lw);
+                    } else {
+                        const ImVec2 hex[6]{at(11, 2.5f), at(19, 6.5f),  at(19, 15.5f),
+                                            at(11, 19.5f), at(3, 15.5f), at(3, 6.5f)};
+                        dl->AddPolyline(hex, 6, ink, ImDrawFlags_Closed, lw);
+                        const ImVec2 mid[3]{at(3, 6.5f), at(11, 10.5f), at(19, 6.5f)};
+                        dl->AddPolyline(mid, 3, ink, ImDrawFlags_None, lw);
+                        dl->AddLine(at(11, 10.5f), at(11, 19.5f), ink, lw);
+                    }
                 }
                 if (selected || hovered)
                     dl->AddRect(ImVec2(rect.Min.x + .5f * scale, rect.Min.y + .5f * scale),
@@ -8821,8 +9132,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     rect.Max.y - 21 * scale),
                              14, t::U32(selected || hovered ? t::text_primary : t::text_muted));
                 if (kind == 0 && (favorite || hovered || star_hover)) {
+                    // library.js .lib-star: a 13 px star 7 in from the corner; #A6A6A6 line (white
+                    // under the mouse), filled in the mark gold #E8C879 when it is a favorite.
                     sandbox_star(dl, star_centre, 6.5f * scale,
-                                 t::U32(favorite ? t::key_gold : (star_hover ? t::text_primary : t::text_muted)),
+                                 t::U32(favorite ? t::Rgb(0xE8C879)
+                                                 : (star_hover ? t::text_primary : t::text_muted)),
                                  favorite, 1.0f * scale);
                 }
                 if (kind == 0 && !mod_pack.empty()) {
@@ -8936,7 +9250,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                          false, 1, id, label, {});
                 });
             }
-            split();
+            // library.js .lib-place: 20 under the grid, a 1 px #29292D line, 20.
+            stage_split();
             {
                 char placement_detail[64];
                 std::snprintf(placement_detail, sizeof(placement_detail),
@@ -8947,23 +9262,27 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                placement_detail);
                 k::EndRow();
                 if (sandbox.placement_open) {
-                    k::VGap(12);
+                    // library.js: 15 under the row, then mode, Snap grid, Snap angle and Distance
+                    // 10 apart.
+                    k::VGap(15);
                     int pmode = sandbox.ground ? 0 : 1;
                     static const char* const kPlaceLabels[2]{"Surface", "Distance"};
                     if (k::Segmented("##sandbox-place-mode", &pmode, kPlaceLabels, 2, 0))
                         sandbox.ground = (pmode == 0);
-                    if (!sandbox.ground) {
-                        k::VGap(10);
-                        float dist_v = float(sandbox.place_distance);
-                        if (f::SliderLine("Distance###sandbox-place-dist", &dist_v, 48.0f, 4000.0f,
-                                          "%.0f u", 64.0f, 0.0f,
-                                          f::Resets(600.0f, f::Map::Log1p)).changed)
-                            sandbox.place_distance = double(dist_v);
-                    }
                     k::VGap(10);
                     k::Checkbox("Snap grid (16 units)##sandbox-snap", &sandbox.snap_grid);
                     k::VGap(10);
                     k::Checkbox("Snap angle (15\xC2\xB0)##sandbox-snap", &sandbox.snap_angle);
+                    if (!sandbox.ground) {
+                        // 0.9.1 shows Distance only in Distance mode; kept (the prototype lists it
+                        // always), last in the stack as there, label 76, track 238.
+                        k::VGap(10);
+                        float dist_v = float(sandbox.place_distance);
+                        if (stage_slider("Distance###sandbox-place-dist", &dist_v, 48.0f, 4000.0f,
+                                         "%.0f u", 76.0f, 238.0f,
+                                         f::Resets(600.0f, f::Map::Log1p)).changed)
+                            sandbox.place_distance = double(dist_v);
+                    }
                 }
             }
             }
@@ -8990,12 +9309,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                               unsigned(ss::kMaxItems));
                 const float cnt_w = std::ceil(k::TextWidth(compact_count));
                 const float btn_w = 28.0f;
+                // scene.js .scene-actions: the count, + and ... 4 apart.
                 k::BeginRow(28, 6);
                 k::Text("Scene objects", t::text_primary, k::Role::Title, 18);
                 k::InfoIcon("Saved with the shot. Lights and props stay out of Players matte "
                             "by default.");
-                k::Spring(cnt_w + 6.0f + btn_w + 4.0f + btn_w);
+                k::Spring(cnt_w + 4.0f + btn_w + 4.0f + btn_w);
                 k::Text(compact_count, t::text_dim, k::Role::Body, 18, cnt_w);
+                k::HGap(-2);
                 if (k::Button("+##sandbox-add-menu", btn_w, k::Btn::Secondary,
                               !scene_published || scene_count >= ss::kMaxItems || !live))
                     ImGui::OpenPopup("##sandbox-add-popup");
@@ -9074,7 +9395,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 } else
                     sandbox.shadow_rects[0] = ImVec4();
             }
-            k::VGap(12);
+            k::VGap(20);
             if (!scene_published) {
                 k::Notice("Waiting for the Scene sandbox...", t::text_muted);
             } else if (!scene_count) {
@@ -9123,19 +9444,25 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     t::U32(t::border_default), scale);
 
                     // Hover/selected inline action buttons (Focus, Duplicate, Delete) on the right.
-                    float right_px = row.Max.x - 6.0f * scale;
+                    // scene.js row: padding 8 / 8; Focus, Duplicate and Delete are the kit's 28 px
+                    // icon buttons (16 px glyphs, #A6A6A6, white under the mouse) flush right.
+                    float right_px = row.Max.x - 8.0f * scale;
                     bool act_clicked = false;
                     if (show_acts && !measuring) {
-                        const float ab = 22.0f * scale;
-                        const ImRect r_del(ImVec2(right_px - ab, row.Min.y + 6 * scale),
-                                           ImVec2(right_px, row.Max.y - 6 * scale));
-                        right_px -= ab + 2 * scale;
-                        const ImRect r_dup(ImVec2(right_px - ab, row.Min.y + 6 * scale),
-                                           ImVec2(right_px, row.Max.y - 6 * scale));
-                        right_px -= ab + 2 * scale;
-                        const ImRect r_foc(ImVec2(right_px - ab, row.Min.y + 6 * scale),
-                                           ImVec2(right_px, row.Max.y - 6 * scale));
+                        const float ab = 28.0f * scale;
+                        const ImRect r_del(ImVec2(right_px - ab, row.Min.y + 3 * scale),
+                                           ImVec2(right_px, row.Max.y - 3 * scale));
+                        right_px -= ab;
+                        const ImRect r_dup(ImVec2(right_px - ab, row.Min.y + 3 * scale),
+                                           ImVec2(right_px, row.Max.y - 3 * scale));
+                        right_px -= ab;
+                        const ImRect r_foc(ImVec2(right_px - ab, row.Min.y + 3 * scale),
+                                           ImVec2(right_px, row.Max.y - 3 * scale));
                         right_px -= ab + 4 * scale;
+                        // The 16 px glyph box of a button centred on `cc`: kit icon units.
+                        auto g = [&](ImVec2 cc, float x, float y) {
+                            return ImVec2(cc.x + (x - 8.0f) * scale, cc.y + (y - 8.0f) * scale);
+                        };
 
                         auto mini_btn = [&](const char* bid, const ImRect& br, const char* tip,
                                             bool danger, auto&& paint_glyph) {
@@ -9147,39 +9474,52 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                                 k::ShowTooltip(tip);
                             }
+                            (void)danger;
+                            const k::HoverPress hp = k::HoverT(gid, h, hl);
                             const ImU32 ic =
-                                t::U32(danger ? (h ? t::danger : t::text_muted)
-                                              : (h ? t::text_primary : t::text_muted));
+                                t::U32(t::Mix(t::text_muted, t::text_primary, hp.hover));
                             paint_glyph(ImVec2((br.Min.x + br.Max.x) * .5f,
                                                (br.Min.y + br.Max.y) * .5f),
                                         ic);
                             return c;
                         };
                         if (mini_btn("##row-foc", r_foc, "Focus camera", false, [&](ImVec2 cc, ImU32 ic) {
-                                dl->AddCircle(cc, 4.5f * scale, ic, 16, 1.2f * scale);
-                                dl->AddCircleFilled(cc, 1.5f * scale, ic, 8);
+                                // scene.js glyph 'focus': a ring of r 4.67, its centre, four ticks.
+                                dl->AddCircle(cc, 4.667f * scale, ic, 20, scale);
+                                dl->AddCircleFilled(cc, 0.9f * scale, ic, 8);
+                                dl->AddLine(g(cc, 8, 2), g(cc, 8, 3.333f), ic, scale);
+                                dl->AddLine(g(cc, 8, 12.667f), g(cc, 8, 14), ic, scale);
+                                dl->AddLine(g(cc, 12.667f, 8), g(cc, 14, 8), ic, scale);
+                                dl->AddLine(g(cc, 2, 8), g(cc, 3.333f, 8), ic, scale);
                             })) {
                             d.send(EditorAction::SceneSandboxFocusCamera, index);
                             act_clicked = true;
                         }
                         if (mini_btn("##row-dup", r_dup, "Duplicate", false, [&](ImVec2 cc, ImU32 ic) {
-                                dl->AddRect(ImVec2(cc.x - 4 * scale, cc.y - 2 * scale),
-                                            ImVec2(cc.x + 2 * scale, cc.y + 4 * scale), ic, 1 * scale,
-                                            0, 1.2f * scale);
-                                dl->AddRect(ImVec2(cc.x - 1.5f * scale, cc.y - 4.5f * scale),
-                                            ImVec2(cc.x + 4.5f * scale, cc.y + 1.5f * scale), ic,
-                                            1 * scale, 0, 1.2f * scale);
+                                // scene.js glyph 'copy': the front sheet and the corner of the back one.
+                                dl->AddRect(g(cc, 4.667f, 4.667f), g(cc, 14, 14), ic, 1.778f * scale,
+                                            0, scale);
+                                const ImVec2 back[4]{g(cc, 2.675f, 11.158f), g(cc, 2, 10),
+                                                     g(cc, 2, 3.333f), g(cc, 3.333f, 2)};
+                                dl->AddPolyline(back, 4, ic, ImDrawFlags_None, scale);
+                                dl->AddLine(g(cc, 3.333f, 2), g(cc, 10, 2), ic, scale);
+                                dl->AddLine(g(cc, 10, 2), g(cc, 11, 2.667f), ic, scale);
                             })) {
                             d.send(EditorAction::SceneSandboxDuplicate, index);
                             act_clicked = true;
                         }
                         if (mini_btn("##row-del", r_del, "Delete", true, [&](ImVec2 cc, ImU32 ic) {
-                                dl->AddLine(ImVec2(cc.x - 3.5f * scale, cc.y - 3.5f * scale),
-                                            ImVec2(cc.x + 3.5f * scale, cc.y + 3.5f * scale), ic,
-                                            1.3f * scale);
-                                dl->AddLine(ImVec2(cc.x + 3.5f * scale, cc.y - 3.5f * scale),
-                                            ImVec2(cc.x - 3.5f * scale, cc.y + 3.5f * scale), ic,
-                                            1.3f * scale);
+                                // kit icon 'trash': lid, can, two slots, handle.
+                                dl->AddLine(g(cc, 2.667f, 4.667f), g(cc, 13.333f, 4.667f), ic, scale);
+                                const ImVec2 can[4]{g(cc, 3.333f, 4.667f), g(cc, 4, 13.2f),
+                                                    g(cc, 12, 13.2f), g(cc, 12.667f, 4.667f)};
+                                dl->AddPolyline(can, 4, ic, ImDrawFlags_None, scale);
+                                dl->AddLine(g(cc, 4.4f, 14), g(cc, 11.6f, 14), ic, scale);
+                                dl->AddLine(g(cc, 6.667f, 7.333f), g(cc, 6.667f, 11.333f), ic, scale);
+                                dl->AddLine(g(cc, 9.333f, 7.333f), g(cc, 9.333f, 11.333f), ic, scale);
+                                const ImVec2 handle[4]{g(cc, 6, 4.667f), g(cc, 6, 2), g(cc, 10, 2),
+                                                       g(cc, 10, 4.667f)};
+                                dl->AddPolyline(handle, 4, ic, ImDrawFlags_None, scale);
                             })) {
                             if (d.send(EditorAction::SceneSandboxDelete, index)) {
                                 clear_sandbox_override();
@@ -9202,7 +9542,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                          ImGui::ButtonBehavior(body_hit, row_id, &hovered, &held,
                                                                ImGuiButtonFlags_PressedOnClickRelease |
                                                                    ImGuiButtonFlags_PressedOnDoubleClick);
-                    const ImVec2 eye_centre(row.Min.x + 16 * scale,
+                    const ImVec2 eye_centre(row.Min.x + 14 * scale,
                                             (row.Min.y + row.Max.y) * .5f);
                     const float eye_dx = ImGui::GetIO().MousePos.x - eye_centre.x;
                     const float eye_dy = ImGui::GetIO().MousePos.y - eye_centre.y;
@@ -9250,7 +9590,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                        : placed.rig()        ? "Character"
                                                              : "Prop";
                     const float type_width = std::ceil(k::TextWidth(type, k::Role::Small));
-                    const float avail_name_w = (right_px - (row.Min.x + 30 * scale)) / scale -
+                    const float avail_name_w = (right_px - (row.Min.x + 28 * scale)) / scale -
                                                (show_acts ? 4.0f : type_width + 16.0f);
                     const std::string name =
                         sandbox_fit(placed.name[0] ? placed.name
@@ -9260,19 +9600,19 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                                             : "Prop"),
                                     std::max(24.0f, avail_name_w), k::Role::BodyMedium);
                     k::PaintText(dl, k::Role::BodyMedium, name.c_str(),
-                                 ImVec2(row.Min.x + 30 * scale, row.Min.y + 9 * scale), 16,
+                                 ImVec2(row.Min.x + 28 * scale, row.Min.y + 9 * scale), 16,
                                  t::U32(selected ? t::text_primary : t::text_muted));
                     if (!show_acts) {
                         if (tinted_vol)
                             dl->AddCircleFilled(
-                                ImVec2(row.Max.x - (type_width + 20) * scale, row.Min.y + 17 * scale),
+                                ImVec2(row.Max.x - (type_width + 18) * scale, row.Min.y + 17 * scale),
                                 3.5f * scale,
                                 t::U32(ImVec4(std::clamp(shown_placed.color[0], 0.0f, 1.0f),
                                               std::clamp(shown_placed.color[1], 0.0f, 1.0f),
                                               std::clamp(shown_placed.color[2], 0.0f, 1.0f), 1)),
                                 12);
                         k::PaintText(dl, k::Role::Small, type,
-                                     ImVec2(row.Max.x - (type_width + 10) * scale,
+                                     ImVec2(row.Max.x - (type_width + 8) * scale,
                                             row.Min.y + 10 * scale),
                                      14, t::U32(t::text_dim));
                     }
@@ -9286,7 +9626,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 ImGui::PopStyleColor(2);
                 ImGui::PopStyleVar();
             }
-            split();
+            // scene.js: the divider between the two sections in the field stroke, 20 above and below.
+            stage_split();
             } // !studio_inspector_only_
             if (!item) {
                 k::Notice("Select an object to edit it.", t::text_muted);
@@ -9320,7 +9661,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                      f::SliderOpts opt = f::SliderOpts{}) {
                     auto& n = d.scene_number(label, published);
                     float value = float(n.value);
-                    auto e = f::SliderLine(label, &value, low, high, fmt, 76, 0, opt);
+                    // scene.js slider: labelWidth 76 + 10, trackWidth 220.
+                    auto e = stage_slider(label, &value, low, high, fmt, 86, 220, opt);
                     if (opt.unclamped_entry && slot < 3)
                         value = ss::position_entry(value, n.value);
                     n.value = value;
@@ -9377,7 +9719,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                  f::SliderOpts opt = f::SliderOpts{}) {
                     auto& n = d.scene_number(label, published);
                     float value = float(n.value);
-                    auto e = f::SliderLine(label, &value, low, high, fmt, 76, 0, opt);
+                    auto e = stage_slider(label, &value, low, high, fmt, 86, 220, opt);
                     n.value = value;
                     n.active = e.active;
                     if ((e.changed || e.released) && !measuring &&
@@ -9435,7 +9777,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     item->is_light || item->plume() || item->fog_volume()
                                         ? "Drawn by Dolly and saved with the shot."
                                         : "Places the stock model in the scene.");
-                    k::VGap(15);
+                    k::VGap(20);
                 }
                 {
                     static const char* const kToolLabels[3]{"Move", "Rotate", "Scale"};
@@ -9451,7 +9793,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     const rig::Pose* aim_pose =
                         aim_poses ? aim_poses->find(item->uid) : nullptr;
                     const bool aim_held = aim_pose && aim_pose->attach.active();
-                    const float drop_w = std::ceil(k::TextWidth("Drop to ground")) + 26.0f;
+                    const float drop_w = std::ceil(k::TextWidth("Drop to ground", k::Role::BodyMedium)) + 32.0f;
                     if (k::Button("Aim from camera##sandbox-aim", -(drop_w + 8.0f), k::Btn::Primary,
                                   aim_held)) {
                         if (d.send(EditorAction::SceneSandboxAimFromCamera, selected_index,
@@ -9746,8 +10088,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         float kelvin = float(n.value);
                         f::SliderOpts opt = f::Resets(float(ss::kKelvinDefault));
                         opt.snapStep = 200.0f;
-                        const auto e = f::SliderLine(label, &kelvin, float(ss::kKelvinMin),
-                                                     float(ss::kKelvinMax), "%.0f K", 76, 0, opt);
+                        const auto e = stage_slider(label, &kelvin, float(ss::kKelvinMin),
+                                                     float(ss::kKelvinMax), "%.0f K", 86, 220, opt);
                         n.value = kelvin;
                         n.active = e.active;
                         if (e.changed)
@@ -9795,7 +10137,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         auto& n = d.number(label, double(item->softness));
                         float percent = float(std::clamp(n.value, 0.0, 1.0) * 100.0);
                         k::BeginColumns(6, std::max(40.0f, k::Avail() - 20.0f));
-                        const auto e = f::SliderLine(label, &percent, 0.f, 100.f, "%.0f %%", 76, 0);
+                        const auto e = stage_slider(label, &percent, 0.f, 100.f, "%.0f %%", 86, 220);
                         n.value = std::clamp(double(percent) / 100.0, 0.0, 1.0);
                         n.active = e.active;
                         if (e.released) {
@@ -9914,8 +10256,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             constexpr const char* label = "Outer cone###sandbox-ortho-outer";
                             auto& outer = d.scene_number(label, item->outer_cone);
                             float outer_value = float(outer.value);
-                            const auto e = f::SliderLine(label, &outer_value, 1.f, 89.5f,
-                                                         "%.1f\xC2\xB0", 76, 0, f::Resets(42.0f));
+                            const auto e = stage_slider(label, &outer_value, 1.f, 89.5f,
+                                                         "%.1f\xC2\xB0", 86, 220, f::Resets(42.0f));
                             outer.value = outer_value;
                             outer.active = e.active;
                             if ((e.changed || e.released) && !measuring &&
@@ -9941,11 +10283,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             auto& outer = d.scene_number(labels[1], item->outer_cone);
                             float inner_value = float(inner.value);
                             float outer_value = float(outer.value);
-                            auto inner_edit = f::SliderLine(labels[0], &inner_value, 0.f, 89.f,
-                                                            "%.1f\xC2\xB0", 76, 0);
+                            auto inner_edit = stage_slider(labels[0], &inner_value, 0.f, 89.f,
+                                                            "%.1f\xC2\xB0", 86, 220);
                             k::VGap(4);
-                            auto outer_edit = f::SliderLine(labels[1], &outer_value, 1.f, 89.5f,
-                                                            "%.1f\xC2\xB0", 76, 0);
+                            auto outer_edit = stage_slider(labels[1], &outer_value, 1.f, 89.5f,
+                                                            "%.1f\xC2\xB0", 86, 220);
                             inner.value = inner_value;
                             inner.active = inner_edit.active;
                             outer.value = outer_value;
@@ -10007,8 +10349,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                            axis ? shown_y : double(item->softness));
                                         float percent =
                                             float(std::clamp(n.value, 0.0, 1.0) * 100.0);
-                                        const auto e = f::SliderLine(labels[axis], &percent, 0.f,
-                                                                     100.f, "%.0f %%", 76, 0);
+                                        const auto e = stage_slider(labels[axis], &percent, 0.f,
+                                                                     100.f, "%.0f %%", 86, 220);
                                         n.value = std::clamp(double(percent) / 100.0, 0.0, 1.0);
                                         n.active = e.active;
                                         if ((e.changed || e.released) && !measuring &&
@@ -10029,8 +10371,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 float scale_value = float(n.value);
                                 f::SliderOpts opt = f::Resets(1.0f, f::Map::Log);
                                 const auto e =
-                                    f::SliderLine(label, &scale_value, ss::kLuminaireScaleMin,
-                                                  ss::kLuminaireScaleMax, "%.2f x", 76, 0, opt);
+                                    stage_slider(label, &scale_value, ss::kLuminaireScaleMin,
+                                                  ss::kLuminaireScaleMax, "%.2f x", 86, 220, opt);
                                 n.value = scale_value;
                                 n.active = e.active;
                                 if ((e.changed || e.released) && !measuring &&
@@ -10224,7 +10566,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             auto& n = d.number(rgb_labels[channel], sandbox.color[channel]);
                             float value = float(n.value);
                             const auto e =
-                                f::SliderLine(rgb_labels[channel], &value, 0.f, 1.f, "%.2f", 76, 0);
+                                stage_slider(rgb_labels[channel], &value, 0.f, 1.f, "%.2f", 86, 220);
                             n.value = value;
                             n.active = e.active;
                             if (e.changed || e.active) {
@@ -10258,8 +10600,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         constexpr const char* label = "Jet speed###sandbox-plume-jet";
                         auto& n = d.number(label, double(item->softness) * ss::kPlumeJetMax);
                         float speed = float(n.value);
-                        const auto e = f::SliderLine(label, &speed, 0.f, ss::kPlumeJetMax,
-                                                     "%.0f u/s", 76, 0, f::Resets(650.0f));
+                        const auto e = stage_slider(label, &speed, 0.f, ss::kPlumeJetMax,
+                                                     "%.0f u/s", 86, 220, f::Resets(650.0f));
                         n.value = speed;
                         n.active = e.active;
                         if (e.released) {
@@ -10284,8 +10626,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         bool omni_on = omni;
                         k::BeginColumns(8, std::max(40.0f, k::Avail() - 72.0f));
                         f::SliderOpts opt = f::Resets(63.3f, omni);
-                        const auto e = f::SliderLine(label, &cone_value, ss::kPlumeConeMin,
-                                                     ss::kPlumeConeMax, "%.1f\xC2\xB0", 76, 0, opt);
+                        const auto e = stage_slider(label, &cone_value, ss::kPlumeConeMin,
+                                                     ss::kPlumeConeMax, "%.1f\xC2\xB0", 86, 220, opt);
                         k::NextColumn();
                         const bool omni_changed =
                             k::Checkbox("Omni##sandbox-plume-omni", &omni_on) && !measuring;
@@ -10494,7 +10836,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             auto& n = d.number(rgb_labels[channel], sandbox.color[channel]);
                             float value = float(n.value);
                             const auto e =
-                                f::SliderLine(rgb_labels[channel], &value, 0.f, 1.f, "%.2f", 76, 0);
+                                stage_slider(rgb_labels[channel], &value, 0.f, 1.f, "%.2f", 86, 220);
                             n.value = value;
                             n.active = e.active;
                             if (e.changed || e.active) {
@@ -10530,13 +10872,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                     double(fog::kAspectMax)));
                         float vz = float(std::clamp(az.value, double(fog::kAspectMin),
                                                     double(fog::kAspectMax)));
-                        const auto ey = f::SliderLine("Width Y###sandbox-fog-ay", &vy,
+                        const auto ey = stage_slider("Width Y###sandbox-fog-ay", &vy,
                                                       fog::kAspectMin, fog::kAspectMax, "%.2f x",
-                                                      76, 0, f::Resets(1.0f, f::Map::Log));
+                                                      86, 220, f::Resets(1.0f, f::Map::Log));
                         k::VGap(4);
-                        const auto ez = f::SliderLine("Height Z###sandbox-fog-az", &vz,
+                        const auto ez = stage_slider("Height Z###sandbox-fog-az", &vz,
                                                       fog::kAspectMin, fog::kAspectMax, "%.2f x",
-                                                      76, 0, f::Resets(0.5f, f::Map::Log));
+                                                      86, 220, f::Resets(0.5f, f::Map::Log));
                         ay.value = vy;
                         ay.active = ey.active;
                         az.value = vz;
@@ -10561,11 +10903,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                double(item->fog_height_falloff) * 100.0);
                         float ve = float(std::clamp(edge.value, 0.0, 100.0));
                         float vh = float(std::clamp(hfade.value, 0.0, 100.0));
-                        const auto ee = f::SliderLine("Edge fade###sandbox-fog-edge", &ve, 0.f,
-                                                      100.f, "%.0f %%", 76, 0, f::Resets(35.0f));
+                        const auto ee = stage_slider("Edge fade###sandbox-fog-edge", &ve, 0.f,
+                                                      100.f, "%.0f %%", 86, 220, f::Resets(35.0f));
                         k::VGap(4);
-                        const auto eh = f::SliderLine("Height fade###sandbox-fog-height", &vh, 0.f,
-                                                      100.f, "%.0f %%", 76, 0, f::Resets(25.0f));
+                        const auto eh = stage_slider("Height fade###sandbox-fog-height", &vh, 0.f,
+                                                      100.f, "%.0f %%", 86, 220, f::Resets(25.0f));
                         edge.value = ve;
                         edge.active = ee.active;
                         hfade.value = vh;
@@ -10635,95 +10977,71 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     const rig::Pose* held_pose =
                         held_poses ? held_poses->find(item->uid) : nullptr;
                     const bool held = held_pose && held_pose->attach.active();
-                    k::Label("Model path", 84);
-                    k::VGap(4);
-                    k::BeginRow(30, 6);
-                    k::Field(item->wire_model[0] ? item->wire_model : item->model,
-                             std::max(40.0f, k::Avail() - 84.0f));
-                    // Swap...: the Library's prop grid picks the new model.
-                    if (k::Button("Swap...##sandbox-swap", 78, k::Btn::Secondary,
-                                  item->rig() || held || selected_index >= scene_count) &&
-                        !measuring) {
-                        sandbox.swap_index = selected_index;
-                        sandbox.swap_uid = item->uid;
-                        sandbox.source = 0;
-                        sandbox.page = 1;
-                    }
-                    k::ItemTooltip(item->rig()
-                                       ? "A character keeps its hero model."
-                                       : "Pick another stock model for this prop; its place, "
-                                         "angles, scale and layers stay.");
-                    k::EndRow();
-                    k::VGap(10);
-                    transform("Scale###sandbox-scale", item->scale, ss::kScaleMin,
-                              ss::kScaleMax, "%.2f", 6, f::Opts(f::Map::Log));
-                    // Props cast real-time shadows through CSceneObject type flag
-                    // 0x4000000000, so the summary reports it next to visibility.
-                    char layers_detail[80];
-                    std::snprintf(layers_detail, sizeof(layers_detail),
-                                  "%s \xC2\xB7 Shadows %s \xC2\xB7 %s",
-                                  eff_visible ? "Visible" : "Hidden",
-                                  eff_shadows ? "on" : "off",
-                                  eff_players ? "Players + World" : "World only");
-                    k::VGap(10);
-                    k::BeginRow(18, 6);
-                    disclosure_row("Transform and layers", &sandbox.transform_open,
-                                   layers_detail, true);
-                    key_diamond(d, "##sandbox-key-transform", move_key_state(item->uid),
-                                EditorAction::SceneAnimMoveKey, selected_index,
-                                sandbox.key_rects[0]);
-                    k::EndRow();
-                    if (sandbox.transform_open) {
-                        k::VGap(10);
-                        if (held)
-                            transform("Offset X###sandbox-px", item->position[0], -4096.f, 4096.f,
-                                      "%.1f", 0, f::Snaps(16));
-                        else
-                            position_slider("Position X###sandbox-px", item->position[0], 0);
-                        k::VGap(4);
-                        if (held)
-                            transform("Offset Y###sandbox-py", item->position[1], -4096.f, 4096.f,
-                                      "%.1f", 1, f::Snaps(16));
-                        else
-                            position_slider("Position Y###sandbox-py", item->position[1], 1);
-                        k::VGap(4);
-                        if (held)
-                            transform("Offset Z###sandbox-pz", item->position[2], -4096.f, 4096.f,
-                                      "%.1f", 2, f::Snaps(16));
-                        else
-                            position_slider("Position Z###sandbox-pz", item->position[2], 2);
-                        if (!held)
-                            drop_to_ground_row();
-                        k::VGap(10);
-                        transform("Pitch###sandbox-pitch", item->angles[0], -90.f, 90.f,
-                                  "%.0f\xC2\xB0", 3);
-                        k::VGap(4);
-                        transform("Yaw###sandbox-yaw", item->angles[1], -180.f, 180.f,
-                                  "%.0f\xC2\xB0", 4);
-                        k::VGap(4);
-                        transform("Roll###sandbox-roll", item->angles[2], -180.f, 180.f,
-                                  "%.0f\xC2\xB0", 5);
-                        k::VGap(10);
-                        bool shadows = eff_shadows;
-                        k::BeginRow(30, 6);
-                        if (k::Checkbox("Visible##sandbox-prop", &visible))
-                            send_flags(visible, shadows, players);
-                        k::Spring(14);
-                        key_diamond(d, "##sandbox-key-visible", move_key_state(item->uid),
-                                    EditorAction::SceneAnimMoveKey, selected_index,
-                                    sandbox.key_rects[2], 30);
+                    // scene.js modelRow: "Model" (76 + 10) beside one box (#0E0E0E, 1 px #29292D, padding
+                    // 0 5 0 13): the path cut in the middle (500 12 #A6A6A6, the whole path on hover)
+                    // and the swap button inside it (28 px, a white 16 px glyph).
+                    {
+                        const char* model_path = item->wire_model[0] ? item->wire_model : item->model;
+                        k::BeginRow(34, 10);
+                        k::Label("Model", 76);
+                        const ImRect box = k::Place(std::max(60.0f, k::Avail()), 34);
+                        auto* mdl = ImGui::GetWindowDrawList();
+                        mdl->AddRectFilled(box.Min, box.Max, t::U32(t::bg_field), 4 * scale);
+                        mdl->AddRect(ImVec2(box.Min.x + .5f * scale, box.Min.y + .5f * scale),
+                                     ImVec2(box.Max.x - .5f * scale, box.Max.y - .5f * scale),
+                                     t::U32(t::border_default), 3.5f * scale, 0, scale);
+                        const ImRect swap_r(
+                            ImVec2(box.Max.x - 33 * scale, box.Min.y + 3 * scale),
+                            ImVec2(box.Max.x - 5 * scale, box.Max.y - 3 * scale));
+                        char cut[160];
+                        k::CutPath(model_path, cut, sizeof(cut));
+                        k::PaintFit(mdl, k::Role::BodyMedium, cut,
+                                    ImVec2(box.Min.x + 13 * scale, box.Min.y + 8 * scale), 18,
+                                    t::U32(t::text_muted), swap_r.Min.x - box.Min.x - 17 * scale);
+                        const bool swap_off =
+                            item->rig() || held || selected_index >= scene_count;
+                        // Swap...: the Library's prop grid picks the new model.
+                        const ImGuiID swap_id = ImGui::GetID("Swap...##sandbox-swap");
+                        bool swap_hov = false, swap_held = false, swap_pressed = false;
+                        if (ImGui::ItemAdd(swap_r, swap_id)) {
+                            const bool inert =
+                                swap_off || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
+                            if (!inert)
+                                swap_pressed =
+                                    ImGui::ButtonBehavior(swap_r, swap_id, &swap_hov, &swap_held);
+                            else
+                                swap_hov = ImGui::IsItemHovered();
+                            if (swap_hov && !inert)
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        }
+                        {
+                            const ImU32 sc_col = t::U32(swap_off ? t::icon_disabled : t::text_primary);
+                            const ImVec2 o(std::round((swap_r.Min.x + swap_r.Max.x) * .5f - 8 * scale),
+                                           std::round((swap_r.Min.y + swap_r.Max.y) * .5f - 8 * scale));
+                            auto at = [&](float x, float y) {
+                                return ImVec2(o.x + x * scale, o.y + y * scale);
+                            };
+                            const ImVec2 top[3]{at(4.667f, 6.667f), at(14, 6.667f), at(11.333f, 4)};
+                            const ImVec2 bottom[3]{at(11.333f, 9.333f), at(2, 9.333f),
+                                                   at(4.667f, 12)};
+                            mdl->AddPolyline(top, 3, sc_col, ImDrawFlags_None, scale);
+                            mdl->AddPolyline(bottom, 3, sc_col, ImDrawFlags_None, scale);
+                        }
+                        if (swap_hov)
+                            k::ShowTooltip(item->rig()
+                                               ? "A character keeps its hero model."
+                                               : "Pick another stock model for this prop; its "
+                                                 "place, angles, scale and layers stay.");
+                        else if (ImGui::IsWindowHovered() &&
+                                 ImGui::IsMouseHoveringRect(box.Min, box.Max) && model_path[0])
+                            k::ShowTooltip(model_path);
+                        if (swap_pressed && !measuring) {
+                            sandbox.swap_index = selected_index;
+                            sandbox.swap_uid = item->uid;
+                            sandbox.source = 0;
+                            sandbox.page = 1;
+                        }
                         k::EndRow();
-                        k::VGap(10);
-                        if (k::Checkbox("Cast shadows##sandbox-prop", &shadows))
-                            send_flags(visible, shadows, players);
-                        k::ItemTooltip(
-                            "Sun and custom lights draw this prop into their shadow maps.");
-                        k::VGap(10);
-                        if (k::Checkbox("Include in Players##sandbox-prop", &players))
-                            send_flags(visible, shadows, players);
-                        k::ItemTooltip(
-                            "Off by default: custom lights and props stay in Color and World, "
-                            "never the Players layer.");
                     }
                     const bool riggable = item_is_riggable_character(*item);
                     if (!riggable) {
@@ -10743,7 +11061,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                               : kAttachSocketLabels[std::size_t(
                                                     held_pose->attach.point)]);
                         }
-                        k::VGap(10);
+                        k::VGap(15);
                         k::BeginRow(18, 6);
                         disclosure_row("Attachment", &sandbox.attach_open, attach_detail);
                         k::EndRow();
@@ -10759,6 +11077,81 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                *item, selected_index, measuring);
                         }
                     }
+                    // scene.js (Kara 12-18 "change order"): the attachment before Scale; 15 between groups.
+                    k::VGap(15);
+                    transform("Scale###sandbox-scale", item->scale, ss::kScaleMin,
+                              ss::kScaleMax, "%.2f", 6, f::Opts(f::Map::Log));
+                    // Props cast real-time shadows through CSceneObject type flag
+                    // 0x4000000000, so the summary reports it next to visibility.
+                    char layers_detail[80];
+                    std::snprintf(layers_detail, sizeof(layers_detail),
+                                  "%s \xC2\xB7 Shadows %s \xC2\xB7 %s",
+                                  eff_visible ? "Visible" : "Hidden",
+                                  eff_shadows ? "on" : "off",
+                                  eff_players ? "Players + World" : "World only");
+                    k::VGap(15);
+                    k::BeginRow(18, 6);
+                    disclosure_row("Transform and layers", &sandbox.transform_open,
+                                   layers_detail, true);
+                    key_diamond(d, "##sandbox-key-transform", move_key_state(item->uid),
+                                EditorAction::SceneAnimMoveKey, selected_index,
+                                sandbox.key_rects[0]);
+                    k::EndRow();
+                    if (sandbox.transform_open) {
+                        // scene.js: the rows 15 under the disclosure, 10 apart.
+                        k::VGap(15);
+                        if (held)
+                            transform("Offset X###sandbox-px", item->position[0], -4096.f, 4096.f,
+                                      "%.1f", 0, f::Snaps(16));
+                        else
+                            position_slider("Position X###sandbox-px", item->position[0], 0);
+                        k::VGap(10);
+                        if (held)
+                            transform("Offset Y###sandbox-py", item->position[1], -4096.f, 4096.f,
+                                      "%.1f", 1, f::Snaps(16));
+                        else
+                            position_slider("Position Y###sandbox-py", item->position[1], 1);
+                        k::VGap(10);
+                        if (held)
+                            transform("Offset Z###sandbox-pz", item->position[2], -4096.f, 4096.f,
+                                      "%.1f", 2, f::Snaps(16));
+                        else
+                            position_slider("Position Z###sandbox-pz", item->position[2], 2);
+                        if (!held)
+                            drop_to_ground_row();
+                        k::VGap(10);
+                        transform("Pitch###sandbox-pitch", item->angles[0], -90.f, 90.f,
+                                  "%.0f\xC2\xB0", 3);
+                        k::VGap(10);
+                        transform("Yaw###sandbox-yaw", item->angles[1], -180.f, 180.f,
+                                  "%.0f\xC2\xB0", 4);
+                        k::VGap(10);
+                        transform("Roll###sandbox-roll", item->angles[2], -180.f, 180.f,
+                                  "%.0f\xC2\xB0", 5);
+                        k::VGap(10);
+                        bool shadows = eff_shadows;
+                        k::BeginRow(30, 6);
+                        if (k::Checkbox("Visible##sandbox-prop", &visible))
+                            send_flags(visible, shadows, players);
+                        k::Spring(14);
+                        key_diamond(d, "##sandbox-key-visible", move_key_state(item->uid),
+                                    EditorAction::SceneAnimMoveKey, selected_index,
+                                    sandbox.key_rects[2], 30);
+                        k::EndRow();
+                        k::VGap(10);
+                        // scene.js check(..., info): the tip on the (i) 6 px after the name.
+                        if (stage_check_info("Cast shadows##sandbox-prop", &shadows,
+                                             "Sun and custom lights draw this object into their "
+                                             "shadow maps.",
+                                             false))
+                            send_flags(visible, shadows, players);
+                        k::VGap(10);
+                        if (stage_check_info("Include in players##sandbox-prop", &players,
+                                             "Off by default: custom lights and props stay in "
+                                             "Color and World, never the Players layer.",
+                                             false))
+                            send_flags(visible, shadows, players);
+                    }
                     if (riggable) {
                         // Pose: one calm summary row. Posing lives in the left
                         // Rig drawer; Open Rig switches to it.
@@ -10770,10 +11163,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             rig_pose && rig_pose->preset == rig::kPosed;
                         const char* state = posed_mode ? "Pose \xC2\xB7 Posed"
                                                        : "Pose \xC2\xB7 Bind";
-                        const float open_width = std::ceil(k::TextWidth("Open Rig")) + 26;
-                        const float rig_width = std::ceil(k::TextWidth("3-point rig")) + 26;
-                        k::VGap(10);
-                        k::BeginRow(30, 8);
+                        const float open_width = std::ceil(k::TextWidth("Open Rig")) + 32;
+                        const float rig_width = std::ceil(k::TextWidth("3-point rig")) + 32;
+                        k::VGap(15);
+                        k::BeginRow(34, 8);
                         k::Text(state, t::text_muted, k::Role::Body, 18,
                                 std::ceil(k::TextWidth(state)));
                         k::Spring(rig_width + 8 + open_width);
@@ -10831,7 +11224,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                       unsigned(mine.size()));
                     else
                         std::snprintf(con_detail, sizeof(con_detail), "Off");
-                    k::VGap(10);
+                    k::VGap(15);
                     k::BeginRow(18, 6);
                     disclosure_row("Constraints", &sandbox.constraints_open, con_detail);
                     k::EndRow();
@@ -11159,7 +11552,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 f::SliderOpts opt = f::SliderOpts{}) {
                     auto& n = d.number(label, value);
                     float fv = float(n.value);
-                    auto e = f::SliderLine(label, &fv, low, high, fmt, 74, 0, opt);
+                    // weather.js: label 64 + 10 (LW 74), track 212, the value right-aligned in the rest.
+                    auto e = stage_slider(label, &fv, low, high, fmt, 74, 212, opt);
                     n.value = fv;
                     d.finish(n, e, action);
                 };
@@ -11177,20 +11571,86 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                               w.coating * 100.0, track_cover >= 1.0 ? " \xC2\xB7 tracks" : "");
                 constexpr float kWeatherTitleGap = 15;
                 if (!studio_hide_titles_) {
-                    k::SectionTitle(
-                        "Weather",
-                        "Saved with the shot. Playback, scrubbing and export match exactly.");
-                    k::VGap(15);
+                    // weather.js: the title has no (i); the body starts 20 under it.
+                    k::SectionTitle("Weather");
+                    k::VGap(20);
                 }
                 if (!tabs) {
-                    static const char* const kWxTabs[4]{"Conditions", "Sky & fog",
-                                                        "Ground & lens", "Particles"};
+                    // weather.js .wx-tabs: every tab as wide as its name (+ 9 each side), the rest shared.
+                    static const char* const kWxTabs[4]{"Conditions", "Sky and fog",
+                                                        "Ground and lens", "Particles"};
                     d.weather_tab = std::clamp(d.weather_tab, 0, 3);
-                    k::Segmented("##wx-page-tabs", &d.weather_tab, kWxTabs, 4, 0);
+                    stage_hug_segmented("##wx-page-tabs", &d.weather_tab, kWxTabs, 4, 0, 9.0f,
+                                        false);
                     k::VGap(20);
                 }
                 if (!tabs && d.weather_tab == 3) {
-                    draw_ambient_particles("Ambient particles", false);
+                    // weather.js weather.particles: the same controls and actions as the shared
+                    // Ambient particles block (Look), in the Weather drawer's look: 20 under the
+                    // title, three equal items, 15 / 15, then Height, Intensity and Despawn 10 apart.
+                    static constexpr int kPresetIds[3]{0, 5, 7};
+                    static const char* const kPresetLabels[3]{"Confetti", "Frozen flakes",
+                                                              "Crystals"};
+                    int preset_idx = 0;
+                    for (int i = 0; i < 3; ++i)
+                        if (kPresetIds[i] == s.confetti_preset)
+                            preset_idx = i;
+                    k::SectionTitle("Ambient particles",
+                                    "Follows the rendered camera and game time.");
+                    k::VGap(20);
+                    if (k::Segmented("##particle-preset", &preset_idx, kPresetLabels, 3, 0, false,
+                                     true))
+                        d.send(EditorAction::SetParticlePreset, kPresetIds[preset_idx]);
+                    k::VGap(15);
+                    check("Enable particles", s.confetti_enabled,
+                          EditorAction::SetConfettiEnabled);
+                    if (!measuring)
+                        ambient_particles_rect_ = last_item_rect();
+                    k::VGap(15);
+                    {
+                        f::Greyed particles_off(!s.confetti_enabled);
+                        line("Height###particle-height", s.confetti_spawn_height, 100, 1500,
+                             "%.0f units", EditorAction::SetConfettiSpawnHeight);
+                        k::VGap(10);
+                        line("Intensity###particle-intensity", s.confetti_intensity, .25f, 3.f,
+                             "%.2fx", EditorAction::SetParticleIntensity,
+                             f::Resets(1, f::Map::Log));
+                        k::VGap(10);
+                        check("Despawn on ground", s.confetti_despawn_on_ground,
+                              EditorAction::SetConfettiDespawnOnGround);
+                    }
+                    if (s.stage) {
+                        // 0.9.1's Stage FX cue row (not in the prototype): kept, in the drawer's
+                        // row look (label, dim count, a hugging secondary button at the end).
+                        k::VGap(15);
+                        const auto fx = editor_stage_fx_snapshot();
+                        const unsigned cues = fx ? fx->count : 0u;
+                        char count[32];
+                        if (cues)
+                            std::snprintf(count, sizeof(count), "%u cue%s", cues,
+                                          cues == 1 ? "" : "s");
+                        else
+                            std::snprintf(count, sizeof(count), "%s", "None");
+                        const float browse_w =
+                            std::ceil(k::TextWidth("Browse FX...") + 32.0f);
+                        k::BeginRow(34, 8);
+                        k::Text("Stage FX", t::text_muted, k::Role::Body, 18);
+                        k::Text(count, t::text_dim, k::Role::Small, 18);
+                        k::Spring(browse_w);
+                        const bool fx_off = !s.ready || s.busy || !s.paused || s.playing ||
+                                            s.attach_preview || s.blender_exporting || locked;
+                        if (k::Button("Browse FX...##effects-browse-fx", browse_w,
+                                      k::Btn::Secondary, fx_off) &&
+                            !d.measuring) {
+                            anim_.fx_add_override = false;
+                            anim_.fx_add_time = -1.0;
+                            open_fx_browser();
+                        }
+                        k::ItemTooltip("Add a stock particle effect to the Anim timeline at the "
+                                       "playhead, on the selected object or in front of the "
+                                       "camera.");
+                        k::EndRow();
+                    }
                 } else {
                 const bool show_cond = tabs ? (sub == 0) : (d.weather_tab == 0);
                 const bool show_sky = tabs ? (sub == 1) : (d.weather_tab == 1);
@@ -11257,19 +11717,18 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     const int active_page = tabs ? sub : d.weather_tab;
                     if (kPage[section] != active_page)
                         return false;
-                    k::SectionTitle(label, tip, tabs ? summary : nullptr);
+                    // weather.js: the drawer's section titles carry no (i) (the Studio deck keeps it).
+                    k::SectionTitle(label, tabs ? tip : nullptr, tabs ? summary : nullptr);
                     return true;
                 };
                 if (sub == 0)
                     k::NextColumn();
                 else if (show_cond) {
-                    k::VGap(20);
-                    k::Divider();
-                    k::VGap(20);
+                    stage_split();
                 }
                 if (weather_section(0, "Wind", "Moves haze, flakes and drifts around the map.",
                                     on ? wind_detail : "Wind sim")) {
-                    k::VGap(kWeatherTitleGap);
+                    k::VGap(tabs ? kWeatherTitleGap : 20);
                     f::Greyed off(!on);
                     // Direction: no blue progress fill (weather.js:83-84) + rotating heading arrow.
                     {
@@ -11283,8 +11742,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             auto* wdl = ImGui::GetWindowDrawList();
                             const float rad = float(-w.wind_direction) * 0.01745329f;
                             const float ca = std::cos(rad), sa = std::sin(rad);
-                            const ImVec2 ac(rr.track.Max.x + 17.0f * sc,
-                                            (rr.track.Min.y + rr.track.Max.y) * 0.5f);
+                            // weather.js .wx-heading: a 12 px arrow 4 px before the value text.
+                            char dir_text[24];
+                            std::snprintf(dir_text, sizeof(dir_text), "%.0f\xC2\xB0",
+                                          w.wind_direction);
+                            const float dir_w = std::ceil(k::TextWidth(dir_text)) * sc;
+                            const ImVec2 ac(rr.value.Max.x - dir_w - 4.0f * sc - 6.0f * sc,
+                                            (rr.value.Min.y + rr.value.Max.y) * 0.5f);
                             const float r = 4.5f * sc;
                             const ImU32 acol = t::U32(on ? t::text_muted : t::icon_disabled);
                             const ImVec2 p0(ac.x - ca * r, ac.y - sa * r);
@@ -11300,24 +11764,27 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                     k::VGap(10);
                     line("Speed###wind-speed", w.wind_speed, weather::kWindSpeedMin,
-                         weather::kWindSpeedMax, "%.0f u/s", EditorAction::SetWindSpeed,
+                         weather::kWindSpeedMax, "%.0f units/s", EditorAction::SetWindSpeed,
                          f::Opts(f::Map::Log1p));
                     k::VGap(10);
                     line("Gusts###wind-gusts", w.gusts, weather::kGustsMin,
                          weather::kGustsMax, "%.2f", EditorAction::SetWindGusts,
                          f::Resets(0.6f));
                     k::VGap(10);
-                    check("Hero wakes", w.hero_wakes, EditorAction::SetWeatherHeroWakes);
-                    k::ItemTooltip("Heroes part the wind, haze and flakes around them.");
+                    {
+                        bool wakes = w.hero_wakes;
+                        if (stage_check_info("Hero wakes", &wakes,
+                                             "Heroes part the wind, haze and flakes around them.",
+                                             false))
+                            d.send(EditorAction::SetWeatherHeroWakes, wakes ? 1 : 0);
+                    }
                 }
                 if (show_cond) {
-                    k::VGap(20);
-                    k::Divider();
-                    k::VGap(20);
+                    stage_split();
                 }
                 if (weather_section(1, "Precipitation", "Snow, rain, sand and ash flakes.",
                                     on ? flakes_detail : "Flakes")) {
-                    k::VGap(kWeatherTitleGap);
+                    k::VGap(tabs ? kWeatherTitleGap : 20);
                     f::Greyed off(!on);
                     line("Size###flake-size", w.flake_size, weather::kFlakeSizeMin,
                          weather::kFlakeSizeMax, "%.2fx", EditorAction::SetFlakeSize,
@@ -11359,11 +11826,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                     if (!s.stage && on && tracks_here && track_cover >= 0.0 &&
                         track_cover < 1.0) {
-                        k::VGap(6);
-                        k::Notice("Tracks here appear once the replay is read or played.",
-                                  t::text_muted);
+                        k::VGap(10);
+                        k::Notice("Tracks here appear once the replay is read or played.");
                     }
-                    k::VGap(10);
+                    k::VGap(15);
                     {
                         f::Greyed no_surface(!surface_published);
                         line("Wetness###weather-wet-ground", surface.wet_ground,
@@ -11377,9 +11843,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     {
                         f::Greyed off(!on);
                         line("Ceiling###weather-ceiling", w.height_ceiling,
-                             weather::kHeightCeilingMin, weather::kHeightCeilingMax, "%.0f u",
+                             weather::kHeightCeilingMin, weather::kHeightCeilingMax, "%.0f units",
                              EditorAction::SetWeatherHeightCeiling, f::Opts(f::Map::Log));
-                        k::VGap(10);
+                        k::VGap(15);
                         check("Include in Effects layer", w.include_in_effects,
                               EditorAction::SetWeatherIncludeEffects);
                         k::ItemTooltip(
@@ -11406,7 +11872,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     if (show_sky) {
                         if (tabs)
                             k::BeginColumns(30);
-                        k::SectionTitle("Fog", "Fog overlay; works with or without weather.",
+                        k::SectionTitle("Fog", tabs ? "Fog overlay; works with or without weather." : nullptr,
                                         tabs ? fog_detail : nullptr);
                         k::VGap(15);
                         f::Greyed none(!atmo_published);
@@ -11425,7 +11891,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::BeginRow(34, 10);
                         k::Label("Color", 64);
                         const float scale = k::Scale();
-                        const ImRect swatch = k::Place(96, 34);
+                        char hex[16];
+                        std::snprintf(hex, sizeof(hex), "%02X%02X%02X",
+                                      int(std::lround(d.fog_edit[0] * 255.0)),
+                                      int(std::lround(d.fog_edit[1] * 255.0)),
+                                      int(std::lround(d.fog_edit[2] * 255.0)));
+                        // kit-color.js colour field: chip + hex, hugging.
+                        const ImRect swatch = k::Place(stage_colour_field_width(hex), 34);
                         ImGui::SetCursorScreenPos(swatch.Min);
                         const ImGuiID swatch_id = ImGui::GetID("##fog-color-swatch");
                         ImGui::ItemAdd(swatch, swatch_id);
@@ -11433,24 +11905,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const bool pressed = !measuring && ImGui::ButtonBehavior(
                                                                swatch, swatch_id, &hovered, &held);
                         auto* dl = ImGui::GetWindowDrawList();
-                        const ImVec4 fill(float(d.fog_edit[0]), float(d.fog_edit[1]),
-                                          float(d.fog_edit[2]), 1);
-                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(t::bg_field), 6 * scale);
-                        dl->AddRect(swatch.Min, swatch.Max,
-                                    t::U32(hovered ? t::text_muted : t::border_default),
-                                    6 * scale, 0, scale);
-                        const ImVec2 chip0(swatch.Min.x + 8 * scale, swatch.Min.y + 9 * scale);
-                        const ImVec2 chip1(chip0.x + 16 * scale, chip0.y + 16 * scale);
-                        dl->AddRectFilled(chip0, chip1, t::U32(fill), 3 * scale);
-                        dl->AddRect(chip0, chip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0, scale);
-                        char hex[16];
-                        std::snprintf(hex, sizeof(hex), "%02X%02X%02X",
-                                      int(std::lround(d.fog_edit[0] * 255.0)),
-                                      int(std::lround(d.fog_edit[1] * 255.0)),
-                                      int(std::lround(d.fog_edit[2] * 255.0)));
-                        k::PaintText(dl, k::Role::Small, hex,
-                                     ImVec2(swatch.Min.x + 30 * scale, swatch.Min.y + 9 * scale), 16,
-                                     t::U32(t::text_primary));
+                        stage_colour_field(dl, swatch,
+                                           ImVec4(float(d.fog_edit[0]), float(d.fog_edit[1]),
+                                                  float(d.fog_edit[2]), 1),
+                                           hex);
                         if (pressed && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
                             ImGui::OpenPopup("##fog-color-popup");
                         if (hovered)
@@ -11514,9 +11972,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         }
                         ImGui::PopStyleColor(2);
                         ImGui::PopStyleVar(2);
-                        const float fog_rst_w = std::ceil(k::TextWidth("Reset") + 16.0f);
+                        const float fog_rst_w =
+                            std::ceil(24.0f + k::TextWidth("Reset", k::Role::BodyMedium));
                         k::Spring(fog_rst_w);
-                        if (k::Button("Reset##fog-reset", fog_rst_w, k::Btn::Quiet,
+                        if (stage_reset_button("Reset##fog-reset",
                                       !atmo.fog_on() && !atmo.fog_clear_indoors &&
                                           atmo.fog_start == atmosphere::kFogStartDefault &&
                                           atmo.fog_end == atmosphere::kFogEndDefault &&
@@ -11536,11 +11995,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         {
                             f::Greyed fog_off(!atmo.fog_on());
                             line("Start###fog-start", atmo.fog_start, atmosphere::kFogStartMin,
-                                 atmosphere::kFogStartMax, "%.0f u", EditorAction::SetFogStart,
+                                 atmosphere::kFogStartMax, "%.0f units", EditorAction::SetFogStart,
                                  f::Resets(atmosphere::kFogStartDefault, f::Map::Log1p));
                             k::VGap(10);
                             line("End###fog-end", atmo.fog_end, atmosphere::kFogEndMin,
-                                 atmosphere::kFogEndMax, "%.0f u", EditorAction::SetFogEnd,
+                                 atmosphere::kFogEndMax, "%.0f units", EditorAction::SetFogEnd,
                                  f::Resets(atmosphere::kFogEndDefault, f::Map::Log));
                         }
                         k::VGap(10);
@@ -11549,11 +12008,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         if (tabs) {
                             k::NextColumn();
                         } else {
-                            k::VGap(20);
-                            k::Divider();
-                            k::VGap(20);
+                            stage_split();
                         }
-                        k::SectionTitle("Sky", "Swapped far sky; works with or without weather.",
+                        k::SectionTitle("Sky", tabs ? "Swapped far sky; works with or without weather." : nullptr,
                                         tabs ? sky_detail : nullptr);
                         k::VGap(15);
                         static const auto sky_labels = [] {
@@ -11608,7 +12065,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             };
                             k::BeginRow(34, 10);
                             k::Label("Tint", 64);
-                            const ImRect tint_swatch = k::Place(96, 34);
+                            char tint_hex[16];
+                            std::snprintf(tint_hex, sizeof(tint_hex), "%02X%02X%02X",
+                                          int(std::lround(d.sky_tint_edit[0] * 255.0)),
+                                          int(std::lround(d.sky_tint_edit[1] * 255.0)),
+                                          int(std::lround(d.sky_tint_edit[2] * 255.0)));
+                            const ImRect tint_swatch =
+                                k::Place(stage_colour_field_width(tint_hex), 34);
                             ImGui::SetCursorScreenPos(tint_swatch.Min);
                             const ImGuiID tint_id = ImGui::GetID("##sky-tint-swatch");
                             ImGui::ItemAdd(tint_swatch, tint_id);
@@ -11616,29 +12079,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             const bool tint_pressed =
                                 !measuring && ImGui::ButtonBehavior(tint_swatch, tint_id,
                                                                     &tint_hov, &tint_held);
-                            const ImVec4 tint_fill(float(d.sky_tint_edit[0]),
-                                                   float(d.sky_tint_edit[1]),
-                                                   float(d.sky_tint_edit[2]), 1);
-                            dl->AddRectFilled(tint_swatch.Min, tint_swatch.Max, t::U32(t::bg_field),
-                                              6 * scale);
-                            dl->AddRect(tint_swatch.Min, tint_swatch.Max,
-                                        t::U32(tint_hov ? t::text_muted : t::border_default),
-                                        6 * scale, 0, scale);
-                            const ImVec2 tchip0(tint_swatch.Min.x + 8 * scale,
-                                                tint_swatch.Min.y + 9 * scale);
-                            const ImVec2 tchip1(tchip0.x + 16 * scale, tchip0.y + 16 * scale);
-                            dl->AddRectFilled(tchip0, tchip1, t::U32(tint_fill), 3 * scale);
-                            dl->AddRect(tchip0, tchip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0,
-                                        scale);
-                            char tint_hex[16];
-                            std::snprintf(tint_hex, sizeof(tint_hex), "%02X%02X%02X",
-                                          int(std::lround(d.sky_tint_edit[0] * 255.0)),
-                                          int(std::lround(d.sky_tint_edit[1] * 255.0)),
-                                          int(std::lround(d.sky_tint_edit[2] * 255.0)));
-                            k::PaintText(dl, k::Role::Small, tint_hex,
-                                         ImVec2(tint_swatch.Min.x + 30 * scale,
-                                                tint_swatch.Min.y + 9 * scale),
-                                         16, t::U32(t::text_primary));
+                            stage_colour_field(dl, tint_swatch,
+                                               ImVec4(float(d.sky_tint_edit[0]),
+                                                      float(d.sky_tint_edit[1]),
+                                                      float(d.sky_tint_edit[2]), 1),
+                                               tint_hex);
                             if (tint_pressed && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
                                 ImGui::OpenPopup("##sky-tint-popup");
                             if (tint_hov)
@@ -11705,9 +12150,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             }
                             ImGui::PopStyleColor(2);
                             ImGui::PopStyleVar(2);
-                            const float sky_rst_w = std::ceil(k::TextWidth("Reset sky") + 16.0f);
+                            const float sky_rst_w =
+                                std::ceil(24.0f + k::TextWidth("Reset sky", k::Role::BodyMedium));
                             k::Spring(sky_rst_w);
-                            if (k::Button("Reset sky##sky-reset", sky_rst_w, k::Btn::Quiet)) {
+                            if (stage_reset_button("Reset sky##sky-reset", false)) {
                                 d.sky_tint_hold_until = -1;
                                 d.sky_tint_dirty = false;
                                 d.send(EditorAction::ResetAtmosphere, 1);
@@ -11743,7 +12189,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     d.sky_lock_dirty = false;
                                 }
                             }
-                            const float align_w = std::ceil(k::TextWidth("Align to sun") + 20.0f);
+                            const float align_w = std::ceil(k::TextWidth("Align to sun") + 32.0f);
                             k::Spring(align_w);
                             if (k::Button("Align to sun##sky-align-sun", align_w, k::Btn::Secondary,
                                           sun_idx < 0)) {
@@ -11806,9 +12252,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (sub == 2)
                     k::NextColumn();
                 else if (show_ground) {
-                    k::VGap(20);
-                    k::Divider();
-                    k::VGap(20);
+                    stage_split();
                 }
                 {
                     const char* lens_detail = lens_published && lens.enabled
@@ -11823,7 +12267,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         check("Rain on the lens", lens.enabled, EditorAction::SetLensRain);
                         k::ItemTooltip("Drops land, run down and leave trails. Under a roof no new drops "
                                        "land. Drawn on Color and World only.");
-                        k::VGap(10);
+                        k::VGap(15);
                         f::Greyed lens_off(!lens.enabled);
                         line("Amount###lens-amount", lens.look.amount, lens_rain::kRanges[0].low,
                              lens_rain::kRanges[0].high, "%.2f", EditorAction::SetLensAmount,
@@ -11836,10 +12280,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         line("Motion###lens-motion", lens.motion_reaction,
                              lens_rain::kMotionReactionRange.low, lens_rain::kMotionReactionRange.high,
                              "%.2f", EditorAction::SetLensMotionReaction, f::Resets(0));
-                        k::VGap(10);
+                        k::VGap(15);
                         k::Disclosure("Runoff and glass", &d.lens_detail);
                         if (d.lens_detail) {
-                            k::VGap(10);
+                            k::VGap(15);
                             line("Slide###lens-slide", lens.look.slide, lens_rain::kRanges[2].low,
                                  lens_rain::kRanges[2].high, "%.2f", EditorAction::SetLensSlide,
                                  f::Resets(1));

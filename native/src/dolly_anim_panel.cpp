@@ -9132,7 +9132,9 @@ void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, boo
     k::SectionTitle("Stage FX",
                     "Browse stock Deadlock particle effects. Hover a row to preview live in 3D; "
                     "click to place at the playhead (Shift+click to stack).");
-    k::VGap(15);
+    // Styled like the Live FX filter beside it (fx.js) and the Library's search row
+    // (library.js): the body 20 under the title, the parts 10 apart.
+    k::VGap(20);
 
     if (b.dir.empty())
         b.dir = px::default_dir();
@@ -9179,26 +9181,33 @@ void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, boo
                           !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
 
-    // Search (34 px, matches Live FX filter in Column 1).
-    {
-        auto* dl = ImGui::GetWindowDrawList();
-        k::InputField("##fx-drawer-search", b.query, int(sizeof(b.query)), 0.0f);
-        const ImVec2 lo = ImGui::GetItemRectMin();
-        if (!b.query[0] && !ImGui::IsItemActive())
-            k::PaintText(dl, k::Role::Body, "Search effects...",
-                         ImVec2(lo.x + 12 * sc, lo.y + 8 * sc), 18, t::U32(t::text_dim));
-    }
-    k::VGap(10);
-
-    // Category segmented control (All | Favorites | Abilities | Combat | World).
+    // One row as the Library's: [search, fills] 8 [category dropdown, hugs its value]. The seven
+    // categories (All, Favorites, Abilities, ...) do not fit a 360 px segmented control; the
+    // prototype's nearest control for a category list beside a search is the Library's filter.
     bool tab_changed = false;
     {
-        int prev_filter = b.filter;
         const char* tabs[px::kFilterCount];
         for (std::size_t i = 0; i < px::kFilterCount; ++i)
             tabs[i] = px::kFilters[i];
-        if (k::Segmented("##fx-drawer-cats", &b.filter, tabs, int(px::kFilterCount), 0.0f))
-            tab_changed = (b.filter != prev_filter);
+        const char* current = tabs[std::size_t(std::clamp(b.filter, 0, int(px::kFilterCount) - 1))];
+        // The closed dropdown: 13, value (500 12), 10, the 8 px chevron, 13.
+        const float cat_w = std::ceil(k::TextWidth(current, k::Role::BodyMedium) + 44.0f);
+        k::BeginRow(34, 8);
+        auto* dl = ImGui::GetWindowDrawList();
+        k::InputField("##fx-drawer-search", b.query, int(sizeof(b.query)),
+                      k::Avail() - cat_w - 8.0f);
+        const ImVec2 lo = ImGui::GetItemRectMin();
+        if (!b.query[0] && !ImGui::IsItemActive())
+            k::PaintText(dl, k::Role::BodyMedium, "Search effects",
+                         ImVec2(lo.x + 13 * sc, lo.y + (ImGui::GetItemRectSize().y - 18 * sc) * .5f),
+                         18, t::U32(t::text_dim));
+        const int picked = f::Combo("##fx-drawer-cats", b.filter, tabs, int(px::kFilterCount),
+                                    current, cat_w, false);
+        if (picked >= 0 && picked < int(px::kFilterCount) && picked != b.filter && !measuring) {
+            b.filter = picked;
+            tab_changed = true;
+        }
+        k::EndRow();
     }
     k::VGap(10);
 
@@ -9221,10 +9230,11 @@ void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, boo
         k::Text(right_s, t::text_dim, k::Role::Small, 16, rw);
         k::EndRow();
     }
-    k::VGap(6);
+    k::VGap(10);
 
-    // Kara 218 px dk-well (#0E0E0E + 1 px #29292D, radius 4), aligns bottom with Live FX filter.
-    constexpr float kWellH = 218.0f;
+    // Kara dk-well (#0E0E0E + 1 px #29292D, radius 4); 258 px puts its foot and the note under it
+    // level with the Live FX filter's (title 18, 20, 34, 10, 34, 10, 242 there; 34, 10, 18, 10 here).
+    constexpr float kWellH = 258.0f;
     const ImRect well = k::Place(0, kWellH);
     auto* wdl = ImGui::GetWindowDrawList();
     wdl->AddRectFilled(well.Min, well.Max, t::U32(t::bg_field), 4.0f * sc);
@@ -9393,8 +9403,8 @@ void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, boo
         ImGui::PopStyleVar(2);
     }
     k::VGap(10);
-    k::Text("Hover to preview live in 3D \xC2\xB7 Click to place at playhead.", t::text_dim,
-            k::Role::Small, 16);
+    // 265 px column (fx.js): the playhead and target are in the summary above.
+    k::Text("Hover to preview in 3D \xC2\xB7 Click to place.", t::text_dim, k::Role::Small, 16);
 }
 
 void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
