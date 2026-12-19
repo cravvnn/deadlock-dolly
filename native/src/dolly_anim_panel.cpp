@@ -8592,9 +8592,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                               screen(play_x, bar_bottom - 1.f), IM_COL32(166, 166, 166, 16),
                               radius, ImDrawFlags_RoundCornersLeft);
         if (show_loop_range && eff_loop_out > eff_loop_in) {
+            // Kara #preview .io: a neutral rgba(166,166,166,.1) band (blue
+            // stays on the ruler's range only).
             dl->AddRectFilled(screen(px_of_bar(eff_loop_in), bar_top + 1.f),
                               screen(px_of_bar(eff_loop_out), bar_bottom - 1.f),
-                              IM_COL32(47, 92, 183, 64));
+                              IM_COL32(166, 166, 166, 26));
         }
         // Crisp 1 px #D4D4D8 ticks for all Anim items (Kara #preview .bg u)
         const ImU32 tick_col = IM_COL32(212, 212, 216, 180);
