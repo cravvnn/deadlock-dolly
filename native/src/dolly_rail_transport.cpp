@@ -1416,36 +1416,10 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 tx += rw + 10.f;
             }
 
-            // Right side of #top: Resume mm:ss | X chip (or Native F9) + (i) Shortcuts button
+            // Right side of #top: Resume mm:ss | X chip + (i) Shortcuts button
             const float info_x = kRightX - 28.f;
-            const bool can_return_fast =
-                !stage && have_info && (info.flags & kLiteFlagClassicF9) &&
-                (info.flags & kLiteFlagCanReturnFast);
-            if (!can_return_fast)
-                fast_return_prompt_dismissed_ = false;
-            bool any_drawer_open = false;
-            for (const auto& m : d.open_spring)
-                any_drawer_open = any_drawer_open || m.target > 0.5f || m.value > 0.01f;
-            const bool fast_return_enabled =
-                can_return_fast && state.ready && !state.busy && !state.playing && !locked;
-            const bool show_fast_return_prompt =
-                fast_return_enabled && !fast_return_prompt_dismissed_ && !any_drawer_open;
-            const bool show_fast_return_header = can_return_fast && !show_fast_return_prompt;
-
-            if (show_fast_return_header) {
-                const ImU32 amber = IM_COL32(224, 166, 62, 255);
-                const float btn_w = 110.f;
-                const float btn_x = info_x - 10.f - btn_w;
-                dl->AddCircleFilled(screen(btn_x - 66.f, kTopY + 17.f), 3.5f * s, amber, 12);
-                k::At(btn_x - 58.f, kTopY + 10.f);
-                k::Text("Native F9", ImVec4(232 / 255.f, 184 / 255.f, 92 / 255.f, 1.f),
-                        k::Role::Small, 14);
-                k::At(btn_x, kTopY);
-                if (k::Button("Fast Stream##return-fast-header", btn_w, k::Btn::Secondary,
-                              !fast_return_enabled))
-                    d.send(EditorAction::ReturnToFastStream);
-            } else if (!stage && loop_ws_ && loop_ws_->resume() && !d.bar_resume_dismissed &&
-                       part_visible(d.bar_hidden_mask, kPartResume)) {
+            if (!stage && loop_ws_ && loop_ws_->resume() && !d.bar_resume_dismissed &&
+                part_visible(d.bar_hidden_mask, kPartResume)) {
                 char at[20], rlbl[40];
                 format_replay_mmss(double(loop_ws_->resume_tick) / rate, at, sizeof(at));
                 std::snprintf(rlbl, sizeof(rlbl), "Resume %s", at);
@@ -3513,48 +3487,6 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             d.keys_panel_offset = ImVec2();
         ImGui::End();
         ImGui::PopStyleVar();
-    }
-    if (!stage && !curve_view_ && !anim_view_ && have_info &&
-        (info.flags & kLiteFlagClassicF9) && (info.flags & kLiteFlagCanReturnFast) &&
-        state.ready && !state.busy && !state.playing && !locked && !fast_return_prompt_dismissed_) {
-        bool any_drawer_open = false;
-        for (const auto& m : d.open_spring)
-            any_drawer_open = any_drawer_open || m.target > 0.5f || m.value > 0.01f;
-        if (!any_drawer_open) {
-            const float bw = 740.f * s;
-            const float bh = 42.f * s;
-            const float bx = card_pos.x + (width - bw) * 0.5f;
-            const float by = std::max(8.f * s, card_pos.y - studio_strip_reserve_ - bh - 6.f * s);
-            ImGui::SetNextWindowPos(ImVec2(bx, by));
-            ImGui::SetNextWindowSize(ImVec2(bw, bh));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2());
-            ImGui::Begin("##fast-return-prompt", nullptr, flags);
-            ImGui::SetWindowFontScale(s / rail_font_dpi_);
-            const auto bo = ImGui::GetWindowPos();
-            auto* bdl = ImGui::GetWindowDrawList();
-            bdl->AddRectFilled(bo, ImVec2(bo.x + bw, bo.y + bh), t::U32(t::bg_surface), 6 * s);
-            bdl->AddRect(ImVec2(bo.x + .5f * s, bo.y + .5f * s),
-                         ImVec2(bo.x + bw - .5f * s, bo.y + bh - .5f * s),
-                         IM_COL32(216, 154, 60, 140), 6 * s, 0, s);
-            k::BeginRegion(bo, 740.f);
-            bdl->AddCircleFilled(ImVec2(bo.x + 18.f * s, bo.y + bh * 0.5f), 3.8f * s,
-                                 IM_COL32(224, 166, 62, 255), 12);
-            k::At(30, 13);
-            k::Text("Left Native F9  \xC2\xB7  Switch back to Fast Stream so shots don't reload?",
-                    t::text_primary, k::Role::Body, 16);
-            k::At(478, 6);
-            if (k::Button("Return to Fast Stream##return-fast-prompt", 186, k::Btn::Primary)) {
-                fast_return_prompt_dismissed_ = true;
-                d.send(EditorAction::ReturnToFastStream);
-            }
-            k::At(670, 6);
-            if (k::Button("Stay##stay-classic-f9", 56, k::Btn::Secondary)) {
-                fast_return_prompt_dismissed_ = true;
-            }
-            k::EndRegion();
-            ImGui::End();
-            ImGui::PopStyleVar();
-        }
     }
 }
 }

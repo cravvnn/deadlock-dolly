@@ -706,6 +706,7 @@ class DebugViewControllerTests(unittest.TestCase):
         with patch.object(self.c, "_require_unlocker"), \
              patch.object(self.c, "stop"), \
              patch("dolly.controller.launcher._validate_demo", return_value=Path("C:/replays/test.dem")), \
+             patch.object(self.c, "_start_fast_replay", return_value=Path("C:/replays/stub.dem")), \
              patch.object(self.c, "_capture_game_build"), \
              patch.object(self.c, "_remember_replay_header"):
             self.c.load_replay()
@@ -954,7 +955,7 @@ class DebugViewInGameWireTests(unittest.TestCase):
         # The Scene sandbox, the Anim timeline, the filmmaker and cinematography
         # packs, Stage FX, prop attachment, camera cuts and the Stage settings appended
         # 149..198; the last action moved.
-        self.assertIn("kEditorActionLast) == 257", header)
+        self.assertIn("kEditorActionLast) == 256", header)
         self.assertIn("kEditorDebugViewOffset = 2 * 1024 * 1024 + 60032;", header)
         self.assertEqual(editor_wire.DEBUG_VIEW_OFFSET, 2 * 1024 * 1024 + 60032)
         self.assertIn(f"kEditorDebugViewCount = {len(DEBUG_VIEW_OPTIONS)};", header)

@@ -17,13 +17,13 @@ OWN_HEALTH_HUD = "citadel_hud_hide_own_health"
 
 
 class GameUiHandoffMixin:
-    def toggle_game_ui(self, enabled=None, *, _preserve_participant=False, _stream_handoff=True):
-        """Hand camera/mouse ownership to the game's replay UI, or return.
+    def toggle_game_ui(self, enabled=None, *, _preserve_participant=False, _allow_during_recording=False):
+        """Hand camera/mouse ownership to Deadlock's match/hero HUD, or return.
 
-        Opening it while the Fast Replay Stream plays first reopens the real replay
-        classically at the current tick (``handoff_to_native_f9``): Deadlock's F9 timeline
-        only works on a real demo. ``_stream_handoff=False`` keeps the stream for internal
-        handoffs (Game Follow, a failed camera arm) that never show the timeline to edit.
+        Stays directly on the live Fast Replay Stream with zero reload: Deadlock's
+        match HUD (clickable top hero portraits, abilities, minimap, follow camera)
+        is shown via ``citadel_hud_visible 1; hud_free_cursor 1`` while Valve's
+        classic bottom replay scrubber stays hidden (``citadel_hide_replay_hud 1``).
         """
         with self._op_lock:
             enabled = not self._game_ui_visible if enabled is None else enabled
@@ -33,15 +33,15 @@ class GameUiHandoffMixin:
                 # Refuse unverified return before changing camera/input owner,
                 # hiding the console or taking new HUD restoration snapshots.
                 self._require_probe()
-            elif _stream_handoff and callable(getattr(self, "_recorder_active", None)) and self._recorder_active():
+            elif (not _allow_during_recording
+                  and callable(getattr(self, "_recorder_active", None))
+                  and self._recorder_active()):
                 if self._stage_map:
                     raise RuntimeError("Finish recording before playing the hero.")
-                if callable(getattr(self, "_fast_active", None)) and self._fast_active():
-                    raise RuntimeError("Finish recording before opening Native F9.")
                 raise RuntimeError("Finish recording before opening the game UI.")
             self._require_demo(require_tick=False)
             # Deadlock has no registered `demoui` command in the reviewed build.
-            # These readable cvars control the replay HUD and its real cursor;
+            # These readable cvars control the hero HUD and its real cursor;
             # explicit values also survive manual UI changes and delayed events.
             self._remember_game_ui_settings()
             bridge = self._native_bridge()
@@ -52,19 +52,6 @@ class GameUiHandoffMixin:
                 configure(owner="game_ui")
             if self._console_open:
                 self.toggle_console(enabled=False)
-                if callable(configure):
-                    configure(owner="game_ui")
-            handoff_warning = None
-            if (enabled and _stream_handoff and not self._stage_map
-                    and callable(getattr(self, "_fast_active", None)) and self._fast_active()):
-                # The stream's stub has a synthetic length; its F9 timeline bricks the
-                # replay. Hand off to the real .dem at this tick, then open F9 normally.
-                handoff = self.handoff_to_native_f9()
-                if isinstance(handoff, dict):
-                    handoff_warning = handoff.get("seek_warning")
-                # The reload's Stop restored the journal and reopened Dolly's panel:
-                # snapshot the originals again and keep game input for F9.
-                self._remember_game_ui_settings()
                 if callable(configure):
                     configure(owner="game_ui")
             if enabled and self._stage_map:
@@ -86,10 +73,13 @@ class GameUiHandoffMixin:
                     self._restore_spectator_hero()
                 except (RuntimeError, ValueError, OSError) as exc:
                     # A stock HUD context that cannot be verified must not block
-                    # the replay-UI return; keep the saved hero pending instead.
+                    # the hero-HUD return; keep the saved hero pending instead.
                     LOG.warning("Saved spectator hero handoff remains pending: %s", exc)
                     hero_pending = True
-                values = {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 0, "hud_free_cursor": 1}
+                # Keep Valve's classic bottom replay scrubber hidden on Fast Replay:
+                # all 12 top hero portraits, match HUD, and spectator follow work
+                # directly on the live stream without reloading the .dem.
+                values = {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 1, "hud_free_cursor": 1}
                 if OWN_HEALTH_HUD in self._game_ui_restore:
                     values[OWN_HEALTH_HUD] = self._game_ui_restore[OWN_HEALTH_HUD]
                 if hero_pending:
@@ -102,11 +92,8 @@ class GameUiHandoffMixin:
                 self._request("; ".join(name + " " + numeric(value) for name, value in values.items()))
                 self._verify_game_ui_values(values)
                 self._game_ui_visible = True
-                if handoff_warning:
-                    self._message(handoff_warning)
-                else:
-                    self._message("Deadlock owns the camera and replay UI. Select a hero, then return to Dolly editing."
-                                  + (" Health panel restoration awaits a valid hero view." if health_pending else ""))
+                self._message("Deadlock owns the camera and hero HUD. Select a hero, then return to Dolly editing."
+                              + (" Health panel restoration awaits a valid hero view." if health_pending else ""))
                 return self.status()
             camera_live = (bridge is not None and bridge.status().get("state") == "armed")
             editor_status = getattr(bridge, "editor_status", None)
@@ -424,6 +411,12 @@ class GameUiHandoffMixin:
                 # playback and export are not dead-ended by a cosmetic panel.
                 LOG.warning("Saved spectator hero handoff remains pending: %s", exc)
             requested = dict(self._game_ui_restore)
+            if (not self._stage_map
+                    and callable(getattr(self, "_fast_active", None))
+                    and self._fast_active()
+                    and "citadel_hide_replay_hud" in requested):
+                # Never re-expose Valve's classic bottom scrubber on a live stream.
+                requested["citadel_hide_replay_hud"] = 1
             values, health_pending = self._safe_health_hud_values(requested, keep_hud=True)
             values, deferred = self._require_own_health_hud(values, keep_hud=True)
             health_pending = health_pending or deferred

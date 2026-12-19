@@ -322,7 +322,7 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
                     publish=pub,
                 )
         self.assertGreaterEqual(len(app.bridge.calls), 4)
-        self.assertEqual(editor_wire.LAST_ACTION, 257)
+        self.assertEqual(editor_wire.LAST_ACTION, 256)
 
     def test_shader_curve_named_pin_and_single_key_ops(self):
         from dolly import editor_dispatch, wave2_wire
@@ -536,49 +536,26 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
                 self.assertEqual(hits[0].description, "Triple kill")
                 self.assertEqual(hits[0].hero, "Haze")
 
-    def test_in_game_return_to_fast_stream_wire_and_dispatch(self):
+    def test_fast_replay_only_lite_flags_and_no_return_prompt(self):
         from dolly import lite_mode
 
         proj = path_mod.Project()
         proj.start_tick = 32581
         proj.tick_rate = 64.0
-        raw = lite_mode.pack_replay_info(
-            2, proj, 7, 0, 146926, classic_f9=True, can_return_fast=True
-        )
+        raw = lite_mode.pack_replay_info(2, proj, 7, 0, 146926)
         self.assertEqual(len(raw), 312)
         unpacked = lite_mode.REPLAY_INFO.unpack(raw)
         flags = unpacked[6]
-        self.assertTrue(flags & lite_mode.LITE_FLAG_CLASSIC_F9)
-        self.assertTrue(flags & lite_mode.LITE_FLAG_CAN_RETURN_FAST)
+        self.assertEqual(flags, lite_mode.LITE_FLAG_START_TICK | lite_mode.LITE_FLAG_TOTAL_TICKS)
+        self.assertFalse(hasattr(lite_mode, "LITE_FLAG_CLASSIC_F9"))
+        self.assertFalse(hasattr(lite_mode, "LITE_FLAG_CAN_RETURN_FAST"))
 
-        # Dispatching return_to_fast_stream invokes controller.return_to_fast_stream cleanly.
-        called = []
-
-        class _Ctrl:
-            def return_to_fast_stream(self):
-                called.append(True)
-                return {"active": True}
-
-        app = _StubApp(proj)
-        app.busy = False
-        app.controller = _Ctrl()
-        app._submit = lambda _label, fn, *_a, **_kw: fn()
-        editor_dispatch.dispatch(
-            app,
-            {"action": "return_to_fast_stream", "value": 0.0},
-            app.bridge,
-            publish=lambda: None,
-        )
-        self.assertEqual(called, [True])
-
-        # Verify Option C mutually exclusive prompt + header fallback + Camera -> Fly swap exist in C++.
         repo_root = Path(__file__).resolve().parents[1]
         transport_src = (repo_root / "native" / "src" / "dolly_rail_transport.cpp").read_text(encoding="utf-8")
         drawers_src = (repo_root / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
-        self.assertIn("ReturnToFastStream", transport_src)
-        self.assertIn("fast_return_prompt_dismissed_", transport_src)
-        self.assertIn("show_fast_return_header", transport_src)
-        self.assertIn("ReturnToFastStream", drawers_src)
+        self.assertNotIn("ReturnToFastStream", transport_src)
+        self.assertNotIn("fast_return_prompt_dismissed_", transport_src)
+        self.assertNotIn("ReturnToFastStream", drawers_src)
 
 
 if __name__ == "__main__":

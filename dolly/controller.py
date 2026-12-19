@@ -408,8 +408,6 @@ class StartupAcknowledgementRequired(PreloadUnavailableError):
 class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFlightMixin, GameUiHandoffMixin):
     def __init__(self, log_callback=None):
         self._log_callback = log_callback
-        # Fast Replay Engine (beta): the GUI sets the switch; the session runs per opened replay.
-        self.fast_replay_enabled = True
         self._fast = None
         self._session = None
         self._native_active = False
@@ -1169,8 +1167,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._native_handoff_details = {}
             self._demo = path
             self._stage_map = stage
-            self._classic_f9_handoff = False
-            self._fast_handoff = None
             self._stage_restore = {}
             self._stage_particles_hidden_at = None
             self._protocol = protocol
@@ -1822,8 +1818,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise
 
     def _finish_replay_startup(self, bridge, initial_frame, cancel_event):
-        # Only this automatic startup attaches the Fast Replay Engine's stream.
-        self.load_replay(fast=bridge is not None)
+        if bridge is None:
+            raise RuntimeError("Fast Replay requires the native camera bridge.")
+        self.load_replay()
         self._message("Unlocker confirmed. Loading the selected replay…", startup_stage="loading_replay")
 
         def selected_replay():
@@ -1831,14 +1828,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 info = self._require_demo()
             except (RuntimeError, ValueError):
                 return None
-            if bridge is not None:
-                current = bridge.status()
-                if current.get("state") in ("fault", "unsupported"):
-                    raise RuntimeError("Native camera failed while loading: " + str(current.get("message")))
-                if self._demo is None or not self._same_replay(current.get("demo_name")):
-                    return None
-                if int(current.get("frame_count", 0)) <= initial_frame:
-                    return None
+            current = bridge.status()
+            if current.get("state") in ("fault", "unsupported"):
+                raise RuntimeError("Native camera failed while loading: " + str(current.get("message")))
+            if self._demo is None or not self._same_replay(current.get("demo_name")):
+                return None
+            if int(current.get("frame_count", 0)) <= initial_frame:
+                return None
             return info
 
         def loaded():
@@ -1853,10 +1849,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                cancel_event, timeout=45)
 
         loaded()
-        if self._fast is not None and not self._attach_fast_replay(cancel_event):
-            # The stream could not take over the stub: open the replay itself instead.
-            self.load_replay()
-            loaded()
+        self._attach_fast_replay(cancel_event)
         self._wait_replay_camera(bridge, cancel_event)
         self._request("demo_pause")
         self._message("Replay loaded and paused. Checking camera controls…", startup_stage="checking_camera")
@@ -1865,18 +1858,14 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if self._classic_map_no_snow:
             self._apply_seasonal_snow_disabled(best_effort=True)
         self._message("Opening the paused camera editor…", startup_stage="entering_editor")
-        if bridge is not None:
-            # -console preserves access but can leave the console
-            # visible at startup. Close it explicitly before enabling
-            # native flight, so its text box cannot share movement keys.
-            self.toggle_console(False)
-            self.enter_native_flight(cancelled=cancel_event.is_set if cancel_event is not None else None)
-        else:
-            self.begin_paused_camera(cancelled=cancel_event.is_set if cancel_event is not None else None)
+        # -console preserves access but can leave the console
+        # visible at startup. Close it explicitly before enabling
+        # native flight, so its text box cannot share movement keys.
+        self.toggle_console(False)
+        self.enter_native_flight(cancelled=cancel_event.is_set if cancel_event is not None else None)
         self._message("Replay ready. Move the camera and capture your first view. F7 opens the console.",
                       startup_stage="editing_ready")
-        if bridge is not None:
-            self._record_native_renderer()
+        self._record_native_renderer()
         return self.status()
 
     def _record_native_renderer(self):
@@ -2002,7 +1991,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._game_build = build
             self._startup_evidence["game_build"] = build
 
-    def load_replay(self, *, fast=False):
+    def load_replay(self):
         with self._op_lock:
             if self._stage_map:
                 raise RuntimeError("A live stage session cannot load a replay. Close this stage and open Replay mode instead.")
@@ -2020,15 +2009,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     LOG.debug("Could not pause Fast Replay Stream before close", exc_info=True)
             # A replay switch ends the previous stream before the next one names the same ring.
             self._close_fast_replay()
-            # A new load leaves any Native F9 handoff session; the stream is used again
-            # whenever this load asks for it.
-            self._classic_f9_handoff = False
-            self._fast_handoff = None
             path = launcher._validate_demo(self._demo)
             if path is None:
                 raise RuntimeError("No replay was selected for this launch.")
-            # The replay workspace (loop region, bookmarks, resume tick) opens for
-            # both engines; reopening the same replay keeps it.
             self.open_demo_workspace(path)
             self._capture_game_build()
             self._remember_replay_header(path)
@@ -2047,13 +2030,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     )
                 except Exception:  # noqa: BLE001 - best-effort undo before playdemo
                     LOG.warning("Could not undo debug view before loading replay", exc_info=True)
-            # Fast Replay Engine: play the stream's stub (in dolly_stream_cache, never in
-            # replays/); the real replay stays the session's identity.
-            stub = self._start_fast_replay(path) if fast else None
-            # Source commands use forward slashes; _validate_demo rejects quotes,
-            # separators and line breaks before this trusted quoted argument
-            # (FastReplay.start applies the same rule to the stub path).
-            command = 'playdemo "' + (stub or path).as_posix() + '"'
+            # Fast Replay Engine: every replay plays through its stream stub (in
+            # dolly_stream_cache, never in replays/); the real replay stays the
+            # session's identity.
+            stub = self._start_fast_replay(path)
+            # Source commands use forward slashes; _validate_demo and FastReplay.start
+            # reject quotes, separators and line breaks before this trusted quoted argument.
+            command = 'playdemo "' + stub.as_posix() + '"'
             self._invalidate_probe()
             self._replay_requested = True
             self._startup_evidence["replay_requested"] = str(path)
@@ -2068,6 +2051,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._message("Replay load requested. Wait until it is visible in the game, then Check camera support.", startup_stage="loading_replay", tick=None, total_ticks=None)
                 return {"requested": str(path), "confirmed_loaded": False}
             except Exception as exc:
+                self._close_fast_replay()
                 self._message("Replay load request failed: " + str(exc), startup_stage="failed")
                 raise
 
@@ -2600,11 +2584,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 monitor.sample_selection_context()
                 if _participant is not None:
                     self._check_participant_follow(_participant)
-                    self.toggle_game_ui(True, _preserve_participant=True, _stream_handoff=False)
+                    self.toggle_game_ui(True, _preserve_participant=True)
                     self._stop_event.clear()  # The owned handoff stopped its old writer.
                     self._check_participant_follow(_participant)
                 else:
-                    self.toggle_game_ui(True, _stream_handoff=False)  # Restores any old rig before releasing the pose writer.
+                    self.toggle_game_ui(True)  # Restores any old rig before releasing the pose writer.
                     self._stop_event.clear()  # The owned handoff stopped its old writer.
                     self._check_paused_cancelled()
                 handed_to_game_ui = True
@@ -2746,9 +2730,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 monitor.close()
 
     def _return_replay_ui_after_failed_follow(self):
-        """Best-effort: show the replay UI that the selection hid, or say it is hidden."""
+        """Best-effort: show the hero HUD that the selection hid, or say it is hidden."""
         try:
-            values = {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 0, "hud_free_cursor": 1}
+            values = {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 1, "hud_free_cursor": 1}
             values, _ = self._safe_health_hud_values(values, keep_hud=True)
             values, _ = self._require_own_health_hud(values, keep_hud=True)
             self._request("; ".join(name + " " + numeric(value) for name, value in values.items()))
@@ -3102,6 +3086,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 return self._stage_probe()
             self.stop()
             self._require_unlocker()
+            if self._fast is not None and not self._fast.attached:
+                self._attach_fast_replay()
             self._request("version", allow_error=True)
             info = self._require_demo(require_tick=False)
             names = ["spec_goto", "spec_pos", "cl_citadel_forceangles", "demo_info", "demo_pause", "demo_resume", "demo_gototick", "demo_timescale", ASPECT_CVAR,
@@ -3488,13 +3474,19 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._game_ui_restore.setdefault(OWN_HEALTH_HUD, self._playback_restore.pop(OWN_HEALTH_HUD))
             if not self._playback_restore:
                 return None
-            values, pending = self._safe_health_hud_values(self._playback_restore)
+            requested = dict(self._playback_restore)
+            if (not self._stage_map
+                    and callable(getattr(self, "_fast_active", None))
+                    and self._fast_active()
+                    and "citadel_hide_replay_hud" in requested):
+                requested["citadel_hide_replay_hud"] = 1.0
+            values, pending = self._safe_health_hud_values(requested)
             values, deferred = self._require_own_health_hud(values)
             pending = pending or deferred
             if pending:
                 # Main HUD visibility also schedules the collapsed ability
                 # children. Keep its reveal in the outer camera transaction.
-                for name, value in self._playback_restore.items():
+                for name, value in requested.items():
                     if values.get(name) != value:
                         self._game_ui_restore.setdefault(name, value)
             self._request("; ".join(name + " " + numeric(value)
@@ -4417,7 +4409,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 # ownership so engine spectator movement is not disguised as
                 # a frozen Dolly view. Keep the original setup error visible.
                 try:
-                    self.toggle_game_ui(enabled=True, _stream_handoff=False)
+                    self.toggle_game_ui(enabled=True, _allow_during_recording=True)
                 except (RuntimeError, ValueError, OSError):
                     LOG.exception("Could not restore replay UI after camera setup failed")
                 raise
@@ -5058,7 +5050,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 return
             raise RuntimeError('Replay HUD restoration belongs to a different session.')
         self._require_connection()
-        values, _ = self._safe_health_hud_values(self._replay_hud_restore)
+        requested = dict(self._replay_hud_restore)
+        if (not self._stage_map
+                and callable(getattr(self, "_fast_active", None))
+                and self._fast_active()
+                and "citadel_hide_replay_hud" in requested):
+            requested["citadel_hide_replay_hud"] = 1
+        values, _ = self._safe_health_hud_values(requested)
         self._require_own_health_hud(values)
         self._request('; '.join(name + ' ' + numeric(value) for name, value in values.items()))
         self._verify_game_ui_values(values)
@@ -5078,7 +5076,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         elif self._session is not self._replay_hud_session:
             raise RuntimeError('Replay HUD settings belong to a different session.')
         try:
-            values = dict(zip(names[:3], (1, 0, 0) if self._show_replay_hud else (0, 1, 0)))
+            values = dict(zip(names[:3], (1, 1, 0) if self._show_replay_hud else (0, 1, 0)))
             if OWN_HEALTH_HUD in self._replay_hud_restore:
                 values[OWN_HEALTH_HUD] = (self._game_ui_restore.get(
                     OWN_HEALTH_HUD, self._replay_hud_restore[OWN_HEALTH_HUD])
@@ -7193,8 +7191,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         except Exception:  # noqa: BLE001 - a workspace save never blocks a disconnect
             LOG.warning("Replay workspace could not be closed", exc_info=True)
         self._close_fast_replay()
-        self._classic_f9_handoff = False
-        self._fast_handoff = None
         bridge = self._native_bridge()
         close_media = getattr(bridge, "_close_media", None)
         if callable(close_media):
@@ -7294,8 +7290,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._thread = None
             self._release_replay_camera()
             self._close_fast_replay()
-            self._classic_f9_handoff = False
-            self._fast_handoff = None
             if self._follow_monitor is not None:
                 try:
                     self._follow_monitor.close()
@@ -7800,8 +7794,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     journal.clear()
             self._game_hero_restore = None
             self._participant_follow = None
-            self._classic_f9_handoff = False
-            self._fast_handoff = None
             try:
                 self._request("demo_stop", timeout=4.0, allow_error=True)
                 self._request("disconnect", timeout=6.0, allow_error=True)

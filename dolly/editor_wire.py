@@ -618,12 +618,9 @@ WAVE2_ACTIONS = (
     "scene_pose_library_v2",
 )
 EXTRA_ACTIONS += WAVE2_ACTIONS
-# Return from classic Native F9 mode back to the Fast Replay Stream (strictly after 256).
-FAST_STREAM_ACTIONS = ("return_to_fast_stream",)
-EXTRA_ACTIONS += FAST_STREAM_ACTIONS
 # The last native action id (dolly_editor.hpp kEditorActionLast);
 # tests check ``(editor_actions.ACTION_ORDER + EXTRA_ACTIONS)[LAST_ACTION]``.
-LAST_ACTION = 257
+LAST_ACTION = 256
 # EditorConfig.flags: bit 0 invert Y, bits 8..10 the motion-blur samples code,
 # bits 11..12 the shutter angle code (dolly.shutter; dolly_editor.hpp
 # kEditorConfigShutterSamplesShift / kEditorConfigShutterAngleShift).

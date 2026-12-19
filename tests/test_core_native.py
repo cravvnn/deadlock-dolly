@@ -648,7 +648,7 @@ class NativeWorkflows(unittest.TestCase):
                 self.assertIsNone(case.controller._paused_pose)
                 self.assertFalse(case.controller._native_active)
                 self.assertFalse(case.controller._native_manual)
-                restore.assert_called_once_with(enabled=True, _stream_handoff=False)
+                restore.assert_called_once_with(enabled=True, _allow_during_recording=True)
 
     def _live_replay(self):
         # The replay-memory monitor lets a real (non-frozen) Play prepare.

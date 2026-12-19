@@ -195,7 +195,7 @@ class FollowHud(unittest.TestCase):
         c._native_bridge = lambda: bridge
 
         def toggle_game_ui(enabled=None, **kwargs):
-            console.request("citadel_hud_visible 1; citadel_hide_replay_hud 0; hud_free_cursor 1")
+            console.request("citadel_hud_visible 1; citadel_hide_replay_hud 1; hud_free_cursor 1")
             c._game_ui_visible = True
         c.toggle_game_ui = toggle_game_ui
         if reveal_fails:
@@ -232,7 +232,7 @@ class FollowHud(unittest.TestCase):
         self.assertFalse(c._follow_active)
         self.assertTrue(c._game_ui_visible)
         self.assertEqual({name: console.values[name] for name in HUD},
-                         {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 0, "hud_free_cursor": 1})
+                         {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 1, "hud_free_cursor": 1})
 
     def test_failed_follow_selection_reports_a_hidden_replay_ui(self):
         c, console = self.select(reveal_fails=True)

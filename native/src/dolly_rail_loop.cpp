@@ -500,9 +500,6 @@ void OverlayPanel::draw_replay_loop_pills(const EditorSnapshot& state, const Rep
             k::ItemTooltip("Paused while a shot plays or records.");
         else if (!p.complete())
             chord_tip(ReplayKey::LoopToggle, "Set In ([) and Out (]) first, then loop the region");
-        else if (!ws->seamless())
-            k::ItemTooltip("Classic replay: the loop restarts within about a quarter second of "
-                           "Out. Turn on the Fast Replay Engine for a seamless loop.");
         else
             chord_tip(ReplayKey::LoopToggle, "Loop the replay between In and Out");
     }

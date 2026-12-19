@@ -739,7 +739,6 @@ class DollyApp:
         self.allow_mod_overrides = tk.BooleanVar(value=self.app_settings.allow_mod_overrides)
         self.skip_game_mods = tk.BooleanVar(value=self.app_settings.skip_game_mods)
         self.classic_map_no_snow = tk.BooleanVar(value=self.app_settings.classic_map_no_snow)
-        self.controller.fast_replay_enabled = True
         self._fast_replay_panel = None
         # Stub demos a crashed session left in game/citadel/dolly_stream_cache.
         clean = getattr(self.controller, "clean_fast_replay_cache", None)
@@ -2650,9 +2649,7 @@ class DollyApp:
             remove_marker=lambda tick: self._submit("Removing replay bookmark",
                                                     lambda: controller.remove_demo_marker(int(tick))),
             save_notes=lambda text: self._submit("Saving replay notes",
-                                                 lambda: controller.set_demo_notes(text)),
-            return_to_fast_stream=lambda: self._submit("Returning to Fast Stream",
-                                                       controller.return_to_fast_stream))
+                                                 lambda: controller.set_demo_notes(text)))
         self._fast_replay_panel = FastReplayPanel(self.root, actions, on_error=self._error)
         self._fast_replay_panel.refresh(controller.fast_replay_status())
 
@@ -4801,7 +4798,6 @@ class DollyApp:
             protocol = "vconsole" if self.protocol.get() == "VConsole" else "netcon"
             native = self.camera_driver.get() == "Native (experimental)"
             mod_options = self._mod_launch_options()
-            self.controller.fast_replay_enabled = True
             self._disable_external_input()
             self.attach_fields = None
             def start():
@@ -6491,22 +6487,6 @@ class DollyApp:
             return 100
         return 250
 
-    def _classic_loop_poll(self):
-        """The classic replay loop (no Fast Replay Engine): seek back to In
-        once the observed tick passes Out (``DemoWorkspaceMixin``)."""
-        controller = self.controller
-        step = getattr(controller, "classic_loop_step", None)
-        if not callable(step):
-            return
-        try:
-            jump = step(time.monotonic(), busy=bool(self.busy),
-                        attach_preview=bool(getattr(self, "preview_attach", False)))
-        except Exception:  # noqa: BLE001 - a missed loop poll waits for the next one
-            LOG.debug("Classic loop poll failed", exc_info=True)
-            return
-        if jump:
-            self._submit("Looping replay", controller.classic_loop_jump)
-
     def _adopt_demo_fx_filter(self):
         """An untitled, clean, keyless shot with the default FX filter adopts the
         open replay's remembered filter (no dirty mark, no Undo step)."""
@@ -6591,8 +6571,6 @@ class DollyApp:
             status = self.controller.status()
             self._handle_game_exit(status)
             self.playing = bool(status.get("playing"))
-            if status.get("connected") and not self.busy:
-                self._classic_loop_poll()
             self._adopt_demo_fx_filter()
             self._sync_export_loop_range()
             was_connected = bool(getattr(self, "_poll_connected", False))

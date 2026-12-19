@@ -104,8 +104,8 @@ KNOWN_MANIFEST_CRASH_HINT = (
 
 KNOWN_OOM_CRASH_HINT = (
     "Deadlock ran out of memory (E_OUTOFMEMORY / out of RAM or VRAM) right before crashing. "
-    "Close heavy background apps, switch back to Fast Stream so Preview does not reload the "
-    "replay, or enable 'Skip game mods (vanilla assets)' if custom skins are installed.")
+    "Close heavy background apps or enable 'Skip game mods (vanilla assets)' if custom skins "
+    "are installed.")
 
 _OOM_LOG_MARKERS = (
     "E_OUTOFMEMORY",

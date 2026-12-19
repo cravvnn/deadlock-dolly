@@ -1,18 +1,11 @@
-"""Regression tests for F9 / server-reload hardening across Replay, Fast Stream, and Stage."""
+"""Regression tests for F9 / server-reload hardening across Fast Replay Stream and Stage."""
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from dolly.controller import (
-    Controller,
-    DRAW_PARTICLES_CVAR,
-    EXPOSURE_LOCK_CVARS,
-    EXPOSURE_PIN_CVAR,
-    NO_POP_IN_CVARS,
-)
+from dolly.controller import Controller
 from dolly.path import Project
 from test_fast_replay import ControllerFixture
 
@@ -24,105 +17,39 @@ class F9AndServerReloadHardeningTests(ControllerFixture, unittest.TestCase):
         self.server = self.load_and_attach()
         c._seek_tick(9000)
         c._probe_result = {"capabilities": {"spec_goto": True, "cl_citadel_forceangles": True}}
-        self.waits = []
-        self.seeks = []
-        self.flights = []
-        test = self
 
-        def wait(_self, _check, label, *_args, **_kwargs):
-            test.waits.append((label, _self._loop_hold))
-            return {"tick": 5}
-
-        def seek(_self, tick):
-            test.seeks.append((int(tick), _self._fast_active(), _self._loop_hold))
-            return {"tick": int(tick)}
-
-        def on_request(command):
-            if command == "demo_pause":
-                for server in self.servers:
-                    server.calls.append(("engine_paused",))
-
-        c._console.on_request = on_request
-        patcher = patch.multiple(
-            Controller,
-            _startup_wait=wait,
-            _wait_replay_camera=lambda *a, **k: None,
-            _handoff_seek=seek,
-            _require_demo=lambda self, require_tick=True: {
-                "name": "143834373.dem", "tick": 9000, "paused": True,
-            },
-            enter_native_flight=lambda self, *a, **k: test.flights.append(k.get("owner", "flight")),
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def _enable_all_session_look_settings(self):
+    def test_f9_stays_on_fast_stream_without_reloading_or_dropping_look_cvars(self):
         c = self.controller
-        c._near_opacity_restore = {"r_citadel_near_fade": 0}
-        no_pop_key = next(iter(NO_POP_IN_CVARS))
-        c._no_pop_in_restore = {no_pop_key: 0}
-        c._classic_map_no_snow = True
-        ae_key = next(iter(EXPOSURE_LOCK_CVARS))
-        c._ae_lock_restore = {ae_key: 0}
-        c._exposure_pin_restore = {EXPOSURE_PIN_CVAR: 0.0}
-        c._exposure_pin_value = 1.25
-        c._particles_hidden_restore = {DRAW_PARTICLES_CVAR: 1}
-        c._healthbars_hidden = True
-        c._healthbar_restore = {"citadel_hud_healthbar_show": 1}
-        c._glow_disabled = True
-        return no_pop_key, ae_key
+        sent_before = list(c._console.sent)
+        cvar_values = {"citadel_hud_visible": 0, "citadel_hide_replay_hud": 1, "hud_free_cursor": 0}
 
-    def test_handoff_and_return_reassert_all_session_look_cvars(self):
-        c = self.controller
-        no_pop_key, ae_key = self._enable_all_session_look_settings()
-        writes, snow_calls, glow_calls = [], [], []
+        def fake_request(command, **_kw):
+            parts = []
+            for piece in command.split(";"):
+                tokens = piece.strip().split()
+                if not tokens:
+                    continue
+                if len(tokens) == 2:
+                    cvar_values[tokens[0]] = int(float(tokens[1]))
+                if tokens[0] in cvar_values:
+                    parts.append(f"{tokens[0]} = {cvar_values[tokens[0]]}")
+            return "\n".join(parts)
 
-        with patch.object(Controller, "_write_look_values", lambda self, vals: writes.append(dict(vals))), \
-                patch.object(Controller, "_apply_seasonal_snow_disabled",
-                             lambda self, **kw: snow_calls.append(kw)), \
-                patch.object(Controller, "_apply_citadel_glow", lambda self: glow_calls.append(True)):
-            c.handoff_to_native_f9()
-            self.assertEqual(len(snow_calls), 1)
-            self.assertEqual(len(glow_calls), 1)
-            merged = {}
-            for w in writes:
-                merged.update(w)
-            self.assertEqual(merged["r_citadel_near_fade"], 1)
-            self.assertEqual(merged[no_pop_key], NO_POP_IN_CVARS[no_pop_key])
-            self.assertEqual(merged[ae_key], EXPOSURE_LOCK_CVARS[ae_key])
-            self.assertEqual(merged[EXPOSURE_PIN_CVAR], 1.25)
-            self.assertEqual(merged[DRAW_PARTICLES_CVAR], 0)
-            self.assertEqual(merged["citadel_hud_healthbar_show"], 0)
-
-            writes.clear()
-            snow_calls.clear()
-            glow_calls.clear()
-            c.return_to_fast_stream()
-            self.assertTrue(c._fast_active())
-            self.assertEqual(len(snow_calls), 1)
-            self.assertEqual(len(glow_calls), 1)
-            merged_back = {}
-            for w in writes:
-                merged_back.update(w)
-            self.assertEqual(merged_back["r_citadel_near_fade"], 1)
-            self.assertEqual(merged_back[EXPOSURE_PIN_CVAR], 1.25)
-            self.assertEqual(merged_back[DRAW_PARTICLES_CVAR], 0)
-
-    def test_loop_stays_suspended_across_full_f9_handoff_and_fast_stream_return(self):
-        c = self.controller
-        c.handoff_to_native_f9()
-        self.assertTrue(self.waits)
-        self.assertTrue(all(hold > 0 for _, hold in self.waits), self.waits)
-        self.assertTrue(all(hold > 0 for _, _, hold in self.seeks), self.seeks)
-        self.assertEqual(c._loop_hold, 0)
-
-        self.waits.clear()
-        self.seeks.clear()
-        c.return_to_fast_stream()
-        self.assertTrue(self.waits)
-        self.assertTrue(all(hold > 0 for _, hold in self.waits), self.waits)
-        self.assertTrue(all(hold > 0 for _, _, hold in self.seeks), self.seeks)
-        self.assertEqual(c._loop_hold, 0)
+        with patch.object(Controller, "_request", lambda self, cmd, **kw: fake_request(cmd, **kw)), \
+                patch.object(Controller, "_own_health_hud_value", lambda self: None), \
+                patch.object(Controller, "_halt", lambda self, **kw: None), \
+                patch.object(Controller, "_restore_spectator_view", lambda self: None), \
+                patch.object(Controller, "_restore_spectator_hero", lambda self: None):
+            c.toggle_game_ui(True)
+        self.assertTrue(c._fast_active())
+        self.assertEqual(c._console.sent, sent_before)
+        self.assertEqual(cvar_values, {
+            "citadel_hud_visible": 1,
+            "citadel_hide_replay_hud": 1,
+            "hud_free_cursor": 1,
+        })
+        self.assertFalse(hasattr(c, "handoff_to_native_f9"))
+        self.assertFalse(hasattr(c, "return_to_fast_stream"))
 
     def test_load_replay_pauses_active_fast_stream_before_closing(self):
         c = self.controller
@@ -134,72 +61,17 @@ class F9AndServerReloadHardeningTests(ControllerFixture, unittest.TestCase):
         close_idx = next(i for i, call in enumerate(self.server.calls) if call == ("close",))
         self.assertLess(pause_idx, close_idx)
 
-    def test_return_to_fast_stream_failure_closes_unattached_helper_and_keeps_classic_f9(self):
-        c = self.controller
-        c.handoff_to_native_f9()
-        self.assertTrue(c._classic_f9_handoff)
-        prior_handoff = dict(c._fast_handoff)
-
-        def fail_wait(_self, _check, label, *_args, **_kwargs):
-            if "replay stream" in label:
-                raise RuntimeError("stub load timed out")
-            return {"tick": 5}
-
-        with patch.object(Controller, "_startup_wait", fail_wait):
-            with self.assertRaisesRegex(RuntimeError, "stub load timed out"):
-                c.return_to_fast_stream()
-
-        # The failed helper was closed (never leaked) and classic F9 state remains recoverable.
-        self.assertIsNone(c._fast)
-        self.assertIn(("close",), self.servers[-1].calls)
-        self.assertTrue(c._classic_f9_handoff)
-        self.assertEqual(c._fast_handoff, prior_handoff)
-        self.assertTrue(c.fast_replay_status()["can_return"])
-        self.assertEqual(c._loop_hold, 0)
-
-    def test_return_to_fast_stream_preserves_panel_owner_when_invoked_from_panel(self):
-        c = self.controller
-        c.handoff_to_native_f9()
-        self.flights.clear()
-        c._session.native.editor_status = lambda: {"input_mode": "panel"}
-        c.return_to_fast_stream()
-        self.assertEqual(self.flights, ["panel"])
-
-    def test_handoff_preserves_followed_participant_hero_for_native_f9(self):
-        c = self.controller
-        c._participant_follow = {
-            "session": c._session,
-            "demo": c._demo,
-            "identifier": 7,
-        }
-        c._session.native.editor_roster = lambda: {
-            "available": True,
-            "players": [
-                {"player_id": 7, "entity_index": 12, "handle": 99,
-                 "model_path": "models/heroes_staging/atlas/atlas.vmdl"},
-            ],
-        }
-        c.handoff_to_native_f9()
-        self.assertEqual(
-            c._game_hero_restore,
-            (c._session, c._demo, "models/heroes_staging/atlas/atlas.vmdl"),
-        )
-
-    def test_toggle_game_ui_blocks_while_recording_in_all_modes_except_internal_recovery(self):
+    def test_toggle_game_ui_blocks_while_recording_except_internal_recovery(self):
         c = self.controller
         with patch.object(Controller, "_recorder_active", lambda self: True):
-            # Fast Stream
-            with self.assertRaisesRegex(RuntimeError, "Finish recording before opening Native F9"):
-                c.toggle_game_ui(True)
-            # Classic Replay
-            c._close_fast_replay()
+            # Fast Stream Replay
             with self.assertRaisesRegex(RuntimeError, "Finish recording before opening the game UI"):
                 c.toggle_game_ui(True)
             # Stage mode
             c._stage_map = "dl_midtown"
             with self.assertRaisesRegex(RuntimeError, "Finish recording before playing the hero"):
                 c.toggle_game_ui(True)
-            # Internal error-recovery handoff (_stream_handoff=False) is NOT blocked.
+            # Internal error-recovery handoff (_allow_during_recording=True) is NOT blocked.
             c._stage_map = None
 
             class _Reached(Exception):
@@ -208,7 +80,7 @@ class F9AndServerReloadHardeningTests(ControllerFixture, unittest.TestCase):
             with patch.object(Controller, "_remember_game_ui_settings", lambda self: None), \
                     patch.object(Controller, "_halt", lambda self, **kw: (_ for _ in ()).throw(_Reached())):
                 with self.assertRaises(_Reached):
-                    c.toggle_game_ui(True, _stream_handoff=False)
+                    c.toggle_game_ui(True, _allow_during_recording=True)
 
     def test_play_pov_on_fast_stream_syncs_speed_and_lockstep_export(self):
         c = self.controller
@@ -267,8 +139,6 @@ class F9AndServerReloadHardeningTests(ControllerFixture, unittest.TestCase):
         c._playback_restore = {"host_timescale": 1}
         c._restore = {"fov_desired": 90}
         c._game_hero_restore = ("sess", Path("a.dem"), "hero.vmdl")
-        c._classic_f9_handoff = True
-        c._fast_handoff = {"tick": 100}
 
         class _FakeFast:
             def pause(self):
@@ -304,8 +174,6 @@ class F9AndServerReloadHardeningTests(ControllerFixture, unittest.TestCase):
         self.assertEqual(c._playback_restore, {})
         self.assertEqual(c._restore, {})
         self.assertIsNone(c._game_hero_restore)
-        self.assertFalse(c._classic_f9_handoff)
-        self.assertIsNone(c._fast_handoff)
         self.assertIn("apply_no_snow", calls)
         self.assertIn("apply_glow", calls)
         self.assertIn(("write_look", {"citadel_hud_healthbar_show": 0}), calls)

@@ -1650,9 +1650,6 @@ private:
     // The tool strip is docked on the dock's top edge: the dock keeps this
     // many screen px above it free while it is dragged.
     float studio_strip_reserve_ = 0;
-    // Option C: one-shot in-game prompt when returning from Native F9 to Dolly editing;
-    // clicking Stay dismisses it and falls back to the compact timeline header pill.
-    bool fast_return_prompt_dismissed_ = false;
     // Studio windows as drawn (screen px; empty when hidden): 0 + Library,
     // 1 Scene Outliner, 2 inspector, 3 tool strip, 4 upward drawer, 5 palette.
     ImVec4 studio_rects_[6]{};

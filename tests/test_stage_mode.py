@@ -374,7 +374,7 @@ class StageControllerTests(unittest.TestCase):
     def test_pause_map_events_action_is_stage_only(self):
         from dolly import editor_dispatch
         self.assertEqual(editor_wire.STAGE_SETTING_ACTIONS, ("set_stage_map_events",))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-61], "set_stage_map_events")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-60], "set_stage_map_events")
         header = (Path(__file__).resolve().parents[1] / "native" / "include"
                   / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SetStageMapEvents) == 197", header)
@@ -836,7 +836,7 @@ class StagePlayableHeroTests(unittest.TestCase):
 
     def test_replay_game_ui_return_is_unchanged(self):
         source = Path(stage_mode.__file__).with_name("game_ui_handoff.py").read_text(encoding="utf-8")
-        self.assertIn('values = {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 0, "hud_free_cursor": 1}',
+        self.assertIn('values = {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 1, "hud_free_cursor": 1}',
                       source)
         self.assertIn("if enabled and self._stage_map:", source)
 

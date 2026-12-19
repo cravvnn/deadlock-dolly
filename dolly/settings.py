@@ -60,9 +60,6 @@ class AppSettings:
     # Temporary seasonal winter snow bypass + optional pre-winter map mount.
     # Persisted in library.json beside skip_game_mods for easy removal later.
     classic_map_no_snow: bool = False
-    # Live replay stream engine: enabled by default with automatic classic fallback.
-    # Persisted in library.json beside skip_game_mods for settings.json compatibility.
-    fast_replay_engine: bool = True
     # Desktop interface scale preference ("auto" or "0.85".."2.0").
     # Persisted in library.json beside skip_game_mods for settings.json compatibility.
     ui_scale: str = "auto"
@@ -88,8 +85,6 @@ class AppSettings:
             raise ValueError("skip_game_mods must be a boolean.")
         if type(self.classic_map_no_snow) is not bool:
             raise ValueError("classic_map_no_snow must be a boolean.")
-        if type(self.fast_replay_engine) is not bool:
-            raise ValueError("fast_replay_engine must be a boolean.")
         from .ui.scale import UI_SCALE_IDS
         if self.ui_scale not in UI_SCALE_IDS:
             raise ValueError("ui_scale must be 'auto' or a supported display scale factor.")
@@ -223,8 +218,6 @@ def _library_values(raw: dict) -> dict:
         values["skip_game_mods"] = raw["skip_game_mods"]
     if type(raw.get("classic_map_no_snow")) is bool:
         values["classic_map_no_snow"] = raw["classic_map_no_snow"]
-    if type(raw.get("fast_replay_engine")) is bool:
-        values["fast_replay_engine"] = raw["fast_replay_engine"]
     from .ui.scale import UI_SCALE_IDS
     if raw.get("ui_scale") in UI_SCALE_IDS:
         values["ui_scale"] = raw["ui_scale"]
@@ -436,20 +429,6 @@ def save_classic_map_no_snow(enabled: bool, path: str | os.PathLike[str] | None 
     if type(enabled) is not bool:
         raise ValueError("classic_map_no_snow must be a boolean.")
     _save_library_state({"classic_map_no_snow": enabled}, path)
-
-
-def load_fast_replay_engine(path: str | os.PathLike[str] | None = None) -> bool:
-    """Saved replay stream engine choice; on by default when missing or invalid."""
-    target = Path(path) if path is not None else library_state_path()
-    value = _read_library_state(target).get("fast_replay_engine")
-    return value if type(value) is bool else True
-
-
-def save_fast_replay_engine(enabled: bool, path: str | os.PathLike[str] | None = None) -> None:
-    """Atomically save the Fast Replay Engine choice beside the settings file."""
-    if type(enabled) is not bool:
-        raise ValueError("fast_replay_engine must be a boolean.")
-    _save_library_state({"fast_replay_engine": enabled}, path)
 
 
 def load_ui_scale(path: str | os.PathLike[str] | None = None) -> str:
@@ -697,13 +676,12 @@ def _with_library_prefs(settings: AppSettings, target: Path) -> AppSettings:
     """Overlay the preferences kept in library.json beside ``target``."""
     library = target.parent / "library.json"
     skip = load_skip_game_mods(library)
-    fast = load_fast_replay_engine(library)
     classic = load_classic_map_no_snow(library)
     scale_pref = load_ui_scale(library)
-    if (skip == settings.skip_game_mods and fast == settings.fast_replay_engine
+    if (skip == settings.skip_game_mods
             and classic == settings.classic_map_no_snow and scale_pref == settings.ui_scale):
         return settings
-    return replace(settings, skip_game_mods=skip, fast_replay_engine=fast,
+    return replace(settings, skip_game_mods=skip,
                    classic_map_no_snow=classic, ui_scale=scale_pref)
 
 
@@ -802,8 +780,6 @@ def save_settings(
         library = target.parent / "library.json"
         if load_skip_game_mods(library) != settings.skip_game_mods:
             save_skip_game_mods(settings.skip_game_mods, library)
-        if load_fast_replay_engine(library) != settings.fast_replay_engine:
-            save_fast_replay_engine(settings.fast_replay_engine, library)
         if load_classic_map_no_snow(library) != settings.classic_map_no_snow:
             save_classic_map_no_snow(settings.classic_map_no_snow, library)
         if load_ui_scale(library) != settings.ui_scale:

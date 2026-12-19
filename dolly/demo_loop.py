@@ -1,10 +1,8 @@
 """Controller side of the replay loop region and the per-demo workspace (B-12).
 
 ``DemoWorkspaceMixin`` is mixed into ``Controller``. It owns the open replay's
-``demo_workspace.DemoWorkspace`` for both replay engines, saves every user
-gesture at once, and routes the effective loop to whichever engine is live:
-the Fast Replay Engine's seamless server loop, or, on a classic replay, a
-seek back to In driven from the desktop poll (``classic_loop_step``).
+``demo_workspace.DemoWorkspace``, saves every user gesture at once, and drives
+the Fast Replay Engine's seamless server loop.
 
 A loop is never active while a shot plays, records or exports: ``play()``
 holds it for the whole take (``_loop_suspended`` / ``_hold_loop_for_play``),
@@ -23,41 +21,12 @@ from . import demo_workspace
 
 LOG = logging.getLogger("dolly")
 
-# The classic loop never queues a second jump while the first seek settles.
-CLASSIC_COOLDOWN = 1.0
-# An observed tick further than this from the previous one (or behind it) is a
-# seek, not playback: the loop re-arms from where it landed.
-JUMP_TOLERANCE = 256
 # A Resume offer expires after this much wall time.
 RESUME_OFFER_SECONDS = 30.0
 # Player POV and bone-camera takes are bounded like their own duration field.
 POV_MIN_SECONDS = 0.1
 POV_MAX_SECONDS = 120.0
 STAGE_REFUSAL = "A live stage has no replay to loop."
-CLASSIC_LOOP_TOOLTIP = ("Classic replay: the loop restarts within about a quarter second of Out. "
-                        "Turn on the Fast Replay Engine for a seamless loop.")
-
-
-def classic_loop_decision(*, tick, in_tick, out_tick, enabled, armed, paused, busy, playing_shot,
-                          recording, attach_preview, now, last_jump, prev_tick=None):
-    """``(action, armed)`` for one observed classic replay tick.
-
-    ``action`` is ``"jump"`` (seek back to In) or ``"idle"``. ``armed`` is
-    re-evaluated as ``tick < out_tick`` whenever the tick is not the monotonic
-    continuation of ``prev_tick`` (any seek), so a seek past Out plays on.
-    """
-    if tick is None or in_tick is None or out_tick is None:
-        return "idle", armed
-    tick = int(tick)
-    if armed is None or prev_tick is None or tick < prev_tick or tick > prev_tick + JUMP_TOLERANCE:
-        armed = tick < out_tick
-    if not enabled or not armed or tick < out_tick:
-        return "idle", armed
-    if paused or busy or playing_shot or recording or attach_preview:
-        return "idle", armed
-    if now - last_jump < CLASSIC_COOLDOWN:
-        return "idle", armed
-    return "jump", armed
 
 
 def format_duration(seconds: float) -> str:
@@ -112,13 +81,9 @@ class DemoWorkspaceMixin:
     _ws_save_failed = False
     _loop_hold = 0
     _play_loop_held = False
-    _loop_last_jump = 0.0
     _resume_offer = None
     _resume_offer_at = 0.0
     _export_loop_range = False
-    _classic_loop_armed = None
-    _classic_prev_tick = None
-    _classic_jump_resume = False
 
     # Compatibility: the pre-B-12 attribute name ------------------------------------
 
@@ -144,8 +109,7 @@ class DemoWorkspaceMixin:
         return self._ws_state == "newer" or not self._ws_key
 
     def open_demo_workspace(self, demo, *, sha256=""):
-        """Open ``demo``'s workspace (both engines). Re-opening the same replay
-        (an F9 handoff, a stream attach) keeps the workspace in memory."""
+        """Open ``demo``'s workspace. Re-opening the same replay keeps it in memory."""
         if getattr(self, "_stage_map", None) or not demo:
             return
         path = Path(demo)
@@ -183,8 +147,6 @@ class DemoWorkspaceMixin:
     def _reset_loop_session(self):
         self._export_loop_range = False
         self._resume_offer = None
-        self._classic_loop_armed = None
-        self._classic_prev_tick = None
         self._ws_save_failed = False
 
     def _current_replay_tick(self):
@@ -312,7 +274,6 @@ class DemoWorkspaceMixin:
         return int(tick)
 
     def _after_loop_change(self, message=None):
-        self._classic_loop_armed = None
         self._apply_loop()
         if message:
             self._ws_message(message)
@@ -433,67 +394,6 @@ class DemoWorkspaceMixin:
         self._play_loop_held = False
         self._loop_hold = max(0, self._loop_hold - 1)
         self._apply_loop_quietly()
-
-    # Classic fallback --------------------------------------------------------------
-
-    def classic_loop_step(self, now, status=None, *, busy=False, attach_preview=False):
-        """One desktop poll on a classic replay; True when a jump back to In
-        should be submitted (``classic_loop_jump``)."""
-        in_t, out_t, complete = self._clamped_loop()
-        if getattr(self, "_stage_map", None) or self._ws is None or not complete:
-            return False
-        if not self._ws.loop_enabled or getattr(self, "_demo", None) is None:
-            return False
-        fast_active = getattr(self, "_fast_active", None)
-        if callable(fast_active) and fast_active():
-            return False
-        if status is None:
-            bridge_getter = getattr(self, "_native_bridge", None)
-            bridge = bridge_getter() if callable(bridge_getter) else None
-            if bridge is None:
-                return False
-            try:
-                status = bridge.status() or {}
-            except Exception:  # noqa: BLE001 - a missed poll just waits for the next
-                return False
-        tick = status.get("tick")
-        if tick is None:
-            return False
-        playing_shot = bool(getattr(self, "_thread", None) is not None
-                            and getattr(self._thread, "is_alive", lambda: False)())
-        recorder = getattr(self, "_recorder_active", None)
-        recording = bool(callable(recorder) and recorder()) or bool(getattr(self, "_recording_pending", False))
-        action, armed = classic_loop_decision(
-            tick=int(tick), prev_tick=self._classic_prev_tick, in_tick=in_t,
-            out_tick=out_t, enabled=self._loop_hold == 0, armed=self._classic_loop_armed,
-            paused=bool(status.get("paused")), busy=busy, playing_shot=playing_shot,
-            recording=recording, attach_preview=attach_preview, now=now,
-            last_jump=self._loop_last_jump)
-        self._classic_loop_armed = armed
-        self._classic_prev_tick = int(tick)
-        if action != "jump":
-            return False
-        self._loop_last_jump = now
-        self._classic_jump_resume = not bool(status.get("paused"))
-        return True
-
-    def classic_loop_jump(self):
-        """Seek the classic replay back to In (and keep it playing)."""
-        with self._op_lock:
-            ws = self._ws
-            in_t, _out_t, complete = self._clamped_loop()
-            fast_active = getattr(self, "_fast_active", None)
-            if (ws is None or not complete or not ws.loop_enabled or self._loop_hold != 0
-                    or getattr(self, "_stage_map", None)
-                    or (callable(fast_active) and fast_active())):
-                return None
-            resume = self._classic_jump_resume
-            result = self.seek_replay_tick(int(in_t))
-            if resume:
-                self._request("demo_resume")
-            self._classic_loop_armed = True
-            self._classic_prev_tick = int(in_t)
-            return result
 
     # Bookmarks, notes, shots, filters ---------------------------------------------
 

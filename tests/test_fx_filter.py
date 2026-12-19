@@ -325,8 +325,8 @@ class ActionTests(unittest.TestCase):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
         # B-12's loop actions follow at 233..241, the speed curve at 242 and
         # motion blur at 243..244.
-        self.assertEqual(editor_wire.LAST_ACTION, 257)
-        self.assertEqual(len(names), 258)
+        self.assertEqual(editor_wire.LAST_ACTION, 256)
+        self.assertEqual(len(names), 257)
         self.assertEqual(tuple(names[229:233]), tuple(editor_wire.FX_FILTER_ACTIONS))
         self.assertEqual(tuple(editor_wire.FX_FILTER_ACTIONS),
                          ("set_fx_hidden", "set_fx_solo", "set_fx_hide_all", "reset_fx_filter"))

@@ -6647,35 +6647,21 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::SectionTitle("Free camera",
                             "Set movement speed. Mouse wheel adjusts framing while flying.");
             k::VGap(15);
-            EditorLiteReplayInfo fly_info{};
-            const bool fly_can_return =
-                !s.stage && editor_lite_replay_info(fly_info) &&
-                (fly_info.flags & kLiteFlagClassicF9) &&
-                (fly_info.flags & kLiteFlagCanReturnFast);
             {
                 const auto f9_key = binding(EditorAction::GameUI, "F9");
                 const float f9_w = std::max(34.0f, std::ceil(k::TextWidth(f9_key.c_str(), k::Role::Chip) + 14.0f));
-                int mode_idx = (s.owner == EditorOwner::GameUI || fly_can_return) ? 1 : 0;
+                int mode_idx = (s.owner == EditorOwner::GameUI) ? 1 : 0;
                 const char* mode_labels[2]{"Fly camera", s.stage ? "Play hero" : "Heroes UI"};
                 k::BeginRow(34, 8);
                 if (k::Segmented("##cam-mode", &mode_idx, mode_labels, 2, -(f9_w + 8.0f),
                                  s.busy || locked)) {
-                    if (mode_idx == 0) {
-                        if (fly_can_return)
-                            d.send(EditorAction::ReturnToFastStream);
-                        else
-                            d.send(EditorAction::Flight);
-                    } else {
+                    if (mode_idx == 0)
+                        d.send(EditorAction::Flight);
+                    else
                         d.send(EditorAction::GameUI, 1);
-                    }
                 }
                 k::ShortcutChip(f9_key.c_str(), f9_w);
                 k::EndRow();
-            }
-            if (fly_can_return) {
-                k::VGap(10);
-                button("Return to Fast Stream", EditorAction::ReturnToFastStream, 0, 0,
-                       s.busy || s.playing || locked, k::Btn::Secondary);
             }
             k::VGap(15);
             scalar("Movement speed", s.speed, 1, 2500, "%.0f", EditorAction::SetSpeed, true,

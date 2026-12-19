@@ -4145,8 +4145,8 @@ def _native_operation(app, label, function, bridge, *, complete=None):
             # Preserve F7/ordinary game input recovery after a failed transition.
             try:
                 state = bridge.editor_status()
-                # Native F9 suspends input optimistically before the worker
-                # runs. A failed opening must not be mistaken for confirmed
+                # F9 suspends input optimistically before the worker runs.
+                # A failed opening must not be mistaken for confirmed
                 # game-UI ownership; keep Dolly's retry controls available.
                 confirmed_ui = app.controller.status().get("game_ui_visible", False)
                 unprobed_disabled = (state.get("input_mode") == "disabled"
@@ -4225,7 +4225,6 @@ _COLLAB_LOCAL_ACTIONS = frozenset({
     "scene_sandbox_prewarm", "scene_sandbox_toggle_favorite", "scene_sandbox_focus_camera",
     "scene_anim_fx_favorite", "scene_anim_audio", "scene_open_face_capture",
     "object_picker_open", "object_picker_cancel", "object_select",
-    "return_to_fast_stream",
 }) | frozenset(DEMO_WORKSPACE_ACTIONS)  # the replay loop and bookmarks are local
 # Ops of a mixed action that only change this user's view: the timeline's
 # playhead (1) and Auto-Key (3); selecting a camera (0). Its duration (0) and
@@ -5779,8 +5778,6 @@ def _dispatch(app, event, bridge, *, publish):
         _native_operation(app, "Toggling game console", lambda: app.controller.toggle_console(enabled=bool(event["value"])), bridge)
     elif action == "game_ui":
         _native_operation(app, "Switching replay UI", lambda: app.controller.toggle_game_ui(enabled=bool(event["value"])), bridge)
-    elif action == "return_to_fast_stream":
-        _native_operation(app, "Returning to Fast Stream", app.controller.return_to_fast_stream, bridge)
     elif action == "flight":
         # A failed target lookup must not remain cached across an explicit retry
         # (for example after returning from the game UI or seeking).

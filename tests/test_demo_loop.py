@@ -1,9 +1,7 @@
-"""B-12 loop region controller logic: the classic fallback decision, engine
-routing and holds, range export windows, the resume offer and the FX filter
-hooks."""
+"""B-12 loop region controller logic: seamless server loop routing and holds,
+range export windows, the resume offer and the FX filter hooks."""
 from __future__ import annotations
 
-import itertools
 from pathlib import Path
 import tempfile
 import threading
@@ -14,7 +12,7 @@ from unittest.mock import patch
 from dolly import demo_loop, demo_workspace as dw
 from dolly import fast_replay as fr
 from dolly.controller import Controller
-from dolly.demo_loop import DemoWorkspaceMixin, classic_loop_decision, range_export_window
+from dolly.demo_loop import DemoWorkspaceMixin, range_export_window
 from dolly.fx_filter import FX_FILTER_DEFAULT
 
 
@@ -82,38 +80,6 @@ class Sandbox(unittest.TestCase):
         return ctrl
 
 
-class ClassicDecisionTests(unittest.TestCase):
-    BASE = dict(in_tick=1000, out_tick=2000, enabled=True, armed=True, paused=False, busy=False,
-                playing_shot=False, recording=False, attach_preview=False, now=10.0, last_jump=0.0)
-
-    def decide(self, tick, prev_tick=None, **changes):
-        return classic_loop_decision(tick=tick, prev_tick=prev_tick, **dict(self.BASE, **changes))
-
-    def test_jumps_only_past_out_when_everything_allows_it(self):
-        self.assertEqual(self.decide(2001, 1995), ("jump", True))
-        self.assertEqual(self.decide(1999, 1995), ("idle", True))
-        for flag in ("paused", "busy", "playing_shot", "recording", "attach_preview"):
-            with self.subTest(flag=flag):
-                self.assertEqual(self.decide(2001, 1995, **{flag: True})[0], "idle")
-        self.assertEqual(self.decide(2001, 1995, enabled=False)[0], "idle")
-        self.assertEqual(self.decide(2001, 1995, last_jump=9.5)[0], "idle")   # cooldown
-
-    def test_truth_table_never_jumps_unless_all_conditions_hold(self):
-        flags = ("paused", "busy", "playing_shot", "recording", "attach_preview")
-        for values in itertools.product((False, True), repeat=len(flags)):
-            action, _ = self.decide(2005, 2000, **dict(zip(flags, values)))
-            self.assertEqual(action, "jump" if not any(values) else "idle")
-
-    def test_a_seek_past_out_disarms_and_a_seek_before_it_rearms(self):
-        action, armed = self.decide(5000, 1500)          # seek far past Out
-        self.assertEqual((action, armed), ("idle", False))
-        action, armed = self.decide(5010, 5000, armed=armed)   # plays on
-        self.assertEqual((action, armed), ("idle", False))
-        action, armed = self.decide(1200, 5010, armed=armed)   # seek back inside
-        self.assertTrue(armed)
-        self.assertEqual(self.decide(2003, 1990, armed=armed)[0], "jump")
-
-
 class MixinTests(Sandbox):
     def test_mutations_send_the_effective_loop(self):
         fast = FakeFast()
@@ -151,7 +117,7 @@ class MixinTests(Sandbox):
                 raise RuntimeError("take failed")
         self.assertEqual(fast.loop, (True, 1000, 2000))
 
-    def test_classic_sessions_keep_loop_and_markers(self):
+    def test_workspace_keeps_loop_and_markers_before_attach(self):
         ctrl = self.ctrl()
         ctrl.set_loop_range(1000, 2000)
         ctrl.set_demo_marker(1500, "Fight", 4)
@@ -161,17 +127,6 @@ class MixinTests(Sandbox):
         self.assertEqual([m["label"] for m in status["markers"]], ["Fight", "Mark 1"])
         self.assertEqual(dw.load(self.demo).workspace.markers[0].color, 4)
 
-    def test_classic_step_jumps_and_resumes(self):
-        ctrl = self.ctrl()
-        ctrl.set_loop_range(1000, 2000)
-        self.assertFalse(ctrl.classic_loop_step(10.0, {"tick": 1990, "paused": False}))
-        self.assertTrue(ctrl.classic_loop_step(10.1, {"tick": 2004, "paused": False}))
-        ctrl.classic_loop_jump()
-        self.assertEqual((ctrl.seeks, ctrl.requests), ([1000], ["demo_resume"]))
-        self.assertFalse(ctrl.classic_loop_step(10.2, {"tick": 2008, "paused": False}))  # cooldown
-        ctrl._stage_map = "street_test"
-        self.assertFalse(ctrl.classic_loop_step(20.0, {"tick": 2008, "paused": False}))
-
     def test_stage_refuses(self):
         ctrl = self.ctrl()
         ctrl._stage_map = "street_test"
@@ -179,15 +134,15 @@ class MixinTests(Sandbox):
             ctrl.set_loop_in(10)
         self.assertEqual(ctrl.demo_workspace_status(), {"available": False, "stage": True})
 
-    def test_handoff_keeps_the_workspace(self):
+    def test_reopening_same_replay_keeps_the_workspace(self):
         fast = FakeFast()
         ctrl = self.ctrl(fast)
         ctrl.set_loop_range(1000, 2000)
         ws = ctrl._ws
-        ctrl._fast = None                         # the stream closes (Native F9)
-        ctrl.open_demo_workspace(self.demo)       # load_replay re-opens the same replay
+        ctrl._fast = None
+        ctrl.open_demo_workspace(self.demo)
         self.assertIs(ctrl._ws, ws)
-        ctrl._fast = FakeFast()                    # return_to_fast_stream re-attaches
+        ctrl._fast = FakeFast()
         ctrl._load_demo_workspace(ctrl._fast)
         self.assertEqual(ctrl._fast.loop, (True, 1000, 2000))
 

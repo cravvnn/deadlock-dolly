@@ -447,9 +447,6 @@ dolly/ExportCleanup.cfg
 dolly/ExportCleanup.mutants.json
 dolly/ExportCleanup.tla
 dolly/ExportCleanupApi.tla
-dolly/FastReplayHandoff.cfg
-dolly/FastReplayHandoff.mutants.json
-dolly/FastReplayHandoff.tla
 dolly/FileOpsApi.tla
 dolly/FollowLens.cfg
 dolly/FollowLens.mutants.json

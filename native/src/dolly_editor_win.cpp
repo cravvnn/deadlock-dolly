@@ -1838,16 +1838,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if (!std::isfinite(v))
                 return false;
     }
-    if (action == EditorAction::ReturnToFastStream) {
-        if (state.stage || !state.ready || state.busy || state.playing ||
-            state.owner != EditorOwner::Panel || pose_override ||
-            editor_recording_locks_cameras(editor_recording_status().state))
-            return false;
-    }
-    // Never steal ownership into Game UI or queue a Native F9 reload while
-    // Python is busy (it defers events while busy, so an optimistic owner flip
-    // hides the panel while the game HUD stays off, and a second F9 queues a
-    // toggle-off right behind the reload) or while a recording locks cameras.
+    // Never steal ownership into Game UI while Python is busy (it defers
+    // events while busy, so an optimistic owner flip would hide the panel
+    // while the game HUD stays off) or while a recording locks cameras.
     if (action == EditorAction::GameUI &&
         (state.busy || editor_recording_locks_cameras(editor_recording_status().state)))
         return false;
