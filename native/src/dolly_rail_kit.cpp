@@ -131,6 +131,132 @@ struct AlphaScope {
     }
 };
 
+// Kara kit.css press: a pressed control gives a little (--press-scale .97, wide .985, small .95,
+// checkbox box .9). It goes in over --t-press-in (80 ms) and comes back over --t-press-out (160 ms),
+// ease-out; the colour itself is pressed at once (HoverT). 0 = at rest, 1 = fully pressed.
+float PressAmount(ImGuiID id, bool held) {
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID key = id ^ 0x7e55c0deu;
+    float v = st->GetFloat(key, 0.0f);
+    const float dt = std::min(std::max(ImGui::GetIO().DeltaTime, 0.0f), 0.05f);
+    const float target = held ? 1.0f : 0.0f;
+    const float tau = held ? 0.027f : 0.053f; // 95 % at ~80 / ~160 ms
+    v += (target - v) * (1.0f - std::exp(-dt / tau));
+    if (std::abs(target - v) < 0.002f)
+        v = target;
+    st->SetFloat(key, v);
+    return v;
+}
+
+// Scales everything drawn on `dl` inside the scope about `centre` by `k` (the press give, the
+// menu / tooltip pop). Hit boxes never move: only the drawn vertices do.
+struct VertexScale {
+    ImDrawList* dl;
+    int v0;
+    ImVec2 c;
+    float k;
+    VertexScale(ImDrawList* d, ImVec2 centre, float scale)
+        : dl(d), v0(d->VtxBuffer.Size), c(centre), k(scale) {}
+    ~VertexScale() {
+        if (std::abs(k - 1.0f) < 0.0005f)
+            return;
+        for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
+            ImVec2& p = dl->VtxBuffer[i].pos;
+            p.x = c.x + (p.x - c.x) * k;
+            p.y = c.y + (p.y - c.y) * k;
+        }
+    }
+};
+float PressScaleFor(float widthDesign) {
+    return widthDesign > 200.0f ? 0.985f : widthDesign <= 34.0f ? 0.95f : 0.97f;
+}
+
+// Kara kit.css text-overflow: ellipsis. Draws [b, e) in `role`, cut with "..." (the rail fonts carry
+// Latin-1 only, so no U+2026) to fit `maxW` screen px. Returns the drawn width in screen px.
+float DrawFit(ImDrawList* dl, Role r, const char* b, const char* e, ImVec2 topLeft, float lh,
+              ImU32 col, float maxW) {
+    ImFont* f = fonts::Get(r);
+    const float px = fonts::PixelSize(r) * g.scale;
+    const float full = f->CalcTextSizeA(px, FLT_MAX, 0.0f, b, e).x;
+    if (full <= maxW + 0.5f || maxW <= 0.0f) {
+        DrawRange(dl, r, b, e, topLeft, lh, col);
+        return full;
+    }
+    static const char kDots[] = "...";
+    const float dots = f->CalcTextSizeA(px, FLT_MAX, 0.0f, kDots, kDots + 3).x;
+    const char* cut = e;
+    while (cut > b) {
+        --cut;
+        while (cut > b && (static_cast<unsigned char>(*cut) & 0xC0) == 0x80)
+            --cut; // whole UTF-8 characters
+        if (f->CalcTextSizeA(px, FLT_MAX, 0.0f, b, cut).x + dots <= maxW)
+            break;
+    }
+    while (cut > b && cut[-1] == ' ')
+        --cut;
+    std::string shown(b, cut);
+    shown += kDots;
+    DrawRange(dl, r, shown.c_str(), shown.c_str() + shown.size(), topLeft, lh, col);
+    return f->CalcTextSizeA(px, FLT_MAX, 0.0f, shown.c_str(), shown.c_str() + shown.size()).x;
+}
+
+// Kara .dk-menu / .dk-tip enter: opacity 0 -> 1 and scale --pop-scale (.97) -> 1 over `seconds`,
+// strong ease-out (cubic-bezier(.16, 1, .3, 1) ~ 1 - (1 - t)^4). `appearing` restarts it.
+float PopIn(ImGuiID key, bool appearing, float seconds) {
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const float now = float(ImGui::GetTime());
+    if (appearing)
+        st->SetFloat(key, now);
+    const float t0 = st->GetFloat(key, now - seconds);
+    float t = seconds > 0.0f ? (now - t0) / seconds : 1.0f;
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    const float u = 1.0f - t;
+    return 1.0f - u * u * u * u;
+}
+
+} // namespace
+
+// Kara kit.js openMenu place(): under the anchor + `gap` (above it when it does not fit and there is
+// room), left edges aligned, 8 px inside the display on every side.
+ImVec2 PlaceMenu(const ImRect& a, ImVec2 size, float gap) {
+    const ImVec2 disp = ImGui::GetIO().DisplaySize;
+    const float m = 8.0f * S();
+    float x = a.Min.x, y = a.Max.y + gap;
+    if (disp.y > 0.0f && y + size.y > disp.y - m && a.Min.y - gap - size.y >= m)
+        y = a.Min.y - gap - size.y;
+    if (disp.x > 0.0f && x + size.x > disp.x - m)
+        x = disp.x - m - size.x;
+    if (disp.y > 0.0f && y + size.y > disp.y - m)
+        y = disp.y - m - size.y;
+    return ImVec2(std::round(std::max(m, x)), std::round(std::max(m, y)));
+}
+
+// A list opening (.dk-menu is-entering): fades in from --pop-scale at the edge that touches the
+// field, under the field's middle, over --t-pop-in (140 ms). Applied to the vertices drawn while
+// it lives, so the rows' hit boxes never move.
+MenuPop::MenuPop(ImDrawList* d, const ImRect& box, const ImRect& field, bool appearing)
+    : dl(d), v0(d->VtxBuffer.Size) {
+    const float t = PopIn(ImGui::GetID("##kit-pop-in"), appearing, 0.14f);
+    k = 0.97f + 0.03f * t;
+    a = t;
+    const float cx = (field.Min.x + field.Max.x) * 0.5f;
+    origin = ImVec2(ImClamp(cx, box.Min.x, box.Max.x),
+                    box.Min.y >= field.Max.y - 1.0f ? box.Min.y : box.Max.y);
+}
+MenuPop::~MenuPop() {
+    if (a >= 0.999f)
+        return;
+    for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
+        ImDrawVert& v = dl->VtxBuffer[i];
+        v.pos.x = origin.x + (v.pos.x - origin.x) * k;
+        v.pos.y = origin.y + (v.pos.y - origin.y) * k;
+        const ImU32 al = (v.col >> IM_COL32_A_SHIFT) & 0xFFu;
+        v.col = (v.col & ~IM_COL32_A_MASK) |
+                (ImU32(std::lround(float(al) * a)) << IM_COL32_A_SHIFT);
+    }
+}
+
+namespace {
 // ---- hooks registered by scene files ----------------------------------------------------------
 
 std::vector<TipEntry>& Tips() {
@@ -251,6 +377,10 @@ void BeginRow(float height, float gap) {
     g.row = Row{c.y, height, gap, c.x, c.x + c.w, true};
 }
 
+float RowHeight() {
+    return g.row.active ? g.row.h : 0.0f;
+}
+
 void EndRow() {
     if (!g.row.active)
         return;
@@ -365,6 +495,13 @@ float TextWidth(const char* text, Role r) {
     return WidthRange(text, ImGui::FindRenderedTextEnd(text), r);
 }
 
+float PaintFit(ImDrawList* dl, Role r, const char* text, ImVec2 topLeft, float lh, ImU32 col,
+               float maxW) {
+    if (!text)
+        return 0.0f;
+    return DrawFit(dl, r, text, ImGui::FindRenderedTextEnd(text), topLeft, lh, col, maxW);
+}
+
 void PaintText(ImDrawList* dl, Role r, const char* text, ImVec2 topLeft, float lh, ImU32 col) {
     DrawRange(dl, r, text, ImGui::FindRenderedTextEnd(text), topLeft, lh, col);
 }
@@ -402,8 +539,9 @@ void SectionTitle(const char* title, const char* info, const char* detail) {
 }
 
 void Divider() {
+    // Kara kit.css .dk-divider: --c-divider #161616 (the Divider instances in the final drawers).
     ImRect r = Place(0.0f, 1.0f);
-    DL()->AddRectFilled(r.Min, r.Max, C(theme::border_default));
+    DL()->AddRectFilled(r.Min, r.Max, C(theme::border_soft));
 }
 
 void FooterRow(const char* status) {
@@ -485,7 +623,7 @@ void Notice(const char* text, const ImVec4& textCol, float w) {
     std::vector<Line> lines;
     for (const char* p = text; p < end;) {
         const char* e = f->CalcWordWrapPositionA(fonts::PixelSize(Role::Body) * S() / f->FontSize,
-                                                 p, end, (width - 41.0f) * s);
+                                                 p, end, (width - 43.0f) * s);
         if (e == p)
             e = p + 1;
         const char* le = e;
@@ -503,10 +641,11 @@ void Notice(const char* text, const ImVec4& textCol, float w) {
     ImDrawList* dl = DL();
     dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field_soft), 4.0f * s);
     InsideStroke(dl, r, 4.0f, C(theme::border_default));
-    StaticInfoIcon(dl, ImVec2(r.Min.x + 10.0f * s, r.Min.y + 9.5f * s), C(theme::text_muted));
+    // Kara library.js .lib-notice: 1 px rim + padding 10, the 13 px (i) in the text colour, 8 px, text.
+    StaticInfoIcon(dl, ImVec2(r.Min.x + 11.0f * s, r.Min.y + 9.5f * s), C(textCol));
     for (size_t i = 0; i < lines.size(); ++i)
         DrawRange(dl, Role::Body, lines[i].b, lines[i].e,
-                  ImVec2(r.Min.x + 31.0f * s, r.Min.y + (8.0f + 16.0f * i) * s), 16.0f, C(textCol));
+                  ImVec2(r.Min.x + 32.0f * s, r.Min.y + (8.0f + 16.0f * i) * s), 16.0f, C(textCol));
 }
 
 // ---- widgets --------------------------------------------------------------------------------
@@ -518,14 +657,18 @@ static bool ClaimHover(const ImRect& r, ImGuiID id) {
 
 bool Button(const char* label, float w, Btn type, bool disabled, Align align,
             const char* inlineShortcut) {
+    // Kara kit.css .dk-btn: 34 tall (32 in a 32 row: .dk-btn--32, padding 0 12), padding 0 16, the
+    // label and the shortcut 16 apart (justify space-between), shortcut 11 / 13.
     const char* end = ImGui::FindRenderedTextEnd(label);
     float tw = WidthRange(label, end, Role::Body);
-    const float scw = (inlineShortcut && inlineShortcut[0]) ? TextWidth(inlineShortcut, Role::Body) : 0.0f;
+    const float scw =
+        (inlineShortcut && inlineShortcut[0]) ? TextWidth(inlineShortcut, Role::Small) : 0.0f;
+    const float bh = (g.row.active && g.row.h > 0.0f) ? std::min(34.0f, g.row.h) : 34.0f;
+    const float padDesign = std::abs(bh - 32.0f) < 0.01f ? 12.0f : 16.0f;
     if (w == HUG)
         w = std::ceil(type == Btn::Quiet || type == Btn::Danger
                           ? tw
-                          : tw + 32.0f + (scw > 0.0f ? scw + 12.0f : 0.0f));
-    const float bh = (g.row.active && g.row.h > 0.0f) ? std::min(34.0f, g.row.h) : 34.0f;
+                          : tw + padDesign * 2.0f + (scw > 0.0f ? scw + 16.0f : 0.0f));
     ImRect r = Place(w, bh);
     ImGuiID id = ImGui::GetID(label);
     if (!ImGui::ItemAdd(r, id))
@@ -571,37 +714,53 @@ bool Button(const char* label, float w, Btn type, bool disabled, Align align,
                                      std::max(hp.hover, hp.press));
         break;
     case Btn::Field:
-        fill = disabled ? theme::bg_field_soft
-                        : theme::Mix(theme::Mix(theme::bg_field_soft, theme::button_default, hp.hover),
-                                     theme::button_pressed, hp.press);
+        // .dk-btn--field: the soft field fill, no hover or pressed colour (only the press give).
+        fill = theme::bg_field_soft;
         text = disabled ? theme::text_dim : theme::text_primary;
         break;
     }
     ImDrawList* dl = DL();
     const float s = S();
+    const float give = disabled ? 0.0f : PressAmount(id, held);
+    VertexScale press(dl, r.GetCenter(),
+                      1.0f - (1.0f - PressScaleFor(r.GetWidth() / s)) * give);
     if (fill.w > 0.0f) {
         dl->AddRectFilled(r.Min, r.Max, C(fill), 4.0f * s);
     }
+    const bool bare = type == Btn::Quiet || type == Btn::Danger;
+    const float padX = (bare ? 0.0f : padDesign) * s;
     const float textY = r.Min.y + (r.GetHeight() - 18.0f * s) * 0.5f;
     if (scw > 0.0f) {
-        const float padX = 16.0f * s;
-        DrawRange(dl, Role::Body, label, end, ImVec2(r.Min.x + padX, textY), 18.0f, C(text));
-        const ImVec4 scCol = (type == Btn::Primary && !disabled) ? theme::primary_shortcut : theme::text_dim;
-        PaintText(dl, Role::Body, inlineShortcut, ImVec2(r.Max.x - padX - scw * s, textY), 18.0f,
-                  C(scCol));
+        const ImVec4 scCol = disabled                ? theme::text_dim
+                             : type == Btn::Primary ? theme::primary_shortcut
+                                                    : theme::text_muted;
+        PaintText(dl, Role::Small, inlineShortcut,
+                  ImVec2(r.Max.x - padX - scw * s, r.Min.y + (r.GetHeight() - 13.0f * s) * 0.5f),
+                  13.0f, C(scCol));
+        DrawFit(dl, Role::Body, label, end, ImVec2(r.Min.x + padX, textY), 18.0f, C(text),
+                r.GetWidth() - padX * 2.0f - (scw + 16.0f) * s);
     } else {
-        float x = r.Min.x + (r.GetWidth() - tw * s) * 0.5f;
+        // Cut with "..." only when the label would reach the edges (fixed widths tuned to Figma may
+        // eat into the padding, as before).
+        const float room = tw * s <= r.GetWidth() - (bare ? 0.0f : 8.0f * s)
+                               ? tw * s + 1.0f
+                               : r.GetWidth() - padX * 2.0f;
+        const float shown = std::min(tw * s, room);
+        float x = r.Min.x + (r.GetWidth() - shown) * 0.5f;
         if (align == Align::Left)
-            x = r.Min.x + ((type == Btn::Quiet || type == Btn::Danger) ? 0.0f : 16.0f * s);
+            x = r.Min.x + padX;
         else if (align == Align::Right)
-            x = r.Max.x - 16.0f * s - tw * s;
-        DrawRange(dl, Role::Body, label, end, ImVec2(x, textY), 18.0f, C(text));
+            x = r.Max.x - padX - shown;
+        DrawFit(dl, Role::Body, label, end, ImVec2(x, textY), 18.0f, C(text), room);
     }
     return pressed;
 }
 
 bool ChevronButton(const char* idStr, Dir dir, bool disabled, bool fieldFill) {
-    ImRect r = Place(34.0f, 34.0f);
+    // .dk-chev 34 x 34 (.dk-chev--32 in a 32 row), 4 x 7 chevron stroke 1, disabled: #17171A fill
+    // and the muted #8B8B93 glyph.
+    const float side = (g.row.active && std::abs(g.row.h - 32.0f) < 0.01f) ? 32.0f : 34.0f;
+    ImRect r = Place(side, side);
     ImGuiID id = ImGui::GetID(idStr);
     if (!ImGui::ItemAdd(r, id))
         return false;
@@ -619,13 +778,18 @@ bool ChevronButton(const char* idStr, Dir dir, bool disabled, bool fieldFill) {
                       : theme::Mix(theme::Mix(rest_fill, theme::button_hover, hp.hover),
                                    theme::button_pressed, hp.press);
     ImDrawList* dl = DL();
+    VertexScale give(dl, r.GetCenter(),
+                     1.0f - 0.05f * (disabled ? 0.0f : PressAmount(id, held)));
     dl->AddRectFilled(r.Min, r.Max, C(fill), 4.0f * S());
-    ImU32 col = C(disabled ? theme::icon_disabled : theme::text_primary);
-    // Centred in 34x34 box.
+    ImU32 col = C(disabled ? theme::text_dim : theme::text_primary);
+    // 4 x 7 glyph centred in the box.
+    const float o = (side - 34.0f) * 0.5f;
     if (dir == Dir::Left)
-        Stroke(dl, r.Min, {ImVec2(19, 13.5f), ImVec2(15, 17), ImVec2(19, 20.5f)}, 1.0f, col);
+        Stroke(dl, r.Min, {ImVec2(19 + o, 13.5f + o), ImVec2(15 + o, 17 + o), ImVec2(19 + o, 20.5f + o)},
+               1.0f, col);
     else
-        Stroke(dl, r.Min, {ImVec2(15, 13.5f), ImVec2(19, 17), ImVec2(15, 20.5f)}, 1.0f, col);
+        Stroke(dl, r.Min, {ImVec2(15 + o, 13.5f + o), ImVec2(19 + o, 17 + o), ImVec2(15 + o, 20.5f + o)},
+               1.0f, col);
     return pressed;
 }
 
@@ -702,7 +866,12 @@ bool Dropdown(const char* idStr, int* current, const char* const* items, int cou
     {
         AlphaScope dim(disabled);
         ImDrawList* dl = DL();
-        FieldChrome(dl, r);
+        // .dk-dd--32 (a 32 row): #17171A, no rim, the value #A6A6A6.
+        const bool small = std::abs(bh - 32.0f) < 0.01f;
+        if (small)
+            dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field_soft), 4.0f * S());
+        else
+            FieldChrome(dl, r);
         const char* value = "";
         if (current && *current >= 0) {
             if (listItems != items && listCount > 0)
@@ -716,23 +885,24 @@ bool Dropdown(const char* idStr, int* current, const char* const* items, int cou
             value = formatted;
         }
         const float s = S();
-        float textLeft = 12.0f;
+        // Kara kit.css .dk-dd: 1 px rim + padding 12 (value 13 in), 500 12 / 18 white, the 8 x 4
+        // chevron #A6A6A6 last (W-21 .. W-13), 10 px after the value; a leading 20 px picture 8 px
+        // before the value. Disabled: the whole field at 50 %, the value #A6A6A6.
+        float textLeft = 13.0f;
         if (leadingIcon) {
-            // Kara picture picker rule: 8 px left inset, 20x20 icon, 8 px gap.
-            const ImVec2 p0(r.Min.x + 8.0f * s, r.Min.y + 7.0f * s);
+            const ImVec2 p0(r.Min.x + 13.0f * s, r.Min.y + (r.GetHeight() - 20.0f * s) * 0.5f);
             const ImVec2 p1(p0.x + 20.0f * s, p0.y + 20.0f * s);
             dl->AddImageRounded(leadingIcon, p0, p1, ImVec2(0, 0), ImVec2(1, 1),
                                 C(ImVec4(1, 1, 1, 1)), 4.0f * s);
-            textLeft = 36.0f;
+            textLeft = 41.0f;
         }
-        dl->PushClipRect(r.Min, ImVec2(r.Max.x - 28.0f * s, r.Max.y), true);
-        PaintText(dl, Role::BodyMedium, value, ImVec2(r.Min.x + textLeft * s, r.Min.y + 8.0f * s),
-                  18.0f, C(disabled ? theme::text_dim : theme::text_primary));
-        dl->PopClipRect();
-        // Centred chevron in 34 px dropdown.
-        Stroke(dl, ImVec2(r.Max.x - 20.0f * s, r.Min.y + 15.0f * s),
-               {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.4f,
-               C(disabled ? theme::icon_disabled : theme::text_muted));
+        const char* vend = ImGui::FindRenderedTextEnd(value);
+        DrawFit(dl, Role::BodyMedium, value, vend,
+                ImVec2(r.Min.x + textLeft * s, r.Min.y + (r.GetHeight() - 18.0f * s) * 0.5f), 18.0f,
+                C((disabled || small) ? theme::text_muted : theme::text_primary),
+                r.GetWidth() - (textLeft + 31.0f) * s);
+        Stroke(dl, ImVec2(r.Max.x - 21.0f * s, r.Min.y + std::round((r.GetHeight() / s - 4.0f) * 0.5f) * s),
+               {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.4f, C(theme::text_muted));
     }
 
     // Popup list: DropdownListLook() (default: Figma menu style, bg/surface, 1 px border/default, radius 6, rows 30).
@@ -741,11 +911,11 @@ bool Dropdown(const char* idStr, int* current, const char* const* items, int cou
     const int rows = emptyText ? 1 : listCount;
     const float s = S(), pad = L.pad * s, rowH = L.rowH * s;
     const float pitch = rowH + L.rowGap * s; // row to row (rowGap: group D)
-    const float popW = r.GetWidth(),
+    // Kara kit.js dropdown: the list is at least kMenuMinWidth (292) wide, 4 px under the field
+    // (above it when there is no room), kept 8 px inside the display.
+    const float popW = std::max(r.GetWidth(), kMenuMinWidth * s),
                 popH = rowH * rows + (rows > 1 ? L.rowGap * s * (rows - 1) : 0.0f) + pad * 2.0f;
-    ImVec2 pos(r.Min.x, r.Max.y + L.gap * s);
-    if (pos.y + popH > ImGui::GetIO().DisplaySize.y)
-        pos.y = r.Min.y - L.gap * s - popH;
+    const ImVec2 pos = PlaceMenu(r, ImVec2(popW, popH), L.gap * s);
     ImGui::SetNextWindowPos(pos);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
@@ -755,6 +925,7 @@ bool Dropdown(const char* idStr, int* current, const char* const* items, int cou
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImVec2 p = ImGui::GetCursorScreenPos();
         ImRect box(p, ImVec2(p.x + popW, p.y + popH));
+        MenuPop pop(dl, box, r, ImGui::IsWindowAppearing());
         if (L.shadow.w > 0.0f)
             DropShadow(dl, box, L.radius, L.shadow, L.shadowBlur, L.shadowY);
         dl->AddRectFilled(box.Min, box.Max, C(L.bg), L.radius * s);
@@ -783,8 +954,10 @@ bool Dropdown(const char* idStr, int* current, const char* const* items, int cou
             if (ih || sel)
                 dl->AddRectFilled(ir.Min, ir.Max, C(ih ? L.rowHover : L.rowSelected),
                                   L.rowRadius * s);
-            PaintText(dl, L.role, listItems[i], ImVec2(ir.Min.x + L.textX * s, ir.Min.y + textY),
-                      18.0f, C(ih || sel ? L.textSelected : L.text));
+            const char* item = listItems[i] ? listItems[i] : "";
+            DrawFit(dl, L.role, item, ImGui::FindRenderedTextEnd(item),
+                    ImVec2(ir.Min.x + L.textX * s, ir.Min.y + textY), 18.0f,
+                    C(ih || sel ? L.textSelected : L.text), ir.GetWidth() - 2.0f * L.textX * s);
         }
         ImGui::SetCursorScreenPos(p);
         ImGui::Dummy(ImVec2(popW, popH));
@@ -798,26 +971,63 @@ void Field(const char* value, float w, bool disabled) {
     const float bh = (g.row.active && g.row.h > 0.0f) ? std::min(34.0f, g.row.h) : 34.0f;
     ImRect r = Place(w, bh);
     ImGui::ItemAdd(r, 0);
+    // Kara overlay.css .dl-readonly: the field fill and rim, padding 12, 400 12 / 18 #A6A6A6 that
+    // ends in "..." (cut a long path in the middle first: CutPath).
     AlphaScope dim(disabled);
     ImDrawList* dl = DL();
     FieldChrome(dl, r);
-    dl->PushClipRect(r.Min, r.Max, true);
-    PaintText(dl, Role::BodyMedium, value, ImVec2(r.Min.x + 12.0f * S(), r.Min.y + 8.0f * S()),
-              18.0f, C(disabled ? theme::text_dim : theme::text_primary));
-    dl->PopClipRect();
+    const float s = S();
+    const char* v = value ? value : "";
+    DrawFit(dl, Role::Body, v, ImGui::FindRenderedTextEnd(v),
+            ImVec2(r.Min.x + 13.0f * s, r.Min.y + (r.GetHeight() - 18.0f * s) * 0.5f), 18.0f,
+            C(disabled ? theme::text_dim : theme::text_muted), r.GetWidth() - 26.0f * s);
+}
+
+const char* CutPath(const char* path, char* out, size_t outSize) {
+    // Kara scene.js cutPath: the first folder and the file stay, the middle goes; a file name
+    // longer than 28 keeps its first and last 13 characters. "..." (Latin-1 fonts).
+    if (!out || !outSize)
+        return out;
+    out[0] = 0;
+    if (!path)
+        return out;
+    std::vector<std::string> parts;
+    for (const char* p = path;;) {
+        const char* q = p;
+        while (*q && *q != '/' && *q != '\\')
+            ++q;
+        parts.emplace_back(p, q);
+        if (!*q)
+            break;
+        p = q + 1;
+    }
+    std::string file = parts.back();
+    if (file.size() > 28)
+        file = file.substr(0, 13) + "..." + file.substr(file.size() - 13);
+    std::string res;
+    if (parts.size() > 2)
+        res = parts.front() + "/.../" + file;
+    else {
+        for (size_t i = 0; i + 1 < parts.size(); ++i)
+            res += parts[i] + "/";
+        res += file;
+    }
+    std::snprintf(out, outSize, "%s", res.c_str());
+    return out;
 }
 
 bool InputField(const char* idStr, char* buf, int bufSize, float w) {
     const float bh = (g.row.active && g.row.h > 0.0f) ? std::min(34.0f, g.row.h) : 34.0f;
     ImRect r = Place(w, bh);
     FieldChrome(DL(), r);
-    ImFont* f = fonts::Get(Role::BodyMedium);
+    ImFont* f = fonts::Get(Role::Body);
     const float previous_scale = ImGui::GetCurrentWindow()->FontWindowScale;
-    ImGui::SetWindowFontScale(ExactWindowFontScale(f, fonts::PixelSize(Role::BodyMedium) * S()));
+    ImGui::SetWindowFontScale(ExactWindowFontScale(f, fonts::PixelSize(Role::Body) * S()));
+    // Kara .dl-search: 400 12 / 18 white, padding 12 inside the rim, the accent rim while typing.
     // Put the text on Field's Figma baseline (centring the font box would land it 1 px lower).
     float lineTop =
-        std::round(r.Min.y + (8.0f + fonts::BaselineOffset(Role::BodyMedium, 18.0f)) * S()) -
-        std::round(f->Ascent * (fonts::PixelSize(Role::BodyMedium) * S() / f->FontSize));
+        std::round(r.Min.y + ((r.GetHeight() / S() - 18.0f) * 0.5f + fonts::BaselineOffset(Role::Body, 18.0f)) * S()) -
+        std::round(f->Ascent * (fonts::PixelSize(Role::Body) * S() / f->FontSize));
     ImGui::PushFont(f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(13.0f * S(), lineTop - r.Min.y));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * S());
@@ -887,7 +1097,7 @@ bool SliderRow(const char* label, float* v, float vmin, float vmax, const char* 
     Spring(vw);
     Text(value, theme::text_primary, Role::Body, 18.0f, vw);
     EndRow();
-    VGap(10.0f);
+    VGap(15.0f); // Kara .dk-slider--stacked: gap 15 between the head and the track
     ImGui::PushID(label);
     bool changed = Slider("##slider", v, vmin, vmax, 0.0f, disabled);
     ImGui::PopID();
@@ -902,9 +1112,8 @@ bool Checkbox(const char* label, bool* v, bool disabled) {
     ImGuiID id = ImGui::GetID(label);
     if (!ImGui::ItemAdd(r, id))
         return false;
-    bool changed = false, hov = false;
+    bool changed = false, hov = false, held = false;
     if (!disabled) {
-        bool held = false;
         if (SafeButtonBehavior(r, id, &hov, &held)) {
             *v = !*v;
             changed = true;
@@ -923,15 +1132,42 @@ bool Checkbox(const char* label, bool* v, bool disabled) {
     ImDrawList* dl = DL();
     ImRect box(ImVec2(r.Min.x, r.Min.y + 3.0f * s),
                ImVec2(r.Min.x + 12.0f * s, r.Min.y + 15.0f * s));
-    if (*v) {
-        // Kara design rule: ticked checkbox is NEVER blue (#29292D fill, 1 px #5D5D5D rim, white tick, r=4).
-        dl->AddRectFilled(box.Min, box.Max, C(theme::button_default), 4.0f * s);
-        InsideStroke(dl, box, 4.0f, C(theme::check_on_rim));
+    // Motion (kit.css .dk-check): after a click the box colour changes over --t-check (100 ms), the
+    // check mark fades in with it and pops from .5 on the `pop` spring (T .20, z .6: Kara's one
+    // visible bounce for small confirmations); unticked it fades out over 80 ms. A value set by
+    // the app is simply there. The box gives (.9) while the pointer holds it.
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID clickKey = id ^ 0xc4ec3b0du;
+    const float now = float(ImGui::GetTime());
+    if (changed)
+        st->SetFloat(clickKey, now);
+    const float since = now - st->GetFloat(clickKey, -10.0f);
+    const float tCol = ImClamp(since / 0.10f, 0.0f, 1.0f);
+    const float tOut = ImClamp(since / 0.08f, 0.0f, 1.0f);
+    const float ease = 1.0f - (1.0f - tCol) * (1.0f - tCol) * (1.0f - tCol);
+    const float give = disabled ? 0.0f : PressAmount(id, held);
+    VertexScale press(dl, box.GetCenter(), 1.0f - 0.1f * give);
+    // Kara design rule: ticked checkbox is NEVER blue (#29292D fill, 1 px #5D5D5D rim, white tick, r=4).
+    const ImVec4 onFill = theme::button_default, offFill = theme::bg_field_soft;
+    const ImVec4 onRim = theme::check_on_rim,
+                 offRim = disabled ? theme::border_default : theme::check_rim;
+    const float on = *v ? ease : 1.0f - ease;
+    dl->AddRectFilled(box.Min, box.Max, C(theme::Mix(offFill, onFill, on)), 4.0f * s);
+    InsideStroke(dl, box, 4.0f, C(theme::Mix(offRim, onRim, on)));
+    float tickAlpha = *v ? (since < 0.10f ? ease : 1.0f) : (since < 0.08f ? 1.0f - tOut : 0.0f);
+    if (tickAlpha > 0.003f) {
+        float k = 1.0f;
+        if (*v && since < 0.6f) {
+            // Underdamped spring from .5 to 1 (omega 2 pi / .20, zeta .6), analytic in time.
+            const float w = 6.2831853f / 0.20f, z = 0.6f, wd = w * std::sqrt(1.0f - z * z);
+            const float e = std::exp(-z * w * since);
+            k = 1.0f - 0.5f * e * (std::cos(wd * since) + z * w / wd * std::sin(wd * since));
+        }
+        ImVec4 ink = theme::text_primary;
+        ink.w *= tickAlpha;
+        VertexScale pop(dl, box.GetCenter(), k);
         Stroke(dl, ImVec2(box.Min.x + 3.0f * s, box.Min.y + 4.0f * s),
-               {ImVec2(0, 2), ImVec2(2, 4), ImVec2(6, 0)}, 1.2f, C(theme::text_primary), false);
-    } else {
-        dl->AddRectFilled(box.Min, box.Max, C(theme::bg_field_soft), 4.0f * s);
-        InsideStroke(dl, box, 4.0f, C(disabled ? theme::border_default : theme::check_rim));
+               {ImVec2(0, 2), ImVec2(2, 4), ImVec2(6, 0)}, 1.0f, C(ink), false);
     }
     DrawRange(dl, Role::Body, label, end, ImVec2(r.Min.x + 20.0f * s, r.Min.y), 18.0f,
               C(theme::text_primary));
@@ -939,8 +1175,11 @@ bool Checkbox(const char* label, bool* v, bool disabled) {
 }
 
 namespace {
+// Kara kit.css .dk-disc (Weight = Body): an 8 px #A6A6A6 chevron, 6 px, the name (#A6A6A6 closed,
+// white open, on the hover clock), and an optional 11 px #8B8B93 summary at the row's end. No hover
+// colour: the row answers with the pointer cursor.
 bool DisclosureRow(const char* label, bool* open, Role role, float hit_width = HUG,
-                   float pad_top = 0.0f, float pad_bottom = 0.0f) {
+                   float pad_top = 0.0f, float pad_bottom = 0.0f, const char* summary = nullptr) {
     const char* end = ImGui::FindRenderedTextEnd(label);
     float tw = WidthRange(label, end, role);
     const bool banded = hit_width != HUG || pad_top > 0.0f || pad_bottom > 0.0f;
@@ -965,13 +1204,13 @@ bool DisclosureRow(const char* label, bool* open, Role role, float hit_width = H
             ShowTooltip(tip);
     }
     ImDrawList* dl = DL();
-    const HoverPress hp = HoverT(id, hov, held);
-    const ImVec4 rest_ink = *open ? theme::text_primary : theme::text_muted;
-    const ImVec4 hover_ink =
-        *open ? theme::Mix(theme::text_primary, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.25f)
-              : theme::Mix(theme::text_muted, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.35f);
-    const ImVec4 hover_boost = theme::Mix(rest_ink, hover_ink, hp.hover);
-    ImU32 chev = C(hover_boost);
+    // The label goes white on the hover-in clock when opened, back on the hover-out clock.
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID openKey = id ^ 0xd15c0e11u;
+    float openT = st->GetFloat(openKey, *open ? 1.0f : 0.0f);
+    openT = Fade(openT, *open ? 1.0f : 0.0f, ImGui::GetIO().DeltaTime);
+    st->SetFloat(openKey, openT);
+    const ImU32 chev = C(theme::text_muted);
     ImVec2 box(r.Min.x, r.Min.y + 5.0f * s); // 8x8 chevron frame centred in the 18 px row
     if (*open)
         Stroke(dl, ImVec2(box.x + 1.5f * s, box.y + 3.0f * s),
@@ -979,17 +1218,33 @@ bool DisclosureRow(const char* label, bool* open, Role role, float hit_width = H
     else
         Stroke(dl, ImVec2(box.x + 3.0f * s, box.y + 1.5f * s),
                {ImVec2(0, 0), ImVec2(2.5f, 2.5f), ImVec2(0, 5)}, 1.4f, chev);
-    DrawRange(dl, role, label, end, ImVec2(r.Min.x + 14.0f * s, r.Min.y), 18.0f, C(hover_boost));
+    float labelRoom = r.GetWidth() - 14.0f * s;
+    if (summary && summary[0]) {
+        const float sw = TextWidth(summary, Role::Small) * s;
+        PaintText(dl, Role::Small, summary, ImVec2(r.Max.x - sw, r.Min.y), 18.0f, C(theme::text_dim));
+        labelRoom -= sw + 8.0f * s;
+    }
+    DrawFit(dl, role, label, end, ImVec2(r.Min.x + 14.0f * s, r.Min.y), 18.0f,
+            C(theme::Mix(theme::text_muted, theme::text_primary, openT)),
+            hit_width == HUG ? tw * s + 1.0f : labelRoom);
     return toggled;
 }
 } // namespace
 
 bool Disclosure(const char* label, bool* open) { return DisclosureRow(label, open, Role::Body); }
 
+bool Disclosure(const char* label, bool* open, const char* summary, float w) {
+    return DisclosureRow(label, open, Role::Body, w, 0.0f, 0.0f, summary);
+}
+
 bool SectionDisclosure(const char* label, bool* open, float hit_width, float pad_top,
                        float pad_bottom, const char* summary) {
-    // Kara prototype kit.css: section-title collapsibles put a 24x24 #29292D chevron box
-    // flush right (always visible when closed; hover-revealed when expanded).
+    // Kara overlay.css section title row (.dl-trow) and its Collapse tool (.dl-tool): the title in
+    // VALVE Oracle 18 white (open or collapsed), an optional 11 / 18 #8B8B93 summary 8 px before the
+    // tool, and the 24 x 24 #29292D tool flush right with the 16 px chevron (down open, right
+    // collapsed). Collapsed, the tool is always there; open, it fades in over 120 ms once the pointer
+    // has stayed 120 ms on the row and leaves over 180 ms. Hover #34343A (70 / 150 ms), pressed
+    // #222226 at once, the press give .95.
     const char* end = ImGui::FindRenderedTextEnd(label);
     const float w = (hit_width == HUG || hit_width == 0.0f) ? 0.0f : hit_width;
     ImRect r = Place(w, 24.0f);
@@ -1012,33 +1267,54 @@ bool SectionDisclosure(const char* label, bool* open, float hit_width, float pad
         if (const char* tip = TipFor(label, end))
             ShowTooltip(tip);
     }
-    const HoverPress hp = HoverT(id, hov, held);
     ImDrawList* dl = DL();
-    const ImVec4 titleCol = *open ? theme::text_primary
-                                  : theme::Mix(theme::text_muted, theme::text_primary, hp.hover);
-    DrawRange(dl, Role::Title, label, end, ImVec2(r.Min.x, r.Min.y + 3.0f * s), 18.0f, C(titleCol));
-    // Trailing 24x24 chevron box flush right.
+    // Trailing 24x24 tool flush right.
     const float boxSz = 24.0f * s;
     const ImRect cbox(ImVec2(r.Max.x - boxSz, r.Min.y), ImVec2(r.Max.x, r.Min.y + boxSz));
+    const bool onBox = hov && ImGui::IsMouseHoveringRect(cbox.Min, cbox.Max);
+    const bool boxHeld = held && ImGui::IsMouseHoveringRect(cbox.Min, cbox.Max);
+    const HoverPress hp = HoverT(id, onBox, boxHeld);
+    float titleRoom = r.GetWidth() - boxSz - 8.0f * s;
     if (summary && summary[0]) {
         const float sw = TextWidth(summary, Role::Small) * s;
-        PaintText(dl, Role::Small, summary,
-                  ImVec2(cbox.Min.x - 8.0f * s - sw, r.Min.y + 5.0f * s), 14.0f,
-                  C(theme::text_dim));
+        PaintText(dl, Role::Small, summary, ImVec2(cbox.Min.x - 8.0f * s - sw, r.Min.y + 3.0f * s),
+                  18.0f, C(theme::text_dim));
+        titleRoom -= sw + 8.0f * s;
     }
-    const float boxAlpha = *open ? std::max(hp.hover, hp.press) : 1.0f;
-    if (boxAlpha > 0.01f) {
-        ImVec4 bg = theme::Mix(theme::button_default, theme::button_hover, hp.hover);
+    DrawFit(dl, Role::Title, label, end, ImVec2(r.Min.x, r.Min.y + 3.0f * s), 18.0f,
+            C(theme::text_primary), titleRoom);
+    // Reveal clock: the pointer has to stay --t-reveal-delay before the tool fades in.
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID sinceKey = id ^ 0x5ec7105eu, alphaKey = id ^ 0x5ec7a1fau;
+    const float now = float(ImGui::GetTime());
+    if (!hov)
+        st->SetFloat(sinceKey, now);
+    const bool reveal = !*open || held || (hov && now - st->GetFloat(sinceKey, now) >= 0.12f);
+    float boxAlpha = st->GetFloat(alphaKey, reveal ? 1.0f : 0.0f);
+    if (!*open) {
+        boxAlpha = 1.0f; // a collapsed section always shows its Expand tool, at once
+    } else {
+        const float dt = std::min(std::max(ImGui::GetIO().DeltaTime, 0.0f), 0.05f);
+        const float tau = reveal ? 0.040f : 0.060f; // ~120 ms in, ~180 ms out
+        boxAlpha += ((reveal ? 1.0f : 0.0f) - boxAlpha) * (1.0f - std::exp(-dt / tau));
+        if (std::abs((reveal ? 1.0f : 0.0f) - boxAlpha) < 0.003f)
+            boxAlpha = reveal ? 1.0f : 0.0f;
+    }
+    st->SetFloat(alphaKey, boxAlpha);
+    if (boxAlpha > 0.003f) {
+        VertexScale give(dl, cbox.GetCenter(), 1.0f - 0.05f * PressAmount(id, boxHeld));
+        ImVec4 bg = theme::Mix(theme::Mix(theme::button_default, theme::button_hover, hp.hover),
+                               theme::button_pressed, hp.press);
         bg.w *= boxAlpha;
         dl->AddRectFilled(cbox.Min, cbox.Max, C(bg), 4.0f * s);
         ImVec4 ic = theme::text_primary;
         ic.w *= boxAlpha;
-        if (*open)
+        if (*open) // chevron-down 16: (4,6) (8,10) (12,6), centred in the 24 box
             Stroke(dl, ImVec2(cbox.Min.x + 8.0f * s, cbox.Min.y + 10.0f * s),
-                   {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.4f, C(ic));
-        else
+                   {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.0f, C(ic));
+        else // chevron-right-16: (6,4) (10,8) (6,12)
             Stroke(dl, ImVec2(cbox.Min.x + 10.0f * s, cbox.Min.y + 8.0f * s),
-                   {ImVec2(0, 0), ImVec2(4, 4), ImVec2(0, 8)}, 1.4f, C(ic));
+                   {ImVec2(0, 0), ImVec2(4, 4), ImVec2(0, 8)}, 1.0f, C(ic));
     }
     return toggled;
 }
@@ -1077,21 +1353,74 @@ bool Tab(const char* label, bool selected, float w, bool disabled) {
 }
 
 void ShortcutChip(const char* keys, float w) {
+    // Kara kit.css .dk-chip: 34 tall, at least 34 wide, padding 3 8, #0E0E0E + 1 px #1B1B1B, 500 11 / 14
+    // #A6A6A6 centred; in a 32 row .dk-chip--32: no fill, the #29292D rim.
     float tw = TextWidth(keys, Role::Chip);
-    if (w == HUG)
-        w = std::ceil(tw + 16.0f);
     const float bh = (g.row.active && g.row.h > 0.0f) ? std::min(34.0f, g.row.h) : 34.0f;
+    const bool small = std::abs(bh - 32.0f) < 0.01f;
+    if (w == HUG)
+        w = std::max(small ? 32.0f : 34.0f, std::ceil(tw + 16.0f));
     ImRect r = Place(w, bh);
     ImGui::ItemAdd(r, 0);
     ImDrawList* dl = DL();
-    dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field), 4.0f * S());
-    InsideStroke(dl, r, 4.0f, C(theme::border_chip));
+    if (!small)
+        dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field), 4.0f * S());
+    InsideStroke(dl, r, 4.0f, C(small ? theme::border_default : theme::border_chip));
     float x = r.Min.x + (r.GetWidth() - tw * S()) * 0.5f;
-    PaintText(dl, Role::Chip, keys, ImVec2(x, r.Min.y + 10.0f * S()), 14.0f, C(theme::text_muted));
+    PaintText(dl, Role::Chip, keys, ImVec2(x, r.Min.y + (r.GetHeight() - 14.0f * S()) * 0.5f), 14.0f,
+              C(theme::text_muted));
     if (const char* tip = TipFor(keys))
         if (HoverRect(r))
             ShowTooltip(tip);
 }
+
+namespace {
+// Kara kit.css .dk-joined geometry (the replay bar is the standard for steppers): the field fill and
+// 1 px rim, a full-height 1 px #29292D divider 62 px from the right edge, then two 28 x 28 arrows
+// side by side, 2 px from the divider and from the rim (prev W-59..W-31, next W-31..W-3).
+struct JoinedRects {
+    ImRect main, prev, next;
+    float divX;
+};
+JoinedRects JoinedLayout(const ImRect& r) {
+    const float s = S();
+    JoinedRects j;
+    j.divX = std::round(r.Max.x - 62.0f * s);
+    const float top = std::round(r.Min.y + (r.GetHeight() - 28.0f * s) * 0.5f);
+    j.main = ImRect(r.Min, ImVec2(j.divX, r.Max.y));
+    j.prev = ImRect(ImVec2(j.divX + 3.0f * s, top), ImVec2(j.divX + 31.0f * s, top + 28.0f * s));
+    j.next = ImRect(ImVec2(j.divX + 31.0f * s, top), ImVec2(j.divX + 59.0f * s, top + 28.0f * s));
+    return j;
+}
+void JoinedChrome(ImDrawList* dl, const ImRect& r, float divX) {
+    const float s = S();
+    FieldChrome(dl, r);
+    dl->AddRectFilled(ImVec2(divX, r.Min.y + 1.0f * s),
+                      ImVec2(divX + std::max(1.0f, std::round(s)), r.Max.y - 1.0f * s),
+                      C(theme::border_default));
+}
+// One joined arrow: no fill at rest, #29292D under the pointer (it stays while pressed), the 4 x 7
+// chevron stroke 1 #A6A6A6 -> white, #5D5D5D disabled; the press give .95.
+void JoinedArrow(ImDrawList* dl, const ImRect& b, ImGuiID id, bool left, bool dis, bool hov,
+                 bool held) {
+    const float s = S();
+    const HoverPress hp = HoverT(id, !dis && hov, !dis && held);
+    VertexScale give(dl, b.GetCenter(), 1.0f - 0.05f * (dis ? 0.0f : PressAmount(id, held)));
+    if (hp.hover > 0.01f) {
+        ImVec4 bg = theme::button_default;
+        bg.w *= hp.hover;
+        dl->AddRectFilled(b.Min, b.Max, C(bg), 4.0f * s);
+    }
+    const ImU32 ink = C(dis ? theme::icon_disabled
+                            : theme::Mix(theme::text_muted, theme::text_primary, hp.hover));
+    if (left)
+        Stroke(dl, ImVec2(b.Min.x + 12.0f * s, b.Min.y + 10.5f * s),
+               {ImVec2(4, 0), ImVec2(0, 3.5f), ImVec2(4, 7)}, 1.0f, ink);
+    else
+        Stroke(dl, ImVec2(b.Min.x + 12.0f * s, b.Min.y + 10.5f * s),
+               {ImVec2(0, 0), ImVec2(4, 3.5f), ImVec2(0, 7)}, 1.0f, ink);
+}
+} // namespace
 
 int JoinedStepper(const char* idStr, int* current, const char* const* items, int count, float w,
                   bool disabled, ImTextureID leadingIcon, bool prevDisabled, bool nextDisabled) {
@@ -1099,20 +1428,15 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
     const float bh = (g.row.active && g.row.h > 0.0f) ? std::min(34.0f, g.row.h) : 34.0f;
     ImRect r = Place(w, bh);
     ImGuiID baseId = ImGui::GetID(idStr);
-    const float arrowsW = 60.0f * s; // 1px divider + 2px + 28px + 0px + 28px + 2px
-    const ImRect ddRect(r.Min, ImVec2(r.Max.x - arrowsW, r.Max.y));
-    const float divX = std::round(ddRect.Max.x);
-    const ImRect prevRect(ImVec2(divX + 2.0f * s, r.Min.y + 3.0f * s),
-                          ImVec2(divX + 30.0f * s, r.Max.y - 3.0f * s));
-    const ImRect nextRect(ImVec2(divX + 30.0f * s, r.Min.y + 3.0f * s),
-                          ImVec2(divX + 58.0f * s, r.Max.y - 3.0f * s));
+    const JoinedRects j = JoinedLayout(r);
+    const ImRect& ddRect = j.main;
+    const ImRect& prevRect = j.prev;
+    const ImRect& nextRect = j.next;
 
     ImDrawList* dl = DL();
     {
         AlphaScope dim(disabled);
-        FieldChrome(dl, r);
-        dl->AddLine(ImVec2(divX, r.Min.y + 1.0f * s), ImVec2(divX, r.Max.y - 1.0f * s),
-                    C(theme::border_default), std::max(1.0f, std::round(s)));
+        JoinedChrome(dl, r, j.divX);
     }
 
     int result = 0;
@@ -1153,55 +1477,35 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
     {
         AlphaScope dim(disabled);
         const char* value = (current && *current >= 0 && *current < count) ? items[*current] : "";
-        float textLeft = 12.0f;
+        // The picker part is a .dk-dd without its own rim: value 13 in (a leading picture 9 in, the
+        // value 8 after it), the 8 x 4 chevron 12 before the divider, the value 10 before the chevron.
+        float textLeft = 13.0f;
         if (leadingIcon) {
-            const ImVec2 p0(ddRect.Min.x + 8.0f * s, ddRect.Min.y + 7.0f * s);
+            const ImVec2 p0(ddRect.Min.x + 9.0f * s,
+                            std::round(ddRect.Min.y + (ddRect.GetHeight() - 20.0f * s) * 0.5f));
             const ImVec2 p1(p0.x + 20.0f * s, p0.y + 20.0f * s);
             dl->AddImageRounded(leadingIcon, p0, p1, ImVec2(0, 0), ImVec2(1, 1),
                                 C(ImVec4(1, 1, 1, 1)), 4.0f * s);
-            textLeft = 36.0f;
+            textLeft = 37.0f;
         }
-        dl->PushClipRect(ddRect.Min, ImVec2(ddRect.Max.x - 24.0f * s, ddRect.Max.y), true);
-        PaintText(dl, Role::BodyMedium, value,
-                  ImVec2(ddRect.Min.x + textLeft * s, ddRect.Min.y + 8.0f * s), 18.0f,
-                  C(disabled ? theme::text_dim : theme::text_primary));
-        dl->PopClipRect();
-        Stroke(dl, ImVec2(ddRect.Max.x - 16.0f * s, ddRect.Min.y + 15.0f * s),
-               {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.4f,
-               C(disabled ? theme::icon_disabled : theme::text_muted));
-
-        const HoverPress pHp = HoverT(prevId, !pDis && pHov, !pDis && pHeld);
-        if (pHp.hover > 0.01f || pHp.press > 0.01f) {
-            ImVec4 bg = theme::Mix(theme::button_default, theme::button_pressed, pHp.press);
-            bg.w *= std::max(pHp.hover, pHp.press);
-            dl->AddRectFilled(prevRect.Min, prevRect.Max, C(bg), 4.0f * s);
-        }
-        const ImVec4 pCol = pDis ? theme::icon_disabled
-                                 : theme::Mix(theme::text_muted, theme::text_primary, pHp.hover);
-        Stroke(dl, ImVec2(prevRect.Min.x + 12.0f * s, prevRect.Min.y + 10.0f * s),
-               {ImVec2(4, 0), ImVec2(0, 4), ImVec2(4, 8)}, 1.3f, C(pCol));
-
-        const HoverPress nHp = HoverT(nextId, !nDis && nHov, !nDis && nHeld);
-        if (nHp.hover > 0.01f || nHp.press > 0.01f) {
-            ImVec4 bg = theme::Mix(theme::button_default, theme::button_pressed, nHp.press);
-            bg.w *= std::max(nHp.hover, nHp.press);
-            dl->AddRectFilled(nextRect.Min, nextRect.Max, C(bg), 4.0f * s);
-        }
-        const ImVec4 nCol = nDis ? theme::icon_disabled
-                                 : theme::Mix(theme::text_muted, theme::text_primary, nHp.hover);
-        Stroke(dl, ImVec2(nextRect.Min.x + 12.0f * s, nextRect.Min.y + 10.0f * s),
-               {ImVec2(0, 0), ImVec2(4, 4), ImVec2(0, 8)}, 1.3f, C(nCol));
+        DrawFit(dl, Role::BodyMedium, value, ImGui::FindRenderedTextEnd(value),
+                ImVec2(ddRect.Min.x + textLeft * s,
+                       ddRect.Min.y + (ddRect.GetHeight() - 18.0f * s) * 0.5f),
+                18.0f, C(disabled ? theme::text_muted : theme::text_primary),
+                ddRect.GetWidth() - (textLeft + 30.0f) * s);
+        Stroke(dl, ImVec2(ddRect.Max.x - 20.0f * s,
+                          ddRect.Min.y + std::round((ddRect.GetHeight() / s - 4.0f) * 0.5f) * s),
+               {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.4f, C(theme::text_muted));
+        JoinedArrow(dl, prevRect, prevId, true, pDis, pHov, pHeld);
+        JoinedArrow(dl, nextRect, nextId, false, nDis, nHov, nHeld);
     }
 
     const ListLook& L = DropdownListLook();
     const float pad = L.pad * s, rowH = L.rowH * s, pitch = rowH + L.rowGap * s;
-    const float popW = std::max(r.GetWidth(), 160.0f * s);
+    const float popW = std::max(r.GetWidth(), kMenuMinWidth * s);
     const float popH = rowH * std::max(1, count) +
                        (count > 1 ? L.rowGap * s * (count - 1) : 0.0f) + pad * 2.0f;
-    ImVec2 pos(r.Min.x, r.Max.y + L.gap * s);
-    if (pos.y + popH > ImGui::GetIO().DisplaySize.y)
-        pos.y = r.Min.y - L.gap * s - popH;
-    ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowPos(PlaceMenu(r, ImVec2(popW, popH), L.gap * s));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
     if (ImGui::BeginPopup(popupId, ImGuiWindowFlags_NoBackground |
@@ -1210,8 +1514,10 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
         ImDrawList* pdl = ImGui::GetWindowDrawList();
         ImVec2 p = ImGui::GetCursorScreenPos();
         ImRect box(p, ImVec2(p.x + popW, p.y + popH));
-        DropShadow(pdl, box, L.radius, L.shadow.w > 0.0f ? L.shadow : ImVec4(0, 0, 0, 0.45f),
-                   L.shadow.w > 0.0f ? L.shadowBlur : 18.0f, L.shadow.w > 0.0f ? L.shadowY : 4.0f);
+        MenuPop pop(pdl, box, r, ImGui::IsWindowAppearing());
+        // Kara .dk-menu has no shadow; a ListLook shadow is drawn when one is set.
+        if (L.shadow.w > 0.0f)
+            DropShadow(pdl, box, L.radius, L.shadow, L.shadowBlur, L.shadowY);
         pdl->AddRectFilled(box.Min, box.Max, C(L.bg), L.radius * s);
         if (L.border.w > 0.0f)
             InsideStroke(pdl, box, L.radius, C(L.border));
@@ -1234,8 +1540,10 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
             if (ihov || sel)
                 pdl->AddRectFilled(row.Min, row.Max, C(ihov ? L.rowHover : L.rowSelected),
                                    L.rowRadius * s);
-            PaintText(pdl, L.role, items[i], ImVec2(row.Min.x + L.textX * s, row.Min.y + 6.0f * s),
-                      18.0f, C((sel || ihov) ? L.textSelected : L.text));
+            const char* item = items[i] ? items[i] : "";
+            DrawFit(pdl, L.role, item, ImGui::FindRenderedTextEnd(item),
+                    ImVec2(row.Min.x + L.textX * s, row.Min.y + (L.rowH - 18.0f) * 0.5f * s), 18.0f,
+                    C((sel || ihov) ? L.textSelected : L.text), row.GetWidth() - 2.0f * L.textX * s);
             ImGui::PopID();
         }
         ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + popH));
@@ -1248,17 +1556,24 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
 
 int JoinedTextStepper(const char* idStr, const char* text, float w, bool disabled,
                       bool prevDisabled, bool nextDisabled) {
+    return JoinedTextStepper(idStr, text, nullptr, w, disabled, prevDisabled, nextDisabled);
+}
+
+int JoinedTextStepper(const char* idStr, const char* text, const char* dimText, float w,
+                      bool disabled, bool prevDisabled, bool nextDisabled) {
+    // Kara .dk-joined__text: padding 0 12, 500 12 / 18 white; `dimText` is its <b> part ("View 4/5":
+    // "4/5" 400 #A6A6A6, one space after the text).
     const float s = S();
+    const bool hasDim = dimText && dimText[0];
+    const float spaceW = hasDim ? TextWidth(" ", Role::BodyMedium) : 0.0f;
+    const float dimW = hasDim ? TextWidth(dimText, Role::Body) : 0.0f;
     if (w == HUG)
-        w = std::ceil(TextWidth(text ? text : "", Role::BodyMedium) + 24.0f + 60.0f);
+        w = std::ceil(TextWidth(text ? text : "", Role::BodyMedium) + spaceW + dimW + 25.0f + 62.0f);
     const float bh = (g.row.active && g.row.h > 0.0f) ? std::min(34.0f, g.row.h) : 34.0f;
     ImRect r = Place(w, bh);
-    const float arrowsW = 60.0f * s;
-    const float divX = std::round(r.Max.x - arrowsW);
-    const ImRect prevRect(ImVec2(divX + 2.0f * s, r.Min.y + 3.0f * s),
-                          ImVec2(divX + 30.0f * s, r.Max.y - 3.0f * s));
-    const ImRect nextRect(ImVec2(divX + 30.0f * s, r.Min.y + 3.0f * s),
-                          ImVec2(divX + 58.0f * s, r.Max.y - 3.0f * s));
+    const JoinedRects j = JoinedLayout(r);
+    const ImRect& prevRect = j.prev;
+    const ImRect& nextRect = j.next;
     ImDrawList* dl = DL();
     int result = 0;
     const bool pDis = disabled || prevDisabled;
@@ -1282,37 +1597,48 @@ int JoinedTextStepper(const char* idStr, const char* text, float w, bool disable
     }
     ImGui::PopID();
     AlphaScope dim(disabled);
-    FieldChrome(dl, r);
-    dl->AddLine(ImVec2(divX, r.Min.y + 1.0f * s), ImVec2(divX, r.Max.y - 1.0f * s),
-                C(theme::border_default), std::max(1.0f, std::round(s)));
-    dl->PushClipRect(r.Min, ImVec2(divX - 4.0f * s, r.Max.y), true);
-    PaintText(dl, Role::BodyMedium, text ? text : "",
-              ImVec2(r.Min.x + 12.0f * s, r.Min.y + 8.0f * s), 18.0f,
-              C(disabled ? theme::text_dim : theme::text_primary));
-    dl->PopClipRect();
-    const HoverPress pHp = HoverT(prevId, !pDis && pHov, !pDis && pHeld);
-    if (pHp.hover > 0.01f || pHp.press > 0.01f) {
-        ImVec4 bg = theme::Mix(theme::button_default, theme::button_pressed, pHp.press);
-        bg.w *= std::max(pHp.hover, pHp.press);
-        dl->AddRectFilled(prevRect.Min, prevRect.Max, C(bg), 4.0f * s);
+    JoinedChrome(dl, r, j.divX);
+    const float ty = r.Min.y + (r.GetHeight() - 18.0f * s) * 0.5f;
+    const char* t = text ? text : "";
+    const float room = j.main.GetWidth() - 25.0f * s;
+    const float drawn = DrawFit(dl, Role::BodyMedium, t, ImGui::FindRenderedTextEnd(t),
+                                ImVec2(r.Min.x + 13.0f * s, ty), 18.0f,
+                                C(disabled ? theme::text_muted : theme::text_primary), room);
+    if (hasDim) {
+        const float x = r.Min.x + 13.0f * s + drawn + spaceW * s;
+        const float left = r.Min.x + 13.0f * s + room - x;
+        if (left > 4.0f * s)
+            DrawFit(dl, Role::Body, dimText, ImGui::FindRenderedTextEnd(dimText), ImVec2(x, ty),
+                    18.0f, C(theme::text_muted), left);
     }
-    Stroke(dl, ImVec2(prevRect.Min.x + 12.0f * s, prevRect.Min.y + 10.0f * s),
-           {ImVec2(4, 0), ImVec2(0, 4), ImVec2(4, 8)}, 1.3f,
-           C(pDis ? theme::icon_disabled : theme::Mix(theme::text_muted, theme::text_primary, pHp.hover)));
-    const HoverPress nHp = HoverT(nextId, !nDis && nHov, !nDis && nHeld);
-    if (nHp.hover > 0.01f || nHp.press > 0.01f) {
-        ImVec4 bg = theme::Mix(theme::button_default, theme::button_pressed, nHp.press);
-        bg.w *= std::max(nHp.hover, nHp.press);
-        dl->AddRectFilled(nextRect.Min, nextRect.Max, C(bg), 4.0f * s);
-    }
-    Stroke(dl, ImVec2(nextRect.Min.x + 12.0f * s, nextRect.Min.y + 10.0f * s),
-           {ImVec2(0, 0), ImVec2(4, 4), ImVec2(0, 8)}, 1.3f,
-           C(nDis ? theme::icon_disabled : theme::Mix(theme::text_muted, theme::text_primary, nHp.hover)));
+    JoinedArrow(dl, prevRect, prevId, true, pDis, pHov, pHeld);
+    JoinedArrow(dl, nextRect, nextId, false, nDis, nHov, nHeld);
     return result;
 }
 
-bool Segmented(const char* idStr, int* current, const char* const* labels, int count, float w,
-               bool disabled) {
+namespace {
+// Spring of the motion.js kind (T = response in s, z = damping ratio), stepped in small sub-steps
+// so 60, 144 and 240 Hz behave the same; dt is clamped to 50 ms like motion.js.
+void SpringStep(float& x, float& v, float target, float dt, float T, float z) {
+    dt = std::min(std::max(dt, 0.0f), 0.05f);
+    const float w = 6.2831853f / T;
+    const float k = w * w, c = 2.0f * z * w;
+    while (dt > 0.0f) {
+        const float h = std::min(dt, 1.0f / 480.0f);
+        v += (-k * (x - target) - c * v) * h;
+        x += v * h;
+        dt -= h;
+    }
+    if (std::abs(x - target) < 0.25f && std::abs(v) < 2.0f) {
+        x = target;
+        v = 0.0f;
+    }
+}
+} // namespace
+
+namespace {
+bool SegmentedImpl(const char* idStr, int* current, const char* const* labels, int count, float w,
+                   bool disabled, bool equalCells) {
     if (!labels || count <= 0)
         return false;
     const float s = S();
@@ -1320,65 +1646,67 @@ bool Segmented(const char* idStr, int* current, const char* const* labels, int c
     ImRect r = Place(w, bh);
     ImDrawList* dl = DL();
     AlphaScope dim(disabled);
+    // Kara kit.css .dk-seg: #0E0E0E + 1 px #1B1B1B, radius 6, padding 2 inside the rim, items 2 apart,
+    // 28 tall (34 - 2 x 3). Items share the width equally; the selected one is 26 px wider
+    // (padding 0 13 on a flex-basis 0 item), #29292D, radius 4.
     dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field), 6.0f * s);
     InsideStroke(dl, r, 6.0f, C(theme::border_chip));
     const float pad = 3.0f * s;
     const float gap = 2.0f * s;
-    const float innerW = std::max(1.0f, r.GetWidth() - pad * 2.0f - gap * std::max(0, count - 1));
-    // Measure each label and distribute equal symmetric padding around actual
-    // text widths so long labels never crowd or touch their pill borders.
-    float textW[16]{};
-    float cellW[16]{};
-    float cellX[16]{};
     const int n = std::min(count, 16);
-    float sumText = 0.0f;
-    for (int i = 0; i < n; ++i) {
-        textW[i] = std::ceil(TextWidth(labels[i], Role::Body) * s);
-        sumText += textW[i];
-    }
-    const float padEach = std::max(4.0f * s, (innerW - sumText) / float(n));
-    float sumFinal = 0.0f;
-    for (int i = 0; i < n; ++i) {
-        cellW[i] = textW[i] + padEach;
-        sumFinal += cellW[i];
-    }
-    if (sumFinal > innerW) {
-        const float scaleDown = innerW / std::max(1.0f, sumFinal);
-        for (int i = 0; i < n; ++i)
-            cellW[i] *= scaleDown;
-    }
-    float runX = r.Min.x + pad;
-    for (int i = 0; i < n; ++i) {
-        cellX[i] = runX;
-        runX += cellW[i] + gap;
-    }
+    const float innerW = std::max(1.0f, r.GetWidth() - pad * 2.0f - gap * std::max(0, n - 1));
+    const int active = (current && *current >= 0 && *current < n) ? *current : 0;
+    auto layout = [&](int sel, float* cx, float* cw) {
+        const float extra = (n > 1 && !equalCells) ? 26.0f * s : 0.0f;
+        const float share = std::max(0.0f, innerW - extra) / float(n);
+        float x = r.Min.x + pad;
+        for (int i = 0; i < n; ++i) {
+            cw[i] = share + (i == sel ? extra : 0.0f);
+            cx[i] = x;
+            x += cw[i] + gap;
+        }
+    };
+    float cellX[16]{}, cellW[16]{};
+    layout(active, cellX, cellW);
     bool changed = false;
     ImGui::PushID(idStr);
-    // Smooth gliding thumb stored relative to r.Min.x so sliding drawers never drift it.
+    // The glide (kit.js segmented): the fill and every label ride from where they were to their new
+    // places on the `thumb` spring (T .20, z .9). Offsets are kept relative to the rest layout so a
+    // drawer that slides never drags them along.
     ImGuiStorage* st = ImGui::GetStateStorage();
-    ImGuiID thumbKey = ImGui::GetID("##thumb_off_x");
-    ImGuiID thumbWKey = ImGui::GetID("##thumb_w");
-    const int active = (current && *current >= 0 && *current < n) ? *current : 0;
-    const float targetOffX = cellX[active] - r.Min.x;
-    const float targetW = cellW[active];
-    float thumbOffX = st->GetFloat(thumbKey, targetOffX);
-    float thumbW = st->GetFloat(thumbWKey, targetW);
-    if (thumbOffX < 0.0f || thumbOffX > r.GetWidth() || thumbW <= 1.0f) {
-        thumbOffX = targetOffX;
-        thumbW = targetW;
+    const ImGuiID lastKey = ImGui::GetID("##seg_last");
+    const ImGuiID thumbKey = ImGui::GetID("##seg_thumb_x");
+    const ImGuiID thumbVKey = ImGui::GetID("##seg_thumb_v");
+    const int last = st->GetInt(lastKey, active);
+    float thumbOff = st->GetFloat(thumbKey, 0.0f), thumbV = st->GetFloat(thumbVKey, 0.0f);
+    float labelOff[16]{}, labelV[16]{};
+    for (int i = 0; i < n; ++i) {
+        labelOff[i] = st->GetFloat(ImGui::GetID(1000 + i), 0.0f);
+        labelV[i] = st->GetFloat(ImGui::GetID(2000 + i), 0.0f);
     }
-    const float dt = std::min(ImGui::GetIO().DeltaTime, 0.05f);
-    const float kLerp = 1.0f - std::exp(-dt * 28.0f);
-    thumbOffX += (targetOffX - thumbOffX) * kLerp;
-    thumbW += (targetW - thumbW) * kLerp;
-    if (std::abs(targetOffX - thumbOffX) < 0.3f)
-        thumbOffX = targetOffX;
-    if (std::abs(targetW - thumbW) < 0.3f)
-        thumbW = targetW;
-    st->SetFloat(thumbKey, thumbOffX);
-    st->SetFloat(thumbWKey, thumbW);
-    dl->AddRectFilled(ImVec2(r.Min.x + thumbOffX, r.Min.y + pad),
-                      ImVec2(r.Min.x + thumbOffX + thumbW, r.Max.y - pad),
+    if (last != active && last >= 0 && last < n) {
+        float oldX[16]{}, oldW[16]{};
+        layout(last, oldX, oldW);
+        // where the fill and the labels are on screen now -> offsets from their new rest places
+        thumbOff = (oldX[last] + thumbOff) - cellX[active];
+        for (int i = 0; i < n; ++i)
+            labelOff[i] = (oldX[i] + oldW[i] * 0.5f + labelOff[i]) - (cellX[i] + cellW[i] * 0.5f);
+    }
+    st->SetInt(lastKey, active);
+    const float dt = ImGui::GetIO().DeltaTime;
+    SpringStep(thumbOff, thumbV, 0.0f, dt, 0.20f, 0.9f);
+    for (int i = 0; i < n; ++i)
+        SpringStep(labelOff[i], labelV[i], 0.0f, dt, 0.20f, 0.9f);
+    st->SetFloat(thumbKey, thumbOff);
+    st->SetFloat(thumbVKey, thumbV);
+    for (int i = 0; i < n; ++i) {
+        st->SetFloat(ImGui::GetID(1000 + i), labelOff[i]);
+        st->SetFloat(ImGui::GetID(2000 + i), labelV[i]);
+    }
+    // walls: the fill never leaves the track
+    float tx = cellX[active] + thumbOff;
+    tx = ImClamp(tx, cellX[0], cellX[n - 1] + cellW[n - 1] - cellW[active]);
+    dl->AddRectFilled(ImVec2(tx, r.Min.y + pad), ImVec2(tx + cellW[active], r.Max.y - pad),
                       C(theme::button_default), 4.0f * s);
     for (int i = 0; i < n; ++i) {
         const ImRect cell(ImVec2(cellX[i], r.Min.y + pad),
@@ -1386,6 +1714,7 @@ bool Segmented(const char* idStr, int* current, const char* const* labels, int c
         ImGuiID cid = ImGui::GetID(i);
         bool hov = false, held = false;
         if (ImGui::ItemAdd(cell, cid)) {
+            // a segment has no pressed look: the selection is the answer
             if (!disabled && SafeButtonBehavior(cell, cid, &hov, &held)) {
                 if (current && *current != i) {
                     *current = i;
@@ -1395,19 +1724,34 @@ bool Segmented(const char* idStr, int* current, const char* const* labels, int c
             if (hov && !disabled)
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         }
-        const HoverPress hp = HoverT(cid, !disabled && hov, !disabled && held);
+        const HoverPress hp = HoverT(cid, !disabled && hov, false);
         const bool sel = (i == active);
-        const ImVec4 ink = disabled ? theme::text_dim
-                           : sel ? theme::text_primary
-                                 : theme::Mix(theme::text_muted, theme::text_hover, hp.hover);
-        const float tw = TextWidth(labels[i], Role::Body) * s;
-        PaintText(dl, Role::Body, labels[i],
-                  ImVec2(std::floor(cell.Min.x + (cell.GetWidth() - tw) * 0.5f),
-                         cell.Min.y + (cell.GetHeight() - 18.0f * s) * 0.5f),
-                  18.0f, C(ink));
+        const ImVec4 ink = disabled ? (sel ? theme::text_primary : theme::text_muted)
+                           : sel    ? theme::text_primary
+                                    : theme::Mix(theme::text_muted, theme::text_hover, hp.hover);
+        const char* e = ImGui::FindRenderedTextEnd(labels[i]);
+        const float tw = WidthRange(labels[i], e, Role::Body) * s;
+        const float room = cell.GetWidth() - ((sel && !equalCells) ? 26.0f * s : 4.0f * s);
+        const float shown = std::min(tw, room);
+        DrawFit(dl, Role::Body, labels[i], e,
+                ImVec2(std::floor(cell.Min.x + (cell.GetWidth() - shown) * 0.5f + labelOff[i]),
+                       cell.Min.y + (cell.GetHeight() - 18.0f * s) * 0.5f),
+                18.0f, C(ink), room);
     }
     ImGui::PopID();
     return changed;
+}
+
+} // namespace
+
+bool Segmented(const char* idStr, int* current, const char* const* labels, int count, float w,
+               bool disabled) {
+    return SegmentedImpl(idStr, current, labels, count, w, disabled, false);
+}
+
+bool Segmented(const char* idStr, int* current, const char* const* labels, int count, float w,
+               bool disabled, bool equalCells) {
+    return SegmentedImpl(idStr, current, labels, count, w, disabled, equalCells);
 }
 
 bool UnderlineTabs(const char* idStr, int* current, const char* const* labels, int count,
@@ -1423,6 +1767,47 @@ bool UnderlineTabs(const char* idStr, int* current, const char* const* labels, i
     const int active = (current && *current >= 0 && *current < count) ? *current : 0;
     float x = r.Min.x;
     ImGui::PushID(idStr);
+    // Kara kit.js tabs: the 2 px white underline glides to the new tab, x and width on the `thumb`
+    // spring (T .20, z .9). Kept as offsets from the selected tab so a sliding drawer never drags it.
+    float selX = r.Min.x, selW = 0.0f;
+    {
+        float cx = r.Min.x;
+        for (int i = 0; i < count; ++i) {
+            const float tw = std::ceil(TextWidth(labels[i], Role::Body) * s);
+            if (i == active) {
+                selX = cx;
+                selW = tw;
+            }
+            cx += tw + gap * s;
+        }
+    }
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID kLast = ImGui::GetID("##tabs_last"), kX = ImGui::GetID("##tabs_x"),
+                  kXV = ImGui::GetID("##tabs_xv"), kW = ImGui::GetID("##tabs_w"),
+                  kWV = ImGui::GetID("##tabs_wv");
+    const int last = st->GetInt(kLast, active);
+    float offX = st->GetFloat(kX, 0.0f), velX = st->GetFloat(kXV, 0.0f);
+    float offW = st->GetFloat(kW, 0.0f), velW = st->GetFloat(kWV, 0.0f);
+    if (last != active && last >= 0 && last < count) {
+        float cx = r.Min.x, oldX = r.Min.x, oldW = 0.0f;
+        for (int i = 0; i < count; ++i) {
+            const float tw = std::ceil(TextWidth(labels[i], Role::Body) * s);
+            if (i == last) {
+                oldX = cx;
+                oldW = tw;
+            }
+            cx += tw + gap * s;
+        }
+        offX = (oldX + offX) - selX;
+        offW = (oldW + offW) - selW;
+    }
+    st->SetInt(kLast, active);
+    SpringStep(offX, velX, 0.0f, ImGui::GetIO().DeltaTime, 0.20f, 0.9f);
+    SpringStep(offW, velW, 0.0f, ImGui::GetIO().DeltaTime, 0.20f, 0.9f);
+    st->SetFloat(kX, offX);
+    st->SetFloat(kXV, velX);
+    st->SetFloat(kW, offW);
+    st->SetFloat(kWV, velW);
     for (int i = 0; i < count; ++i) {
         const float tw = std::ceil(TextWidth(labels[i], Role::Body) * s);
         const ImRect cell(ImVec2(x, r.Min.y), ImVec2(x + tw, r.Max.y));
@@ -1441,11 +1826,12 @@ bool UnderlineTabs(const char* idStr, int* current, const char* const* labels, i
         const ImVec4 ink = sel ? theme::text_primary
                                : theme::Mix(theme::text_muted, theme::text_hover, hp.hover);
         PaintText(dl, Role::Body, labels[i], ImVec2(x, r.Min.y + 2.0f * s), 18.0f, C(ink));
-        if (sel) {
-            dl->AddRectFilled(ImVec2(x, r.Max.y - 2.0f * s), ImVec2(x + tw, r.Max.y),
-                              C(theme::text_primary), 1.0f * s);
-        }
         x += tw + gap * s;
+    }
+    {
+        const float ux = selX + offX, uw = std::max(1.0f, selW + offW);
+        dl->AddRectFilled(ImVec2(ux, r.Max.y - 2.0f * s), ImVec2(ux + uw, r.Max.y),
+                          C(theme::text_primary), 1.0f * s);
     }
     ImGui::PopID();
     return changed;
@@ -1455,7 +1841,8 @@ bool BeginListWell(const char* idStr, float w, float h) {
     const float s = S();
     ImRect r = Place(w, h);
     ImDrawList* dl = DL();
-    dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field_soft), 4.0f * s);
+    // Kara kit.css .dk-well: #0E0E0E + 1 px #29292D, radius 4, a 2 px #29292D scroll thumb.
+    dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field), 4.0f * s);
     InsideStroke(dl, r, 4.0f, C(theme::border_default));
     ImGui::SetCursorScreenPos(ImVec2(r.Min.x + 1.0f * s, r.Min.y + 1.0f * s));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
@@ -1463,7 +1850,7 @@ bool BeginListWell(const char* idStr, float w, float h) {
     ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, theme::border_default);
     ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, theme::button_hover);
     ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, theme::text_muted);
-    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, std::max(2.0f, 3.0f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, std::max(2.0f, std::round(2.0f * s)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
     const ImVec2 inner(std::max(1.0f, r.GetWidth() - 2.0f * s),
@@ -1577,7 +1964,10 @@ void PaintInfinity(ImDrawList* dl, ImVec2 centre, float width, ImU32 col, float 
 }
 
 void PaintInfoButton(ImDrawList* dl, ImVec2 o, bool hovered) {
-    PaintInfoGlyph(dl, o, kInfoButtonSize, true, hovered ? 1.0f : 0.0f);
+    // Kara kit.css .dk-info: one (i) everywhere, 13 px, stroke 1, #8B8B93 -> white on hover; centred
+    // in the 16 px hit box so layouts that reserve kInfoButtonSize keep their places.
+    const float inset = (kInfoButtonSize - 13.0f) * 0.5f * S();
+    PaintInfoGlyph(dl, ImVec2(o.x + inset, o.y + inset), 13.0f, false, hovered ? 1.0f : 0.0f);
 }
 
 bool InfoButton(const char* id, const char* tooltip) {
@@ -1586,7 +1976,9 @@ bool InfoButton(const char* id, const char* tooltip) {
     if (!ImGui::ItemAdd(r, gid))
         return false;
     const bool hov = ClaimHover(r, gid); // pressing it never drags the drawer
-    PaintInfoGlyph(DL(), r.Min, kInfoButtonSize, true, HoverT(gid, hov, false).hover);
+    const float inset = (kInfoButtonSize - 13.0f) * 0.5f * S();
+    PaintInfoGlyph(DL(), ImVec2(r.Min.x + inset, r.Min.y + inset), 13.0f, false,
+                   HoverT(gid, hov, false).hover);
     if (hov && tooltip)
         ShowTooltip(tooltip);
     return hov;
@@ -2012,6 +2404,7 @@ struct TooltipRuntime {
     double warm_until = 0.0;
     ImRect latched_anchor{};
     bool has_latched = false;
+    bool instant = false; // warm: the next tooltip is simply there (Kara kit.js showTip)
 };
 TooltipRuntime& TooltipRt() {
     static TooltipRuntime rt;
@@ -2027,17 +2420,21 @@ std::uint64_t TooltipHash(const char* text) noexcept {
     }
     return h;
 }
-ImVec2 PlaceAnchoredTooltip(const ImRect& anchor, ImVec2 size, ImVec2 disp, float s) {
+ImVec2 PlaceAnchoredTooltip(const ImRect& anchor, ImVec2 size, ImVec2 disp, float s,
+                            bool* outAbove = nullptr) {
     const float margin = 8.0f * s;
     const float gap = 6.0f * s;
-    float x = std::round((anchor.Min.x + anchor.Max.x - size.x) * 0.5f);
-    // Prefer above the hovered control (Kara .dk-tip), flipping below only if clipped at top.
-    float y = std::round(anchor.Min.y - gap - size.y);
-    if (y < margin) {
-        const float below = std::round(anchor.Max.y + gap);
-        if (disp.y <= 0.0f || below + size.y <= disp.y - margin)
-            y = below;
+    // Kara kit.js showTip: the bubble hangs 6 px under its control, its left edge 16 px left of the
+    // control's middle; it goes 6 px above the control when it would pass the bottom margin.
+    float x = std::round((anchor.Min.x + anchor.Max.x) * 0.5f - 16.0f * s);
+    float y = std::round(anchor.Max.y + gap);
+    bool above = false;
+    if (disp.y > 0.0f && y + size.y > disp.y - margin) {
+        y = std::round(anchor.Min.y - gap - size.y);
+        above = true;
     }
+    if (outAbove)
+        *outAbove = above;
     if (disp.x > 0.0f) {
         if (size.x + 2.0f * margin <= disp.x)
             x = ImClamp(x, margin, disp.x - size.x - margin);
@@ -2053,9 +2450,11 @@ ImVec2 PlaceAnchoredTooltip(const ImRect& anchor, ImVec2 size, ImVec2 disp, floa
     return ImVec2(x, y);
 }
 void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immediate) {
-    // Kara .dk-tip: bg_field_soft (#17171A), subtle 1 px inside rim, soft shadow,
-    // radius 7, padding 6/10, Inter 12 / 16 line height, anchored statically above
-    // the hovered control with 0.35 s cold delay and 0.25 s warm handoff.
+    // Kara .dk-tip: #17171A, radius 7, padding 6 / 10, Inter 400 12 / 16 white, no rim and no
+    // shadow; hung under the hovered control (above it near the bottom). Motion (kit.js): after the
+    // hover delay it fades in over --t-tip-in (120 ms) from scale .97 and 2 px nearer its control;
+    // while tooltips are warm (one showing, or one gone less than warmGrace ago) the next one is
+    // simply there, no delay and no animation.
     if (!text || !*text)
         return;
     const float s = S();
@@ -2070,7 +2469,7 @@ void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immed
     TooltipRuntime& rt = TooltipRt();
     const bool use_delay = !immediate && !look.atOffset && look.hoverDelay > 0.0f;
     float alpha = 1.0f;
-    float rise_y = 0.0f;
+    float enter = 1.0f; // 0 -> 1 over the fade-in: scale .97 -> 1, 2 px nearer -> in place
     if (use_delay) {
         if (ImGui::IsMouseDown(0) || ImGui::IsMouseDown(1) || ImGui::IsMouseDown(2)) {
             rt.has_latched = false;
@@ -2084,6 +2483,7 @@ void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immed
             const bool warm = now <= rt.warm_until && (frame - rt.last_shown_frame) <= 20;
             rt.key = key;
             rt.hover_start = warm ? (now - double(look.hoverDelay)) : now;
+            rt.instant = warm;
             rt.has_latched = false;
         }
         rt.last_req_frame = frame;
@@ -2092,13 +2492,18 @@ void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immed
             return;
         rt.last_shown_frame = frame;
         rt.warm_until = now + double(look.warmGrace);
-        const float t_in = ImClamp(float((elapsed - double(look.hoverDelay)) / 0.12), 0.0f, 1.0f);
-        const float ease = 1.0f - (1.0f - t_in) * (1.0f - t_in);
-        alpha = ease;
-        rise_y = (1.0f - ease) * 3.0f * s;
+        if (!rt.instant) {
+            const float t_in =
+                ImClamp(float((elapsed - double(look.hoverDelay)) / 0.12), 0.0f, 1.0f);
+            const float ease = 1.0f - (1.0f - t_in) * (1.0f - t_in) * (1.0f - t_in);
+            alpha = ease;
+            enter = ease;
+        }
     }
 
     ImVec2 pos;
+    bool above = false;
+    ImRect placedAnchor(io.MousePos, io.MousePos);
     if (look.atOffset) {
         pos = PlaceTooltip(io.MousePos, size, io.DisplaySize);
     } else {
@@ -2128,9 +2533,10 @@ void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immed
                 rt.has_latched = true;
             }
         }
-        pos = PlaceAnchoredTooltip(anchor, size, io.DisplaySize, s);
+        pos = PlaceAnchoredTooltip(anchor, size, io.DisplaySize, s, &above);
+        placedAnchor = anchor;
     }
-    const ImVec2 drawn_pos(pos.x, std::round(pos.y + rise_y));
+    const ImVec2 drawn_pos = pos;
     ImGui::SetNextWindowPos(drawn_pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -2151,16 +2557,15 @@ void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immed
             col.w *= alpha;
             return col;
         };
-        if (look.shadow.w > 0.0f)
+        // It grows out of its control: the origin is on the edge facing the control, under the
+        // control's middle; it starts 2 px nearer the control.
+        const float ox = ImClamp((placedAnchor.Min.x + placedAnchor.Max.x) * 0.5f, box.Min.x, box.Max.x);
+        const ImVec2 origin(ox, above ? box.Max.y : box.Min.y);
+        const float nearer = (1.0f - enter) * 2.0f * s * (above ? 1.0f : -1.0f);
+        const int v0 = dl->VtxBuffer.Size;
+        if (look.shadow.w > 0.0f) // a look that asks for a Figma shadow still gets it
             DropShadow(dl, box, 7.0f, mul_alpha(look.shadow), look.shadowBlur, look.shadowY);
-        else
-            DropShadow(dl, box, 7.0f, ImVec4(0, 0, 0, 0.48f * alpha), 18.0f, 5.0f);
-        const float t = ImMax(1.0f, std::round(s));
-        const ImVec2 ia(box.Min.x + t * 0.5f, box.Min.y + t * 0.5f);
-        const ImVec2 ib(box.Max.x - t * 0.5f, box.Max.y - t * 0.5f);
-        const float rr = ImMax(0.0f, 7.0f * s - t * 0.5f);
         dl->AddRectFilled(box.Min, box.Max, C(mul_alpha(theme::bg_field_soft)), 7.0f * s);
-        dl->AddRect(ia, ib, C(ImVec4(1.0f, 1.0f, 1.0f, 0.09f * alpha)), rr, 0, t);
         TooltipRect() = box;
         TooltipFrame() = frame;
         float y = 6.0f;
@@ -2175,6 +2580,14 @@ void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immed
                           C(mul_alpha(line.secondary ? theme::text_muted : theme::text_primary)));
             }
             y += line.height;
+        }
+        if (enter < 0.999f) {
+            const float k = 0.97f + 0.03f * enter;
+            for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
+                ImVec2& q = dl->VtxBuffer[i].pos;
+                q.x = origin.x + (q.x - origin.x) * k;
+                q.y = origin.y + (q.y - origin.y) * k + nearer;
+            }
         }
         ImGui::Dummy(size);
     }

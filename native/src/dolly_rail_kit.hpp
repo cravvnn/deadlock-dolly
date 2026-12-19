@@ -87,6 +87,7 @@ float EndRegion();                                        // returns the used he
 void VGap(float h);                                    // vertical gap between stacked items
 void BeginRow(float height = 34.0f, float gap = 8.0f); // children centred vertically in `height`
 void EndRow();
+float RowHeight(); // the open row's height (design px), 0 outside a row
 void HGap(float w);               // extra horizontal space inside a row
 void Spring(float trailingWidth); // next items end flush right; pass their total width incl. gaps
 void BeginColumns(float gap = 30.0f, float leftWidth = 0.0f); // two columns (0 = equal split)
@@ -104,6 +105,10 @@ float TextWidth(const char* text, Role r = Role::Body); // design px, text up to
 // Draws text in a Figma text box whose top-left is `boxTopLeft` (screen px) with the given line height.
 void PaintText(ImDrawList* dl, Role r, const char* text, ImVec2 boxTopLeft, float lineHeight,
                ImU32 col);
+// PaintText cut to `maxW` screen px with "..." (Kara text-overflow: ellipsis; whole UTF-8 characters, the
+// part before ## only). Returns the drawn width in screen px.
+float PaintFit(ImDrawList* dl, Role r, const char* text, ImVec2 boxTopLeft, float lineHeight, ImU32 col,
+               float maxW);
 void Text(const char* text, const ImVec4& col = theme::text_primary, Role r = Role::Body,
           float lineHeight = 18.0f, float w = HUG, Align a = Align::Left);
 inline void Label(const char* text, float w = HUG) {
@@ -111,17 +116,18 @@ inline void Label(const char* text, float w = HUG) {
 }
 
 // ---- composites -----------------------------------------------------------------------------
-// Title row (18 tall, full width): VALVE Oracle 15 title, optional info icon 6 px after it (hover shows
+// Title row (18 tall, full width): VALVE Oracle 18 title (Kara .dk-stitle), optional info icon 6 px after it (hover shows
 // `info` as a tooltip), optional dim detail text flush right ("5 saved").
 void SectionTitle(const char* title, const char* info = nullptr, const char* detail = nullptr);
-void Divider(); // 1 px border/default line, full width
+void Divider(); // 1 px --c-divider (#161616) line, full width (Kara .dk-divider)
 // Rail / Footer row [design reference]: Stop / restore + Backspace chip, status slot ... F7 chip + Console (30 tall, full width).
 // `status`: dim text 94 wide in the status slot, 8 px after the chip (Look: "ReShade not set"). The Layout
 // button is gone (Kara removed it).
 void FooterRow(const char* status = nullptr);
-// Kara's notice (Campaths "Finish recording before editing cameras."): bg/field, radius 4, padding 8 / 10,
-// 13 px info icon, 8 px, Inter 12 / 16 text that wraps; `w` as for other widgets (0 = full width).
-void Notice(const char* text, const ImVec4& textCol = theme::text_primary, float w = 0.0f);
+// Kara's hint box (library.js .lib-notice, Campaths "Finish recording before editing cameras."): #17171A + 1 px
+// #29292D, radius 4, padding 8 / 10, the 13 px (i) and Inter 12 / 16 text that wraps, both in `textCol` (default
+// #8B8B93, the prototype's); `w` as for other widgets (0 = full width).
+void Notice(const char* text, const ImVec4& textCol = theme::text_dim, float w = 0.0f);
 void StaticInfoIcon(ImDrawList* dl, ImVec2 topLeft,
                     ImU32 col); // Dolly / Info icon 13x13, no tooltip
 
@@ -135,7 +141,8 @@ bool ArrowButton(const char* id, Dir dir, bool quiet = false,
                  bool disabled = false); // Overlay / Arrow button 34x34
 bool Dropdown(const char* id, int* current, const char* const* items, int count, float w = 0,
               bool disabled = false, ImTextureID leadingIcon = (ImTextureID)0);
-// Kara joined stepper [ value v | < > ] inside one 34 px #0E0E0E + #29292D box.
+// Kara joined stepper [ value v | < > ] inside one 34 px #0E0E0E + #29292D box (.dk-joined: divider 62 from the
+// right, two 28 px arrows; the picker menu is at least kMenuMinWidth wide, under the box or above it).
 // Returns 1 if dropdown changed, -1 if Prev clicked, +2 if Next clicked, 0 otherwise.
 int JoinedStepper(const char* id, int* current, const char* const* items, int count, float w = 0,
                   bool disabled = false, ImTextureID leadingIcon = (ImTextureID)0,
@@ -144,9 +151,17 @@ int JoinedStepper(const char* id, int* current, const char* const* items, int co
 // Returns -1 if Prev clicked, +1 if Next clicked, 0 otherwise.
 int JoinedTextStepper(const char* id, const char* text, float w = 0, bool disabled = false,
                       bool prevDisabled = false, bool nextDisabled = false);
-// Kara segmented control: 34 px #0E0E0E + 1 px #1B1B1B container, 28 px items, gliding #29292D thumb.
+// The same with a quieter second part (Kara .dk-joined__text <b>): "View" + "4/5" draws "View 4/5" with "4/5" in
+// 400 #A6A6A6. HUG width = text + space + dimText + 87.
+int JoinedTextStepper(const char* id, const char* text, const char* dimText, float w,
+                      bool disabled = false, bool prevDisabled = false, bool nextDisabled = false);
+// Kara segmented control: 34 px #0E0E0E + 1 px #1B1B1B container, 28 px items 2 apart; the items share the width
+// and the selected one is 26 px wider; the #29292D fill and the labels glide on the `thumb` spring.
 bool Segmented(const char* id, int* current, const char* const* labels, int count, float w = 0,
                bool disabled = false);
+// `equalCells`: every item the same width, the selected one too (Kara rig.js .rig-eq: Limb, Hand, Base pose).
+bool Segmented(const char* id, int* current, const char* const* labels, int count, float w,
+               bool disabled, bool equalCells);
 // Kara underlined page tabs (Library: Props/Characters/Lights/Audio, Rig: Pose/Clips/Cloth).
 bool UnderlineTabs(const char* id, int* current, const char* const* labels, int count,
                    float gap = 20.0f);
@@ -157,27 +172,38 @@ void EndListWell();
 bool ListRow(const char* id, const char* primary, const char* secondary, const char* trailing,
              bool selected, float rowHeight = 34.0f, ImTextureID leadingIcon = (ImTextureID)0,
              bool* outHovered = nullptr, ImRect* outRect = nullptr);
-void Field(const char* value, float w = 0, bool disabled = false); // Dolly / Field (read-only look)
+// Read-only field (Kara .dl-readonly): 34 #0E0E0E + #29292D, 400 12 / 18 #A6A6A6 value ending in "...".
+void Field(const char* value, float w = 0, bool disabled = false);
+// Kara scene.js cutPath for long model paths: "models/.../file" (the first folder and the file stay); a file
+// name over 28 characters keeps its first and last 13. Writes into `out` and returns it (use before Field).
+const char* CutPath(const char* path, char* out, size_t outSize);
 bool InputField(const char* id, char* buf, int bufSize, float w = 0); // same look, editable
 bool Slider(const char* id, float* v, float vmin, float vmax, float w = 0,
             bool disabled = false); // 12 tall
-// Label + value row (18 tall) with a slider 10 px below: "Movement speed ... 400".
+// Label + value row (18 tall) with a slider 15 px below (Kara .dk-slider--stacked): "Movement speed ... 400".
 bool SliderRow(const char* label, float* v, float vmin, float vmax, const char* fmt = "%.0f",
                bool disabled = false);
 bool Checkbox(const char* label, bool* v, bool disabled = false); // 18 tall
-// Disclosure row (18 tall): 8 px chevron + 6 px gap + label. Closed: ">" and muted label; open: "v" and white label.
+// Disclosure row (18 tall, Kara .dk-disc Weight = Body): 8 px #A6A6A6 chevron + 6 px gap + label (#A6A6A6
+// closed, white open). Hugs its label.
 bool Disclosure(const char* label, bool* open);
-// Section collapsible (Kara kit.css): Role::Title left, optional summary text, and a trailing
-// 24x24 #29292D chevron box flush right (always visible when closed, hover-revealed when open).
+// The same row `w` wide (0 = the rest of the row / column) with `summary` (11 px #8B8B93) at its end
+// ("Beam and shadows ...... Soft, 2 casters"); the label ends in "..." before the summary.
+bool Disclosure(const char* label, bool* open, const char* summary, float w = 0.0f);
+// Section collapsible (Kara overlay.css section title row): Role::Title white (open or collapsed), optional
+// 11 px #8B8B93 summary 8 px before the tool, and the trailing 24x24 #29292D tool flush right with a 16 px
+// chevron (always there when collapsed; open, it fades in once the pointer stays 120 ms on the row).
 bool SectionDisclosure(const char* label, bool* open, float hit_width = HUG, float pad_top = 0.0f,
                        float pad_bottom = 0.0f, const char* summary = nullptr);
 bool Tab(const char* label, bool selected, float w = HUG,
          bool disabled = false); // Dolly / Tab 30 tall (disabled: dim label, no press)
-void ShortcutChip(const char* keys, float w = HUG);        // Overlay / Shortcut 20 tall
+// Kara .dk-chip: 34 tall (32 in a 32 row: no fill, #29292D rim), at least 34 wide, 500 11 #A6A6A6 centred.
+void ShortcutChip(const char* keys, float w = HUG);
 bool Keycap(const char* id, const char* keys, float w = 140.0f,
             KeycapState s = KeycapState::Default);
 void InfoIcon(const char* tooltip); // 13x13, tooltip on hover
-// Kara's (i) button: a 16 px muted circle with a vector "i" (no font glyph), brighter on hover, `tooltip` on hover.
+// Kara's (i) button: a 16 px hit box with the .dk-info glyph (13 px, stroke 1, #8B8B93, white on hover) centred in
+// it, a vector "i" (no font glyph); `tooltip` on hover.
 // In a row like any widget; returns whether it is hovered.
 bool InfoButton(const char* id, const char* tooltip);
 // The same button at `topLeft` (screen px) on `dl`, for hand-laid headers; `hovered` brightens it.
@@ -187,7 +213,7 @@ void PaintInfoButton(ImDrawList* dl, ImVec2 topLeft, bool hovered);
 void PaintInfinity(ImDrawList* dl, ImVec2 centre, float width, ImU32 col, float thickness);
 constexpr float kInfoButtonSize = 16.0f;
 void ItemTooltip(const char* text); // call right after any item: Kara info-bubble tooltip on hover
-void ShowTooltip(const char* text); // shows the Kara info-bubble tooltip anchored above hovered control
+void ShowTooltip(const char* text); // the Kara info bubble, hung under the hovered control (above it near the bottom)
 void ShowTooltip(const char* text, const ImRect& anchor); // explicit screen-px anchor rect
 void ShowTooltipImmediate(const char* text); // live drag/scrub readout (bypasses hover delay & drag suppression)
 // The info bubble's box for `text` (screen px at the current scale): explicit '\n' paragraphs, each word-wrapped, so
@@ -244,7 +270,8 @@ void RegisterTooltip(const char* label, const char* text);
 struct ListLook {
     ImVec4 bg = theme::bg_surface;
     ImVec4 border = theme::border_default; // alpha 0 = no border
-    float radius = 6.0f, pad = 4.0f, rowH = 30.0f, rowRadius = 4.0f,
+    // pad = the 1 px rim + 4 px padding of .dk-menu: rows start 5 px in, the list is 30 n + 10 tall.
+    float radius = 6.0f, pad = 5.0f, rowH = 30.0f, rowRadius = 4.0f,
           gap = 4.0f;   // gap: field -> list
     float textX = 9.0f; // label inset inside a row
     ImVec4 rowSelected = theme::button_default, rowHover = theme::button_hover;
@@ -258,6 +285,24 @@ struct ListLook {
     float shadowBlur = 0.0f, shadowY = 0.0f;
 };
 ListLook& DropdownListLook();
+// Kara kit.js dropdown: an open list is at least this wide (design px; it may overhang the drawer).
+constexpr float kMenuMinWidth = 292.0f;
+// Where a menu of `size` (screen px) opens for the field `field`: `gap` under it, above it when it does not fit,
+// 8 px inside the display (Kara kit.js openMenu). Use with SetNextWindowPos for a hand-made list.
+ImVec2 PlaceMenu(const ImRect& field, ImVec2 size, float gap);
+// The menu pop-in (.dk-menu is-entering, 140 ms from scale .97 and alpha 0 at the edge that touches the field).
+// Construct after drawing nothing of the menu yet; everything drawn on `dl` while it lives is scaled and faded.
+// Hit boxes never move. `appearing` = ImGui::IsWindowAppearing() of the popup.
+struct MenuPop {
+    ImDrawList* dl;
+    int v0;
+    ImVec2 origin;
+    float k = 1.0f, a = 1.0f;
+    MenuPop(ImDrawList* d, const ImRect& box, const ImRect& field, bool appearing);
+    ~MenuPop();
+    MenuPop(const MenuPop&) = delete;
+    MenuPop& operator=(const MenuPop&) = delete;
+};
 
 // Added for group D: placement and shadow of the hover tooltips (ShowTooltip, Kara's Info bubble [design reference]). The
 // defaults keep the preview's look (ImGui places the bubble, no shadow, the bubble hugs its longest line).
@@ -269,9 +314,10 @@ struct TooltipLook {
     ImVec4 shadow =
         ImVec4(0, 0, 0, 0); // Figma DROP_SHADOW (alpha 0 = none); blur and y offset in design px
     float shadowBlur = 0.0f, shadowY = 0.0f;
-    // Kara tooltip pacing (0.0 in raw unit tests, 0.35 s cold / 0.25 s warm handoff in live overlay).
+    // Kara tooltip pacing (kit.js: 300 ms delay, warm for --t-tip-warm 300 ms after one goes); 0.0 delay in raw
+    // unit tests. While warm the next tooltip shows at once, without the fade-in.
     float hoverDelay = 0.0f;
-    float warmGrace = 0.25f;
+    float warmGrace = 0.30f;
 };
 TooltipLook& Tooltips();
 

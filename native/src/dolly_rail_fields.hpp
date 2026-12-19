@@ -102,7 +102,7 @@ float ReadoutScrubStep(scrub::FieldScrub& sc, float current, float dx, float sca
 // Slider `w` wide plus its value readout (`valueW`, right-aligned) in the current row.
 Edit SliderValue(const char* id, float* v, float vmin, float vmax, float w, const char* fmt,
                  float valueW, const ImVec4& valueColor, const SliderOpts& o = SliderOpts{});
-// "Movement speed ... 400": label + value row, the slider 10 px below (kit::SliderRow's layout). Drag the value to
+// "Movement speed ... 400": label + value row, the slider 15 px below (kit::SliderRow's layout, Kara .dk-slider--stacked). Drag the value to
 // scrub it, double-click it to type over it. fmt == nullptr: no value text (the label carries it).
 Edit SliderRow(const char* label, float* v, float vmin, float vmax, const char* fmt,
                const SliderOpts& o = SliderOpts{});
@@ -114,9 +114,12 @@ Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char*
 // Field look (Dolly / Field): drag sideways with the scrub keys (Alt snaps to `snapStep`, 0 = speed x 10). A
 // double-click (or keyboard activation) types; a single click changes nothing; right-click resets to `reset`,
 // applies when released.
-// 30 tall.
+// Kara .dk-num: #0E0E0E + #29292D, 500 12 / 18 #A6A6A6 value 13 in; `centered` = the replay bar's number box
+// (white value, centred). In a row it is the row's height up to 34; placed by At() it stays 30 unless `h` > 0
+// sets the height (the prototype's is 34). `unit` is drawn right after the value ("\xC2\xB0" for FOV).
 Edit DragField(const char* id, double* v, double speed, double reset, float w = 0.0f,
-               bool disabled = false, double snapStep = 0.0, bool centered = false);
+               bool disabled = false, double snapStep = 0.0, bool centered = false,
+               const char* unit = nullptr, float h = 0.0f);
 
 // The real overlay's chrome-less DragFloat cells (Campaths Arrive / Bank) over the screen rect `r`: drag sideways
 // with the scrub keys, double-click to type in a field over the cell, clamped to
@@ -146,6 +149,7 @@ bool LastTypeIn(TypeInRects* out);
 // Dropdown with its closed text chosen by the caller (kit::Dropdown shows the item): "Point: Bone" over the items
 // "Eyes", "Weapon", "Bone Picker...". Same look as kit::Dropdown and kit::DropdownListLook(). Returns the picked
 // index (also when it is the current one: "Bone Picker..." reopens the picker), -1 when nothing was picked.
+// 34 tall (a shorter row's height; a 32 row gets the .dk-dd--32 look); the list is at least kit::kMenuMinWidth wide.
 int Combo(const char* id, int current, const char* const* items, int count, const char* closedText,
           float w = 0.0f, bool disabled = false, const char* emptyText = nullptr);
 // Placeholder in the last kit::Dropdown's closed field ("Select a hero..." while nothing is picked).
