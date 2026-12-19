@@ -26,7 +26,7 @@ physics, and VPK clip chaining, shape multi-camera cuts and After Effects-style
 2D Bezier curves, and export compositing-ready video, depth, and isolated layers
 — directly inside the game or from the desktop app.
 
-**Current source: 0.9.0 · Windows x64 · DirectX 11.**
+**Current source: 0.9.0-beta · Windows x64 · DirectX 11.**
 Native source changes need a matching rebuilt helper. The portable app includes
 Python and Tcl/Tk; no separate installation is needed.
 
@@ -254,7 +254,7 @@ replay names.
 
 ## Contributors
 
-- [@ux-kara](https://github.com/ux-kara) — complete 0.9.0 in-game Replay and Stage UI/UX redesign, desktop interface design, artwork treatments, and desktop dialog polish.
+- [@ux-kara](https://github.com/ux-kara) — complete 0.9.0-beta in-game Replay and Stage UI/UX redesign, desktop interface design, artwork treatments, and desktop dialog polish.
 - [@zero-r3x1](https://github.com/zero-r3x1) — faster After Effects and USD camera exports, Unicode USD shot names ([PR #32](https://github.com/cravvnn/deadlock-dolly/pull/32)), and the Circle/Orbit camera rig idea ([PR #51](https://github.com/cravvnn/deadlock-dolly/pull/51)).
 - [@ExoCalibra](https://github.com/ExoCalibra) — Bone and Weapon vertical-aim lock and camera-relative movement in attached preview ([PR #29](https://github.com/cravvnn/deadlock-dolly/pull/29)).
 - [@SamuelCurrid](https://github.com/SamuelCurrid) — After Effects and USD camera exports, camera tracks and forward-seek undershoot recovery ([PR #25](https://github.com/cravvnn/deadlock-dolly/pull/25), [PR #28](https://github.com/cravvnn/deadlock-dolly/pull/28)).

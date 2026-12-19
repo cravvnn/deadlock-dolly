@@ -1,6 +1,6 @@
-### Deadlock Dolly v0.9.0
+### Deadlock Dolly v0.9.0-beta
 
-**0.9.0**
+**0.9.0-beta**
 
 - **Redesigned In-Game Overlay for Replay & Stage, designed by Kara ([@ux-kara](https://github.com/ux-kara)).** *Before:* the legacy in-game rail and timeline bars used static layouts, raw ImGui popups and jumping tooltips, and an empty avatar placeholder on the Replay player selector. *After:* the in-game overlay delivers a complete Replay and Stage redesign with spring-driven drawers and timeline transitions, `Customise` bar toggles, a styled Replay player picker loading 20x20 hero head portraits directly from Deadlock's VPK alongside player names, hero names, and K/D, and statically anchored hover tooltips that never jump or flash across the bottom Anim timeline.
 
@@ -8,7 +8,7 @@
 
 - **Smooth Single-Frame Timeline Zoom, Preview Bar Sync & Curve Precision.** *Before:* scrolling or holding `Alt + Scroll` on the Replay timeline evaluated the updated start tick against the previous frame's span while preview-bar drags lagged a frame behind, making ruler timestamps, tick lines, and camera chips flash and jump left and right. *After:* timeline zoom, pan, and preview-bar drags update the active span synchronously (with `Alt` key ownership claimed during wheel zoom) before painting the ruler, camera chips, kills, and playhead so zooming stays locked smoothly to the cursor with zero flash or jitter.
 
-Special shoutout and thank you to Kara ([@ux-kara](https://github.com/ux-kara)) for designing the entire 0.9.0 in-game Replay and Stage UI overhaul, motion system, customisable timeline, and desktop dialog polish!
+Special shoutout and thank you to Kara ([@ux-kara](https://github.com/ux-kara)) for designing the entire 0.9.0-beta in-game Replay and Stage UI overhaul, motion system, customisable timeline, and desktop dialog polish!
 
 ### Deadlock Dolly v0.8.36-beta
 
