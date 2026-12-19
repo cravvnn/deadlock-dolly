@@ -7836,8 +7836,9 @@ static void rail_regressions(const char* output, bool motion = false) {
                     snapshot.camera_count = 10;
                     snapshot.duration = 27;
                     snapshot.selected_camera = 0;
-                    auto* bar = find("##lite-timeline");
-                    ctx->NavNextActivateId = bar->GetID("Curves");
+                    // The Curves mode lives in the bar's top #tab strip.
+                    auto* bar = find("##kara-bar-tab");
+                    ctx->NavNextActivateId = bar->GetID("##kara-mode-2");
                     frame();
                     settle();
                     require(panel.curve_plot_rect(0).z > panel.curve_plot_rect(0).x,
@@ -7853,9 +7854,10 @@ static void rail_regressions(const char* output, bool motion = false) {
                         viewer.tick();
                         frame();
                         frame();
-                        // Fit is a secondary button, clickable, apart from Ease.
+                        // Fit is a secondary button, clickable, apart from Ease: Fit sits
+                        // in the top row, the Ease bar in the bottom row.
                         const ImVec4 fit = panel.curve_fit_rect();
-                        require(fit.z > fit.x && fit.w > fit.y && fit.z < panel.curve_ease_rect(0).x,
+                        require(fit.z > fit.x && fit.w > fit.y && fit.w <= panel.curve_ease_rect(0).y,
                                 "Curves: the camera Fit button is missing or overlaps the Ease bar");
                         const ImVec4 linear = panel.curve_ease_rect(0),
                                      smooth = panel.curve_ease_rect(1),
@@ -7920,7 +7922,11 @@ static void rail_regressions(const char* output, bool motion = false) {
                         observed_actions.clear();
                         press_at(step);
                         observed_actions.clear();
-                        io.AddMousePosEvent((smooth.x + smooth.z) * .5f, smooth.w + 60.0f);
+                        {
+                            // Over the graph (the Ease bar is the card's bottom row).
+                            const ImVec4 graph = panel.curve_plot_rect(0);
+                            io.AddMousePosEvent((graph.x + graph.z) * .5f, (graph.y + graph.w) * .5f);
+                        }
                         frame();
                         require(panel.curve_ease_key_live(),
                                 "Curves: F9 is not claimed over the camera Curves dock");
