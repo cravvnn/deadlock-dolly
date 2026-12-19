@@ -233,6 +233,31 @@ static void rail_motion_regressions() {
         require(window(1)->Size.x > 395.f * scale && window(1)->Size.y > 70.f * scale,
                 "Switching tabs does not animate both drawers smoothly");
         frames(50);
+        {
+            // A room handed over that nobody takes is given back in bounded time (rail.js
+            // topOpen hands it to the drawer that replaces it): Bone replaces Follow, then
+            // moves to the right rail before it takes the room. Follow's slot must not keep
+            // its drawer's width for good.
+            choose(2);
+            frames(2); // the switch has been seen; Bone still waits inWait for the room
+            ImGui::LoadIniSettingsFromMemory(
+                "[DollyUI][RailLayout]\nReplayLeft=0,1,3,5\nReplayRight=2,12,14,4\n");
+            // Follow's slot: from its left edge to the next pill's (Look's) left edge.
+            const auto follow_slot = [&] { return window(3)->Pos.x - window(1)->Pos.x; };
+            frames(20);
+            require(follow_slot() > 300.f * scale,
+                    "The handover test did not hold Follow's room while Bone waited");
+            frames(80); // 1 s in all: inWait 120 ms, the 250 ms bound and the slots' glide
+            require(follow_slot() < 80.f * scale,
+                    "A room handed over to a drawer that left that side was never given back");
+            require(window(2)->Size.x > 395.f * scale,
+                    "The drawer that moved to the right rail did not open there");
+            panel.close_rail_drawers();
+            frames(60);
+            ImGui::LoadIniSettingsFromMemory(
+                "[DollyUI][RailLayout]\nReplayLeft=0,1,2,3,5\nReplayRight=12,14,4\n");
+            frames(60);
+        }
         require(observed_actions.empty(),
                 "Motion or hidden measurement dispatched an editor action");
         // Export (tab 4) is right-anchored on Replay's top-right rail: its right edge never wobbles.
@@ -3681,6 +3706,23 @@ static void rail_ui_fix_regressions(const char* output) {
         // one-choice bodygroups make Appearance that tall, under the sticky Rig header,
         // at every resolution.
         panel.set_dock_mode(3);
+        {
+            // Kara index.html place3 / rail.js edgeTop: with room beside the bar (at
+            // least 75 px) the Stage view tools start at the side pills' top (the taller
+            // edge, centred in the window), however tall the dock (here its 560 maximum).
+            panel.set_anim_dock_height(560.0f);
+            settle(40);
+            const std::size_t edge_n = std::max<std::size_t>(
+                1, std::max(panel.rail_stage_left().size(), panel.rail_stage_right().size()));
+            const float edge_h = float(edge_n) * 65.0f * s + float(edge_n - 1) * 5.0f * s;
+            const float pills_top = std::round((io.DisplaySize.y - edge_h) * .5f);
+            auto* vtools = ImGui::FindWindowByName("##kara-vtools-win");
+            auto* vnav = ImGui::FindWindowByName("##kara-vnav-win");
+            require(vtools != nullptr && vtools->Active && vnav != nullptr && vnav->Active &&
+                        std::abs(vtools->Pos.y - pills_top) <= 1.5f &&
+                        std::abs(vnav->Pos.y - pills_top) <= 1.5f,
+                    "Rail UI fixes: the Stage view tools left the side pills' top over a tall dock");
+        }
         panel.set_anim_dock_height(460.0f);
         auto tall_rig = std::const_pointer_cast<dolly::scene_sandbox_runtime::RigInfo>(
             dolly::scene_sandbox_runtime::rig_info_stub);
@@ -4240,10 +4282,11 @@ static void rig_tab_regressions(const char* output) {
                 !panel.sandbox_quick_group(2),
             "Rig tab: opening Arms did not close Head & spine");
 
-    // 5c. Over the taller Curves bar the tallest section (Extras with Krill,
-    //     wings and a tail) scrolls under the sticky header: the header keeps
+    // 5c. A body taller than the window (the Appearance section of a hero with
+    //     forty bodygroups) scrolls under the sticky header: the header keeps
     //     its place above the scroll child, and the hairline under it shows
-    //     only once the body scrolls.
+    //     only once the body scrolls. The Anim dock keeps its real height (its
+    //     own lanes decide it, no forced height).
     {
         ctx->NavNextActivateId = drawer()->GetID("Extras##rig-section-extras");
         frame();
@@ -4254,8 +4297,26 @@ static void rig_tab_regressions(const char* output) {
         settle(10);
         require(panel.timeline_mode() == 2, "Rig tab: Curves did not open");
         panel.set_dock_mode(3);
-        panel.set_anim_dock_height(460.0f);
-        // Kara 12-18 (rail.js dropBottom): the drawer reaches over the tall dock to 12 px
+        settle(20);
+        // The bar's strength: its card fill and its #tab strip, full while no drawer
+        // reaches over it, 40 % under one (Kara 12-18, #fit.under; the 0.9.1
+        // bar_over_alpha fade).
+        auto bar_alpha = [&] {
+            unsigned alpha = 0;
+            if (auto* card = ImGui::FindWindowByName("##lite-timeline"))
+                for (int v = 0; v < std::min(4, card->DrawList->VtxBuffer.Size); ++v)
+                    alpha = std::max(alpha, (card->DrawList->VtxBuffer[v].col >> IM_COL32_A_SHIFT) & 255u);
+            if (auto* strip = ImGui::FindWindowByName("##kara-bar-tab"))
+                for (const auto& v : strip->DrawList->VtxBuffer)
+                    alpha = std::max(alpha, (v.col >> IM_COL32_A_SHIFT) & 255u);
+            return alpha;
+        };
+        auto* rig_host = ImGui::FindWindowByName("##rail-tab7");
+        require(rig_host != nullptr, "Rig tab: the Rig drawer window is missing");
+        auto* real_tab = ImGui::FindWindowByName("##kara-bar-tab");
+        require(real_tab != nullptr, "Rig tab: the bar's #tab strip is missing");
+        const float real_dock_y = real_tab->Pos.y;
+        // Kara 12-18 (rail.js dropBottom): the drawer reaches over the dock to 12 px
         // above the window's bottom; a body taller than the window scrolls. Forty
         // one-choice bodygroups make Appearance that tall.
         info->mesh_supported = info->mesh_loaded = true;
@@ -4271,10 +4332,12 @@ static void rig_tab_regressions(const char* output) {
         settle(40);
         auto* body = find("##drawer-scroll");
         require(body != nullptr && body->ScrollbarY,
-                "Rig tab: a body taller than the window does not scroll over the tall bottom dock");
+                "Rig tab: a body taller than the window does not scroll over the bottom dock");
         const ImVec4 open = panel.rail_drawer_rect(7);
         require(open.w <= io.DisplaySize.y - 12.0f * s + .5f,
                 "Rig tab: the drawer runs past 12 px above the window's bottom");
+        require(open.w > real_dock_y + 100.0f * s,
+                "Rig tab: the drawer stops above the bottom dock instead of reaching over it");
         const ImVec4 header = panel.rail_rig_header_rect();
         auto* host = find("##rail-tab7");
         require(!empty(header) && host != nullptr && header.y >= host->ClipRect.Min.y &&
@@ -4295,6 +4358,130 @@ static void rig_tab_regressions(const char* output) {
         ImGui::SetScrollY(body, 0.0f);
         settle(4);
         require(!panel.rail_rig_hairline(), "Rig tab: the hairline stayed at the top");
+
+        // 5c'. The drawer over the dock: the bar fades to 40 % under it, and a click
+        //      inside the drawer over the dock never reaches the dock (the Anim
+        //      lanes, the Curves plot). The bar is moved 300 px to the left so its
+        //      lanes / plot lie under the drawer's free strip between its scrollbar
+        //      and its handle (no control of the drawer there either).
+        require(bar_alpha() <= 115u, "Rig tab: the bar did not fade under the drawer over it");
+        auto bare_bar = [&]() {
+            auto* dock = ImGui::FindWindowByName("##lite-timeline");
+            require(dock != nullptr, "Rig tab: the transport is missing");
+            for (float y = dock->Pos.y + dock->Size.y - 6.0f * s; y > dock->Pos.y; y -= 4.0f * s)
+                for (float x = dock->Pos.x + dock->Size.x * .5f; x < dock->Pos.x + dock->Size.x;
+                     x += 16.0f * s) {
+                    io.AddMousePosEvent(x, y);
+                    frame();
+                    frame();
+                    if (ctx->HoveredWindow == dock && ctx->HoveredId == 0)
+                        return ImVec2(x, y);
+                }
+            require(false, "Rig tab: no bare transport background to drag");
+            return ImVec2();
+        };
+        auto move_bar = [&](float dx) {
+            const ImVec2 grip = bare_bar();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            for (int step = 1; step <= 21; ++step) {
+                io.AddMousePosEvent(grip.x + dx * float(step) / 21, grip.y);
+                frame();
+            }
+            io.AddMouseButtonEvent(0, false);
+            io.AddMousePosEvent(-100, -100);
+            settle(30);
+            require(std::abs(panel.rail_bar_offset().x - dx) <= 0.1f * std::abs(dx),
+                    "Rig tab: the transport did not move by the drag");
+        };
+        auto dock_bar = [&]() {
+            bare_bar();
+            for (int click = 0; click < 2; ++click) {
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMouseButtonEvent(0, false);
+                frame();
+            }
+            io.AddMousePosEvent(-100, -100);
+            settle(30);
+            require(panel.rail_bar_offset().x == 0.0f && panel.rail_bar_offset().y == 0.0f,
+                    "Rig tab: a double-click did not dock the transport again");
+        };
+        auto click_over_dock = [&](ImVec4 item, const char* fail) {
+            const ImVec4 rig = panel.rail_drawer_rect(7), handle = panel.rail_tab_rect(7);
+            const ImVec2 at(std::round(handle.x - 6.0f * s),
+                            std::round((std::max(item.y, rig.y) + std::min(item.w, rig.w)) * .5f));
+            require(!empty(item) && at.x > item.x + 1.0f && at.x < item.z - 1.0f &&
+                        at.y > item.y + 1.0f && at.y < item.w - 1.0f && at.x > rig.x &&
+                        at.x < handle.x && at.y > rig.y && at.y < rig.w,
+                    fail);
+            io.AddMousePosEvent(at.x, at.y);
+            settle(3);
+            require(ctx->HoveredWindow != nullptr && ctx->HoveredWindow->RootWindow == rig_host,
+                    fail);
+            observed_actions.clear();
+            const int selected = panel.anim_selection_count();
+            const float playhead = panel.anim_playhead_x();
+            const double view0 = panel.anim_view_start(), view1 = panel.anim_view_end();
+            const auto drags = panel.timeline_drags();
+            for (int click = 0; click < 2; ++click) {
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                require(ctx->ActiveIdWindow == nullptr || ctx->ActiveIdWindow->RootWindow == rig_host,
+                        fail);
+                io.AddMouseButtonEvent(0, false);
+                frame();
+            }
+            settle(3);
+            require(observed_actions.empty() && panel.anim_selection_count() == selected &&
+                        panel.anim_playhead_x() == playhead && panel.anim_view_start() == view0 &&
+                        panel.anim_view_end() == view1 && panel.timeline_drags() == drags &&
+                        panel.rail_rig_drawer_open(),
+                    fail);
+            io.AddMousePosEvent(-100, -100);
+            settle(2);
+        };
+        {
+            // The Curves plot needs a published camera graph.
+            SyntheticViewer viewer;
+            const auto saved_cameras = snapshot.camera_count;
+            const auto saved_duration = snapshot.duration;
+            const auto saved_selected = snapshot.selected_camera;
+            snapshot.camera_count = 10;
+            snapshot.duration = 27;
+            snapshot.selected_camera = 0;
+            viewer.publish(curve_packet());
+            viewer.tick();
+            panel.set_dock_mode(2);
+            settle(30);
+            require(panel.timeline_mode() == 2 && !empty(panel.curve_plot_rect(0)),
+                    "Rig tab: the Curves dock drew no plot under the drawer");
+            move_bar(-300.0f * s);
+            require(bar_alpha() <= 115u, "Rig tab: the Curves bar did not fade under the drawer");
+            click_over_dock(panel.curve_plot_rect(0),
+                            "Rig tab: a click in the drawer over the Curves plot reached the plot");
+            dock_bar();
+            panel.set_dock_mode(3);
+            settle(10);
+            snapshot.camera_count = saved_cameras;
+            snapshot.duration = saved_duration;
+            snapshot.selected_camera = saved_selected;
+        }
+        settle(20);
+        require(panel.timeline_mode() == 3, "Rig tab: the Anim dock did not come back");
+        move_bar(-300.0f * s);
+        require(bar_alpha() <= 115u, "Rig tab: the Anim bar did not fade under the drawer");
+        {
+            // Over the lanes themselves (right of the names column).
+            ImVec4 lanes = panel.anim_rect(10);
+            lanes.x = std::max(lanes.x, panel.anim_rect(9).x);
+            click_over_dock(lanes, "Rig tab: a click in the drawer over the Anim lanes reached them");
+        }
+        dock_bar();
+        // Moved clear of the drawer, the bar comes back to full strength.
+        move_bar(300.0f * s);
+        require(bar_alpha() >= 250u, "Rig tab: the bar stayed faded with no drawer over it");
+        dock_bar();
         info->mesh_loaded = false;
         info->mesh_groups.clear();
         panel.set_sandbox_pose_section(3);

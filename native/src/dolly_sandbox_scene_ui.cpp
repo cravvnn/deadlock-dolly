@@ -5774,8 +5774,13 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
     const float edge_top = std::max(
         band_top,
         std::min(std::round((io.DisplaySize.y - max_edge_h) * 0.5f), pill_bottom - max_edge_h));
+    // index.html place3: clamp(edgeTop, 100, barTop - h - 22). The bar clamp only
+    // applies where the bar reaches under the strips (less than 75 px free beside
+    // it: pill_bottom is then dock_top - 22); with room beside the bar the strips
+    // start at the pills' top, as in the prototype, and only keep clear of the
+    // window's bottom (pill_bottom = H - 8).
     const float default_y = std::round(
-        std::clamp(edge_top, 100.f * s, std::max(100.f * s, dock_top - strip_h - 22.f * s)));
+        std::clamp(edge_top, 100.f * s, std::max(100.f * s, pill_bottom - strip_h)));
 
     // Compute exact same-frame live reach of left/right Stage drawers (only open/closing
     // drawers expand past the base 65 px pill edge; hovering a closed pill never bumps strips).
