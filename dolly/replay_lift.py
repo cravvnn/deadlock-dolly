@@ -22,7 +22,7 @@ from .path import Keyframe, Project, STANDARD_ASPECT
 FORMAT_VERSION = 1
 DEFAULT_SPAN_SECONDS = 3.0
 MIN_SPAN_SECONDS = 0.5
-MAX_SPAN_SECONDS = 10.0
+MAX_SPAN_SECONDS = 300.0
 DEFAULT_SAMPLE_HZ = 15
 MIN_SAMPLE_HZ = 5
 MAX_SAMPLE_HZ = 30
@@ -30,7 +30,7 @@ MAX_HEROES = 12
 MAX_SCENE_ENTITIES = 32
 DEFAULT_MAX_SCENE_ENTITIES = 24
 DEFAULT_SCENE_RADIUS = 2800.0
-MAX_SAMPLES = 300
+MAX_SAMPLES = 9000
 DEFAULT_NEAR_CAMERA_RADIUS = 2400.0
 DEFAULT_POS_EPSILON = 1.5
 DEFAULT_YAW_EPSILON = 1.5
@@ -509,17 +509,23 @@ def _apply_lifted_camera_track(
     """Populate Stage camera keyframes from either the Replay campath or live F9 samples."""
     if camera_source == "campath" and replay_keyframes and len(replay_keyframes) >= 2:
         src = sorted(replay_keyframes, key=lambda k: float(k.time))
-        src_t0 = float(src[0].time)
-        src_span = max(1e-4, float(src[-1].time) - src_t0)
+        # Preserve 1:1 real-second camera timing instead of squeezing the entire
+        # Replay path into u * span_s. When keys overlap the lifted [t0, t0+span_s]
+        # window in absolute replay seconds, slice to that window and offset by t0;
+        # otherwise keep exact 1:1 real-second spacing starting at 0.0.
+        t1 = t0 + max(0.0, span_s)
+        in_window = [k for k in src if (t0 - 1e-2) <= float(k.time) <= (t1 + 1e-2)]
+        if len(in_window) >= 2:
+            chosen = in_window
+            origin = t0
+        else:
+            chosen = src
+            origin = float(src[0].time)
         lifted: list[Keyframe] = []
-        for idx, k in enumerate(src):
-            u = (float(k.time) - src_t0) / src_span
-            t_out = round(max(0.0, min(span_s, u * span_s)), 4)
+        for k in chosen:
+            t_out = round(max(0.0, float(k.time) - origin), 4)
             if lifted and t_out <= lifted[-1].time + 1e-4:
-                if idx == len(src) - 1:
-                    t_out = round(max(span_s, lifted[-1].time + 0.01), 4)
-                else:
-                    continue
+                continue
             lifted.append(
                 Keyframe(
                     time=t_out,

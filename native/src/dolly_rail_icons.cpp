@@ -95,20 +95,43 @@ const RailIcon kRail[(int)Rail::Count] = {
      "C 6.4 3.4 8.4 1.9 10.9 1.9 C 13.7 1.9 15.9 3.9 16.2 6.5 "
      "C 18.3 6.6 20 8.1 20 10 C 20 11.2 19.1 12.2 17.8 12.2 Z "
      "M 7.6 15.2 L 6.2 19.4 M 12 15.2 L 10.6 19.4 M 16.4 15.2 L 15 19.4"},
-    // Rig: a posed figure (one arm raised, a stride) on the same 1.4 stroke;
-    // the head ring and the joint dots are added in DrawRail.
+    // Rig: Kara 12-18 Blender-armature stride icon (rig.js:236-240, 23x23 frame, no joint dots).
     {0.0f, 0.0f,
-     "M 11.5 7.6 L 11.5 13.6 "
-     "M 11.5 9.0 L 7.3 10.8 L 4.8 7.2 "
-     "M 11.5 9.0 L 15.5 11.5 L 18.0 14.6 "
-     "M 11.5 13.6 L 8.7 17.3 L 9.0 21.2 "
-     "M 11.5 13.6 L 14.6 16.7 L 16.6 20.5"},
+     "M 12.3 7.6 L 10.7 13.2 "
+     "M 12.3 7.6 L 15.3 10.1 L 18.2 8.2 "
+     "M 12.3 7.6 L 8.9 10.2 L 6.4 12.4 "
+     "M 10.7 13.2 L 14.1 15.6 L 13.3 20.3 "
+     "M 10.7 13.2 L 8.7 16.9 L 5.1 18.5"},
     // FX (Spark + motes)
     {0.0f, 0.0f,
      "M 9.5 4.6 C 10.5 9.4 13.1 12 17.9 13 C 13.1 14 10.5 16.6 9.5 21.4 "
      "C 8.5 16.6 5.9 14 1.1 13 C 5.9 12 8.5 9.4 9.5 4.6 Z "
      "M 18.3 2.6 L 18.3 7.4 M 15.9 5 L 20.7 5 "
      "M 19.6 17.6 L 19.6 20.4 M 18.2 19 L 21 19"},
+    // Settings (gear rings + 8 teeth added in DrawRail inside 23x23 frame)
+    {0.0f, 0.0f, ""},
+    // Library (2x2 grid inside 23x23 frame)
+    {0.0f, 0.0f,
+     "M 3.0 3.0 L 9.5 3.0 L 9.5 9.5 L 3.0 9.5 Z "
+     "M 13.5 3.0 L 20.0 3.0 L 20.0 9.5 L 13.5 9.5 Z "
+     "M 3.0 13.5 L 9.5 13.5 L 9.5 20.0 L 3.0 20.0 Z "
+     "M 13.5 13.5 L 20.0 13.5 L 20.0 20.0 L 13.5 20.0 Z"},
+    // Weather (cloud + three wind-blown rain streaks inside 23x23 frame)
+    {0.0f, 0.0f,
+     "M 6.4 12.2 C 4.2 12.2 2.6 10.8 2.6 8.9 C 2.6 7.1 4 5.7 5.8 5.7 "
+     "C 6.4 3.4 8.4 1.9 10.9 1.9 C 13.7 1.9 15.9 3.9 16.2 6.5 "
+     "C 18.3 6.6 20 8.1 20 10 C 20 11.2 19.1 12.2 17.8 12.2 Z "
+     "M 7.6 15.2 L 6.2 19.4 M 12 15.2 L 10.6 19.4 M 16.4 15.2 L 15 19.4"},
+    // Stage (Kara 12-18: plain centered isometric cube in 23x23 frame, mode.js:156)
+    {0.0f, 0.0f,
+     "M 3.9 6.9 L 3.9 16.1 L 11.5 20.3 L 19.1 16.1 L 19.1 6.9 L 11.5 2.7 L 3.9 6.9 Z "
+     "M 19.1 6.9 L 11.5 11.5 M 11.5 20.3 L 11.5 11.5 M 3.9 6.9 L 11.5 11.5"},
+    // SceneCube (Stage Scene isometric cube, scene.js:361-366, 23x23 frame).
+    {0.0f, 0.0f,
+     "M 3.9 6.9 L 3.9 16.1 L 11.5 20.3 L 19.1 16.1 L 19.1 6.9 L 11.5 2.7 L 3.9 6.9 Z "
+     "M 19.1 6.9 L 11.5 11.5 M 11.5 20.3 L 11.5 11.5 M 3.9 6.9 L 11.5 11.5"},
+    // Viewport (Camera viewport PiP rect-in-rect, drawn cleanly in DrawRail)
+    {0.0f, 0.0f, ""},
 };
 
 std::vector<Sub> Parse(const char* s, ImVec2 origin, float scale) {
@@ -287,17 +310,39 @@ void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col) {
         return;
     }
     ImVec2 box(center.x - 11.5f * scale, center.y - 11.5f * scale);
+    if (id == Rail::Viewport) {
+        // Camera viewport PiP rect-in-rect (index.html:1202, 23x23 frame, 1.4 stroke).
+        const float th = 1.4f * scale;
+        dl->AddRect(ImVec2(box.x + 2.9f * scale, box.y + 4.6f * scale),
+                    ImVec2(box.x + 20.1f * scale, box.y + 18.4f * scale), col, 2.2f * scale, 0,
+                    th);
+        dl->AddRect(ImVec2(box.x + 11.3f * scale, box.y + 10.7f * scale),
+                    ImVec2(box.x + 17.2f * scale, box.y + 15.6f * scale), col, 1.0f * scale, 0,
+                    th);
+        return;
+    }
+    if (id == Rail::Settings) {
+        // Gear strictly centered inside the 23x23 icon frame, 1.4 stroke.
+        const float th = 1.4f * scale;
+        dl->AddCircle(center, 2.9f * scale, col, 20, th);
+        dl->AddCircle(center, 6.2f * scale, col, 28, th);
+        constexpr float kPi4 = 0.78539816339f;
+        for (int i = 0; i < 8; ++i) {
+            const float a = float(i) * kPi4;
+            const float c = std::cos(a), sn = std::sin(a);
+            const ImVec2 p0(center.x + c * 6.2f * scale, center.y + sn * 6.2f * scale);
+            const ImVec2 p1(center.x + c * 9.0f * scale, center.y + sn * 9.0f * scale);
+            dl->AddLine(p0, p1, col, th);
+            dl->AddCircleFilled(p1, th * 0.5f, col, 10);
+        }
+        return;
+    }
     StrokeSvg(dl, ic.path, ImVec2(box.x + ic.x * scale, box.y + ic.y * scale), scale, 1.4f * scale,
               col, true);
     if (id == Rail::Rig) {
-        // Head ring and joint dots (elbows, pelvis, knees): bones, not a pictogram.
-        dl->AddCircle(ImVec2(box.x + 11.5f * scale, box.y + 4.4f * scale), 2.5f * scale, col, 20,
+        // Outlined head ring (rig.js:239, no joint dots).
+        dl->AddCircle(ImVec2(box.x + 13.3f * scale, box.y + 4.0f * scale), 2.2f * scale, col, 20,
                       1.4f * scale);
-        constexpr float joints[][2] = {{7.3f, 10.8f}, {15.5f, 11.5f}, {11.5f, 13.6f},
-                                       {8.7f, 17.3f}, {14.6f, 16.7f}};
-        for (const auto& joint : joints)
-            dl->AddCircleFilled(ImVec2(box.x + joint[0] * scale, box.y + joint[1] * scale),
-                                1.45f * scale, col, 12);
     }
 }
 

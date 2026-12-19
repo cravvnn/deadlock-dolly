@@ -113,7 +113,7 @@ void TypeIn(const ImRect& area, ImGuiID id, const char* label, ImGuiDataType typ
                     ImVec2(std::round(area.Max.x), top + height));
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float stroke = std::max(1.0f, std::round(s));
-    dl->AddRectFilled(bb.Min, bb.Max, C(theme::bg_field), 4.0f * s);
+    dl->AddRectFilled(bb.Min, bb.Max, C(theme::bg_field_soft), 4.0f * s);
     // Inside stroke on whole pixels (a 1 px line centred on a pixel edge smears over two).
     dl->AddRect(ImVec2(bb.Min.x + stroke * 0.5f, bb.Min.y + stroke * 0.5f),
                 ImVec2(bb.Max.x - stroke * 0.5f, bb.Max.y - stroke * 0.5f), C(theme::accent_default),
@@ -325,13 +325,13 @@ void PaintReadout(const ImRect& r, const char* text, const ImVec4& col, bool hov
 }
 
 // Slider look of kit::Slider (Figma: 4 px track radius 2, accent fill up to a 12 px white thumb on whole px).
-void DrawSlider(const ImRect& r, float t) {
+void DrawSlider(const ImRect& r, float t, bool hideFill = false) {
     const float s = S();
     const float thumbX = r.Min.x + std::round(t * (r.GetWidth() / s - 12.0f)) * s;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 a(r.Min.x, r.Min.y + 4.0f * s), b(r.Max.x, r.Min.y + 8.0f * s);
     dl->AddRectFilled(a, b, C(theme::button_default), 2.0f * s);
-    if (thumbX + 6.0f * s > a.x)
+    if (!hideFill && thumbX + 6.0f * s > a.x)
         dl->AddRectFilled(a, ImVec2(thumbX + 6.0f * s, b.y), C(theme::accent_default), 2.0f * s,
                           ImDrawFlags_RoundCornersLeft);
     dl->AddCircleFilled(ImVec2(thumbX + 6.0f * s, r.Min.y + 6.0f * s), 6.0f * s,
@@ -493,7 +493,7 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
     }
     if (track_visible) {
         AlphaScope dim(o.disabled);
-        DrawSlider(r, scrub::ToT(*v, vmin, vmax, o.map));
+        DrawSlider(r, scrub::ToT(*v, vmin, vmax, o.map), o.hideFill);
     }
     return e;
 }
@@ -552,10 +552,12 @@ bool Scrub(ImGuiID id, double* value, double speed, double snapStep, bool disabl
 }
 
 } // namespace
-Greyed::Greyed(bool dim) : on(dim) {
+Greyed::Greyed(bool dim) : Greyed(dim, dim) {}
+
+Greyed::Greyed(bool disabled, bool dim_visual) : on(disabled) {
     if (!on)
         return;
-    ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 0.45f);
+    ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, dim_visual ? 0.45f : 1.0f);
     ImGui::BeginDisabled();
 }
 
@@ -673,9 +675,9 @@ Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char*
               labelW);
     ImGui::PushID(label);
     const ImGuiID id = ImGui::GetID("##slider");
-    const float sliderW = std::max(80.0f, kit::Avail() - 54.0f);
+    const float sliderW = std::max(72.0f, kit::Avail() - 64.0f);
     const ImRect r = kit::Place(sliderW, 12.0f);
-    const ImRect value = kit::Place(44.0f, 18.0f);
+    const ImRect value = kit::Place(54.0f, 18.0f);
     const ReadoutHit hit = ReadoutItem(value, ImGui::GetID("##value"), o.disabled);
     const float s = S();
     // The entry spans the track and the value: room for long numbers, centred on the row.
@@ -728,17 +730,22 @@ Edit DragField(const char* idStr, double* v, double speed, double reset, float w
     }
     AlphaScope dim(disabled);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field), 4.0f * S());
+    const float s = S();
+    dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field), 4.0f * s);
+    const float bt = std::max(1.0f, std::round(s));
+    dl->AddRect(ImVec2(r.Min.x + bt * 0.5f, r.Min.y + bt * 0.5f),
+                ImVec2(r.Max.x - bt * 0.5f, r.Max.y - bt * 0.5f), C(theme::border_default),
+                std::max(0.0f, 4.0f * s - bt * 0.5f), 0, bt);
     char text[32];
     snprintf(text, sizeof(text), "%.2f", *v);
     dl->PushClipRect(r.Min, r.Max, true);
     const float tx = centered
                          ? std::round(r.Min.x + (r.GetWidth() -
-                                                 kit::TextWidth(text, kit::Role::BodyMedium) * S()) *
+                                                 kit::TextWidth(text, kit::Role::BodyMedium) * s) *
                                                     0.5f)
-                         : r.Min.x + 13.0f * S();
-    kit::PaintText(dl, kit::Role::BodyMedium, text, ImVec2(tx, r.Min.y + 6.0f * S()), 18.0f,
-                   C(theme::text_muted));
+                         : r.Min.x + 13.0f * s;
+    kit::PaintText(dl, kit::Role::BodyMedium, text, ImVec2(tx, r.Min.y + 6.0f * s), 18.0f,
+                   C(disabled ? theme::text_dim : theme::text_primary));
     dl->PopClipRect();
     return e;
 }
@@ -777,7 +784,7 @@ Edit DragCell(const char* idStr, const ImRect& r, float* v, float speed, float v
 
 int Combo(const char* idStr, int current, const char* const* items, int count,
           const char* closedText, float w, bool disabled, const char* emptyText) {
-    const ImRect r = kit::Place(w, 30.0f);
+    const ImRect r = kit::Place(w, 34.0f);
     const ImGuiID id = ImGui::GetID(idStr);
     if (!ImGui::ItemAdd(r, id))
         return -1;
@@ -793,13 +800,18 @@ int Combo(const char* idStr, int current, const char* const* items, int count,
         AlphaScope dim(disabled);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field), 4.0f * s);
-        dl->PushClipRect(r.Min, ImVec2(r.Max.x - 29.0f * s, r.Max.y), true);
+        const float bt = std::max(1.0f, std::round(s));
+        dl->AddRect(ImVec2(r.Min.x + bt * 0.5f, r.Min.y + bt * 0.5f),
+                    ImVec2(r.Max.x - bt * 0.5f, r.Max.y - bt * 0.5f),
+                    C(theme::border_default), std::max(0.0f, 4.0f * s - bt * 0.5f), 0, bt);
+        dl->PushClipRect(r.Min, ImVec2(r.Max.x - 28.0f * s, r.Max.y), true);
         kit::PaintText(dl, kit::Role::BodyMedium, closedText ? closedText : "",
-                       ImVec2(r.Min.x + 13.0f * s, r.Min.y + 6.0f * s), 18.0f,
-                       C(theme::text_muted));
+                       ImVec2(r.Min.x + 12.0f * s, r.Min.y + 8.0f * s), 18.0f,
+                       C(disabled ? theme::text_dim : theme::text_primary));
         dl->PopClipRect();
-        Stroke(dl, ImVec2(r.Max.x - 21.0f * s, r.Min.y + 13.0f * s),
-               {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.4f, C(theme::text_muted));
+        Stroke(dl, ImVec2(r.Max.x - 20.0f * s, r.Min.y + 15.0f * s),
+               {ImVec2(0, 0), ImVec2(4, 4), ImVec2(8, 0)}, 1.4f,
+               C(disabled ? theme::icon_disabled : theme::text_muted));
     }
     // Open list: kit::DropdownListLook() (Kara's list look when group D sets it).
     int picked = -1;

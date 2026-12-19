@@ -1181,7 +1181,7 @@ class PlumeAndLightUnlockTests(unittest.TestCase):
 
     def test_native_ui_carries_the_new_controls(self):
         drawers = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
-        for text in ('"+ Plume##sandbox-add-plume"', '"Volumetric fog##sandbox-fog"',
+        for text in ('"Add Plume"', '"Volumetric fog##sandbox-fog"',
                      '"Outer cone###sandbox-ortho-outer"', '"Luminaire###sandbox-luminaire"',
                      '"Independent X / Y softness##sandbox-soft-xy"', '"Swap Prop Model"',
                      "EditorAction::SceneSandboxSetModel", '"Jet speed###sandbox-plume-jet"',

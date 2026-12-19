@@ -24,49 +24,47 @@ ImVec4 curve_color(unsigned rgb, float alpha = 1) {
 const char* const groups[]{"Position", "Rotation", "Framing", "Speed"};
 const char* const channels[]{"X", "Y", "Z", "Pitch", "Yaw", "Roll", "Aspect ratio"};
 unsigned channel_color(unsigned channel) {
-    return channel == 0   ? ui::CURVE_X
-           : channel == 1 ? ui::CURVE_Y
-           : channel == 2 ? ui::CURVE_Z
-           : channel < 6  ? ui::CURVE_ROTATION
-                          : ui::ACCENT;
+    return channel == 0 || channel == 3   ? 0xF0525Au
+           : channel == 1 || channel == 4 ? 0x7DC242u
+           : channel == 2 || channel == 5 ? 0x4C8DF6u
+                                          : 0xE9A23Bu;
 }
-// The Curves dock's vivid channel palette (Move, Face and the rail's
-// Camera graph): X / Y / Z the rail's axis colours, then rotation, scale /
-// aspect and light channels.
-constexpr unsigned kAnimCurveColors[9]{0xE5675F, 0x7BC86C, 0x5AA2F0, 0xF08A7E, 0x9ADB8C,
-                                       0x86B9F5, 0xB18CFF, 0xF2A65A, 0x6FD3C8};
+// Kara Curves palette: X #F0525A, Y #7DC242, Z #4C8DF6, W/Aspect #E9A23B.
+constexpr unsigned kAnimCurveColors[9]{0xF0525A, 0x7DC242, 0x4C8DF6, 0xF0525A, 0x7DC242,
+                                       0x4C8DF6, 0xE9A23B, 0xE9A23B, 0x6FD3C8};
 unsigned rail_curve_rgb(unsigned channel) {
-    return channel == 0   ? ui::rail::CURVE_X
-           : channel == 1 ? ui::rail::CURVE_Y
-           : channel == 2 ? ui::rail::CURVE_Z
+    return channel == 0   ? 0xF0525Au
+           : channel == 1 ? 0x7DC242u
+           : channel == 2 ? 0x4C8DF6u
                           : kAnimCurveColors[channel % 9];
 }
-// Key and Bezier handle dots shared by the Camera, Move and Face graphs.
-// Radii never change on hover (no jump); every dot has a crisp dark rim and
-// a clean fill, and the selected key is gold inside a white ring.
-constexpr float kKeyDot = 4.5f, kKeyDotChosen = 5.5f, kHandleDot = 3.5f;
+// Kara #graph key diamonds, hollow silver Bezier handles, and 10x8 rounded white playhead cap.
+// Unselected keys are channel-colored diamonds with a crisp #0F1012 rim; the selected key is a
+// white diamond (4.75 px radius, 2 px #0F1012 rim).
+constexpr float kKeyDot = 3.75f, kKeyDotChosen = 5.0f, kHandleDot = 3.0f;
 void key_circle(ImDrawList* draw, ImVec2 p, float s, ImU32 fill, bool chosen) {
     const float r = (chosen ? kKeyDotChosen : kKeyDot) * s;
-    draw->AddCircleFilled(p, r + s, ImGui::GetColorU32(ImVec4(0, 0, 0, .55f)), 20);
-    draw->AddCircleFilled(p, r, chosen ? ImGui::GetColorU32(kEaseGold) : fill, 20);
-    if (chosen)
-        draw->AddCircle(p, r, ImGui::GetColorU32(ImVec4(1, 1, 1, 1)), 20, 1.25f * s);
+    const ImVec2 d[]{ImVec2(p.x, p.y - r), ImVec2(p.x + r, p.y),
+                     ImVec2(p.x, p.y + r), ImVec2(p.x - r, p.y)};
+    draw->AddConvexPolyFilled(d, 4, chosen ? IM_COL32(255, 255, 255, 255) : fill);
+    draw->AddPolyline(d, 4, IM_COL32(15, 16, 18, 255), ImDrawFlags_Closed,
+                      (chosen ? 2.0f : 1.5f) * s);
 }
-// A gold Bezier handle. Hover or a drag adds a focus ring outside the dot;
-// a handle resting on its own key draws hollow so the key stays readable.
+// Kara hollow silver Bezier handle: #0F1012 fill with #D4D4D8 1.25 px stroke (white on hover/drag).
 void handle_dot(ImDrawList* draw, ImVec2 p, ImVec2 key, float s, bool hot, bool grabbed) {
+    (void)key;
     const float r = kHandleDot * s;
-    const ImU32 gold = ImGui::GetColorU32(kEaseGold);
     if (hot || grabbed)
-        draw->AddCircle(p, r + 2.5f * s,
-                        ImGui::GetColorU32(ImVec4(1, 1, 1, grabbed ? 1.f : .8f)), 20, 1.25f * s);
-    if (std::hypot(p.x - key.x, p.y - key.y) < (kKeyDotChosen + kHandleDot) * s) {
-        draw->AddCircle(p, r, gold, 16, 1.5f * s);
-        return;
-    }
-    draw->AddCircleFilled(p, r + s, ImGui::GetColorU32(ImVec4(0, 0, 0, .6f)), 16);
-    draw->AddCircleFilled(p, r, grabbed ? ImGui::GetColorU32(ImVec4(1.f, .87f, .55f, 1.f)) : gold,
-                          16);
+        draw->AddCircle(p, r + 2.25f * s,
+                        ImGui::GetColorU32(ImVec4(1, 1, 1, grabbed ? .9f : .55f)), 20, 1.25f * s);
+    draw->AddCircleFilled(p, r, IM_COL32(15, 16, 18, 255), 16);
+    draw->AddCircle(p, r,
+                    (hot || grabbed) ? IM_COL32(255, 255, 255, 255) : IM_COL32(212, 212, 216, 255),
+                    16, (hot || grabbed ? 1.5f : 1.25f) * s);
+}
+void curve_playhead_cap(ImDrawList* draw, float x, float top_y, float s, ImU32 col) {
+    draw->AddRectFilled(ImVec2(x - 5.0f * s, top_y), ImVec2(x + 5.0f * s, top_y + 8.0f * s), col,
+                        2.5f * s);
 }
 // Keep an overshoot handle dot inside the clickable plot box while preserving
 // its tangent arm angle from `anchor`, so handles dragged to -0.5 or 1.5 stay
@@ -760,14 +758,15 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         const float win_w = std::max(1120.0f, GetWindowWidth() / s);
         const float center_shift = std::max(0.0f, (win_w - 1120.0f) * 0.5f);
         k::BeginRegion(o, win_w);
-        if (!curve_fullscreen_)
-            dl->AddRectFilled(ImVec2(o.x + 312 * s, o.y + 22 * s),
-                              ImVec2(o.x + 313 * s, o.y + 42 * s), t::U32(t::border_default));
+        // Subtle divider between Source (Camera | Move | Face) and Group tabs.
+        dl->AddRectFilled(ImVec2(o.x + (211 + center_shift) * s, o.y + 22 * s),
+                          ImVec2(o.x + (212 + center_shift) * s, o.y + 42 * s),
+                          t::U32(t::border_default));
         // Row 1: Camera | Move | Face, the group tabs and Normalize (the
         // same clean single-canvas header as Move and Face).
         draw_curve_source_header(state);
         {
-            const float x[]{485, 559, 635, 711}, w[]{72, 74, 72, 60};
+            const float x[]{221, 301, 383, 463}, w[]{78, 80, 78, 66};
             for (int i = 0; i < 4; ++i) {
                 k::At(x[i] + center_shift, 17);
                 if (k::Tab(groups[i], curve_group_ == i, w[i]) && curve_group_ != i) {
@@ -800,7 +799,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             auto lo = GetItemRectMin(), hi = GetItemRectMax();
             curve_axis_rects_[axis] = ImVec4(lo.x, lo.y, hi.x, hi.y);
         }
-        const float fit_x = 510.f + center_shift;
+        const float fit_x = 502.f + center_shift;
         const float context_x = 17 + (last - first + 1) * (axis_w + 2) + 8;
         const float max_ctx = std::max(0.f, (fit_x - 4.f) - context_x);
         if (k::TextWidth(camera_context, k::Role::Body) > max_ctx) {
@@ -818,7 +817,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         k::At(context_x, 64);
         k::Text(camera_context, t::text_muted);
         k::At(fit_x, 57);
-        if (k::Button("Fit###Fit", 38, k::Btn::Secondary, !showing))
+        if (k::Button("Fit###Fit", 46, k::Btn::Secondary, !showing))
             frame_all();
         auto lo = GetItemRectMin(), hi = GetItemRectMax();
         curve_frame_all_rect_ = curve_fit_rect_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
@@ -872,7 +871,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             }
             if (current < 0 && target >= 0 && (target_word || dragging_target)) {
                 k::At(796 + center_shift, 64);
-                k::Text("Custom", kEaseGold);
+                k::Text("Custom", t::text_primary);
             }
             const bool dock_hot =
                 IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
@@ -1516,25 +1515,50 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                             ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
             const bool hovered = IsItemHovered();
             auto* draw = GetWindowDrawList();
-            draw->AddRectFilled(origin, ImVec2(origin.x + extent.x, origin.y + extent.y),
-                                GetColorU32(curve_color(ui::FIELD)), 3 * s);
+            draw->AddRectFilled(
+                origin, ImVec2(origin.x + extent.x, origin.y + extent.y),
+                rail_drawing_ ? IM_COL32(15, 16, 18, 255) : GetColorU32(curve_color(ui::FIELD)),
+                3 * s);
+            const ImU32 grid_col =
+                rail_drawing_ ? IM_COL32(28, 28, 31, 255) : GetColorU32(curve_color(ui::EDGE, .65f));
+            const ImU32 zero_grid_col = IM_COL32(48, 48, 53, 255);
             for (int i = 0; i < 3; ++i) {
                 const double value = scale.high - (scale.high - scale.low) * i * .5;
                 const float y = a.y + (b.y - a.y) * i * .5f;
                 draw->AddLine(ImVec2(a.x, y), ImVec2(b.x, y),
-                              GetColorU32(curve_color(ui::EDGE, .65f)));
+                              (rail_drawing_ && std::abs(value) < 1e-6) ? zero_grid_col : grid_col);
                 char label[48];
-                format_value(label, sizeof(label), value, channel);
+                if (rail_drawing_ && curve_normalize_)
+                    std::snprintf(label, sizeof(label), "%d%%", 100 - i * 50);
+                else
+                    format_value(label, sizeof(label), value, channel);
                 if (!(rail_drawing_ && curve_compare_))
                     draw->AddText(
                         ImVec2(a.x - 8 * s - CalcTextSize(label).x, y - GetFontSize() * .5f),
                         GetColorU32(ImGuiCol_TextDisabled), label);
             }
+            if (rail_drawing_ && !curve_normalize_ && scale.low < 0.0 && scale.high > 0.0) {
+                const float zy = screen(frame_start, 0.0).y;
+                if (zy > a.y + 4 * s && zy < b.y - 4 * s)
+                    draw->AddLine(ImVec2(a.x, zy), ImVec2(b.x, zy), zero_grid_col);
+            }
+            if (rail_drawing_) {
+                for (unsigned idx = 0; idx < graph->graph_keys().size(); ++idx) {
+                    const double kt = graph->graph_keys()[idx].time;
+                    if (kt < frame_start || kt > frame_end)
+                        continue;
+                    const float kx = screen(kt, scale.low).x;
+                    draw->AddLine(ImVec2(kx, a.y), ImVec2(kx, b.y),
+                                  idx == state.selected_camera ? IM_COL32(58, 58, 64, 255)
+                                                               : IM_COL32(28, 28, 31, 255));
+                }
+            }
             const unsigned divisions = b.x - a.x > 600 * s ? 5 : 3;
             for (unsigned i = 0; i <= divisions; ++i) {
                 const float x = time_left + (time_right - time_left) * float(i) / divisions;
-                draw->AddLine(ImVec2(x, a.y), ImVec2(x, b.y),
-                              GetColorU32(curve_color(ui::EDGE, .5f)));
+                if (!rail_drawing_)
+                    draw->AddLine(ImVec2(x, a.y), ImVec2(x, b.y),
+                                  GetColorU32(curve_color(ui::EDGE, .5f)));
                 if (last && !(rail_drawing_ && curve_compare_)) {
                     char label[48];
                     std::snprintf(label, sizeof(label), "%.2f s",
@@ -1546,10 +1570,93 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 }
             }
             draw->PushClipRect(a, b, true);
-            // The rail's Camera graph shares the Move / Face look: the vivid
-            // channel palette and a crisp 2 px stroke.
+            // Update active vertical drag BEFORE drawing curves/keys/handles so the curve
+            // and key diamond bend on the exact same frame with zero IPC lag.
+            if (position_graph_dragging_ && position_graph_axis_ == int(channel) &&
+                position_graph_index_ < graph->graph_keys().size()) {
+                position_graph_draft_ = std::clamp(
+                    position_graph_original_ + (double(position_graph_mouse_y_) - io.MousePos.y) *
+                                                   position_graph_units_per_pixel_,
+                    channel_min(channel), channel_max(channel));
+                const auto& key = graph->graph_keys()[position_graph_index_];
+                const double displayed =
+                    key.pose[channel] + position_graph_draft_ - position_graph_original_;
+                if (io.KeyAlt) {
+                    double nearest_value = 8.0 * s * position_graph_units_per_pixel_;
+                    const auto consider = [&](unsigned index) {
+                        const auto& neighbor = graph->graph_keys()[index];
+                        double authored = neighbor.authored_pose[channel];
+                        if (!std::isfinite(authored) || std::abs(authored) > 1e8)
+                            return;
+                        if ((channel == 4 || channel == 5) && !graph->unwrapped_rotation()) {
+                            const double turns =
+                                std::round((position_graph_original_ - key.pose[channel] -
+                                            (authored - neighbor.pose[channel])) /
+                                           360.);
+                            authored += 360. * turns;
+                        }
+                        if (!std::isfinite(authored) || authored < channel_min(channel) ||
+                            authored > channel_max(channel))
+                            return;
+                        const double distance = std::abs(neighbor.pose[channel] - displayed);
+                        if (distance < nearest_value ||
+                            (distance == nearest_value && curve_snapped_neighbor_ < 0)) {
+                            nearest_value = distance;
+                            curve_snapped_neighbor_ = int(index);
+                            position_graph_draft_ = authored;
+                        }
+                    };
+                    if (position_graph_index_)
+                        consider(position_graph_index_ - 1);
+                    if (position_graph_index_ + 1 < graph->graph_keys().size())
+                        consider(position_graph_index_ + 1);
+                }
+            }
+            auto live_key_delta = [&](unsigned idx, unsigned ch) -> double {
+                if ((position_graph_dragging_ || position_value_editing_) &&
+                    position_graph_axis_ == int(ch) && position_graph_index_ == idx)
+                    return position_graph_draft_ - position_graph_original_;
+                if (camera_pending.active && camera_pending.kind == 1 &&
+                    camera_pending.index == idx && camera_pending.axis == ch)
+                    return camera_pending.value - camera_pending.original;
+                return 0.0;
+            };
+            auto live_sample_delta = [&](const VisualizationPath& path, double t,
+                                         unsigned ch) -> double {
+                if (draw_graph != graph)
+                    return 0.0;
+                const auto& gk = path.graph_keys();
+                for (unsigned idx = 0; idx < gk.size(); ++idx) {
+                    const double d_val = live_key_delta(idx, ch);
+                    if (std::abs(d_val) <= 1e-12)
+                        continue;
+                    if (idx > 0 && t >= gk[idx - 1].time - 1e-9 && t <= gk[idx].time + 1e-9) {
+                        const double span_t = std::max(1e-9, gk[idx].time - gk[idx - 1].time);
+                        const double u = std::clamp((t - gk[idx - 1].time) / span_t, 0.0, 1.0);
+                        const std::uint32_t w = ease_word(path, idx - 1);
+                        if (w == (kCameraEasePreset | 2u))
+                            return u >= 1.0 - 1e-6 ? d_val : 0.0;
+                        const double prog = w ? camera_ease_progress(w, u)
+                                              : (gk.size() == 2 ? u : u * u * (3.0 - 2.0 * u));
+                        return d_val * prog;
+                    }
+                    if (idx + 1 < gk.size() && t >= gk[idx].time - 1e-9 &&
+                        t <= gk[idx + 1].time + 1e-9) {
+                        const double span_t = std::max(1e-9, gk[idx + 1].time - gk[idx].time);
+                        const double u = std::clamp((t - gk[idx].time) / span_t, 0.0, 1.0);
+                        const std::uint32_t w = ease_word(path, idx);
+                        if (w == (kCameraEasePreset | 2u))
+                            return u >= 1.0 - 1e-6 ? 0.0 : d_val;
+                        const double prog = w ? camera_ease_progress(w, u)
+                                              : (gk.size() == 2 ? u : u * u * (3.0 - 2.0 * u));
+                        return d_val * (1.0 - prog);
+                    }
+                }
+                return 0.0;
+            };
+            // Kara #graph styling: vivid channel palette and crisp 1.5 px active stroke.
             const unsigned curve_rgb = rail_drawing_ ? rail_curve_rgb(channel) : channel_color(channel);
-            const float stroke = (rail_drawing_ ? 2.0f : 1.7f) * s;
+            const float stroke = (rail_drawing_ ? 1.75f : 1.7f) * s;
             // Dense sample grid across the visible window (matching Move / Face,
             // with clustered endpoints so steep Bezier eases never look faceted).
             const int dense_steps =
@@ -1636,10 +1743,16 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         if (skip_a < skip_b && prev_t <= skip_a + 1e-7 && t >= skip_b - 1e-7) {
                             flush();
                         } else {
+                            const double prev_val =
+                                prev_pose[channel] + offset +
+                                (before ? 0.0 : live_sample_delta(path, prev_t, channel));
+                            const double cur_val =
+                                cur_pose[channel] + offset +
+                                (before ? 0.0 : live_sample_delta(path, t, channel));
                             const bool brk = segment_is_step(path, prev_t) &&
-                                             std::abs(cur_pose[channel] - prev_pose[channel]) > 1e-9;
-                            auto p = screen(prev_t, prev_pose[channel] + offset);
-                            auto q = screen(t, (brk ? prev_pose[channel] : cur_pose[channel]) + offset);
+                                             std::abs(cur_val - prev_val) > 1e-9;
+                            auto p = screen(prev_t, prev_val);
+                            auto q = screen(t, brk ? prev_val : cur_val);
                             if (clip_segment(p, q, a, b)) {
                                 if (strip.empty() || std::abs(strip.back().x - p.x) > 0.25f ||
                                     std::abs(strip.back().y - p.y) > 0.25f) {
@@ -1668,9 +1781,13 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 curve_before_points_[channel] =
                     screen(old.time, old.pose[channel] + curve_before_offsets_[channel]);
             }
-            // Normalize: the group's other axes overlay faintly, each on its
-            // own fitted range (the active axis already fills the plot).
-            if (rail_drawing_ && curve_normalize_ && group < 2) {
+            // Kara multi-channel display: sibling axes in Position (X/Y/Z) or Rotation
+            // (Pitch/Yaw/Roll) stay visible alongside the active channel (shared scale normally,
+            // own 0-100% scale when Normalize is checked), with clickable key diamonds.
+            unsigned sibling_hit_ch = ~0u;
+            unsigned sibling_hit_key = ~0u;
+            float sibling_hit_dist = 9 * s;
+            if (rail_drawing_ && !curve_compare_ && group < 2) {
                 const unsigned first = group == 0 ? 0 : 3;
                 const double first_t = draw_graph->graph_keys().front().time;
                 const double last_t = draw_graph->graph_keys().back().time;
@@ -1678,14 +1795,15 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     if (other == channel)
                         continue;
                     fit_scale(other);
-                    const auto& range = curve_scales_[other];
+                    const auto& range = curve_normalize_ ? curve_scales_[other] : scale;
                     const double span = std::max(1e-9, range.high - range.low);
-                    const ImU32 faint = GetColorU32(curve_color(rail_curve_rgb(other), .32f));
+                    const float alpha = curve_normalize_ ? .58f : .68f;
+                    const ImU32 sib_col = GetColorU32(curve_color(rail_curve_rgb(other), alpha));
                     std::vector<ImVec2> strip;
                     auto flush = [&] {
                         if (strip.size() >= 2)
-                            draw->AddPolyline(strip.data(), int(strip.size()), faint,
-                                              ImDrawFlags_None, s);
+                            draw->AddPolyline(strip.data(), int(strip.size()), sib_col,
+                                              ImDrawFlags_None, 1.25f * s);
                         strip.clear();
                     };
                     auto at = [&](double t, double value) {
@@ -1730,6 +1848,28 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         has_prev = true;
                     }
                     flush();
+                    for (unsigned idx = 0; idx < graph->graph_keys().size(); ++idx) {
+                        const auto& key = graph->graph_keys()[idx];
+                        if (key.time < frame_start || key.time > frame_end)
+                            continue;
+                        const ImVec2 kp = at(key.time, key.pose[other]);
+                        if (kp.y < a.y || kp.y > b.y)
+                            continue;
+                        const float r = 3.25f * s;
+                        const ImVec2 d[]{ImVec2(kp.x, kp.y - r), ImVec2(kp.x + r, kp.y),
+                                         ImVec2(kp.x, kp.y + r), ImVec2(kp.x - r, kp.y)};
+                        draw->AddConvexPolyFilled(d, 4, sib_col);
+                        draw->AddPolyline(d, 4, IM_COL32(15, 16, 18, 255), ImDrawFlags_Closed,
+                                          1.25f * s);
+                        if (hovered) {
+                            const float dist = std::hypot(io.MousePos.x - kp.x, io.MousePos.y - kp.y);
+                            if (dist < sibling_hit_dist) {
+                                sibling_hit_dist = dist;
+                                sibling_hit_ch = other;
+                                sibling_hit_key = idx;
+                            }
+                        }
+                    }
                 }
             }
             // The rail draws a drafted or held eased segment itself (C++, every
@@ -1762,7 +1902,10 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 // The eased segment: v0 + (v1 - v0) * e(u), densely sampled
                 // including endpoint clusters so steep Bezier drags stay silky.
                 curve_camera_draft_line_.clear();
-                const double v0 = from.pose[channel], v1 = to.pose[channel];
+                const double v0 = from.pose[channel] +
+                                  live_key_delta(unsigned(override_segment), channel);
+                const double v1 = to.pose[channel] +
+                                  live_key_delta(unsigned(override_segment + 1), channel);
                 const bool step = override_word == (kCameraEasePreset | 2u);
                 const std::vector<double> seg_keys{from.time, to.time};
                 const auto seg_times =
@@ -1806,26 +1949,20 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     lite_shot_time_ = float(std::clamp(clk.time, shot_start, std::max(shot_start, shot_end)));
             }
             const float playhead_x = screen(lite_shot_time_, scale.low).x;
-            draw->AddLine(ImVec2(playhead_x, a.y), ImVec2(playhead_x, b.y),
-                          GetColorU32(curve_color(ui::ACCENT, rail_drawing_ ? .75f : .45f)), s);
-            if (rail_drawing_ && playhead_x >= a.x - 4 * s && playhead_x <= b.x + 4 * s) {
-                const float r = 5 * s;
-                draw->AddTriangleFilled(ImVec2(playhead_x - r, a.y), ImVec2(playhead_x + r, a.y),
-                                        ImVec2(playhead_x, a.y + 6 * s),
-                                        GetColorU32(curve_color(ui::ACCENT)));
-            }
+            const ImU32 ph_col = rail_drawing_ ? rail_theme::U32(rail_theme::playhead)
+                                               : GetColorU32(curve_color(ui::ACCENT, .45f));
+            draw->AddLine(ImVec2(playhead_x, a.y), ImVec2(playhead_x, b.y), ph_col,
+                          rail_drawing_ ? 1.5f * s : s);
+            if (rail_drawing_ && playhead_x >= a.x - 4 * s && playhead_x <= b.x + 4 * s)
+                curve_playhead_cap(draw, playhead_x, a.y, s, ph_col);
             unsigned hit = ~0u;
             float nearest = 9 * s;
             for (unsigned index = 0; index < graph->graph_keys().size(); ++index) {
                 const auto& key = graph->graph_keys()[index];
                 if (key.time < frame_start || key.time > frame_end)
                     continue;
-                // A committed value still travelling shows where it was dropped.
-                const double held_offset =
-                    camera_pending.active && camera_pending.kind == 1 &&
-                            camera_pending.index == index && camera_pending.axis == channel
-                        ? camera_pending.value - camera_pending.original
-                        : 0.0;
+                // Show active drags, numeric edits, and in-flight commits immediately.
+                const double held_offset = live_key_delta(index, channel);
                 const auto p = screen(key.time, key.pose[channel] + held_offset);
                 const bool active = index == state.selected_camera;
                 if (active) {
@@ -1835,8 +1972,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 if (p.y < a.y || p.y > b.y)
                     continue;
                 if (rail_drawing_) {
-                    // Move / Face key dots: a clean channel circle, the
-                    // selected key gold.
+                    // Kara #graph key diamonds: channel color with #0F1012 rim, white when chosen.
                     key_circle(draw, p, s, GetColorU32(curve_color(curve_rgb)), active);
                 } else {
                     const float r = (active ? 4.f : 3.f) * s;
@@ -2046,8 +2182,12 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 auto segment_of = [&](std::size_t from) {
                     EaseSegment g;
                     g.from = int(from);
-                    g.p0 = screen(gkeys[from].time, gkeys[from].pose[channel]);
-                    g.p1 = screen(gkeys[from + 1].time, gkeys[from + 1].pose[channel]);
+                    g.p0 = screen(gkeys[from].time,
+                                  gkeys[from].pose[channel] +
+                                      live_key_delta(unsigned(from), channel));
+                    g.p1 = screen(gkeys[from + 1].time,
+                                  gkeys[from + 1].pose[channel] +
+                                      live_key_delta(unsigned(from + 1), channel));
                     const float flat_span = std::clamp((b.y - a.y) * .35f, 48.f * s, 180.f * s);
                     g.flat = std::abs(g.p1.y - g.p0.y) < 24 * s;
                     g.dy = g.flat ? ((g.p0.y - a.y < flat_span + 16 * s) ? flat_span : -flat_span)
@@ -2132,15 +2272,14 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         }
                     }
                 }
-                const ImU32 arm = GetColorU32(ImVec4(kEaseGold.x, kEaseGold.y, kEaseGold.z, .7f));
-                // Widen clip to the lane field and clamp overshoot handles inside
-                // the clickable interior so a handle dragged to -0.5 or 1.5 keeps
-                // its tangent angle and always remains visible and grabbable.
+                // Kara #graph handle arms (#8B8B93) and hollow silver circles.
                 draw->PopClipRect();
                 draw->PushClipRect(origin, ImVec2(origin.x + extent.x, origin.y + extent.y), true);
                 for (int i = 0; i < shown_count; ++i) {
                     const bool grabbed = drag_shown == i;
                     const bool hot = grabbed || ease_hit == i;
+                    const ImU32 arm = hot ? IM_COL32(212, 212, 216, 255)
+                                          : IM_COL32(139, 139, 147, 255);
                     draw->AddLine(shown_anchors[i], shown_points[i], arm, s);
                     handle_dot(draw, shown_points[i], shown_anchors[i], s, hot, grabbed);
                 }
@@ -2241,11 +2380,15 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         ? "Drag vertically to adjust.\nAlt: align with a nearby camera value.\nRight-click: cancel the adjustment."
                         : "Click to select this camera.\nSelection keeps the replay in place.");
                 if (IsMouseClicked(ImGuiMouseButton_Left) && can_select && !right_cancelled) {
-                    if (hit != state.selected_camera) {
+                    const bool was_selected = (hit == state.selected_camera);
+                    if (!was_selected) {
                         request_curve(EditorAction::SelectCurveCamera, *graph, hit);
                         lite_shot_time_ = float(key.time);
-                    } else if (editable && !curve_editing() && !camera_pending.active &&
-                               std::abs(key.authored_pose[channel]) <= 1e8) {
+                    }
+                    if ((was_selected || rail_drawing_) && editable && !curve_editing() &&
+                        key.source == 0 && std::abs(key.authored_pose[channel]) <= 1e8) {
+                        if (camera_pending.active && camera_pending.kind == 1)
+                            camera_pending = {};
                         position_graph_dragging_ = true;
                         position_graph_escape_ = false;
                         position_graph_axis_ = int(channel);
@@ -2261,48 +2404,28 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         start_curve_preview(*graph, hit, channel);
                     }
                 }
+            } else if (rail_drawing_ && sibling_hit_ch != ~0u && sibling_hit_key != ~0u &&
+                       !curve_editing() && !ease_drag.active && !handle_hovered) {
+                const auto& key = graph->graph_keys()[sibling_hit_key];
+                char title[64], value[96];
+                std::snprintf(title, sizeof(title), "Camera %02u | %.3f s", sibling_hit_key + 1,
+                              key.time);
+                std::snprintf(value, sizeof(value), "%s: %.12g %s", channels[sibling_hit_ch],
+                              key.authored_pose[sibling_hit_ch],
+                              sibling_hit_ch < 3 ? "units" : "deg");
+                curve_tooltip(s, title, value, "Click to switch to this channel and select key.");
+                if (IsMouseClicked(ImGuiMouseButton_Left) && can_select && !right_cancelled) {
+                    curve_axes_[group] = int(sibling_hit_ch);
+                    if (sibling_hit_key != state.selected_camera) {
+                        request_curve(EditorAction::SelectCurveCamera, *graph, sibling_hit_key);
+                        lite_shot_time_ = float(key.time);
+                    }
+                }
             }
             if (position_graph_dragging_ && position_graph_axis_ == int(channel)) {
-                position_graph_draft_ = std::clamp(
-                    position_graph_original_ + (double(position_graph_mouse_y_) - io.MousePos.y) *
-                                                   position_graph_units_per_pixel_,
-                    channel_min(channel), channel_max(channel));
                 const auto& key = graph->graph_keys()[position_graph_index_];
-                double displayed =
+                const double displayed =
                     key.pose[channel] + position_graph_draft_ - position_graph_original_;
-                if (io.KeyAlt) {
-                    double nearest_value = 8.0 * s * position_graph_units_per_pixel_;
-                    const auto consider = [&](unsigned index) {
-                        const auto& neighbor = graph->graph_keys()[index];
-                        double authored = neighbor.authored_pose[channel];
-                        if (!std::isfinite(authored) || std::abs(authored) > 1e8)
-                            return;
-                        if ((channel == 4 || channel == 5) && !graph->unwrapped_rotation()) {
-                            const double turns =
-                                std::round((position_graph_original_ - key.pose[channel] -
-                                            (authored - neighbor.pose[channel])) /
-                                           360.);
-                            authored += 360. * turns;
-                        }
-                        if (!std::isfinite(authored) || authored < channel_min(channel) ||
-                            authored > channel_max(channel))
-                            return;
-                        const double distance = std::abs(neighbor.pose[channel] - displayed);
-                        if (distance < nearest_value ||
-                            (distance == nearest_value && curve_snapped_neighbor_ < 0)) {
-                            nearest_value = distance;
-                            curve_snapped_neighbor_ = int(index);
-                            position_graph_draft_ = authored;
-                        }
-                    };
-                    // Earlier camera wins an exact tie. Sources are read only;
-                    // attached neighbors are valid alignment references too.
-                    if (position_graph_index_)
-                        consider(position_graph_index_ - 1);
-                    if (position_graph_index_ + 1 < graph->graph_keys().size())
-                        consider(position_graph_index_ + 1);
-                }
-                displayed = key.pose[channel] + position_graph_draft_ - position_graph_original_;
                 const auto draft = screen(position_graph_time_, displayed);
                 curve_draft_outside_ = draft.y < a.y || draft.y > b.y;
                 curve_draft_point_ = ImVec2(draft.x, std::clamp(draft.y, a.y + 8 * s, b.y - 8 * s));
@@ -2310,7 +2433,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 if (curve_snapped_neighbor_ >= 0 && draft.y >= a.y && draft.y <= b.y)
                     draw->AddLine(ImVec2(a.x, draft.y), ImVec2(b.x, draft.y),
                                   GetColorU32(curve_color(curve_rgb, .45f)), s);
-                draw->AddCircle(curve_draft_point_, 6 * s, color, 16, 2 * s);
+                if (!rail_drawing_ || curve_draft_outside_)
+                    draw->AddCircle(curve_draft_point_, 6 * s, color, 16, 2 * s);
                 if (curve_draft_outside_) {
                     const float direction = draft.y < a.y ? -1.f : 1.f;
                     const float edge = direction < 0 ? a.y : b.y;
@@ -2475,9 +2599,9 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             ? "Solid: Current | Dashed: Original | Wheel: zoom | Right-drag: pan"
         : rail_drawing_
             ? (curve_fullscreen_
-                   ? "Drag keys: value | Drag gold handles: ease | F9 Easy Ease | Wheel zooms | "
+                   ? "Drag keys: value | Drag handles: ease | F9 Easy Ease | Wheel zooms | "
                      "Right-drag pans | Shift+` / Esc restore"
-                   : "Drag keys: value | Drag gold handles: ease | F9 Easy Ease | Wheel zooms | "
+                   : "Drag keys: value | Drag handles: ease | F9 Easy Ease | Wheel zooms | "
                      "Right-drag pans | Shift+` expand")
             : "Drag vertically | Alt aligns | Wheel zooms | Right-drag pans";
     if (rail_drawing_) {
@@ -2777,7 +2901,7 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
         }
     }
     k::At(135, y);
-    if (k::Button("Seek here", 83, k::Btn::Secondary,
+    if (k::Button("Seek here", 92, k::Btn::Secondary,
                   !state.ready || state.busy || locked || state.playing ||
                       state.attach_preview || !matching))
         d.send(EditorAction::SeekShot, lite_shot_time_);
@@ -2792,18 +2916,18 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
     } else {
         std::snprintf(shot, sizeof(shot), "%.2f / %.2f s", lite_shot_time_, state.duration);
     }
-    k::At(228, y + 7);
+    k::At(237, y + 7);
     k::Text(shot, t::text_muted);
     CameraPose p{};
     p[0] = list.revision;
-    k::At(315, y);
-    if (k::Button("Undo", 57, k::Btn::Secondary, !can_select || !(list.flags & 1))) {
+    k::At(326, y);
+    if (k::Button("Undo", 60, k::Btn::Secondary, !can_select || !(list.flags & 1))) {
         clear_sandbox_override();
         clear_curve_and_anim_holds();
         d.send(EditorAction::UndoShot, 0, &p);
     }
-    k::At(382, y);
-    if (k::Button("More", 56))
+    k::At(394, y);
+    if (k::Button("More", 60))
         OpenPopup("##curve-transport-more");
     SetNextWindowSize(ImVec2(296 * s, 184 * s));
     if (BeginPopup("##curve-transport-more")) {
@@ -2852,8 +2976,7 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
         const bool loop_live =
             stage_tl != nullptr && state.ready && !state.busy && !locked && !state.playing;
         k::At(win_w - 220, y);
-        if (k::Button("Loop###curve-stage-loop", 64,
-                      loop_on ? k::Btn::Primary : k::Btn::Secondary, !loop_live)) {
+        if (k::Tab("Loop###curve-stage-loop", loop_on, 64, !loop_live)) {
             CameraPose tp{};
             tp[0] = 2;
             tp[1] = loop_on ? 0 : 1;
@@ -2892,7 +3015,7 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
 
 // ----- Curves dock sources: Camera | Move | Face ------------------------------------
 namespace {
-constexpr float kCurveSourceX[3]{325, 383, 433}, kCurveSourceW[3]{56, 48, 44};
+constexpr float kCurveSourceX[3]{17, 87, 147}, kCurveSourceW[3]{68, 58, 54};
 // Move / Face channel groups (the camera's Position / Rotation / Framing
 // counterpart): group pills on row 1, its channel pills on row 2.
 struct AnimCurveGroup {
@@ -2902,17 +3025,17 @@ struct AnimCurveGroup {
     float w;
 };
 constexpr AnimCurveGroup kMoveCurveGroups[6]{
-    {"Position###curve-anim-group-0", {0, 1, 2}, 3, 72},
-    {"Rotation###curve-anim-group-1", {3, 4, 5}, 3, 74},
-    {"Scale###curve-anim-group-2", {6}, 1, 56},
-    {"Light###curve-anim-group-3", {7, 8}, 2, 52},
-    {"Color###curve-anim-group-4", {9, 10, 11}, 3, 54},
-    {"Beam###curve-anim-group-5", {12, 13, 14}, 3, 54}};
+    {"Position###curve-anim-group-0", {0, 1, 2}, 3, 78},
+    {"Rotation###curve-anim-group-1", {3, 4, 5}, 3, 80},
+    {"Scale###curve-anim-group-2", {6}, 1, 62},
+    {"Light###curve-anim-group-3", {7, 8}, 2, 58},
+    {"Color###curve-anim-group-4", {9, 10, 11}, 3, 60},
+    {"Beam###curve-anim-group-5", {12, 13, 14}, 3, 60}};
 constexpr AnimCurveGroup kFaceCurveGroups[4]{
-    {"Eyes###curve-anim-group-0", {1, 5}, 2, 52},
-    {"Brows###curve-anim-group-1", {3, 4}, 2, 58},
-    {"Mouth###curve-anim-group-2", {2, 6, 7, 8}, 4, 60},
-    {"Strength###curve-anim-group-3", {0}, 1, 72}};
+    {"Eyes###curve-anim-group-0", {1, 5}, 2, 58},
+    {"Brows###curve-anim-group-1", {3, 4}, 2, 64},
+    {"Mouth###curve-anim-group-2", {2, 6, 7, 8}, 4, 66},
+    {"Strength###curve-anim-group-3", {0}, 1, 78}};
 constexpr const char* kFaceCurvePills[anim::kFaceCurveChannels]{
     "Strength", "Blink", "Smile", "Brows", "Tilt", "Squint", "Sneer", "Pucker", "Jaw"};
 
@@ -2980,7 +3103,7 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
         const auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
         if (source > 0 && available && curve_source_ == 0) {
             dl->AddCircleFilled(ImVec2(hi.x - 5.0f * s, lo.y + 5.0f * s), 2.5f * s,
-                                rail_theme::U32(rail_theme::accent_default));
+                                rail_theme::U32(rail_theme::key_gold));
         }
         curve_source_rect_ = ImVec4(std::min(curve_source_rect_.x, lo.x),
                                     std::min(curve_source_rect_.y, lo.y),
@@ -3021,7 +3144,7 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
     // Normalize (hidden on the Camera graph's Speed group, whose Output
     // pill takes its place).
     if (curve_source_ != 0 || curve_group_ != 3) {
-        k::At(800 + center_shift, 23);
+        k::At(642 + center_shift, 23);
         k::Checkbox("Normalize", &curve_normalize_);
         {
             const auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
@@ -3034,7 +3157,7 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
     // help card, anchored cleanly at the top-right in both docked and expanded views.
     k::At(win_w - 122, 17);
     if (k::Button(curve_fullscreen_ ? "Restore###curve-fullscreen" : "Expand###curve-fullscreen", 80,
-                  curve_fullscreen_ ? k::Btn::Primary : k::Btn::Secondary)) {
+                  k::Btn::Secondary)) {
         curve_fullscreen_ = !curve_fullscreen_;
     }
     {
@@ -3046,8 +3169,8 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
                        : "Expand Curves to fill the Deadlock window (Shift+` while hovering). "
                          "Press Shift+` or Esc to restore.");
     static constexpr k::HelpRow kCurveHelpEdit[]{
-        {"Drag key dot", "Edit value (and time on Move / Face)"},
-        {"Drag gold handles", "Shape 2D Bezier ease (-0.5 to 1.5, all axes)"},
+        {"Drag key diamond", "Edit value (and time on Move / Face)"},
+        {"Drag Bezier handles", "Shape 2D Bezier ease (-0.5 to 1.5, all axes)"},
         {"[F9]", "Easy Ease selected key"},
         {"[Esc] / Right-click", "Cancel active drag"}};
     static constexpr k::HelpRow kCurveHelpView[]{
@@ -3113,9 +3236,13 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         curve_anim_drag_.active || curve_bezier_drag_.active || curve_anim_scrubbing_;
 
     draw_timeline_modes();
-    if (!curve_fullscreen_)
-        dl->AddRectFilled(ImVec2(o.x + 312 * s, o.y + 22 * s), ImVec2(o.x + 313 * s, o.y + 42 * s),
+    {
+        const float win_w_div = std::max(1120.0f, GetWindowWidth() / s);
+        const float shift_div = std::max(0.0f, (win_w_div - 1120.0f) * 0.5f);
+        dl->AddRectFilled(ImVec2(o.x + (179 + shift_div) * s, o.y + 22 * s),
+                          ImVec2(o.x + (180 + shift_div) * s, o.y + 42 * s),
                           t::U32(t::border_default));
+    }
     draw_curve_source_header(state);
 
     // The uid's keys (the editor keeps its own order; indices are its).
@@ -3326,7 +3453,10 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             curve_bezier_drag_ = {};
             ClearActiveID();
         };
-        float gx = 485 + center_shift;
+        dl->AddRectFilled(ImVec2(o.x + (211 + center_shift) * s, o.y + 22 * s),
+                          ImVec2(o.x + (212 + center_shift) * s, o.y + 42 * s),
+                          t::U32(t::border_default));
+        float gx = 221 + center_shift;
         for (unsigned g = 0; g < group_count; ++g) {
             k::At(gx, 17);
             if (k::Tab(groups[g].label, g == group, groups[g].w, keys.empty()) && g != group)
@@ -3359,7 +3489,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                           int(at) + 1, keys.size(), key_time(curve_anim_key_));
         } else
             std::snprintf(context, sizeof(context), "%s | %zu keys", name, keys.size());
-        const float max_ctx = std::max(0.f, (506.f + center_shift) - (cx + 10.f));
+        const float max_ctx = std::max(0.f, (498.f + center_shift) - (cx + 10.f));
         if (max_ctx > 12.f) {
             if (k::TextWidth(context, k::Role::Body) > max_ctx) {
                 std::size_t len = std::strlen(context);
@@ -3376,8 +3506,8 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             k::At(cx + 10, 64);
             k::Text(context, t::text_muted);
         }
-        k::At(512 + center_shift, 57);
-        if (k::Button("Fit###curve-anim-fit", 38, k::Btn::Secondary, keys.empty()))
+        k::At(502 + center_shift, 57);
+        if (k::Button("Fit###curve-anim-fit", 46, k::Btn::Secondary, keys.empty()))
             request_fit();
         {
             const auto lo = GetItemRectMin(), hi = GetItemRectMax();
@@ -3419,7 +3549,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         }
         if (custom || curve_bezier_drag_.active) {
             k::At(800 + center_shift, 64);
-            k::Text("Custom", kEaseGold);
+            k::Text("Custom", t::text_primary);
             k::ItemTooltip("Custom Bezier key ease (applies across all axes).");
         }
         const char* channel_label =
@@ -3469,7 +3599,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     InvisibleButton("##curve-anim-plot", ImVec2(box1.x - box0.x, box1.y - box0.y),
                     ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const bool hovered = IsItemHovered();
-    dl->AddRectFilled(box0, box1, t::U32(t::bg_field), 4 * s);
+    dl->AddRectFilled(box0, box1, IM_COL32(15, 16, 18, 255), 4 * s);
     const double duration =
         timeline ? std::max(0.1, double(std::max(timeline->duration, 0.1f))) : 1.0;
     const auto anim_now = scene_sandbox_runtime::anim_clock();
@@ -3544,19 +3674,32 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     // Grid and labels.
     for (int i = 0; i < 3; ++i) {
         const float y = a.y + (b.y - a.y) * i * .5f;
-        dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), t::U32(ImVec4(1, 1, 1, .06f)));
+        const double grid_val = range.high - (range.high - range.low) * i * .5;
+        dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y),
+                    (!curve_normalize_ && std::abs(grid_val) < 1e-6) ? IM_COL32(48, 48, 53, 255)
+                                                                     : IM_COL32(28, 28, 31, 255));
         char label[48];
         if (curve_normalize_)
             std::snprintf(label, sizeof(label), "%d%%", 100 - i * 50);
         else
-            format_anim_value(label, sizeof(label), face, channel,
-                              range.high - (range.high - range.low) * i * .5);
+            format_anim_value(label, sizeof(label), face, channel, grid_val);
         dl->AddText(ImVec2(a.x - 8 * s - CalcTextSize(label).x, y - GetFontSize() * .5f),
                     t::U32(t::text_dim), label);
     }
+    if (!curve_normalize_ && range.low < 0.0 && range.high > 0.0) {
+        const float zy = value_y(range, 0.0);
+        if (zy > a.y + 4 * s && zy < b.y - 4 * s)
+            dl->AddLine(ImVec2(a.x, zy), ImVec2(b.x, zy), IM_COL32(48, 48, 53, 255));
+    }
+    for (int index : keys) {
+        const float kx = time_x(key_time(index));
+        if (kx >= a.x && kx <= b.x)
+            dl->AddLine(ImVec2(kx, a.y), ImVec2(kx, b.y),
+                        index == curve_anim_key_ ? IM_COL32(58, 58, 64, 255)
+                                                 : IM_COL32(28, 28, 31, 255));
+    }
     for (int i = 0; i <= 5; ++i) {
         const float x = time_left + (time_right - time_left) * float(i) / 5;
-        dl->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), t::U32(ImVec4(1, 1, 1, .04f)));
         char label[32];
         std::snprintf(label, sizeof(label), "%.2f s", t0 + view_span * i / 5);
         const float w = CalcTextSize(label).x;
@@ -3565,9 +3708,11 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     }
     dl->PushClipRect(a, b, true);
     auto draw_channel = [&](unsigned ch, bool active) {
-        const anim::CurveRange r = ch == channel ? range : channel_range(ch);
-        const ImU32 color = t::U32(anim_curve_color(face, ch, active ? 1.f : .32f));
-        const float thickness = (active ? 2.f : 1.f) * s;
+        const anim::CurveRange r =
+            (ch == channel || !curve_normalize_) ? range : channel_range(ch);
+        const ImU32 color =
+            t::U32(anim_curve_color(face, ch, active ? 1.f : (curve_normalize_ ? .52f : .62f)));
+        const float thickness = (active ? 1.75f : 1.25f) * s;
         std::vector<ImVec2> strip;
         strip.reserve(sample_times.size());
         auto flush = [&] {
@@ -3586,24 +3731,38 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         }
         flush();
     };
-    if (curve_normalize_)
+    if (curve_normalize_) {
         for (unsigned ch = 0; ch < channel_count; ++ch)
             if (ch != channel)
                 draw_channel(ch, false);
+    } else if (!keys.empty()) {
+        const AnimCurveGroup* grp_list = face ? kFaceCurveGroups : kMoveCurveGroups;
+        const unsigned grp_count = face ? 4u : light ? 6u : 3u;
+        for (unsigned g = 0; g < grp_count; ++g) {
+            bool in_g = false;
+            for (unsigned ci = 0; ci < grp_list[g].count; ++ci)
+                if (grp_list[g].channels[ci] == channel)
+                    in_g = true;
+            if (!in_g)
+                continue;
+            for (unsigned ci = 0; ci < grp_list[g].count; ++ci)
+                if (grp_list[g].channels[ci] != channel)
+                    draw_channel(grp_list[g].channels[ci], false);
+            break;
+        }
+    }
     if (!keys.empty())
         draw_channel(channel, true);
     // Playhead.
     const float playhead_x = time_x(std::clamp(now, 0.0, duration));
     if (timeline) {
         if (playhead_x >= a.x && playhead_x <= b.x) {
-            const ImU32 ph_col = t::U32(t::Mix(t::accent_default, ImVec4(1, 1, 1, 1), .2f));
-            dl->AddLine(ImVec2(playhead_x, a.y), ImVec2(playhead_x, b.y), ph_col, s);
-            const float r = 5 * s;
-            dl->AddTriangleFilled(ImVec2(playhead_x - r, a.y), ImVec2(playhead_x + r, a.y),
-                                  ImVec2(playhead_x, a.y + 6 * s), ph_col);
+            const ImU32 ph_col = t::U32(t::playhead);
+            dl->AddLine(ImVec2(playhead_x, a.y), ImVec2(playhead_x, b.y), ph_col, 1.5f * s);
+            curve_playhead_cap(dl, playhead_x, a.y, s, ph_col);
         }
     }
-    // Keys: Linear diamond, Easy Ease circle, Step square; the selected key gold.
+    // Keys: Kara diamonds (Step uses a small square); selected key is crisp white.
     int hit = -1;
     for (int index : keys) {
         const bool dragged = curve_anim_drag_.active && curve_anim_drag_.key == index;
@@ -3611,28 +3770,20 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                        std::clamp(value_y(range, key_value(index)), a.y + 2 * s, b.y - 2 * s));
         curve_anim_points_[std::size_t(index)] = p;
         const bool chosen = index == curve_anim_key_ || dragged;
-        const ImU32 fill = t::U32(chosen ? kEaseGold : anim_curve_color(face, channel));
-        const ImU32 edge = t::U32(chosen ? ImVec4(1, 1, 1, 1) : ImVec4(0, 0, 0, .55f));
-        const float r = (chosen ? 5.5f : 4.5f) * s;
+        const ImU32 fill =
+            chosen ? IM_COL32(255, 255, 255, 255) : t::U32(anim_curve_color(face, channel));
+        const ImU32 edge = IM_COL32(15, 16, 18, 255);
+        const float r = (chosen ? kKeyDotChosen : kKeyDot) * s;
         switch (key_easing(index)) {
-        case anim::Easing::Linear:
-            dl->AddQuadFilled(ImVec2(p.x, p.y - r), ImVec2(p.x + r, p.y), ImVec2(p.x, p.y + r),
-                              ImVec2(p.x - r, p.y), fill);
-            dl->AddQuad(ImVec2(p.x, p.y - r), ImVec2(p.x + r, p.y), ImVec2(p.x, p.y + r),
-                        ImVec2(p.x - r, p.y), edge, s);
-            break;
         case anim::Easing::Step:
-            dl->AddRectFilled(ImVec2(p.x - r * .8f, p.y - r * .8f),
-                              ImVec2(p.x + r * .8f, p.y + r * .8f), fill);
-            dl->AddRect(ImVec2(p.x - r * .8f, p.y - r * .8f), ImVec2(p.x + r * .8f, p.y + r * .8f),
-                        edge, 0, 0, s);
+            dl->AddRectFilled(ImVec2(p.x - r * .75f, p.y - r * .75f),
+                              ImVec2(p.x + r * .75f, p.y + r * .75f), fill);
+            dl->AddRect(ImVec2(p.x - r * .75f, p.y - r * .75f),
+                        ImVec2(p.x + r * .75f, p.y + r * .75f), edge, 0, 0,
+                        (chosen ? 2.0f : 1.5f) * s);
             break;
         default:
             key_circle(dl, p, s, fill, chosen);
-            // Custom handles: a small pip on an unselected key (the selected
-            // key shows its handles instead, so no dot sits on the gold one).
-            if (key_bezier(index).on && !chosen)
-                dl->AddCircleFilled(p, 1.6f * s, edge, 8);
             break;
         }
         if (hovered && p.x >= a.x - 4 * s && p.x <= b.x + 4 * s &&
@@ -3737,11 +3888,11 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                 }
             }
         }
-        const ImU32 arm = t::U32(ImVec4(kEaseGold.x, kEaseGold.y, kEaseGold.z, .7f));
         dl->PushClipRect(box0, box1, true);
         for (int i = 0; i < shown_count; ++i) {
             const bool grabbed = drag_shown == i;
             const bool hot = grabbed || handle_hit == i;
+            const ImU32 arm = hot ? IM_COL32(212, 212, 216, 255) : IM_COL32(139, 139, 147, 255);
             dl->AddLine(shown_anchors[i], shown_points[i], arm, s);
             handle_dot(dl, shown_points[i], shown_anchors[i], s, hot, grabbed);
         }
@@ -3953,48 +4104,63 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             if (!drag.moved && std::hypot(delta.x, delta.y) >= 3 * s)
                 drag.moved = true;
             if (drag.moved) {
+                // Dominant-axis deadzone (12 px): dragging a key vertically to edit X
+                // never accidentally retimes the shared Move/Pose key and shifts Y/Z,
+                // and dragging horizontally to retime never accidentally shifts value.
+                const float ax = std::abs(delta.x);
+                const float ay = std::abs(delta.y);
+                const float axis_deadzone = 12.0f * s;
+                const bool edit_val = !(ay < axis_deadzone && ax > ay);
+                const bool edit_time = !(ax < axis_deadzone && ay > ax);
+
                 // The held range: the plot never rescales under the cursor.
-                const double per_pixel = (range.high - range.low) / std::max(1.f, b.y - a.y);
-                double value = drag.original_value - double(delta.y) * per_pixel;
-                value = face ? std::round(value) : std::round(value * 100.0) / 100.0;
-                // The setter's clamp, so the plotted draft matches the result.
-                if (face) {
-                    rig::Pose probe;
-                    anim::set_face_channel(probe, channel, float(value));
-                    value = anim::face_channel(probe, channel);
-                } else {
-                    anim::MoveKey probe = timeline->moves[std::size_t(drag.key)];
-                    anim::set_move_channel(probe, channel, float(value));
-                    value = anim::move_channel(probe, channel);
+                double value = drag.original_value;
+                if (edit_val) {
+                    const double per_pixel = (range.high - range.low) / std::max(1.f, b.y - a.y);
+                    value = drag.original_value - double(delta.y) * per_pixel;
+                    value = face ? std::round(value) : std::round(value * 100.0) / 100.0;
+                    // The setter's clamp, so the plotted draft matches the result.
+                    if (face) {
+                        rig::Pose probe;
+                        anim::set_face_channel(probe, channel, float(value));
+                        value = anim::face_channel(probe, channel);
+                    } else {
+                        anim::MoveKey probe = timeline->moves[std::size_t(drag.key)];
+                        anim::set_move_channel(probe, channel, float(value));
+                        value = anim::move_channel(probe, channel);
+                    }
                 }
                 drag.value = value;
-                double time = drag.original_time + double(delta.x) * view_span /
-                                                       std::max(1.f, time_right - time_left);
-                time = std::clamp(time, 0.0, double(anim::kDurationMax));
-                if (io.KeyShift) {
-                    // Shift snaps to the playhead and the other keys (8 px).
-                    double best = 8 * s;
-                    auto snap = [&](double target) {
-                        const double gap = std::abs(time_x(target) - time_x(time));
-                        if (gap < best) {
-                            best = gap;
-                            return true;
-                        }
-                        return false;
-                    };
-                    double snapped = time;
-                    if (snap(now))
-                        snapped = now;
+                double time = drag.original_time;
+                if (edit_time) {
+                    time = drag.original_time + double(delta.x) * view_span /
+                                                    std::max(1.f, time_right - time_left);
+                    time = std::clamp(time, 0.0, double(anim::kDurationMax));
+                    if (io.KeyShift) {
+                        // Shift snaps to the playhead and the other keys (8 px).
+                        double best = 8 * s;
+                        auto snap = [&](double target) {
+                            const double gap = std::abs(time_x(target) - time_x(time));
+                            if (gap < best) {
+                                best = gap;
+                                return true;
+                            }
+                            return false;
+                        };
+                        double snapped = time;
+                        if (snap(now))
+                            snapped = now;
+                        for (int index : keys)
+                            if (index != drag.key && snap(key_time(index)))
+                                snapped = key_time(index);
+                        time = snapped;
+                    }
+                    time = std::round(time * 1e4) / 1e4;
+                    // Never land on another key of this object.
                     for (int index : keys)
-                        if (index != drag.key && snap(key_time(index)))
-                            snapped = key_time(index);
-                    time = snapped;
+                        if (index != drag.key && std::abs(key_time(index) - time) < 5e-3)
+                            time = drag.time;
                 }
-                time = std::round(time * 1e4) / 1e4;
-                // Never land on another key of this object.
-                for (int index : keys)
-                    if (index != drag.key && std::abs(key_time(index) - time) < 5e-3)
-                        time = drag.time;
                 drag.time = time;
             }
             if (IsMouseReleased(ImGuiMouseButton_Left)) {
@@ -4175,17 +4341,17 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
     static const char* const kEaseNames[sc::kEases]{"Linear", "Smooth", "Step"};
 
     draw_timeline_modes();
-    if (!curve_fullscreen_)
-        dl->AddRectFilled(ImVec2(o.x + 312 * s, o.y + 22 * s), ImVec2(o.x + 313 * s, o.y + 42 * s),
-                          t::U32(t::border_default));
-    draw_curve_source_header(state);
     const float win_w = std::max(1120.0f, GetWindowWidth() / s);
     const float win_h = std::max(341.0f, GetWindowHeight() / s);
     const float center_shift = std::max(0.0f, (win_w - 1120.0f) * 0.5f);
+    dl->AddRectFilled(ImVec2(o.x + (211 + center_shift) * s, o.y + 22 * s),
+                      ImVec2(o.x + (212 + center_shift) * s, o.y + 42 * s),
+                      t::U32(t::border_default));
+    draw_curve_source_header(state);
     k::BeginRegion(o, win_w);
     // Row 1: Position | Rotation | Framing | Speed, then the Output pill.
     {
-        const float x[]{485, 559, 635, 711}, w[]{72, 74, 72, 60};
+        const float x[]{221, 301, 383, 463}, w[]{78, 80, 78, 66};
         for (int i = 0; i < 4; ++i) {
             k::At(x[i] + center_shift, 17);
             if (k::Tab(groups[i], curve_group_ == i, w[i]) && curve_group_ != i) {
@@ -4234,7 +4400,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
                            {out_text, curved ? t::text_primary : t::text_muted},
                            {" \xC2\xB7 shot ", t::text_muted},
                            {shot_text, t::text_muted}};
-        pill(783 + center_shift, 21, 207, 22, parts, 4, speed_rects_[3]);
+        pill(543 + center_shift, 21, 207, 22, parts, 4, speed_rects_[3]);
         if (IsMouseHoveringRect(ImVec2(speed_rects_[3].x, speed_rects_[3].y),
                                 ImVec2(speed_rects_[3].z, speed_rects_[3].w)))
             k::ShowTooltip("Output: the length the shot plays and exports at 1x with this speed "
@@ -4246,7 +4412,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
     const bool selected = speed_sel_ >= 0 && speed_sel_ < key_count;
     const bool idle = !speed_drag_.active;
     k::At(17, 57);
-    if (k::Button("+ Key###curve-speed-add", 60, k::Btn::Secondary,
+    if (k::Button("+ Key###curve-speed-add", 68, k::Btn::Secondary,
                   !editable || !idle || key_count >= int(sc::kMaxKeys)))
         send(0, sc::kOpAdd, std::round(now * 10000.0) / 10000.0, 0, double(sc::kEaseSmooth));
     {
@@ -4254,16 +4420,16 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         speed_rects_[0] = ImVec4(lo.x, lo.y, hi.x, hi.y);
     }
     k::ItemTooltip("Add a speed key at the playhead (it keeps the curve's speed there).");
-    k::At(81, 57);
-    if (k::Button("Delete###curve-speed-delete", 58, k::Btn::Quiet, !editable || !idle || !selected) &&
+    k::At(89, 57);
+    if (k::Button("Delete###curve-speed-delete", 68, k::Btn::Quiet, !editable || !idle || !selected) &&
         send(double(speed_sel_), sc::kOpDelete))
         speed_sel_ = -1;
     {
         const auto lo = GetItemRectMin(), hi = GetItemRectMax();
         speed_rects_[1] = ImVec4(lo.x, lo.y, hi.x, hi.y);
     }
-    k::At(143, 57);
-    if (k::Button("Reset 1.0x###curve-speed-reset", 84, k::Btn::Quiet,
+    k::At(161, 57);
+    if (k::Button("Reset 1.0x###curve-speed-reset", 96, k::Btn::Quiet,
                   !editable || !idle || key_count == 0) &&
         send(0, sc::kOpReset))
         speed_sel_ = -1;
@@ -4283,7 +4449,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         else
             std::snprintf(context, sizeof(context), "%d speed key%s", key_count,
                           key_count == 1 ? "" : "s");
-        const float max_ctx = (540.f + center_shift) - 239.f;
+        const float max_ctx = (540.f + center_shift) - 269.f;
         if (k::TextWidth(context, k::Role::Body) > max_ctx) {
             std::size_t len = std::strlen(context);
             while (len > 3) {
@@ -4296,7 +4462,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
                 }
             }
         }
-        k::At(239, 64);
+        k::At(269, 64);
         k::Text(context, t::text_muted);
     }
     dl->AddRectFilled(ImVec2(o.x + (552 + center_shift) * s, o.y + 61 * s),
@@ -4324,9 +4490,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         char speed_text[24], out_text[32];
         std::snprintf(speed_text, sizeof(speed_text), "%.2fx", speed_now);
         std::snprintf(out_text, sizeof(out_text), " \xC2\xB7 out %.2f s", map.out_time(now));
-        const bool unit = std::abs(speed_now - 1.0) < 0.005;
-        const Part parts[]{{speed_text, unit ? t::text_primary : curve_color(ui::rail::CURVE_ROTATION)},
-                           {out_text, t::text_muted}};
+        const Part parts[]{{speed_text, t::text_primary}, {out_text, t::text_muted}};
         pill(796 + center_shift, 61, 150, 22, parts, 2, speed_rects_[4]);
     }
     {
@@ -4359,7 +4523,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
     InvisibleButton("##curve-speed-plot", ImVec2(box1.x - box0.x, box1.y - box0.y),
                     ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const bool hovered = IsItemHovered();
-    dl->AddRectFilled(box0, box1, t::U32(t::bg_field), 4 * s);
+    dl->AddRectFilled(box0, box1, IM_COL32(15, 16, 18, 255), 4 * s);
     const float time_left = a.x + 6 * s, time_right = b.x - 6 * s;
     auto time_x = [&](double time) {
         return time_left + float(time / shot) * (time_right - time_left);
@@ -4385,7 +4549,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         } kGrid[]{{.05, "0.05x"}, {.1, "0.1x"}, {.25, "0.25x"}, {.5, "0.5x"}, {2, "2x"}, {4, "4x"}};
         for (const auto& line : kGrid) {
             const float y = speed_y(line.speed);
-            dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), t::U32(t::border_default), s);
+            dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), IM_COL32(28, 28, 31, 255), s);
             k::PaintText(dl, k::Role::Small, line.label,
                          ImVec2(a.x - 8 * s - k::TextWidth(line.label, k::Role::Small) * s,
                                 y - 7 * s),
@@ -4393,17 +4557,21 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         }
         const float y1 = speed_y(1.0);
         if (shown.empty())
-            dl->AddLine(ImVec2(a.x, y1), ImVec2(b.x, y1), t::U32(t::text_dim), s);
+            dl->AddLine(ImVec2(a.x, y1), ImVec2(b.x, y1), IM_COL32(93, 93, 93, 255), s);
         else
             for (float x = a.x; x < b.x; x += 10 * s)
                 dl->AddLine(ImVec2(x, y1), ImVec2(std::min(b.x, x + 6 * s), y1),
-                            t::U32(t::text_dim), s);
+                            IM_COL32(93, 93, 93, 255), s);
         k::PaintText(dl, k::Role::Small, "1x",
                      ImVec2(a.x - 8 * s - k::TextWidth("1x", k::Role::Small) * s, y1 - 7 * s), 14,
                      t::U32(t::text_muted));
+        for (int i = 0; i < int(shown.size()); ++i) {
+            const float kx = time_x(shown[std::size_t(i)].time);
+            dl->AddLine(ImVec2(kx, a.y), ImVec2(kx, b.y),
+                        i == speed_sel_ ? IM_COL32(58, 58, 64, 255) : IM_COL32(28, 28, 31, 255));
+        }
         for (int i = 0; i <= 5; ++i) {
             const float x = time_left + (time_right - time_left) * float(i) / 5;
-            dl->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), t::U32(ImVec4(1, 1, 1, .04f)));
             char label[32];
             std::snprintf(label, sizeof(label), "%.2f s", shot * i / 5);
             const float w = CalcTextSize(label).x;
@@ -4412,7 +4580,8 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         }
     }
     dl->PushClipRect(a, b, true);
-    const ImVec4 curve_col = curve_color(ui::rail::CURVE_ROTATION);
+    // Kara Speed curve: silver #D4D4D8 1.5 px polyline, no area fill, silver/white diamonds.
+    constexpr ImU32 kSpeedSilver = IM_COL32(212, 212, 216, 255);
     if (shown.empty()) {
         const char* hint =
             "Constant 1.0x. Double-click the graph or press + Key to add a speed key.";
@@ -4426,38 +4595,14 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         line.reserve(pts.size());
         for (const auto& p : pts)
             line.emplace_back(time_x(p.t), speed_y(p.s));
-        // The area between the curve and 1x, faintly.
-        const float y1 = speed_y(1.0);
-        // (Without fill antialiasing: the quads share edges, so AA fringes
-        // would add up into seams.)
-        const ImU32 fill = t::U32(ImVec4(curve_col.x, curve_col.y, curve_col.z, .10f));
-        const ImDrawListFlags flags = dl->Flags;
-        dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
-        for (std::size_t i = 0; i + 1 < line.size(); ++i) {
-            const ImVec2 p = line[i], q = line[i + 1];
-            if (q.x <= p.x)
-                continue;
-            // Split where the segment crosses 1x so each part is convex.
-            if ((p.y - y1) * (q.y - y1) < 0) {
-                const float u = (y1 - p.y) / (q.y - p.y);
-                const ImVec2 m(p.x + (q.x - p.x) * u, y1);
-                dl->AddTriangleFilled(ImVec2(p.x, y1), p, m, fill);
-                dl->AddTriangleFilled(m, q, ImVec2(q.x, y1), fill);
-            } else {
-                dl->AddQuadFilled(ImVec2(p.x, y1), p, q, ImVec2(q.x, y1), fill);
-            }
-        }
-        dl->Flags = flags;
-        dl->AddPolyline(line.data(), int(line.size()), t::U32(curve_col), ImDrawFlags_None,
-                        2.0f * s);
+        dl->AddPolyline(line.data(), int(line.size()), kSpeedSilver, ImDrawFlags_None, 1.5f * s);
     }
     // Playhead.
     {
         const float x = time_x(now);
-        const ImU32 ph = t::U32(t::Mix(t::accent_default, ImVec4(1, 1, 1, 1), .2f));
-        dl->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), ph, s);
-        const float r = 5 * s;
-        dl->AddTriangleFilled(ImVec2(x - r, a.y), ImVec2(x + r, a.y), ImVec2(x, a.y + 6 * s), ph);
+        const ImU32 ph = t::U32(t::playhead);
+        dl->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), ph, 1.5f * s);
+        curve_playhead_cap(dl, x, a.y, s, ph);
     }
     // Keys.
     int hover_key = -1;
@@ -4468,8 +4613,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
             hover_key = i;
     }
     for (int i = 0; i < int(speed_points_.size()); ++i)
-        key_circle(dl, speed_points_[std::size_t(i)], s, t::U32(curve_color(ui::rail::CURVE_KEY)),
-                   i == speed_sel_);
+        key_circle(dl, speed_points_[std::size_t(i)], s, kSpeedSilver, i == speed_sel_);
     dl->PopClipRect();
 
     // Interaction: click selects (and starts a drag), a click on the empty

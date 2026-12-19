@@ -34,6 +34,7 @@
 #include <cmath>
 #include <utility>
 #include <iterator>
+#include <functional>
 
 namespace dolly { extern video::Status recording_status_stub; }
 
@@ -922,8 +923,16 @@ bool editor_cinema_config(cinema::Settings& out) noexcept {
     out = cinema_stub;
     return cinema_stub_published;
 }
+std::function<void(EditorAction, double, const CameraPose*)> preview_action_hook;
+std::function<void(const CameraPose&)> preview_pip_jump_hook;
+std::function<void(double)> preview_framing_hook;
+std::function<bool(EditorReplayEvents&)> preview_replay_events_hook;
+std::function<bool(EditorLiteReplayInfo&)> preview_lite_info_hook;
+std::function<bool(EditorRoster&)> preview_roster_hook;
 bool editor_request_framing_factor(double factor) noexcept {
     observed_framing_factor=factor;
+    if (preview_framing_hook && std::isfinite(factor) && factor > 0)
+        preview_framing_hook(factor);
     return std::isfinite(factor) && factor > 0;
 }
 bool dolly_zoom_enabled_stub = false;
@@ -966,6 +975,8 @@ void editor_request_dolly_zoom_target(double target_zoom) noexcept {
 bool replay_third_player_stub = false;
 unsigned replay_events_status_stub = 2;
 bool editor_replay_events(EditorReplayEvents& out) noexcept {
+    if (preview_replay_events_hook)
+        return preview_replay_events_hook(out);
     out={}; std::memcpy(out.magic,"DLYKILL1",8);out.abi=1;out.status=replay_events_status_stub;out.total_ticks=146926;
     out.player_count=2;out.players[0].id=1;out.players[1].id=2;
     std::strcpy(out.players[0].name,"Ivy player");std::strcpy(out.players[1].name,"Haze player");
@@ -977,6 +988,8 @@ bool editor_replay_events(EditorReplayEvents& out) noexcept {
     std::strcpy(out.message,"4 kills in this replay");return true;
 }
 bool editor_lite_replay_info(EditorLiteReplayInfo& out) noexcept {
+    if (preview_lite_info_hook)
+        return preview_lite_info_hook(out);
     out = {};std::memcpy(out.magic,"DLYLITE1",8);out.abi=1;out.revision=camera_revision_stub;
     out.first=camera_first_stub;out.count=std::min(snapshot.camera_count-camera_first_stub,32u);out.flags=(replay_info_known_stub ? 3 : 1) | (shader_loading_stub ? 4 : 0);out.start_tick=3389;out.total_ticks=replay_info_known_stub ? 146926 : -1;out.tick_rate=64;
     for(unsigned i=0;i<out.count;i++)out.ticks[i]=3389+192*(out.first+i);
@@ -1043,6 +1056,8 @@ bool editor_scene_key_matches(unsigned vk, unsigned modifiers, std::uint32_t mas
     return false;
 }
 bool editor_roster_snapshot(EditorRoster& out) noexcept {
+    if (preview_roster_hook)
+        return preview_roster_hook(out);
     out = EditorRoster{};
     if (!snapshot.attach_available)
         return false;
@@ -1191,6 +1206,8 @@ std::vector<CameraPose> pip_jump_requests;
 bool editor_request_pip_jump(const CameraPose& pose, double) noexcept {
     try {
         pip_jump_requests.push_back(pose);
+        if (preview_pip_jump_hook)
+            preview_pip_jump_hook(pose);
     } catch (...) {
         return false;
     }
@@ -1560,6 +1577,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose) n
         auto& events = preview ? observed_previews : observed_actions;
         events.push_back({action, value, pose ? (*pose)[0] : 0,
                                     pose ? (*pose)[1] : 0, pose ? *pose : CameraPose{}});
+        if (preview_action_hook)
+            preview_action_hook(action, value, pose);
     } catch (...) {
         return false;
     }
@@ -1755,14 +1774,14 @@ static void camera_pip_kit_scope_regressions() {
                 "Camera-preview PiP did not draw outside the rail's kit scope");
         require(rect.x >= 0 && rect.y >= 0 && rect.z <= viewport.x + 1 && rect.w <= viewport.y + 1,
                 "Camera-preview PiP window left the display");
-        // Click the source selector to open the Kara-styled ##pip_source_menu popup
+        // Right-click the raw 16:9 PiP to open the Kara-styled ##pip_source_menu popup
         // and confirm it renders cleanly inside the display.
-        io.AddMousePosEvent(rect.x + 56.0f, rect.y + 16.0f);
-        io.AddMouseButtonEvent(0, true);
+        io.AddMousePosEvent((rect.x + rect.z) * 0.5f, (rect.y + rect.w) * 0.5f);
+        io.AddMouseButtonEvent(1, true);
         ImGui::NewFrame();
         panel.draw_camera_pip(snapshot);
         ImGui::Render();
-        io.AddMouseButtonEvent(0, false);
+        io.AddMouseButtonEvent(1, false);
         ImGui::NewFrame();
         panel.draw_camera_pip(snapshot);
         ImGui::Render();
@@ -1893,6 +1912,8 @@ static void shader_notice_regressions(float scale) {
 #include "stage_ui_regressions.hpp"
 #include "studio_ui_regressions.hpp"
 #include "collab_ui_regressions.hpp"
+#include "kara_overlay_preview.hpp"
+#include "kara_overlay_regressions.hpp"
 // The drag-start surface snapshot (no GPU): every depth format decodes row by
 // row with its real pitch and texel stride, sky and invalid texels read as
 // empty, a Ready snapshot answers O(1) lookups, a session without scene depth
@@ -2084,6 +2105,13 @@ static void surface_snapshot_regressions() {
 int main(int argc, char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     try {
+#ifdef DOLLY_PREVIEW_DEFAULT
+        if (argc <= 1)
+            return kara_overlay_preview_window();
+#endif
+        if (argc == 2 && std::strcmp(argv[1], "--interactive") == 0) {
+            return kara_overlay_preview_window();
+        }
         if (argc>=2 && std::strcmp(argv[1],"--rail-check")==0) {
             surface_snapshot_regressions();
             rail_regressions(argc==3 ? argv[2] : nullptr);
@@ -2097,6 +2125,15 @@ int main(int argc, char** argv) {
             studio_ui_regressions(nullptr, ImVec2(3840, 2160), 1.5f, "2160p");
             replay_fx_rail_regressions();
             replay_loop_rail_regressions();
+            kara_overlay_spec_regressions(nullptr);
+            return 0;
+        }
+        if (argc == 2 && std::strcmp(argv[1], "--kara-check") == 0) {
+            kara_overlay_spec_regressions(nullptr);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--kara-preview") == 0) {
+            kara_overlay_spec_regressions(argv[2]);
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-stage") == 0) {

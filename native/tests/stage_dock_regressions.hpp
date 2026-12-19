@@ -68,6 +68,15 @@ static void stage_dock_regressions() {
             return nullptr;
         };
         auto activate = [&](const char* id) {
+            if (std::strcmp(id, "Curves") == 0 || std::strcmp(id, "Anim") == 0) {
+                auto* tab = find("##kara-bar-tab");
+                require(tab != nullptr, "Stage dock: bottom bar tab window missing");
+                ctx->NavNextActivateId =
+                    tab->GetID(std::strcmp(id, "Curves") == 0 ? "##kara-mode-2" : "##kara-mode-3");
+                frame();
+                settle(3);
+                return;
+            }
             auto* bar = find("##lite-timeline");
             require(bar != nullptr, "Stage dock: bottom dock window missing");
             ctx->NavNextActivateId = bar->GetID(id);
@@ -82,25 +91,26 @@ static void stage_dock_regressions() {
         };
         auto pills_clear = [&](const char* mode) {
             auto* bar = find("##lite-timeline");
-            require(bar != nullptr, "Stage dock: bottom dock window missing");
+            auto* tab = find("##kara-bar-tab");
+            require(bar != nullptr && tab != nullptr, "Stage dock: bottom dock or tab window missing");
             require(empty(panel.dock_mode_rect(0)), "Stage dock: the Replay pill is still drawn");
             require(empty(panel.dock_mode_rect(1)), "Stage dock: the Campaths pill is still drawn");
             const ImVec4 anim_pill = panel.dock_mode_rect(3);
             const ImVec4 curves_pill = panel.dock_mode_rect(2);
             for (const ImVec4& pill : {anim_pill, curves_pill}) {
                 require(!empty(pill), "Stage dock: an Anim / Curves pill is missing");
-                require(pill.x >= bar->Pos.x && pill.z <= bar->Pos.x + bar->Size.x &&
-                            pill.y >= bar->Pos.y && pill.w <= bar->Pos.y + bar->Size.y,
-                        "Stage dock: a mode pill leaves the dock");
+                require(pill.x >= tab->Pos.x && pill.z <= tab->Pos.x + tab->Size.x &&
+                            pill.y >= tab->Pos.y && pill.w <= tab->Pos.y + tab->Size.y,
+                        "Stage dock: a mode pill leaves the tab bar");
             }
             require(!overlap(anim_pill, curves_pill), "Stage dock: Anim and Curves pills overlap");
-            require(anim_pill.x <= bar->Pos.x + 18 * s,
+            require(anim_pill.x <= tab->Pos.x + 24 * s,
                     "Stage dock: Anim does not start the strip");
             require(anim_pill.z < curves_pill.x,
                     "Stage dock: Anim does not precede Curves");
-            if (curves_pill.z > bar->Pos.x + 312 * s + .5f) {
+            if (curves_pill.z > tab->Pos.x + 312 * s + .5f) {
                 std::fprintf(stderr, "%s %s: Curves pill ends %.1f, next starts %.1f\n", config.tag,
-                             mode, curves_pill.z, bar->Pos.x + 312 * s);
+                             mode, curves_pill.z, tab->Pos.x + 312 * s);
                 require(false, "Stage dock: the strip runs into the controls after it");
             }
             require(bar->Pos.x >= 0 && bar->Pos.y >= 0 &&
@@ -160,7 +170,7 @@ static void stage_dock_regressions() {
         require(panel.timeline_mode() == 0 && !empty(panel.dock_mode_rect(0)),
                 "Stage dock: Replay did not return outside Stage");
         observed_actions.clear();
-        activate("Resume");
+        activate("##tr-play");
         require(pause_sent(), "Stage dock: the Replay control did not reach Pause / Resume");
 
         // Unified Studio overlay check (UX1-UX4): default ON in Stage, open top
@@ -170,7 +180,7 @@ static void stage_dock_regressions() {
         panel.set_studio_layout(true);
         panel.set_studio_outliner_open(true);
         panel.set_studio_library_open(true);
-        settle(4);
+        settle(20);
         require(panel.studio_layout_active(snapshot), "Studio: did not activate");
         require(find("##rail-tab0") == nullptr, "Studio: top rail tab leaked into open top sky");
         auto* lib_win = find("##studio-library");

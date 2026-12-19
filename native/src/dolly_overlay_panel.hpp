@@ -142,19 +142,46 @@ public:
     // Its last drawn window rect (screen px; empty while closed). The scene
     // overlay treats it as chrome: no pick, drag, orbit or wheel dolly under it.
     ImVec4 clip_popup_rect() const noexcept { return clip_popup_rect_; }
-    // Tabs 0..5 are the top rail and Campaths, 6 the left Weather / Scene
-    // drawer, 7 the left Rig drawer (shown while the scene holds a character)
-    // and 8 the top rail's FX drawer (drawn between Look and Export).
-    static constexpr unsigned kRailTabs = 9;
+    // Tabs 0..5 are Camera, Follow, Bone, Look, Export, Campaths;
+    // 6 Scene, 7 Rig, 8 FX; 9 Settings, 10 Library, 11 Weather;
+    // 12 Stage mode-switch button (Replay), 13 Camera mode-switch button (Stage).
+    static constexpr unsigned kRailTabCamera = 0;
+    static constexpr unsigned kRailTabFollow = 1;
+    static constexpr unsigned kRailTabBone = 2;
+    static constexpr unsigned kRailTabLook = 3;
+    static constexpr unsigned kRailTabExport = 4;
+    static constexpr unsigned kRailTabCampaths = 5;
+    static constexpr unsigned kRailTabScene = 6;
+    static constexpr unsigned kRailTabRig = 7;
+    static constexpr unsigned kRailTabFx = 8;
+    static constexpr unsigned kRailTabSettings = 9;
+    static constexpr unsigned kRailTabLibrary = 10;
+    static constexpr unsigned kRailTabWeather = 11;
+    static constexpr unsigned kRailTabModeStage = 12;
+    static constexpr unsigned kRailTabModeCamera = 13;
+    static constexpr unsigned kRailTabViewport = 14;
+    static constexpr unsigned kRailTabs = 15;
     ImVec4 rail_tab_rect(unsigned tab) const noexcept {
         return tab < kRailTabs ? rail_tab_rects_[tab] : ImVec4();
     }
-    // Full visible rect of a drawer (the closed pill for a closed left drawer).
+    // Full visible rect of a drawer (the closed pill for a closed side drawer).
     ImVec4 rail_drawer_rect(unsigned tab) const noexcept {
         return tab < kRailTabs ? rail_drawer_rects_[tab] : ImVec4();
     }
-    bool rail_scene_drawer_open() const noexcept { return rail_selected_ == 6; }
-    bool rail_rig_drawer_open() const noexcept { return rail_selected_ == 7; }
+    bool rail_scene_drawer_open() const noexcept {
+        return rail_selected_ == int(kRailTabScene) || rail_selected_ == int(kRailTabLibrary);
+    }
+    bool rail_rig_drawer_open() const noexcept { return rail_selected_ == int(kRailTabRig); }
+    // Kara's two rail layouts: 0 Replay (top rail), 1 Stage (left & right edges).
+    int rail_mode() const noexcept { return rail_mode_; }
+    bool rail_stage_layout() const noexcept { return rail_mode_ == 1; }
+    void set_rail_mode(int mode, bool animate = false) noexcept;
+    const std::vector<unsigned>& rail_replay_left() const noexcept { return rail_replay_left_; }
+    const std::vector<unsigned>& rail_replay_right() const noexcept { return rail_replay_right_; }
+    const std::vector<unsigned>& rail_stage_left() const noexcept { return rail_stage_left_; }
+    const std::vector<unsigned>& rail_stage_right() const noexcept { return rail_stage_right_; }
+    bool rail_drag_active() const noexcept;
+    bool cancel_rail_drag() noexcept;
     // Rig drawer sticky header (screen rect, empty while not drawn), the body
     // scroll offset under it and whether its hairline shows.
     ImVec4 rail_rig_header_rect() const noexcept { return rail_rig_header_rect_; }
@@ -162,31 +189,49 @@ public:
     bool rail_rig_hairline() const noexcept { return rail_rig_hairline_; }
     // The transport's drag offset from its dock (screen px).
     ImVec2 rail_bar_offset() const noexcept { return rail_bar_offset_; }
-    // Either left-edge drawer (Weather / Scene or Rig).
+    // True when a Stage left-edge drawer is open (empty-click keeps left-edge
+    // Stage drawers open and closes only right-edge drawers).
     bool rail_left_drawer_open() const noexcept {
-        return rail_selected_ == 6 || rail_selected_ == 7;
+        if (rail_mode_ != 1 || rail_selected_ < 0)
+            return false;
+        const unsigned sel = unsigned(rail_selected_);
+        for (unsigned tab : rail_stage_left_)
+            if (tab == sel)
+                return true;
+        return false;
     }
-    // Switch to the left Rig drawer (the Scene page's Open Rig button).
-    void open_rail_rig_drawer() noexcept {
-        rail_selected_ = 7;
-        rail_paths_open_ = false;
+    bool rail_right_drawer_open() const noexcept {
+        if (rail_mode_ != 1 || rail_selected_ < 0)
+            return false;
+        const unsigned sel = unsigned(rail_selected_);
+        for (unsigned tab : rail_stage_right_)
+            if (tab == sel)
+                return true;
+        return false;
     }
+    // Open a specific rail tab, smoothly switching Replay <-> Stage mode if needed.
+    void open_rail_tab(unsigned tab, bool animate = true) noexcept;
+    // Switch to the Stage Rig drawer (the Scene page's Open Rig button).
+    void open_rail_rig_drawer() noexcept { open_rail_tab(kRailTabRig, true); }
+    // Switch to the Stage FX drawer (Quick Search / FX hotkey).
+    void open_rail_fx_drawer() noexcept { open_rail_tab(kRailTabFx, true); }
     // Last measured content height of a drawer in design pixels (the drawer's
-    // open height is this plus its 2 * 28 px padding).
+    // open height is this plus its card padding).
     float rail_body_height(unsigned tab) const noexcept {
         return tab < kRailTabs ? rail_body_height_[tab] : 0.f;
     }
-    // True while a top rail drawer or Campaths owns the top edge.
+    // True while a top-rail drawer (or Campaths / Studio modal) owns the screen.
     bool rail_other_drawer_open() const noexcept {
-        return (rail_selected_ >= 0 && rail_selected_ < 6) || rail_selected_ == 8 ||
+        return (rail_mode_ == 0 && ((rail_selected_ >= 0 && rail_selected_ < 6) ||
+                                    rail_selected_ == int(kRailTabSettings))) ||
                rail_paths_open_ ||
                studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_collab_open_ ||
                studio_fx_filter_open_;
     }
-    // Unified Studio overlay layout (UX1-UX4): default ON in live Stage mode,
-    // toggleable anytime with U (or Quick Search K), and scriptable in tests.
-    bool studio_layout_active(const EditorSnapshot& state) const noexcept {
-        return studio_layout_override_ >= 0 ? (studio_layout_override_ != 0) : state.stage;
+    // Kara's Replay/Stage UI is the sole active in-game overlay; legacy Unified
+    // Studio layout only activates when explicitly forced by a legacy test harness.
+    bool studio_layout_active(const EditorSnapshot&) const noexcept {
+        return studio_layout_override_ > 0;
     }
     void set_studio_layout(bool enabled) noexcept {
         studio_layout_override_ = enabled ? 1 : 0;
@@ -206,6 +251,7 @@ public:
     void set_studio_library_open(bool open) noexcept { studio_library_open_ = open; }
     bool studio_whisper() const noexcept { return anim_whisper_; }
     void set_studio_whisper(bool whisper) noexcept { anim_whisper_ = whisper; }
+    bool stage_floor_grid() const noexcept;
     bool anim_focus_selected() const noexcept { return anim_focus_selected_; }
     void set_anim_focus_selected(bool focus) noexcept { anim_focus_selected_ = focus; }
     bool studio_palette_open() const noexcept { return studio_palette_open_; }
@@ -854,7 +900,10 @@ public:
     // curve view, the Anim dock or the Whisper Bar, with its drag offset); the
     // display height when the dock fills the screen (full-screen curves).
     float rail_bottom_dock_top(const EditorSnapshot& state, ImVec2 display, float scale) const;
-    void set_anim_dock_height(float height) noexcept { anim_.height = height; }
+    void set_anim_dock_height(float height) noexcept {
+        anim_.height = height;
+        anim_.user_resized = true;
+    }
     void cancel_anim_interaction() noexcept;
     void stop_anim_transport() noexcept;
     void stop_anim_audio_sync() noexcept;
@@ -895,7 +944,18 @@ public:
 private:
     bool rail_drawing_ = false, rail_paths_open_ = false, rail_picker_mode_ = false;
     int rail_selected_ = -1;
-    float rail_body_height_[kRailTabs]{654,390,314,536,399,480,520,560,444};
+    int rail_mode_ = 0; // 0 = Replay (top rail), 1 = Stage (side edges)
+    bool rail_mode_initialized_ = false;
+    // Per-mode remembered arrangements (persisted in ui-layout.ini under [DollyUI][RailLayout]).
+    // Replay right: Stage, Camera viewport, Export; Stage right: Camera, Camera viewport, Export.
+    std::vector<unsigned> rail_replay_left_{0, 1, 2, 3, 5};
+    std::vector<unsigned> rail_replay_right_{12, 14, 4};
+    std::vector<unsigned> rail_stage_left_{6, 10, 11, 8, 7};
+    std::vector<unsigned> rail_stage_right_{13, 14, 4};
+    int rail_mode_saved_open_[2]{-1, -1};
+    bool rail_mode_saved_paths_[2]{false, false};
+    float rail_body_height_[kRailTabs]{654, 390, 520, 536, 399, 480, 520,
+                                       560, 444, 210, 520, 520, 65,  65,  65};
     ImVec4 rail_tab_rects_[kRailTabs]{};
     ImVec4 rail_drawer_rects_[kRailTabs]{};
     float rail_chrome_alpha_ = 1.f;
@@ -1124,6 +1184,10 @@ private:
     struct AnimDock {
         // 240 px: the 12 px marker strip above the ruler keeps the lanes' room.
         float height = 240.0f;
+        float auto_content_h = 0.0f;
+        bool user_resized = false;
+        float tool_glide_x = 0.0f;
+        bool tool_glide_init = false;
         int drag = 0, drag_index = -1;
         // 1 strip, 2 pose key, 3 move key, 4 camera key, 5 Stage FX cue
         int sel_kind = 0, sel_index = -1;
@@ -1544,7 +1608,7 @@ private:
     float timeline_ruler_scrub_origin_ = 0;
     float curve_scrub_origin_ = 0;
     // Unified Studio overlay state (dolly_studio_panel.cpp).
-    int studio_layout_override_ = -1;  // -1 auto (Stage on, Replay off), 0 classic, 1 studio
+    int studio_layout_override_ = 0;  // 0 Kara Replay/Stage (sole active UI), 1 legacy test-only Studio
     bool studio_outliner_open_ = true;
     bool studio_library_open_ = false;
     int studio_right_tab_ = 0;         // 0 Object, 1 Rig
@@ -1703,6 +1767,7 @@ private:
         return collab_drawn_;
     }
     void draw_studio_collab(const EditorSnapshot& state);
+    void draw_stage_view_tools(const EditorSnapshot& state);
     // pass 0: frustums and soft-lock rings on the background list (under
     // every gizmo); pass 1: the name tags and "Edited by" pills on the scene
     // window, above the gizmo and light helper lines.

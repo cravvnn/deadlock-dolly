@@ -83,7 +83,7 @@ void push_kara_popup_style(float scale) {
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6 * scale);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * scale);
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_field_soft);
     ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
     ImGui::PushStyleColor(ImGuiCol_Button, t::bg_field);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, t::button_hover);
@@ -369,7 +369,7 @@ std::string binding(EditorAction action, const char* fallback = "") {
 }
 bool row_dropdown(const char* label, const char* id, int* value, const char* const* items,
                   int count, bool off = false, float indent = 0, float label_width = 84) {
-    k::BeginRow(30, 10);
+    k::BeginRow(34, 10);
     k::HGap(indent);
     k::Label(label, label_width);
     bool changed = k::Dropdown(id, value, items, count, 0, off);
@@ -831,7 +831,7 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
 void OverlayPanel::draw_kara_footer(const EditorSnapshot& s, bool record_action) {
     auto& d = *rail_design_;
     k::BeginRow(30, 8);
-    if (k::Button("Stop / restore", 104))
+    if (k::Button("Stop / restore", k::HUG))
         d.send(EditorAction::Stop);
     const auto stop = binding(EditorAction::Stop, "Backspace");
     k::ShortcutChip(stop.c_str(), 74);
@@ -843,15 +843,15 @@ void OverlayPanel::draw_kara_footer(const EditorSnapshot& s, bool record_action)
             d.send(EditorAction::StopVideo);
     } else if (lite_page_ == 3) {
         if (reshade_available()) {
-            if (k::Button("ReShade menu", 110))
+            if (k::Button("ReShade menu", 118))
                 d.send(EditorAction::ReShade);
         } else
             k::Text("ReShade not set", t::text_dim, k::Role::Body, 18, 94);
     } else if (k::Avail() > 240)
         f::Truncated(s.message, k::Avail() - 100, t::text_dim);
-    k::Spring(84);
+    k::Spring(92);
     k::ShortcutChip("F7", 29);
-    if (k::Button("Console", 47, k::Btn::Quiet))
+    if (k::Button("Console", k::HUG, k::Btn::Quiet))
         d.send(EditorAction::Console);
     k::EndRow();
 }
@@ -1131,13 +1131,12 @@ int clip_list_row(const ImRect& rect, const sr::ClipRow& row, bool applied, bool
     ImGui::PopID();
     auto* dl = ImGui::GetWindowDrawList();
     if (applied) {
-        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::button_default), 4 * scale);
+        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::list_selected), 4 * scale);
         dl->AddRect(ImVec2(rect.Min.x + .5f * scale, rect.Min.y + .5f * scale),
                     ImVec2(rect.Max.x - .5f * scale, rect.Max.y - .5f * scale),
-                    t::U32(t::accent_default), 3.5f * scale, 0, 1.0f * scale);
+                    t::U32(t::border_chip), 3.5f * scale, 0, 1.0f * scale);
     } else if (hovered || cursor) {
-        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::Mix(t::bg_field, t::button_hover, .55f)),
-                          4 * scale);
+        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::list_hover), 4 * scale);
     }
     if (favorite || star_hover || hovered)
         sandbox_star(dl, star_centre, 5.5f * scale,
@@ -1161,7 +1160,7 @@ int clip_list_row(const ImRect& rect, const sr::ClipRow& row, bool applied, bool
         const float w = std::ceil(k::TextWidth(text, k::Role::Chip)) + 10;
         const ImVec2 a(rect.Min.x + (right - w) * scale, rect.Min.y + 7 * scale);
         const ImVec2 b(a.x + w * scale, a.y + 14 * scale);
-        dl->AddRect(a, b, t::U32(applied ? t::accent_default : t::border_default), 3 * scale, 0,
+        dl->AddRect(a, b, t::U32(applied ? t::border_chip : t::border_default), 3 * scale, 0,
                     1.0f * scale);
         k::PaintText(dl, k::Role::Chip, text, ImVec2(a.x + 5 * scale, a.y), 14,
                      t::U32(applied ? t::text_primary : t::text_muted));
@@ -1281,7 +1280,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     k::BeginRow(30, 8);
     {
         bool shared = clips.shared;
-        if (k::Checkbox("All heroes & shared##sandbox-clip-scope", &shared) && !measuring)
+        if (k::Checkbox("All heroes and shared##sandbox-clip-scope", &shared) && !measuring)
             clips.shared = shared;
         k::ItemTooltip("Also list every other hero's clips and the shared animations. They "
                        "retarget onto this character by bone name; its weapons stay in hand.");
@@ -1296,9 +1295,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         if (text_width > 0)
             k::Text(text, t::text_dim, k::Role::Small, 18, text_width - 8);
         auto& popup = sandbox.clip_popup;
-        if (k::Button(browse, browse_width, popup.open && popup.uid == uid ? k::Btn::Primary
-                                                                           : k::Btn::Secondary) &&
-            !measuring) {
+        if (k::Button(browse, browse_width, k::Btn::Secondary) && !measuring) {
             if (popup.open && popup.uid == uid) {
                 clip_popup_close(d);
             } else {
@@ -1677,10 +1674,10 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     k::VGap(10);
     // + Chain (primary) / Freeze to pose / Clear.
     {
-        k::BeginRow(30, 6);
-        const float clear_width = std::ceil(k::TextWidth("Clear")) + 24;
-        const float freeze_width = std::ceil(k::TextWidth("Freeze to pose")) + 20;
-        const float chain_width = std::max(74.0f, k::Avail() - freeze_width - clear_width - 12);
+        k::BeginRow(34, 6);
+        const float clear_width = std::ceil(k::TextWidth("Clear")) + 16;
+        const float chain_width = std::ceil(k::TextWidth("+ Chain")) + 24;
+        const float freeze_width = std::max(106.0f, k::Avail() - chain_width - clear_width - 12);
         const bool freezing = clips.freeze.waiting || clips.freeze.streaming;
         // Bind previews the rest rig: there is no posed frame to bake, and a
         // freeze would replace every saved edit and the clip with nothing.
@@ -1688,16 +1685,9 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         if (sandbox.rig_preset_uid == uid && sandbox.rig_preset_pending >= 0 &&
             now < sandbox.rig_preset_until)
             bind = sandbox.rig_preset_pending == int(rig::Preset::Bind);
-        if (k::Button("+ Chain##sandbox-clip-chain", chain_width, k::Btn::Primary, !active) &&
-            !measuring)
-            clip_ui::chain(d, selected_index, uid, applied, speed_now, loop_now, in_place_now);
-        if (!measuring)
-            clips.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
-                                      ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-        k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
         if (k::Button(freezing ? "Freezing...##sandbox-clip-freeze"
                                : "Freeze to pose##sandbox-clip-freeze",
-                      freeze_width, k::Btn::Secondary, !active || freezing || bind) &&
+                      freeze_width, k::Btn::Primary, !active || freezing || bind) &&
             !measuring && !bind) {
             clip_show_preview(clips, 0, 0, -1);
             clips.freeze = Clips::Freeze{};
@@ -1711,7 +1701,14 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
                               "Switch the Rig drawer back to Posed to bake this clip's frame."
                             : "Bakes the frame on screen into bone overrides (at most 64) on "
                               "the Posed base and stops the clip, as one undo step.");
-        if (k::Button("Clear##sandbox-clip-clear", clear_width, k::Btn::Secondary, !active) &&
+        if (k::Button("+ Chain##sandbox-clip-chain", chain_width, k::Btn::Secondary, !active) &&
+            !measuring)
+            clip_ui::chain(d, selected_index, uid, applied, speed_now, loop_now, in_place_now);
+        if (!measuring)
+            clips.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                      ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+        k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
+        if (k::Button("Clear##sandbox-clip-clear", clear_width, k::Btn::Quiet, !active) &&
             !measuring) {
             if (clip_send(d, selected_index, 0, 0.0f, 1.0f, true, true, false, false)) {
                 clips.pending_uid = uid;
@@ -2087,12 +2084,12 @@ bool pose_section_header(RailDesignState& d, SandboxUiState& sandbox, const ss::
     bool open = drawn_section == section;
     const int key_slot = section_key_rect(section);
     const float s = k::Scale();
-    k::BeginRow(18, 6);
+    k::BeginRow(24, 6);
     const float avail = k::Avail();
     const float key_reserve = key_slot >= 0 ? (14.0f + 6.0f) : 0.0f;
     const float band_w = std::max(40.0f, avail - key_reserve);
-    const float pad_top = 14.0f;
-    const float pad_bottom = open ? 8.0f : 14.0f;
+    const float pad_top = 10.0f;
+    const float pad_bottom = open ? 6.0f : 10.0f;
     if (k::SectionDisclosure(kSectionLabels[section], &open, band_w, pad_top, pad_bottom) &&
         !d.measuring) {
         const int next = open ? section : -1;
@@ -2108,7 +2105,7 @@ bool pose_section_header(RailDesignState& d, SandboxUiState& sandbox, const ss::
     if (has_summary) {
         const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
         k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, summary,
-                     ImVec2(hit.z - width * s, hit.y + pad_top * s), 18.0f,
+                     ImVec2(hit.z - (width + 30.0f) * s, hit.y + pad_top * s), 18.0f,
                      t::U32(t::text_dim));
     }
     if (key_slot >= 0) {
@@ -2444,7 +2441,7 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
             const float s = k::Scale();
             ImGui::GetWindowDrawList()->AddCircleFilled(
                 ImVec2(lo.x + 14 * s, (lo.y + hi.y) * .5f), 3.5f * s,
-                recording ? t::U32(t::Rgb(0xE5534B)) : t::U32(t::accent_default), 12);
+                recording ? t::U32(t::Rgb(0xE5534B)) : t::U32(t::key_gold), 12);
         }
         k::ItemTooltip(recording ? "Face Capture is recording onto the Anim timeline. Click "
                                    "to bring its desktop window forward."
@@ -2919,7 +2916,7 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                 const float s = k::Scale();
                 ImGui::GetWindowDrawList()->AddCircleFilled(
                     ImVec2(max.x - 8.0f * s, min.y + 8.0f * s), 2.5f * s,
-                    ImGui::GetColorU32(t::accent_default), 10);
+                    ImGui::GetColorU32(t::text_primary), 10);
             }
         }
         k::EndRow();
@@ -3199,7 +3196,7 @@ bool compact_button(const char* label, float width, bool disabled, bool measurin
     else
         hovered = ImGui::IsMouseHoveringRect(r.Min, r.Max) && !measuring;
     const float scale = k::Scale();
-    const ImVec4 fill = disabled ? t::bg_field
+    const ImVec4 fill = disabled ? t::bg_field_soft
                         : held   ? t::button_pressed
                         : hovered ? t::button_hover
                                   : t::button_default;
@@ -3291,19 +3288,19 @@ void pose_library_popup(RailDesignState& d, unsigned selected_index, bool posed,
                     ImGui::SameLine(0, gap);
                 const bool on = d.pose_lib_mask == m;
                 ImGui::PushStyleColor(ImGuiCol_Button,
-                                      on ? t::accent_default : t::bg_surface);
+                                      on ? t::button_default : t::bg_field_soft);
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                                      on ? t::accent_hover : t::bg_field);
+                                      on ? t::button_hover : t::button_default);
                 ImGui::PushStyleColor(ImGuiCol_Text,
-                                      on ? t::text_on_accent : t::text_muted);
+                                      on ? t::text_primary : t::text_muted);
                 char mid[32];
                 std::snprintf(mid, sizeof(mid), "%s##rig-pose-mask-%d", kMaskLabels[m], m);
                 if (ImGui::Button(mid, ImVec2(pw, 22.0f * scale)))
                     d.pose_lib_mask = m;
+                if (ImGui::IsItemHovered())
+                    k::ShowTooltip("Apply or save only the selected pose layer (Full, Upper, Face, or Hands).");
                 ImGui::PopStyleColor(3);
             }
-            if (ImGui::IsItemHovered())
-                k::ShowTooltip("Apply or save only the selected pose layer (Full, Upper, Face, or Hands).");
         }
         const auto& entries = pose_library_entries();
         bool saved_header = false;
@@ -3405,24 +3402,13 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     }
     for (std::size_t at = 6; at < std::size(sandbox.rig_rects); ++at)
         sandbox.rig_rects[at] = ImVec4();
-    // 3D workflow bar; the gesture help lives in the Show bones tooltip.
-    // Mirror and the Pose Library sit flush right on the same 18 px row, so
-    // the page gains no height.
+    // 3D workflow bar (Mirror / Poses quick row); Show bones & Shapes sit at the
+    // bottom of Selected bone (Kara 12-18 rig.js:6).
     {
         const bool posed = pose && (pose->edited() || pose->ik.active());
         const float mirror_width = std::ceil(k::TextWidth("Mirror", k::Role::Small)) + 20;
         const float poses_width = std::ceil(k::TextWidth("Poses", k::Role::Small)) + 20;
-        k::BeginRow(18, 8);
-        k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
-        k::ItemTooltip("Click a control shape or bone dot to select it, drag a ring to turn it "
-                       "(Ctrl fine, Shift fast, Alt 15\xC2\xB0 steps, Esc cancels).");
-        if (k::Checkbox("Shapes##sandbox-rig-shapes", &sandbox.rig_shape_controls)) {
-            if (sandbox.rig_shape_controls)
-                sandbox.rig_show_bone = true;
-            viewport_settings_save(sandbox);
-        }
-        k::ItemTooltip("Draw Blender-style 3D control shapes (hoops, hand cuffs, foot arrows) "
-                       "around major bones so they are easy to click in the viewport.");
+        k::BeginRow(18, 6);
         k::Spring(mirror_width + 6 + poses_width);
         if (compact_button("Mirror##rig-pose-mirror", mirror_width, !posed, d.measuring)) {
             CameraPose p{};
@@ -3430,7 +3416,6 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         }
         sandbox.rig_rects[34] = last_item_rect();
         k::ItemTooltip("Mirror pose left to right.");
-        k::HGap(6 - 8);
         const bool library = compact_button("Poses##rig-pose-library", poses_width, false,
                                             d.measuring);
         sandbox.rig_rects[35] = last_item_rect();
@@ -3606,6 +3591,20 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                                 drawn_section)) {
             k::VGap(10);
             rig_bone_card(d, sandbox, item, selected_index, rig_info, pose);
+            // Kara 12-18: Show bones sits at the bottom of Selected bone.
+            k::VGap(12);
+            k::BeginRow(18, 12);
+            k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
+            k::ItemTooltip("Click a control shape or bone dot to select it, drag a ring to turn it "
+                           "(Ctrl fine, Shift fast, Alt 15\xC2\xB0 steps, Esc cancels).");
+            if (k::Checkbox("Shapes##sandbox-rig-shapes", &sandbox.rig_shape_controls)) {
+                if (sandbox.rig_shape_controls)
+                    sandbox.rig_show_bone = true;
+                viewport_settings_save(sandbox);
+            }
+            k::ItemTooltip("Draw Blender-style 3D control shapes (hoops, hand cuffs, foot arrows) "
+                           "around major bones so they are easy to click in the viewport.");
+            k::EndRow();
         }
     }
     // Stage-only Live Hero Take Recorder (L2-13) and Ragdoll Pose Settle (L2-14):
@@ -3629,7 +3628,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         } else {
             const float cancel_w = 72.0f;
             if (k::Button("Stop & bake take##rig-hero-take-stop",
-                          std::max(80.0f, k::Avail() - cancel_w - 6.0f), k::Btn::Primary) &&
+                          std::max(80.0f, k::Avail() - cancel_w - 6.0f), k::Btn::Secondary) &&
                 !d.measuring) {
                 CameraPose p{};
                 p[0] = double(kHeroTakeOpStopBake);
@@ -3679,7 +3678,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
             }
             k::VGap(8);
             k::BeginRow(30, 6);
-            if (k::Button("Settle pose at playhead##ragdoll-go", 0, k::Btn::Primary) &&
+            if (k::Button("Settle pose at playhead##ragdoll-go", 0, k::Btn::Secondary) &&
                 !d.measuring) {
                 CameraPose p{};
                 p[0] = double(std::clamp(sandbox.ragdoll_preset, 0, int(kRagdollPresetCount) - 1));
@@ -3751,7 +3750,10 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     if (header)
         d.measuring = measuring;
     const double now = ImGui::GetTime();
+    const bool sustained_busy =
+        s.busy && (d.busy_since <= 0.0 || (now - d.busy_since) >= 0.20);
     const bool live = s.ready && !s.busy;
+    const bool visual_live = s.ready && !sustained_busy;
     const auto scene_ptr = editor_scene_sandbox_snapshot();
     static const SceneSandboxConfig kEmptyScene{};
     const SceneSandboxConfig& scene = scene_ptr ? *scene_ptr : kEmptyScene;
@@ -3764,7 +3766,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     for (unsigned index = 0; index < scene_count; ++index)
         if (scene.items[index].rig())
             characters.push_back(index);
-    f::Greyed dim(!live);
+    f::Greyed dim(!live, !visual_live);
     if (characters.empty()) {
         if (!header)
             return;
@@ -3774,19 +3776,25 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                    k::Role::Small);
         return;
     }
-    // The drawer always poses a character: a prop or light selection hands
-    // over to the first one in the scene.
+    // Sticky character selection (Kara rig.js fix): stay on the last posed hero
+    // across empty viewport clicks or prop picks instead of snapping back to Haze.
     unsigned selected_index = sandbox.selected;
-    if (selected_index >= scene_count || !scene.items[selected_index].rig()) {
-        selected_index = characters.front();
-        if (header && !measuring && !sandbox.select_pending &&
-            d.send(EditorAction::SceneSandboxSelect, double(selected_index))) {
-            sandbox.selected = selected_index;
-            sandbox.select_pending = true;
-            sandbox.select_pending_seq = 0;
-            sandbox.select_pending_until = now + 1;
-            sandbox.mirror_uid = scene.items[selected_index].uid;
+    if (selected_index < scene_count && scene.items[selected_index].rig()) {
+        if (!measuring)
+            d.rig_last_char_uid = scene.items[selected_index].uid;
+    } else {
+        unsigned sticky = characters.front();
+        if (d.rig_last_char_uid != 0) {
+            for (unsigned ci : characters) {
+                if (scene.items[ci].uid == d.rig_last_char_uid) {
+                    sticky = ci;
+                    break;
+                }
+            }
         }
+        selected_index = sticky;
+        if (!measuring)
+            d.rig_last_char_uid = scene.items[selected_index].uid;
     }
     const ss::Item& item = scene.items[selected_index];
     const auto rig_info = scene_sandbox_runtime::rig_info(item.uid);
@@ -3804,64 +3812,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         return;
     }
 
-    // 1. Character header: its name, or a selector across the scene's characters.
-    // In Studio mode the card header already names the selected hero, so both
-    // single-hero and multi-hero scenes show the quiet "Rig pose" caption.
-    if (characters.size() > 1 && !studio_hide_titles_) {
-        std::vector<const char*> labels;
-        int current = 0;
-        for (std::size_t at = 0; at < characters.size(); ++at) {
-            const auto& row = scene.items[characters[at]];
-            labels.push_back(row.name[0] ? row.name : "Character");
-            if (characters[at] == selected_index)
-                current = int(at);
-        }
-        k::BeginRow(30, 10);
-        k::Label("Character", 76);
-        const int picked =
-            f::Combo("##rig-character", current, labels.data(), int(labels.size()),
-                     labels[std::size_t(current)], k::Avail() - k::kInfoButtonSize - 10);
-        k::InfoButton("##rig-header-info", kRigHeaderInfo);
-        sandbox.rig_rects[3] = last_item_rect();
-        k::EndRow();
-        if (picked >= 0 && characters[std::size_t(picked)] != selected_index && !measuring) {
-            const unsigned index = characters[std::size_t(picked)];
-            if (d.send(EditorAction::SceneSandboxSelect, double(index))) {
-                sandbox.selected = index;
-                sandbox.select_pending = true;
-                sandbox.select_pending_seq = 0;
-                sandbox.select_pending_until = now + 1;
-                sandbox.mirror_uid = scene.items[index].uid;
-                sandbox.rig_bone_key = 0;
-            }
-        }
-    } else {
-        // Name on the left, Kara's (i) on the right; "Not live" only while
-        // the character has not spawned. The Studio inspector card already
-        // names the character in its header, so its Rig tab starts on a
-        // quiet "Rig pose" caption instead of a second title.
-        k::BeginRow(18, 8);
-        if (studio_hide_titles_)
-            k::Text("Rig pose", t::text_muted, k::Role::Body, 18);
-        else
-            k::Text(item.name[0] ? item.name : "Character", t::text_primary, k::Role::Title, 18);
-        const auto rt = scene_sandbox_runtime::status();
-        const char* state = rig_info ? nullptr
-                            : (rt.world_ready && !rt.loading_models ? "No skeleton" : "Not live");
-        const float state_width = state ? std::ceil(k::TextWidth(state, k::Role::Small)) + 8 : 0;
-        k::Spring(state_width + k::kInfoButtonSize);
-        if (state)
-            k::Text(state, t::text_dim, k::Role::Small, 18, state_width - 8);
-        k::InfoButton("##rig-header-info", kRigHeaderInfo);
-        sandbox.rig_rects[3] = last_item_rect();
-        k::EndRow();
-    }
-    k::VGap(10);
-    // Posed | Bind and Reset pose. Posed shows the active pose (the bundled
-    // stand idle base with every clip, Quick pose, Root, bone, IK, hands /
-    // face and cloth edit); Bind previews the raw rest rig without touching
-    // any of them, so switching back to Posed restores everything at once.
-    k::BeginRow(30, 4);
+    // 1. Kara single title row: Character name (or selector) + Idle | Bind segmented + Reset.
     {
         int preset = pose ? int(pose->preset) : 0;
         if (sandbox.rig_preset_uid == item.uid && sandbox.rig_preset_pending >= 0) {
@@ -3870,98 +3821,90 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             else
                 sandbox.rig_preset_pending = -1;
         }
-        const struct {
-            const char* label;
-            int id;
-        } bases[] = {{"Posed##sandbox-rig-posed", int(rig::kPosed)},
-                     {"Bind##sandbox-rig-bind", int(rig::Preset::Bind)}};
-        // Group Posed | Bind inside a subtle recessed segmented tray aligned
-        // directly to the rendered tab rects via draw-list channels.
-        const float seg_w = 68.0f;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImDrawListSplitter splitter;
-        if (!measuring) {
-            splitter.Split(dl, 2);
-            splitter.SetCurrentChannel(dl, 1);
-        }
-        ImVec4 tray_rect{};
-        bool have_tray = false;
-        for (const auto& base : bases) {
-            if (k::Tab(base.label, preset == base.id, seg_w) && preset != base.id) {
-                CameraPose p{};
-                p[0] = double(base.id);
-                if (d.send(EditorAction::SceneSandboxRigPreset, selected_index, &p)) {
-                    sandbox.rig_preset_pending = base.id;
-                    sandbox.rig_preset_uid = item.uid;
-                    sandbox.rig_preset_until = now + 1;
-                }
-            }
-            const ImVec4 tr = last_item_rect();
-            if (!have_tray) {
-                tray_rect = tr;
-                have_tray = true;
-            } else {
-                tray_rect.x = std::min(tray_rect.x, tr.x);
-                tray_rect.y = std::min(tray_rect.y, tr.y);
-                tray_rect.z = std::max(tray_rect.z, tr.z);
-                tray_rect.w = std::max(tray_rect.w, tr.w);
-            }
-        }
-        if (!measuring) {
-            if (have_tray && tray_rect.z > tray_rect.x) {
-                const float sc = k::Scale();
-                splitter.SetCurrentChannel(dl, 0);
-                dl->AddRectFilled(ImVec2(tray_rect.x, tray_rect.y),
-                                  ImVec2(tray_rect.z, tray_rect.w), t::U32(t::bg_field), 4.0f * sc);
-                dl->AddRect(ImVec2(tray_rect.x + .5f, tray_rect.y + .5f),
-                            ImVec2(tray_rect.z - .5f, tray_rect.w - .5f), t::U32(t::border_soft),
-                            4.0f * sc, 0, 1.0f);
-            }
-            splitter.Merge(dl);
-        }
-        // Status beside Reset: the active mode, "Posed" or "Bind".
         std::uint32_t clip_id = pose ? pose->clip.id : 0u;
         auto& clips = sandbox.clips;
         if (clips.pending_uid == item.uid && now < clips.pending_until)
             clip_id = clips.pending_id;
-        const char* state = preset == int(rig::kPosed) ? "Posed" : "Bind";
-        const float reset_width = std::ceil(k::TextWidth("Reset")) + 26;
-        const float state_width = state[0] ? std::ceil(k::TextWidth(state, k::Role::Small)) : 0.0f;
-        k::Spring((state_width > 0.0f ? state_width + 4.0f : 0.0f) + reset_width);
-        if (state_width > 0.0f)
-            k::Text(state, t::text_dim, k::Role::Small, 18, state_width);
-        // A viewport ring or diamond drag still held on this character is an
-        // edit too: Reset ends it at once.
         const bool ring_held = sandbox.ring.override_active && sandbox.ring.uid == item.uid;
         const bool ik_held = sandbox.ik_drag.override_active && sandbox.ik_drag.uid == item.uid;
         const bool resettable = posed || clip_id != 0 || ring_held || ik_held;
-        const bool reset_clicked =
-            k::Button("Reset##sandbox-rig-reset", reset_width, k::Btn::Secondary, !resettable);
-        k::ItemTooltip("Reset pose edits (Quick pose, Root, Bones, Limb IK, Hands, Face, "
-                       "Extras). Keeps Anim timeline clips and the Posed | Bind mode.");
-        if (reset_clicked) {
-            CameraPose p{};
-            if (d.send(EditorAction::SceneSandboxRigReset, selected_index, &p))
-                rig_reset_sent(d, item.uid, rig_poses ? rig_poses->sequence : 0u, now);
+
+        k::BeginRow(34, 8);
+        if (studio_hide_titles_) {
+            k::Text("Rig pose", t::text_muted, k::Role::Body, 18);
+        } else if (characters.size() > 1) {
+            std::vector<const char*> labels;
+            int current = 0;
+            for (std::size_t at = 0; at < characters.size(); ++at) {
+                const auto& row = scene.items[characters[at]];
+                labels.push_back(row.name[0] ? row.name : "Character");
+                if (characters[at] == selected_index)
+                    current = int(at);
+            }
+            const int picked = f::Combo("##rig-character", current, labels.data(), int(labels.size()),
+                                        labels[std::size_t(current)], 130.0f);
+            if (picked >= 0 && characters[std::size_t(picked)] != selected_index && !measuring) {
+                const unsigned index = characters[std::size_t(picked)];
+                d.rig_last_char_uid = scene.items[index].uid;
+                if (d.send(EditorAction::SceneSandboxSelect, double(index))) {
+                    sandbox.selected = index;
+                    sandbox.select_pending = true;
+                    sandbox.select_pending_seq = 0;
+                    sandbox.select_pending_until = now + 1;
+                    sandbox.mirror_uid = scene.items[index].uid;
+                    sandbox.rig_bone_key = 0;
+                }
+            }
+        } else {
+            k::Text(item.name[0] ? item.name : "Character", t::text_primary, k::Role::Title, 18);
+        }
+        const float seg_w = 112.0f;
+        const float rst_w = resettable ? (std::ceil(k::TextWidth("Reset")) + 16.0f) : 0.0f;
+        const float trail_w = seg_w + (rst_w > 0.f ? rst_w + 8.f : 0.f) + k::kInfoButtonSize + 8.f;
+        k::Spring(trail_w);
+        int base_idx = (preset == int(rig::Preset::Bind)) ? 1 : 0;
+        static const char* const kBaseLabels[2]{"Idle", "Bind"};
+        if (k::Segmented("##rig-base-seg", &base_idx, kBaseLabels, 2, seg_w)) {
+            const int target_id = base_idx == 1 ? int(rig::Preset::Bind) : int(rig::kPosed);
+            if (target_id != preset) {
+                CameraPose p{};
+                p[0] = double(target_id);
+                if (d.send(EditorAction::SceneSandboxRigPreset, selected_index, &p)) {
+                    sandbox.rig_preset_pending = target_id;
+                    sandbox.rig_preset_uid = item.uid;
+                    sandbox.rig_preset_until = now + 1;
+                }
+            }
+        }
+        if (resettable) {
+            if (k::Button("Reset##sandbox-rig-reset", rst_w, k::Btn::Quiet)) {
+                CameraPose p{};
+                if (d.send(EditorAction::SceneSandboxRigReset, selected_index, &p))
+                    rig_reset_sent(d, item.uid, rig_poses ? rig_poses->sequence : 0u, now);
+            }
+            k::ItemTooltip("Reset pose edits (Quick pose, Root, Bones, Limb IK, Hands, Face, "
+                           "Extras). Keeps Anim timeline clips and the Idle | Bind mode.");
+        }
+        k::InfoButton("##rig-header-info", kRigHeaderInfo);
+        sandbox.rig_rects[3] = last_item_rect();
+        k::EndRow();
+    }
+    k::VGap(12);
+    // 2. Kara underlined tabs: Pose | Clips | Cloth.
+    {
+        static const char* const kRigTabs[3]{"Pose", "Clips", "Cloth"};
+        int rp = std::clamp(sandbox.rig_page, 0, 2);
+        if (k::UnderlineTabs("##sandbox-rig-pages", &rp, kRigTabs, 3, 20.0f) && !measuring)
+            sandbox.rig_page = rp;
+        const ImVec4 bar = last_item_rect();
+        const float sc = k::Scale();
+        float tx = bar.x;
+        for (int ti = 0; ti < 3; ++ti) {
+            const float tw = std::ceil(k::TextWidth(kRigTabs[ti], k::Role::BodyMedium) * sc);
+            sandbox.rig_rects[ti] = ImVec4(tx, bar.y, tx + tw, bar.w);
+            tx += tw + 20.0f * sc;
         }
     }
-    k::EndRow();
-    k::VGap(12);
-    // 2. The drawer's pages: posing by hand, or the character's own clips.
-    // Span the full column width evenly so the tabs align with Object | Rig above.
-    k::BeginRow(30, 4);
-    const float page_w = std::floor((k::Avail() - 8.0f) / 3.0f);
-    const float page_last = k::Avail() - page_w * 2.0f - 8.0f;
-    if (k::Tab("Pose##sandbox-rig-page-pose", sandbox.rig_page == 0, page_w) && !measuring)
-        sandbox.rig_page = 0;
-    sandbox.rig_rects[0] = last_item_rect();
-    if (k::Tab("Clips##sandbox-rig-page-clips", sandbox.rig_page == 1, page_w) && !measuring)
-        sandbox.rig_page = 1;
-    sandbox.rig_rects[1] = last_item_rect();
-    if (k::Tab("Cloth##sandbox-rig-page-cloth", sandbox.rig_page == 2, page_last) && !measuring)
-        sandbox.rig_page = 2;
-    sandbox.rig_rects[2] = last_item_rect();
-    k::EndRow();
 }
 namespace {
 // ---- Prop attachment (Scene drawer prop inspector) ---------------------------
@@ -4272,7 +4215,7 @@ void give_prop_popup(RailDesignState& d, SandboxUiState::HeroPropEdit& e,
                     const float mid = row_min.y + row_height * .5f;
                     if (held)
                         paint_check(dl, ImVec2(row_min.x + 10 * scale, mid), 9 * scale,
-                                    t::U32(t::accent_default), 1.6f * scale);
+                                    t::U32(t::text_primary), 1.6f * scale);
                     const float tag =
                         owner.empty() ? 0 : k::TextWidth(owner.c_str(), k::Role::Small) * scale;
                     const float text_right =
@@ -4536,9 +4479,7 @@ void attachment_section(RailDesignState& d, SandboxUiState& sandbox,
         } else {
             if (k::Button(sandbox.attach_bone_browse ? "Hide##sandbox-attach-bone-browse"
                                                      : "Browse##sandbox-attach-bone-browse",
-                          btn_w,
-                          sandbox.attach_bone_browse ? k::Btn::Primary : k::Btn::Secondary,
-                          !info) &&
+                          btn_w, k::Btn::Secondary, !info) &&
                 !measuring) {
                 sandbox.attach_bone_browse = !sandbox.attach_bone_browse;
             }
@@ -4594,8 +4535,7 @@ void attachment_section(RailDesignState& d, SandboxUiState& sandbox,
                     if (active_bone || hov) {
                         dl->AddRectFilled(
                             rr.Min, rr.Max,
-                            t::U32(active_bone ? t::Mix(t::bg_field, t::accent_default, 0.32f)
-                                               : t::button_hover),
+                            t::U32(active_bone ? t::list_selected : t::list_hover),
                             3.0f * s);
                     }
                     dl->PushClipRect(rr.Min, rr.Max, true);
@@ -4902,7 +4842,7 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
                 auto& n_fdist = d.number("Focus dist###vf-fdist", w2p.focus_distance);
                 float fdist = float(n_fdist.value);
                 const auto ed = f::SliderLine("Focus dist###vf-fdist", &fdist, 10.f, 2500.f,
-                                              "%.0f u", 72, 0, f::Resets(320.f));
+                                              "%.0f u", 72, 0, f::Resets(320.f, locked));
                 n_fdist.value = fdist;
                 n_fdist.active = ed.active;
                 if (ed.released && !d.measuring) {
@@ -4913,7 +4853,7 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
                 auto& n_band = d.number("Focus band###vf-band", w2p.focus_band * 100.0);
                 float band_pct = float(n_band.value);
                 const auto eb = f::SliderLine("Focus band###vf-band", &band_pct, 2.f, 50.f,
-                                              "%.0f %%", 72, 0, f::Resets(12.f));
+                                              "%.0f %%", 72, 0, f::Resets(12.f, locked));
                 n_band.value = band_pct;
                 n_band.active = eb.active;
                 if (eb.released && !d.measuring) {
@@ -4927,7 +4867,7 @@ void draw_camera_cinema(RailDesignState& d, const EditorSnapshot& snap, bool loc
                 auto& n_zebra = d.number("Zebra clip###vf-zthresh", w2p.zebra_threshold * 100.0);
                 float z_pct = float(n_zebra.value);
                 const auto ez = f::SliderLine("Zebra clip###vf-zthresh", &z_pct, 70.f, 100.f,
-                                              "%.0f %%", 72, 0, f::Resets(92.f));
+                                              "%.0f %%", 72, 0, f::Resets(92.f, locked));
                 n_zebra.value = z_pct;
                 n_zebra.active = ez.active;
                 if (ez.released && !d.measuring) {
@@ -5209,7 +5149,7 @@ void draw_camera_rig(RailDesignState& d, const EditorSnapshot& snap, bool locked
     {
         auto& dur = d.number("##cam-rig-dur", d.camera_rig_duration);
         k::Label("Duration", kRigLabelW);
-        const auto e = f::DragField("##cam-rig-dur", &dur.value, 0.1, 0.1, left_field_w, locked,
+        const auto e = f::DragField("##cam-rig-dur", &dur.value, 0.1, 4.0, left_field_w, locked,
                                     0.1);
         dur.active = e.active;
         if (e.released && !d.measuring)
@@ -5218,7 +5158,7 @@ void draw_camera_rig(RailDesignState& d, const EditorSnapshot& snap, bool locked
     {
         auto& rad = d.number("##cam-rig-rad", d.camera_rig_radius);
         k::Label(span_label, kRigLabelW);
-        const auto e = f::DragField("##cam-rig-rad", &rad.value, 5.0, 1.0, 0.0f, locked, 1.0);
+        const auto e = f::DragField("##cam-rig-rad", &rad.value, 5.0, 220.0, 0.0f, locked, 1.0);
         rad.active = e.active;
         if (e.released && !d.measuring)
             d.camera_rig_radius = std::clamp(rad.value, 10.0, 5000.0);
@@ -5229,7 +5169,7 @@ void draw_camera_rig(RailDesignState& d, const EditorSnapshot& snap, bool locked
     {
         auto& swp = d.number("##cam-rig-sweep", d.camera_rig_sweep);
         k::Label("Sweep", kRigLabelW);
-        const auto e = f::DragField("##cam-rig-sweep", &swp.value, 5.0, 1.0, left_field_w, locked,
+        const auto e = f::DragField("##cam-rig-sweep", &swp.value, 5.0, 360.0, left_field_w, locked,
                                     1.0);
         swp.active = e.active;
         if (e.released && !d.measuring)
@@ -5253,7 +5193,7 @@ void draw_camera_rig(RailDesignState& d, const EditorSnapshot& snap, bool locked
         d.camera_rig_sweep = 360.0;
         d.camera_rig_lift = 0.0;
     }
-    if (k::Button("Build camera path##cam-rig-build", 0, k::Btn::Primary, locked || snap.playing) &&
+    if (k::Button("Build camera path##cam-rig-build", 0, k::Btn::Secondary, locked || snap.playing) &&
         !d.measuring) {
         CameraPose p{};
         p[0] = double(d.camera_rig_type);
@@ -5315,17 +5255,27 @@ void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/,
         k::EndRow();
         if (guard) {
             k::VGap(6);
-            float cush = w2c.collision_cushion;
+            auto& n_cush = d.number("Wall cushion###cam-cushion", w2c.collision_cushion);
+            float cush = float(n_cush.value);
             const auto ec = f::SliderLine("Wall cushion###cam-cushion", &cush, 4.f, 96.f, "%.0f u",
-                                          82, 0, f::Resets(18.f));
-            if (ec.released && !d.measuring)
+                                          82, 0, f::Resets(18.f, locked));
+            n_cush.value = cush;
+            n_cush.active = ec.active;
+            if (ec.released && !d.measuring) {
                 send_w2c(1, double(cush), double(w2c.floor_clearance));
+                n_cush.pending_until = ImGui::GetTime() + 1.0;
+            }
             k::VGap(6);
-            float flr = w2c.floor_clearance;
+            auto& n_flr = d.number("Floor clear###cam-floor", w2c.floor_clearance);
+            float flr = float(n_flr.value);
             const auto ef = f::SliderLine("Floor clear###cam-floor", &flr, 4.f, 64.f, "%.0f u", 82,
-                                          0, f::Resets(12.f));
-            if (ef.released && !d.measuring)
+                                          0, f::Resets(12.f, locked));
+            n_flr.value = flr;
+            n_flr.active = ef.active;
+            if (ef.released && !d.measuring) {
                 send_w2c(1, double(w2c.collision_cushion), double(flr));
+                n_flr.pending_until = ImGui::GetTime() + 1.0;
+            }
         }
         k::VGap(8);
         k::BeginRow(18, 8);
@@ -5336,11 +5286,16 @@ void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/,
         k::EndRow();
         if (clip) {
             k::VGap(6);
-            float nclip = w2c.near_clip;
+            auto& n_nclip = d.number("Near clip###cam-near", w2c.near_clip);
+            float nclip = float(n_nclip.value);
             const auto en = f::SliderLine("Near clip###cam-near", &nclip, 1.f, 128.f, "%.1f u", 82,
-                                          0, f::Resets(4.f));
-            if (en.released && !d.measuring)
+                                          0, f::Resets(4.f, locked));
+            n_nclip.value = nclip;
+            n_nclip.active = en.active;
+            if (en.released && !d.measuring) {
                 send_w2c(3, double(nclip), double(w2c.far_clip));
+                n_nclip.pending_until = ImGui::GetTime() + 1.0;
+            }
         }
     }
 
@@ -5386,13 +5341,18 @@ void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/,
             k::EndRow();
             if (on) {
                 k::VGap(4);
-                float pct = wgt * 100.0f;
                 char sid[48];
                 std::snprintf(sid, sizeof(sid), "Mix###cam-mod-w-%d", mi);
+                auto& n_pct = d.number(sid, double(wgt) * 100.0);
+                float pct = float(n_pct.value);
                 const auto ew = f::SliderLine(sid, &pct, 0.f, 100.f, "%.0f %%", 64, 0,
-                                              f::Resets(100.f));
-                if (ew.released && !d.measuring)
+                                              f::Resets(100.f, locked));
+                n_pct.value = pct;
+                n_pct.active = ew.active;
+                if (ew.released && !d.measuring) {
                     send_w2c(6, double(kModKinds[mi]), 1.0, double(pct * 0.01f));
+                    n_pct.pending_until = ImGui::GetTime() + 1.0;
+                }
             }
         }
     }
@@ -5685,7 +5645,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
             auto& n_int = d.number("Intensity###pfx-gr-int", w2p.god_rays_intensity);
             float inten = float(n_int.value);
             const auto ei = f::SliderLine("Intensity###pfx-gr-int", &inten, 0.f, 2.f, "%.2f",
-                                          kPostFxLabel, kPostFxIndent, f::Resets(0.55f));
+                                          kPostFxLabel, kPostFxIndent, f::Resets(0.55f, locked));
             n_int.value = inten;
             n_int.active = ei.active;
             if (ei.released && !d.measuring) {
@@ -5696,7 +5656,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
             auto& n_dec = d.number("Decay###pfx-gr-dec", w2p.god_rays_decay);
             float dec = float(n_dec.value);
             const auto ed = f::SliderLine("Decay###pfx-gr-dec", &dec, 0.70f, 0.99f, "%.2f",
-                                          kPostFxLabel, kPostFxIndent, f::Resets(0.94f));
+                                          kPostFxLabel, kPostFxIndent, f::Resets(0.94f, locked));
             n_dec.value = dec;
             n_dec.active = ed.active;
             if (ed.released && !d.measuring) {
@@ -5707,7 +5667,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
             auto& n_tint = d.number("Warmth###pfx-gr-tint", w2p.god_rays_tint);
             float tint = float(n_tint.value);
             const auto et = f::SliderLine("Warmth###pfx-gr-tint", &tint, 0.f, 1.f, "%.2f",
-                                          kPostFxLabel, kPostFxIndent, f::Resets(0.35f));
+                                          kPostFxLabel, kPostFxIndent, f::Resets(0.35f, locked));
             n_tint.value = tint;
             n_tint.active = et.active;
             if (et.released && !d.measuring) {
@@ -5738,7 +5698,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
             const double cur_t = double(s.playhead);
             if (sc_count == 0) {
                 k::VGap(6);
-                k::Notice("Switch to Unified Studio > Look > Shaders to browse and pin ReShade uniforms.");
+                k::Notice("Load ReShade to browse and pin shader uniform curves.");
             }
             for (unsigned ci = 0; ci < sc_count; ++ci) {
                 const auto& c = sc->curves[ci];
@@ -5757,18 +5717,25 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
                 char sid[64];
                 std::snprintf(sid, sizeof(sid), "%.16s###shc-rail-val-%u",
                               c.uniform_name[0] ? c.uniform_name : "Uniform", ci);
-                const auto ev = f::SliderLine(sid, &val, lo, hi, "%.2f", 84, 0);
+                auto& n_sh = d.number(sid, double(val));
+                float sval = float(n_sh.value);
+                f::SliderOpts sopt;
+                sopt.disabled = locked;
+                const auto ev = f::SliderLine(sid, &sval, lo, hi, "%.2f", 84, 0, sopt);
+                n_sh.value = sval;
+                n_sh.active = ev.active;
                 if (ev.released && !d.measuring) {
                     CameraPose kp{};
                     if (c.key_count > 0) {
                         kp[0] = 1.0;
                         kp[1] = cur_t;
-                        kp[2] = double(val);
+                        kp[2] = double(sval);
                     } else {
                         kp[0] = 5.0;
-                        kp[1] = double(val);
+                        kp[1] = double(sval);
                     }
                     d.send(EditorAction::SetShaderCurve, double(ci), &kp);
+                    n_sh.pending_until = ImGui::GetTime() + 1.0;
                 }
                 k::NextColumn();
                 const float sc_s = k::Scale();
@@ -5788,7 +5755,7 @@ void draw_post_fx(RailDesignState& d, const EditorSnapshot& s, bool two_columns,
                     const ImVec2 pts[4]{ImVec2(cc.x, cc.y - r), ImVec2(cc.x + r, cc.y),
                                         ImVec2(cc.x, cc.y + r), ImVec2(cc.x - r, cc.y)};
                     if (on_key)
-                        dl->AddConvexPolyFilled(pts, 4, t::U32(t::accent_default));
+                        dl->AddConvexPolyFilled(pts, 4, t::U32(t::key_gold));
                     else
                         dl->AddPolyline(pts, 4, t::U32(hov ? t::text_muted : t::text_dim),
                                         ImDrawFlags_Closed, 1.2f * sc_s);
@@ -6010,7 +5977,7 @@ void draw_shader_curves_page(RailDesignState& d, const EditorSnapshot& s, bool l
         ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, t::bg_field);
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, t::bg_field);
-        ImGui::PushStyleColor(ImGuiCol_Border, t::border_soft);
+        ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * scale);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f * scale, 6.0f * scale));
@@ -6094,7 +6061,7 @@ void draw_shader_curves_page(RailDesignState& d, const EditorSnapshot& s, bool l
                               ImGui::ButtonBehavior(rr, rid, &hov, &held);
                 auto* dl = ImGui::GetWindowDrawList();
                 if (hov && !is_full) {
-                    dl->AddRectFilled(rr.Min, rr.Max, t::U32(t::button_hover), 4.0f * scale);
+                    dl->AddRectFilled(rr.Min, rr.Max, t::U32(t::list_hover), 4.0f * scale);
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 }
 
@@ -6104,17 +6071,18 @@ void draw_shader_curves_page(RailDesignState& d, const EditorSnapshot& s, bool l
                 const float cb_y = (rr.Min.y + rr.Max.y - cb_sz) * 0.5f;
                 const ImVec2 cba(cb_x, cb_y), cbb(cb_x + cb_sz, cb_y + cb_sz);
                 if (is_pinned) {
-                    dl->AddRectFilled(cba, cbb, t::U32(t::accent_default), 3.0f * scale);
+                    dl->AddRectFilled(cba, cbb, t::U32(t::button_default), 4.0f * scale);
+                    dl->AddRect(cba, cbb, t::U32(t::check_on_rim), 4.0f * scale);
                     dl->AddLine(ImVec2(cba.x + 3.2f * scale, cba.y + 7.2f * scale),
                                 ImVec2(cba.x + 5.8f * scale, cba.y + 10.0f * scale),
-                                t::U32(t::text_on_accent), 1.6f * scale);
+                                t::U32(t::text_primary), 1.6f * scale);
                     dl->AddLine(ImVec2(cba.x + 5.8f * scale, cba.y + 10.0f * scale),
                                 ImVec2(cba.x + 10.8f * scale, cba.y + 4.0f * scale),
-                                t::U32(t::text_on_accent), 1.6f * scale);
+                                t::U32(t::text_primary), 1.6f * scale);
                 } else {
-                    dl->AddRectFilled(cba, cbb, t::U32(t::bg_field), 3.0f * scale);
-                    dl->AddRect(cba, cbb, t::U32(hov ? t::text_muted : t::border_default),
-                                3.0f * scale);
+                    dl->AddRectFilled(cba, cbb, t::U32(t::bg_field_soft), 4.0f * scale);
+                    dl->AddRect(cba, cbb, t::U32(hov ? t::text_muted : t::check_rim),
+                                4.0f * scale);
                 }
 
                 const float text_y = rr.Min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f;
@@ -6261,7 +6229,7 @@ void draw_shader_curves_page(RailDesignState& d, const EditorSnapshot& s, bool l
                 const ImVec2 pts[4]{ImVec2(cc.x, cc.y - r), ImVec2(cc.x + r, cc.y),
                                     ImVec2(cc.x, cc.y + r), ImVec2(cc.x - r, cc.y)};
                 if (on_key)
-                    dl->AddConvexPolyFilled(pts, 4, t::U32(t::accent_default));
+                    dl->AddConvexPolyFilled(pts, 4, t::U32(t::key_gold));
                 else
                     dl->AddPolyline(pts, 4, t::U32(hov ? t::text_primary : t::text_dim),
                                     ImDrawFlags_Closed, 1.25f * scale);
@@ -6363,6 +6331,7 @@ void OverlayPanel::set_post_fx_open(bool open, bool more) {
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
     rail_design_->post_fx = open;
+    rail_design_->look_more_open = open;
     rail_design_->post_fx_halation_more = rail_design_->post_fx_flare_more = more;
 }
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
@@ -6374,14 +6343,19 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         sandbox_color_popup_ = false;
     const auto rec = editor_recording_status();
     const bool locked = editor_recording_locks_cameras(rec.state);
+    // Debounce transient single-frame state.busy (< 200 ms) so clicking controls
+    // never flashes the drawer to 45% alpha.
+    const bool sustained_busy =
+        s.busy && (d.busy_since <= 0.0 || (ImGui::GetTime() - d.busy_since) >= 0.20);
     const bool live = s.ready && !s.busy;
+    const bool visual_live = s.ready && !sustained_busy;
     EditorCameraList list{};
     const bool list_ok = editor_camera_list(list) && list.total == s.camera_count;
     // Never carry a camera-drawer scalar gesture onto a different camera or a
-    // replacement shot. Campaths (tab 5), Scene (tab 6) and Rig (tab 7) own
-    // their own object-keyed sliders (scene_owned) so a live scene/rig publish
-    // bumping `list.revision` never kills an active Rig or Transform drag.
-    if (!measuring && tab != 5 && tab != 6 && tab != 7 &&
+    // replacement shot. Campaths (tab 5), Scene (tab 6), Rig (tab 7), FX (tab 8),
+    // Settings (tab 9), Library (tab 10) and Weather (tab 11) own their own controls.
+    if (!measuring && tab != 5 && tab != 6 && tab != 7 && tab != 8 && tab != 9 && tab != 10 &&
+        tab != 11 &&
         (d.selected != s.selected_camera || (list_ok && d.revision != list.revision))) {
         bool camera_active = false;
         for (auto it = d.numbers.begin(); it != d.numbers.end();) {
@@ -6419,48 +6393,46 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
     // cue row. Replay's FX drawer (tab 8) leaves Clear stuck effects in Look
     // under Scene appearance; Stage Look > Scene & FX keeps it here.
     auto draw_ambient_particles = [&](const char* title, bool include_clear = true) {
-        // Classic particle presets (dolly/particles.py ids); snow and rain moved to
-        // Scene weather.
-        struct Classic {
-            const char* tab;
-            const char* name;
-            int id;
-        };
-        static const Classic classics[]{{"Confetti##particles", "Confetti", 0},
-                                        {"Frozen flakes##particles", "Frozen flakes", 5},
-                                        {"Crystals##particles", "Crystals", 7}};
-        const char* current = "Native effect";
-        for (const auto& c : classics)
-            if (c.id == s.confetti_preset)
-                current = c.name;
-        k::SectionTitle(title, "Follows the rendered camera and game time.", current);
+        static constexpr int kPresetIds[3]{0, 5, 7};
+        static const char* const kPresetLabels[3]{"Confetti", "Frozen flakes", "Crystals"};
+        int preset_idx = 0;
+        for (int i = 0; i < 3; ++i)
+            if (kPresetIds[i] == s.confetti_preset)
+                preset_idx = i;
+        k::SectionTitle(title, "Follows the rendered camera and game time.");
         k::VGap(15);
-        k::BeginRow(30, 4);
-        const float width = (k::Avail() - 2 * 4) / 3;
-        for (const auto& c : classics)
-            if (k::Tab(c.tab, c.id == s.confetti_preset, width) && c.id != s.confetti_preset)
-                d.send(EditorAction::SetParticlePreset, c.id);
-        k::EndRow();
-        k::VGap(10);
+        if (k::Segmented("##particle-preset", &preset_idx, kPresetLabels, 3, 0))
+            d.send(EditorAction::SetParticlePreset, kPresetIds[preset_idx]);
+        k::VGap(15);
         check("Enable particles", s.confetti_enabled, EditorAction::SetConfettiEnabled);
         if (!measuring)
             ambient_particles_rect_ = last_item_rect();
-        k::VGap(10);
+        k::VGap(15);
         {
             f::Greyed off(!s.confetti_enabled);
-            scalar("Height###particle-height", s.confetti_spawn_height, 100, 1500, "%.0f u",
-                   EditorAction::SetConfettiSpawnHeight, false);
-            k::VGap(10);
-            scalar("Intensity###particle-intensity", s.confetti_intensity, .25f, 3.f, "%.2fx",
-                   EditorAction::SetParticleIntensity, false, f::Resets(1, f::Map::Log));
-            k::VGap(10);
+            {
+                auto& hn = d.number("Height###particle-height", s.confetti_spawn_height);
+                float hv = float(hn.value);
+                auto he = f::SliderLine("Height###particle-height", &hv, 100, 1500, "%.0f u", 86,
+                                        0);
+                hn.value = hv;
+                d.finish(hn, he, EditorAction::SetConfettiSpawnHeight);
+            }
+            k::VGap(15);
+            {
+                auto& in = d.number("Intensity###particle-intensity", s.confetti_intensity);
+                float iv = float(in.value);
+                auto ie = f::SliderLine("Intensity###particle-intensity", &iv, .25f, 3.f, "%.2fx",
+                                        86, 0, f::Resets(1, f::Map::Log));
+                in.value = iv;
+                d.finish(in, ie, EditorAction::SetParticleIntensity);
+            }
+            k::VGap(15);
             check("Despawn on ground", s.confetti_despawn_on_ground,
                   EditorAction::SetConfettiDespawnOnGround);
         }
-        // Stage FX: stock effect cues on the Anim timeline (Browse FX adds one
-        // at the playhead).
-        k::VGap(14);
-        {
+        if (s.stage || studio_deck_sub_ == 1) {
+            k::VGap(14);
             const auto fx = editor_stage_fx_snapshot();
             const unsigned cues = fx ? fx->count : 0u;
             char count[32];
@@ -6468,7 +6440,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 std::snprintf(count, sizeof(count), "%u cue%s", cues, cues == 1 ? "" : "s");
             else
                 std::snprintf(count, sizeof(count), "%s", "None");
-            k::BeginRow(30, 8);
+            k::BeginRow(34, 8);
             k::Text("Stage FX", t::text_primary, k::Role::Body, 18);
             k::Text(count, t::text_muted, k::Role::Small, 18);
             k::Spring(112);
@@ -6486,229 +6458,262 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
         if (include_clear) {
             k::VGap(10);
-            k::BeginRow(30, 0);
             button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0, s.playing || locked);
-            k::EndRow();
         }
     };
     if (tab == 0) {
         const int sub = studio_deck_sub_;
         {
-            f::Greyed dim(!live);
+            f::Greyed dim(!live, !visual_live);
             if (sub <= 0) {
-            char saved[32];
-            std::snprintf(saved, sizeof(saved), "%u saved", s.camera_count);
-            k::SectionTitle(s.stage ? "Stage and shot" : "Replay and shot", nullptr, saved);
-            k::VGap(15);
-            // A live stage has no replay ticks to step through.
-            if (!s.stage) {
-                constexpr int steps[]{1, 2, 5, 10, 25};
-                const char* labels[]{"1 tick", "2 ticks", "5 ticks", "10 ticks", "25 ticks"};
-                int step = 0;
-                for (int i = 0; i < 5; ++i)
-                    if (steps[i] == lite_tick_step_)
-                        step = i;
-                const bool step_off = s.playing || s.attach_preview;
-                k::BeginRow(30, 8);
-                if (k::Dropdown("##cam-step", &step, labels, 5, 88, step_off))
-                    lite_tick_step_ = steps[step];
-                k::Spring(65);
-                if (k::ChevronButton("##cam-back", k::Dir::Left, step_off))
-                    d.send(EditorAction::StepReplayTicks, -lite_tick_step_);
-                k::HGap(-3);
-                if (k::ChevronButton("##cam-next", k::Dir::Right, step_off))
-                    d.send(EditorAction::StepReplayTicks, lite_tick_step_);
-                k::EndRow();
+                k::SectionTitle(s.stage ? "Stage and shot" : "Replay and shot");
+                k::VGap(15);
+                int speed = nearest(s.playback_speed, speeds, 7);
+                if (s.stage) {
+                    k::BeginRow(34, 10);
+                    k::Label("Timescale", 64);
+                    const bool changed = k::Dropdown("##cam-speed", &speed, speed_labels, 7, 0, locked);
+                    k::ItemTooltip("Scales Stage shot playback, Anim timeline Play, clips, cloth and "
+                                   "weather. Fixed-step export uses Export speed.");
+                    k::EndRow();
+                    if (changed)
+                        d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
+                } else {
+                    constexpr int steps[]{1, 2, 5, 10, 25};
+                    const char* labels[]{"1 tick", "2 ticks", "5 ticks", "10 ticks", "25 ticks"};
+                    int step = 0;
+                    for (int i = 0; i < 5; ++i)
+                        if (steps[i] == lite_tick_step_)
+                            step = i;
+                    const bool step_off = s.playing || s.attach_preview;
+                    k::BeginRow(34, 10);
+                    k::Label("Speed", 42);
+                    if (k::Dropdown("##cam-speed", &speed, speed_labels, 7, 79, false))
+                        d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
+                    k::Spring(164);
+                    const int step_res = k::JoinedStepper("##cam-step", &step, labels, 5, 164,
+                                                          step_off, (ImTextureID)0, step_off, step_off);
+                    if (step_res == 1)
+                        lite_tick_step_ = steps[step];
+                    else if (step_res == -1)
+                        d.send(EditorAction::StepReplayTicks, -lite_tick_step_);
+                    else if (step_res == 2)
+                        d.send(EditorAction::StepReplayTicks, lite_tick_step_);
+                    k::EndRow();
+                }
+                k::VGap(20);
+                k::Divider();
+                k::VGap(20);
+                const auto cap = binding(EditorAction::Capture);
+                if (k::Button("Capture camera here", 0, k::Btn::Primary, locked, k::Align::Center,
+                              cap.empty() ? nullptr : cap.c_str()))
+                    d.send(EditorAction::Capture);
                 k::VGap(10);
-            }
-            int speed = nearest(s.playback_speed, speeds, 7);
-            if (s.stage) {
-                // Stage timescale: Play shot, the Anim timeline, clips, cloth and
-                // weather. A fixed-step export slows the whole world instead.
-                k::BeginRow(30, 10);
-                k::Label("Timescale", 64);
-                const bool changed = k::Dropdown("##cam-speed", &speed, speed_labels, 7, 0, locked);
-                k::ItemTooltip("Scales Stage shot playback, Anim timeline Play, clips, cloth and "
-                               "weather. Fixed-step export uses Export speed.");
-                k::EndRow();
-                if (changed)
-                    d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
-            } else if (row_dropdown("Speed", "##cam-speed", &speed, speed_labels, 7, false, 0,
-                                    48)) {
-                d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
-            }
-            split();
-            k::BeginRow(30, 8);
-            const auto cap = binding(EditorAction::Capture);
-            const float cap_width =
-                cap.empty() ? 0 : std::max(72.f, k::TextWidth(cap.c_str(), k::Role::Chip) + 14);
-            button("Capture camera here", EditorAction::Capture, cap_width ? -(cap_width + 8) : 0,
-                   0, locked, k::Btn::Primary);
-            if (cap_width)
-                k::ShortcutChip(cap.c_str(), cap_width);
-            k::EndRow();
-            k::VGap(10);
-            if (k::Button("Reset camera path", 0, k::Btn::Secondary,
-                          s.playing || !s.camera_count || locked)) {
-                d.reset = true;
-                d.confirm_revision = list_ok ? list.revision : 0;
-            }
-            split();
-            k::BeginRow(30, 8);
-            button("Previous view", EditorAction::PreviousView, 197.5f, 0,
-                   !s.camera_count || s.playing);
-            button("Next view", EditorAction::NextView, 0, 0, !s.camera_count || s.playing);
-            k::EndRow();
+                {
+                    char view_buf[32];
+                    const unsigned shown = (s.camera_count && s.selected_camera < s.camera_count)
+                                               ? (s.selected_camera + 1)
+                                               : 0u;
+                    std::snprintf(view_buf, sizeof(view_buf), "View %u/%u", shown, s.camera_count);
+                    const bool view_prev_off = !s.camera_count || s.playing || shown <= 1;
+                    const bool view_next_off = !s.camera_count || s.playing || shown >= s.camera_count;
+                    const float rst_w = std::ceil(k::TextWidth("Reset path") + 20.0f);
+                    k::BeginRow(34, 8);
+                    const int vres = k::JoinedTextStepper(
+                        "##cam-view", view_buf, 168.0f, !s.camera_count || s.playing,
+                        view_prev_off, view_next_off);
+                    if (vres == -1)
+                        d.send(EditorAction::PreviousView);
+                    else if (vres == 1)
+                        d.send(EditorAction::NextView);
+                    k::Spring(rst_w);
+                    if (k::Button("Reset path", rst_w, k::Btn::Quiet,
+                                  s.playing || !s.camera_count || locked)) {
+                        d.reset = true;
+                        d.confirm_revision = list_ok ? list.revision : 0;
+                    }
+                    k::EndRow();
+                }
+                k::VGap(20);
+                k::Divider();
+                k::VGap(20);
             } // Shot
             if (sub < 0 || sub == 1) {
-            if (sub == 1) {
-                k::SectionTitle("Guides and cinematography");
-                k::VGap(15);
-            } else {
-                k::VGap(10);
-            }
-            k::Checkbox("Show path guides", &show_path_guides);
-            k::VGap(10);
-            {
-                // Camera-preview PiP: a floating monitor of another camera.
-                bool pip = pip_.open;
-                if (k::Checkbox("Camera preview window", &pip))
-                    set_pip_open(pip);
-                k::ItemTooltip("A floating monitor of the Master Shot, any camera or key. "
-                               "RMB-drag in it aims that camera, the wheel zooms it.");
-            }
-            k::VGap(10);
-            k::BeginRow(18, 12);
-            k::Label("Framing guide", 81);
-            bool grid = framing_grid_visible(s);
-            if (k::Checkbox("Show guides", &grid, locked))
-                d.send(EditorAction::FramingGrid);
-            k::EndRow();
-            draw_camera_cinema(d, s, locked, sub == 1);
-            draw_camera_rig(d, s, locked);
-            if (sub == 1)
-                draw_wave2_camera_tools(d, s, locked);
+                if (sub == 1) {
+                    k::SectionTitle("Guides and cinematography");
+                    k::VGap(15);
+                }
+                // Kara row: Path guides dropdown (Off | Camera path | Rule of thirds | Path and thirds)
+                // + Game HUD checkbox flush right.
+                {
+                    const bool grid_on = framing_grid_visible(s);
+                    int gmode = (show_path_guides ? 1 : 0) | (grid_on ? 2 : 0);
+                    static const char* const kGuideOpts[]{"Off", "Camera path", "Rule of thirds",
+                                                          "Path and thirds"};
+                    k::BeginRow(34, 10);
+                    k::Text("Path guides", t::text_muted, k::Role::BodyMedium, 18, 72);
+                    const float hud_w = s.stage ? 0.0f : (18.0f + k::TextWidth("Game HUD") + 10.0f);
+                    const float dd_w = s.stage ? 0.0f : std::max(120.0f, k::Avail() - hud_w - 10.0f);
+                    if (k::Dropdown("##cam-guides", &gmode, kGuideOpts, 4, dd_w, locked)) {
+                        show_path_guides = (gmode & 1) != 0;
+                        const bool want_grid = (gmode & 2) != 0;
+                        if (want_grid != grid_on)
+                            d.send(EditorAction::FramingGrid);
+                    }
+                    if (!s.stage) {
+                        k::Spring(hud_w);
+                        check("Game HUD", s.replay_show_hud, EditorAction::SetReplayHud);
+                    }
+                    k::EndRow();
+                }
+                if (sub == 1) {
+                    k::VGap(10);
+                    draw_camera_cinema(d, s, locked, true);
+                    draw_camera_rig(d, s, locked);
+                    draw_wave2_camera_tools(d, s, locked);
+                } else {
+                    k::VGap(10);
+                    k::Disclosure("Camera rigs and guides##cam-more", &d.cam_more_open);
+                    if (d.cam_more_open) {
+                        k::VGap(10);
+                        bool pip = pip_.open;
+                        if (k::Checkbox("Camera preview window", &pip))
+                            set_pip_open(pip);
+                        k::VGap(8);
+                        draw_camera_cinema(d, s, locked, false);
+                        draw_camera_rig(d, s, locked);
+                        k::VGap(8);
+                        bool dz_on = editor_dolly_zoom_enabled();
+                        double dz_dist = editor_dolly_zoom_distance();
+                        if (k::Checkbox("Dolly Zoom (Vertigo)##fly-dolly-zoom", &dz_on,
+                                        s.playing || locked)) {
+                            if (dz_on) {
+                                cinema::Settings cin{};
+                                editor_cinema_config(cin);
+                                if (cin.look_at_uid) {
+                                    SceneSandboxConfig sb{};
+                                    if (editor_scene_sandbox(sb)) {
+                                        for (std::uint32_t i = 0;
+                                             i < sb.count && i < scene_sandbox::kMaxItems; ++i) {
+                                            if (sb.items[i].uid == cin.look_at_uid) {
+                                                const double dx = sb.items[i].position[0] - s.pose[0];
+                                                const double dy = sb.items[i].position[1] - s.pose[1];
+                                                const double dz = sb.items[i].position[2] - s.pose[2];
+                                                const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                                                if (std::isfinite(dist) && dist >= 20.0)
+                                                    dz_dist = std::clamp(dist, 20.0, 20000.0);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            editor_set_dolly_zoom(dz_on, dz_dist);
+                        }
+                        if (dz_on) {
+                            k::VGap(6);
+                            float dist_f = float(dz_dist);
+                            if (f::SliderLine("Distance###dz-dist", &dist_f, 20.0f, 3000.0f, "%.0f u",
+                                              64.0f, 0.0f,
+                                              f::Resets(300.0f, f::Map::Log).Hard(20.0f, 20000.0f))
+                                    .changed) {
+                                editor_set_dolly_zoom(true, double(dist_f));
+                            }
+                            k::VGap(6);
+                            auto& n = d.number("Vertigo###dz-zoom",
+                                               std::clamp(s.pose[6] > 0.0 ? s.pose[6] : 1.0, 0.5, 4.0));
+                            float zoom_f = float(n.value);
+                            const auto zoom_edit = f::SliderLine(
+                                "Vertigo###dz-zoom", &zoom_f, 0.5f, 4.0f, "%.2fx", 64.0f, 0.0f,
+                                f::Resets(1.0f, f::Map::Log));
+                            n.value = zoom_f;
+                            n.active = zoom_edit.active;
+                            if (zoom_edit.changed && std::isfinite(zoom_f) && zoom_f > 0.0f) {
+                                editor_request_dolly_zoom_target(double(zoom_f));
+                                n.pending_until = ImGui::GetTime() + 1.0;
+                            }
+                        }
+                    }
+                }
             } // Guides
         }
-        if (sub < 0)
-            split();
+        if (sub < 0) {
+            k::VGap(20);
+            k::Divider();
+            k::VGap(20);
+        }
         if (sub < 0 || sub == 2) {
-            f::Greyed dim(!live);
+            f::Greyed dim(!live, !visual_live);
             k::SectionTitle("Free camera",
                             "Set movement speed. Mouse wheel adjusts framing while flying.");
-            k::VGap(10);
-            scalar("Movement speed", s.speed, 1, 2500, "%.0f", EditorAction::SetSpeed, true,
-                   f::Opts(f::Map::Log).Hard(1.0f, 10000.0f));
-            k::VGap(8);
-            k::BeginRow(30, 8);
-            button("Fly camera", EditorAction::Flight, 178.5);
+            k::VGap(15);
             EditorLiteReplayInfo fly_info{};
             const bool fly_can_return =
                 !s.stage && editor_lite_replay_info(fly_info) &&
                 (fly_info.flags & kLiteFlagClassicF9) &&
                 (fly_info.flags & kLiteFlagCanReturnFast);
-            if (fly_can_return) {
-                button("Return to Fast Stream", EditorAction::ReturnToFastStream, 178.5, 0,
-                       s.busy || s.playing || locked, k::Btn::Primary);
-                k::ItemTooltip("Return from Native F9 classic mode back to the Fast Replay "
-                               "Stream at this tick so playing shots no longer reloads the "
-                               "full replay from tick 0.");
-            } else {
-                button(stage::game_ui_label(s.stage), EditorAction::GameUI, 178.5, 1,
-                       s.busy || locked);
-                if (!s.stage)
-                    k::ItemTooltip("Open Native F9: Deadlock's own replay UI with the real match "
-                                   "timeline, kill markers and hero switcher. On the Fast Replay "
-                                   "Stream, F9 first reopens the real replay at this exact tick.");
-            }
-            k::ShortcutChip(binding(EditorAction::GameUI, "F9").c_str(), 30);
-            k::EndRow();
-            k::VGap(8);
             {
-                bool dz_on = editor_dolly_zoom_enabled();
-                double dz_dist = editor_dolly_zoom_distance();
-                k::BeginRow(18, 10);
-                if (k::Checkbox("Dolly Zoom (Vertigo)##fly-dolly-zoom", &dz_on, s.playing || locked)) {
-                    // When turning on with an active Look-At target in Stage, seed distance from it.
-                    if (dz_on) {
-                        cinema::Settings cin{};
-                        editor_cinema_config(cin);
-                        if (cin.look_at_uid) {
-                            SceneSandboxConfig sb{};
-                            if (editor_scene_sandbox(sb)) {
-                                for (std::uint32_t i = 0; i < sb.count && i < scene_sandbox::kMaxItems; ++i) {
-                                    if (sb.items[i].uid == cin.look_at_uid) {
-                                        const double dx = sb.items[i].position[0] - s.pose[0];
-                                        const double dy = sb.items[i].position[1] - s.pose[1];
-                                        const double dz = sb.items[i].position[2] - s.pose[2];
-                                        const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                                        if (std::isfinite(dist) && dist >= 20.0)
-                                            dz_dist = std::clamp(dist, 20.0, 20000.0);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+                const auto f9_key = binding(EditorAction::GameUI, "F9");
+                const float f9_w = std::max(34.0f, std::ceil(k::TextWidth(f9_key.c_str(), k::Role::Chip) + 14.0f));
+                int mode_idx = (s.owner == EditorOwner::GameUI || fly_can_return) ? 1 : 0;
+                const char* mode_labels[2]{"Fly camera", s.stage ? "Play hero" : "Heroes UI"};
+                k::BeginRow(34, 8);
+                if (k::Segmented("##cam-mode", &mode_idx, mode_labels, 2, -(f9_w + 8.0f),
+                                 s.busy || locked)) {
+                    if (mode_idx == 0) {
+                        if (fly_can_return)
+                            d.send(EditorAction::ReturnToFastStream);
+                        else
+                            d.send(EditorAction::Flight);
+                    } else {
+                        d.send(EditorAction::GameUI, 1);
                     }
-                    editor_set_dolly_zoom(dz_on, dz_dist);
                 }
+                k::ShortcutChip(f9_key.c_str(), f9_w);
                 k::EndRow();
-                k::ItemTooltip("Live fly mode: scrolling the mouse wheel or dragging the Vertigo "
-                               "slider shifts FOV while counter-moving the camera so the subject "
-                               "stays the same size. No keyframes are added.");
-                if (dz_on) {
-                    k::VGap(6);
-                    float dist_f = float(dz_dist);
-                    if (f::SliderLine("Distance###dz-dist", &dist_f, 20.0f, 3000.0f, "%.0f u",
-                                      64.0f, 0.0f,
-                                      f::Resets(300.0f, f::Map::Log).Hard(20.0f, 20000.0f))
-                            .changed) {
-                        editor_set_dolly_zoom(true, double(dist_f));
-                    }
-                    k::VGap(6);
-                    // The live draft keeps the thumb under the cursor while the
-                    // game catches up; the request is an absolute target zoom, so
-                    // several Presents before one game tick never compound.
-                    auto& n = d.number("Vertigo###dz-zoom",
-                                       std::clamp(s.pose[6] > 0.0 ? s.pose[6] : 1.0, 0.5, 4.0));
-                    float zoom_f = float(n.value);
-                    const auto zoom_edit =
-                        f::SliderLine("Vertigo###dz-zoom", &zoom_f, 0.5f, 4.0f, "%.2fx", 64.0f,
-                                      0.0f, f::Resets(1.0f, f::Map::Log));
-                    n.value = zoom_f;
-                    n.active = zoom_edit.active;
-                    if (zoom_edit.changed && std::isfinite(zoom_f) && zoom_f > 0.0f) {
-                        editor_request_dolly_zoom_target(double(zoom_f));
-                        n.pending_until = ImGui::GetTime() + 1.0;
-                    }
-                }
             }
-            k::VGap(8);
+            if (fly_can_return) {
+                k::VGap(10);
+                button("Return to Fast Stream", EditorAction::ReturnToFastStream, 0, 0,
+                       s.busy || s.playing || locked, k::Btn::Secondary);
+            }
+            k::VGap(15);
+            scalar("Movement speed", s.speed, 1, 2500, "%.0f", EditorAction::SetSpeed, true,
+                   f::Opts(f::Map::Log).Hard(1.0f, 10000.0f));
+            k::VGap(15);
             const char* rates[]{"30", "60", "120"};
             int rate = s.playback_rate == 30 ? 0 : s.playback_rate == 120 ? 2 : 1;
-            if (row_dropdown("Updates / s", "##cam-updates", &rate, rates, 3, s.playing, 0, 76))
+            k::BeginRow(34, 10);
+            k::Label("Updates/s", 64);
+            if (k::Dropdown("##cam-updates", &rate, rates, 3, 79, s.playing))
                 d.send(EditorAction::SetPlaybackRate, rate == 0 ? 30 : rate == 1 ? 60 : 120);
-            if (!s.stage) {
-                k::VGap(10);
-                check("Show game HUD during replay", s.replay_show_hud,
-                      EditorAction::SetReplayHud);
-            }
+            k::EndRow();
         }
-        if (!studio_hide_footer_ || sub == 2) {
-            if (sub == 2) {
-                k::VGap(8);
-                k::Divider();
-                k::VGap(8);
-            } else {
-                split();
+        if (sub < 0 && (locked || s.busy)) {
+            k::VGap(14);
+            k::Divider();
+            k::VGap(12);
+            k::BeginRow(34, 8);
+            if (k::Button("Stop / restore", k::HUG, k::Btn::Secondary))
+                d.send(EditorAction::Stop);
+            if (locked) {
+                const bool fin = rec.state == video::State::finalizing;
+                if (k::Button(fin ? "Finalizing video..." : "Finish recording", 0,
+                              k::Btn::Primary, fin))
+                    d.send(EditorAction::StopVideo);
             }
-            draw_kara_footer(s, sub < 0);
+            k::EndRow();
+        }
+        if (sub == 2) {
+            k::VGap(8);
+            k::Divider();
+            k::VGap(8);
+            draw_kara_footer(s, false);
         }
     } else if (tab == 1) {
         {
-            f::Greyed dim(!live);
-            k::SectionTitle("Follow a player", nullptr,
-                            s.follow_active ? "Active" : "Choose a target");
+            f::Greyed dim(!live, !visual_live);
+            k::SectionTitle("Follow a player");
             k::VGap(15);
             EditorRoster roster{};
             const bool roster_ok = editor_roster_snapshot(roster);
@@ -6732,24 +6737,26 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::Notice("Follow is for Replay mode and is unavailable on a live stage.");
                 k::VGap(10);
             }
-            k::BeginRow(30, 10);
-            k::Label("Replay hero", 80);
-            int chosen = f::Combo("##follow-hero", index, items.data(), int(items.size()),
-                                  index >= 0 ? items[index] : "Select a hero...", 0, off,
-                                  "Waiting for replay players...");
-            if (chosen >= 0)
-                d.follow_handle = roster.players[chosen].handle;
-            k::EndRow();
-            k::VGap(10);
-            button("Restore rig", EditorAction::StopGameFollow, 0, 0,
-                   s.stage || !s.follow_pending);
+            {
+                const float rst_w = std::ceil(k::TextWidth("Reset rig") + 20.0f);
+                k::BeginRow(34, 10);
+                k::Label("Replay hero", 74);
+                int chosen = f::Combo("##follow-hero", index, items.data(), int(items.size()),
+                                      index >= 0 ? items[index] : "Select a hero...",
+                                      -(rst_w + 10.0f), off, "Waiting for replay players...");
+                if (chosen >= 0)
+                    d.follow_handle = roster.players[chosen].handle;
+                if (k::Button("Reset rig", rst_w, k::Btn::Quiet, s.stage || !s.follow_pending))
+                    d.send(EditorAction::StopGameFollow);
+                k::EndRow();
+            }
             if (!s.stage && (!s.follow_available || s.attach_preview)) {
                 k::VGap(10);
                 k::Notice(s.attach_preview ? "Detach the bone preview to use Follow."
                                            : "Follow unavailable for this game build.");
             }
             if (!s.stage) {
-                k::VGap(10);
+                k::VGap(15);
                 k::BeginRow(18, 8);
                 check("Show game HUD during replay", s.replay_show_hud,
                       EditorAction::SetReplayHud);
@@ -6757,8 +6764,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             "previous HUD.");
                 k::EndRow();
             }
-            split();
-            k::SectionTitle("Camera position", nullptr, "Follow rig");
+            k::VGap(20);
+            k::Divider();
+            k::VGap(20);
+            k::SectionTitle("Camera position");
             k::VGap(15);
             double published[]{s.follow_distance, s.follow_shoulder, s.follow_height};
             for (int i = 0; i < 3; ++i)
@@ -6771,17 +6780,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const char* labels[]{"Distance", "Shoulder", "Height"};
                 for (int i = 0; i < 3; ++i) {
                     f::SliderLine(labels[i], &d.follow[i], i ? -150.f : 0.f, i ? 150.f : 400.f,
-                                  "%.0f", 64, 0,
+                                  "%.0f", 74, 0,
                                   f::Resets(i == 0   ? 135.f
                                             : i == 1 ? 34.f
                                                      : 0.f));
                     if (i < 2)
                         k::VGap(10);
                 }
-                k::VGap(10);
-                if (k::Button(s.follow_active ? "Apply Follow" : "Preview Follow", 0,
-                              k::Btn::Secondary, index < 0) &&
-                    index >= 0) {
+                k::VGap(15);
+                if (k::Button("Apply follow", 0, k::Btn::Secondary, index < 0) && index >= 0) {
                     CameraPose p{};
                     p[0] = d.follow[1];
                     p[1] = d.follow[2];
@@ -6794,14 +6801,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             }
         }
-        if (!studio_hide_footer_) {
-            split();
-            draw_kara_footer(s);
-        }
     } else if (tab == 2 && s.stage) {
-        // Stage Bone Camera: matches Replay's two-column Bone camera layout and
-        // appends bone-following camera keyframes for [playhead, playhead + duration].
-        f::Greyed dim(!live);
+        // Stage Bone Camera: Kara 1-column 400 px layout (bone.js parity).
+        f::Greyed dim(!live, !visual_live);
         auto& sb = d.sandbox;
         const auto scene_ptr = editor_scene_sandbox_snapshot();
         std::vector<const char*> hero_names;
@@ -6831,21 +6833,25 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             start_s = std::max(0.0, double(tl->playhead));
         const double dur_s = std::clamp(sb.stage_bone_cam_duration, 0.25, 60.0);
 
-        k::BeginColumns(30);
         k::SectionTitle("Bone camera",
-                        "Choose a Stage hero and joint, then append a bone-riding camera segment.",
-                        "Stage actor");
+                        "Choose a Stage hero and joint, then append a bone-riding camera segment.");
         k::VGap(15);
         if (!has_heroes) {
             k::Notice("Place a hero from + Library to attach a Stage bone camera.");
         } else {
-            k::BeginRow(30, 10);
-            k::Label("Hero", 64);
+            k::BeginRow(34, 10);
+            k::Label("Target", 48);
             const int prev_h = sb.stage_bone_cam_hero_idx;
-            if (k::Dropdown("##stage-bone-hero", &sb.stage_bone_cam_hero_idx, hero_names.data(),
-                            int(hero_names.size()), 0, locked) &&
-                sb.stage_bone_cam_hero_idx != prev_h) {
-                if (sb.stage_cam_bone_uid != hero_uids[std::size_t(sb.stage_bone_cam_hero_idx)]) {
+            const int hres = k::JoinedStepper("##stage-bone-hero", &sb.stage_bone_cam_hero_idx,
+                                              hero_names.data(), int(hero_names.size()), 0, locked);
+            if ((hres == 1 || hres == -1 || hres == 2)) {
+                if (hres == -1 && hero_names.size() > 1)
+                    sb.stage_bone_cam_hero_idx =
+                        (sb.stage_bone_cam_hero_idx + int(hero_names.size()) - 1) % int(hero_names.size());
+                else if (hres == 2 && hero_names.size() > 1)
+                    sb.stage_bone_cam_hero_idx = (sb.stage_bone_cam_hero_idx + 1) % int(hero_names.size());
+                if (sb.stage_bone_cam_hero_idx != prev_h &&
+                    sb.stage_cam_bone_uid != hero_uids[std::size_t(sb.stage_bone_cam_hero_idx)]) {
                     sb.stage_cam_bone_uid = 0;
                     sb.stage_cam_bone_key = 0;
                     sb.stage_cam_bone_name[0] = '\0';
@@ -6861,11 +6867,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 sb.stage_cam_bone_name[0])
                 std::snprintf(closed_pt, sizeof(closed_pt), "Bone: %s", sb.stage_cam_bone_name);
             else if (sb.stage_bone_cam_point == 1)
-                std::snprintf(closed_pt, sizeof(closed_pt), "Point: Weapon");
+                std::snprintf(closed_pt, sizeof(closed_pt), "Weapon");
             else
-                std::snprintf(closed_pt, sizeof(closed_pt), "Point: Eyes");
-            k::BeginRow(30, 10);
-            k::Label("Point", 64);
+                std::snprintf(closed_pt, sizeof(closed_pt), "Eyes");
+            k::BeginRow(34, 10);
+            k::Label("Point", 48);
             const ImVec2 pt_anchor = ImGui::GetCursorScreenPos();
             const int picked_pt =
                 f::Combo("##stage-bone-point", sb.stage_bone_cam_point, pts, 3, closed_pt, 0, locked);
@@ -6885,8 +6891,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
             k::EndRow();
             k::VGap(10);
-            k::BeginRow(30, 10);
-            k::Label("Duration", 64);
+            k::BeginRow(34, 10);
+            k::Label("Duration", 56);
             auto& dur_num = d.number("##stage-bone-dur", sb.stage_bone_cam_duration);
             const auto de = f::DragField("##stage-bone-dur", &dur_num.value, 0.1, 3.0, 96.0f,
                                          locked, 0.1);
@@ -6898,36 +6904,19 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                           start_s + dur_s);
             const float span_w = std::ceil(k::TextWidth(span_txt, k::Role::Small));
             k::Spring(span_w);
-            k::Text(span_txt, t::text_dim, k::Role::Small, 30, span_w, k::Align::Right);
+            k::Text(span_txt, t::text_dim, k::Role::Small, 34, span_w, k::Align::Right);
             k::EndRow();
-            split();
-            k::BeginRow(30, 8);
+            k::VGap(15);
+            k::BeginRow(34, 8);
             const float rst_w = 78.0f;
-            if (k::Button("Reset##stage-bone-cam-reset", rst_w, k::Btn::Secondary, locked) &&
+            if (k::Button("Append bone camera##stage-bone-cam-append", -(rst_w + 8.0f),
+                          k::Btn::Primary, locked || s.playing) &&
                 !measuring) {
-                sb.stage_bone_cam_point = 0;
-                sb.stage_bone_cam_duration = 3.0;
-                sb.stage_bone_cam_lock_aim = false;
-                sb.stage_bone_cam_offsets[0] = -95.0f;
-                sb.stage_bone_cam_offsets[1] = 0.0f;
-                sb.stage_bone_cam_offsets[2] = 12.0f;
-                sb.stage_bone_cam_offsets[3] = 0.0f;
-                sb.stage_bone_cam_offsets[4] = 0.0f;
-                sb.stage_bone_cam_offsets[5] = 0.0f;
-                sb.stage_cam_bone_uid = 0;
-                sb.stage_cam_bone_key = 0;
-                sb.stage_cam_bone_name[0] = '\0';
-            }
-            if (k::Button("Append bone camera##stage-bone-cam-append", 0.0f, k::Btn::Primary,
-                          locked || s.playing) &&
-                !measuring) {
-                // Step 1: publish 6-DoF offsets (ApplyCameraRig op 10).
                 CameraPose p_off{};
                 p_off[0] = 10.0;
                 for (int i = 0; i < 6; ++i)
                     p_off[std::size_t(i + 1)] = double(sb.stage_bone_cam_offsets[i]);
                 d.send(EditorAction::ApplyCameraRig, double(hero_uid), &p_off);
-                // Step 2: compute optional live bone Z hint and append segment (op 11).
                 double bone_z_hint = sb.stage_bone_cam_point == 1 ? 46.0 : 64.0;
                 if (const auto rinfo = scene_sandbox_runtime::rig_info(hero_uid)) {
                     const std::size_t n = std::min(rinfo->names.size(), rinfo->world_origins.size() / 3);
@@ -6955,18 +6944,34 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
             k::ItemTooltip("Samples bone-following camera keyframes across the duration and appends "
                            "them to the Stage camera track (works with Curves and AE/USD export).");
+            if (k::Button("Reset##stage-bone-cam-reset", rst_w, k::Btn::Secondary, locked) &&
+                !measuring) {
+                sb.stage_bone_cam_point = 0;
+                sb.stage_bone_cam_duration = 3.0;
+                sb.stage_bone_cam_lock_aim = false;
+                sb.stage_bone_cam_offsets[0] = -95.0f;
+                sb.stage_bone_cam_offsets[1] = 0.0f;
+                sb.stage_bone_cam_offsets[2] = 12.0f;
+                sb.stage_bone_cam_offsets[3] = 0.0f;
+                sb.stage_bone_cam_offsets[4] = 0.0f;
+                sb.stage_bone_cam_offsets[5] = 0.0f;
+                sb.stage_cam_bone_uid = 0;
+                sb.stage_cam_bone_key = 0;
+                sb.stage_cam_bone_name[0] = '\0';
+            }
             k::EndRow();
         }
-        k::NextColumn();
-        k::SectionTitle("Frame the camera", "Drag to adjust; double-click a value to type.",
-                        "Offsets");
+        k::VGap(20);
+        k::Divider();
+        k::VGap(20);
+        k::SectionTitle("Frame the camera", "Drag to adjust; double-click a value to type.");
         k::VGap(15);
         {
             f::Greyed inert(!has_heroes || locked);
             k::Checkbox("Lock vertical aim##stage-bone-lock", &sb.stage_bone_cam_lock_aim,
                         !has_heroes || locked);
             k::ItemTooltip("Follow the hero without pitching up and down with aim.");
-            k::VGap(10);
+            k::VGap(15);
             const char* axes[6]{"Forward", "L/R", "Up", "Pitch", "Yaw", "Roll"};
             const float defaults[6]{-95.0f, 0.0f, 12.0f, 0.0f, 0.0f, 0.0f};
             for (int i = 0; i < 6; ++i) {
@@ -6977,32 +6982,21 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 auto opt = f::Resets(defaults[i]);
                 opt.unclamped_entry = i < 3;
                 auto e = f::SliderLine(sid, &v, -range, range, i < 3 ? "%.1f" : "%.1f\xC2\xB0",
-                                       64, 0, opt);
+                                       74, 0, opt);
                 if (e.changed && !measuring)
                     sb.stage_bone_cam_offsets[i] = v;
                 if (i < 5)
-                    k::VGap(8);
+                    k::VGap(10);
             }
-        }
-        k::EndColumns();
-        if (!studio_hide_footer_) {
-            split();
-            draw_kara_footer(s);
         }
     } else if (tab == 2) {
+        // Replay Bone Camera: Kara 1-column 400 px layout (bone.js parity).
         {
-            f::Greyed dim(!live);
-            k::BeginColumns(30);
+            f::Greyed dim(!live, !visual_live);
             k::SectionTitle("Bone camera",
-                            "Choose a player, pick an attachment point, then frame the camera.",
-                            "Player or weapon");
+                            "Choose a player, pick an attachment point, then frame the camera.");
             k::VGap(15);
-            // The bone camera rides a replay player; a live stage has none.
             const bool attach_ok = s.attach_available && !s.stage;
-            if (s.stage) {
-                k::Notice("Bone camera is for Replay mode and is unavailable on a live stage.");
-                k::VGap(10);
-            }
             EditorRoster roster{};
             bool roster_ok = editor_roster_snapshot(roster);
             std::vector<std::string> names{"Free path"};
@@ -7020,22 +7014,34 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 s.attach_selected && s.attach_target_index != 0xFFFFFFFFu &&
                 std::size_t(s.attach_target_index) + 1 < items.size();
             int target = target_in_roster ? int(s.attach_target_index + 1) : 0;
-            if (k::Dropdown("##attach-player", &target, items.data(), int(items.size()), 0,
-                            !attach_ok))
+            k::BeginRow(34, 10);
+            k::Label("Target", 48);
+            const int tres = k::JoinedStepper("##attach-player", &target, items.data(),
+                                              int(items.size()), 0, !attach_ok, (ImTextureID)0,
+                                              !attach_ok, !attach_ok);
+            if (tres == 1)
                 d.send(target ? EditorAction::SetAttachTarget : EditorAction::AttachReset,
                        target ? target - 1 : 0);
+            else if (tres == -1)
+                d.send(EditorAction::AttachCycleTarget, -1);
+            else if (tres == 2)
+                d.send(EditorAction::AttachCycleTarget, 1);
+            k::EndRow();
             k::VGap(10);
             const char* points[]{"Eyes", "Weapon", "Bone Picker..."};
-            const char* closed = s.attach_point == 2   ? "Point: Bone"
-                                 : s.attach_point == 1 ? "Point: Weapon"
-                                                       : "Point: Eyes";
+            const char* closed = s.attach_point == 2   ? (s.attach_bone[0] ? s.attach_bone : "Bone")
+                                 : s.attach_point == 1 ? "Weapon"
+                                                       : "Eyes";
             const bool point_disabled =
                 !attach_ok || !s.attach_selected || s.playing || s.attach_preview;
+            k::BeginRow(34, 10);
+            k::Label("Point", 48);
             int point = f::Combo("##attach-point", s.attach_point, points, 3, closed, 0,
                                  point_disabled);
             if (point >= 0)
                 d.send(point == 2 ? EditorAction::OpenBonePicker : EditorAction::SetAttachPoint,
                        point == 2 ? 0 : point);
+            k::EndRow();
             if (attach_ok && !s.attach_selected) {
                 k::ItemTooltip("Choose a player above first, then pick Eyes, Weapon, or Bone Picker.");
             } else if (s.attach_point == 2) {
@@ -7050,27 +7056,27 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             } else if (attach_ok && s.attach_selected && !s.paused) {
                 k::ItemTooltip("Pause the replay to open Bone Picker.");
             }
-            split();
+            k::VGap(15);
             const bool attach_ready = attach_ok && s.attach_selected &&
                                       (s.manual_active || s.follow_active) && s.paused &&
                                       !s.playing;
-            k::BeginRow(30, 8);
-            button(s.attach_preview ? "Detach" : "Attach here", EditorAction::AttachPreview, 0,
-                   s.attach_preview ? 0 : 1, !attach_ready,
-                   s.attach_preview ? k::Btn::Secondary : k::Btn::Primary);
-            k::EndRow();
-            k::VGap(10);
-            k::BeginRow(30, 8);
-            button("Cycle target", EditorAction::AttachCycleTarget, 197.5, 1, !attach_ok);
-            button("Reset", EditorAction::AttachReset, 0, 0, !attach_ok);
-            k::EndRow();
-            if (!studio_hide_footer_) {
-                k::VGap(15);
-                k::Divider();
+            const bool snap_ready = attach_ok && s.attach_selected && s.manual_active &&
+                                    !s.attach_preview && s.paused && !s.playing;
+            {
+                const float snap_w = std::ceil(k::TextWidth("Snap") + 28.0f);
+                const float reset_w = std::ceil(k::TextWidth("Reset") + 28.0f);
+                k::BeginRow(34, 8);
+                button(s.attach_preview ? "Detach" : "Attach here", EditorAction::AttachPreview,
+                       -(snap_w + reset_w + 16.0f), s.attach_preview ? 0 : 1, !attach_ready,
+                       s.attach_preview ? k::Btn::Secondary : k::Btn::Primary);
+                button("Snap", EditorAction::AttachSnap, snap_w, 0, !snap_ready, k::Btn::Secondary);
+                button("Reset", EditorAction::AttachReset, reset_w, 0, !attach_ok, k::Btn::Secondary);
+                k::EndRow();
             }
-            k::NextColumn();
-            k::SectionTitle("Frame the camera", "Drag to adjust; double-click a value to type.",
-                            "Offsets");
+            k::VGap(20);
+            k::Divider();
+            k::VGap(20);
+            k::SectionTitle("Frame the camera", "Drag to adjust; double-click a value to type.");
             k::VGap(15);
             {
                 f::Greyed inert(!attach_ok);
@@ -7086,7 +7092,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
                 k::ItemTooltip(
                     "Follow the player without tilting with aim. Detach, change this setting, then Attach here again to keep your view.");
-                k::VGap(10);
+                k::VGap(15);
                 CameraPose offsets{};
                 bool commit = false, active = false;
                 const char* axes[]{"Forward", "L/R", "Up", "Pitch", "Yaw", "Roll"};
@@ -7102,7 +7108,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     auto opt = f::Opts();
                     opt.unclamped_entry = i < 3;
                     auto e = f::SliderLine(axes[i], &v, -range, range, i < 3 ? "%.2f" : "%.1f",
-                                           64 - indent, indent, opt);
+                                           74 - indent, indent, opt);
                     if (i < 3)
                         v = attach_offset_entry(v, s.attach_offsets[i]);
                     n.value = v;
@@ -7115,15 +7121,22 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     offset(i);
                     k::VGap(10);
                 }
-                k::Disclosure("Rotation & transition", &d.rotation);
+                k::VGap(5);
+                k::Disclosure("Rotation and transition", &d.rotation);
                 k::VGap(10);
                 if (d.rotation) {
                     offset(4, 14);
                     k::VGap(10);
                     offset(5, 14);
                     k::VGap(10);
-                    scalar("Blend in", s.source_blend, 0, 10, "%.2f s",
-                           EditorAction::SetSourceBlend, false, f::Opts(f::Map::Log1p));
+                    {
+                        auto& bn = d.number("Blend in", s.source_blend);
+                        float bv = float(bn.value);
+                        auto be = f::SliderLine("Blend in", &bv, 0, 10, "%.2f s", 60, 14,
+                                                f::Opts(f::Map::Log1p));
+                        bn.value = bv;
+                        d.finish(bn, be, EditorAction::SetSourceBlend);
+                    }
                     k::VGap(10);
                 }
                 if (commit && d.send(EditorAction::SetAttachOffsets, 0, &offsets)) {
@@ -7133,20 +7146,29 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             found->second.pending_until = ImGui::GetTime() + 1;
                     }
                 }
-                scalar("Smooth", s.attach_smoothing, 0, 1, "%.2f s",
-                       EditorAction::SetAttachSmoothing, false);
+                {
+                    auto& sn = d.number("Smooth", s.attach_smoothing);
+                    float sv = float(sn.value);
+                    auto se = f::SliderLine("Smooth", &sv, 0, 1, "%.2f s", 74, 0);
+                    sn.value = sv;
+                    d.finish(sn, se, EditorAction::SetAttachSmoothing);
+                }
                 k::ItemTooltip(
                     "Smooth gimbal follow for bone motion, aim turns, and replay micro-skips. 0.00 s locks tightly to the bone.");
-                k::VGap(10);
+                k::VGap(15);
                 k::Disclosure("Model visibility", &d.visibility);
                 if (d.visibility) {
                     k::VGap(10);
+                    k::BeginRow(18, 0);
+                    k::HGap(14);
                     bool hide = s.attach_hide;
                     if (k::Checkbox("Hide this hero", &hide))
                         d.send(EditorAction::SetAttachHide,
                                (hide ? 1 : 0) | (s.attach_auto_clearance ? 2 : 0));
+                    k::EndRow();
                     k::VGap(10);
                     k::BeginRow(18, 8);
+                    k::HGap(14);
                     k::Label("Visible-model spacing");
                     k::InfoIcon(
                         "Automatic clearance is experimental; animated arms or clothing may cross the view.");
@@ -7154,7 +7176,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(10);
                     const char* spacing[]{"Automatic clearance (experimental)", "Exact offset"};
                     int mode = s.attach_auto_clearance ? 0 : 1;
-                    k::BeginRow(30, 0);
+                    k::BeginRow(34, 0);
                     k::HGap(14);
                     if (k::Dropdown("##clearance", &mode, spacing, 2))
                         d.send(EditorAction::SetAttachHide,
@@ -7162,111 +7184,119 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndRow();
                 }
             }
-            if (!studio_hide_footer_) {
-                k::VGap(15);
-                k::Divider();
-            }
-            k::EndColumns();
-        }
-        if (!studio_hide_footer_) {
-            k::VGap(15);
-            draw_kara_footer(s);
         }
     } else if (tab == 3 && studio_deck_sub_ == 2) {
         // Stage Look > Post-FX: Color & film | Lens & grain.
-        f::Greyed dim(!live);
+        f::Greyed dim(!live, !visual_live);
         draw_post_fx(d, s, true, locked);
     } else if (tab == 3 && studio_deck_sub_ == 3) {
         // Unified Studio Look > Shaders: inline ReShade uniform catalog | pinned keyframable curves.
-        f::Greyed dim(!live);
+        f::Greyed dim(!live, !visual_live);
         draw_shader_curves_page(d, s, locked);
     } else if (tab == 3) {
+        // Look: Kara 810 px 2-column layout (360 + 50 + 360, look.js parity).
         {
-            f::Greyed dim(!live);
-            k::BeginColumns(30);
-            auto focus = [&](int index, const char* label, float width = 0) {
-                k::Label(label);
-                k::VGap(4);
+            f::Greyed dim(!live, !visual_live);
+            k::BeginColumns(50);
+            auto focus_inline = [&](int index, const char* label, float label_w, float field_w) {
                 char id[24];
                 std::snprintf(id, sizeof(id), "##dof%d", index);
                 auto& n = d.number(id, s.dof[index]);
+                k::Label(label, label_w);
                 auto e = f::DragField(id, &n.value, index == 10 ? .01 : 1,
                                       index == 2 || index == 6   ? -100
                                       : index == 4 || index == 8 ? 180
                                       : index == 5 || index == 9 ? 2000
                                       : index == 10              ? .5
                                                                  : 0,
-                                      width);
+                                      field_w);
                 d.finish(n, e, EditorAction(unsigned(EditorAction::SetDofEnabled) + index));
             };
-            auto pair = [&](int a, const char* la, int b, const char* lb, float width) {
-                k::BeginColumns(8, width);
-                focus(a, la);
-                k::NextColumn();
-                focus(b, lb);
-                k::EndColumns();
+            auto pair_inline = [&](int a, const char* la, int b, const char* lb) {
+                k::BeginRow(34, 10);
+                focus_inline(a, la, 64, 98);
+                k::HGap(6);
+                focus_inline(b, lb, 58, 104);
+                k::EndRow();
             };
             auto citadel = [&]() {
-                k::SectionTitle("Citadel DOF", "Changes save to Effects at the playhead.",
-                                "Game engine");
+                k::SectionTitle("Citadel DOF", "Changes save to Effects at the playhead.");
                 k::VGap(15);
                 f::Greyed off(!s.citadel_dof_available || !s.paused || s.playing ||
                               !s.camera_count);
-                check("Enable DOF##citadel", s.citadel_dof_enabled,
-                      EditorAction::SetCitadelDofEnabled);
-                k::VGap(10);
-                scalar("Sensor size", s.citadel_dof_sensor, .5, 3, "%.2f",
-                       EditorAction::SetCitadelDofSensorSize, true, f::Resets(1));
-                k::VGap(10);
-                scalar("Focus distance###focus", s.citadel_dof_focus, 0, 10000, "%.0f in",
-                       EditorAction::SetCitadelDofFocusDistance, true,
-                       f::Resets(200, f::Map::Log1p));
-                draw_focus_target(d);
+                bool cit_on = s.citadel_dof_enabled;
+                if (k::Checkbox("Enable Citadel DOF##citadel", &cit_on)) {
+                    d.send(EditorAction::SetCitadelDofEnabled, cit_on ? 1 : 0);
+                    if (cit_on && s.dof[0] != 0)
+                        d.send(EditorAction::SetDofEnabled, 0);
+                }
+                k::VGap(15);
+                {
+                    f::Greyed cit_fields(!s.citadel_dof_enabled);
+                    {
+                        auto& sn = d.number("Sensor size", s.citadel_dof_sensor);
+                        float sv = float(sn.value);
+                        auto se = f::SliderLine("Sensor size", &sv, .5f, 3.f, "%.2f", 106, 0,
+                                                f::Resets(1));
+                        sn.value = sv;
+                        d.finish(sn, se, EditorAction::SetCitadelDofSensorSize);
+                    }
+                    k::VGap(15);
+                    {
+                        auto& fn = d.number("Focus distance###focus", s.citadel_dof_focus);
+                        float fv = float(fn.value);
+                        auto fe = f::SliderLine("Focus distance###focus", &fv, 0.f, 10000.f,
+                                                "%.0f in", 106, 0, f::Resets(200, f::Map::Log1p));
+                        fn.value = fv;
+                        d.finish(fn, fe, EditorAction::SetCitadelDofFocusDistance);
+                    }
+                    draw_focus_target(d);
+                }
             };
             const int sub = studio_deck_sub_;
             if (sub <= 0) {
-            k::SectionTitle(
-                "Depth of field",
-                "Ctrl: fine | Shift: fast | Alt: snap | Double-click: type. Changes save to Effects at "
-                "the playhead.",
-                "Dolly lens");
-            k::VGap(15);
-            {
-                f::Greyed off(!s.dof_available || !s.paused || s.playing || !s.camera_count);
-                bool enabled = s.dof[0] != 0 && s.dof[1] != 0 &&
-                               std::any_of(s.dof.begin() + 2, s.dof.begin() + 6,
-                                           [](double v) { return v != 0; });
-                check("Enable DOF##lens", enabled, EditorAction::SetDofEnabled);
-                k::VGap(10);
-                f::Greyed fields(!enabled);
-                k::Text("Focus ranges", t::text_dim);
-                k::VGap(10);
-                pair(2, "Near blurry", 4, "Far crisp", 197.5);
-                k::VGap(10);
-                pair(3, "Near crisp", 5, "Far blurry", 197.5);
-                k::VGap(10);
-                focus(10, "Ground tilt", 197.5);
-                k::VGap(10);
-                k::Disclosure("Focus overrides", &d.overrides);
-                if (d.overrides) {
+                k::SectionTitle(
+                    "Depth of field",
+                    "Ctrl: fine | Shift: fast | Alt: snap | Double-click: type. Changes save to Effects at "
+                    "the playhead.");
+                k::VGap(15);
+                {
+                    f::Greyed off(!s.dof_available || !s.paused || s.playing || !s.camera_count);
+                    bool enabled = s.dof[0] != 0 && s.dof[1] != 0 &&
+                                   std::any_of(s.dof.begin() + 2, s.dof.begin() + 6,
+                                               [](double v) { return v != 0; });
+                    if (k::Checkbox("Enable lens DOF##lens", &enabled)) {
+                        d.send(EditorAction::SetDofEnabled, enabled ? 1 : 0);
+                        if (enabled && s.citadel_dof_enabled)
+                            d.send(EditorAction::SetCitadelDofEnabled, 0);
+                    }
+                    k::VGap(15);
+                    f::Greyed fields(!enabled);
+                    k::Text("Focus ranges", t::text_dim);
                     k::VGap(10);
-                    k::BeginColumns(0, 14);
-                    k::NextColumn();
-                    pair(6, "Near blurry", 8, "Far crisp", 190.5);
-                    k::VGap(8);
-                    pair(7, "Near crisp", 9, "Far blurry", 190.5);
-                    k::EndColumns();
+                    pair_inline(2, "Near blurry", 4, "Far crisp");
+                    k::VGap(15);
+                    pair_inline(3, "Near crisp", 5, "Far blurry");
+                    k::VGap(15);
+                    k::BeginRow(34, 10);
+                    focus_inline(10, "Ground tilt", 64, 98);
+                    k::EndRow();
+                    k::VGap(15);
+                    k::Disclosure("Focus overrides", &d.overrides);
+                    if (d.overrides) {
+                        k::VGap(15);
+                        pair_inline(6, "Near blurry", 8, "Far crisp");
+                        k::VGap(15);
+                        pair_inline(7, "Near crisp", 9, "Far blurry");
+                    }
                 }
-            }
             } // Depth of field
             auto draw_debug_view = [&] {
                 k::SectionTitle(
                     "Debug view",
                     s.stage ? "Live rendering overlay for inspecting the stage; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow. Not saved in shots or settings, and resets to Normal when the session ends."
-                            : "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.",
-                    "Session only");
-                k::VGap(8);
-                // Same labels and order as dolly/debug_view.py DEBUG_VIEW_OPTIONS.
+                            : "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.");
+                k::VGap(15);
                 static const char* const debug_views[kEditorDebugViewCount]{
                     "Normal",
                     "Albedo",
@@ -7288,178 +7318,283 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 int(kEditorDebugViewCount), 0, debug_off))
                     d.send(EditorAction::SetDebugView, view);
             };
-            if (!d.overrides && sub < 0) {
-                split();
+            if (sub < 0) {
+                k::VGap(20);
+                k::Divider();
+                k::VGap(20);
                 citadel();
-                split();
-                draw_debug_view();
-                if (!studio_hide_footer_) {
-                    k::VGap(15);
-                    k::Divider();
-                }
             }
-            // Scene & FX keeps Particles in the left column.
             if (sub != 1)
                 k::NextColumn();
             if (sub == 0)
                 citadel();
-            if (d.overrides && sub < 0) {
-                citadel();
-                split();
-                draw_debug_view();
-                split();
-            }
             if (sub != 0) {
-            // Stage Scene & FX keeps Ambient particles, Stage FX and Clear
-            // stuck effects in the left column; Replay draws them in its own
-            // FX drawer (tab 8), so Look never repeats them.
-            if (sub == 1) {
-                draw_ambient_particles("Particles");
-                k::NextColumn();
-            }
-            k::SectionTitle("Scene appearance");
-            k::VGap(15);
-            auto scene_toggle = [&](const char* label, bool value, EditorAction action, bool off) {
-                if (k::Checkbox(label, &value, off))
-                    d.send(action); // existing toggle actions carry no scalar payload
-            };
-            scene_toggle("Hide Citadel glow", (s.scene_appearance_flags & 1) != 0,
-                  EditorAction::ToggleCitadelGlow, s.playing || locked);
-            k::ItemTooltip("Hide hero, trooper, boss and health-bar glow together.");
-            k::VGap(7);
-            scene_toggle("Hide floating health bars", (s.scene_appearance_flags & 2) != 0,
-                  EditorAction::ToggleHealthbars, s.playing || locked);
-            k::ItemTooltip(s.stage ? "Hide floating unit bars with Dolly; uncheck to restore the saved values."
-                                   : "Hide floating unit bars with Dolly; uncheck to restore the saved values. Replay HUD controls the hero health panel.");
-            k::VGap(7);
-            scene_toggle("Near player opacity fix", (s.scene_appearance_flags & 4) != 0,
-                  EditorAction::NearPlayerOpacityFix, s.playing || locked);
-            k::ItemTooltip("Force full opacity on near-player camera fades; uncheck to restore original fade values.");
-            k::VGap(7);
-            scene_toggle("No pop-in (draw distance)", (s.scene_appearance_flags & 16) != 0,
-                  EditorAction::ToggleNoPopIn, s.playing || locked);
-            k::ItemTooltip("Disable prop fade/size-cull pop-in during cinematics; uncheck to restore original CVARs.");
-            k::VGap(7);
-            scene_toggle("Lock auto-exposure", (s.scene_appearance_flags & 32) != 0,
-                  EditorAction::ToggleAutoExposureLock, s.playing || locked);
-            k::ItemTooltip("Freeze tonemap auto-exposure adaptation (mat_tonemap_force_rate 0); uncheck to restore.");
-            k::VGap(7);
-            {
-                const bool exp_off = s.playing || locked;
-                const bool pinned = (s.scene_appearance_flags & 64) != 0 && s.exposure_pin >= 0.1;
-                // Persist the drag draft across frames (like `scalar()`) so the
-                // release commits the dragged value, not a frame-local reset.
-                auto& n = d.number("Exposure###look-exp-pin", pinned ? s.exposure_pin : 1.0);
-                float pin_v = float(n.value);
-                f::SliderOpts exp_opts = f::Resets(0.0f, exp_off);
-                exp_opts.Hard(0.0f, 4.0f);
-                exp_opts.typeFmt = "%.2f"; // typed entry is numeric, never the literal "Auto"
-                const auto edit = f::SliderLine("Exposure###look-exp-pin", &pin_v, 0.1f, 4.0f,
-                                                (pinned || n.active) ? "%.2fx" : "Auto", 64.0f,
-                                                0.0f, exp_opts);
-                n.value = pin_v;
-                n.active = edit.active;
-                if (edit.released) {
-                    const double send_v = pin_v < 0.1f ? 0.0 : std::clamp(double(pin_v), 0.1, 4.0);
-                    if (d.send(EditorAction::SetExposurePin, send_v))
-                        n.pending_until = ImGui::GetTime() + 1.0;
+                if (sub == 1) {
+                    draw_ambient_particles("Ambient particles", false);
+                    k::NextColumn();
+                } else {
+                    draw_ambient_particles("Ambient particles", false);
+                    k::VGap(20);
+                    k::Divider();
+                    k::VGap(20);
                 }
-                exposure_pin_rect_ = last_item_rect();
-                k::ItemTooltip("Pin manual exposure scale (mat_tonemap_force_scale). Right-click to return to Auto.");
-            }
-            stage_map_events_rect_ = ImVec4();
-            if (s.stage) {
-                // Stage only: Midtown's passive soul payouts and soul crates
-                // stay off while staging (on by default, remembered).
-                k::VGap(7);
-                const double now_s = ImGui::GetTime();
-                const bool published = (s.scene_appearance_flags & 8) != 0;
-                if (now_s >= stage_map_events_pending_until_ ||
-                    published == stage_map_events_pending_value_)
-                    stage_map_events_pending_until_ = 0;
-                bool paused = stage_map_events_pending_until_ ? stage_map_events_pending_value_
-                                                               : published;
-                if (k::Checkbox("Pause map events##stage-map-events", &paused,
-                                !s.ready || s.busy || locked) &&
-                    !d.measuring && d.send(EditorAction::SetStageMapEvents, paused ? 1 : 0)) {
-                    stage_map_events_paused_ = paused;
-                    stage_map_events_pending_value_ = paused;
-                    stage_map_events_pending_until_ = now_s + 1.0;
-                    stage_map_events_retry_ = now_s + 1.5;
-                    save_layout();
-                }
-                stage_map_events_rect_ = last_item_rect();
-                k::ItemTooltip("Stage only: keep Midtown's passive soul payouts and soul-crate "
-                               "spawns off while you stage. Lane troopers and neutrals stay off "
-                               "either way; uncheck to let the map's events run.");
-            }
-            if (sub < 0) {
-                k::VGap(10);
-                k::BeginRow(30, 0);
+                k::SectionTitle("Scene appearance");
+                k::VGap(15);
+                auto scene_toggle = [&](const char* label, bool value, EditorAction action, bool off) {
+                    if (k::Checkbox(label, &value, off))
+                        d.send(action);
+                };
+                scene_toggle("Hide Citadel glow", (s.scene_appearance_flags & 1) != 0,
+                             EditorAction::ToggleCitadelGlow, s.playing || locked);
+                k::ItemTooltip("Hide hero, trooper, boss and health-bar glow together.");
+                k::VGap(15);
+                scene_toggle("Hide floating health bars", (s.scene_appearance_flags & 2) != 0,
+                             EditorAction::ToggleHealthbars, s.playing || locked);
+                k::ItemTooltip(s.stage ? "Hide floating unit bars with Dolly; uncheck to restore the saved values."
+                                       : "Hide floating unit bars with Dolly; uncheck to restore the saved values. Replay HUD controls the hero health panel.");
+                k::VGap(15);
+                scene_toggle("Near player opacity fix", (s.scene_appearance_flags & 4) != 0,
+                             EditorAction::NearPlayerOpacityFix, s.playing || locked);
+                k::ItemTooltip("Force full opacity on near-player camera fades; uncheck to restore original fade values.");
+                k::VGap(15);
                 button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0,
                        s.playing || locked);
-                k::EndRow();
-                // Replay: the Post-FX rows in one column behind one closed
-                // disclosure, its summary naming what is on.
-                k::VGap(10);
-                k::Divider();
-                k::VGap(10);
-                post_fx::Settings pfx;
-                post_fx_runtime::panel_settings(pfx);
-                k::BeginRow(18, 8);
-                k::Disclosure("Post-processing##replay-pfx", &d.post_fx);
-                k::ItemTooltip("Color LUT, film halation, anamorphic flare, lens warp, grain and "
-                               "vignette, graded into the Color video and screenshots.");
-                if (!d.post_fx) {
-                    const std::string summary = post_fx_summary(pfx);
-                    const float w = std::ceil(k::TextWidth(summary.c_str()));
-                    k::Spring(w);
-                    k::Text(summary.c_str(), t::text_dim, k::Role::Body, 18, w);
+                k::VGap(12);
+                k::Disclosure("More look and Post-FX##look-more", &d.look_more_open);
+                if (d.look_more_open) {
+                    k::VGap(12);
+                    scene_toggle("No pop-in (draw distance)", (s.scene_appearance_flags & 16) != 0,
+                                 EditorAction::ToggleNoPopIn, s.playing || locked);
+                    k::ItemTooltip("Disable prop fade/size-cull pop-in during cinematics; uncheck to restore original CVARs.");
+                    k::VGap(10);
+                    scene_toggle("Lock auto-exposure", (s.scene_appearance_flags & 32) != 0,
+                                 EditorAction::ToggleAutoExposureLock, s.playing || locked);
+                    k::ItemTooltip("Freeze tonemap auto-exposure adaptation (mat_tonemap_force_rate 0); uncheck to restore.");
+                    k::VGap(10);
+                    {
+                        const bool exp_off = s.playing || locked;
+                        const bool pinned = (s.scene_appearance_flags & 64) != 0 && s.exposure_pin >= 0.1;
+                        auto& n = d.number("Exposure###look-exp-pin", pinned ? s.exposure_pin : 1.0);
+                        float pin_v = float(n.value);
+                        f::SliderOpts exp_opts = f::Resets(0.0f, exp_off);
+                        exp_opts.Hard(0.0f, 4.0f);
+                        exp_opts.typeFmt = "%.2f";
+                        const auto edit = f::SliderLine("Exposure###look-exp-pin", &pin_v, 0.1f, 4.0f,
+                                                        (pinned || n.active) ? "%.2fx" : "Auto", 74.0f,
+                                                        0.0f, exp_opts);
+                        n.value = pin_v;
+                        n.active = edit.active;
+                        if (edit.released) {
+                            const double send_v = pin_v < 0.1f ? 0.0 : std::clamp(double(pin_v), 0.1, 4.0);
+                            if (d.send(EditorAction::SetExposurePin, send_v))
+                                n.pending_until = ImGui::GetTime() + 1.0;
+                        }
+                        exposure_pin_rect_ = last_item_rect();
+                        k::ItemTooltip("Pin manual exposure scale (mat_tonemap_force_scale). Right-click to return to Auto.");
+                    }
+                    stage_map_events_rect_ = ImVec4();
+                    if (s.stage) {
+                        k::VGap(10);
+                        const double now_s = ImGui::GetTime();
+                        const bool published = (s.scene_appearance_flags & 8) != 0;
+                        if (now_s >= stage_map_events_pending_until_ ||
+                            published == stage_map_events_pending_value_)
+                            stage_map_events_pending_until_ = 0;
+                        bool paused = stage_map_events_pending_until_ ? stage_map_events_pending_value_
+                                                                       : published;
+                        if (k::Checkbox("Pause map events##stage-map-events", &paused,
+                                        !s.ready || s.busy || locked) &&
+                            !d.measuring && d.send(EditorAction::SetStageMapEvents, paused ? 1 : 0)) {
+                            stage_map_events_paused_ = paused;
+                            stage_map_events_pending_value_ = paused;
+                            stage_map_events_pending_until_ = now_s + 1.0;
+                            stage_map_events_retry_ = now_s + 1.5;
+                            save_layout();
+                        }
+                        stage_map_events_rect_ = last_item_rect();
+                    }
+                    if (sub < 0) {
+                        k::VGap(10);
+                        post_fx::Settings pfx;
+                        post_fx_runtime::panel_settings(pfx);
+                        k::BeginRow(18, 8);
+                        k::Disclosure("Post-processing##replay-pfx", &d.post_fx);
+                        if (!d.post_fx) {
+                            const std::string summary = post_fx_summary(pfx);
+                            const float w = std::ceil(k::TextWidth(summary.c_str()));
+                            k::Spring(w);
+                            k::Text(summary.c_str(), t::text_dim, k::Role::Body, 18, w);
+                        }
+                        k::EndRow();
+                        if (d.post_fx) {
+                            k::VGap(12);
+                            draw_post_fx(d, s, false, locked);
+                        }
+                    }
+                } else {
+                    exposure_pin_rect_ = ImVec4();
+                    stage_map_events_rect_ = ImVec4();
                 }
-                k::EndRow();
-                if (d.post_fx) {
-                    k::VGap(15);
-                    draw_post_fx(d, s, false, locked);
-                }
-            } else {
-                k::VGap(10);
+                k::VGap(20);
                 k::Divider();
-                k::VGap(10);
+                k::VGap(20);
                 draw_debug_view();
-            }
             } // Scene & FX
-            if (!d.overrides && !studio_hide_footer_) {
-                k::VGap(15);
-                k::Divider();
-            }
             k::EndColumns();
-            if (d.overrides && !studio_hide_footer_) {
-                k::VGap(15);
-                k::Divider();
-            }
-        }
-        if (!studio_hide_footer_) {
-            k::VGap(15);
-            draw_kara_footer(s);
         }
     } else if (tab == 8) {
-        // Replay's FX drawer (between Look and Export): the Live FX filter on
-        // the left, Ambient particles and Stage FX on the right, under the same
-        // live / recording / playback guards Look uses. Clear stuck effects
-        // stays in Look under Scene appearance.
-        k::BeginColumns(30, 506);
-        draw_live_fx_filter(s, locked, false);
-        k::NextColumn();
+        // Kara FX drawer (720 px = 265 px Preview + 30 px gap + 385 px Live FX filter).
+        k::BeginColumns(30, 265);
         {
-            f::Greyed dim(!live);
-            draw_ambient_particles("Ambient particles", false);
+            k::SectionTitle("Preview");
+            k::VGap(15);
+            const float sc = k::Scale();
+            const ImRect box = k::Place(265, 354);
+            auto* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(box.Min, box.Max, t::U32(t::bg_field), 10.0f * sc);
+            dl->PushClipRect(ImVec2(box.Min.x + sc, box.Min.y + sc),
+                             ImVec2(box.Max.x - sc, box.Max.y - sc), true);
+
+            // Pick visual archetype + palette from the selected FX item.
+            int shape = 0; // 0 flash, 1 beam, 2 cloud, 3 streaks, 4 shards
+            ImVec4 c_outer(0.93f, 0.47f, 0.07f, 1.f);
+            ImVec4 c_mid(1.0f, 0.81f, 0.33f, 1.f);
+            const char* sel_name = "Muzzle Flash";
+            if (const auto fx_snap = editor_fx_filter_snapshot()) {
+                const unsigned n = std::min(fx_snap->count, fx_filter::kMaxItems);
+                const fx_filter::Item* sel = nullptr;
+                for (unsigned i = 0; i < n; ++i)
+                    if (fx_snap->items[i].hash == d.fx_selected_hash)
+                        sel = &fx_snap->items[i];
+                if (!sel && n > 0)
+                    sel = &fx_snap->items[0];
+                if (sel) {
+                    sel_name = sel->name;
+                    std::string low = sel->name;
+                    for (char& ch : low)
+                        ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                    if (low.find("beam") != std::string::npos || low.find("laser") != std::string::npos ||
+                        low.find("ice") != std::string::npos || low.find("frost") != std::string::npos) {
+                        shape = 1;
+                        c_outer = ImVec4(0.14f, 0.46f, 0.82f, 1.f);
+                        c_mid = ImVec4(0.64f, 0.88f, 1.0f, 1.f);
+                    } else if (low.find("cloud") != std::string::npos || low.find("storm") != std::string::npos ||
+                               low.find("smoke") != std::string::npos) {
+                        shape = 2;
+                        c_outer = ImVec4(0.28f, 0.32f, 0.62f, 1.f);
+                        c_mid = ImVec4(0.75f, 0.78f, 0.97f, 1.f);
+                    } else if (low.find("sprint") != std::string::npos || low.find("trail") != std::string::npos ||
+                               low.find("dash") != std::string::npos) {
+                        shape = 3;
+                        c_outer = ImVec4(0.35f, 0.38f, 0.41f, 1.f);
+                        c_mid = ImVec4(0.76f, 0.80f, 0.84f, 1.f);
+                    } else if (low.find("glass") != std::string::npos || low.find("shard") != std::string::npos ||
+                               low.find("impact") != std::string::npos) {
+                        shape = 4;
+                        c_outer = ImVec4(0.20f, 0.56f, 0.88f, 1.f);
+                        c_mid = ImVec4(0.76f, 0.92f, 1.0f, 1.f);
+                    } else if (low.find("headshot") != std::string::npos || low.find("blood") != std::string::npos) {
+                        shape = 0;
+                        c_outer = ImVec4(0.88f, 0.24f, 0.23f, 1.f);
+                        c_mid = ImVec4(1.0f, 0.63f, 0.55f, 1.f);
+                    }
+                }
+            }
+            const float t_anim = reduced_motion_ ? 2.0f : float(ImGui::GetTime());
+            const ImVec2 cc((box.Min.x + box.Max.x) * 0.5f, (box.Min.y + box.Max.y) * 0.5f);
+            auto col_a = [](const ImVec4& c, float a) {
+                return IM_COL32(int(c.x * 255.f), int(c.y * 255.f), int(c.z * 255.f),
+                                std::clamp(int(a * 255.f), 0, 255));
+            };
+            if (shape == 0) {
+                // Flash star (fx.js SHAPES.flash).
+                const float breathe = 1.0f + 0.045f * std::sin(t_anim * 2.1f);
+                for (int ring = 6; ring >= 1; --ring) {
+                    const float r = (14.0f + float(ring) * 14.0f) * breathe * sc;
+                    dl->AddCircleFilled(cc, r, col_a(ring > 3 ? c_outer : c_mid, 0.09f * (7 - ring) / 6.f), 32);
+                }
+                static constexpr float kRays[8][3]{{-86.f, 76.f, 9.f},  {4.f, 84.f, 9.f},
+                                                   {187.f, 72.f, 8.f},  {128.f, 54.f, 11.f},
+                                                   {46.f, 56.f, 11.f},  {-38.f, 52.f, 10.f},
+                                                   {-140.f, 52.f, 11.f},{92.f, 50.f, 10.f}};
+                for (int i = 0; i < 8; ++i) {
+                    const float a = kRays[i][0] * 0.01745329f;
+                    const float len = kRays[i][1] * (0.92f + 0.12f * std::sin(t_anim * 2.3f + i * 1.7f)) * sc;
+                    const float hw = kRays[i][2] * sc;
+                    const float ca = std::cos(a), sa = std::sin(a);
+                    const ImVec2 tip(cc.x + ca * len, cc.y + sa * len);
+                    const ImVec2 p1(cc.x - sa * hw, cc.y + ca * hw);
+                    const ImVec2 p2(cc.x + sa * hw, cc.y - ca * hw);
+                    dl->AddTriangleFilled(p1, p2, tip, col_a(c_outer, 0.52f));
+                    dl->AddTriangleFilled(ImVec2(cc.x - sa * hw * 0.5f, cc.y + ca * hw * 0.5f),
+                                          ImVec2(cc.x + sa * hw * 0.5f, cc.y - ca * hw * 0.5f),
+                                          ImVec2(cc.x + ca * len * 0.72f, cc.y + sa * len * 0.72f),
+                                          col_a(c_mid, 0.75f));
+                }
+                dl->AddCircleFilled(cc, 22.0f * breathe * sc, col_a(c_mid, 0.85f), 28);
+                dl->AddCircleFilled(cc, 12.0f * breathe * sc, IM_COL32(255, 255, 255, 240), 24);
+            } else if (shape == 1) {
+                // Horizontal energy beam (fx.js SHAPES.beam).
+                const float x0 = box.Min.x + 22.0f * sc, x1 = box.Max.x - 22.0f * sc;
+                for (int pass = 0; pass < 3; ++pass) {
+                    const float thick = (pass == 0 ? 28.0f : pass == 1 ? 14.0f : 5.0f) * sc;
+                    const ImU32 bc = pass == 0   ? col_a(c_outer, 0.30f)
+                                     : pass == 1 ? col_a(c_mid, 0.65f)
+                                                 : IM_COL32(245, 252, 255, 235);
+                    ImVec2 prev{};
+                    for (int k = 0; k <= 24; ++k) {
+                        const float u = float(k) / 24.0f;
+                        const float x = x0 + (x1 - x0) * u;
+                        const float y = cc.y + std::sin(u * 9.0f - t_anim * 5.0f + pass) * 7.0f * sc;
+                        const ImVec2 pt(x, y);
+                        if (k > 0)
+                            dl->AddLine(prev, pt, bc, thick);
+                        prev = pt;
+                    }
+                }
+            } else if (shape == 2) {
+                // Billowing storm cloud (fx.js SHAPES.cloud).
+                for (int i = 0; i < 14; ++i) {
+                    const float a = float(i) * 0.45f + t_anim * 0.25f;
+                    const float rad = (24.0f + (i % 4) * 14.0f) * sc;
+                    const ImVec2 p(cc.x + std::cos(a) * (18.0f + (i % 3) * 16.0f) * sc,
+                                   cc.y + std::sin(a * 1.3f) * (16.0f + (i % 3) * 14.0f) * sc);
+                    dl->AddCircleFilled(p, rad, col_a(i % 3 == 0 ? c_mid : c_outer, 0.22f), 24);
+                }
+                dl->AddCircleFilled(cc, 28.0f * sc, col_a(c_mid, 0.35f), 24);
+            } else if (shape == 3) {
+                // Motion streaks (fx.js SHAPES.streaks).
+                for (int i = 0; i < 6; ++i) {
+                    const float y = cc.y + (-65.0f + float(i) * 26.0f) * sc;
+                    const float phase = std::fmod(t_anim * (0.42f + 0.09f * (i % 3)) + i * 0.37f, 1.0f);
+                    const float x1 = box.Min.x + phase * (box.GetWidth() + 140.0f * sc);
+                    const float x0 = x1 - 110.0f * sc;
+                    dl->AddLine(ImVec2(x0, y), ImVec2(x1, y), col_a(c_outer, 0.45f), 5.0f * sc);
+                    dl->AddLine(ImVec2(x0 + 30.0f * sc, y), ImVec2(x1, y), col_a(c_mid, 0.82f), 2.2f * sc);
+                }
+            } else {
+                // Flying shards (fx.js shards).
+                for (int i = 0; i < 24; ++i) {
+                    const float a = float(i) * 2.39996f;
+                    const float life = std::fmod(t_anim * 0.45f + float(i) * 0.071f, 1.0f);
+                    const float out = 1.0f - (1.0f - life) * (1.0f - life);
+                    const float dist = out * (38.0f + (i % 5) * 14.0f) * sc;
+                    const float alpha = (1.0f - life) * std::min(1.0f, life * 10.0f);
+                    const ImVec2 p(cc.x + std::cos(a) * dist,
+                                   cc.y + std::sin(a) * dist + life * life * 18.0f * sc);
+                    const float r = (4.5f - 2.0f * life) * sc;
+                    dl->AddCircleFilled(p, r * 1.9f, col_a(c_outer, alpha * 0.35f), 12);
+                    dl->AddCircleFilled(p, r, col_a(c_mid, alpha * 0.90f), 12);
+                }
+            }
+            dl->PopClipRect();
+            dl->AddRect(box.Min, box.Max, t::U32(t::border_default), 10.0f * sc, 0,
+                        std::max(1.0f, sc));
         }
+        k::NextColumn();
+        draw_live_fx_filter(s, locked, false);
         k::EndColumns();
-        if (!studio_hide_footer_) {
-            split();
-            draw_kara_footer(s);
-        }
-    } else if (tab == 6) {
+    } else if (tab == 6 || tab == 10 || tab == 11) {
         auto& sandbox = d.sandbox;
         const double now = ImGui::GetTime();
         const auto scene_ptr = editor_scene_sandbox_snapshot();
@@ -7472,6 +7607,18 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
         const unsigned scene_count =
             std::min<unsigned>(scene_published ? scene.count : 0u, ss::kMaxItems);
+        // Dedicated Stage side drawers (Scene=6, Library=10, Weather=11) each
+        // present one page directly without the legacy 3-tab switcher row.
+        const bool dedicated_side_page =
+            tab == 10 || tab == 11 || (tab == 6 && !studio_hide_scene_tabs_ && rail_stage_layout());
+        const bool hide_tabs = studio_hide_scene_tabs_ || dedicated_side_page;
+        const int saved_page = sandbox.page;
+        if (tab == 11)
+            sandbox.page = 0;
+        else if (tab == 10)
+            sandbox.page = 1;
+        else if (dedicated_side_page)
+            sandbox.page = 2;
         if (!measuring) {
             if (scene_published) {
                 const bool active = (scene.flags & ss::kHeaderActive) != 0;
@@ -7482,10 +7629,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
                 if (!sandbox.mode_request_pending && active != sandbox.published_active) {
                     sandbox.published_active = active;
-                    if (!active)
-                        sandbox.page = 0;
-                    else if (sandbox.page == 0)
-                        sandbox.page = 1;
+                    if (!dedicated_side_page) {
+                        if (!active)
+                            sandbox.page = 0;
+                        else if (sandbox.page == 0)
+                            sandbox.page = 1;
+                    }
                 }
             }
             // Shared with the viewport overlay: the same reconcile runs while
@@ -7499,10 +7648,20 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             if (d.send(EditorAction::SceneSandboxPrewarm, 0))
                 sandbox.prewarm_sent = true;
         };
+        if (!measuring && dedicated_side_page && sandbox.page != 0) {
+            if (scene_published && !(scene.flags & ss::kHeaderActive) &&
+                !sandbox.mode_request_pending) {
+                sandbox.mode_request = 1;
+                sandbox.mode_request_until = now + 1.5;
+                sandbox.mode_request_pending =
+                    d.send(EditorAction::SceneSandboxActive, 1);
+            }
+            prewarm();
+        }
         // Kara's calm pro layout: one column, three equal pages. Active stays 1
         // for both Library and Scene so a drop never races the mode publication.
         {
-            f::Greyed dim(!live);
+            f::Greyed dim(!live, !visual_live);
             auto switch_page = [&](int page) {
                 sandbox.page = page;
                 if (page != 1) {
@@ -7516,7 +7675,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (page != 0)
                     prewarm();
             };
-            if (!studio_hide_scene_tabs_) {
+            if (!hide_tabs) {
                 k::BeginRow(30, 4);
                 const float page_width = (k::Avail() - 2 * 4) / 3;
                 if (k::Tab("Weather##scene-page", sandbox.page == 0, page_width) &&
@@ -7536,7 +7695,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::EndRow();
             }
         }
-        if (!studio_hide_scene_tabs_)
+        if (!hide_tabs)
             split();
         // A disclosure with Kara's dim right-hand summary, 18 px tall.
         // `keyed`: a key diamond follows the summary in the same row.
@@ -7555,6 +7714,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             sandbox.swap_uid = 0;
         }
         if (sandbox.page == 1) {
+            f::Greyed dim(!live, !visual_live);
             // The Library's whole panel (drawer or Studio card) is the one
             // cancel zone of a held tile; the scene overlay reads it.
             if (!measuring) {
@@ -7629,32 +7789,26 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::ItemTooltip("Keep the current model.");
                 k::EndRow();
             } else if (!studio_hide_titles_) {
-                // The Studio shelf's own + Library header is the title.
                 k::SectionTitle(
                     "Asset browser",
                     s.stage ? "Search Deadlock stock models or lights and drag into the stage."
-                            : "Search Deadlock stock models or lights and drag into the replay.",
-                    "Drag into world");
+                            : "Search Deadlock stock models or lights and drag into the replay.");
             }
             if (swapping || !studio_hide_titles_)
                 k::VGap(15);
-            k::BeginRow(30, 4);
+            // Kara underlined tabs: Props | Characters | Lights | Audio (library.js).
             {
-                const float source_width = (k::Avail() - 12) / 4;
-                if (k::Tab("Props##sandbox-source", sandbox.source == 0, source_width) &&
-                    sandbox.source != 0)
-                    sandbox.source = 0;
-                if (k::Tab("Characters##sandbox-source", sandbox.source == 2, source_width) &&
-                    sandbox.source != 2)
-                    sandbox.source = 2;
-                if (k::Tab("Lights##sandbox-source", sandbox.source == 1, source_width, swapping) &&
-                    sandbox.source != 1)
-                    sandbox.source = 1;
-                if (k::Tab("Audio##sandbox-source", sandbox.source == 3, source_width, swapping) &&
-                    sandbox.source != 3)
-                    sandbox.source = 3;
+                static const char* const kLibTabs[4]{"Props", "Characters", "Lights", "Audio"};
+                int tab_idx = sandbox.source == 2 ? 1
+                            : sandbox.source == 1 ? 2
+                            : sandbox.source == 3 ? 3
+                                                  : 0;
+                if (k::UnderlineTabs("##sandbox-source-tabs", &tab_idx, kLibTabs, swapping ? 2 : 4,
+                                     20.0f)) {
+                    const int mapped = tab_idx == 1 ? 2 : tab_idx == 2 ? 1 : tab_idx == 3 ? 3 : 0;
+                    sandbox.source = mapped;
+                }
             }
-            k::EndRow();
             k::VGap(10);
             if (sandbox.source == 3 && !swapping) {
                 // Entry C: Unified + Library Audio tab (Convos / VO / Abilities / Weapons).
@@ -7833,17 +7987,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             auto* wdl = ImGui::GetWindowDrawList();
                             wdl->AddRectFilled(
                                 sr.Min, sr.Max,
-                                t::U32(hov ? t::accent_hover : t::bg_rail_selected), 4.0f * scale);
-                            wdl->AddRect(sr.Min, sr.Max, t::U32(t::accent_default), 4.0f * scale, 0,
+                                t::U32(hov ? t::button_hover : t::button_default), 4.0f * scale);
+                            wdl->AddRect(sr.Min, sr.Max, t::U32(t::border_chip), 4.0f * scale, 0,
                                          1.0f);
                             const float sq = 5.0f * scale;
                             wdl->AddRectFilled(
                                 ImVec2(sr.Min.x + 8 * scale, sr.Min.y + 6.5f * scale),
                                 ImVec2(sr.Min.x + 8 * scale + sq, sr.Min.y + 6.5f * scale + sq),
-                                t::U32(hov ? t::text_on_accent : t::text_primary), 1.0f);
+                                t::U32(t::text_primary), 1.0f);
                             k::PaintText(wdl, k::Role::Chip, "Stop",
                                          ImVec2(sr.Min.x + 17 * scale, sr.Min.y + 2 * scale), 14,
-                                         t::U32(hov ? t::text_on_accent : t::text_primary));
+                                         t::U32(t::text_primary));
                             if (ImGui::IsItemClicked(0) && !measuring)
                                 send_audio_op(kAnimAudioAuditionSound, -1.0, -1.0);
                         }
@@ -7851,12 +8005,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                     k::VGap(6);
 
-                    // Dark recessed Kara list/script well (#070809, r 8), reserved
-                    // via k::Place so Kara's shelf height hugs it cleanly.
+                    // Dark recessed Kara list/script well (#0E0E0E, 1 px #29292D, r 4).
                     const float well_h = 368.0f;
                     const ImRect well_box = k::Place(0, well_h);
                     ImGui::GetWindowDrawList()->AddRectFilled(
-                        well_box.Min, well_box.Max, t::U32(t::bg_window), 8.0f * scale);
+                        well_box.Min, well_box.Max, t::U32(t::bg_field), 4.0f * scale);
+                    ImGui::GetWindowDrawList()->AddRect(
+                        well_box.Min, well_box.Max, t::U32(t::border_default), 4.0f * scale, 0,
+                        std::max(1.0f, scale));
                     ImGui::SetCursorScreenPos(well_box.Min);
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
                     ImGui::BeginChild("##sound-well", well_box.GetSize(), false,
@@ -7870,13 +8026,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         ImGui::InvisibleButton(id, r.GetSize());
                         const bool hov = ImGui::IsItemHovered();
                         const bool clk = ImGui::IsItemClicked(0);
-                        const ImVec4 fill = accent ? (hov ? t::accent_hover : t::accent_default)
-                                                   : (hov ? t::button_hover : t::button_default);
+                        const ImVec4 fill = accent ? (hov ? t::button_hover : t::button_default)
+                                                   : (hov ? t::button_hover : t::bg_field_soft);
                         dl->AddRectFilled(r.Min, r.Max, t::U32(fill), 4.5f * scale);
+                        if (accent)
+                            dl->AddRect(r.Min, r.Max, t::U32(t::border_chip), 4.5f * scale, 0,
+                                        1.0f);
                         const ImVec2 c((r.Min.x + r.Max.x) * .5f, (r.Min.y + r.Max.y) * .5f);
                         const ImU32 ink =
-                            t::U32(accent ? t::text_on_accent
-                                          : (hov ? t::text_primary : t::text_muted));
+                            t::U32(accent || hov ? t::text_primary : t::text_muted);
                         if (icon_kind == 0) {
                             const float h = 4.0f * scale;
                             const float w = 3.6f * scale;
@@ -7942,17 +8100,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const float mid = (r.Min.y + r.Max.y) * .5f;
                         const float max_amp = h * .44f;
                         const ImVec4 spk_gold = t::Rgb(0xD7C27F);
+                        const ImVec4 spk_silver = t::Rgb(0xB8BCC6);
                         const ImU32 env_col = t::U32(
-                            active_play ? ImVec4(t::accent_hover.x, t::accent_hover.y,
-                                                 t::accent_hover.z, .46f)
-                                        : (is_b ? ImVec4(t::accent_default.x, t::accent_default.y,
-                                                         t::accent_default.z, .26f)
+                            active_play ? ImVec4(spk_gold.x, spk_gold.y, spk_gold.z, .46f)
+                                        : (is_b ? ImVec4(spk_silver.x, spk_silver.y, spk_silver.z, .26f)
                                                 : ImVec4(spk_gold.x, spk_gold.y, spk_gold.z, .24f)));
                         const ImU32 core_col = t::U32(
-                            active_play ? ImVec4(t::accent_hover.x, t::accent_hover.y,
-                                                 t::accent_hover.z, .88f)
-                                        : (is_b ? ImVec4(t::accent_hover.x, t::accent_hover.y,
-                                                         t::accent_hover.z, .55f)
+                            active_play ? ImVec4(spk_gold.x, spk_gold.y, spk_gold.z, .88f)
+                                        : (is_b ? ImVec4(spk_silver.x, spk_silver.y, spk_silver.z, .55f)
                                                 : ImVec4(spk_gold.x, spk_gold.y, spk_gold.z, .52f)));
                         const int cols = std::max(16, int(w / std::max(1.0f, 1.5f * scale)));
                         const float dx = w / float(cols);
@@ -8082,13 +8237,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         if (playing_now) {
                             dl->AddRectFilled(
                                 play_r.Min, play_r.Max,
-                                t::U32(play_hov ? t::accent_hover : t::bg_rail_selected),
+                                t::U32(play_hov ? t::button_hover : t::button_default),
                                 4.5f * scale);
-                            dl->AddRect(play_r.Min, play_r.Max, t::U32(t::accent_default),
+                            dl->AddRect(play_r.Min, play_r.Max, t::U32(t::border_chip),
                                         4.5f * scale, 0, 1.0f);
                             const float sq = 6.0f * scale;
-                            const ImU32 stop_ink =
-                                t::U32(play_hov ? t::text_on_accent : t::text_primary);
+                            const ImU32 stop_ink = t::U32(t::text_primary);
                             dl->AddRectFilled(
                                 ImVec2(play_r.Min.x + 10 * scale, play_r.Min.y + 9 * scale),
                                 ImVec2(play_r.Min.x + 10 * scale + sq,
@@ -8118,14 +8272,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         ImGui::InvisibleButton("##convo-add-all", add_r.GetSize());
                         dl->AddRectFilled(
                             add_r.Min, add_r.Max,
-                            t::U32(ImGui::IsItemHovered() ? t::accent_hover : t::accent_default),
+                            t::U32(ImGui::IsItemHovered() ? t::button_hover : t::button_default),
                             4.5f * scale);
                         const float aw_txt = k::TextWidth("Add to Voice", k::Role::Small) * scale;
                         k::PaintText(
                             dl, k::Role::Small, "Add to Voice",
                             ImVec2((add_r.Min.x + add_r.Max.x - aw_txt) * .5f,
                                    add_r.Min.y + 5 * scale),
-                            14, t::U32(t::text_on_accent));
+                            14, t::U32(t::text_primary));
                         if (ImGui::IsItemClicked(0) && !measuring)
                             send_audio_op(kAnimAudioDropConvo, double(chain.index), playhead_s,
                                           0.25);
@@ -8156,11 +8310,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 const bool phov = ImGui::IsItemHovered();
                                 dl->AddRectFilled(
                                     pr.Min, pr.Max,
-                                    t::U32(active_c ? t::bg_rail_selected
+                                    t::U32(active_c ? t::button_default
                                                     : (phov ? t::button_hover : t::bg_field)),
                                     4.0f * scale);
                                 if (active_c)
-                                    dl->AddRect(pr.Min, pr.Max, t::U32(t::accent_default),
+                                    dl->AddRect(pr.Min, pr.Max, t::U32(t::border_chip),
                                                 4.0f * scale, 0, 1.0f);
                                 k::PaintText(
                                     dl, k::Role::Chip, pc.subtitle.c_str(),
@@ -8225,16 +8379,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 playing_now && bus && bus->audition_label[0] &&
                                 std::strcmp(bus->audition_label, expected_lbl) == 0;
                             const ImVec4 bfill =
-                                is_b ? t::Mix(t::bg_field, t::accent_default, 0.10f) : t::bg_field;
+                                is_b ? t::bg_field_soft : t::bg_field;
                             dl->AddRectFilled(bmin, bmax, t::U32(bfill), 7.0f * scale);
                             dl->AddRect(bmin, bmax,
-                                        t::U32(turn_playing ? t::accent_hover : t::border_soft),
+                                        t::U32(turn_playing ? t::text_primary : t::border_soft),
                                         7.0f * scale, 0, 1.0f);
 
                             // Band 1: Speaker name + turn # on left, 24 px [Play][+] on right
                             const float hy = bmin.y + cpad;
                             const ImU32 spk_col =
-                                t::U32(is_b ? t::accent_hover : t::Rgb(0xD7C27F));
+                                t::U32(is_b ? t::Rgb(0xC8CCD6) : t::Rgb(0xD7C27F));
                             k::PaintText(dl, k::Role::Label, turn.hero_name.c_str(),
                                          ImVec2(bmin.x + cpad, hy + 3 * scale), 15, spk_col);
                             const float spk_w =
@@ -8671,50 +8825,49 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     ImGui::PopStyleColor();
                 }
             } else {
-            // One row: search plus Kara's flat category dropdown (no tab wall).
-            k::BeginRow(30, 8);
-            {
-                constexpr float filter_width = 136;
-                k::InputField("##sandbox-search", sandbox.search, int(sizeof(sandbox.search)),
-                              k::Avail() - filter_width - 8);
-                if (!sandbox.search[0] && !ImGui::IsItemActive()) {
-                    auto* dl = ImGui::GetWindowDrawList();
-                    const ImVec2 min = ImGui::GetItemRectMin();
-                    const char* hint = sandbox.source == 2 ? "Search characters"
-                                       : sandbox.source == 1 ? "Search lights"
-                                                             : "Search models";
-                    k::PaintText(dl, k::Role::BodyMedium, hint,
-                                 ImVec2(min.x + 13 * scale, min.y + 6 * scale), 18,
-                                 t::U32(t::text_dim));
+            // One row: search plus Kara's flat category dropdown (hidden on Lights tab per Kara library.js).
+            if (sandbox.source != 1) {
+                k::BeginRow(30, 8);
+                {
+                    constexpr float filter_width = 136;
+                    k::InputField("##sandbox-search", sandbox.search, int(sizeof(sandbox.search)),
+                                  k::Avail() - filter_width - 8);
+                    if (!sandbox.search[0] && !ImGui::IsItemActive()) {
+                        auto* dl = ImGui::GetWindowDrawList();
+                        const ImVec2 min = ImGui::GetItemRectMin();
+                        const char* hint = sandbox.source == 2 ? "Search characters"
+                                                               : "Search models";
+                        k::PaintText(dl, k::Role::BodyMedium, hint,
+                                     ImVec2(min.x + 13 * scale, min.y + 6 * scale), 18,
+                                     t::U32(t::text_dim));
+                    }
+                    k::Spring(filter_width);
+                    const bool chars = sandbox.source == 2;
+                    if (chars) {
+                        int cf = int(std::min<std::uint32_t>(std::uint32_t(sandbox.char_filter),
+                                                             sc::kCharFilterCount - 1));
+                        const int picked =
+                            f::Combo("##sandbox-char-filter", cf, sc::kCharFilterLabels,
+                                     int(sc::kCharFilterCount), sc::kCharFilterLabels[cf],
+                                     filter_width, false);
+                        if (picked >= 0 && picked < int(sc::kCharFilterCount) && !measuring)
+                            sandbox.char_filter = sc::CharFilter(picked);
+                    } else {
+                        if (sandbox.filter == sc::Filter::Characters)
+                            sandbox.filter = sc::Filter::All;
+                        int filter = int(std::min<std::uint32_t>(std::uint32_t(sandbox.filter),
+                                                                 sc::kPropFilterCount - 1));
+                        const int picked =
+                            f::Combo("##sandbox-filter", filter, sc::kFilterLabels,
+                                     int(sc::kPropFilterCount), sc::kFilterLabels[filter],
+                                     filter_width, false);
+                        if (picked >= 0 && picked < int(sc::kPropFilterCount) && !measuring)
+                            sandbox.filter = sc::Filter(picked);
+                    }
                 }
-                k::Spring(filter_width);
-                const bool lights = sandbox.source == 1;
-                const bool chars = sandbox.source == 2;
-                if (chars) {
-                    int cf = int(std::min<std::uint32_t>(std::uint32_t(sandbox.char_filter),
-                                                         sc::kCharFilterCount - 1));
-                    const int picked =
-                        f::Combo("##sandbox-char-filter", cf, sc::kCharFilterLabels,
-                                 int(sc::kCharFilterCount), sc::kCharFilterLabels[cf], filter_width,
-                                 false);
-                    if (picked >= 0 && picked < int(sc::kCharFilterCount) && !measuring)
-                        sandbox.char_filter = sc::CharFilter(picked);
-                } else {
-                    if (sandbox.filter == sc::Filter::Characters)
-                        sandbox.filter = sc::Filter::All;
-                    int filter = int(std::min<std::uint32_t>(std::uint32_t(sandbox.filter),
-                                                             sc::kPropFilterCount - 1));
-                    const int picked =
-                        f::Combo("##sandbox-filter", filter, sc::kFilterLabels,
-                                 int(sc::kPropFilterCount),
-                                 lights ? "All lights" : sc::kFilterLabels[filter], filter_width,
-                                 lights);
-                    if (picked >= 0 && picked < int(sc::kPropFilterCount) && !measuring && !lights)
-                        sandbox.filter = sc::Filter(picked);
-                }
+                k::EndRow();
+                k::VGap(10);
             }
-            k::EndRow();
-            k::VGap(10);
             // One flat tile: thumbnail, centered name, Kara's selected fill and
             // inset accent stroke. A press starts the drag; a double-click
             // places at the view center. A prop tile carries a favorite star in
@@ -8784,65 +8937,61 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
                 ImGui::PopID();
                 auto* dl = ImGui::GetWindowDrawList();
-                const ImVec4 fill = selected
-                                        ? t::button_default
-                                        : hovered ? t::Mix(t::bg_field, t::button_hover, .55f)
-                                                  : t::bg_field;
-                dl->AddRectFilled(rect.Min, rect.Max, t::U32(fill), 4 * scale);
-                if (selected)
-                    dl->AddRect(ImVec2(rect.Min.x + .5f * scale, rect.Min.y + .5f * scale),
-                                ImVec2(rect.Max.x - .5f * scale, rect.Max.y - .5f * scale),
-                                t::U32(t::accent_default), 3.5f * scale, 0, 1.0f * scale);
-                const float image_size = 72 * scale;
-                const ImVec2 a(std::round(rect.Min.x + (rect.GetWidth() - image_size) * .5f),
-                               std::round(rect.Min.y + 6 * scale));
+                // Kara library.js tile: 115 x 143 (#17171A band, #26272D thumb, radius 4, no blue border).
+                dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::bg_field_soft), 4 * scale);
+                const float thumb_h = std::min(115.0f * scale, rect.GetHeight() - 28.0f * scale);
+                const ImVec2 tb_min = rect.Min;
+                const ImVec2 tb_max(rect.Max.x, rect.Min.y + thumb_h);
+                dl->AddRectFilled(tb_min, tb_max, t::U32(t::thumb_placeholder), 4 * scale,
+                                  ImDrawFlags_RoundCornersTop);
+                const float image_size = std::min(tb_max.x - tb_min.x, thumb_h) - 8.0f * scale;
+                const ImVec2 a(std::round(tb_min.x + (tb_max.x - tb_min.x - image_size) * .5f),
+                               std::round(tb_max.y - image_size - 4.0f * scale));
                 const ImVec2 b(std::round(a.x + image_size), std::round(a.y + image_size));
                 if (texture) {
-                    // Rendered PNGs already carry their own supersampled 10 px
-                    // rounded-corner alpha mask, so avoid painting a sharper
-                    // bg_surface rectangle behind them (which showed as dark
-                    // corner slivers).
                     dl->AddImage(reinterpret_cast<ImTextureID>(texture), a, b, ImVec2(0, 0),
                                  ImVec2(1, 1), ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
                 } else {
-                    dl->AddRectFilled(a, b, t::U32(t::bg_surface), 7.5f * scale);
-                    // Clean placeholder while the desktop renders the PNG.
                     const ImU32 ink = t::U32(t::text_dim);
-                    const ImVec2 c((a.x + b.x) * .5f, (a.y + b.y) * .5f);
-                    const float r = 11 * scale;
+                    const ImVec2 c((tb_min.x + tb_max.x) * .5f, (tb_min.y + tb_max.y) * .5f);
+                    const float r = 13 * scale;
                     const ImVec2 top(c.x, c.y - r), right(c.x + r, c.y - r * .5f),
                         bottom(c.x, c.y + r), left(c.x - r, c.y - r * .5f);
-                    dl->AddLine(left, top, ink, 1 * scale);
-                    dl->AddLine(top, right, ink, 1 * scale);
-                    dl->AddLine(right, bottom, ink, 1 * scale);
-                    dl->AddLine(bottom, left, ink, 1 * scale);
-                    dl->AddLine(c, top, ink, 1 * scale);
-                    dl->AddLine(c, bottom, ink, 1 * scale);
-                    dl->AddLine(c, left, ink, 1 * scale);
-                    dl->AddLine(c, right, ink, 1 * scale);
+                    dl->AddLine(left, top, ink, 1.1f * scale);
+                    dl->AddLine(top, right, ink, 1.1f * scale);
+                    dl->AddLine(right, bottom, ink, 1.1f * scale);
+                    dl->AddLine(bottom, left, ink, 1.1f * scale);
+                    dl->AddLine(c, top, ink, 1.1f * scale);
+                    dl->AddLine(c, bottom, ink, 1.1f * scale);
+                    dl->AddLine(c, left, ink, 1.1f * scale);
+                    dl->AddLine(c, right, ink, 1.1f * scale);
                 }
+                if (selected || hovered)
+                    dl->AddRect(ImVec2(rect.Min.x + .5f * scale, rect.Min.y + .5f * scale),
+                                ImVec2(rect.Max.x - .5f * scale, rect.Max.y - .5f * scale),
+                                t::U32(t::text_dim), 4 * scale, 0, 1.0f * scale);
                 const std::string fitted =
                     sandbox_fit(label, (rect.GetWidth() - 12 * scale) / scale);
                 const float text_width = k::TextWidth(fitted.c_str(), k::Role::Small);
                 k::PaintText(dl, k::Role::Small, fitted.c_str(),
                              ImVec2(rect.Min.x + (rect.GetWidth() - text_width * scale) * .5f,
-                                    rect.Max.y - 20 * scale),
-                             14, t::U32(selected ? t::text_primary : t::text_muted));
-                if (kind == 0 && (favorite || star_hover)) {
+                                    rect.Max.y - 21 * scale),
+                             14, t::U32(selected || hovered ? t::text_primary : t::text_muted));
+                if (kind == 0 && (favorite || hovered || star_hover)) {
                     sandbox_star(dl, star_centre, 6.5f * scale,
-                                 t::U32(favorite ? t::camera_marker_selected : t::text_muted),
+                                 t::U32(favorite ? t::key_gold : (star_hover ? t::text_primary : t::text_muted)),
                                  favorite, 1.0f * scale);
                 }
                 if (kind == 0 && !mod_pack.empty()) {
                     const float pw = std::ceil(k::TextWidth("Mod", k::Role::Chip)) + 8.0f;
                     const ImVec2 p0(std::round(a.x + 3.0f * scale), std::round(a.y + 3.0f * scale));
                     const ImVec2 p1(p0.x + std::round(pw * scale), p0.y + std::round(15.0f * scale));
-                    dl->AddRectFilled(p0, p1, t::U32(t::Rgb(0x141720, .86f)), 3.0f * scale);
-                    dl->AddRect(p0, p1, t::U32(t::Rgb(ui::rail::ACCENT_HOVER, .78f)), 3.0f * scale,
+                    dl->AddRectFilled(p0, p1, t::U32(t::Rgb(0x1B1B1E, .90f)), 3.0f * scale);
+                    dl->AddRect(p0, p1, t::U32(t::border_chip), 3.0f * scale,
                                 0, 1.0f);
                     k::PaintText(dl, k::Role::Chip, "Mod",
                                  ImVec2(p0.x + 4.0f * scale, p0.y + 0.5f * scale), 14,
-                                 t::U32(t::Rgb(0xaec8ff)));
+                                 t::U32(t::text_primary));
                 }
                 if (hovered && !star_hover && kind == 0) {
                     // Hero bodies show their internal codename ("Holliday" ->
@@ -8862,26 +9011,27 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                 }
             };
-            const float tile_gap = 6;
-            const float tile_height = 102;
+            const float tile_gap = 7;
+            const float tile_height = 143;
             auto grid = [&](int count, auto&& draw_one) {
                 const int rows = (count + 2) / 3;
                 const float content_height =
-                    rows ? rows * (tile_height + tile_gap) - tile_gap : 0;
-                // Three full thumbnail rows (3 * 102 + 2 * 6 = 318) so the last
-                // row is never sliced in half; the drawer still stays inside its
-                // 786 px maximum height.
-                const float view_height = std::min(318.f, std::max(tile_height, content_height));
+                    rows ? rows * (tile_height + 6.0f) - 6.0f : 0;
+                // Kara library.js: two full 143 px rows (292 px) before scrolling.
+                const float view_height = std::min(292.f, std::max(tile_height, content_height));
                 const bool scrolls = content_height > view_height + 0.5f;
-                const float usable_width = k::Avail() - (scrolls ? 14.f : 0.f);
+                const float usable_width = k::Avail() - (scrolls ? 8.f : 0.f);
                 const float tile_width = (usable_width - 2 * tile_gap) / 3;
                 auto box = k::Place(0, view_height);
                 ImGui::SetCursorScreenPos(box.Min);
+                ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4.0f * scale);
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, t::border_default);
                 ImGui::BeginChild("##sandbox-grid", box.GetSize(), ImGuiChildFlags_None,
                                   ImGuiWindowFlags_NoBackground |
                                       (scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
                 const ImVec2 base = ImGui::GetCursorScreenPos();
-                const float row_height = (tile_height + tile_gap) * scale;
+                const float row_height = (tile_height + 6.0f) * scale;
                 const float scroll = ImGui::GetScrollY();
                 const int first = std::max(0, int(scroll / row_height));
                 const int last =
@@ -8901,6 +9051,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     ImGui::Dummy(ImVec2(1, 0));
                 }
                 ImGui::EndChild();
+                ImGui::PopStyleColor(2);
+                ImGui::PopStyleVar();
             };
             if (!measuring)
                 sandbox.favorite_rect = ImVec4();
@@ -8944,34 +9096,35 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             {
                 char placement_detail[64];
                 std::snprintf(placement_detail, sizeof(placement_detail),
-                              "%s \xC2\xB7 Snap %s", sandbox.ground ? "Surface" : "Distance",
-                              sandbox.snap_grid ? "16 u" : "off");
+                              "%s \xC2\xB7 %s", sandbox.ground ? "Surface" : "Distance",
+                              sandbox.snap_grid ? "Snap 16 units" : "Snap off");
                 k::BeginRow(18, 6);
                 disclosure_row("Placement options", &sandbox.placement_open,
                                placement_detail);
                 k::EndRow();
                 if (sandbox.placement_open) {
-                    k::VGap(10);
-                    k::BeginRow(30, 4);
-                    {
-                        const float mode_width = (k::Avail() - 4) / 2;
-                        if (k::Tab("Surface##sandbox-place", sandbox.ground, mode_width))
-                            sandbox.ground = true;
-                        k::ItemTooltip(
-                            "Lands on roofs, stairs, props and streets using live scene depth, "
-                            "falling back to map ground.");
-                        if (k::Tab("Distance##sandbox-place", !sandbox.ground, mode_width))
-                            sandbox.ground = false;
+                    k::VGap(12);
+                    int pmode = sandbox.ground ? 0 : 1;
+                    static const char* const kPlaceLabels[2]{"Surface", "Distance"};
+                    if (k::Segmented("##sandbox-place-mode", &pmode, kPlaceLabels, 2, 0))
+                        sandbox.ground = (pmode == 0);
+                    if (!sandbox.ground) {
+                        k::VGap(10);
+                        float dist_v = float(sandbox.place_distance);
+                        if (f::SliderLine("Distance###sandbox-place-dist", &dist_v, 48.0f, 4000.0f,
+                                          "%.0f u", 64.0f, 0.0f,
+                                          f::Resets(600.0f, f::Map::Log1p)).changed)
+                            sandbox.place_distance = double(dist_v);
                     }
-                    k::EndRow();
                     k::VGap(10);
-                    k::Checkbox("Snap grid (16 u)##sandbox-snap", &sandbox.snap_grid);
+                    k::Checkbox("Snap grid (16 units)##sandbox-snap", &sandbox.snap_grid);
                     k::VGap(10);
                     k::Checkbox("Snap angle (15\xC2\xB0)##sandbox-snap", &sandbox.snap_angle);
                 }
             }
             }
         } else if (sandbox.page == 2) {
+            f::Greyed dim(!live, !visual_live);
             const float scale = k::Scale();
             const unsigned selected_index = sandbox.selected;
             // With move keys the inspector shows (and edits from) where the
@@ -8986,155 +9139,226 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             char count_detail[32];
             std::snprintf(count_detail, sizeof(count_detail), "%u / %u", scene_count,
                           unsigned(ss::kMaxItems));
-            // Kara's header row with the Clear control inline: one compact row
-            // with the count, no orphaned button block below it. `k::HUG` sizes
-            // the button to its label, so "Confirm clear" never cramps.
+            // Kara Scene objects header: Title + (i) | 4/64 + '+' menu + '...' menu (scene.js).
             {
-                // Two-click confirmation: the first press only relabels the
-                // button, the second clears every row as one Undo step.
-                if (sandbox.clear_confirm && now > sandbox.clear_confirm_until)
-                    sandbox.clear_confirm = false;
-                if (!scene_count)
-                    sandbox.clear_confirm = false;
-                const char* clear_label = sandbox.clear_confirm ? "Confirm clear##sandbox-clear"
-                                                                : "Clear##sandbox-clear";
-                const float detail_width = std::ceil(k::TextWidth(count_detail));
-                const float clear_width =
-                    std::ceil(k::TextWidth(sandbox.clear_confirm ? "Confirm clear" : "Clear")) +
-                    26;
-                const float save_width = std::ceil(k::TextWidth("Save")) + 26;
-                k::BeginRow(30, 8);
+                char compact_count[24];
+                std::snprintf(compact_count, sizeof(compact_count), "%u/%u", scene_count,
+                              unsigned(ss::kMaxItems));
+                const float cnt_w = std::ceil(k::TextWidth(compact_count));
+                const float btn_w = 28.0f;
+                k::BeginRow(28, 6);
                 k::Text("Scene objects", t::text_primary, k::Role::Title, 18);
                 k::InfoIcon("Saved with the shot. Lights and props stay out of Players matte "
                             "by default.");
-                k::Spring(save_width + 8 + clear_width + 8 + detail_width);
-                k::Text(count_detail, t::text_dim, k::Role::Body, 18, detail_width);
-                // Scenes and shots are one .json file: this is the same Save as
-                // the desktop's File > Save and Ctrl+S.
-                if (k::Button("Save##sandbox-save", k::HUG, k::Btn::Secondary,
-                              s.busy || s.playing))
-                    d.send(EditorAction::SaveShot, 0);
+                k::Spring(cnt_w + 6.0f + btn_w + 4.0f + btn_w);
+                k::Text(compact_count, t::text_dim, k::Role::Body, 18, cnt_w);
+                if (k::Button("+##sandbox-add-menu", btn_w, k::Btn::Secondary,
+                              !scene_published || scene_count >= ss::kMaxItems || !live))
+                    ImGui::OpenPopup("##sandbox-add-popup");
                 sandbox.header_rects[0] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                                  ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-                k::ItemTooltip("Save cameras, placed props, characters, lights, rig poses, Anim "
-                               "timeline, weather and DOF to one .json file (Ctrl+S).");
-                if (k::Button(clear_label, k::HUG, k::Btn::Secondary, scene_count == 0)) {
-                    if (sandbox.clear_confirm) {
-                        if (d.send(EditorAction::SceneSandboxClearAll, 0))
-                            clear_sandbox_override();
-                        sandbox.clear_confirm = false;
-                    } else {
-                        sandbox.clear_confirm = true;
-                        sandbox.clear_confirm_until = now + 3.0;
-                    }
-                }
+                k::ItemTooltip("Add prop, character, light, plume or fog volume.");
+                k::HGap(-2);
+                if (k::Button("...##sandbox-more-menu", btn_w, k::Btn::Quiet))
+                    ImGui::OpenPopup("##sandbox-more-popup");
                 sandbox.header_rects[1] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                                  ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-                k::ItemTooltip(
-                    "Removes every placed light and prop as one Undo step. The second click "
-                    "confirms.");
+                k::ItemTooltip("Save scene or clear all objects.");
                 k::EndRow();
-                // The shadow-map budget, once a light is placed.
+
+                // '+' Add popup menu.
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6 * scale, 6 * scale));
+                ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6 * scale);
+                ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_surface);
+                ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+                if (ImGui::BeginPopup("##sandbox-add-popup")) {
+                    const unsigned plumes = scene_plume_count(scene, scene_count);
+                    const unsigned fogs = scene_fog_volume_count(scene, scene_count);
+                    if (ImGui::MenuItem("Add prop (Library)")) {
+                        sandbox.source = 0;
+                        rail_selected_ = kRailTabLibrary;
+                    }
+                    if (ImGui::MenuItem("Add character (Library)")) {
+                        sandbox.source = 2;
+                        rail_selected_ = kRailTabLibrary;
+                    }
+                    if (ImGui::MenuItem("Add light (Library)")) {
+                        sandbox.source = 1;
+                        rail_selected_ = kRailTabLibrary;
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Add Plume", nullptr, false,
+                                        plumes < ss::kMaxPlumes && scene_count < ss::kMaxItems) &&
+                        !measuring) {
+                        scene_send_place(d, sandbox, s,
+                                         ImVec2(ImGui::GetIO().DisplaySize.x * .5f,
+                                                ImGui::GetIO().DisplaySize.y * .5f),
+                                         1, ss::kPlacePlume);
+                    }
+                    if (ImGui::MenuItem("Add Fog volume", nullptr, false,
+                                        fogs < ss::kMaxFogVolumes && scene_count < ss::kMaxItems) &&
+                        !measuring) {
+                        scene_send_place(d, sandbox, s,
+                                         ImVec2(ImGui::GetIO().DisplaySize.x * .5f,
+                                                ImGui::GetIO().DisplaySize.y * .5f),
+                                         1, ss::kPlaceFogVolume);
+                    }
+                    ImGui::EndPopup();
+                }
+                if (ImGui::BeginPopup("##sandbox-more-popup")) {
+                    if (ImGui::MenuItem("Save scene", "Ctrl+S", false, !s.busy && !s.playing))
+                        d.send(EditorAction::SaveShot, 0);
+                    ImGui::PushStyleColor(ImGuiCol_Text, t::danger);
+                    if (ImGui::MenuItem("Clear all...", nullptr, false, scene_count > 0)) {
+                        if (d.send(EditorAction::SceneSandboxClearAll, 0))
+                            clear_sandbox_override();
+                    }
+                    ImGui::PopStyleColor();
+                    ImGui::EndPopup();
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::PopStyleVar(2);
+
                 if (scene_published && scene_count) {
                     const ss::ShadowBudget budget =
                         ss::scene_shadow_budget(scene.items.data(), scene_count);
                     if (budget.lights) {
-                        k::VGap(4);
+                        k::VGap(6);
                         shadow_budget_line(scene, scene_count, sandbox.shadow_rects[0]);
                     } else
                         sandbox.shadow_rects[0] = ImVec4();
                 } else
                     sandbox.shadow_rects[0] = ImVec4();
             }
-            k::VGap(10);
-            // Add a volumetric plume or localized fog volume at the view centre.
-            {
-                const unsigned plumes = scene_plume_count(scene, scene_count);
-                const unsigned fogs = scene_fog_volume_count(scene, scene_count);
-                const bool plume_full = plumes >= ss::kMaxPlumes || scene_count >= ss::kMaxItems;
-                const bool fog_full = fogs >= ss::kMaxFogVolumes || scene_count >= ss::kMaxItems;
-                char atmos_detail[36]{};
-                if (plumes && fogs)
-                    std::snprintf(atmos_detail, sizeof(atmos_detail), "%uP \xC2\xB7 %uF", plumes,
-                                  fogs);
-                else if (plumes)
-                    std::snprintf(atmos_detail, sizeof(atmos_detail), "%u / %u", plumes,
-                                  unsigned(ss::kMaxPlumes));
-                else if (fogs)
-                    std::snprintf(atmos_detail, sizeof(atmos_detail), "%u / %u", fogs,
-                                  unsigned(ss::kMaxFogVolumes));
-                const float detail_width =
-                    atmos_detail[0] ? std::ceil(k::TextWidth(atmos_detail, k::Role::Small)) : 0.0f;
-                k::BeginRow(30, 6);
-                if (k::Button("+ Plume##sandbox-add-plume", k::HUG, k::Btn::Secondary,
-                              !scene_published || plume_full || !live) &&
-                    !measuring)
-                    scene_send_place(d, sandbox, s,
-                                     ImVec2(ImGui::GetIO().DisplaySize.x * .5f,
-                                            ImGui::GetIO().DisplaySize.y * .5f),
-                                     1, ss::kPlacePlume);
-                k::ItemTooltip(plume_full
-                                   ? "The scene holds its 16 plumes (or 64 objects): delete one "
-                                     "to add another."
-                                   : "Adds a volumetric plume of smoke, steam or mist at the "
-                                     "view centre. It draws with the weather off too.");
-                if (k::Button("+ Fog##sandbox-add-fog", k::HUG, k::Btn::Secondary,
-                              !scene_published || fog_full || !live) &&
-                    !measuring)
-                    scene_send_place(d, sandbox, s,
-                                     ImVec2(ImGui::GetIO().DisplaySize.x * .5f,
-                                            ImGui::GetIO().DisplaySize.y * .5f),
-                                     1, ss::kPlaceFogVolume);
-                k::ItemTooltip(fog_full
-                                   ? "The scene holds its 16 fog volumes (or 64 objects): delete "
-                                     "one to add another."
-                                   : "Adds a localized SDF fog volume (box or sphere) at the "
-                                     "view centre.");
-                if (atmos_detail[0]) {
-                    k::Spring(detail_width);
-                    k::Text(atmos_detail, t::text_dim, k::Role::Small, 30, detail_width);
-                    k::ItemTooltip("Volumetric plumes and localized fog volumes in the scene "
-                                   "(16 each at most).");
-                }
-                k::EndRow();
-                k::VGap(10);
-            }
+            k::VGap(12);
             if (!scene_published) {
                 k::Notice("Waiting for the Scene sandbox...", t::text_muted);
             } else if (!scene_count) {
                 k::Notice("Drag a prop or light into the scene to place it.", t::text_muted);
             } else {
-                const float content_list_height = float(scene_count) * 34.f - 4.f;
-                const float list_height = std::min(166.f, content_list_height);
+                // Kara dk-well (#0E0E0E + 1 px #29292D, radius 4, max 187 px = 5.5 rows of 34 px).
+                const float content_list_height = float(scene_count) * 34.f;
+                const float list_height = std::min(187.f, content_list_height);
                 const bool list_scrolls = content_list_height > list_height + 0.5f;
-                const float column_width = k::Avail() - (list_scrolls ? 14.f : 0.f);
-                auto list = k::Place(0, list_height);
-                ImGui::SetCursorScreenPos(list.Min);
-                ImGui::BeginChild("##sandbox-objects", list.GetSize(), ImGuiChildFlags_None,
+                const float column_width = k::Avail() - (list_scrolls ? 8.f : 2.f);
+                auto well = k::Place(0, list_height + 2.0f);
+                auto* wdl = ImGui::GetWindowDrawList();
+                wdl->AddRectFilled(well.Min, well.Max, t::U32(t::bg_field), 4.0f * scale);
+                wdl->AddRect(well.Min, well.Max, t::U32(t::border_default), 4.0f * scale, 0,
+                             std::max(1.0f, scale));
+                ImGui::SetCursorScreenPos(ImVec2(well.Min.x + scale, well.Min.y + scale));
+                ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4.0f * scale);
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, t::border_default);
+                ImGui::BeginChild("##sandbox-objects",
+                                  ImVec2(well.GetWidth() - 2.0f * scale, list_height * scale),
+                                  ImGuiChildFlags_None,
                                   ImGuiWindowFlags_NoBackground |
                                       (list_scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
-                // Do not call k::BeginRegion inside an active drawer region:
-                // rail_kit holds a single region state, so nesting it would
-                // wipe the drawer's column stack and used_height measurement.
                 const ImVec2 list_base = ImGui::GetCursorScreenPos();
                 for (unsigned index = 0; index < scene_count; ++index) {
                     const SceneSandboxItem& placed = scene.items[index];
                     const float y_off = float(index) * 34.f * scale;
                     const ImRect row(ImVec2(list_base.x, list_base.y + y_off),
                                      ImVec2(list_base.x + column_width * scale,
-                                            list_base.y + y_off + 30.f * scale));
+                                            list_base.y + y_off + 34.f * scale));
                     ImGui::PushID(int(index));
+                    const bool selected = index == selected_index;
+                    const bool row_mouse = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                                           ImGui::IsMouseHoveringRect(row.Min, row.Max);
+                    const bool show_acts = selected || row_mouse;
+
+                    auto* dl = ImGui::GetWindowDrawList();
+                    if (selected)
+                        dl->AddRectFilled(row.Min, row.Max, t::U32(t::list_selected));
+                    else if (row_mouse)
+                        dl->AddRectFilled(row.Min, row.Max, t::U32(t::list_hover));
+                    if (index + 1 < scene_count)
+                        dl->AddLine(ImVec2(row.Min.x, row.Max.y - scale),
+                                    ImVec2(row.Max.x, row.Max.y - scale),
+                                    t::U32(t::border_default), scale);
+
+                    // Hover/selected inline action buttons (Focus, Duplicate, Delete) on the right.
+                    float right_px = row.Max.x - 6.0f * scale;
+                    bool act_clicked = false;
+                    if (show_acts && !measuring) {
+                        const float ab = 22.0f * scale;
+                        const ImRect r_del(ImVec2(right_px - ab, row.Min.y + 6 * scale),
+                                           ImVec2(right_px, row.Max.y - 6 * scale));
+                        right_px -= ab + 2 * scale;
+                        const ImRect r_dup(ImVec2(right_px - ab, row.Min.y + 6 * scale),
+                                           ImVec2(right_px, row.Max.y - 6 * scale));
+                        right_px -= ab + 2 * scale;
+                        const ImRect r_foc(ImVec2(right_px - ab, row.Min.y + 6 * scale),
+                                           ImVec2(right_px, row.Max.y - 6 * scale));
+                        right_px -= ab + 4 * scale;
+
+                        auto mini_btn = [&](const char* bid, const ImRect& br, const char* tip,
+                                            bool danger, auto&& paint_glyph) {
+                            const ImGuiID gid = ImGui::GetID(bid);
+                            ImGui::ItemAdd(br, gid);
+                            bool h = false, hl = false;
+                            const bool c = ImGui::ButtonBehavior(br, gid, &h, &hl);
+                            if (h) {
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                                k::ShowTooltip(tip);
+                            }
+                            const ImU32 ic =
+                                t::U32(danger ? (h ? t::danger : t::text_muted)
+                                              : (h ? t::text_primary : t::text_muted));
+                            paint_glyph(ImVec2((br.Min.x + br.Max.x) * .5f,
+                                               (br.Min.y + br.Max.y) * .5f),
+                                        ic);
+                            return c;
+                        };
+                        if (mini_btn("##row-foc", r_foc, "Focus camera", false, [&](ImVec2 cc, ImU32 ic) {
+                                dl->AddCircle(cc, 4.5f * scale, ic, 16, 1.2f * scale);
+                                dl->AddCircleFilled(cc, 1.5f * scale, ic, 8);
+                            })) {
+                            d.send(EditorAction::SceneSandboxFocusCamera, index);
+                            act_clicked = true;
+                        }
+                        if (mini_btn("##row-dup", r_dup, "Duplicate", false, [&](ImVec2 cc, ImU32 ic) {
+                                dl->AddRect(ImVec2(cc.x - 4 * scale, cc.y - 2 * scale),
+                                            ImVec2(cc.x + 2 * scale, cc.y + 4 * scale), ic, 1 * scale,
+                                            0, 1.2f * scale);
+                                dl->AddRect(ImVec2(cc.x - 1.5f * scale, cc.y - 4.5f * scale),
+                                            ImVec2(cc.x + 4.5f * scale, cc.y + 1.5f * scale), ic,
+                                            1 * scale, 0, 1.2f * scale);
+                            })) {
+                            d.send(EditorAction::SceneSandboxDuplicate, index);
+                            act_clicked = true;
+                        }
+                        if (mini_btn("##row-del", r_del, "Delete", true, [&](ImVec2 cc, ImU32 ic) {
+                                dl->AddLine(ImVec2(cc.x - 3.5f * scale, cc.y - 3.5f * scale),
+                                            ImVec2(cc.x + 3.5f * scale, cc.y + 3.5f * scale), ic,
+                                            1.3f * scale);
+                                dl->AddLine(ImVec2(cc.x + 3.5f * scale, cc.y - 3.5f * scale),
+                                            ImVec2(cc.x - 3.5f * scale, cc.y + 3.5f * scale), ic,
+                                            1.3f * scale);
+                            })) {
+                            if (d.send(EditorAction::SceneSandboxDelete, index)) {
+                                clear_sandbox_override();
+                                if (selected) {
+                                    sandbox.selected = ~0u;
+                                    sandbox.select_pending = true;
+                                    sandbox.select_pending_seq = scene.sequence;
+                                    sandbox.select_pending_until = now + 1;
+                                }
+                            }
+                            act_clicked = true;
+                        }
+                    }
+
+                    const ImRect body_hit(row.Min, ImVec2(right_px, row.Max.y));
                     const ImGuiID row_id = ImGui::GetID("##sandbox-object");
-                    ImGui::SetNextItemAllowOverlap();
-                    ImGui::ItemAdd(row, row_id);
+                    ImGui::ItemAdd(body_hit, row_id);
                     bool hovered = false, held = false;
-                    const bool pressed = !measuring &&
-                                         ImGui::ButtonBehavior(row, row_id, &hovered, &held,
+                    const bool pressed = !measuring && !act_clicked &&
+                                         ImGui::ButtonBehavior(body_hit, row_id, &hovered, &held,
                                                                ImGuiButtonFlags_PressedOnClickRelease |
                                                                    ImGuiButtonFlags_PressedOnDoubleClick);
-                    // Eye toggle: the row's leading visibility dot. Clicking it
-                    // toggles visible without changing the selection.
-                    const ImVec2 eye_centre(row.Min.x + 18 * scale,
+                    const ImVec2 eye_centre(row.Min.x + 16 * scale,
                                             (row.Min.y + row.Max.y) * .5f);
                     const float eye_dx = ImGui::GetIO().MousePos.x - eye_centre.x;
                     const float eye_dy = ImGui::GetIO().MousePos.y - eye_centre.y;
@@ -9158,22 +9382,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             sandbox.select_pending = true;
                             sandbox.select_pending_seq = 0;
                             sandbox.select_pending_until = now + 1;
+                            if (placed.rig())
+                                d.rig_last_char_uid = placed.uid;
                             d.send(EditorAction::SceneSandboxSelect, index);
                         }
                     }
-                    auto* dl = ImGui::GetWindowDrawList();
-                    const bool selected = index == selected_index;
-                    const ImVec4 fill = selected
-                                            ? t::button_default
-                                            : hovered ? t::Mix(t::bg_field, t::button_hover, .55f)
-                                                      : t::bg_field;
-                    dl->AddRectFilled(row.Min, row.Max, t::U32(fill), 4 * scale);
-                    // Flat dot toggle: filled when visible, an outline with a
-                    // slash when hidden; the eye itself never takes the row's fill.
                     const bool visible_now = shown_placed.visible();
                     dl->AddCircle(eye_centre, 6 * scale,
-                                  t::U32(eye_hover ? t::text_primary : t::text_dim), 16,
-                                  (eye_hover ? 1.3f : 1.0f) * scale);
+                                  t::U32(eye_hover ? t::text_primary : t::icon_disabled), 16,
+                                  1.0f * scale);
                     if (visible_now)
                         dl->AddCircleFilled(eye_centre, 3 * scale,
                                             t::U32(eye_hover ? t::text_primary : t::text_muted),
@@ -9186,32 +9403,35 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     const char* type = placed.is_light       ? sc::light_label(placed.light_type)
                                        : placed.plume()      ? "Plume"
                                        : placed.fog_volume() ? "Fog"
+                                       : placed.rig()        ? "Character"
                                                              : "Prop";
                     const float type_width = std::ceil(k::TextWidth(type, k::Role::Small));
-                    // A plume or fog volume's badge: a dot in its tint before the type label.
-                    if (tinted_vol)
-                        dl->AddCircleFilled(
-                            ImVec2(row.Max.x - (type_width + 21) * scale, row.Min.y + 15 * scale),
-                            3.5f * scale,
-                            t::U32(ImVec4(std::clamp(shown_placed.color[0], 0.0f, 1.0f),
-                                          std::clamp(shown_placed.color[1], 0.0f, 1.0f),
-                                          std::clamp(shown_placed.color[2], 0.0f, 1.0f), 1)),
-                            12);
+                    const float avail_name_w = (right_px - (row.Min.x + 30 * scale)) / scale -
+                                               (show_acts ? 4.0f : type_width + 16.0f);
                     const std::string name =
                         sandbox_fit(placed.name[0] ? placed.name
                                                    : (placed.is_light       ? "Light"
                                                       : placed.plume()      ? "Plume"
                                                       : placed.fog_volume() ? "Fog volume"
                                                                             : "Prop"),
-                                    column_width - type_width - (tinted_vol ? 70 : 58),
-                                    k::Role::BodyMedium);
+                                    std::max(24.0f, avail_name_w), k::Role::BodyMedium);
                     k::PaintText(dl, k::Role::BodyMedium, name.c_str(),
-                                 ImVec2(row.Min.x + 34 * scale, row.Min.y + 6 * scale), 16,
+                                 ImVec2(row.Min.x + 30 * scale, row.Min.y + 9 * scale), 16,
                                  t::U32(selected ? t::text_primary : t::text_muted));
-                    k::PaintText(dl, k::Role::Small, type,
-                                 ImVec2(row.Max.x - (type_width + 12) * scale,
-                                        row.Min.y + 8 * scale),
-                                 14, t::U32(t::text_dim));
+                    if (!show_acts) {
+                        if (tinted_vol)
+                            dl->AddCircleFilled(
+                                ImVec2(row.Max.x - (type_width + 20) * scale, row.Min.y + 17 * scale),
+                                3.5f * scale,
+                                t::U32(ImVec4(std::clamp(shown_placed.color[0], 0.0f, 1.0f),
+                                              std::clamp(shown_placed.color[1], 0.0f, 1.0f),
+                                              std::clamp(shown_placed.color[2], 0.0f, 1.0f), 1)),
+                                12);
+                        k::PaintText(dl, k::Role::Small, type,
+                                     ImVec2(row.Max.x - (type_width + 10) * scale,
+                                            row.Min.y + 10 * scale),
+                                     14, t::U32(t::text_dim));
+                    }
                     ImGui::PopID();
                 }
                 if (list_scrolls) {
@@ -9219,6 +9439,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     ImGui::Dummy(ImVec2(1, 0));
                 }
                 ImGui::EndChild();
+                ImGui::PopStyleColor(2);
+                ImGui::PopStyleVar();
             }
             split();
             } // !studio_inspector_only_
@@ -9364,46 +9586,29 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 : item->fog_volume() ? "Fog volume"
                                                      : "Prop",
                                 k::Avail() - 80, k::Role::Title);
-                // The Studio inspector card's header carries the name and kind.
                 if (!studio_hide_titles_) {
                     k::SectionTitle(inspector_title.c_str(),
                                     item->is_light || item->plume() || item->fog_volume()
                                         ? "Drawn by Dolly and saved with the shot."
-                                        : "Places the stock model in the scene.",
-                                    kind_detail);
+                                        : "Places the stock model in the scene.");
                     k::VGap(15);
                 }
-                k::BeginRow(30, 4);
                 {
-                    constexpr const char* tools[]{"Move##sandbox-tool",
-                                                  "Rotate##sandbox-tool",
-                                                  "Scale##sandbox-tool"};
-                    constexpr float delete_width = 72;
-                    const float tab_width =
-                        (k::Avail() - 3 * 4 - delete_width) / 3;
-                    for (int tool = 0; tool < 3; ++tool)
-                        if (k::Tab(tools[tool], sandbox.tool == tool, tab_width))
-                            sandbox.tool = tool;
-                    if (k::Button("Delete##sandbox-delete", delete_width) &&
-                        d.send(EditorAction::SceneSandboxDelete, selected_index)) {
-                        // The row is gone: drop the held engine pose immediately.
-                        clear_sandbox_override();
-                        sandbox.selected = ~0u;
-                        sandbox.select_pending = true;
-                        sandbox.select_pending_seq = scene.sequence;
-                        sandbox.select_pending_until = now + 1;
-                    }
+                    static const char* const kToolLabels[3]{"Move", "Rotate", "Scale"};
+                    int tool_i = std::clamp(sandbox.tool, 0, 2);
+                    if (k::Segmented("##sandbox-tool", &tool_i, kToolLabels, 3, 0))
+                        sandbox.tool = tool_i;
                 }
-                k::EndRow();
                 k::VGap(10);
-                k::BeginRow(30, 10);
+                // Kara Dec 18 (scene.js:11-12): [Aim from camera (Primary fill)] [Drop to ground (Secondary hug)].
+                k::BeginRow(34, 8);
                 {
                     const auto aim_poses = editor_scene_rig_snapshot();
                     const rig::Pose* aim_pose =
                         aim_poses ? aim_poses->find(item->uid) : nullptr;
                     const bool aim_held = aim_pose && aim_pose->attach.active();
-                    const float action_width = (k::Avail() - 2 * 10) / 3;
-                    if (k::Button("Aim from camera##sandbox-aim", action_width, k::Btn::Primary,
+                    const float drop_w = std::ceil(k::TextWidth("Drop to ground")) + 26.0f;
+                    if (k::Button("Aim from camera##sandbox-aim", -(drop_w + 8.0f), k::Btn::Primary,
                                   aim_held)) {
                         if (d.send(EditorAction::SceneSandboxAimFromCamera, selected_index,
                                    &s.pose))
@@ -9419,19 +9624,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                            "light shines where you are looking."
                                          : "Moves the prop to the camera and keeps the current "
                                            "view angles, so it frames exactly what you see.");
-                    if (k::Button("Duplicate##sandbox-duplicate", action_width, k::Btn::Secondary,
-                                  selected_index >= scene_count))
-                        d.send(EditorAction::SceneSandboxDuplicate, selected_index);
-                    k::ItemTooltip(
-                        "Clones the selected object beside it and selects the new copy.");
-                    {
-                        const KeepEnabled focus_live;
-                        if (k::Button("Focus##sandbox-focus", action_width, k::Btn::Secondary,
-                                      selected_index >= scene_count))
-                            d.send(EditorAction::SceneSandboxFocusCamera, selected_index);
-                    }
-                    k::ItemTooltip(
-                        "Moves only the paused camera to a framed view of the selected object.");
+                    if (k::Button("Drop to ground##sandbox-drop-ground-top", drop_w,
+                                  k::Btn::Secondary, aim_held) &&
+                        !measuring)
+                        sandbox.drop_to_surface_req = true;
+                    k::ItemTooltip("Land on the floor or surface right below it (End or Shift+D).");
                 }
                 k::EndRow();
                 if (item->is_light) {
@@ -9440,7 +9637,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     const bool piloting = sandbox.pilot_light_uid == item->uid;
                     if (k::Button(piloting ? "Exit pilot light##sandbox-pilot"
                                            : "Pilot light##sandbox-pilot",
-                                  k::Avail(), piloting ? k::Btn::Primary : k::Btn::Secondary,
+                                  k::Avail(), k::Btn::Secondary,
                                   eff_attach_cam || s.playing) &&
                         !measuring) {
                         if (piloting) {
@@ -9511,10 +9708,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         }
                         return false;
                     };
-                    k::BeginRow(30, 6);
+                    k::BeginRow(34, 6);
                     k::Label("Colour", 76);
                     {
-                        const ImRect swatch = k::Place(78, 30);
+                        const ImRect swatch = k::Place(96, 34);
                         ImGui::SetCursorScreenPos(swatch.Min);
                         const ImGuiID swatch_id = ImGui::GetID("##sandbox-color-swatch");
                         ImGui::ItemAdd(swatch, swatch_id);
@@ -9527,29 +9724,29 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             float(std::clamp(sandbox.color[0], 0.0, 1.0)),
                             float(std::clamp(sandbox.color[1], 0.0, 1.0)),
                             float(std::clamp(sandbox.color[2], 0.0, 1.0)), 1);
-                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(fill), 4 * scale);
+                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(t::bg_field), 6 * scale);
                         dl->AddRect(ImVec2(swatch.Min.x + .5f * scale,
                                            swatch.Min.y + .5f * scale),
                                     ImVec2(swatch.Max.x - .5f * scale,
                                            swatch.Max.y - .5f * scale),
-                                    t::U32(swatch_hovered ? t::accent_default : t::border_default),
-                                    4 * scale, 0, scale);
+                                    t::U32(swatch_hovered ? t::text_muted : t::border_default),
+                                    6 * scale, 0, scale);
+                        const ImVec2 chip0(swatch.Min.x + 8 * scale, swatch.Min.y + 9 * scale);
+                        const ImVec2 chip1(chip0.x + 16 * scale, chip0.y + 16 * scale);
+                        dl->AddRectFilled(chip0, chip1, t::U32(fill), 3 * scale);
+                        dl->AddRect(chip0, chip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0, scale);
                         char hex[16];
-                        std::snprintf(hex, sizeof(hex), "#%02X%02X%02X",
+                        std::snprintf(hex, sizeof(hex), "%02X%02X%02X",
                                       int(std::lround(std::clamp(sandbox.color[0], 0.0, 1.0) *
                                                       255.0)),
                                       int(std::lround(std::clamp(sandbox.color[1], 0.0, 1.0) *
                                                       255.0)),
                                       int(std::lround(std::clamp(sandbox.color[2], 0.0, 1.0) *
                                                       255.0)));
-                        // The hex reads on both light and dark swatches.
-                        const float luminance =
-                            float(.2126 * fill.x + .7152 * fill.y + .0722 * fill.z);
                         k::PaintText(dl, k::Role::Small, hex,
-                                     ImVec2(swatch.Min.x + 9 * scale,
-                                            swatch.Min.y + 7 * scale),
-                                     16,
-                                     t::U32(luminance > .55f ? t::bg_window : t::text_primary));
+                                     ImVec2(swatch.Min.x + 30 * scale,
+                                            swatch.Min.y + 9 * scale),
+                                     16, t::U32(t::text_primary));
                         if (swatch_pressed)
                             ImGui::OpenPopup("##sandbox-color-popup");
                         if (swatch_hovered)
@@ -9576,7 +9773,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                             ImVec2(6 * scale, 6 * scale));
                         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * scale);
                         ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
-                        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+                        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_field_soft);
                         ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
                         const bool popup_open =
                             ImGui::BeginPopup("##sandbox-color-popup");
@@ -9688,7 +9885,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         dl->AddCircleFilled(centre, (hovered ? 5.5f : 4.5f) * scale,
                                             t::U32(dot), 16);
                         dl->AddCircle(centre, 7.5f * scale,
-                                      t::U32(current ? t::accent_default : t::border_default),
+                                      t::U32(current ? t::text_primary : t::border_default),
                                       16, (current ? 1.4f : 1.0f) * scale);
                         if (hovered)
                             k::ShowTooltip(temperature_names[preset]);
@@ -9794,7 +9991,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                       "Parallel \xC2\xB7 Shadows %s",
                                       item->cast_shadows() ? "on" : "off");
                     k::BeginRow(18, 6);
-                    disclosure_row("Beam & shadows", &sandbox.beam_open, beam_detail, true);
+                    disclosure_row("Beam and shadows", &sandbox.beam_open, beam_detail, true);
                     key_diamond(d, "##sandbox-key-light", move_key_state(item->uid),
                                 EditorAction::SceneAnimMoveKey, selected_index,
                                 sandbox.key_rects[1]);
@@ -10024,7 +10221,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                   item->include_in_players() ? "Players + World" : "World only");
                     k::VGap(10);
                     k::BeginRow(18, 6);
-                    disclosure_row("Transform & layers", &sandbox.transform_open,
+                    disclosure_row("Transform and layers", &sandbox.transform_open,
                                    layers_detail, true);
                     key_diamond(d, "##sandbox-key-transform", move_key_state(item->uid),
                                 EditorAction::SceneAnimMoveKey, selected_index,
@@ -10097,27 +10294,78 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     // Colour: the swatch and its R / G / B sliders, keyed by
                     // the plume's Anim diamond with its density, radius,
                     // cone and jet speed.
-                    k::BeginRow(30, 6);
+                    k::BeginRow(34, 6);
                     k::Label("Colour", 76);
                     {
-                        const ImRect swatch = k::Place(78, 30);
+                        const ImRect swatch = k::Place(96, 34);
+                        ImGui::SetCursorScreenPos(swatch.Min);
+                        const ImGuiID sid = ImGui::GetID("##sandbox-plume-swatch");
+                        ImGui::ItemAdd(swatch, sid);
+                        bool shov = false, sheld = false;
+                        const bool spress =
+                            !measuring && ImGui::ButtonBehavior(swatch, sid, &shov, &sheld);
                         auto* dl = ImGui::GetWindowDrawList();
                         const ImVec4 fill(float(std::clamp(sandbox.color[0], 0.0, 1.0)),
                                           float(std::clamp(sandbox.color[1], 0.0, 1.0)),
                                           float(std::clamp(sandbox.color[2], 0.0, 1.0)), 1);
-                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(fill), 4 * scale);
+                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(t::bg_field), 6 * scale);
                         dl->AddRect(ImVec2(swatch.Min.x + .5f * scale, swatch.Min.y + .5f * scale),
                                     ImVec2(swatch.Max.x - .5f * scale, swatch.Max.y - .5f * scale),
-                                    t::U32(t::border_default), 4 * scale, 0, scale);
+                                    t::U32(shov ? t::text_muted : t::border_default), 6 * scale, 0,
+                                    scale);
+                        const ImVec2 chip0(swatch.Min.x + 8 * scale, swatch.Min.y + 9 * scale);
+                        const ImVec2 chip1(chip0.x + 16 * scale, chip0.y + 16 * scale);
+                        dl->AddRectFilled(chip0, chip1, t::U32(fill), 3 * scale);
+                        dl->AddRect(chip0, chip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0, scale);
                         char hex[16];
                         std::snprintf(
-                            hex, sizeof(hex), "#%02X%02X%02X", int(std::lround(fill.x * 255.0f)),
+                            hex, sizeof(hex), "%02X%02X%02X", int(std::lround(fill.x * 255.0f)),
                             int(std::lround(fill.y * 255.0f)), int(std::lround(fill.z * 255.0f)));
-                        const float luminance =
-                            float(.2126 * fill.x + .7152 * fill.y + .0722 * fill.z);
                         k::PaintText(dl, k::Role::Small, hex,
-                                     ImVec2(swatch.Min.x + 9 * scale, swatch.Min.y + 7 * scale), 16,
-                                     t::U32(luminance > .55f ? t::bg_window : t::text_primary));
+                                     ImVec2(swatch.Min.x + 30 * scale, swatch.Min.y + 9 * scale),
+                                     16, t::U32(t::text_primary));
+                        if (spress)
+                            ImGui::OpenPopup("##sandbox-plume-color-popup");
+                        if (shov) {
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                            k::ShowTooltip("Pick a plume colour");
+                        }
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                                            ImVec2(10 * scale, 10 * scale));
+                        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
+                        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_field_soft);
+                        ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+                        if (ImGui::BeginPopup("##sandbox-plume-color-popup")) {
+                            sandbox.color_editing = true;
+                            float rgb[3] = {float(sandbox.color[0]), float(sandbox.color[1]),
+                                            float(sandbox.color[2])};
+                            ImGui::SetNextItemWidth(220 * scale);
+                            if (ImGui::ColorPicker3("##plume-hsv", rgb,
+                                                    ImGuiColorEditFlags_NoSidePreview |
+                                                        ImGuiColorEditFlags_NoSmallPreview |
+                                                        ImGuiColorEditFlags_NoLabel |
+                                                        ImGuiColorEditFlags_NoOptions |
+                                                        ImGuiColorEditFlags_PickerHueBar |
+                                                        ImGuiColorEditFlags_DisplayHex)) {
+                                for (int c = 0; c < 3; ++c)
+                                    sandbox.color[c] = rgb[c];
+                                sandbox.color_dirty = true;
+                            }
+                            if (!measuring && sandbox.color_dirty &&
+                                (now >= sandbox.color_commit_at ||
+                                 ImGui::IsItemDeactivatedAfterEdit() || !ImGui::IsMouseDown(0))) {
+                                CameraPose p{};
+                                for (int c = 0; c < 3; ++c)
+                                    p[c] = std::clamp(sandbox.color[c], 0.0, 1.0);
+                                if (d.send(EditorAction::SceneSandboxSetColor, selected_index, &p))
+                                    sandbox.color_pending_until = now + 1;
+                                sandbox.color_dirty = false;
+                                sandbox.color_commit_at = now + .08;
+                            }
+                            ImGui::EndPopup();
+                        }
+                        ImGui::PopStyleColor(2);
+                        ImGui::PopStyleVar(2);
                     }
                     k::Spring(18);
                     key_diamond(d, "##sandbox-key-plume", move_key_state(item->uid),
@@ -10233,7 +10481,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                     k::VGap(10);
                     k::BeginRow(18, 6);
-                    disclosure_row("Transform & layers", &sandbox.transform_open,
+                    disclosure_row("Transform and layers", &sandbox.transform_open,
                                    eff_visible ? "Visible" : "Hidden", true);
                     key_diamond(d, "##sandbox-key-transform", move_key_state(item->uid),
                                 EditorAction::SceneAnimMoveKey, selected_index,
@@ -10316,27 +10564,78 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::EndRow();
                     }
                     k::VGap(10);
-                    k::BeginRow(30, 6);
+                    k::BeginRow(34, 6);
                     k::Label("Colour", 76);
                     {
-                        const ImRect swatch = k::Place(78, 30);
+                        const ImRect swatch = k::Place(96, 34);
+                        ImGui::SetCursorScreenPos(swatch.Min);
+                        const ImGuiID sid = ImGui::GetID("##sandbox-fog-swatch");
+                        ImGui::ItemAdd(swatch, sid);
+                        bool shov = false, sheld = false;
+                        const bool spress =
+                            !measuring && ImGui::ButtonBehavior(swatch, sid, &shov, &sheld);
                         auto* dl = ImGui::GetWindowDrawList();
                         const ImVec4 fill(float(std::clamp(sandbox.color[0], 0.0, 1.0)),
                                           float(std::clamp(sandbox.color[1], 0.0, 1.0)),
                                           float(std::clamp(sandbox.color[2], 0.0, 1.0)), 1);
-                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(fill), 4 * scale);
+                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(t::bg_field), 6 * scale);
                         dl->AddRect(ImVec2(swatch.Min.x + .5f * scale, swatch.Min.y + .5f * scale),
                                     ImVec2(swatch.Max.x - .5f * scale, swatch.Max.y - .5f * scale),
-                                    t::U32(t::border_default), 4 * scale, 0, scale);
+                                    t::U32(shov ? t::text_muted : t::border_default), 6 * scale, 0,
+                                    scale);
+                        const ImVec2 chip0(swatch.Min.x + 8 * scale, swatch.Min.y + 9 * scale);
+                        const ImVec2 chip1(chip0.x + 16 * scale, chip0.y + 16 * scale);
+                        dl->AddRectFilled(chip0, chip1, t::U32(fill), 3 * scale);
+                        dl->AddRect(chip0, chip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0, scale);
                         char hex[16];
                         std::snprintf(
-                            hex, sizeof(hex), "#%02X%02X%02X", int(std::lround(fill.x * 255.0f)),
+                            hex, sizeof(hex), "%02X%02X%02X", int(std::lround(fill.x * 255.0f)),
                             int(std::lround(fill.y * 255.0f)), int(std::lround(fill.z * 255.0f)));
-                        const float luminance =
-                            float(.2126 * fill.x + .7152 * fill.y + .0722 * fill.z);
                         k::PaintText(dl, k::Role::Small, hex,
-                                     ImVec2(swatch.Min.x + 9 * scale, swatch.Min.y + 7 * scale), 16,
-                                     t::U32(luminance > .55f ? t::bg_window : t::text_primary));
+                                     ImVec2(swatch.Min.x + 30 * scale, swatch.Min.y + 9 * scale),
+                                     16, t::U32(t::text_primary));
+                        if (spress)
+                            ImGui::OpenPopup("##sandbox-fog-color-popup");
+                        if (shov) {
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                            k::ShowTooltip("Pick a fog volume colour");
+                        }
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                                            ImVec2(10 * scale, 10 * scale));
+                        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
+                        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_field_soft);
+                        ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+                        if (ImGui::BeginPopup("##sandbox-fog-color-popup")) {
+                            sandbox.color_editing = true;
+                            float rgb[3] = {float(sandbox.color[0]), float(sandbox.color[1]),
+                                            float(sandbox.color[2])};
+                            ImGui::SetNextItemWidth(220 * scale);
+                            if (ImGui::ColorPicker3("##fogvol-hsv", rgb,
+                                                    ImGuiColorEditFlags_NoSidePreview |
+                                                        ImGuiColorEditFlags_NoSmallPreview |
+                                                        ImGuiColorEditFlags_NoLabel |
+                                                        ImGuiColorEditFlags_NoOptions |
+                                                        ImGuiColorEditFlags_PickerHueBar |
+                                                        ImGuiColorEditFlags_DisplayHex)) {
+                                for (int c = 0; c < 3; ++c)
+                                    sandbox.color[c] = rgb[c];
+                                sandbox.color_dirty = true;
+                            }
+                            if (!measuring && sandbox.color_dirty &&
+                                (now >= sandbox.color_commit_at ||
+                                 ImGui::IsItemDeactivatedAfterEdit() || !ImGui::IsMouseDown(0))) {
+                                CameraPose p{};
+                                for (int c = 0; c < 3; ++c)
+                                    p[c] = std::clamp(sandbox.color[c], 0.0, 1.0);
+                                if (d.send(EditorAction::SceneSandboxSetColor, selected_index, &p))
+                                    sandbox.color_pending_until = now + 1;
+                                sandbox.color_dirty = false;
+                                sandbox.color_commit_at = now + .08;
+                            }
+                            ImGui::EndPopup();
+                        }
+                        ImGui::PopStyleColor(2);
+                        ImGui::PopStyleVar(2);
                     }
                     k::Spring(18);
                     key_diamond(d, "##sandbox-key-fog", move_key_state(item->uid),
@@ -10459,7 +10758,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                     k::VGap(10);
                     k::BeginRow(18, 6);
-                    disclosure_row("Transform & layers", &sandbox.transform_open,
+                    disclosure_row("Transform and layers", &sandbox.transform_open,
                                    eff_visible ? "Visible" : "Hidden", true);
                     key_diamond(d, "##sandbox-key-transform", move_key_state(item->uid),
                                 EditorAction::SceneAnimMoveKey, selected_index,
@@ -10496,9 +10795,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(4);
                     k::BeginRow(30, 6);
                     k::Field(item->wire_model[0] ? item->wire_model : item->model,
-                             std::max(40.0f, k::Avail() - 72.0f));
+                             std::max(40.0f, k::Avail() - 84.0f));
                     // Swap...: the Library's prop grid picks the new model.
-                    if (k::Button("Swap...##sandbox-swap", 66, k::Btn::Secondary,
+                    if (k::Button("Swap...##sandbox-swap", 78, k::Btn::Secondary,
                                   item->rig() || held || selected_index >= scene_count) &&
                         !measuring) {
                         sandbox.swap_index = selected_index;
@@ -10524,7 +10823,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                   eff_players ? "Players + World" : "World only");
                     k::VGap(10);
                     k::BeginRow(18, 6);
-                    disclosure_row("Transform & layers", &sandbox.transform_open,
+                    disclosure_row("Transform and layers", &sandbox.transform_open,
                                    layers_detail, true);
                     key_diamond(d, "##sandbox-key-transform", move_key_state(item->uid),
                                 EditorAction::SceneAnimMoveKey, selected_index,
@@ -10741,6 +11040,19 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     ImGui::EndPopup();
                                 }
                             }
+                            // Visible remove (trash) button flush right on every constraint row (scene.js:15).
+                            {
+                                const float rm_w = 22.0f;
+                                k::Spring(rm_w);
+                                char rm_id[32];
+                                std::snprintf(rm_id, sizeof(rm_id), "x##con-rm-%u", c->id);
+                                if (k::Button(rm_id, rm_w, k::Btn::Danger) && !measuring) {
+                                    CameraPose p{};
+                                    p[0] = double(kConstraintOpRemove);
+                                    d.send(EditorAction::SceneStageConstraint, double(c->id), &p);
+                                }
+                                k::ItemTooltip("Remove constraint");
+                            }
                             k::EndRow();
                             k::VGap(6);
                             const float cur_inf =
@@ -10801,7 +11113,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 if (keyed_here) {
                                     dl->AddConvexPolyFilled(pts, 4, t::U32(kGold));
                                 } else if (animated) {
-                                    dl->AddConvexPolyFilled(pts, 4, t::U32(t::accent_default));
+                                    dl->AddConvexPolyFilled(pts, 4, t::U32(t::text_muted));
                                 } else {
                                     const ImVec2 inner[4]{
                                         ImVec2(cc.x, cc.y - r + s), ImVec2(cc.x + r - s, cc.y),
@@ -10857,19 +11169,32 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         } else {
                             if (sandbox.constraint_target_idx >= int(tgt_labels.size()))
                                 sandbox.constraint_target_idx = 0;
-                            k::BeginRow(28, 4);
-                            const float kw = std::floor((k::Avail() - 12.0f) * 0.25f);
-                            for (int ki = 0; ki < 4; ++ki) {
-                                char kid[32];
-                                std::snprintf(kid, sizeof(kid), "%s##con-kind-%d", kKindLabels[ki],
-                                              ki);
-                                if (k::Tab(kid, sandbox.constraint_kind == ki, kw) && !measuring)
-                                    sandbox.constraint_kind = ki;
+                            k::VGap(10);
+                            if (!mine.empty()) {
+                                if (k::Button("Bake to Move keys##con-bake", 0,
+                                              k::Btn::Secondary) &&
+                                    !measuring) {
+                                    CameraPose p{};
+                                    p[0] = double(kConstraintOpBake);
+                                    p[1] = 1.0;
+                                    p[2] = 30.0;
+                                    d.send(EditorAction::SceneStageConstraint,
+                                           double(selected_index), &p);
+                                }
+                                k::ItemTooltip(
+                                    "Samples the constrained motion into standard Anim Move keys "
+                                    "and removes the constraints in one Undo step.");
+                                k::VGap(12);
+                                k::Divider();
+                                k::VGap(12);
                             }
+                            k::BeginRow(34, 10);
+                            k::Label("Type", 76);
+                            k::Dropdown("##con-kind", &sandbox.constraint_kind, kKindLabels, 4, 0);
                             k::EndRow();
-                            k::VGap(8);
-                            k::BeginRow(30, 8);
-                            k::Label("Target", 56);
+                            k::VGap(10);
+                            k::BeginRow(34, 10);
+                            k::Label("Target", 76);
                             k::Dropdown("##con-target", &sandbox.constraint_target_idx,
                                         tgt_labels.data(), int(tgt_labels.size()));
                             k::EndRow();
@@ -10879,7 +11204,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 tgt_indices[std::size_t(sandbox.constraint_target_idx)];
                             const std::uint32_t target_uid = scene.items[target_scene_idx].uid;
                             if (target_char) {
-                                k::VGap(6);
+                                k::VGap(10);
                                 static constexpr const char* kConAnchorChoices[7] = {
                                     "Origin", "Pelvis", "Chest", "Head", "Hand L", "Hand R",
                                     "Pick bone...",
@@ -10892,12 +11217,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 else
                                     std::snprintf(anchor_closed, sizeof(anchor_closed), "%s",
                                                   kAnchorLabels[std::clamp(sandbox.constraint_anchor, 0, 5)]);
-                                k::BeginRow(30, 8);
-                                k::Label("Anchor", 56);
+                                k::BeginRow(34, 10);
+                                k::Label("Anchor", 76);
                                 const ImVec2 con_anchor = ImGui::GetCursorScreenPos();
                                 const int picked_a =
                                     f::Combo("##con-anchor", sandbox.constraint_anchor,
-                                             kConAnchorChoices, 7, anchor_closed);
+                                             kConAnchorChoices, 7, anchor_closed, 110.0f);
                                 if (picked_a >= 0 && !measuring) {
                                     if (picked_a == 6) {
                                         sandbox.bone_picker.mode =
@@ -10917,14 +11242,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 }
                                 k::EndRow();
                             }
-                            k::VGap(8);
+                            k::VGap(10);
                             k::Checkbox("Maintain world offset##con-offset",
                                         &sandbox.constraint_maintain);
-                            k::VGap(8);
+                            k::VGap(10);
                             const int eff_anchor = target_char ? sandbox.constraint_anchor : 0;
-                            k::BeginRow(30, 6);
-                            const float bw = std::floor((k::Avail() - 6.0f) * 0.5f);
-                            if (k::Button("+ Add##con-add", bw, k::Btn::Secondary) && !measuring) {
+                            // Kara Dec 18: one blue per panel — both Add and Hand off here are Secondary!
+                            k::BeginRow(34, 8);
+                            const float bw = std::floor((k::Avail() - 8.0f) * 0.5f);
+                            if (k::Button("Add##con-add", bw, k::Btn::Secondary) && !measuring) {
                                 CameraPose p{};
                                 p[0] = double(kConstraintOpAdd);
                                 p[1] = double(target_scene_idx);
@@ -10937,7 +11263,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                        &p);
                             }
                             k::ItemTooltip("Bind this object to Target with keyframable influence.");
-                            if (k::Button("Hand off here##con-handoff", 0, k::Btn::Primary) &&
+                            if (k::Button("Hand off here##con-handoff", 0, k::Btn::Secondary) &&
                                 !measuring) {
                                 CameraPose p{};
                                 p[0] = double(kConstraintOpHandoff);
@@ -10952,24 +11278,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 "1-Click Prop Hand-Off: transfers control to Target at the "
                                 "current Anim playhead with zero world-space pop.");
                             k::EndRow();
-                            if (!mine.empty()) {
-                                k::VGap(8);
-                                k::BeginRow(28, 6);
-                                if (k::Button("Bake to Move keys##con-bake", 0,
-                                              k::Btn::Secondary) &&
-                                    !measuring) {
-                                    CameraPose p{};
-                                    p[0] = double(kConstraintOpBake);
-                                    p[1] = 1.0;
-                                    p[2] = 30.0;
-                                    d.send(EditorAction::SceneStageConstraint,
-                                           double(selected_index), &p);
-                                }
-                                k::ItemTooltip(
-                                    "Samples the constrained motion into standard Anim Move keys "
-                                    "and removes the constraints in one Undo step.");
-                                k::EndRow();
-                            }
                         }
                     }
                 }
@@ -10990,7 +11298,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 // 0 Conditions, 1 Sky & Fog, 2 Ground & Lens.
                 const int sub = studio_deck_sub_;
                 const bool tabs = sub >= 0;
-                f::Greyed dim(!live);
+                f::Greyed dim(!live, !visual_live);
                 weather::Settings w;
                 const bool published = weather_runtime::panel_settings(w);
                 const bool on = published && w.enabled();
@@ -11002,11 +11310,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                  "Rain storm", "Sandstorm",  "Dust haze",
                                                  "Ground fog", "Ash"};
                 const int preset = int(w.preset);
-                // Compact one-line rows (Follow's rig style); Intensity stays the full row.
                 auto line = [&](const char* label, double value, float low, float high,
                                 const char* fmt, EditorAction action,
                                 f::SliderOpts opt = f::SliderOpts{}) {
-                    scalar(label, value, low, high, fmt, action, false, opt);
+                    auto& n = d.number(label, value);
+                    float fv = float(n.value);
+                    auto e = f::SliderLine(label, &fv, low, high, fmt, 74, 0, opt);
+                    n.value = fv;
+                    d.finish(n, e, action);
                 };
                 char wind_detail[48], flakes_detail[24], ground_detail[32];
                 std::snprintf(wind_detail, sizeof(wind_detail), "%.0f\xC2\xB0 \xC2\xB7 %.0f u/s",
@@ -11014,137 +11325,152 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const char* kinds[]{"None", "Snow", "Snow", "Rain", "Sand", "Sand", "None", "Ash"};
                 std::snprintf(flakes_detail, sizeof(flakes_detail), "%s",
                               kinds[std::clamp(preset, 0, 7)]);
-                // Tracks: ready over the whole shot, or filling in as it plays.
                 const bool tracks_here = w.hero_tracks && w.coating > 0.0f &&
                                          weather::takes_tracks(static_cast<weather::Preset>(preset));
                 const double track_cover =
                     tracks_here ? weather_runtime::hero_track_coverage() : -1.0;
                 std::snprintf(ground_detail, sizeof(ground_detail), "%.0f%% coating%s",
                               w.coating * 100.0, track_cover >= 1.0 ? " \xC2\xB7 tracks" : "");
-                // The Weather page stacks five sections in one 444 px column.
-                // A 10 px title gap (instead of the usual 15) keeps every row
-                // plus Stop / restore inside the 786 px drawer at 1080p.
-                constexpr float kWeatherTitleGap = 10;
-                // The Studio's upward drawer names the page in its handle bar.
+                constexpr float kWeatherTitleGap = 15;
                 if (!studio_hide_titles_) {
                     k::SectionTitle(
                         "Weather",
-                        "Saved with the shot. Playback, scrubbing and export match exactly.",
-                        published ? names[std::clamp(preset, 0, 7)] : "Dolly weather");
-                    k::VGap(kWeatherTitleGap);
+                        "Saved with the shot. Playback, scrubbing and export match exactly.");
+                    k::VGap(15);
                 }
+                if (!tabs) {
+                    static const char* const kWxTabs[4]{"Conditions", "Sky & fog",
+                                                        "Ground & lens", "Particles"};
+                    d.weather_tab = std::clamp(d.weather_tab, 0, 3);
+                    k::Segmented("##wx-page-tabs", &d.weather_tab, kWxTabs, 4, 0);
+                    k::VGap(20);
+                }
+                if (!tabs && d.weather_tab == 3) {
+                    draw_ambient_particles("Ambient particles", false);
+                } else {
+                const bool show_cond = tabs ? (sub == 0) : (d.weather_tab == 0);
+                const bool show_sky = tabs ? (sub == 1) : (d.weather_tab == 1);
+                const bool show_ground = tabs ? (sub == 2) : (d.weather_tab == 2);
                 if (sub == 0)
                     k::BeginColumns(30);
-                if (!tabs || sub == 0) {
-                {
-                    f::Greyed none(!published);
-                    // All eight presets visible at once: two rows of four Kara tabs.
-                    for (int row = 0; row < 2; ++row) {
-                        if (row)
-                            k::VGap(2);
-                        k::BeginRow(30, 4);
-                        const float width = (k::Avail() - 3 * 4) / 4;
-                        for (int i = row * 4; i < row * 4 + 4; ++i)
-                            if (k::Tab(presets[i], i == preset, width) && i != preset)
-                                d.send(EditorAction::SetWeatherPreset, i);
-                        k::EndRow();
+                if (show_cond) {
+                    {
+                        f::Greyed none(!published);
+                        if (tabs) {
+                            for (int row = 0; row < 2; ++row) {
+                                if (row)
+                                    k::VGap(2);
+                                k::BeginRow(30, 4);
+                                const float width = (k::Avail() - 3 * 4) / 4;
+                                for (int i = row * 4; i < row * 4 + 4; ++i)
+                                    if (k::Tab(presets[i], i == preset, width) && i != preset)
+                                        d.send(EditorAction::SetWeatherPreset, i);
+                                k::EndRow();
+                            }
+                        } else {
+                            int p_idx = std::clamp(preset, 0, 7);
+                            k::BeginRow(34, 10);
+                            k::Label("Preset", 64);
+                            const int pres = k::JoinedStepper("##wx-preset", &p_idx, names, 8, 0,
+                                                              !published, (ImTextureID)0,
+                                                              !published, !published);
+                            if (pres == 1 && p_idx != preset)
+                                d.send(EditorAction::SetWeatherPreset, p_idx);
+                            else if (pres == -1)
+                                d.send(EditorAction::SetWeatherPreset, (preset + 7) % 8);
+                            else if (pres == 2)
+                                d.send(EditorAction::SetWeatherPreset, (preset + 1) % 8);
+                            k::EndRow();
+                        }
                     }
-                }
-                if (published && !on) {
                     k::VGap(10);
-                    k::Notice("Pick a preset to turn on wind, flakes and haze.", t::text_muted);
-                }
-                k::VGap(kWeatherTitleGap);
-                {
-                    f::Greyed off(!on);
-                    const int quality = int(w.quality == weather::Quality::High);
-                    static const char* const qualities[]{"Standard##weather-quality",
-                                                         "High##weather-quality"};
-                    k::BeginRow(26, 4);
-                    const float qwidth = (k::Avail() - 4) / 2;
-                    for (int i = 0; i < 2; ++i) {
-                        if (k::Tab(qualities[i], i == quality, qwidth) && i != quality)
-                            d.send(EditorAction::SetWeatherQuality, i);
+                    {
+                        f::Greyed off(!on);
+                        int quality = int(w.quality == weather::Quality::High);
+                        static const char* const q_labels[2]{"Standard", "High"};
+                        k::BeginRow(34, 10);
+                        k::Label("Quality", 64);
+                        if (k::Segmented("##wx-quality", &quality, q_labels, 2, 0, !on))
+                            d.send(EditorAction::SetWeatherQuality, quality);
                         k::ItemTooltip("Weather detail for live preview and video exports. High adds "
                                        "finer sand, reflections and puddle ripples.");
-                    }
-                    k::EndRow();
-                    k::VGap(10);
-                    // One clean row: the Weather page must fit 1080p without
-                    // scrolling, and Intensity is the only full-width slider.
-                    scalar("Intensity###weather-intensity", w.intensity, weather::kIntensityMin,
-                           weather::kIntensityMax, "%.2f", EditorAction::SetWeatherIntensity, false,
-                           f::Resets(1, f::Map::Log));
-                    if (!tabs) {
-                        k::VGap(10);
-                        k::Disclosure("Timing and gusts", &d.weather_timing);
-                    }
-                    if (d.weather_timing || tabs) {
+                        k::EndRow();
+                        k::VGap(15);
+                        line("Intensity###weather-intensity", w.intensity, weather::kIntensityMin,
+                             weather::kIntensityMax, "%.2f", EditorAction::SetWeatherIntensity,
+                             f::Resets(1, f::Map::Log));
                         k::VGap(10);
                         line("Build-up###weather-build-up", w.build_up, weather::kBuildUpMin,
                              weather::kBuildUpMax, "%.0f s", EditorAction::SetWeatherBuildUp,
                              f::Resets(0, f::Map::Log1p));
                         k::ItemTooltip("Seconds from the shot start for snow, sand or wetness to "
                                        "settle. 0 starts settled.");
-                        k::VGap(10);
-                        line("Gusts###wind-gusts", w.gusts, weather::kGustsMin,
-                             weather::kGustsMax, "%.2f", EditorAction::SetWindGusts,
-                             f::Resets(1));
                     }
-                }
                 } // Conditions
                 auto weather_section = [&](int section, const char* label, const char* tip,
                                            const char* summary) {
-                    if (tabs) {
-                        // Each Studio page shows its sections whole: a title, no accordion.
-                        static constexpr int kPage[]{0, 0, 2, 1, 2};
-                        if (kPage[section] != sub)
-                            return false;
-                        k::SectionTitle(label, tip, summary);
-                        return true;
-                    }
-                    bool open = d.weather_section == section;
-                    const float ws = k::Scale();
-                    k::BeginRow(18, 6);
-                    const float band_w = std::max(40.0f, k::Avail());
-                    const float pad_top = 12.0f;
-                    const float pad_bottom = open ? 6.0f : 12.0f;
-                    if (k::SectionDisclosure(label, &open, band_w, pad_top, pad_bottom) &&
-                        !d.measuring)
-                        d.weather_section = open ? section : -1;
-                    if (tip && tip[0])
-                        k::ItemTooltip(tip);
-                    const ImVec4 hit = last_item_rect();
-                    if (summary && summary[0]) {
-                        const float sw = std::ceil(k::TextWidth(summary, k::Role::Small));
-                        k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, summary,
-                                     ImVec2(hit.z - sw * ws, hit.y + pad_top * ws), 18.0f,
-                                     t::U32(t::text_dim));
-                    }
-                    k::EndRow();
-                    return d.weather_section == section;
+                    static constexpr int kPage[]{0, 0, 2, 1, 2};
+                    const int active_page = tabs ? sub : d.weather_tab;
+                    if (kPage[section] != active_page)
+                        return false;
+                    k::SectionTitle(label, tip, tabs ? summary : nullptr);
+                    return true;
                 };
                 if (sub == 0)
                     k::NextColumn();
-                else if (!tabs)
-                    weather_split();
+                else if (show_cond) {
+                    k::VGap(20);
+                    k::Divider();
+                    k::VGap(20);
+                }
                 if (weather_section(0, "Wind", "Moves haze, flakes and drifts around the map.",
                                     on ? wind_detail : "Wind sim")) {
                     k::VGap(kWeatherTitleGap);
                     f::Greyed off(!on);
-                    line("Direction###wind-direction", w.wind_direction, 0, 360, "%.0f\xC2\xB0",
-                         EditorAction::SetWindDirection,
-                         f::Resets(weather::kWindDirectionDefault));
+                    // Direction: no blue progress fill (weather.js:83-84) + rotating heading arrow.
+                    {
+                        f::SliderOpts dir_opt = f::Resets(weather::kWindDirectionDefault);
+                        dir_opt.hideFill = true;
+                        line("Direction###wind-direction", w.wind_direction, 0, 360, "%.0f\xC2\xB0",
+                             EditorAction::SetWindDirection, dir_opt);
+                        f::ReadoutRects rr{};
+                        if (f::FindReadout("Direction###wind-direction", &rr)) {
+                            const float sc = k::Scale();
+                            auto* wdl = ImGui::GetWindowDrawList();
+                            const float rad = float(-w.wind_direction) * 0.01745329f;
+                            const float ca = std::cos(rad), sa = std::sin(rad);
+                            const ImVec2 ac(rr.track.Max.x + 17.0f * sc,
+                                            (rr.track.Min.y + rr.track.Max.y) * 0.5f);
+                            const float r = 4.5f * sc;
+                            const ImU32 acol = t::U32(on ? t::text_muted : t::icon_disabled);
+                            const ImVec2 p0(ac.x - ca * r, ac.y - sa * r);
+                            const ImVec2 p1(ac.x + ca * r, ac.y + sa * r);
+                            wdl->AddLine(p0, p1, acol, 1.2f * sc);
+                            const ImVec2 h1(p1.x - (ca * 2.8f - sa * 2.5f) * sc,
+                                            p1.y - (sa * 2.8f + ca * 2.5f) * sc);
+                            const ImVec2 h2(p1.x - (ca * 2.8f + sa * 2.5f) * sc,
+                                            p1.y - (sa * 2.8f - ca * 2.5f) * sc);
+                            wdl->AddLine(p1, h1, acol, 1.2f * sc);
+                            wdl->AddLine(p1, h2, acol, 1.2f * sc);
+                        }
+                    }
                     k::VGap(10);
                     line("Speed###wind-speed", w.wind_speed, weather::kWindSpeedMin,
                          weather::kWindSpeedMax, "%.0f u/s", EditorAction::SetWindSpeed,
                          f::Opts(f::Map::Log1p));
                     k::VGap(10);
+                    line("Gusts###wind-gusts", w.gusts, weather::kGustsMin,
+                         weather::kGustsMax, "%.2f", EditorAction::SetWindGusts,
+                         f::Resets(0.6f));
+                    k::VGap(10);
                     check("Hero wakes", w.hero_wakes, EditorAction::SetWeatherHeroWakes);
                     k::ItemTooltip("Heroes part the wind, haze and flakes around them.");
                 }
-                if (!tabs || sub == 0)
-                    weather_split();
+                if (show_cond) {
+                    k::VGap(20);
+                    k::Divider();
+                    k::VGap(20);
+                }
                 if (weather_section(1, "Precipitation", "Snow, rain, sand and ash flakes.",
                                     on ? flakes_detail : "Flakes")) {
                     k::VGap(kWeatherTitleGap);
@@ -11161,15 +11487,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndColumns();
                 else if (sub == 2)
                     k::BeginColumns(30);
-                else if (!tabs)
-                    weather_split();
                 if (weather_section(
                         2, "Ground and haze",
                         "Coating settles where open sky is above; haze rises to the ceiling.",
                         on ? ground_detail : "Surfaces")) {
                     k::VGap(kWeatherTitleGap);
-                    // Wet ground rides in the lens rain block's extras and works even while
-                    // Weather is Off (post-rain streets, puddles and footstep ripples).
                     lens_rain::Controls surface;
                     const bool surface_published = lens_rain_runtime::panel_settings(surface);
                     const bool wet_active = surface_published && surface.wet_ground > 0.0f;
@@ -11194,45 +11516,32 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     if (!s.stage && on && tracks_here && track_cover >= 0.0 &&
                         track_cover < 1.0) {
                         k::VGap(6);
-                        char note[64];
-                        std::snprintf(note, sizeof(note),
-                                      "Tracks here appear once the replay is read or played.");
-                        k::Notice(note, t::text_muted);
+                        k::Notice("Tracks here appear once the replay is read or played.",
+                                  t::text_muted);
                     }
-                    if (!tabs) {
-                        k::VGap(10);
-                        k::Disclosure("Wet ground and haze", &d.weather_haze);
+                    k::VGap(10);
+                    {
+                        f::Greyed no_surface(!surface_published);
+                        line("Wetness###weather-wet-ground", surface.wet_ground,
+                             lens_rain::kWetGroundRange.low, lens_rain::kWetGroundRange.high,
+                             "%.2f", EditorAction::SetWetGround, f::Resets(0));
+                        k::ItemTooltip("Darkens flat ground with a glossy sheen and fills "
+                                       "puddles; hero footsteps ripple and splash. Works with "
+                                       "or without a weather preset; wetter in rain. 0 is off.");
                     }
-                    if (d.weather_haze || tabs) {
+                    k::VGap(10);
+                    {
+                        f::Greyed off(!on);
+                        line("Ceiling###weather-ceiling", w.height_ceiling,
+                             weather::kHeightCeilingMin, weather::kHeightCeilingMax, "%.0f u",
+                             EditorAction::SetWeatherHeightCeiling, f::Opts(f::Map::Log));
                         k::VGap(10);
-                        {
-                            f::Greyed no_surface(!surface_published);
-                            line("Wetness###weather-wet-ground", surface.wet_ground,
-                                 lens_rain::kWetGroundRange.low, lens_rain::kWetGroundRange.high,
-                                 "%.2f", EditorAction::SetWetGround, f::Resets(0));
-                            k::ItemTooltip("Darkens flat ground with a glossy sheen and fills "
-                                           "puddles; hero footsteps ripple and splash. Works with "
-                                           "or without a weather preset; wetter in rain. 0 is off.");
-                        }
-                        k::VGap(10);
-                        {
-                            f::Greyed off(!on);
-                            line("Ceiling###weather-ceiling", w.height_ceiling,
-                                 weather::kHeightCeilingMin, weather::kHeightCeilingMax, "%.0f u",
-                                 EditorAction::SetWeatherHeightCeiling, f::Opts(f::Map::Log));
-                            k::VGap(10);
-                            check("Include in Effects layer", w.include_in_effects,
-                                  EditorAction::SetWeatherIncludeEffects);
-                            k::ItemTooltip(
-                                "Weather is always in Color and World, never in Players or Depth.");
-                        }
+                        check("Include in Effects layer", w.include_in_effects,
+                              EditorAction::SetWeatherIncludeEffects);
+                        k::ItemTooltip(
+                            "Weather is always in Color and World, never in Players or Depth.");
                     }
                 }
-                if (!tabs)
-                    weather_split();
-                // Sky and fog and Lens share the same left-stacked accordion rhythm as
-                // Wind, Precipitation and Ground and haze. Both work with weather Off
-                // (Lens waits for rain unless Rain storm is active).
                 atmosphere::Settings atmo;
                 const bool atmo_published = weather_runtime::panel_atmosphere(atmo);
                 lens_rain::Controls lens;
@@ -11240,15 +11549,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const bool raining = on && preset == int(weather::Preset::RainStorm);
                 {
                     const unsigned sky_choice = atmosphere::choice_of(atmo.sky_kind, atmo.sky_index);
-                    char atmo_detail[32];
-                    if (!atmo_published || (!atmo.sky_on() && !atmo.fog_on()))
-                        std::snprintf(atmo_detail, sizeof(atmo_detail), "Map sky");
-                    else if (!atmo.fog_on())
-                        std::snprintf(atmo_detail, sizeof(atmo_detail), "Sky swapped");
-                    else
-                        std::snprintf(atmo_detail, sizeof(atmo_detail), "%sFog %.0f%%",
-                                      atmo.sky_on() ? "Sky \xC2\xB7 " : "",
-                                      atmo.fog_alpha * 100.0);
                     char fog_detail[24], sky_detail[40];
                     if (atmo_published && atmo.fog_on())
                         std::snprintf(fog_detail, sizeof(fog_detail), "%.0f%%",
@@ -11259,17 +11559,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                   atmo_published && atmo.sky_on()
                                       ? atmosphere::choice_label(sky_choice)
                                       : "Map sky");
-                    if (tabs ? sub == 1
-                             : weather_section(
-                                   3, "Sky and fog",
-                                   "Fog overlay and swapped sky; works with or without weather.",
-                                   atmo_detail)) {
-                        if (tabs) {
+                    if (show_sky) {
+                        if (tabs)
                             k::BeginColumns(30);
-                            k::SectionTitle("Fog", "Fog overlay; works with or without weather.",
-                                            fog_detail);
-                        }
-                        k::VGap(10);
+                        k::SectionTitle("Fog", "Fog overlay; works with or without weather.",
+                                        tabs ? fog_detail : nullptr);
+                        k::VGap(15);
                         f::Greyed none(!atmo_published);
                         const double now = ImGui::GetTime();
                         if (!d.fog_dirty && now >= d.fog_hold_until)
@@ -11279,14 +11574,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             CameraPose p{};
                             for (int c = 0; c < 3; ++c)
                                 p[c] = std::clamp(colour[c], 0.0, 1.0);
-                            p[3] = 1; // a picker drag merges into one Undo step
+                            p[3] = 1;
                             if (d.send(EditorAction::SetFogColor, 0, &p))
                                 d.fog_hold_until = now + 1;
                         };
-                        k::BeginRow(30, 6);
-                        k::Label(tabs ? "Colour" : "Fog", 76);
+                        k::BeginRow(34, 10);
+                        k::Label("Color", 64);
                         const float scale = k::Scale();
-                        const ImRect swatch = k::Place(78, 30);
+                        const ImRect swatch = k::Place(96, 34);
                         ImGui::SetCursorScreenPos(swatch.Min);
                         const ImGuiID swatch_id = ImGui::GetID("##fog-color-swatch");
                         ImGui::ItemAdd(swatch, swatch_id);
@@ -11296,21 +11591,22 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         auto* dl = ImGui::GetWindowDrawList();
                         const ImVec4 fill(float(d.fog_edit[0]), float(d.fog_edit[1]),
                                           float(d.fog_edit[2]), 1);
-                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(fill), 4 * scale);
-                        dl->AddRect(ImVec2(swatch.Min.x + .5f * scale, swatch.Min.y + .5f * scale),
-                                    ImVec2(swatch.Max.x - .5f * scale, swatch.Max.y - .5f * scale),
-                                    t::U32(hovered ? t::accent_default : t::border_default),
-                                    4 * scale, 0, scale);
+                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(t::bg_field), 6 * scale);
+                        dl->AddRect(swatch.Min, swatch.Max,
+                                    t::U32(hovered ? t::text_muted : t::border_default),
+                                    6 * scale, 0, scale);
+                        const ImVec2 chip0(swatch.Min.x + 8 * scale, swatch.Min.y + 9 * scale);
+                        const ImVec2 chip1(chip0.x + 16 * scale, chip0.y + 16 * scale);
+                        dl->AddRectFilled(chip0, chip1, t::U32(fill), 3 * scale);
+                        dl->AddRect(chip0, chip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0, scale);
                         char hex[16];
-                        std::snprintf(hex, sizeof(hex), "#%02X%02X%02X",
+                        std::snprintf(hex, sizeof(hex), "%02X%02X%02X",
                                       int(std::lround(d.fog_edit[0] * 255.0)),
                                       int(std::lround(d.fog_edit[1] * 255.0)),
                                       int(std::lround(d.fog_edit[2] * 255.0)));
-                        const float luminance =
-                            float(.2126 * fill.x + .7152 * fill.y + .0722 * fill.z);
                         k::PaintText(dl, k::Role::Small, hex,
-                                     ImVec2(swatch.Min.x + 9 * scale, swatch.Min.y + 7 * scale), 16,
-                                     t::U32(luminance > .55f ? t::bg_window : t::text_primary));
+                                     ImVec2(swatch.Min.x + 30 * scale, swatch.Min.y + 9 * scale), 16,
+                                     t::U32(t::text_primary));
                         if (pressed && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
                             ImGui::OpenPopup("##fog-color-popup");
                         if (hovered)
@@ -11336,7 +11632,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
                                             ImVec2(10 * scale, 10 * scale));
                         ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
-                        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+                        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_field_soft);
                         ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
                         if (ImGui::BeginPopup("##fog-color-popup")) {
                             const ImVec2 display = ImGui::GetIO().DisplaySize;
@@ -11374,8 +11670,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         }
                         ImGui::PopStyleColor(2);
                         ImGui::PopStyleVar(2);
-                        k::Spring(72);
-                        if (k::Button("Reset##fog-reset", 72, k::Btn::Secondary,
+                        const float fog_rst_w = std::ceil(k::TextWidth("Reset") + 16.0f);
+                        k::Spring(fog_rst_w);
+                        if (k::Button("Reset##fog-reset", fog_rst_w, k::Btn::Quiet,
                                       !atmo.fog_on() && !atmo.fog_clear_indoors &&
                                           atmo.fog_start == atmosphere::kFogStartDefault &&
                                           atmo.fog_end == atmosphere::kFogEndDefault &&
@@ -11388,11 +11685,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         }
                         k::ItemTooltip("Turns the fog layer off and restores its colour and reach.");
                         k::EndRow();
-                        k::VGap(10);
+                        k::VGap(15);
                         line("Opacity###fog-opacity", atmo.fog_alpha * 100.0, 0, 100, "%.0f%%",
                              EditorAction::SetFogOpacity, f::Resets(0));
-                        k::ItemTooltip("0% turns the fog layer off. It draws over the sky and the "
-                                       "map, with or without weather.");
                         k::VGap(10);
                         {
                             f::Greyed fog_off(!atmo.fog_on());
@@ -11407,15 +11702,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::VGap(10);
                         check("Clear indoors", atmo.fog_clear_indoors,
                               EditorAction::SetFogClearIndoors);
-                        k::ItemTooltip("Removes distance fog and volumetric ground fog inside "
-                                       "roofed buildings using the map openness grid.");
                         if (tabs) {
                             k::NextColumn();
-                            k::SectionTitle("Sky",
-                                            "Swapped far sky; works with or without weather.",
-                                            sky_detail);
+                        } else {
+                            k::VGap(20);
+                            k::Divider();
+                            k::VGap(20);
                         }
-                        k::VGap(10);
+                        k::SectionTitle("Sky", "Swapped far sky; works with or without weather.",
+                                        tabs ? sky_detail : nullptr);
+                        k::VGap(15);
                         static const auto sky_labels = [] {
                             std::array<const char*, atmosphere::kSkyChoiceCount> out{};
                             for (std::uint32_t i = 0; i < atmosphere::kSkyChoiceCount; ++i)
@@ -11423,37 +11719,28 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             return out;
                         }();
                         int choice = int(sky_choice);
-                        if (row_dropdown(tabs ? "Image" : "Sky", "##sky-choice", &choice,
-                                         sky_labels.data(), int(sky_labels.size()), false, 0,
-                                         76) &&
+                        if (row_dropdown("Image", "##sky-choice", &choice, sky_labels.data(),
+                                         int(sky_labels.size()), false, 0, 64) &&
                             unsigned(choice) != sky_choice)
                             d.send(EditorAction::SetSky, choice);
-                        k::ItemTooltip("Replaces only the far sky. Custom image opens a file "
-                                       "picker on the desktop; Cancel keeps the current sky.");
                         if (atmo.sky_kind == atmosphere::SkyKind::Custom) {
-                            // The active custom image: its file name and a Browse... that
-                            // reopens the desktop picker (the sky stays until one is chosen).
                             const std::string& path = atmo.sky_path;
                             const std::size_t slash = path.find_last_of("/\\");
                             const std::string name =
                                 slash == std::string::npos ? path : path.substr(slash + 1);
-                            k::VGap(6);
-                            k::BeginRow(30, 6);
+                            k::VGap(8);
+                            k::BeginRow(34, 6);
                             const std::string fitted = sandbox_fit(
                                 name.empty() ? std::string_view("No image") : std::string_view(name),
                                 k::Avail() - 96 - 12, k::Role::Small);
-                            k::Text(fitted.c_str(), t::text_dim, k::Role::Small, 30, k::HUG);
+                            k::Text(fitted.c_str(), t::text_dim, k::Role::Small, 34, k::HUG);
                             k::Spring(96);
-                            if (!path.empty())
-                                k::ItemTooltip(path.c_str());
                             if (k::Button("Browse...##sky-browse", 96, k::Btn::Secondary))
                                 d.send(EditorAction::SetSky,
                                        atmosphere::choice_of(atmosphere::SkyKind::Custom, 0));
-                            k::ItemTooltip("Choose another custom sky image (.png, .jpg or .hdr) "
-                                           "in the desktop file picker.");
                             k::EndRow();
                         }
-                        k::VGap(10);
+                        k::VGap(15);
                         {
                             f::Greyed sky_off(!atmo.sky_on());
                             line("Yaw###sky-yaw", atmo.sky_yaw, atmosphere::kSkyYawMin,
@@ -11471,13 +11758,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 CameraPose p{};
                                 for (int c = 0; c < 3; ++c)
                                     p[c] = std::clamp(colour[c], 0.0, 1.0);
-                                p[3] = 1; // a picker drag merges into one Undo step
+                                p[3] = 1;
                                 if (d.send(EditorAction::SetSkyTint, 0, &p))
                                     d.sky_tint_hold_until = now + 1;
                             };
-                            k::BeginRow(30, 6);
-                            k::Label("Tint", 76);
-                            const ImRect tint_swatch = k::Place(78, 30);
+                            k::BeginRow(34, 10);
+                            k::Label("Tint", 64);
+                            const ImRect tint_swatch = k::Place(96, 34);
                             ImGui::SetCursorScreenPos(tint_swatch.Min);
                             const ImGuiID tint_id = ImGui::GetID("##sky-tint-swatch");
                             ImGui::ItemAdd(tint_swatch, tint_id);
@@ -11488,26 +11775,26 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             const ImVec4 tint_fill(float(d.sky_tint_edit[0]),
                                                    float(d.sky_tint_edit[1]),
                                                    float(d.sky_tint_edit[2]), 1);
-                            dl->AddRectFilled(tint_swatch.Min, tint_swatch.Max, t::U32(tint_fill),
-                                              4 * scale);
-                            dl->AddRect(ImVec2(tint_swatch.Min.x + .5f * scale,
-                                               tint_swatch.Min.y + .5f * scale),
-                                        ImVec2(tint_swatch.Max.x - .5f * scale,
-                                               tint_swatch.Max.y - .5f * scale),
-                                        t::U32(tint_hov ? t::accent_default : t::border_default),
-                                        4 * scale, 0, scale);
+                            dl->AddRectFilled(tint_swatch.Min, tint_swatch.Max, t::U32(t::bg_field),
+                                              6 * scale);
+                            dl->AddRect(tint_swatch.Min, tint_swatch.Max,
+                                        t::U32(tint_hov ? t::text_muted : t::border_default),
+                                        6 * scale, 0, scale);
+                            const ImVec2 tchip0(tint_swatch.Min.x + 8 * scale,
+                                                tint_swatch.Min.y + 9 * scale);
+                            const ImVec2 tchip1(tchip0.x + 16 * scale, tchip0.y + 16 * scale);
+                            dl->AddRectFilled(tchip0, tchip1, t::U32(tint_fill), 3 * scale);
+                            dl->AddRect(tchip0, tchip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0,
+                                        scale);
                             char tint_hex[16];
-                            std::snprintf(tint_hex, sizeof(tint_hex), "#%02X%02X%02X",
+                            std::snprintf(tint_hex, sizeof(tint_hex), "%02X%02X%02X",
                                           int(std::lround(d.sky_tint_edit[0] * 255.0)),
                                           int(std::lround(d.sky_tint_edit[1] * 255.0)),
                                           int(std::lround(d.sky_tint_edit[2] * 255.0)));
-                            const float tint_lum = float(.2126 * tint_fill.x + .7152 * tint_fill.y +
-                                                         .0722 * tint_fill.z);
                             k::PaintText(dl, k::Role::Small, tint_hex,
-                                         ImVec2(tint_swatch.Min.x + 9 * scale,
-                                                tint_swatch.Min.y + 7 * scale),
-                                         16,
-                                         t::U32(tint_lum > .55f ? t::bg_window : t::text_primary));
+                                         ImVec2(tint_swatch.Min.x + 30 * scale,
+                                                tint_swatch.Min.y + 9 * scale),
+                                         16, t::U32(t::text_primary));
                             if (tint_pressed && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
                                 ImGui::OpenPopup("##sky-tint-popup");
                             if (tint_hov)
@@ -11534,7 +11821,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
                                                 ImVec2(10 * scale, 10 * scale));
                             ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
-                            ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+                            ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_field_soft);
                             ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
                             if (ImGui::BeginPopup("##sky-tint-popup")) {
                                 const ImVec2 display = ImGui::GetIO().DisplaySize;
@@ -11574,15 +11861,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             }
                             ImGui::PopStyleColor(2);
                             ImGui::PopStyleVar(2);
-                            k::Spring(110);
-                            if (k::Button("Reset sky##sky-reset", 110, k::Btn::Secondary)) {
+                            const float sky_rst_w = std::ceil(k::TextWidth("Reset sky") + 16.0f);
+                            k::Spring(sky_rst_w);
+                            if (k::Button("Reset sky##sky-reset", sky_rst_w, k::Btn::Quiet)) {
                                 d.sky_tint_hold_until = -1;
                                 d.sky_tint_dirty = false;
                                 d.send(EditorAction::ResetAtmosphere, 1);
                             }
                             k::ItemTooltip("Back to the map's own sky.");
                             k::EndRow();
-                            // Find a Directional (Sun) light in the scene for Align / Lock.
                             int sun_idx = -1;
                             if (scene_published) {
                                 if (scene.selected < scene_count &&
@@ -11600,22 +11887,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     }
                                 }
                             }
-                            k::VGap(10);
-                            k::BeginRow(30, 8);
-                            if (k::Button("Align sky to sun##sky-align-sun", 148,
-                                          k::Btn::Secondary, sun_idx < 0)) {
-                                const auto& sun = scene.items[sun_idx];
-                                double target_yaw =
-                                    std::fmod(std::fmod(sun.angles[1] + 180.0, 360.0) + 360.0,
-                                              360.0);
-                                d.sky_lock_prev_yaw = target_yaw;
-                                d.send(EditorAction::SetSkyYaw, target_yaw);
-                            }
-                            k::ItemTooltip(sun_idx >= 0
-                                               ? "Rotates the sky yaw to face the scene's "
-                                                 "Directional (Sun) light."
-                                               : "Place a Directional light in the Scene tab to "
-                                                 "align or lock the sun with the sky.");
+                            k::VGap(15);
+                            k::BeginRow(34, 8);
                             bool lock_sun = d.sky_lock_sun && sun_idx >= 0;
                             if (k::Checkbox("Lock sun to sky##sky-lock-sun", &lock_sun,
                                             sun_idx < 0)) {
@@ -11626,8 +11899,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     d.sky_lock_dirty = false;
                                 }
                             }
-                            k::ItemTooltip("Rotates the scene's Directional light whenever you "
-                                           "rotate the sky yaw.");
+                            const float align_w = std::ceil(k::TextWidth("Align to sun") + 20.0f);
+                            k::Spring(align_w);
+                            if (k::Button("Align to sun##sky-align-sun", align_w, k::Btn::Secondary,
+                                          sun_idx < 0)) {
+                                const auto& sun = scene.items[sun_idx];
+                                double target_yaw =
+                                    std::fmod(std::fmod(sun.angles[1] + 180.0, 360.0) + 360.0,
+                                              360.0);
+                                d.sky_lock_prev_yaw = target_yaw;
+                                d.send(EditorAction::SetSkyYaw, target_yaw);
+                            }
                             k::EndRow();
                             if (!measuring && d.sky_lock_sun && sun_idx >= 0) {
                                 const auto& sun = scene.items[sun_idx];
@@ -11679,8 +11961,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
                 if (sub == 2)
                     k::NextColumn();
-                else if (!tabs)
-                    weather_split();
+                else if (show_ground) {
+                    k::VGap(20);
+                    k::Divider();
+                    k::VGap(20);
+                }
                 {
                     const char* lens_detail = lens_published && lens.enabled
                                                   ? (raining ? "Rain on lens" : "Waiting for rain")
@@ -11689,66 +11974,122 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                         "Raindrops and runoff across the camera lens.",
                                         lens_detail)) {
                         k::VGap(kWeatherTitleGap);
-                        f::Greyed off(!on || !lens_published);
-                    check("Rain on the lens", lens.enabled, EditorAction::SetLensRain);
-                    k::ItemTooltip("Drops land, run down and leave trails. Under a roof no new drops "
-                                   "land. Drawn on Color and World only.");
-                    k::VGap(10);
-                    f::Greyed lens_off(!lens.enabled);
-                    line("Amount###lens-amount", lens.look.amount, lens_rain::kRanges[0].low,
-                         lens_rain::kRanges[0].high, "%.2f", EditorAction::SetLensAmount,
-                         f::Resets(.35));
-                    k::VGap(10);
-                    line("Drop size###lens-size", lens.look.size, lens_rain::kRanges[1].low,
-                         lens_rain::kRanges[1].high, "%.2fx", EditorAction::SetLensSize,
-                         f::Resets(1, f::Map::Log));
-                    k::VGap(10);
-                    line("Motion###lens-motion", lens.motion_reaction,
-                         lens_rain::kMotionReactionRange.low, lens_rain::kMotionReactionRange.high,
-                         "%.2f", EditorAction::SetLensMotionReaction, f::Resets(0));
-                    k::ItemTooltip("Motion reaction: camera moves push the drops. Dolly "
-                                   "forward for more hits, "
-                                   "strafe or turn to drag them, fast moves streak and shed. "
-                                   "Follows the authored path, so renders match. 0 is off.");
-                    k::VGap(10);
-                    k::Disclosure("Runoff and glass", &d.lens_detail);
-                    if (d.lens_detail) {
+                        // Kara weather.js: Lens works independently even when weather preset is Off.
+                        f::Greyed off(!lens_published);
+                        check("Rain on the lens", lens.enabled, EditorAction::SetLensRain);
+                        k::ItemTooltip("Drops land, run down and leave trails. Under a roof no new drops "
+                                       "land. Drawn on Color and World only.");
                         k::VGap(10);
-                        line("Slide###lens-slide", lens.look.slide, lens_rain::kRanges[2].low,
-                             lens_rain::kRanges[2].high, "%.2f", EditorAction::SetLensSlide,
-                             f::Resets(1));
-                        k::VGap(10);
-                        line("Trails###lens-trails", lens.look.trails, lens_rain::kRanges[3].low,
-                             lens_rain::kRanges[3].high, "%.2f", EditorAction::SetLensTrails,
+                        f::Greyed lens_off(!lens.enabled);
+                        line("Amount###lens-amount", lens.look.amount, lens_rain::kRanges[0].low,
+                             lens_rain::kRanges[0].high, "%.2f", EditorAction::SetLensAmount,
                              f::Resets(.35));
                         k::VGap(10);
-                        line("Refraction###lens-refraction", lens.look.refraction,
-                             lens_rain::kRanges[4].low, lens_rain::kRanges[4].high, "%.2f",
-                             EditorAction::SetLensRefraction, f::Resets(.75));
+                        line("Drop size###lens-size", lens.look.size, lens_rain::kRanges[1].low,
+                             lens_rain::kRanges[1].high, "%.2fx", EditorAction::SetLensSize,
+                             f::Resets(1, f::Map::Log));
                         k::VGap(10);
-                        line("Softness###lens-softness", lens.look.softness,
-                             lens_rain::kRanges[5].low, lens_rain::kRanges[5].high, "%.2f",
-                             EditorAction::SetLensSoftness, f::Resets(.5));
-                    }
+                        line("Motion###lens-motion", lens.motion_reaction,
+                             lens_rain::kMotionReactionRange.low, lens_rain::kMotionReactionRange.high,
+                             "%.2f", EditorAction::SetLensMotionReaction, f::Resets(0));
+                        k::VGap(10);
+                        k::Disclosure("Runoff and glass", &d.lens_detail);
+                        if (d.lens_detail) {
+                            k::VGap(10);
+                            line("Slide###lens-slide", lens.look.slide, lens_rain::kRanges[2].low,
+                                 lens_rain::kRanges[2].high, "%.2f", EditorAction::SetLensSlide,
+                                 f::Resets(1));
+                            k::VGap(10);
+                            line("Trails###lens-trails", lens.look.trails, lens_rain::kRanges[3].low,
+                                 lens_rain::kRanges[3].high, "%.2f", EditorAction::SetLensTrails,
+                                 f::Resets(.35));
+                            k::VGap(10);
+                            line("Refraction###lens-refraction", lens.look.refraction,
+                                 lens_rain::kRanges[4].low, lens_rain::kRanges[4].high, "%.2f",
+                                 EditorAction::SetLensRefraction, f::Resets(.75));
+                            k::VGap(10);
+                            line("Softness###lens-softness", lens.look.softness,
+                                 lens_rain::kRanges[5].low, lens_rain::kRanges[5].high, "%.2f",
+                                 EditorAction::SetLensSoftness, f::Resets(.5));
+                        }
                     }
                 }
                 if (sub == 2)
                     k::EndColumns();
+                } // !Particles tab
             }
         }
-        // Stop / restore | F7 Console closes a drawer once; it is never
-        // stamped into the Studio's + Library shelf or its inspector card.
-        if (!studio_hide_footer_) {
-            split();
-            draw_kara_footer(s);
+        if (measuring && dedicated_side_page)
+            sandbox.page = saved_page;
+    } else if (tab == 9) {
+        // Kara's Settings drawer (KARA_OVERLAY_SPEC.md section 5):
+        // Viewport gizmos only, live-updating, quiet Reset defaults at end, no footer.
+        auto& sandbox = d.sandbox;
+        const double now = ImGui::GetTime();
+        if (const auto scene_ptr = editor_scene_sandbox_snapshot()) {
+            sandbox.catalog_cache.update(std::string_view(scene_ptr->cache_dir.data()), now);
+            viewport_settings_load(sandbox, sandbox.catalog_cache.cache_dir());
         }
+        k::SectionTitle("Viewport gizmos");
+        k::VGap(12);
+        bool settings_changed = false;
+        {
+            float pct = std::round(std::clamp(sandbox.gizmo_scale, 0.5f, 2.0f) * 100.0f);
+            auto opts = f::Resets(100.0f);
+            opts.snapStep = 10.0f;
+            const auto e = f::SliderLine("3D gizmos & rings##rail-gizmo-size", &pct, 50.0f, 200.0f,
+                                         "%.0f %%", 122, 0, opts);
+            if (!measuring && (e.changed || e.released)) {
+                sandbox.gizmo_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
+                if (e.released)
+                    settings_changed = true;
+            }
+        }
+        k::VGap(10);
+        {
+            float pct = std::round(std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f) * 100.0f);
+            auto opts = f::Resets(100.0f);
+            opts.snapStep = 10.0f;
+            const auto e = f::SliderLine("Bone dots & IK##rail-bone-size", &pct, 50.0f, 200.0f,
+                                         "%.0f %%", 122, 0, opts);
+            if (!measuring && (e.changed || e.released)) {
+                sandbox.bone_dot_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
+                if (e.released)
+                    settings_changed = true;
+            }
+        }
+        k::VGap(12);
+        if (k::Checkbox("Constant screen-space size##rail-gizmo-const",
+                        &sandbox.gizmo_constant_screen) &&
+            !measuring)
+            settings_changed = true;
+        k::VGap(10);
+        if (k::Checkbox("Shape rig bone controls##rail-shape-rig", &sandbox.rig_shape_controls) &&
+            !measuring)
+            settings_changed = true;
+        k::VGap(14);
+        const bool modified = std::abs(sandbox.gizmo_scale - 1.0f) > 0.005f ||
+                              std::abs(sandbox.bone_dot_scale - 1.0f) > 0.005f ||
+                              sandbox.gizmo_constant_screen || sandbox.rig_shape_controls;
+        k::BeginRow(30, 8);
+        if (k::Button("Reset defaults##rail-settings-reset", k::HUG, k::Btn::Quiet, !modified) &&
+            !measuring) {
+            sandbox.gizmo_scale = 1.0f;
+            sandbox.bone_dot_scale = 1.0f;
+            sandbox.gizmo_constant_screen = false;
+            sandbox.rig_shape_controls = false;
+            settings_changed = true;
+        }
+        k::EndRow();
+        if (!measuring && settings_changed)
+            viewport_settings_save(sandbox);
     } else if (tab == 7) {
         draw_rig_drawer(s, measuring);
     } else if (tab == 4) {
         {
             // Optional so the Blender export section can leave the busy dimming:
             // a running .blend export keeps Dolly busy but must stay cancellable.
-            std::optional<f::Greyed> dim(std::in_place, !live);
+            std::optional<f::Greyed> dim(std::in_place, !live, !visual_live);
             const bool recording =
                 rec.state == video::State::starting || rec.state == video::State::recording;
             const bool finishing = rec.state == video::State::finalizing;
@@ -11885,26 +12226,25 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                        recording ? EditorAction::StopVideo : EditorAction::StartVideo, 0, 0,
                        finishing, k::Btn::Primary);
             };
-            auto fps_row = [&] {
+            auto fps_speed_row = [&] {
                 const char* fps[]{"30", "60", "120", "300", "600"};
                 const int values[]{30, 60, 120, 300, 600};
                 int v = 1;
                 for (int i = 0; i < 5; ++i)
                     if (s.video_fps == values[i])
                         v = i;
-                if (row_dropdown("Video FPS", "##fps", &v, fps, 5))
-                    d.send(EditorAction::SetVideoFps, values[v]);
-            };
-            auto speed_row = [&] {
                 int speed = nearest(s.video_speed, speeds, 7);
-                if (row_dropdown("Export speed", "##speed", &speed, speed_labels, 7))
+                k::BeginRow(34, 10);
+                k::Label("FPS");
+                if (k::Dropdown("##fps", &v, fps, 5, 79))
+                    d.send(EditorAction::SetVideoFps, values[v]);
+                k::HGap(10);
+                k::Label("Speed");
+                if (k::Dropdown("##speed", &speed, speed_labels, 7, 79))
                     d.send(EditorAction::SetVideoSpeed, speeds[speed]);
+                k::EndRow();
             };
-            // Fixed-step export with Motion blur (B-18) flush right on the same
-            // row: Off / 4x..32x and, once on, the shutter angle. The blur is
-            // inert (showing Off, the choice kept) without Fixed-step export or
-            // with the Players layer; one muted line follows only when the
-            // engine-rate cap steps the samples down. Ends with its own 10 px gap.
+            // Fixed-step export with Motion blur (B-18) flush right on the same row.
             auto fixed_step_row = [&] {
                 const char* blur_labels[]{"Off", "4\xC3\x97", "8\xC3\x97", "16\xC3\x97",
                                           "32\xC3\x97"};
@@ -11929,16 +12269,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     if (text && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                         k::ShowTooltip(text);
                 };
-                constexpr float kBlurWidth = 64.0f, kAngleWidth = 74.0f;
-                k::BeginRow(30, 8);
+                constexpr float kBlurWidth = 60.0f, kAngleWidth = 68.0f;
+                k::BeginRow(34, 8);
                 bool fixed = s.video_fixed_step;
                 if (k::Checkbox("Fixed-step export", &fixed))
                     d.send(EditorAction::SetVideoFixedStep, fixed ? 1 : 0);
-                k::Spring(k::TextWidth("Motion blur") + 8.0f + kBlurWidth +
-                          (angled ? 8.0f + kAngleWidth : 0.0f));
+                k::Spring(k::TextWidth("Blur") + 6.0f + kBlurWidth +
+                          (angled ? 6.0f + kAngleWidth : 0.0f));
                 {
                     f::Inert inert(off);
-                    k::Label("Motion blur");
+                    k::Label("Blur");
                     tooltip(off ? why : nullptr);
                     if (k::Dropdown("##blur", &shown, blur_labels, 5, kBlurWidth, off) && !off)
                         d.send(EditorAction::SetVideoShutterSamples, blur_values[shown]);
@@ -11970,35 +12310,33 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                 }
             };
-            // Encoder & quality: Bitrate and Encoder behind one disclosure.
+            // Encoder and quality (no ampersand; 48 px labels per Kara export.js).
             auto encoder_rows = [&] {
-                k::Disclosure("Encoder & quality", &d.encoder);
+                k::Disclosure("Encoder and quality", &d.encoder);
                 if (d.encoder) {
-                    k::VGap(10);
+                    k::VGap(15);
                     const char* rates[]{"10 Mbps", "20 Mbps", "40 Mbps"};
                     int rate = s.video_bitrate_mbps == 10 ? 0 : s.video_bitrate_mbps == 40 ? 2 : 1;
-                    if (row_dropdown("Bitrate", "##bitrate", &rate, rates, 3, false, 14, 70))
+                    if (row_dropdown("Bitrate", "##bitrate", &rate, rates, 3, false, 0, 48))
                         d.send(EditorAction::SetVideoBitrate, rate == 0 ? 10 : rate == 1 ? 20 : 40);
-                    k::VGap(10);
+                    k::VGap(15);
                     const char* codecs[]{"Auto (hardware)", "NVIDIA H.264", "NVIDIA HEVC",
                                          "Windows H.264",   "CPU H.264",    "CPU HEVC",
                                          "Intel H.264",     "Intel HEVC",   "AMD H.264",
                                          "AMD HEVC",        "Lossless FFV1"};
                     int codec = s.video_codec;
-                    if (row_dropdown("Encoder", "##encoder", &codec, codecs, 11, false, 14, 70))
+                    if (row_dropdown("Encoder", "##encoder", &codec, codecs, 11, false, 0, 48))
                         d.send(EditorAction::SetVideoEncoder, codec);
                 }
             };
-            // "15,720 frames - 26.2 s of video - about 24 min to record"; the
-            // time appears once a fixed-step color take of this kind has
-            // finished. Layered exports give the per-pass size only.
             auto estimate_rows = [&] {
-                if (const auto frames = export_take_frames(s)) {
+                if (recording) {
+                    k::VGap(10);
+                    recording_progress();
+                } else if (const auto frames = export_take_frames(s)) {
                     k::VGap(10);
                     const bool layered = s.video_layer_world || s.video_layer_players ||
                                          s.video_layer_effects || s.video_layer_sky;
-                    // The learned rate is in engine frames per second: a motion
-                    // blur take renders sub_steps engine frames per output frame.
                     two_line_text(estimate::estimate_line(
                                       frames, export_take_seconds(s),
                                       s.video_fixed_step
@@ -12008,59 +12346,61 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                 export_shutter_sub_steps(s))
                                           : 0,
                                       layered),
-                                  t::text_muted);
+                                  t::text_dim);
+                } else if (!pov && s.camera_count < 2) {
+                    k::VGap(10);
+                    k::Text("Capture at least two camera views to record a shot.", t::text_dim,
+                            k::Role::Body, 16);
                 }
             };
-            // Capture layers. EXR and the Clean World plate are options of the
-            // pass above them, so each appears (indented) only once its pass
-            // is on.
+            // Capture layers (Kara export.js: Depth group + 15 px + Layers group, EXR always visible).
             auto layer_rows = [&] {
-                k::SectionTitle("Capture layers", nullptr, "Color included");
+                k::SectionTitle("Capture layers");
                 k::VGap(15);
+                k::Text("Depth", t::text_dim);
+                k::VGap(10);
                 check("Depth master (.mov)", s.video_depth, EditorAction::SetVideoDepth);
                 k::VGap(10);
-                if (s.video_depth) {
+                check("EXR sequence (float)", s.video_depth_exr, EditorAction::SetVideoDepthExr,
+                      !s.video_depth);
+                if (!s.video_depth) {
+                    k::VGap(4);
                     k::BeginRow(18, 0);
-                    k::HGap(16);
-                    check("EXR sequence (float)", s.video_depth_exr,
-                          EditorAction::SetVideoDepthExr);
+                    k::HGap(20);
+                    k::Text("Turn on Depth master to use EXR", t::text_dim);
                     k::EndRow();
-                    k::VGap(10);
                 }
-                check("World layer", s.video_layer_world, EditorAction::SetVideoLayerWorld);
+                k::VGap(15);
+                k::Text("Layers", t::text_dim);
                 k::VGap(10);
+                check("World", s.video_layer_world, EditorAction::SetVideoLayerWorld);
                 if (s.video_layer_world) {
+                    k::VGap(8);
                     k::BeginRow(18, 0);
-                    k::HGap(16);
+                    k::HGap(20);
                     check("Clean World plate", s.video_clean_world_plate,
                           EditorAction::SetVideoCleanWorldPlate);
                     k::ItemTooltip("Exclude Lens Rain and ReShade from the World layer pass.");
                     k::EndRow();
-                    k::VGap(10);
                 }
-                check("Players layer", s.video_layer_players, EditorAction::SetVideoLayerPlayers);
                 k::VGap(10);
-                check("Effects layer", s.video_layer_effects, EditorAction::SetVideoLayerEffects);
+                check("Players", s.video_layer_players, EditorAction::SetVideoLayerPlayers);
                 k::VGap(10);
-                check("Sky layer", s.video_layer_sky, EditorAction::SetVideoLayerSky);
+                check("Effects", s.video_layer_effects, EditorAction::SetVideoLayerEffects);
+                k::VGap(10);
+                check("Sky", s.video_layer_sky, EditorAction::SetVideoLayerSky);
                 k::ItemTooltip("Record an isolated Skybox pass (excludes Lens Rain and ReShade).");
             };
-            k::BeginColumns(30);
+            k::BeginColumns(50);
             const int sub = studio_deck_sub_;
-            if (s.stage && sub < 0) {
-                // A live stage: one calm two-column card. Capture on the left,
-                // its layers and camera / audio files on the right; no Replay-only
-                // rows (camera source, replay duration). Blender scene export works in Stage.
+            if (studio_upward_drawer_ && s.stage) {
+                // Compact Stage Studio upward card (fits within kDeckCap = 400 px without scrolling).
                 char bitrate[32];
                 std::snprintf(bitrate, sizeof(bitrate), "%u Mbps", s.video_bitrate_mbps);
                 k::SectionTitle("Capture", nullptr, bitrate);
-                k::VGap(15);
-                if (!s.camera_count) {
-                    k::Notice("Capture at least two camera views to record a shot.");
-                    k::VGap(10);
-                }
-                record_button();
                 k::VGap(10);
+                record_button();
+                k::VGap(8);
                 if (recording) {
                     recording_progress();
                 } else {
@@ -12071,13 +12411,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                            finishing || s.playing);
                     k::EndRow();
                 }
-                k::VGap(15);
+                k::VGap(10);
                 {
                     f::Inert inert(locked || s.playing);
-                    fps_row();
-                    k::VGap(10);
-                    speed_row();
-                    k::VGap(10);
+                    fps_speed_row();
+                    k::VGap(8);
                     fixed_step_row();
                     encoder_rows();
                     estimate_rows();
@@ -12085,12 +12423,42 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::NextColumn();
                 {
                     f::Inert inert(locked || s.playing);
-                    layer_rows();
-                    k::VGap(15);
+                    k::SectionTitle("Capture layers");
+                    k::VGap(10);
+                    check("Depth master (.mov)", s.video_depth, EditorAction::SetVideoDepth);
+                    if (s.video_depth) {
+                        k::VGap(8);
+                        k::BeginRow(18, 0);
+                        k::HGap(20);
+                        check("EXR sequence (float)", s.video_depth_exr,
+                              EditorAction::SetVideoDepthExr);
+                        k::EndRow();
+                    }
+                    k::VGap(10);
+                    k::BeginRow(18, 12);
+                    check("World", s.video_layer_world, EditorAction::SetVideoLayerWorld);
+                    k::HGap(24);
+                    check("Players", s.video_layer_players, EditorAction::SetVideoLayerPlayers);
+                    k::EndRow();
+                    if (s.video_layer_world) {
+                        k::VGap(6);
+                        k::BeginRow(18, 0);
+                        k::HGap(20);
+                        check("Clean World plate", s.video_clean_world_plate,
+                              EditorAction::SetVideoCleanWorldPlate);
+                        k::ItemTooltip("Exclude Lens Rain and ReShade from the World layer pass.");
+                        k::EndRow();
+                    }
+                    k::VGap(8);
+                    k::BeginRow(18, 12);
+                    check("Effects", s.video_layer_effects, EditorAction::SetVideoLayerEffects);
+                    k::HGap(18);
+                    check("Sky", s.video_layer_sky, EditorAction::SetVideoLayerSky);
+                    k::ItemTooltip("Record an isolated Skybox pass (excludes Lens Rain and ReShade).");
+                    k::EndRow();
+                    k::VGap(12);
                     k::Divider();
-                    k::VGap(15);
-                    // The take's camera and reference audio files, folded shut
-                    // by default; the closed row names what is switched on.
+                    k::VGap(12);
                     const bool any_files = s.video_ae_camera || s.video_usd_camera || s.video_sfx_ref;
                     k::BeginRow(18, 8);
                     k::Disclosure("Camera & audio files", &d.export_files);
@@ -12104,30 +12472,125 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                     k::EndRow();
                     if (d.export_files) {
-                        k::VGap(10);
+                        k::VGap(8);
                         check("Export After Effects camera (.jsx)", s.video_ae_camera,
                               EditorAction::SetVideoAeCamera);
-                        k::VGap(10);
+                        k::VGap(8);
                         check("Export USD camera (.usda)", s.video_usd_camera,
                               EditorAction::SetVideoUsdCamera);
-                        // A scratch mix of the Stage clips' and FX cues' stock
-                        // sounds for the edit (never the final audio).
+                        k::VGap(8);
+                        check("Export reference SFX (.wav)", s.video_sfx_ref,
+                              EditorAction::SetVideoSfxRef);
+                        k::ItemTooltip("Writes <take>_sfx_ref.wav (48 kHz stereo) and a cue sheet "
+                                       "of the Stage clips' and FX cues' stock sounds beside the "
+                                       "video, for After Effects or Premiere.");
+                    }
+                }
+                {
+                    dim.reset();
+                    f::Greyed own(!live && !s.blender_exporting,
+                                  !visual_live && !s.blender_exporting);
+                    k::VGap(12);
+                    k::Text("Blender scene (.blend)", t::text_dim, k::Role::Body, 18);
+                    k::ItemTooltip("Exports this Stage shot directly to an editable Cycles & EEVEE "
+                                   ".blend with rigged heroes, sliced map geometry, and shadow/reflection shell.");
+                    k::VGap(8);
+                    if (s.blender_exporting)
+                        button("Cancel Blender export", EditorAction::CancelBlenderScene);
+                    else
+                        button("Export .blend", EditorAction::ExportBlenderScene, 0, 0,
+                               !live || locked || recording || finishing || s.busy || s.playing);
+                }
+            } else {
+            // Unified Kara Export 2-column layout (810 px = 360 + 50 + 360) for both Replay & Stage.
+            if (sub <= 0) {
+                k::SectionTitle("Preview and stills",
+                                "Output folder and FFmpeg runtime: desktop Export tab.");
+                k::VGap(15);
+                k::BeginRow(34, 8);
+                button("Play shot", EditorAction::PlayPath, 110.0f, 0,
+                       locked || s.camera_count < 2 || s.playing || pov);
+                button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
+                       finishing || s.playing || pov);
+                k::EndRow();
+                if (sub == 0) {
+                    k::NextColumn();
+                } else {
+                    k::VGap(20);
+                    k::Divider();
+                    k::VGap(20);
+                }
+                k::SectionTitle("Capture");
+                k::VGap(15);
+                {
+                    f::Inert inert(locked || s.playing);
+                    fps_speed_row();
+                    k::VGap(15);
+                    fixed_step_row();
+                    encoder_rows();
+                }
+                k::VGap(20);
+                k::Divider();
+                k::VGap(20);
+                record_button();
+                estimate_rows();
+            } // Left column (Preview and stills + Capture)
+            if (sub < 0)
+                k::NextColumn();
+            if (sub != 0) {
+                k::SectionTitle("Camera source");
+                k::VGap(15);
+                {
+                    f::Inert inert(locked || s.playing);
+                    if (s.stage) {
+                        const char* stage_src[]{"Camera path"};
+                        int src_i = 0;
+                        k::BeginRow(34, 10);
+                        k::Label("Source");
+                        k::Dropdown("##export-source", &src_i, stage_src, 1, 0, true);
+                        k::EndRow();
+                    } else {
+                        const char* rep_src[]{"Camera path / Bone camera", "Player POV"};
+                        int src_i = pov ? 1 : 0;
+                        k::BeginRow(34, 10);
+                        k::Label("Source");
+                        if (k::Dropdown("##export-source", &src_i, rep_src, 2, 0))
+                            d.send(EditorAction::SetVideoSource, src_i);
+                        k::EndRow();
+                    }
+                    loop_range_row();
+                    if (!s.stage && (pov || (s.camera_count == 1 && s.attach_selected))) {
+                        k::VGap(10);
+                        pov_duration_row("##duration");
+                    }
+                    k::VGap(10);
+                    check("Export After Effects camera (.jsx)", s.video_ae_camera,
+                          EditorAction::SetVideoAeCamera);
+                    k::VGap(10);
+                    check("Export USD camera (.usda)", s.video_usd_camera,
+                          EditorAction::SetVideoUsdCamera);
+                    if (s.stage) {
                         k::VGap(10);
                         check("Export reference SFX (.wav)", s.video_sfx_ref,
                               EditorAction::SetVideoSfxRef);
                         k::ItemTooltip("Writes <take>_sfx_ref.wav (48 kHz stereo) and a cue sheet "
                                        "of the Stage clips' and FX cues' stock sounds beside the "
-                                       "video, for After Effects or Premiere. Never blocks the take. "
-                                       "Stage mode uses Reference SFX (.wav) instead of live game "
-                                       "audio, so the take writes this one WAV.");
+                                       "video, for After Effects or Premiere.");
                     }
                 }
                 {
                     dim.reset();
-                    f::Greyed own(!live && !s.blender_exporting);
-                    k::VGap(15);
-                    k::Text("Blender scene (.blend)", t::text_primary, k::Role::BodyMedium, 18);
-                    k::ItemTooltip("Exports this Stage shot directly to an editable Cycles & EEVEE "
+                    f::Greyed own(!live && !s.blender_exporting,
+                                  !visual_live && !s.blender_exporting);
+                    if (studio_upward_drawer_) {
+                        k::VGap(12);
+                    } else {
+                        k::VGap(20);
+                        k::Divider();
+                        k::VGap(20);
+                    }
+                    k::Text("Blender scene (.blend)", t::text_dim, k::Role::Body, 18);
+                    k::ItemTooltip("Exports this Stage or Replay shot directly to an editable Cycles & EEVEE "
                                    ".blend with rigged heroes, sliced map geometry, and shadow/reflection shell.");
                     k::VGap(10);
                     if (s.blender_exporting)
@@ -12136,177 +12599,87 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         button("Export .blend", EditorAction::ExportBlenderScene, 0, 0,
                                !live || locked || recording || finishing || s.busy || s.playing);
                 }
-                k::EndColumns();
-            } else {
-            if (sub <= 0) {
-            k::SectionTitle("Preview and stills",
-                            "Output folder and FFmpeg runtime: desktop Export tab.", "Video");
-            k::VGap(15);
-            button("Play shot", EditorAction::PlayPath, 0, 0,
-                   locked || s.camera_count < 2 || s.playing || pov);
-            k::VGap(10);
-            if (recording)
-                recording_progress();
-            else
-                button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
-                       finishing || s.playing || pov);
-            if (sub == 0)
-                k::NextColumn();
-            else
-                split();
-            char bitrate[32];
-            std::snprintf(bitrate, sizeof(bitrate), "%u Mbps", s.video_bitrate_mbps);
-            k::SectionTitle("Capture", nullptr, bitrate);
-            k::VGap(15);
-            record_button();
-            k::VGap(15);
-            {
-                f::Inert inert(locked || s.playing);
-                fps_row();
-                k::VGap(10);
-                encoder_rows();
-                k::VGap(10);
-                fixed_step_row();
-                speed_row();
-                estimate_rows();
-            }
-            } // Capture
-            if (!studio_hide_footer_) {
-                k::VGap(15);
-                k::Divider();
-            }
-            if (sub < 0)
-                k::NextColumn();
-            if (sub != 0) {
-            k::SectionTitle("Camera source", nullptr, "Export");
-            k::VGap(15);
-            if (!pov && !s.camera_count) {
-                k::Notice("Capture at least two camera views to record a shot.");
-                k::VGap(10);
-            }
-            {
-                f::Inert inert(locked || s.playing);
-                video_source_pills("Camera path##source", "F9 / POV clip##source");
-                loop_range_row();
-                if (pov || (s.camera_count == 1 && s.attach_selected)) {
-                    k::VGap(10);
-                    pov_duration_row("##duration");
-                }
-                k::VGap(10);
-                check("Export After Effects camera (.jsx)", s.video_ae_camera,
-                      EditorAction::SetVideoAeCamera);
-                k::VGap(10);
-                check("Export USD camera (.usda)", s.video_usd_camera,
-                      EditorAction::SetVideoUsdCamera);
-            }
-            {
-                // Blender scene export: a subheader under Camera source. It leaves
-                // the drawer's busy dimming only while its own export runs, so
-                // Cancel stays live; otherwise it dims with the drawer.
-                dim.reset();
-                f::Greyed own(!live && !s.blender_exporting);
-                k::VGap(15);
-                k::Text("Blender scene (.blend)", t::text_primary, k::Role::BodyMedium, 18);
-                k::ItemTooltip("Exports this Stage or Replay shot directly to an editable Cycles & EEVEE "
-                               ".blend with rigged heroes, sliced map geometry, and shadow/reflection shell.");
-                k::VGap(10);
-                if (s.blender_exporting)
-                    button("Cancel Blender export", EditorAction::CancelBlenderScene);
-                else
-                    button("Export .blend", EditorAction::ExportBlenderScene, 0, 0,
-                           !live || locked || recording || finishing || s.busy || s.playing);
-            }
-            if (!s.stage) {
-                k::VGap(14);
-                static bool lift_open = false;
-                static int lift_filter = 0;  // 0 Near camera, 1 Selected, 2 All
-                static int lift_cam_src = 0; // 0 Live / F9 view, 1 Camera path
-                static bool lift_include_scene = true;
-                const bool has_campath = s.camera_count >= 2;
-                if (!has_campath)
-                    lift_cam_src = 0;
-                char lift_badge[64];
-                if (loop_region && loop_rate) {
-                    std::snprintf(lift_badge, sizeof(lift_badge), "In\xE2\x80\x93Out \xC2\xB7 %.1f s",
-                                  std::min(10.0, std::max(0.5, loop_secs)));
-                } else {
-                    std::snprintf(lift_badge, sizeof(lift_badge), "3.0 s window");
-                }
-                k::Disclosure("Lift to Stage##replay-lift", &lift_open);
-                if (lift_open) {
-                    k::VGap(6);
-                    k::Text(lift_badge, t::text_primary, k::Role::Small, 16);
-                    k::VGap(4);
-                    k::Text("Captures animated heroes, nearby Guardians/props, and camera motion into Stage.",
-                            t::text_muted, k::Role::Small, 16);
-                    k::VGap(8);
-                    {
-                        const float sw = std::floor((k::Avail() - 8.0f) / 3.0f);
-                        k::BeginRow(26, 4);
-                        if (k::Tab("Near camera##lift-near", lift_filter == 0, sw))
-                            lift_filter = 0;
-                        if (k::Tab("Selected##lift-sel", lift_filter == 1, sw))
-                            lift_filter = 1;
-                        if (k::Tab("All##lift-all", lift_filter == 2, 0.0f))
-                            lift_filter = 2;
-                        k::EndRow();
+                if (!s.stage) {
+                    k::VGap(14);
+                    static bool lift_open = false;
+                    static int lift_filter = 0;  // 0 Near camera, 1 Selected, 2 All
+                    static int lift_cam_src = 0; // 0 Live / F9 view, 1 Camera path
+                    static bool lift_include_scene = true;
+                    const bool has_campath = s.camera_count >= 2;
+                    if (!has_campath)
+                        lift_cam_src = 0;
+                    char lift_badge[64];
+                    if (loop_region && loop_rate) {
+                        std::snprintf(lift_badge, sizeof(lift_badge), "In\xE2\x80\x93Out \xC2\xB7 %.1f s",
+                                      std::max(0.5, loop_secs));
+                    } else {
+                        std::snprintf(lift_badge, sizeof(lift_badge), "3.0 s window");
                     }
-                    if (has_campath) {
+                    k::Disclosure("Lift to Stage##replay-lift", &lift_open);
+                    if (lift_open) {
+                        k::VGap(6);
+                        k::Text(lift_badge, t::text_primary, k::Role::Small, 16);
+                        k::VGap(4);
+                        k::Text("Captures animated heroes, nearby Guardians/props, and camera motion into Stage.",
+                                t::text_muted, k::Role::Small, 16);
                         k::VGap(8);
-                        k::BeginRow(26, 8);
-                        k::Label("Camera", 56);
-                        const float cw = std::floor((k::Avail() - 4.0f) * 0.5f);
-                        if (k::Tab("Live / F9 view##lift-cam-f9", lift_cam_src == 0, cw))
-                            lift_cam_src = 0;
-                        if (k::Tab("Camera path##lift-cam-path", lift_cam_src == 1, 0.0f))
-                            lift_cam_src = 1;
-                        k::EndRow();
-                    }
-                    k::VGap(8);
-                    k::Checkbox("Include Guardians, Troopers & props##lift-scene",
-                                &lift_include_scene);
-                    k::VGap(10);
-                    const bool lift_disabled = !live || locked || recording || finishing || s.busy;
-                    if (k::Button("Lift to Stage##replay-lift-go", 0, k::Btn::Primary,
-                                  lift_disabled) &&
-                        !lift_disabled) {
-                        std::array<double, 7> pose{};
-                        if (loop_region) {
-                            pose[0] = double(loop_ws->in_tick);
-                            pose[1] = double(loop_ws->out_tick);
+                        {
+                            const char* lf_labels[3]{"Near camera", "Selected", "All"};
+                            k::Segmented("##lift-filter", &lift_filter, lf_labels, 3, 0);
                         }
-                        if (lift_filter == 1) {
-                            EditorRoster roster{};
-                            if (editor_roster_snapshot(roster) && roster.count > 0) {
-                                const unsigned idx =
-                                    std::min<unsigned>(s.attach_target_index, roster.count - 1);
-                                pose[2] = double(roster.players[idx].handle);
+                        if (has_campath) {
+                            k::VGap(8);
+                            const char* lc_labels[2]{"Live / F9 view", "Camera path"};
+                            k::BeginRow(34, 8);
+                            k::Label("Camera", 56);
+                            k::Segmented("##lift-cam", &lift_cam_src, lc_labels, 2, 0);
+                            k::EndRow();
+                        }
+                        k::VGap(8);
+                        k::Checkbox("Include Guardians, Troopers and props##lift-scene",
+                                    &lift_include_scene);
+                        k::VGap(10);
+                        const bool lift_disabled = !live || locked || recording || finishing || s.busy;
+                        if (k::Button("Lift to Stage##replay-lift-go", 0, k::Btn::Secondary,
+                                      lift_disabled) &&
+                            !lift_disabled) {
+                            std::array<double, 7> pose{};
+                            if (loop_region) {
+                                pose[0] = double(loop_ws->in_tick);
+                                pose[1] = double(loop_ws->out_tick);
                             }
+                            if (lift_filter == 1) {
+                                EditorRoster roster{};
+                                if (editor_roster_snapshot(roster) && roster.count > 0) {
+                                    const unsigned idx =
+                                        std::min<unsigned>(s.attach_target_index, roster.count - 1);
+                                    pose[2] = double(roster.players[idx].handle);
+                                }
+                            }
+                            pose[3] = double(has_campath ? lift_cam_src : 0);
+                            pose[4] = lift_include_scene ? 0.0 : 1.0;
+                            d.send(EditorAction::ReplayLiftToStage, double(lift_filter), &pose);
                         }
-                        pose[3] = double(has_campath ? lift_cam_src : 0);
-                        pose[4] = lift_include_scene ? 0.0 : 1.0;
-                        d.send(EditorAction::ReplayLiftToStage, double(lift_filter), &pose);
+                        k::ItemTooltip(
+                            "Samples animated heroes, nearby Guardians/Walkers/Troopers/props, and camera motion.");
                     }
-                    k::ItemTooltip(
-                        "Samples animated heroes, nearby Guardians/Walkers/Troopers/props, and camera motion.");
+                }
+                dim.emplace(!live);
+                {
+                    f::Inert inert(locked || s.playing);
+                    if (sub == 1) {
+                        k::NextColumn();
+                    } else {
+                        k::VGap(20);
+                        k::Divider();
+                        k::VGap(20);
+                    }
+                    layer_rows();
                 }
             }
-            } // Camera source
-            dim.emplace(!live);
-            if (sub != 0) {
-                f::Inert inert(locked || s.playing);
-                if (sub == 1)
-                    k::NextColumn();
-                else
-                    split();
-                layer_rows();
             }
             k::EndColumns();
-            } // Replay
-        }
-        if (!studio_hide_footer_) {
-            k::VGap(15);
-            draw_kara_footer(s, false);
+            (void)video_source_pills;
         }
     }
     if (tab == 5) {
@@ -12329,19 +12702,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
             }
             k::VGap(6);
-            k::BeginRow(30, 8);
-            if (k::Button("Clear", k::HUG, k::Btn::Primary, !can || changed) &&
+            k::BeginRow(34, 8);
+            if (k::Button("Clear", 72.0f, k::Btn::Danger, !can || changed) &&
                 request(EditorAction::ClearCameraPath, 0))
                 d.clear = false;
             if (k::Button("Cancel##clear") || ImGui::IsKeyPressed(ImGuiKey_Escape))
                 d.clear = false;
             k::EndRow();
         } else {
-            char placed[48];
-            std::snprintf(placed, sizeof(placed), "%u placed", s.camera_count);
-            k::SectionTitle("Campaths", nullptr, placed);
+            k::SectionTitle("Campaths");
             k::VGap(15);
-            f::Greyed dim(!live);
+            f::Greyed dim(!live, !visual_live);
             if (locked) {
                 k::Notice(rec.state == video::State::finalizing
                               ? "Saving video. Please wait."
@@ -12360,18 +12731,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 button("Detach preview", EditorAction::AttachPreview, 0, 0,
                        !live || !s.paused || s.playing || locked);
                 k::VGap(10);
-            }
-            if (!list_ok) {
-                k::Notice("Waiting for the camera list...");
-            } else if (!list.total) {
-                k::VGap(2);
-                k::Text("Your first camera starts here", t::text_primary, k::Role::BodyMedium, 16);
-                k::VGap(6);
-                f::Wrapped(
-                    "Frame a view, then capture it. Add another view to create a cinematic path.",
-                    t::text_muted);
-                k::VGap(10);
-                button("Capture camera", EditorAction::Capture, 0, 0, !can, k::Btn::Primary);
             }
             constexpr unsigned rows = 12;
             const bool block_changed = lite_arrive_first_ != list.first;
@@ -12415,9 +12774,98 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 request(EditorAction::SetCameraRoll, bank_release_index_, bank_release_value_);
                 bank_release_pending_ = false;
             }
+
+            // Kara Stepper / Pages row (34 px): [ 1-4 of 4 | < > ] ... Clear all... | Undo | Redo
+            const unsigned first = list.first + begin;
+            char range[48];
+            if (list_ok && list.total)
+                std::snprintf(range, sizeof(range), "%u-%u of %u", first + 1, list.first + end,
+                              list.total);
+            else
+                std::snprintf(range, sizeof(range), "0 cameras");
+            const bool prev_off = !can || !first || camera_pending_first_ != ~0u;
+            const bool next_off = !can || first + rows >= list.total || camera_pending_first_ != ~0u;
+            const float clear_w = std::ceil(k::TextWidth("Clear all...") + 16.0f);
+            const float undo_w = 24.0f;
+            k::BeginRow(34, 6);
+            const int pres = k::JoinedTextStepper("##cp-pager", range, 148.0f,
+                                                  !can || !list.total, prev_off, next_off);
+            if (pres == -1) {
+                if (camera_row_page_)
+                    --camera_row_page_;
+                else if (list.first) {
+                    camera_pending_first_ =
+                        ((list.first - 1) / kEditorCameraListCount) * kEditorCameraListCount;
+                    camera_pending_page_ = (list.first - camera_pending_first_ - 1) / rows;
+                    camera_pending_revision_ = list.revision;
+                    camera_pending_at_ = ImGui::GetTime();
+                    if (!request(EditorAction::CameraPage, camera_pending_first_))
+                        camera_pending_first_ = ~0u;
+                }
+            } else if (pres == 1) {
+                if ((camera_row_page_ + 1) * rows < list.count)
+                    ++camera_row_page_;
+                else {
+                    camera_pending_first_ = std::min<unsigned>(
+                        ((list.first / kEditorCameraListCount) + 1) * kEditorCameraListCount,
+                        list.total > kEditorCameraListCount
+                            ? list.total - unsigned(kEditorCameraListCount)
+                            : 0u);
+                    camera_pending_page_ = (list.first + list.count - camera_pending_first_) / rows;
+                    camera_pending_revision_ = list.revision;
+                    camera_pending_at_ = ImGui::GetTime();
+                    if (!request(EditorAction::CameraPage, camera_pending_first_))
+                        camera_pending_first_ = ~0u;
+                }
+            }
+            k::Spring(clear_w + undo_w * 2.0f + 12.0f);
+            if (k::Button("Clear all...##cp-clear", clear_w, k::Btn::Quiet, !can || !list.total)) {
+                d.clear = true;
+                d.confirm_revision = list.revision;
+            }
+            // Compact 16px Undo / Redo buttons (campaths.js:156-159).
             const float scale = k::Scale();
             auto* dl = ImGui::GetWindowDrawList();
-            constexpr float xs[]{8, 149, 231, 313};
+            auto icon_act = [&](const char* cid, bool is_redo, bool disabled, const char* tip) {
+                const ImRect r = k::Place(undo_w, 24.0f);
+                const ImGuiID gid = ImGui::GetID(cid);
+                ImGui::ItemAdd(r, gid);
+                bool hov = false, held = false;
+                const bool clicked = !disabled && ImGui::ButtonBehavior(r, gid, &hov, &held);
+                const ImVec2 cc((r.Min.x + r.Max.x) * 0.5f, (r.Min.y + r.Max.y) * 0.5f);
+                const ImU32 col = t::U32(disabled ? t::icon_disabled
+                                                  : (hov ? t::text_primary : t::text_muted));
+                const float th = 1.4f * scale;
+                const float dir = is_redo ? 1.0f : -1.0f;
+                // Curved undo/redo arrow vector.
+                dl->AddLine(ImVec2(cc.x - 4.5f * dir * scale, cc.y - 1.5f * scale),
+                            ImVec2(cc.x + 2.5f * dir * scale, cc.y - 1.5f * scale), col, th);
+                dl->AddLine(ImVec2(cc.x + 2.5f * dir * scale, cc.y - 1.5f * scale),
+                            ImVec2(cc.x + 4.5f * dir * scale, cc.y + 1.0f * scale), col, th);
+                dl->AddLine(ImVec2(cc.x + 4.5f * dir * scale, cc.y + 1.0f * scale),
+                            ImVec2(cc.x + 2.5f * dir * scale, cc.y + 3.5f * scale), col, th);
+                dl->AddLine(ImVec2(cc.x + 2.5f * dir * scale, cc.y + 3.5f * scale),
+                            ImVec2(cc.x - 2.0f * dir * scale, cc.y + 3.5f * scale), col, th);
+                // Arrowhead at leading tip.
+                dl->AddLine(ImVec2(cc.x - 4.5f * dir * scale, cc.y - 1.5f * scale),
+                            ImVec2(cc.x - 1.5f * dir * scale, cc.y - 4.2f * scale), col, th);
+                dl->AddLine(ImVec2(cc.x - 4.5f * dir * scale, cc.y - 1.5f * scale),
+                            ImVec2(cc.x - 1.5f * dir * scale, cc.y + 1.2f * scale), col, th);
+                if (hov) {
+                    if (!disabled)
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    k::ShowTooltip(tip);
+                }
+                return clicked;
+            };
+            if (icon_act("##cp-undo", false, !can || !(list.flags & 1), "Undo"))
+                request(EditorAction::UndoShot, 0);
+            if (icon_act("##cp-redo", true, !can || !(list.flags & 2), "Redo"))
+                request(EditorAction::RedoShot, 0);
+            k::EndRow();
+            k::VGap(20);
+
+            constexpr float xs[]{10, 107, 189, 268};
             auto cell = [&](const ImRect& r, int col, const char* text, k::Role role,
                             const ImVec4& color) {
                 k::PaintText(dl, role, text,
@@ -12429,18 +12877,33 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 auto r = k::Place(0, 1);
                 dl->AddRectFilled(r.Min, r.Max, t::U32(t::border_soft));
             };
-            if (list_ok && list.total) {
-                auto head = k::Place(0, 24);
+
+            if (!list_ok) {
+                k::Notice("Waiting for the camera list...");
+            } else if (!list.total) {
+                // Kara 118 px empty state (same height as 1 camera + toolbar).
+                const ImRect eb = k::Place(0, 118.0f);
+                const char* t1 = "No cameras yet";
+                const char* t2 = "In the Camera drawer, press Capture camera here.";
+                const float w1 = k::TextWidth(t1, k::Role::BodyMedium) * scale;
+                const float w2 = k::TextWidth(t2, k::Role::Body) * scale;
+                const float cy = (eb.Min.y + eb.Max.y) * 0.5f;
+                k::PaintText(dl, k::Role::BodyMedium, t1,
+                             ImVec2((eb.Min.x + eb.Max.x - w1) * 0.5f, cy - 18.0f * scale), 18,
+                             t::U32(t::text_muted));
+                k::PaintText(dl, k::Role::Body, t2,
+                             ImVec2((eb.Min.x + eb.Max.x - w2) * 0.5f, cy + 2.0f * scale), 18,
+                             t::U32(t::text_dim));
+            } else {
+                auto head = k::Place(0, 29);
                 const char* labels[]{"Camera", "Arrive / s", "Aspect", "Bank"};
                 for (int i = 0; i < 4; ++i)
                     cell(head, i, labels[i], k::Role::Body, t::text_dim);
                 for (unsigned i = begin; i < end; ++i) {
                     const unsigned index = list.first + i;
                     const auto& cam = list.rows[i];
-                    k::VGap(3);
                     soft();
-                    k::VGap(3);
-                    auto row = k::Place(0, 28);
+                    auto row = k::Place(0, 38);
                     ImGui::PushID(int(index));
                     const auto id = ImGui::GetID("##camera");
                     ImGui::SetNextItemAllowOverlap();
@@ -12453,7 +12916,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         request(ImGui::IsMouseDoubleClicked(0) ? EditorAction::ViewCamera
                                                                : EditorAction::SelectCamera,
                                 index);
-                    const auto color = index == s.selected_camera ? t::text_primary : t::text_muted;
+                    // Kara Dec 18: #1F2027 selected fill, #17171A hover, zero blue left bar.
+                    const bool is_sel = (index == s.selected_camera);
+                    if (is_sel)
+                        dl->AddRectFilled(row.Min, row.Max, t::U32(t::list_selected));
+                    else if (hov && live && !s.playing && !locked)
+                        dl->AddRectFilled(row.Min, row.Max, t::U32(t::list_hover));
+                    const auto color = is_sel ? t::text_primary : t::text_muted;
                     char text[48];
                     std::snprintf(text, sizeof(text), "Camera %02u", index + 1);
                     cell(row, 0, text, k::Role::BodyMedium, color);
@@ -12464,9 +12933,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         auto& n = d.number(name, bank ? cam.roll : cam.time);
                         float value = float(n.value);
                         ImRect r(ImVec2(row.Min.x + (xs[bank ? 3 : 1] - 4) * scale,
-                                        row.Min.y + 2 * scale),
-                                 ImVec2(row.Min.x + (xs[bank ? 3 : 1] + 78) * scale,
-                                        row.Max.y - 2 * scale));
+                                        row.Min.y + 6 * scale),
+                                 ImVec2(row.Min.x + (xs[bank ? 3 : 1] + 74) * scale,
+                                        row.Max.y - 6 * scale));
                         auto e =
                             f::DragCell(name, r, &value, bank ? .25f : .01f, bank ? -180.f : 0.f,
                                         bank ? 180.f : 1e9f, bank ? "%.1f" : "%.2f", !can,
@@ -12513,87 +12982,52 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                  can ? color : t::text_dim);
                         }
                         if (e.hovered && !e.active)
-                            k::ShowTooltip(bank ? "Drag to rotate; double-click to type."
-                                                : "Drag to adjust arrival; double-click to type.");
+                            k::ShowTooltip(bank ? "Drag to rotate; click to type."
+                                                : "Drag to adjust arrival; click to type.");
                     }
                     ImGui::PopID();
                 }
-            }
-            k::VGap(10);
-            k::BeginRow(30, 8);
-            const unsigned first = list.first + begin;
-            if (k::ArrowButton("##prev", k::Dir::Left, false,
-                               !can || !first || camera_pending_first_ != ~0u)) {
-                if (camera_row_page_)
-                    --camera_row_page_;
-                else if (list.first) {
-                    camera_pending_first_ =
-                        ((list.first - 1) / kEditorCameraListCount) * kEditorCameraListCount;
-                    camera_pending_page_ = (list.first - camera_pending_first_ - 1) / rows;
-                    camera_pending_revision_ = list.revision;
-                    camera_pending_at_ = ImGui::GetTime();
-                    if (!request(EditorAction::CameraPage, camera_pending_first_))
-                        camera_pending_first_ = ~0u;
+                // Kara Selected-camera toolbar (40 px, #0E0E0E + 1 px #29292D, radius 6).
+                // k::At(0, tb_y0) before Place(0, 40) draws the background without advancing
+                // CursorY, so BeginRow(40, 4) places Camera/Seek/Replace/Delete inside the box.
+                k::VGap(10);
+                {
+                    const float tb_y0 = k::CursorY();
+                    k::At(0, tb_y0);
+                    const ImRect tb_bg = k::Place(0, 40.0f);
+                    dl->AddRectFilled(tb_bg.Min, tb_bg.Max, t::U32(t::bg_field), 6.0f * scale);
+                    dl->AddRect(tb_bg.Min, tb_bg.Max, t::U32(t::border_default), 6.0f * scale, 0,
+                                std::max(1.0f, 1.0f * scale));
+                    const bool has_sel = s.selected_camera < list.total;
+                    char sel_name[32];
+                    if (has_sel)
+                        std::snprintf(sel_name, sizeof(sel_name), "Camera %02u",
+                                      s.selected_camera + 1);
+                    else
+                        std::snprintf(sel_name, sizeof(sel_name), "No selection");
+                    k::BeginRow(40, 4);
+                    k::HGap(12);
+                    const float seek_w = std::ceil(k::TextWidth("Seek") + 16.0f);
+                    const float rep_w = std::ceil(k::TextWidth("Replace") + 16.0f);
+                    const float del_w = std::ceil(k::TextWidth("Delete") + 16.0f);
+                    k::Text(sel_name, t::text_dim, k::Role::Body, 18);
+                    k::Spring(seek_w + rep_w + del_w + 16.0f);
+                    if (k::Button("Seek##cp-seek", seek_w, k::Btn::Quiet, !can || !has_sel))
+                        request(EditorAction::SeekCamera, s.selected_camera);
+                    if (k::Button("Replace##cp-replace", rep_w, k::Btn::Quiet,
+                                  !s.camera_count || s.playing || locked || !has_sel))
+                        d.send(EditorAction::Replace);
+                    if (k::Button("Delete##cp-del", del_w, k::Btn::Danger, !can || !has_sel))
+                        request(EditorAction::DeleteCamera, s.selected_camera);
+                    k::HGap(4);
+                    k::EndRow();
                 }
             }
-            char range[48];
-            if (list.total)
-                std::snprintf(range, sizeof(range), "%u-%u of %u", first + 1, list.first + end,
-                              list.total);
-            else
-                std::snprintf(range, sizeof(range), "0 cameras");
-            k::Text(range, t::text_muted, k::Role::Body, 16);
-            k::Spring(30);
-            if (k::ArrowButton("##next", k::Dir::Right, false,
-                               !can || first + rows >= list.total ||
-                                   camera_pending_first_ != ~0u)) {
-                if ((camera_row_page_ + 1) * rows < list.count)
-                    ++camera_row_page_;
-                else {
-                    camera_pending_first_ = std::min<unsigned>(
-                        ((list.first / kEditorCameraListCount) + 1) * kEditorCameraListCount,
-                        list.total > kEditorCameraListCount
-                            ? list.total - unsigned(kEditorCameraListCount)
-                            : 0u);
-                    camera_pending_page_ = (list.first + list.count - camera_pending_first_) / rows;
-                    camera_pending_revision_ = list.revision;
-                    camera_pending_at_ = ImGui::GetTime();
-                    if (!request(EditorAction::CameraPage, camera_pending_first_))
-                        camera_pending_first_ = ~0u;
-                }
-            }
-            k::EndRow();
-            k::VGap(10);
-            soft();
-            k::VGap(10);
-            k::BeginRow(30, 8);
-            if (k::Button("Undo", 197.5, k::Btn::Secondary, !can || !(list.flags & 1)))
-                request(EditorAction::UndoShot, 0);
-            if (k::Button("Redo", 0, k::Btn::Secondary, !can || !(list.flags & 2)))
-                request(EditorAction::RedoShot, 0);
-            k::EndRow();
-            k::VGap(10);
-            if (k::Button("Seek camera", 0, k::Btn::Secondary,
-                          !can || s.selected_camera >= list.total))
-                request(EditorAction::SeekCamera, s.selected_camera);
-            k::VGap(10);
-            button("Replace selected", EditorAction::Replace, 0, 0,
-                   !s.camera_count || s.playing || locked);
-            k::VGap(10);
-            button("Save Path", EditorAction::SaveShot, 0, 0, !can, k::Btn::Primary);
+            k::VGap(20);
+            button("Save path", EditorAction::SaveShot, 0, 0, !can || !list.total, k::Btn::Primary);
             k::ItemTooltip("Saves the camera path together with the full scene (placed props, "
                            "characters, lights, rig poses, Anim timeline, weather and DOF) to "
                            "the shot's .json file (Ctrl+S).");
-            k::VGap(10);
-            k::BeginRow(30, 8);
-            if (k::Button("Delete", 197.5, k::Btn::Secondary,
-                          !can || s.selected_camera >= list.total))
-                request(EditorAction::DeleteCamera, s.selected_camera);
-            if (k::Button("Clear All", 0, k::Btn::Secondary, !can || !list.total)) {
-                d.clear = true;
-                d.confirm_revision = list.revision;
-            }
-            k::EndRow();
         }
     }
     d.used_height = k::EndRegion();
@@ -12624,11 +13058,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             const bool off = !live || s.playing || !s.camera_count || locked || !list_ok ||
                              list.revision != d.confirm_revision;
             k::At(17, 97);
-            if (k::Button("Reset here", 87, k::Btn::Primary, off) &&
+            if (k::Button("Reset here", 98, k::Btn::Primary, off) &&
                 d.send(EditorAction::ResetCameraPath))
                 ImGui::CloseCurrentPopup();
-            k::At(112, 97);
-            if (k::Button("Cancel##reset", 66) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            k::At(123, 97);
+            if (k::Button("Cancel##reset", 72) || ImGui::IsKeyPressed(ImGuiKey_Escape))
                 ImGui::CloseCurrentPopup();
             k::EndRegion();
             ImGui::EndPopup();

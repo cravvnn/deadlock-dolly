@@ -7,6 +7,8 @@
 //
 // Width arguments:  > 0 fixed width,  0 fill the rest of the row/column,  < 0 fill minus |w|,  HUG = fit content.
 #include "imgui.h"
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include "imgui_internal.h" // ImRect
 #include "dolly_rail_theme.hpp"
@@ -15,6 +17,23 @@
 namespace dolly::rail_kit {
 namespace theme = dolly::rail_theme;
 namespace fonts = dolly::rail_fonts;
+
+// Kara prototype kit.css hover/fade durations: 70 ms in / 150 ms out.
+constexpr float kFadeInTau = 0.023f;  // 95% at ~70 ms
+constexpr float kFadeOutTau = 0.050f; // 95% at ~150 ms
+inline float Fade(float current, float target, float dt) noexcept {
+    dt = std::min(std::max(dt, 0.0f), 0.05f);
+    const float tau = target > current ? kFadeInTau : kFadeOutTau;
+    current += (target - current) * (1.0f - std::exp(-dt / tau));
+    return std::abs(target - current) < 0.002f ? target : current;
+}
+struct HoverPress {
+    float hover = 0.0f;
+    float press = 0.0f;
+};
+// Per-widget smooth hover/press channel: fast in (kFadeInTau), slow out (kFadeOutTau),
+// instant press (1.0 on mouse-down, fades back with kFadeOutTau on release).
+HoverPress HoverT(ImGuiID id, bool hovered, bool held);
 
 using fonts::Role;
 
@@ -43,8 +62,9 @@ enum class Btn {
     Secondary,
     Primary,
     Quiet,
-    Field
-}; // Field = bg/field fill, white label (replay bar "Ivy")
+    Field,
+    Danger
+}; // Field = bg/field fill, white label; Danger = quiet/toolbar danger red (#E0705F)
 enum class Dir { Left, Right };
 enum class KeycapState { Default, Listening, Empty };
 
@@ -64,7 +84,7 @@ float EndRegion();                                        // returns the used he
 
 // ---- layout ---------------------------------------------------------------------------------
 void VGap(float h);                                    // vertical gap between stacked items
-void BeginRow(float height = 30.0f, float gap = 8.0f); // children centred vertically in `height`
+void BeginRow(float height = 34.0f, float gap = 8.0f); // children centred vertically in `height`
 void EndRow();
 void HGap(float w);               // extra horizontal space inside a row
 void Spring(float trailingWidth); // next items end flush right; pass their total width incl. gaps
@@ -107,13 +127,35 @@ void StaticInfoIcon(ImDrawList* dl, ImVec2 topLeft,
 // ---- widgets (return true when clicked / changed) --------------------------------------------
 bool Button(
     const char* label, float w = HUG, Btn type = Btn::Secondary, bool disabled = false,
-    Align align = Align::Center); // Figma buttons centre the label; a few use Left (13 px padding)
+    Align align = Align::Center, const char* inlineShortcut = nullptr);
 bool ChevronButton(const char* id, Dir dir, bool disabled = false,
-                   bool fieldFill = false); // Button / Chevron 30x30
+                   bool fieldFill = false); // Button / Chevron 34x34
 bool ArrowButton(const char* id, Dir dir, bool quiet = false,
-                 bool disabled = false); // Overlay / Arrow button 30x30
+                 bool disabled = false); // Overlay / Arrow button 34x34
 bool Dropdown(const char* id, int* current, const char* const* items, int count, float w = 0,
-              bool disabled = false);
+              bool disabled = false, ImTextureID leadingIcon = (ImTextureID)0);
+// Kara joined stepper [ value v | < > ] inside one 34 px #0E0E0E + #29292D box.
+// Returns 1 if dropdown changed, -1 if Prev clicked, +2 if Next clicked, 0 otherwise.
+int JoinedStepper(const char* id, int* current, const char* const* items, int count, float w = 0,
+                  bool disabled = false, ImTextureID leadingIcon = (ImTextureID)0,
+                  bool prevDisabled = false, bool nextDisabled = false);
+// Joined text stepper [ label | < > ] (e.g. Camera View "2/5", Campaths pager "1-4 of 4").
+// Returns -1 if Prev clicked, +1 if Next clicked, 0 otherwise.
+int JoinedTextStepper(const char* id, const char* text, float w = 0, bool disabled = false,
+                      bool prevDisabled = false, bool nextDisabled = false);
+// Kara segmented control: 34 px #0E0E0E + 1 px #1B1B1B container, 28 px items, gliding #29292D thumb.
+bool Segmented(const char* id, int* current, const char* const* labels, int count, float w = 0,
+               bool disabled = false);
+// Kara underlined page tabs (Library: Props/Characters/Lights/Audio, Rig: Pose/Clips/Cloth).
+bool UnderlineTabs(const char* id, int* current, const char* const* labels, int count,
+                   float gap = 20.0f);
+// Kara unified list well (#0E0E0E, 1 px #29292D border, radius 4, 2 px #29292D scrollbar) & rows
+// (34/40/48 px tall, 8 px L/R pad, 1 px #29292D bottom hairline, #17171A hover, #1F2027 selected).
+bool BeginListWell(const char* id, float w, float h);
+void EndListWell();
+bool ListRow(const char* id, const char* primary, const char* secondary, const char* trailing,
+             bool selected, float rowHeight = 34.0f, ImTextureID leadingIcon = (ImTextureID)0,
+             bool* outHovered = nullptr, ImRect* outRect = nullptr);
 void Field(const char* value, float w = 0, bool disabled = false); // Dolly / Field (read-only look)
 bool InputField(const char* id, char* buf, int bufSize, float w = 0); // same look, editable
 bool Slider(const char* id, float* v, float vmin, float vmax, float w = 0,
@@ -124,11 +166,10 @@ bool SliderRow(const char* label, float* v, float vmin, float vmax, const char* 
 bool Checkbox(const char* label, bool* v, bool disabled = false); // 18 tall
 // Disclosure row (18 tall): 8 px chevron + 6 px gap + label. Closed: ">" and muted label; open: "v" and white label.
 bool Disclosure(const char* label, bool* open);
-// The same chevron row at section weight (Title text, 18 tall): a collapsible section header.
-// When `hit_width != HUG` or vertical padding is supplied, the clickable band spans that width
-// and extends vertically into the surrounding divider gaps without shifting layout.
+// Section collapsible (Kara kit.css): Role::Title left, optional summary text, and a trailing
+// 24x24 #29292D chevron box flush right (always visible when closed, hover-revealed when open).
 bool SectionDisclosure(const char* label, bool* open, float hit_width = HUG, float pad_top = 0.0f,
-                       float pad_bottom = 0.0f);
+                       float pad_bottom = 0.0f, const char* summary = nullptr);
 bool Tab(const char* label, bool selected, float w = HUG,
          bool disabled = false); // Dolly / Tab 30 tall (disabled: dim label, no press)
 void ShortcutChip(const char* keys, float w = HUG);        // Overlay / Shortcut 20 tall

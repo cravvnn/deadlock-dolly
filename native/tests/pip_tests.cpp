@@ -630,14 +630,14 @@ void gesture_tests() {
     const auto r = pip::default_window(1920, 1080, s, 16.0f / 9.0f, false, {});
     expect(close_to(r.width(), pip::kDefaultWidth) && r.x1 <= 1920 - pip::kMargin + .5f && r.y0 >= 74,
            "default top-right below the Classic rail");
-    expect(close_to(r.height(), std::round(420 / (16.0 / 9.0)) + pip::kHeaderHeight + pip::kFooterHeight),
+    expect(close_to(r.height(), std::round(pip::kDefaultWidth / (16.0 / 9.0)) + pip::kHeaderHeight + pip::kFooterHeight),
            "window height follows the view's aspect");
     const pip::Rect inspector{1520, 0, 1920, 900};
     const auto studio = pip::default_window(1920, 1080, s, 16.0f / 9.0f, true, inspector);
     expect(!studio.overlaps(inspector) && studio.y0 >= 8, "Studio steps left of the inspector");
     expect(close_to(pip::clamp_window_width(10, 1920, s), pip::kMinWidth) &&
                close_to(pip::clamp_window_width(5000, 1920, s), pip::kMaxWidth) &&
-               close_to(pip::clamp_window_width(5000, 1000, s), 480),
+               close_to(pip::clamp_window_width(5000, 700, s), 700 - 2 * pip::kMargin),
            "window width bounds");
     float x = -50, y = 5000;
     pip::clamp_window(x, y, 420, 290, 1920, 1080, s, 74, 48);

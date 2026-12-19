@@ -108,19 +108,6 @@ std::uint64_t look_fingerprint(const EditorSnapshot& state) noexcept {
     return print.value();
 }
 
-const char* status_text(pip::PipEditStatus status) noexcept {
-    switch (status) {
-    case pip::PipEditStatus::EditKey: return "RMB aim / wheel edits";
-    case pip::PipEditStatus::InsertKey: return "RMB aim / wheel adds a key";
-    case pip::PipEditStatus::NoKeys: return "No camera keys yet";
-    case pip::PipEditStatus::InsideBlend: return "Inside a cut blend: view only";
-    case pip::PipEditStatus::Attach: return "Attach camera: view only";
-    case pip::PipEditStatus::ViewOnly: return "View-only guest";
-    case pip::PipEditStatus::Unavailable: break;
-    }
-    return "Preview only";
-}
-
 bool editable(pip::PipEditStatus status) noexcept {
     return status == pip::PipEditStatus::EditKey || status == pip::PipEditStatus::InsertKey;
 }
@@ -420,358 +407,48 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     const ImVec2 a(std::round(pip_.x), std::round(pip_.y));
     const ImVec2 b(a.x + std::round(pip_.width), a.y + std::round(height));
     pip_.rect = ImVec4(a.x, a.y, b.x, b.y);
-    const float header = pip::kHeaderHeight * s, footer = pip::kFooterHeight * s;
-    const ImVec2 image_a(a.x + 1.0f * s, a.y + header);
-    const ImVec2 image_b(b.x - 1.0f * s, b.y - footer);
+    const ImVec2 image_a = a;
+    const ImVec2 image_b = b;
     pip_.image_rect = ImVec4(image_a.x, image_a.y, image_b.x, image_b.y);
 
+    // RMB-hold see-through fades PiP to 0.30; 3D drag keeps PiP solid (1.0).
+    const float pip_alpha = rail_design_ ? rail_design_->see_through_alpha : 1.0f;
     SmallWindows small_windows;
     ImGui::SetNextWindowPos(a);
     ImGui::SetNextWindowSize(ImVec2(b.x - a.x, b.y - a.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * pip_alpha);
     const ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse |
         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
     const bool visible = ImGui::Begin("##dolly_camera_pip", nullptr, flags);
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
     if (!visible) {
         ImGui::End();
         return;
     }
     auto* dl = ImGui::GetWindowDrawList();
-    glass(dl, 0, a, b, s, kRadius);
-
-    // Header: title + source menu (left), Guides / Jump-Swap / Refresh / Close (right).
-    const float cy = a.y + header * .5f;
-    icon(dl, Ico::Monitor, ImVec2(a.x + 16.0f * s, cy), s, t::U32(t::text_muted));
-    char source_label[48]{};
-    switch (pip_.kind) {
-    case pip::PipSourceKind::Master:
-        // With several cameras, the camera the playhead's cut shows.
-        if (have && cuts && cuts->camera_count() > 1 && cuts->has(edit_cam))
-            std::snprintf(source_label, sizeof(source_label), "Master \xC2\xB7 %s",
-                          cuts->name(edit_cam));
-        else
-            std::snprintf(source_label, sizeof(source_label), "Master Shot");
-        break;
-    case pip::PipSourceKind::CameraTrack:
-        std::snprintf(source_label, sizeof(source_label), "%s",
-                      cuts ? cuts->name(pip_.source_id) : "Cam");
-        break;
-    case pip::PipSourceKind::Keyframe:
-        std::snprintf(source_label, sizeof(source_label), "Key %u", pip_.source_id + 1);
-        break;
-    }
-    const float button = 24.0f;
-    const float right = b.x - 4.0f * s;
-    const ImVec2 close_at(right - button * s, cy - button * .5f * s);
-    const ImVec2 refresh_at(close_at.x - (button + 2.0f) * s, close_at.y);
-    const ImVec2 jump_at(refresh_at.x - (button + 2.0f) * s, close_at.y);
-    const ImVec2 guides_at(jump_at.x - (button + 2.0f) * s, close_at.y);
-    const auto rect_at = [&](ImVec2 at, float w, float h) {
-        return ImVec4(at.x, at.y, at.x + w * s, at.y + h * s);
-    };
-    const ImVec2 source_at(a.x + 30.0f * s, cy - 11.0f * s);
-    const float source_w = std::min(k::TextWidth(source_label, k::Role::Label) + 30.0f,
-                                    std::max(40.0f, (guides_at.x - source_at.x) / s - 8.0f));
-    pip_.controls[0] = rect_at(source_at, source_w, 22.0f);
-    pip_.controls[1] = rect_at(guides_at, button, button);
-    pip_.controls[2] = rect_at(jump_at, button, button);
-    pip_.controls[3] = rect_at(refresh_at, button, button);
-    pip_.controls[4] = rect_at(close_at, button, button);
-    {
-        const Press hit = press("##pip_source", source_at, ImVec2(source_w * s, 22.0f * s));
-        if (hit.hovered || hit.held || pip_.menu_open)
-            dl->AddRectFilled(source_at, ImVec2(source_at.x + source_w * s, source_at.y + 22.0f * s),
-                              t::U32(hit.held ? t::button_pressed : t::button_hover), 4.0f * s);
-        dl->PushClipRect(source_at, ImVec2(source_at.x + (source_w - 18.0f) * s, source_at.y + 22.0f * s),
-                         true);
-        k::PaintText(dl, k::Role::Label, source_label, ImVec2(source_at.x + 6.0f * s, cy - 9.0f * s),
-                     18, t::U32(t::text_primary));
-        dl->PopClipRect();
-        icon(dl, Ico::ChevronDown, ImVec2(source_at.x + (source_w - 10.0f) * s, cy), s,
-             t::U32(t::text_muted), 12.0f);
-        if (hit.hovered)
-            k::ShowTooltip("Preview source: the Master Shot, one camera or one saved key.");
-        if (hit.clicked && !suspended)
-            ImGui::OpenPopup("##pip_source_menu");
-    }
-    pip_.menu_open = false;
-    {
-        struct MenuEntry {
-            bool separator = false;
-            pip::PipSourceKind kind = pip::PipSourceKind::Master;
-            std::uint32_t id = 0;
-            bool selected = false;
-            bool enabled = true;
-            char label[48]{};
-        };
-        std::vector<MenuEntry> entries;
-        entries.reserve(76);
-        {
-            MenuEntry master{};
-            master.kind = pip::PipSourceKind::Master;
-            master.selected = pip_.kind == pip::PipSourceKind::Master;
-            std::snprintf(master.label, sizeof(master.label), "Master Shot");
-            entries.push_back(master);
-        }
-        if (cuts && path && cuts->camera_count() > 1) {
-            MenuEntry sep{};
-            sep.separator = true;
-            entries.push_back(sep);
-            for (std::uint32_t id = 0; id < camera_cuts::kMaxCameras; ++id) {
-                if (!cuts->has(id))
-                    continue;
-                const bool keyed = id == active ? !path->graph_keys().empty()
-                                                : path->has_camera_track(id);
-                MenuEntry cam{};
-                cam.kind = pip::PipSourceKind::CameraTrack;
-                cam.id = id;
-                cam.selected =
-                    pip_.kind == pip::PipSourceKind::CameraTrack && pip_.source_id == id;
-                cam.enabled = keyed;
-                std::snprintf(cam.label, sizeof(cam.label), "%s%s", cuts->name(id),
-                              id == active ? " (edited)" : "");
-                entries.push_back(cam);
-            }
-        }
-        if (path && !path->graph_keys().empty()) {
-            MenuEntry sep{};
-            sep.separator = true;
-            entries.push_back(sep);
-            const std::size_t count = std::min<std::size_t>(path->graph_keys().size(), 64);
-            for (std::size_t i = 0; i < count; ++i) {
-                MenuEntry key_entry{};
-                key_entry.kind = pip::PipSourceKind::Keyframe;
-                key_entry.id = std::uint32_t(i);
-                key_entry.selected =
-                    pip_.kind == pip::PipSourceKind::Keyframe && pip_.source_id == i;
-                std::snprintf(key_entry.label, sizeof(key_entry.label), "Key %zu  %.2f s", i + 1,
-                              path->graph_keys()[i].time);
-                entries.push_back(key_entry);
-            }
-        }
-
-        // Kara's dropdown list look: bg/surface (#131418), 1 px border/default,
-        // radius 6, 30 px Inter rows, soft drop shadow and viewport clamping.
-        const k::ListLook& L = k::DropdownListLook();
-        const float pad = L.pad * s;
-        const float row_h = L.rowH * s;
-        const float sep_h = 9.0f * s;
-        float max_label_design = 132.0f;
-        float inner_h = 0.0f;
-        for (std::size_t i = 0; i < entries.size(); ++i) {
-            if (entries[i].separator) {
-                inner_h += sep_h;
-            } else {
-                max_label_design =
-                    std::max(max_label_design, k::TextWidth(entries[i].label, L.role));
-                inner_h += row_h;
-                if (i + 1 < entries.size() && !entries[i + 1].separator)
-                    inner_h += L.rowGap * s;
-            }
-        }
-        const float content_h = inner_h + pad * 2.0f;
-        const float max_pop_h =
-            display.y > 40.0f * s ? std::min(320.0f * s, display.y - 24.0f * s) : 320.0f * s;
-        const float pop_h = std::min(content_h, max_pop_h);
-        const bool scrollable = content_h > pop_h + 0.5f;
-        const float sb_w = scrollable ? ImGui::GetStyle().ScrollbarSize : 0.0f;
-        const float pop_w = std::min(
-            std::max(120.0f * s, display.x - 16.0f * s),
-            std::max(168.0f * s,
-                     (max_label_design + L.textX * 2.0f + 12.0f) * s + pad * 2.0f + sb_w));
-        ImVec2 pos(source_at.x, source_at.y + (22.0f + L.gap) * s);
-        if (pos.x + pop_w > display.x - 8.0f * s)
-            pos.x = std::max(8.0f * s, display.x - pop_w - 8.0f * s);
-        if (pos.y + pop_h > display.y - 8.0f * s)
-            pos.y = source_at.y - L.gap * s - pop_h;
-        pos.y = std::clamp(pos.y, 8.0f * s, std::max(8.0f * s, display.y - pop_h - 8.0f * s));
-
-        ImGui::SetNextWindowPos(pos);
-        ImGui::SetNextWindowSize(ImVec2(pop_w, pop_h));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
-        if (ImGui::BeginPopup("##pip_source_menu",
-                              ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
-                                  ImGuiWindowFlags_NoScrollWithMouse |
-                                  ImGuiWindowFlags_NoScrollbar)) {
-            pip_.menu_open = true;
-            auto* pdl = ImGui::GetWindowDrawList();
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const ImRect box(p, ImVec2(p.x + pop_w, p.y + pop_h));
-            if (L.shadow.w > 0.0f)
-                k::DropShadow(pdl, box, L.radius, L.shadow, L.shadowBlur, L.shadowY);
-            else
-                k::DropShadow(pdl, box, L.radius, ImVec4(0, 0, 0, 0.45f), 14.0f, 4.0f);
-            pdl->AddRectFilled(box.Min, box.Max, t::U32(L.bg), L.radius * s);
-            if (L.border.w > 0.0f) {
-                const float th = std::max(1.0f, s);
-                pdl->AddRect(ImVec2(box.Min.x + th * 0.5f, box.Min.y + th * 0.5f),
-                             ImVec2(box.Max.x - th * 0.5f, box.Max.y - th * 0.5f),
-                             t::U32(L.border), std::max(0.0f, L.radius * s - th * 0.5f), 0, th);
-            }
-            const auto choose = [&](pip::PipSourceKind kind, std::uint32_t id) {
-                if (pip_.kind != kind || pip_.source_id != id) {
-                    cancel_pip_interaction();
-                    pip_.sent_dpitch = pip_.sent_dyaw = 0;
-                    pip_.sent_zoom = 1;
-                    pip_.awaiting = false;
-                    pip_.kind = kind;
-                    pip_.source_id = id;
-                    pip_.refresh_requested = true;
-                }
-                ImGui::CloseCurrentPopup();
-            };
-            const float text_y = (L.rowH - 18.0f) * 0.5f * s;
-            auto draw_entries = [&](ImDrawList* list, float origin_x, float origin_y,
-                                    float right_x) {
-                float y = origin_y;
-                for (std::size_t i = 0; i < entries.size(); ++i) {
-                    const MenuEntry& entry = entries[i];
-                    if (entry.separator) {
-                        hairline(list, origin_x + 4.0f * s, right_x - 4.0f * s, y + sep_h * 0.5f,
-                                 s);
-                        y += sep_h;
-                        continue;
-                    }
-                    const ImRect ir(ImVec2(origin_x, y), ImVec2(right_x, y + row_h));
-                    bool hovered = false, held = false;
-                    if (entry.enabled) {
-                        ImGui::PushID(int(i));
-                        const ImGuiID iid = ImGui::GetID("##pip_item");
-                        ImGui::ItemAdd(ir, iid);
-                        if (ImGui::ButtonBehavior(ir, iid, &hovered, &held))
-                            choose(entry.kind, entry.id);
-                        ImGui::PopID();
-                        if (hovered)
-                            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    }
-                    if (hovered || entry.selected)
-                        list->AddRectFilled(ir.Min, ir.Max,
-                                            t::U32(hovered ? L.rowHover : L.rowSelected),
-                                            L.rowRadius * s);
-                    const ImU32 ink = t::U32(!entry.enabled                ? L.textEmpty
-                                             : (hovered || entry.selected) ? L.textSelected
-                                                                           : L.text);
-                    list->PushClipRect(ir.Min, ImVec2(ir.Max.x - L.textX * s, ir.Max.y), true);
-                    k::PaintText(list, L.role, entry.label,
-                                 ImVec2(ir.Min.x + L.textX * s, ir.Min.y + text_y), 18.0f, ink);
-                    list->PopClipRect();
-                    y += row_h;
-                    if (i + 1 < entries.size() && !entries[i + 1].separator)
-                        y += L.rowGap * s;
-                }
-            };
-            if (scrollable) {
-                const float view_h = std::max(1.0f, pop_h - pad * 2.0f);
-                ImGui::SetCursorScreenPos(ImVec2(box.Min.x, box.Min.y + pad));
-                if (ImGui::BeginChild("##pip_source_scroll", ImVec2(pop_w, view_h), 0,
-                                      ImGuiWindowFlags_NoBackground)) {
-                    const ImVec2 cp = ImGui::GetCursorScreenPos();
-                    draw_entries(ImGui::GetWindowDrawList(), cp.x + pad, cp.y,
-                                 cp.x + pop_w - pad - sb_w);
-                    ImGui::SetCursorScreenPos(cp);
-                    ImGui::Dummy(ImVec2(std::max(1.0f, pop_w - sb_w), inner_h));
-                }
-                ImGui::EndChild();
-            } else {
-                draw_entries(pdl, box.Min.x + pad, box.Min.y + pad, box.Max.x - pad);
-                ImGui::SetCursorScreenPos(p);
-                ImGui::Dummy(ImVec2(pop_w, pop_h));
-            }
-            ImGui::EndPopup();
-        }
-        ImGui::PopStyleVar(2);
-    }
-    if (icon_button("##pip_guides", Ico::Grid, guides_at, s,
-                    pip_.guides ? "Hide the framing guides" : "Show the framing guides", button,
-                    pip_.guides))
-        pip_.guides = !pip_.guides;
-    {
-        const bool can_jump = have && !jump_blocked && !view_only;
-        const char* tip = pip_.jumped ? "Swap: return the main view to where it was"
-                                      : "Jump: put the main view on this camera";
-        if (icon_button("##pip_jump", pip_.jumped ? Ico::Swap : Ico::Jump, jump_at, s, tip,
-                        button, pip_.jumped) &&
-            can_jump) {
-            if (pip_.jumped) {
-                if (editor_request_pip_jump(pip_.swap_pose, 0.0)) {
-                    pip_.jumped = false;
-                    ++pip_.jumps_sent;
-                }
-            } else {
-                pip_.swap_pose = state.pose;
-                pip_.jump_pose = shown;
-                pip_.jump_lens = lens;
-                if (!state.manual_active) {
-                    // Bring up the manual camera first (enter native flight
-                    // owned by the panel, as the viewport does); the jump follows.
-                    editor_enqueue(EditorAction::Panel, 2);
-                    pip_.jump_pending = true;
-                    pip_.jump_until = now + kJumpPendingSeconds;
-                } else if (editor_request_pip_jump(shown, lens)) {
-                    pip_.jumped = true;
-                    ++pip_.jumps_sent;
-                }
-            }
-        }
-    }
-    if (pip_.jump_pending) {
-        if (now > pip_.jump_until || jump_blocked) {
-            pip_.jump_pending = false;
-        } else if (state.manual_active && editor_request_pip_jump(pip_.jump_pose, pip_.jump_lens)) {
-            pip_.jump_pending = false;
-            pip_.jumped = true;
-            ++pip_.jumps_sent;
-        }
-    }
-    if (icon_button("##pip_refresh", Ico::Refresh, refresh_at, s, "Refresh the preview", button))
-        pip_.refresh_requested = true;
-    bool close = icon_button("##pip_close", Ico::Close, close_at, s, "Close the camera preview",
-                             button);
-
-    // Header drag strip: the space between the source menu and the buttons.
-    {
-        const ImVec2 strip_a(source_at.x + source_w * s + 4.0f * s, a.y);
-        const float strip_w = std::max(1.0f, guides_at.x - 4.0f * s - strip_a.x);
-        pip_.controls[6] = ImVec4(strip_a.x, strip_a.y, strip_a.x + strip_w, a.y + header);
-        ImGui::SetCursorScreenPos(strip_a);
-        ImGui::InvisibleButton("##pip_move", ImVec2(strip_w, header));
-        if (ImGui::IsItemActivated()) {
-            pip_.window_drag = true;
-            pip_.grab = ImVec2(io.MousePos.x - pip_.x, io.MousePos.y - pip_.y);
-        }
-        if (pip_.window_drag) {
-            if (ImGui::IsItemActive()) {
-                pip_.x = io.MousePos.x - pip_.grab.x;
-                pip_.y = io.MousePos.y - pip_.grab.y;
-                pip_.user_placed = true;
-                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-            } else {
-                pip_.window_drag = false;
-            }
-        } else if (ImGui::IsItemHovered()) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-        }
-    }
+    const float radius = 4.0f * s;
+    // Kara 12-18 raw picture viewport: #0E0E0E fill, soft lift shadow, 4 px radius,
+    // 1 px inside #29292D rim drawn over the image so there is no chrome frame.
+    k::DropShadow(dl, ImRect(a, b), 4.0f, ImVec4(0, 0, 0, 0.45f), 32.0f, 12.0f);
+    dl->AddRectFilled(a, b, t::U32(t::bg_field), radius);
 
     // ---- the image ----
     const ImVec2 image_size(std::max(1.0f, image_b.x - image_a.x), std::max(1.0f, image_b.y - image_a.y));
-    dl->AddRectFilled(image_a, image_b, IM_COL32(6, 8, 11, 255));
     const bool has_image = pip_.texture && pip_.texture_w && pip_.texture_h;
     if (has_image) {
         const ImU32 tint_ink = suspended ? IM_COL32(150, 150, 150, 255) : IM_COL32_WHITE;
-        dl->AddImage(pip_.texture, image_a, image_b, ImVec2(0, 0), ImVec2(1, 1), tint_ink);
+        dl->AddImageRounded(pip_.texture, image_a, image_b, ImVec2(0, 0), ImVec2(1, 1), tint_ink,
+                            radius);
     }
     // The shot's aspect matte is always drawn (the preview is the delivered frame).
     const auto guide = cinema::decode_framing_flags(editor_framing_grid_flags());
     const std::uint32_t matte = guide.aspect;
     const ImVec4 live = matte_frame(pip_.image_rect, matte);
     if (matte) {
-        // The bars take the guides' chosen opacity, as on the main viewport.
         const ImU32 bar =
             ImGui::GetColorU32(ImVec4(0, 0, 0, float(std::min(guide.opacity, 100u)) / 100.0f));
         if (live.y > image_a.y)
@@ -784,8 +461,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
             dl->AddRectFilled(ImVec2(live.z, live.y), ImVec2(image_b.x, live.w), bar);
     }
     if (pip_.guides) {
-        // The framing guides the main viewport shows, scaled into the
-        // matte's active frame; rule of thirds when none is chosen.
         const ImU32 ink = IM_COL32(235, 240, 248, 90);
         const float line = std::max(1.0f, s);
         const float w = live.z - live.x, h = live.w - live.y;
@@ -808,7 +483,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
             dl->AddLine(ImVec2(c.x, c.y - arm), ImVec2(c.x, c.y + arm), ink, line);
         }
         if (bits & cinema::kGuideSafe) {
-            // Action safe (90 %) and the dimmer title safe (80 %).
             const struct {
                 float inset;
                 int alpha;
@@ -818,7 +492,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
                             ImVec2(live.z - w * area.inset, live.w - h * area.inset),
                             IM_COL32(235, 240, 248, area.alpha), 0, 0, line);
         }
-        // B-07 social 9:16 UI safe zones (TikTok / Reels / Shorts).
         if (guide.aspect == cinema::kAspectVertical && guide.social_safe >= 1 &&
             guide.social_safe < cinema::kSocialPresetCount && w > 24.0f && h > 24.0f) {
             static constexpr float kSocial[cinema::kSocialPresetCount][4]{
@@ -856,7 +529,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
             if (pill("##pip_capture", capture, at, s, "Capture the preview now"))
                 pip_.refresh_requested = true;
         } else if (!have && !suspended && !view_only) {
-            // No camera yet: capture the current view as the shot's first key.
             Pill capture{Ico::Monitor, "Capture camera here"};
             capture.filled = true;
             const float pw = pill_width(capture) * s;
@@ -868,12 +540,139 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         }
     }
 
-    // RMB aim (and the wheel) over the image.
+    // 1 px inside rim (#29292D) over the picture.
+    {
+        const float th = std::max(1.0f, s);
+        dl->AddRect(ImVec2(a.x + th * 0.5f, a.y + th * 0.5f),
+                    ImVec2(b.x - th * 0.5f, b.y - th * 0.5f), t::U32(t::border_default),
+                    std::max(0.0f, radius - th * 0.5f), 0, th);
+    }
+
+    const bool win_hovered =
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+        ImGui::IsMouseHoveringRect(a, b);
+    // Hover-revealed 24x24 Close X top-right (8 px inset) + 20x20 corner resize grip.
+    const float close_sz = 24.0f * s;
+    const ImVec2 close_a(b.x - (8.0f + 24.0f) * s, a.y + 8.0f * s);
+    const ImVec2 close_b(close_a.x + close_sz, close_a.y + close_sz);
+    pip_.controls[4] = ImVec4(close_a.x, close_a.y, close_b.x, close_b.y);
+
+    const float grip = 20.0f * s;
+    const ImVec2 grip_a(b.x - grip, b.y - grip);
+    pip_.controls[5] = ImVec4(grip_a.x, grip_a.y, b.x, b.y);
+    pip_.controls[6] = ImVec4(a.x, a.y, b.x, b.y);
+
+    // Close button (hover-revealed, Kara .pip__x: #29292D, hover #33333A, pressed #222226).
+    bool close = false;
+    {
+        const Press hit = press("##pip_close", close_a, ImVec2(close_sz, close_sz));
+        const float show = k::Fade(ImGui::GetStateStorage()->GetFloat(ImGui::GetID("##pip_x_fade"), 0.0f),
+                                   (win_hovered || hit.hovered || hit.held) ? 1.0f : 0.0f, io.DeltaTime);
+        ImGui::GetStateStorage()->SetFloat(ImGui::GetID("##pip_x_fade"), show);
+        if (show > 0.01f) {
+            ImVec4 bg = hit.held ? t::button_pressed : (hit.hovered ? t::button_hover : t::button_default);
+            bg.w *= show;
+            dl->AddRectFilled(close_a, close_b, t::U32(bg), 4.0f * s);
+            ImVec4 ink = t::text_primary;
+            ink.w *= show;
+            icon(dl, Ico::Close, ImVec2((close_a.x + close_b.x) * 0.5f, (close_a.y + close_b.y) * 0.5f),
+                 s, t::U32(ink), 14.0f);
+        }
+        if (hit.hovered)
+            k::ShowTooltip("Close");
+        if (hit.clicked)
+            close = true;
+    }
+
+    // Resize grip (bottom-right 20x20 hit area, hover-revealed 7x7 L corner stroke).
+    {
+        ImGui::SetCursorScreenPos(grip_a);
+        ImGui::InvisibleButton("##pip_resize", ImVec2(grip, grip));
+        if (ImGui::IsItemActivated()) {
+            pip_.resize_drag = true;
+            pip_.grab = io.MousePos;
+            pip_.grab_width = pip_.width;
+        }
+        if (pip_.resize_drag) {
+            if (ImGui::IsItemActive()) {
+                pip_.width = pip::clamp_window_width(pip_.grab_width + io.MousePos.x - pip_.grab.x,
+                                                     display.x, s);
+                pip_.user_placed = true;
+            } else {
+                pip_.resize_drag = false;
+                pip_.refresh_requested = true;
+            }
+        }
+        const bool grip_hov = ImGui::IsItemHovered() || pip_.resize_drag;
+        if (grip_hov)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
+        const float show = k::Fade(ImGui::GetStateStorage()->GetFloat(ImGui::GetID("##pip_g_fade"), 0.0f),
+                                   (win_hovered || pip_.resize_drag) ? 1.0f : 0.0f, io.DeltaTime);
+        ImGui::GetStateStorage()->SetFloat(ImGui::GetID("##pip_g_fade"), show);
+        if (show > 0.01f) {
+            // 7x7 L-shaped corner at 6 px inset from bottom-right with 3 px bend.
+            const float x1 = b.x - 6.0f * s, y1 = b.y - 6.0f * s;
+            const float x0 = x1 - 7.0f * s, y0 = y1 - 7.0f * s;
+            const float r = 3.0f * s;
+            ImVec4 ink = t::text_primary;
+            ink.w *= show;
+            ImVec4 sh(0, 0, 0, 0.80f * show);
+            auto draw_l = [&](ImVec2 off, ImU32 col, float th) {
+                dl->PathClear();
+                dl->PathLineTo(ImVec2(x1 + off.x, y0 + off.y));
+                dl->PathLineTo(ImVec2(x1 + off.x, y1 - r + off.y));
+                dl->PathArcTo(ImVec2(x1 - r + off.x, y1 - r + off.y), r, 0.0f, 1.5707963f, 8);
+                dl->PathLineTo(ImVec2(x0 + off.x, y1 + off.y));
+                dl->PathStroke(col, 0, th);
+            };
+            draw_l(ImVec2(0, 1.0f * s), t::U32(sh), std::max(1.4f * s, 1.4f));
+            draw_l(ImVec2(0, 0), t::U32(ink), std::max(1.4f * s, 1.4f));
+        }
+    }
+
+    // Drag anywhere on the picture (LMB) to move the PiP window.
+    {
+        const bool over_btn =
+            ImGui::IsMouseHoveringRect(close_a, close_b) ||
+            ImGui::IsMouseHoveringRect(grip_a, b) ||
+            (!has_image && pip_.controls[7].z > pip_.controls[7].x &&
+             ImGui::IsMouseHoveringRect(ImVec2(pip_.controls[7].x, pip_.controls[7].y),
+                                        ImVec2(pip_.controls[7].z, pip_.controls[7].w)));
+        if (!pip_.window_drag && !pip_.resize_drag && !pip_.aim_active && !pip_.menu_open &&
+            win_hovered && !over_btn && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            pip_.window_drag = true;
+            pip_.grab = ImVec2(io.MousePos.x - pip_.x, io.MousePos.y - pip_.y);
+        }
+        if (pip_.window_drag) {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                pip_.x = io.MousePos.x - pip_.grab.x;
+                pip_.y = io.MousePos.y - pip_.grab.y;
+                pip_.user_placed = true;
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+            } else {
+                pip_.window_drag = false;
+            }
+        }
+    }
+
+    // Pending jump completion (triggered via context menu).
+    const bool can_jump = have && !jump_blocked && !view_only;
+    if (pip_.jump_pending) {
+        if (now > pip_.jump_until || jump_blocked) {
+            pip_.jump_pending = false;
+        } else if (state.manual_active && editor_request_pip_jump(pip_.jump_pose, pip_.jump_lens)) {
+            pip_.jump_pending = false;
+            pip_.jumped = true;
+            ++pip_.jumps_sent;
+        }
+    }
+
+    // RMB aim (and wheel) over the image; a short RMB click without drag opens
+    // the camera source & viewport options menu.
     const bool can_edit = have && !suspended && editable(pip_.edit.status);
     const bool image_hovered =
-        ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-        ImGui::IsMouseHoveringRect(image_a, image_b) && !pip_.menu_open && !pip_.window_drag &&
-        !pip_.resize_drag;
+        win_hovered && !pip_.menu_open && !pip_.window_drag && !pip_.resize_drag &&
+        !ImGui::IsMouseHoveringRect(close_a, close_b) && !ImGui::IsMouseHoveringRect(grip_a, b);
     const auto commit = [&](double dpitch, double dyaw, double zoom, std::uint32_t token) {
         double value = 0;
         CameraPose payload{};
@@ -898,16 +697,12 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
             pip_.live_dpitch = pip_.live_dyaw = 0;
             pip_.live_zoom = 1;
             double dx = 0, dy = 0;
-            editor_consume_boundless_look_delta(dx, dy); // drop stale motion
-        } else {
-            pip_.status_until = now + 2.0;
+            editor_consume_boundless_look_delta(dx, dy);
+        } else if (!suspended) {
+            ImGui::OpenPopup("##pip_source_menu");
         }
     }
     if (pip_.aim_active) {
-        // End states first: the release commits exactly the pose held before
-        // it, and the counts / warp that arrive with the release (the
-        // cursor's return to its anchor) never turn the camera.
-        // (Focus loss and every other interruption make can_edit false.)
         const auto end = pip::aim_frame_end(ImGui::IsKeyPressed(ImGuiKey_Escape, false),
                                             !can_edit, !ImGui::IsMouseDown(ImGuiMouseButton_Right));
         if (end == pip::AimFrameEnd::Cancel) {
@@ -920,6 +715,8 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
             pip_.live_dpitch = pip_.live_dyaw = 0;
             if (std::abs(dpitch) > 1e-4 || std::abs(dyaw) > 1e-4)
                 commit(dpitch, dyaw, 0.0, 0);
+            else if (!suspended)
+                ImGui::OpenPopup("##pip_source_menu");
         } else {
             double dx = 0, dy = 0;
             if (!editor_consume_boundless_look_delta(dx, dy)) {
@@ -929,7 +726,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
             pip_.aim_last = io.MousePos;
             const bool fine = io.KeyCtrl;
             const double step = pip::aim_degrees_per_pixel(fov, image_size.x, fine);
-            // The viewport-fly convention: right turns right, down looks down.
             pip_.live_dyaw = std::clamp(pip_.live_dyaw - dx * step, -pip::kMaxDeltaYaw,
                                         pip::kMaxDeltaYaw);
             pip_.live_dpitch = std::clamp(pip_.live_dpitch + dy * step, -pip::kMaxDeltaPitch,
@@ -951,7 +747,6 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         pip_.live_zoom = std::clamp(pip_.live_zoom * pip::wheel_zoom_factor(io.MouseWheel, io.KeyCtrl),
                                     pip::kMinZoomFactor, pip::kMaxZoomFactor);
         pip_.wheel_last = now;
-        // The PiP owns this notch: no other overlay handler may read it.
         io.MouseWheel = 0.0f;
     } else if (image_hovered && io.MouseWheel != 0.0f) {
         pip_.status_until = now + 2.0;
@@ -965,72 +760,92 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         if (can_edit && std::abs(zoom - 1.0) > 1e-4)
             commit(0.0, 0.0, zoom, token);
     }
-    if (image_hovered && (pip_.aim_active || can_edit))
-        ImGui::SetMouseCursor(pip_.aim_active ? ImGuiMouseCursor_None : ImGuiMouseCursor_Arrow);
+    if (image_hovered && pip_.aim_active)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
 
-    // ---- footer ----
-    {
-        const float fy = b.y - footer;
-        hairline(dl, a.x + 6.0f * s, b.x - 6.0f * s, fy, s);
-        char text[96]{};
-        const bool flash = now < pip_.status_until || !editable(pip_.edit.status);
-        if (suspended)
-            std::snprintf(text, sizeof(text), "%s", state.playing ? "Paused while playing"
-                                                                  : "Preview paused");
-        else if (pip_.aim_active)
-            std::snprintf(text, sizeof(text), "Aim  yaw %+.1f  pitch %+.1f", -pip_.live_dyaw,
-                          pip_.live_dpitch);
-        else if (pip_.wheel_active)
-            std::snprintf(text, sizeof(text), "Framing x%.2f", pip_.live_zoom);
-        else if (pip_.edit.status == pip::PipEditStatus::EditKey)
-            std::snprintf(text, sizeof(text), "Key %u  %s", pip_.edit.key_index + 1,
-                          status_text(pip_.edit.status));
-        else if (pip_.edit.status == pip::PipEditStatus::InsertKey)
-            std::snprintf(text, sizeof(text), "%.2f s  %s", pip_.edit.insert_time,
-                          status_text(pip_.edit.status));
-        else
-            std::snprintf(text, sizeof(text), "%s", status_text(pip_.edit.status));
-        dl->PushClipRect(ImVec2(a.x, fy), ImVec2(b.x - 64.0f * s, b.y), true);
-        k::PaintText(dl, k::Role::Chip, text, ImVec2(a.x + 10.0f * s, fy + 3.0f * s), 16,
-                     t::U32(flash && !editable(pip_.edit.status) ? t::status_busy : t::text_muted));
-        dl->PopClipRect();
-        char fov_text[24]{};
-        std::snprintf(fov_text, sizeof(fov_text), pip_.mirror ? "LIVE  FOV %.0f" : "FOV %.0f", fov);
-        const float tw = k::TextWidth(fov_text, k::Role::Chip) * s;
-        k::PaintText(dl, k::Role::Chip, fov_text, ImVec2(b.x - 22.0f * s - tw, fy + 3.0f * s), 16,
-                     t::U32(t::text_dim));
-    }
-    // Resize grip (bottom-right): width follows the pointer, height the view's aspect.
-    {
-        const float grip = 14.0f * s;
-        const ImVec2 grip_a(b.x - grip, b.y - grip);
-        pip_.controls[5] = ImVec4(grip_a.x, grip_a.y, b.x, b.y);
-        ImGui::SetCursorScreenPos(grip_a);
-        ImGui::InvisibleButton("##pip_resize", ImVec2(grip, grip));
-        if (ImGui::IsItemActivated()) {
-            pip_.resize_drag = true;
-            pip_.grab = io.MousePos;
-            pip_.grab_width = pip_.width;
-        }
-        if (pip_.resize_drag) {
-            if (ImGui::IsItemActive()) {
-                pip_.width = pip::clamp_window_width(pip_.grab_width + io.MousePos.x - pip_.grab.x,
-                                                     display.x, s);
-                pip_.user_placed = true;
-            } else {
-                pip_.resize_drag = false;
-                pip_.refresh_requested = true; // a crisp frame at the new size
+    // Context menu (right-click): Source selector + Framing guides + Jump / Swap + Refresh.
+    pip_.menu_open = false;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f * s, 6.0f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6.0f * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_surface);
+    ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+    if (ImGui::BeginPopup("##pip_source_menu")) {
+        pip_.menu_open = true;
+        const auto choose = [&](pip::PipSourceKind kind, std::uint32_t id) {
+            if (pip_.kind != kind || pip_.source_id != id) {
+                cancel_pip_interaction();
+                pip_.sent_dpitch = pip_.sent_dyaw = 0;
+                pip_.sent_zoom = 1;
+                pip_.awaiting = false;
+                pip_.kind = kind;
+                pip_.source_id = id;
+                pip_.refresh_requested = true;
+            }
+            ImGui::CloseCurrentPopup();
+        };
+        if (ImGui::MenuItem("Master Shot", nullptr, pip_.kind == pip::PipSourceKind::Master))
+            choose(pip::PipSourceKind::Master, 0);
+        if (cuts && path && cuts->camera_count() > 1) {
+            ImGui::Separator();
+            for (std::uint32_t id = 0; id < camera_cuts::kMaxCameras; ++id) {
+                if (!cuts->has(id))
+                    continue;
+                const bool keyed = id == active ? !path->graph_keys().empty()
+                                                : path->has_camera_track(id);
+                char label[48];
+                std::snprintf(label, sizeof(label), "%s%s", cuts->name(id),
+                              id == active ? " (edited)" : "");
+                if (ImGui::MenuItem(label, nullptr,
+                                    pip_.kind == pip::PipSourceKind::CameraTrack &&
+                                        pip_.source_id == id,
+                                    keyed))
+                    choose(pip::PipSourceKind::CameraTrack, id);
             }
         }
-        if (ImGui::IsItemHovered() || pip_.resize_drag)
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
-        const ImU32 ink = t::U32(pip_.resize_drag ? t::text_primary : t::text_dim);
-        for (int i = 1; i <= 3; ++i) {
-            const float o = float(i) * 3.5f * s;
-            dl->AddLine(ImVec2(b.x - 3.0f * s - o, b.y - 3.0f * s),
-                        ImVec2(b.x - 3.0f * s, b.y - 3.0f * s - o), ink, std::max(1.0f, s));
+        if (path && !path->graph_keys().empty()) {
+            ImGui::Separator();
+            const std::size_t count = std::min<std::size_t>(path->graph_keys().size(), 16);
+            for (std::size_t i = 0; i < count; ++i) {
+                char label[48];
+                std::snprintf(label, sizeof(label), "Key %zu  %.2f s", i + 1,
+                              path->graph_keys()[i].time);
+                if (ImGui::MenuItem(label, nullptr,
+                                    pip_.kind == pip::PipSourceKind::Keyframe &&
+                                        pip_.source_id == i))
+                    choose(pip::PipSourceKind::Keyframe, std::uint32_t(i));
+            }
         }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Framing guides", nullptr, pip_.guides))
+            pip_.guides = !pip_.guides;
+        if (ImGui::MenuItem(pip_.jumped ? "Swap back to previous view" : "Jump main view here",
+                            nullptr, pip_.jumped, can_jump)) {
+            if (pip_.jumped) {
+                if (editor_request_pip_jump(pip_.swap_pose, 0.0)) {
+                    pip_.jumped = false;
+                    ++pip_.jumps_sent;
+                }
+            } else {
+                pip_.swap_pose = state.pose;
+                pip_.jump_pose = shown;
+                pip_.jump_lens = lens;
+                if (!state.manual_active) {
+                    editor_enqueue(EditorAction::Panel, 2);
+                    pip_.jump_pending = true;
+                    pip_.jump_until = now + kJumpPendingSeconds;
+                } else if (editor_request_pip_jump(shown, lens)) {
+                    pip_.jumped = true;
+                    ++pip_.jumps_sent;
+                }
+            }
+        }
+        if (ImGui::MenuItem("Refresh preview"))
+            pip_.refresh_requested = true;
+        ImGui::EndPopup();
     }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+
     ImGui::End();
     if (close) {
         set_pip_open(false);

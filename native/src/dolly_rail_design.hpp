@@ -33,7 +33,8 @@ bool sandbox_object_world_frame(const SceneSandboxConfig& scene, unsigned scene_
 // asset browser, viewport gizmos and inspector keep between frames.
 struct SandboxGizmoDrag {
     bool active = false;
-    int mode = 0; // 0 move, 1 rotate, 2 scale
+    bool moved_3px = false;
+    int mode = 0; // 0 move, 1 rotate, 2 scale, 3 all (T)
     // -1 free camera-plane handle, 0/1/2 the selected Move axis.
     int axis = -1;
     // Scrub keys held (scrub::Mods::bits): Ctrl fine 0.2x, Shift fast 2.5x, Alt
@@ -300,6 +301,7 @@ struct SandboxUiState {
     // until the publication reflects the commit (or `override_until` passes).
     struct IkGesture {
         bool active = false;
+        bool moved_3px = false;
         int limb = -1;
         int axis = -1;  // -1 the free view-plane handle, 0/1/2 a model axis
         std::uint32_t uid = 0;
@@ -322,6 +324,8 @@ struct SandboxUiState {
     // reflects the commit (or `override_until` passes).
     struct RingGesture {
         bool active = false;
+        bool moved_3px = false;
+        ImVec2 base_mouse{};
         int ring = -1;
         std::uint32_t uid = 0;
         std::uint32_t key = 0;
@@ -893,6 +897,7 @@ struct RailDesignState {
     bool post_fx = false, post_fx_halation_more = false, post_fx_flare_more = false;
     // Wave 2 collapsed disclosures & local UI state (zero resting height impact).
     bool cam_guard_open = false, cam_mods_open = false, cam_cut_attach_open = false;
+    bool cam_more_open = false, look_more_open = false;
     bool shader_curves_open = false;
     int pose_lib_mask = 0;       // 0 Full, 1 Upper, 2 Face, 3 Hands (L2-09)
     int shader_curve_preset = 0; // 0 Exposure, 1 BloomIntensity, 2 DOF_Blur (XG-L3-03)
@@ -906,7 +911,11 @@ struct RailDesignState {
     bool cut_attach_lock = false;
     // Weather drawer accordion (-1 all collapsed, 0 Wind, 1 Precipitation, 2 Ground and haze,
     // 3 Sky and fog, 4 Lens), matching the Rig drawer's SectionDisclosure rhythm.
+    // Weather drawer segmented page (0 Conditions, 1 Sky and fog, 2 Ground and lens, 3 Particles).
+    int weather_tab = 0;
     int weather_section = -1;
+    // FX drawer selected effect hash for the 265x354 Preview panel.
+    std::uint64_t fx_selected_hash = 0;
     bool lens_open = false; // Weather: Lens folded shut by default so the footer stays visible
     // Weather: Sky and fog folded shut by default (same 1080p budget as Lens). The fog
     // colour picker shows its own value while a drag is committed at a bounded rate.
@@ -931,45 +940,296 @@ struct RailDesignState {
     bool measuring = false;
     unsigned page = 0;
     SandboxUiState sandbox;
-    // Smooth 1.0 -> 0.14 chrome fade while a tile or gizmo gesture owns the
-    // pointer. The 3D scene overlay never fades.
+    // Smooth chrome fade channels:
+    // - ui_fade_alpha: 1.0 -> 0.14 during library placement drag (omega 39.27)
+    // - see_through_alpha: 1.0 -> 0.30 on RMB hold (70ms viewport / 200ms overlay) or >=3px 3D drag
+    // - bar_over_alpha: 1.0 -> 0.40 when an open drawer overlaps the bottom bar
     float ui_fade_alpha = 1.f;
     float used_height = 0;
     float object_height = 920;
-    // Kara's reversible cubic phase: a direction change preserves the eased
-    // value and consumes only the remaining time, rather than restarting 320ms.
-    struct Motion {
-        float phase = 0;
-        bool forward = false;
-        float value() const {
-            return forward ? 1 - (1 - phase) * (1 - phase) * (1 - phase) : phase * phase * phase;
+    float see_through_alpha = 1.f;
+    float bar_over_alpha = 1.f;
+    bool rmb_hold_down = false;
+    bool rmb_hold_over_viewport = false;
+    bool rmb_hold_active = false;
+    bool rmb_hold_suppress_menu = false;
+    bool drag_3d_see_active = false;
+    bool bar_under_drawer = false;
+    double rmb_hold_started = 0.0;
+    ImVec2 rmb_press_mouse{};
+    // Stage sticky Rig character UID: stays on last posed hero across empty clicks / prop picks.
+    std::uint32_t rig_last_char_uid = 0;
+    // Replay Bar v5 / Customise / Shortcuts / Anim clip tinting state (Kara prototype).
+    bool bar_collapsed = false;
+    float bar_lane_h = 32.f;
+    bool bar_side_dragging = false;
+    float bar_side_grab_y = 0.f;
+    float bar_side_origin_h = 32.f;
+    bool customise_open = false;
+    bool shortcuts_open = false;
+    int customise_preset = 0; // 0 Full, 1 Minimal, 2 Mine
+    std::uint32_t bar_hidden_mask = 0;
+    std::uint32_t bar_mine_mask = 0;
+    int customise_hover_part = -1;
+    bool jump_early_3s = true;
+    std::uint32_t jump_filter_mask = 0x7u; // bit0=Marks, bit1=Kills, bit2=Deaths, bit3=Fights
+    bool bar_resume_dismissed = false;
+    int anim_clip_tool = 0; // 0 Select (V), 1 Split (B), 2 Slip (Y), 3 Stretch (X), 4 Hand (H)
+    ImVec2 custom_panel_offset{};
+    ImVec2 keys_panel_offset{};
+    std::map<std::uint64_t, int> anim_clip_tint; // key=(uid<<32)|clip_idx -> 0..8 swatch
+    std::map<std::uint32_t, bool> anim_row_locked;
+    // Stage view overlays & tool strip state (Kara prototype).
+    bool stage_floor_grid = true;
+    bool stage_look_cam = false;
+    bool stage_vtools_custom_pos = false;
+    bool stage_vnav_custom_pos = false;
+    ImVec2 stage_vtools_pos{};
+    ImVec2 stage_vnav_pos{};
+    bool stage_vtools_dragging = false;
+    bool stage_vnav_dragging = false;
+    ImVec2 stage_strip_grab{};
+    // Floor View Ring (#ball) & #vnav zoom/pan interactive drag state.
+    bool stage_ball_dragging = false;
+    bool stage_ball_moved = false;
+    ImVec2 stage_ball_start{};
+    int stage_ball_hover_face = -1;
+    bool stage_vnav_zoom_dragging = false;
+    bool stage_vnav_pan_dragging = false;
+    ImVec2 stage_vnav_drag_last{};
+    float stage_tools_alpha = 0.f;
+    // Analytical harmonic spring supporting underdamped (zeta < 1), critically damped
+    // (zeta == 1), and overdamped (zeta > 1), plus kick() impulse and optional wall clamp.
+    struct Spring {
+        float value = 0.f;
+        float velocity = 0.f;
+        float target = 0.f;
+        bool initialized = false;
+        void snap(float v) noexcept {
+            value = target = v;
+            velocity = 0.f;
+            initialized = true;
         }
-        void set(bool target) {
-            if (target == forward)
+        void set(float t, bool keep_velocity = true) noexcept {
+            if (!initialized) {
+                snap(t);
                 return;
-            const float current = value();
-            forward = target;
-            phase = target ? 1 - std::cbrt(1 - current) : std::cbrt(current);
+            }
+            if (t != target) {
+                if (!keep_velocity && (t - value) * velocity < 0.f)
+                    velocity = 0.f;
+                target = t;
+            }
         }
-        void step(float dt, float duration, bool snap) {
-            phase = snap ? (forward ? 1.f : 0.f)
-                         : std::clamp(phase + (forward ? dt : -dt) / duration, 0.f, 1.f);
+        // Kara motion.js kick(): pushes toward target up to frac*omega*d without
+        // stacking excess speed on top of existing velocity in the same direction.
+        void kick(float frac, float omega) noexcept {
+            if (!initialized || frac <= 0.f)
+                return;
+            const float d = target - value;
+            if (std::abs(d) <= 1e-4f)
+                return;
+            const float want = frac * omega * d;
+            if (want > 0.f)
+                velocity = std::max(velocity, want);
+            else
+                velocity = std::min(velocity, want);
         }
-    } open[9], hover[9];
-    // The left-edge pills slide out of the way while a top rail drawer (or
-    // Campaths, or the other left drawer) is open, so they never overlap;
-    // `gutter` widens a left drawer by its scrollbar lane while it scrolls.
-    // [0] is Weather / Scene (tab 6), [1] Rig (tab 7). The Rig pill starts
-    // receded: it only slides in once the scene holds a character, and `pair`
-    // moves the Scene pill up so the two are centred together.
-    Motion recede[2]{{0.f, false}, {1.f, true}}, gutter[2];
-    Motion pair;
-    float alpha[9]{};
-    bool measured[9]{};
-    struct Height {
-        float from = 0, to = 0;
-        double started = 0;
-    } heights[9];
+        void step(float dt, float omega, bool snap_immediate, bool clamp = true,
+                  float rest_x = 0.0005f, float rest_v = 0.005f, float zeta = 1.0f,
+                  float wall_lo = -1.0e9f, float wall_hi = 1.0e9f) noexcept {
+            if (!initialized) {
+                snap(target);
+                return;
+            }
+            if (snap_immediate || dt <= 0.f) {
+                value = target;
+                velocity = 0.f;
+                return;
+            }
+            dt = std::min(dt, 0.05f);
+            const float x0 = value - target;
+            if (zeta >= 0.999f && zeta <= 1.001f) {
+                // Strict zero-overshoot guard for critical damping when clamp is set.
+                if (clamp) {
+                    if (x0 > 0.f && velocity < -omega * x0)
+                        velocity = -omega * x0;
+                    else if (x0 < 0.f && velocity > -omega * x0)
+                        velocity = -omega * x0;
+                }
+                const float e = std::exp(-omega * dt);
+                const float c2 = velocity + omega * x0;
+                const float x1 = e * (x0 + c2 * dt);
+                const float v1 = e * (velocity - omega * c2 * dt);
+                value = target + x1;
+                velocity = v1;
+            } else if (zeta < 1.0f) {
+                const float wd = omega * std::sqrt(std::max(1e-6f, 1.0f - zeta * zeta));
+                const float e = std::exp(-zeta * omega * dt);
+                const float c = std::cos(wd * dt);
+                const float sn = std::sin(wd * dt);
+                const float B = (velocity + zeta * omega * x0) / wd;
+                const float x1 = e * (x0 * c + B * sn);
+                const float v1 = e * ((B * wd - zeta * omega * x0) * c -
+                                      (x0 * wd + zeta * omega * B) * sn);
+                value = target + x1;
+                velocity = v1;
+            } else {
+                const float sq = std::sqrt(std::max(1e-6f, zeta * zeta - 1.0f));
+                const float r1 = -omega * (zeta - sq);
+                const float r2 = -omega * (zeta + sq);
+                const float c1 = (velocity - r2 * x0) / (r1 - r2);
+                const float c2 = x0 - c1;
+                const float e1 = std::exp(r1 * dt);
+                const float e2 = std::exp(r2 * dt);
+                value = target + c1 * e1 + c2 * e2;
+                velocity = c1 * r1 * e1 + c2 * r2 * e2;
+            }
+            if (value < wall_lo) {
+                value = wall_lo;
+                if (velocity < 0.f)
+                    velocity = 0.f;
+            } else if (value > wall_hi) {
+                value = wall_hi;
+                if (velocity > 0.f)
+                    velocity = 0.f;
+            }
+            if (std::abs(value - target) < rest_x && std::abs(velocity) < rest_v) {
+                value = target;
+                velocity = 0.f;
+            }
+        }
+        bool settled(float rest_x = 0.001f, float rest_v = 0.01f) const noexcept {
+            return !initialized ||
+                   (std::abs(value - target) < rest_x && std::abs(velocity) < rest_v);
+        }
+    };
+    static constexpr unsigned kTabs = 15;
+    // Analytical springs for Replay/Stage drawers, hover, press scale, measured
+    // content height, scrollbar gutter, short-window/solo wave slide-out, and
+    // drag-reorder slot glides.
+    Spring open_spring[kTabs];
+    Spring hover_spring[kTabs];
+    Spring press_spring[kTabs];
+    Spring height_spring[kTabs];
+    Spring gutter_spring[kTabs];
+    Spring off_edge_spring[kTabs];
+    Spring slot_spring[kTabs];
+    // Per-tab room-first open delay (OUT_SEEN 110ms), close-then-return delay (120/185ms),
+    // and Stage per-ring wave recede delay (40ms * 0.84^ring).
+    float open_delay[kTabs]{};
+    float close_delay[kTabs]{};
+    float stage_recede_delay[kTabs]{};
+    bool stage_recede_want[kTabs]{};
+    // Stage vertical group lift springs (left/right edge) + vertical drag offset.
+    Spring stage_fit_spring[2];
+    float stage_drawer_y_offset = 0.f;
+    bool stage_drawer_y_dragging = false;
+    float stage_drawer_y_grab_mouse = 0.f;
+    float stage_drawer_y_grab_origin = 0.f;
+    int stage_anchor_tab[2]{-1, -1};
+    float stage_anchor_y[2]{0.f, 0.f};
+    // Stage floating #vtools / #vnav critically-damped settle springs (MV.settle K = 20).
+    Spring stage_vtools_x, stage_vtools_y;
+    Spring stage_vnav_x, stage_vnav_y;
+    // Pending tab to open automatically once a Replay <-> Stage mode switch completes.
+    int pending_open_tab = -1;
+    // Debounce single-frame transient state.busy so clicking controls never blinks 45% alpha.
+    double busy_since = 0.0;
+    // Studio card heights (A3): critically-damped springs per card slot (0..2).
+    Spring studio_card_spring[3];
+    // Fast-in / slow-out icon ink fade channel for rail buttons (A4).
+    float icon_hover[kTabs]{};
+    // Replay <-> Stage layout switch state machine:
+    // 0 Idle, 1 ClosingDrawers, 2 SlidingOut, 3 SlidingIn.
+    struct ModeSwitch {
+        int phase = 0;
+        int target_mode = 0;
+        Spring slide; // 0 = on screen, 1 = slid past edge (aims 1 + 32/90 on exit)
+    } mode_switch;
+    // Replay Bar v5 smooth fold, height morph, tab width, gliding thumb, and camera chip springs.
+    Spring bar_fold_spring;
+    Spring bar_height_spring;
+    Spring tab_w_spring;
+    Spring tab_glide_spring;
+    float cam_chip_on[64]{};
+    float cam_chip_vel[64]{};
+    bool bar_view_smooth_init = false;
+    double bar_view_a = 0.0;
+    double bar_view_b = 0.0;
+    // Drag-to-reorder state shared by Replay top rail (horizontal) and Stage
+    // side edges (vertical + cross-edge). Held button follows 1:1 with no
+    // carrier/shadow; A18 slack offset decays threshold travel smoothly; A7
+    // 100 ms ring buffer tracks framerate-independent throw velocity.
+    struct RailDrag {
+        struct Sample {
+            double t = 0.0;
+            float pos = 0.f;
+        };
+        static constexpr int kMaxSamples = 32;
+        bool pending = false;
+        bool active = false;
+        bool suppress_click = false;
+        unsigned tab = ~0u;
+        int mode = 0;         // 0 = Replay top rail, 1 = Stage side edge
+        int origin_group = 0; // 0 = left, 1 = right
+        int current_group = 0;
+        ImVec2 press_mouse{};
+        float origin_axis = 0.f;
+        float grab_offset = 0.f;
+        float current_pos = 0.f;
+        float raw_pos = 0.f;
+        float velocity = 0.f;
+        Spring slack; // A18: decays threshold travel to 0 (omega 90)
+        Sample samples[kMaxSamples]{};
+        int sample_head = 0;
+        int sample_count = 0;
+        std::vector<unsigned> saved_left;
+        std::vector<unsigned> saved_right;
+        void clear_samples() noexcept {
+            sample_head = 0;
+            sample_count = 0;
+            velocity = 0.f;
+        }
+        void push_sample(double now, float pos) noexcept {
+            samples[sample_head] = {now, pos};
+            sample_head = (sample_head + 1) % kMaxSamples;
+            if (sample_count < kMaxSamples)
+                ++sample_count;
+        }
+        // A7: linear fit / span over last 100 ms; 0 if idle > 60 ms (motion.js:409).
+        float compute_velocity(double now, float cap) const noexcept {
+            if (sample_count < 2)
+                return 0.f;
+            const int newest_idx = (sample_head - 1 + kMaxSamples) % kMaxSamples;
+            const Sample newest = samples[newest_idx];
+            if (now - newest.t > 0.060)
+                return 0.f;
+            Sample oldest = newest;
+            double last_move_t = newest.t;
+            bool moved = false;
+            for (int k = 1; k < sample_count; ++k) {
+                const int idx = (newest_idx - k + kMaxSamples) % kMaxSamples;
+                const Sample s = samples[idx];
+                if (now - s.t > 0.100)
+                    break;
+                if (!moved && std::abs(newest.pos - s.pos) > 0.25f) {
+                    moved = true;
+                    last_move_t = newest.t;
+                }
+                oldest = s;
+            }
+            if (!moved || (now - last_move_t) > 0.060)
+                return 0.f;
+            const double span = newest.t - oldest.t;
+            if (span < 1e-4)
+                return 0.f;
+            const float v = float((newest.pos - oldest.pos) / span);
+            return std::clamp(v, -cap, cap);
+        }
+    } drag;
+    float alpha[kTabs]{};
+    bool measured[kTabs]{};
     bool send(EditorAction action, double value = 0, const CameraPose* pose = nullptr) {
         if (measuring || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
             return false;

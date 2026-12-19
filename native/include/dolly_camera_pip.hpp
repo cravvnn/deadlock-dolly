@@ -869,12 +869,14 @@ struct Rect {
     }
 };
 
-constexpr float kHeaderHeight = 30.0f, kFooterHeight = 22.0f;
-constexpr float kDefaultWidth = 420.0f, kMinWidth = 280.0f, kMaxWidth = 720.0f;
-constexpr float kMargin = 16.0f;
+// Raw 16:9 picture-only camera viewport (Kara 12-18: no header or footer chrome,
+// 400 px default width, 280..960 px resize bounds, 8 px viewport margin).
+constexpr float kHeaderHeight = 0.0f, kFooterHeight = 0.0f;
+constexpr float kDefaultWidth = 400.0f, kMinWidth = 280.0f, kMaxWidth = 960.0f;
+constexpr float kMargin = 8.0f;
 
 inline float clamp_window_width(float width, float display_w, float scale) noexcept {
-    const float high = std::max(kMinWidth * scale, std::min(kMaxWidth * scale, display_w * .48f));
+    const float high = std::max(kMinWidth * scale, std::min(kMaxWidth * scale, display_w - 2.0f * kMargin * scale));
     return std::clamp(width, kMinWidth * scale, high);
 }
 
@@ -887,26 +889,25 @@ inline float window_height(float width, float view_aspect, float scale) noexcept
 // Keep the window on screen below `top_guard` and above `bottom_guard`.
 inline void clamp_window(float& x, float& y, float w, float h, float display_w, float display_h,
                          float scale, float top_guard, float bottom_guard) noexcept {
-    const float pad = 8.0f * scale;
+    const float pad = kMargin * scale;
     x = std::clamp(x, pad, std::max(pad, display_w - w - pad));
     y = std::clamp(y, top_guard, std::max(top_guard, display_h - bottom_guard - h));
 }
 
-// Default top-right placement, stepped left of `avoid` (an inspector or
-// another top-right window) when they would overlap.
+// Default top-right placement (aligned with right edge of top rail at x = display_w - 59 - w, y = 85),
+// stepped left of `avoid` when they would overlap.
 inline Rect default_window(float display_w, float display_h, float scale, float view_aspect,
                            bool studio, const Rect& avoid) noexcept {
     const float w = clamp_window_width(kDefaultWidth * scale, display_w, scale);
     const float h = window_height(w, view_aspect, scale);
-    float x = display_w - w - kMargin * scale;
-    float y = studio ? kMargin * scale : (74.0f + 12.0f) * scale;
+    float x = display_w - w - (studio ? kMargin : 59.0f) * scale;
+    float y = studio ? kMargin * scale : 85.0f * scale;
     Rect r{x, y, x + w, y + h};
     if (r.overlaps(avoid)) {
         x = avoid.x0 - w - kMargin * scale;
         r = {x, y, x + w, y + h};
     }
-    clamp_window(r.x0, r.y0, w, h, display_w, display_h, scale, studio ? 8.0f * scale : 74.0f * scale,
-                 48.0f * scale);
+    clamp_window(r.x0, r.y0, w, h, display_w, display_h, scale, kMargin * scale, kMargin * scale);
     r.x1 = r.x0 + w;
     r.y1 = r.y0 + h;
     return r;

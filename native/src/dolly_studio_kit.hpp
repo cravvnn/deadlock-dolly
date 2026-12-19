@@ -141,7 +141,7 @@ void glass(ImDrawList* dl, ImTextureID texture, ImVec2 a, ImVec2 b, float s, flo
 
 void hairline(ImDrawList* dl, float x0, float x1, float y, float s) {
     dl->AddRectFilled(ImVec2(x0, std::round(y)), ImVec2(x1, std::round(y) + std::max(1.0f, s)),
-                      t::U32(t::border_default));
+                      t::U32(t::border_soft));
 }
 
 void dashed_rect(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float s) {
@@ -289,9 +289,9 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
         svg("M 9.8 2.8 L 3.2 2.8 L 3.2 13.2 L 9.8 13.2 M 7 8 L 14 8 M 11.4 5.4 L 14 8 L 11.4 10.6");
         break;
     case Ico::Monitor:
-        // A screen with an inset picture: the camera-preview PiP.
-        svg("M 1.8 3.2 L 14.2 3.2 L 14.2 12.2 L 1.8 12.2 Z M 6 14.2 L 10 14.2");
-        dl->AddRectFilled(at(8.6f, 7.2f), at(12.6f, 10.6f), col, .6f * u);
+        // Kara prototype Camera viewport glyph: stroked outer frame + stroked PiP inset rect.
+        dl->AddRect(at(2.0f, 3.2f), at(14.0f, 12.8f), col, 1.5f * u, 0, th);
+        dl->AddRect(at(7.9f, 7.4f), at(12.0f, 10.9f), col, 0.7f * u, 0, th);
         break;
     case Ico::Refresh:
         svg("M 12.9 6.2 C 12.2 4 10.3 2.7 8 2.7 C 5.1 2.7 2.7 5.1 2.7 8 C 2.7 10.9 5.1 13.3 8 13.3 "
@@ -391,17 +391,22 @@ bool icon_button(const char* id, Ico glyph, ImVec2 at, float s, const char* tip,
                  float size = 26.0f, bool active = false, float glyph_box = 16.0f) {
     const ImVec2 dim(size * s, size * s);
     const Press p = press(id, at, dim);
+    const k::HoverPress hp = k::HoverT(ImGui::GetID(id), p.hovered, p.held);
     auto* dl = ImGui::GetWindowDrawList();
     const ImVec2 b(at.x + dim.x, at.y + dim.y);
     if (active) {
-        dl->AddRectFilled(at, b, t::U32(t::bg_rail_selected), 4.0f * s);
+        dl->AddRectFilled(at, b, t::U32(t::button_default), 4.0f * s);
         dl->AddRect(ImVec2(at.x + .5f * s, at.y + .5f * s), ImVec2(b.x - .5f * s, b.y - .5f * s),
-                    t::U32(t::accent_default), 3.5f * s, 0, s);
-    } else if (p.hovered || p.held) {
-        dl->AddRectFilled(at, b, t::U32(p.held ? t::button_pressed : t::button_hover), 4.0f * s);
+                    t::U32(t::Rgb(0x5D5D5D)), 3.5f * s, 0, s);
+    } else if (hp.hover > 0.002f || hp.press > 0.002f) {
+        const ImVec4 hov_col = ImVec4(t::button_hover.x, t::button_hover.y, t::button_hover.z,
+                                      t::button_hover.w * hp.hover);
+        const ImVec4 fill = t::Mix(hov_col, t::button_pressed, hp.press);
+        dl->AddRectFilled(at, b, t::U32(fill), 4.0f * s);
     }
+    const float ink_t = active ? 1.0f : std::max(hp.hover, hp.press);
     icon(dl, glyph, ImVec2((at.x + b.x) * .5f, (at.y + b.y) * .5f), s,
-         t::U32(active || p.hovered ? t::text_primary : t::text_muted), glyph_box);
+         t::U32(t::Mix(t::text_muted, t::text_primary, ink_t)), glyph_box);
     if (p.hovered && tip)
         k::ShowTooltip(tip);
     return p.clicked;
@@ -431,21 +436,25 @@ bool pill(const char* id, const Pill& p, ImVec2 at, float s, const char* tip,
           float height = 26.0f) {
     const ImVec2 dim(pill_width(p) * s, height * s);
     const Press hit = press(id, at, dim);
+    const k::HoverPress hp = k::HoverT(ImGui::GetID(id), hit.hovered, hit.held);
     auto* dl = ImGui::GetWindowDrawList();
     const ImVec2 b(at.x + dim.x, at.y + dim.y);
     if (p.on) {
-        dl->AddRectFilled(at, b, t::U32(t::bg_rail_selected), 4.0f * s);
-        const float bar_inset = std::min(8.0f * s, dim.x * 0.25f);
-        dl->AddRectFilled(ImVec2(at.x + bar_inset, b.y - std::max(1.5f, 2.0f * s)),
-                          ImVec2(b.x - bar_inset, b.y), t::U32(t::accent_default), 1.0f * s);
-    } else if (hit.hovered || hit.held) {
-        dl->AddRectFilled(at, b, t::U32(hit.held ? t::button_pressed : t::button_hover),
-                          4.0f * s);
-    } else if (p.filled) {
         dl->AddRectFilled(at, b, t::U32(t::button_default), 4.0f * s);
+        dl->AddRect(ImVec2(at.x + .5f * s, at.y + .5f * s), ImVec2(b.x - .5f * s, b.y - .5f * s),
+                    t::U32(t::Rgb(0x5D5D5D)), 3.5f * s, 0, s);
+    } else if (p.filled) {
+        const ImVec4 fill =
+            t::Mix(t::Mix(t::button_default, t::button_hover, hp.hover), t::button_pressed, hp.press);
+        dl->AddRectFilled(at, b, t::U32(fill), 4.0f * s);
+    } else if (hp.hover > 0.002f || hp.press > 0.002f) {
+        const ImVec4 hov_col = ImVec4(t::button_hover.x, t::button_hover.y, t::button_hover.z,
+                                      t::button_hover.w * hp.hover);
+        const ImVec4 fill = t::Mix(hov_col, t::button_pressed, hp.press);
+        dl->AddRectFilled(at, b, t::U32(fill), 4.0f * s);
     }
-    const bool bright = p.on || hit.hovered || p.filled;
-    const ImU32 ink = t::U32(bright ? t::text_primary : t::text_muted);
+    const float ink_t = (p.on || p.filled) ? 1.0f : std::max(hp.hover, hp.press);
+    const ImU32 ink = t::U32(t::Mix(t::text_muted, t::text_primary, ink_t));
     const float cy = (at.y + b.y) * .5f;
     float x = at.x + 9.0f * s;
     icon(dl, p.glyph, ImVec2(x + 8.0f * s, cy), s, ink);
@@ -458,7 +467,7 @@ bool pill(const char* id, const Pill& p, ImVec2 at, float s, const char* tip,
     if (p.count && p.count[0]) {
         x += 6.0f * s;
         badge(dl, p.count, ImVec2(x, cy - 8.0f * s), s,
-              p.on ? tint(t::accent_default, .55f) : t::U32(t::bg_field),
+              p.on ? t::U32(t::bg_field_soft) : t::U32(t::bg_field),
               t::U32(p.on ? t::text_primary : t::text_muted), 16.0f);
         x += badge_width(p.count) * s;
     }
@@ -477,8 +486,13 @@ bool pill(const char* id, const Pill& p, ImVec2 at, float s, const char* tip,
 bool search_field(const char* id, char* buf, int size, const ImRect& r, float s, const char* hint,
                   bool chrome = true, bool* focus = nullptr) {
     auto* dl = ImGui::GetWindowDrawList();
-    if (chrome)
+    if (chrome) {
         dl->AddRectFilled(r.Min, r.Max, t::U32(t::bg_field), 4.0f * s);
+        const float bt = std::max(1.0f, std::round(s));
+        dl->AddRect(ImVec2(r.Min.x + bt * 0.5f, r.Min.y + bt * 0.5f),
+                    ImVec2(r.Max.x - bt * 0.5f, r.Max.y - bt * 0.5f),
+                    t::U32(t::border_default), std::max(0.0f, 4.0f * s - bt * 0.5f), 0, bt);
+    }
     const float inset = 32.0f * s;
     icon(dl, Ico::Search, ImVec2(r.Min.x + 16.0f * s, (r.Min.y + r.Max.y) * .5f), s,
          t::U32(t::text_dim), 15.0f);

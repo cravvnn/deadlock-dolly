@@ -1444,6 +1444,8 @@ native/tests/follow_anchor_tests.cpp
 native/tests/fx_filter_tests.cpp
 native/tests/hero_portrait_tests.cpp
 native/tests/idle_preset_extract.cpp
+native/tests/kara_overlay_preview.hpp
+native/tests/kara_overlay_regressions.hpp
 native/tests/lens_rain_tests.cpp
 native/tests/lens_rain_warp_tests.cpp
 native/tests/lite_policy_tests.cpp

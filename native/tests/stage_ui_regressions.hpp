@@ -232,6 +232,10 @@ static void stage_ui_captures(const char* output) {
     auto open_tab = [&](unsigned tab) {
         panel.close_rail_drawers();
         settle(40);
+        const bool stage_tab =
+            tab == 6 || tab == 7 || tab == 8 || tab == 10 || tab == 11;
+        panel.set_rail_mode(stage_tab ? 1 : 0, false);
+        settle(4);
         char name[32];
         std::snprintf(name, sizeof(name), "##rail-tab%u", tab);
         auto* pill = find(name);
@@ -266,18 +270,32 @@ static void stage_ui_captures(const char* output) {
     };
 
     // 1. Camera: Stage and shot, Timescale, no tick stepper, no replay HUD.
+    auto activate_cam_step = [&](const char* sub) {
+        observed_actions.clear();
+        for (const char* part : {"##rail-tab0", "##drawer-scroll"}) {
+            auto* window = find(part);
+            if (!window)
+                continue;
+            const ImGuiID step_id = window->GetID("##cam-step");
+            ctx->NavNextActivateId = ImHashStr(sub, 0, step_id);
+            frame();
+            if (!observed_actions.empty())
+                break;
+        }
+        return observed_actions;
+    };
     open_tab(0);
-    require(activate(0, "##cam-back").empty() && activate(0, "##cam-next").empty(),
+    require(activate_cam_step("prev").empty() && activate_cam_step("next").empty(),
             "Stage UI: the replay tick stepper is still offered on a stage");
-    require(!sent(activate(0, "Show game HUD during replay"), dolly::EditorAction::SetReplayHud),
-            "Stage UI: Show game HUD during replay is still offered on a stage");
+    require(!sent(activate(0, "Game HUD"), dolly::EditorAction::SetReplayHud),
+            "Stage UI: Game HUD is still offered on a stage");
     require(activate(0, "Capture camera here").size() == 1,
             "Stage UI: Capture camera here stopped working on a stage");
     capture("stage_camera");
     // The same ids still step a replay (the guard is the Stage bit, not a typo).
     snapshot.stage = false;
     settle(4);
-    require(sent(activate(0, "##cam-next"), dolly::EditorAction::StepReplayTicks),
+    require(sent(activate_cam_step("next"), dolly::EditorAction::StepReplayTicks),
             "Stage UI: the replay tick stepper is gone from a replay");
     snapshot.stage = true;
     settle(4);
@@ -311,10 +329,6 @@ static void stage_ui_captures(const char* output) {
     require(!sent(activate(4, "Camera path##source"), dolly::EditorAction::SetVideoSource) &&
                 !sent(activate(4, "F9 / POV clip##source"), dolly::EditorAction::SetVideoSource),
             "Stage UI: the Replay source pills are offered on a stage");
-    require(activate(4, "Export After Effects camera (.jsx)").empty() &&
-                activate(4, "Export USD camera (.usda)").empty() &&
-                activate(4, "Export reference SFX (.wav)").empty(),
-            "Stage UI: the camera / audio files show with their disclosure closed");
     require(activate(4, "EXR sequence (float)").empty() && activate(4, "Clean World plate").empty(),
             "Stage UI: EXR or Clean World plate shows with its pass off");
     snapshot.video_depth = snapshot.video_layer_world = true;
@@ -323,9 +337,7 @@ static void stage_ui_captures(const char* output) {
                 sent(activate(4, "Clean World plate"), dolly::EditorAction::SetVideoCleanWorldPlate),
             "Stage UI: EXR or Clean World plate is missing with its pass on");
     snapshot.video_depth = snapshot.video_layer_world = false;
-    activate(4, "Camera & audio files");
     settle(4);
-    require(panel.export_files_open(), "Stage UI: Camera & audio files did not open");
     require(sent(activate(4, "Export reference SFX (.wav)"), dolly::EditorAction::SetVideoSfxRef),
             "Stage UI: Export reference SFX (.wav) stopped toggling on a stage");
     require(sent(activate(4, "Export After Effects camera (.jsx)"),
@@ -333,8 +345,8 @@ static void stage_ui_captures(const char* output) {
                 sent(activate(4, "Export USD camera (.usda)"),
                      dolly::EditorAction::SetVideoUsdCamera),
             "Stage UI: the .jsx / .usda camera files stopped toggling on a stage");
-    for (const char* label : {"Depth master (.mov)", "World layer", "Players layer",
-                              "Effects layer", "Sky layer", "Fixed-step export"})
+    for (const char* label : {"Depth master (.mov)", "World", "Players",
+                              "Effects", "Sky", "Fixed-step export"})
         require(activate(4, label).size() == 1,
                 "Stage UI: a capture layer or fixed-step toggle stopped working on a stage");
     require(activate(4, "Record POV").empty(),
@@ -354,20 +366,12 @@ static void stage_ui_captures(const char* output) {
     panel.set_export_files_open(false);
 
     // 5. Rig: Reset keeps the Anim clips, ends the pose edits at once.
-    panel.close_rail_drawers();
-    settle(40);
+    open_tab(7);
+    require(panel.rail_rig_drawer_open(), "Stage UI: the Rig drawer did not open");
     {
-        auto* pill = find("##rail-tab7");
-        require(pill != nullptr, "Stage UI: the Rig pill is missing");
-        ctx->NavNextActivateId = pill->GetID("##rail-button");
-        frame();
-        settle(40);
-        require(panel.rail_rig_drawer_open(), "Stage UI: the Rig drawer did not open");
-    }
-    {
-        auto* bar = find("##lite-timeline");
-        require(bar != nullptr, "Stage UI: the bottom dock is missing");
-        ctx->NavNextActivateId = bar->GetID("Anim");
+        auto* tab_bar = find("##kara-bar-tab");
+        require(tab_bar != nullptr, "Stage UI: the bottom bar tab is missing");
+        ctx->NavNextActivateId = tab_bar->GetID("##kara-mode-3");
         frame();
         settle(6);
         require(panel.timeline_mode() == 3, "Stage UI: the Anim dock did not open");
@@ -449,6 +453,8 @@ static void stage_ui_captures(const char* output) {
         open_tab(0);
         require(activate(0, "Center cross##guide-cross").empty(),
                 "Stage UI: Viewport guides is not collapsed by default");
+        activate(0, "Camera rigs and guides##cam-more");
+        settle(4);
         require(!activate(0, "Viewport guides").size(),
                 "Stage UI: opening Viewport guides queued an action");
         settle(4);
@@ -596,9 +602,9 @@ static void stage_ui_captures(const char* output) {
         panel.close_rail_drawers();
         settle(10);
         if (panel.timeline_mode() != 3) {
-            auto* bar = find("##lite-timeline");
-            require(bar != nullptr, "Stage FX: the bottom dock is missing");
-            ctx->NavNextActivateId = bar->GetID("Anim");
+            auto* tab_bar = find("##kara-bar-tab");
+            require(tab_bar != nullptr, "Stage FX: the bottom bar tab is missing");
+            ctx->NavNextActivateId = tab_bar->GetID("##kara-mode-3");
             frame();
         }
         move(ImVec2(-100, -100));
@@ -1078,9 +1084,18 @@ static void stage_ui_captures(const char* output) {
         settle(4);
         activate(4, "Lift to Stage##replay-lift");
         settle(4);
-        activate(4, "Selected##lift-sel");
+        auto pick_seg = [&](const char* seg_id, int idx) {
+            for (const char* part : {"##rail-tab4", "##drawer-scroll"}) {
+                auto* w = find(part);
+                if (!w)
+                    continue;
+                ctx->NavNextActivateId = ImHashData(&idx, sizeof(idx), w->GetID(seg_id));
+                frame();
+            }
+        };
+        pick_seg("##lift-filter", 1);
         settle(2);
-        activate(4, "Camera path##lift-cam-path");
+        pick_seg("##lift-cam", 1);
         settle(2);
         capture("replay_lift_stage");
         const auto lift_acts = activate(4, "Lift to Stage##replay-lift-go");
@@ -1206,10 +1221,14 @@ static void stage_ui_captures(const char* output) {
         settle(4);
 
         // 1. Stage Library -> Lights tab (shows 5 lights + Plume + Fog volume)
-        open_tab(6);
-        activate(6, "Library##scene-page");
+        open_tab(10);
         settle(4);
-        activate(6, "Lights##sandbox-source");
+        if (auto* lib = find("##drawer-scroll") ? find("##drawer-scroll") : find("##rail-tab10")) {
+            const int lights_idx = 2;
+            ctx->NavNextActivateId =
+                ImHashData(&lights_idx, sizeof(lights_idx), lib->GetID("##sandbox-source-tabs"));
+            frame();
+        }
         settle(4);
         capture("stage_library_fog");
 
@@ -1217,10 +1236,7 @@ static void stage_ui_captures(const char* output) {
         {
             dolly::scene_sandbox_stub.selected = int(fog_idx);
             dolly::scene_sandbox_stub.sequence += 2;
-            char scene_tab[48];
-            std::snprintf(scene_tab, sizeof(scene_tab), "Scene (%u)##scene-page",
-                          dolly::scene_sandbox_stub.count);
-            activate(6, scene_tab);
+            open_tab(6);
             settle(6);
         }
         capture("stage_fog_volume");

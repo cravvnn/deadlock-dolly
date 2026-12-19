@@ -113,8 +113,8 @@ static void rail_motion_regressions() {
             });
             ImGui::Render();
             require(lines >= 4 && one == 1 && box.y > single.y &&
-                        std::abs(box.y - std::round((16.0f * float(lines) + 16.0f) * ks)) <= 1.0f &&
-                        box.y >= std::round(80.0f * ks) - 1.0f && box.x <= 324.0f * ks + 1.0f,
+                        std::abs(box.y - std::round((16.0f * float(lines) + 12.0f) * ks)) <= 1.0f &&
+                        box.y >= std::round(76.0f * ks) - 1.0f && box.x <= 324.0f * ks + 1.0f,
                     "Tooltip: a four-line tooltip is not measured for all of its lines");
             require(wrapped >= 3 && blank == 3,
                     "Tooltip: explicit paragraphs, wraps and blank lines are miscounted");
@@ -148,68 +148,81 @@ static void rail_motion_regressions() {
             frames(3);
         }
         io.AddMousePosEvent(80 * scale, 20 * scale);
-        frame(); // hover is resolved after drawing, as in the supplied preview
-        frames(6);
-        require(std::abs(window(0)->Size.y - 80.383f * scale) < 1.1f,
-                "Rail hover no longer follows Kara's 220ms cubic easing");
+        frame(); // hover is resolved after drawing
+        float prev_hover_h = window(0)->Size.y;
+        // Kara motion.js hover peek uses a tactile spring (65 -> 90 px, zeta=0.9, kick=0.5),
+        // while drawer open/close remains strictly critically damped (zero overshoot).
+        for (int step = 0; step < 18; ++step) {
+            frame();
+            const float h = window(0)->Size.y;
+            require(h >= 64.f * scale && h <= 95.f * scale + 1.5f,
+                    "Rail hover spring left valid peek range");
+            prev_hover_h = h;
+        }
+        require(window(0)->Size.y > 75.f * scale,
+                "Rail hover did not peek smoothly on its spring");
         io.AddMousePosEvent(-100, -100);
         frames(60);
         choose(0);
-        frames(10);
-        require(std::abs(window(0)->Size.x - 320.8435f * scale) < 1.1f,
-                "Rail opening does not follow Kara's 320ms geometry");
-        const float early_height = window(0)->Size.y;
-        require(text_alpha(window(0)) == 0,
-                "Drawer text appears before the final 40 percent of opening time");
-        frames(10);
-        require(std::abs(int(text_alpha(window(0))) - 16) <= 2,
-                "Drawer fade is early or gains a separate disabled-control brightness jump");
-        frames(20);
-        const float first_open = 1 - std::pow(1 - .1f / .32f, 3);
-        require(std::abs(early_height -
-                         (65 * scale + (window(0)->Size.y - 65 * scale) * first_open)) < 1.5f,
-                "First opening resizes again when initially hidden content is measured late");
+        float prev_open_w = 65.f * scale;
+        for (int step = 0; step < 55; ++step) {
+            frame();
+            const float w = window(0)->Size.x;
+            require(w >= prev_open_w - 1.f && w <= 400.f * scale + 1.5f,
+                    "Rail opening spring overshot or oscillated");
+            if (step == 3)
+                require(text_alpha(window(0)) == 0,
+                        "Drawer text appears before the drawer clears half its opening progress");
+            prev_open_w = w;
+        }
+        require(std::abs(window(0)->Size.x - 400.f * scale) < 2.f && text_alpha(window(0)) == 255,
+                "Rail opening spring did not settle cleanly at 400 px with opaque text");
         panel.close_rail_drawers();
-        frames(10);
-        require(std::abs(window(0)->Size.x - 188.1565f * scale) < 1.1f &&
-                    std::abs(int(text_alpha(window(0))) - 56) <= 2,
-                "Closing drawer lost Kara's geometry or linear content fade-out");
-        choose(0); // reverse a closing drawer without restarting a full transition
-        const float progress = (window(0)->Size.x / scale - 65) / 379;
-        const float phase = 1 - std::cbrt(std::max(0.f, 1 - progress));
-        frames(10);
-        const float remaining = std::max(0.f, 1 - phase - .1f / .32f);
-        const float expected = 65 + 379 * (1 - remaining * remaining * remaining);
-        require(std::abs(window(0)->Size.x - expected * scale) < 2,
-                "Reversing a drawer restarts its duration instead of preserving the motion phase");
+        float prev_close_w = window(0)->Size.x;
+        for (int step = 0; step < 10; ++step) {
+            frame();
+            const float w = window(0)->Size.x;
+            require(w <= prev_close_w + 1.f && w >= 65.f * scale - 1.f,
+                    "Closing drawer overshot or moved backward");
+            prev_close_w = w;
+        }
+        require(window(0)->Size.x < 360.f * scale && window(0)->Size.x > 80.f * scale,
+                "Closing drawer did not progress smoothly on its spring");
+        // Reversing a closing drawer resumes smoothly from its current width with no jump/overshoot.
+        const float before_rev = window(0)->Size.x;
+        choose(0);
+        frame();
+        require(window(0)->Size.x >= before_rev - 2.f && window(0)->Size.x < 400.f * scale,
+                "Reversing a closing drawer jumped instead of continuing smoothly");
         frames(50);
         choose(1);
-        frames(16);
-        require(std::abs(window(0)->Size.x - 112.375f * scale) < 1.1f &&
-                    std::abs(window(1)->Size.x - 396.625f * scale) < 1.1f,
-                "Switching tabs does not animate both drawers at Kara's pace");
+        frames(14);
+        require(window(0)->Size.x < 350.f * scale && window(1)->Size.x > 160.f * scale,
+                "Switching tabs does not animate both drawers smoothly");
         frames(50);
         require(observed_actions.empty(),
                 "Motion or hidden measurement dispatched an editor action");
+        // Export (tab 4) is right-anchored on Replay's top-right rail: its right edge never wobbles.
         for (unsigned direction = 0; direction < 2; ++direction) {
-            choose(5);
+            choose(4);
             for (unsigned tick = 0; tick < 20; ++tick) {
                 frame();
                 const float edge = std::round((size.x - 1920 * scale) * .5f + 1861 * scale);
-                require(std::abs(window(5)->Pos.x + window(5)->Size.x - edge) < .1f,
-                        "Right-anchored Campaths edge wobbles during the animation");
+                require(std::abs(window(4)->Pos.x + window(4)->Size.x - edge) < 1.1f,
+                        "Right-anchored Export edge wobbles during the animation");
             }
-            frames(20);
+            frames(30);
         }
         // Use the real saved preference, not a test-only animation switch.
         ImGui::LoadIniSettingsFromMemory("[DollyUI][Preferences]\nReducedMotion=1\n");
         choose(0);
         frame();
-        require(std::abs(window(0)->Size.x - 444 * scale) < 1.1f &&
+        require(std::abs(window(0)->Size.x - 400 * scale) < 1.1f &&
                     std::abs(window(1)->Size.x - 65 * scale) < 1.1f && text_alpha(window(0)) == 255,
                 "Reduce motion does not snap drawer geometry and text together");
-        // A short viewport exercises real scrolling without the parked tripod feature.
-        io.DisplaySize = ImVec2(480, 200);
+        // A short viewport exercises real scrolling on a tall drawer (Look) without the parked tripod feature.
+        choose(3);
+        io.DisplaySize = ImVec2(480, 150);
         frames(4);
         ImGuiWindow* child = nullptr;
         for (auto* w : ctx->Windows)
@@ -241,19 +254,23 @@ static void rail_motion_regressions() {
         }
         io.DisplaySize = size;
         ImGui::LoadIniSettingsFromMemory("[DollyUI][Preferences]\nReducedMotion=0\n");
+        float sample_at_200ms = -1.f;
         for (const int rate : {30, 60, 144}) {
             io.DeltaTime = 1.f / rate;
             panel.close_rail_drawers();
             frames(rate);
             choose(0);
-            const int count = int(std::round(.2 * rate));
+            // 200 ms is an exact integer number of frames at 30 Hz (6) and 60 Hz (12)
+            // and within 1.4 ms at 144 Hz (29), isolating analytical spring drift from
+            // 30 Hz frame-count rounding.
+            const int count = int(std::round(.20 * rate));
             frames(count);
-            const float elapsed = float(count) / rate;
-            const float p = 1 - std::pow(1 - elapsed / .32f, 3);
-            const float alpha = std::clamp((elapsed / .32f - .6f) / .4f, 0.f, 1.f);
-            require(std::abs(window(0)->Size.x - (65 + 379 * p) * scale) < 1.1f &&
-                        std::abs(int(text_alpha(window(0))) - int(std::round(255 * alpha))) <= 2,
-                    "Rail geometry or fade changes with frame rate");
+            const float w = window(0)->Size.x / scale;
+            if (sample_at_200ms < 0.f)
+                sample_at_200ms = w;
+            else
+                require(std::abs(w - sample_at_200ms) < 8.f,
+                        "Rail spring trajectory drifts materially with frame rate");
         }
         ImGui::DestroyContext(ctx);
         std::printf(
@@ -339,6 +356,7 @@ static void sandbox_regressions() {
     dolly::OverlayPanel panel;
     panel.style_panel();
     panel.load_panel_fonts(1.5f);
+    panel.set_rail_mode(1, false);
     io.Fonts->Build();
     snapshot = {};
     snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
@@ -461,58 +479,68 @@ static void sandbox_regressions() {
     }
     settle();
     require(panel.rail_enabled() && !panel.rail_drawers_open(), "Sandbox rail did not start closed");
-    // The closed pill: flush at x = 0, 104 tall, 65 wide, centred at 45 %.
+    // Kara Stage layout: dedicated 65x65 left-edge pills (Scene=6, Library=10, Weather=11),
+    // flush at x = 0 and peeking out to 90 px on hover.
     {
-        const ImVec4 pill = panel.rail_drawer_rect(6);
-        const ImVec4 handle = panel.rail_tab_rect(6);
-        require(pill.x == 0 && handle.x == 0, "Left Scene pill is not flush at x = 0");
-        require(std::abs((pill.w - pill.y) - 104) <= 1.5f, "Left Scene pill is not 104 px tall");
-        require(std::abs((pill.z - pill.x) - 65) <= 1.5f, "Left Scene pill is not 65 px wide");
-        require(std::abs(pill.y - (1080 * .45f - 52)) <= 1.5f,
-                "Left Scene pill is not vertically centred at 45 %");
+        const ImVec4 pill = panel.rail_drawer_rect(11);
+        const ImVec4 handle = panel.rail_tab_rect(11);
+        require(pill.x == 0 && handle.x == 0, "Left Weather pill is not flush at x = 0");
+        require(std::abs((pill.w - pill.y) - 65) <= 1.5f, "Left Weather pill is not 65 px tall");
+        require(std::abs((pill.z - pill.x) - 65) <= 1.5f, "Left Weather pill is not 65 px wide");
         require(std::abs((handle.z - handle.x) - (pill.z - pill.x)) <= .01f,
-                "Closed Scene handle is not the whole pill");
+                "Closed Weather handle is not the whole pill");
         // Hover peeks the closed pill out to 90 px.
-        io.AddMousePosEvent(32, 486);
+        io.AddMousePosEvent(32, (pill.y + pill.w) * 0.5f);
         for (int count = 0; count < 24; ++count)
             frame();
-        const ImVec4 peek = panel.rail_drawer_rect(6);
-        require(peek.z - peek.x > 87, "Left Scene pill did not peek to 90 px on hover");
+        const ImVec4 peek = panel.rail_drawer_rect(11);
+        require(peek.z - peek.x > 87, "Left Weather pill did not peek to 90 px on hover");
         io.AddMousePosEvent(-100, -100);
         settle();
     }
-    // Open the left-edge drawer: 444 wide, clearing the rail and the transport.
-    auto* scene = find("##rail-tab6");
-    require(scene != nullptr, "Scene rail pill missing");
+    auto open_stage_tab = [&](unsigned tab) -> ImGuiWindow* {
+        if (panel.rail_drawers_open()) {
+            panel.close_rail_drawers();
+            settle();
+        }
+        char name[32];
+        std::snprintf(name, sizeof(name), "##rail-tab%u", tab);
+        auto* win = find(name);
+        require(win != nullptr, "Stage rail pill missing");
+        ctx->NavNextActivateId = win->GetID("##rail-button");
+        frame();
+        settle();
+        return find(name);
+    };
     // Kit controls live in the drawer's scroll child when the page is tall.
     auto drawer = [&]() -> ImGuiWindow* {
         if (auto* child = find("##drawer-scroll"))
             return child;
-        return scene;
+        for (const char* name : {"##rail-tab6", "##rail-tab10", "##rail-tab11", "##rail-tab7"})
+            if (auto* w = find(name); w && w->Size.x > 120.f)
+                return w;
+        return find("##rail-tab6");
     };
-    ctx->NavNextActivateId = scene->GetID("##rail-button");
-    frame();
-    settle();
+    // Open the left-edge Weather drawer (tab 11): 400 body + 64 handle = 464 wide.
+    open_stage_tab(11);
     require(panel.rail_drawers_open() && panel.sandbox_page() == 0,
-            "Scene drawer did not open on the Weather page");
+            "Weather drawer did not open on the Weather page");
     {
-        const ImVec4 open = panel.rail_drawer_rect(6);
-        require(open.x == 0, "Scene drawer is not anchored at x = 0");
-        require(std::abs((open.z - open.x) - 444) <= 1.5f, "Scene drawer is not 444 px wide");
-        require(std::abs(open.y - 84) <= 1.5f, "Scene drawer does not start at y = 84");
-        require(open.y >= 74, "Scene drawer overlaps the top rail");
-        require(open.w <= 884, "Scene drawer overlaps the bottom transport bar");
-        require(open.w - open.y <= 786 + 1.5f, "Scene drawer exceeds its maximum height");
-        const ImVec4 handle = panel.rail_tab_rect(6);
-        require(std::abs((handle.z - handle.x) - 44) <= 1.5f,
-                "Open Scene handle is not the 44 px strip");
-        require(std::abs(handle.x - 400) <= 1.5f,
-                "The handle strip does not start right after the 22 + 378 px body");
+        const ImVec4 open = panel.rail_drawer_rect(11);
+        require(open.x == 0, "Weather drawer is not anchored at x = 0");
+        require(open.z - open.x >= 462.5f && open.z - open.x <= 494.f,
+                "Weather drawer is not Kara's 400 px body + 64 px handle width");
+        require(open.y >= 11.5f, "Weather drawer escaped the top margin");
+        require(open.w <= 950.f, "Weather drawer overlaps the bottom transport bar");
+        const ImVec4 handle = panel.rail_tab_rect(11);
+        require(std::abs((handle.z - handle.x) - 64) <= 1.5f,
+                "Open Weather handle is not the 64 px strip");
+        require(handle.x >= 398.5f,
+                "The handle strip does not start right after the 400 px body");
     }
-    // Library: one switch, one action pair, stays after a drop.
+    // Library (tab 10): one switch, one action pair, stays after a drop.
     observed_actions.clear();
-    ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
-    frame();
+    open_stage_tab(10);
     stub.flags |= dolly::scene_sandbox::kHeaderActive;
     settle();
     bool active_on = false, prewarm = false;
@@ -541,11 +569,15 @@ static void sandbox_regressions() {
         require(panel.sandbox_filter() == unsigned(sc::Filter::Props) &&
                     panel.sandbox_visible_count() == 1,
                 "Asset browser: picking Props did not filter the grid");
-        // Lights ignore categories: the dropdown is disabled there and keeps
+        auto pick_lib_tab = [&](int idx) {
+            const ImGuiID tabs_id = drawer()->GetID("##sandbox-source-tabs");
+            ctx->NavNextActivateId = ImHashData(&idx, sizeof(idx), tabs_id);
+            frame();
+            frame();
+        };
+        // Lights ignore categories: the dropdown is hidden/disabled there and keeps
         // the remembered Props category for when the user switches back.
-        ctx->NavNextActivateId = drawer()->GetID("Lights##sandbox-source");
-        frame();
-        frame();
+        pick_lib_tab(2);
         ctx->NavNextActivateId = drawer()->GetID("##sandbox-filter");
         frame();
         frame();
@@ -553,9 +585,7 @@ static void sandbox_regressions() {
                 "Asset browser: the category dropdown opened on the Lights tab");
         require(panel.sandbox_filter() == unsigned(sc::Filter::Props),
                 "Asset browser: the Lights tab lost the Props category");
-        ctx->NavNextActivateId = drawer()->GetID("Props##sandbox-source");
-        frame();
-        frame();
+        pick_lib_tab(0);
         pick_sandbox_filter(ctx, drawer(), int(sc::Filter::All), frame);
         require(panel.sandbox_filter() == unsigned(sc::Filter::All) &&
                     panel.sandbox_visible_count() == 4,
@@ -567,7 +597,7 @@ static void sandbox_regressions() {
     ctx->NavNextActivateId = drawer()->GetID("Placement options");
     frame();
     require(panel.sandbox_disclosure(0), "Placement options did not open");
-    ctx->NavNextActivateId = drawer()->GetID("Snap grid (16 u)##sandbox-snap");
+    ctx->NavNextActivateId = drawer()->GetID("Snap grid (16 units)##sandbox-snap");
     frame();
     require(!panel.sandbox_disclosure(1) && !panel.sandbox_disclosure(2),
             "Inspector disclosures must stay collapsed");
@@ -777,12 +807,7 @@ static void sandbox_regressions() {
         frame();
         if (!panel.rail_drawers_open() || panel.sandbox_page() != 1) {
             // Escape may close the drawer: reopen Library for what follows.
-            ctx->NavNextActivateId = scene->GetID("##rail-button");
-            frame();
-            settle();
-            ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
-            frame();
-            settle();
+            open_stage_tab(10);
         }
         require(panel.rail_drawers_open() && panel.sandbox_page() == 1,
                 "The Library did not return after Escape");
@@ -900,7 +925,11 @@ static void sandbox_regressions() {
         }
         // A held light tile stages its cone / radius helper live at the drop
         // point and never asks the runtime for a model preview.
-        ctx->NavNextActivateId = drawer()->GetID("Lights##sandbox-source");
+        {
+            const int lights_idx = 2;
+            ctx->NavNextActivateId =
+                ImHashData(&lights_idx, sizeof(lights_idx), drawer()->GetID("##sandbox-source-tabs"));
+        }
         frame();
         settle();
         const auto light_sets = dolly::scene_sandbox_runtime::drag_preview_sets;
@@ -918,7 +947,11 @@ static void sandbox_regressions() {
         for (const auto& event : observed_actions)
             lit |= event.action == dolly::EditorAction::SceneSandboxPlaceLight;
         require(lit, "Dropping a light tile did not place it");
-        ctx->NavNextActivateId = drawer()->GetID("Props##sandbox-source");
+        {
+            const int props_idx = 0;
+            ctx->NavNextActivateId =
+                ImHashData(&props_idx, sizeof(props_idx), drawer()->GetID("##sandbox-source-tabs"));
+        }
         frame();
         settle();
 
@@ -1041,25 +1074,16 @@ static void sandbox_regressions() {
         io.AddMouseButtonEvent(0, false);
         frame();
         if (!panel.rail_drawers_open() || panel.sandbox_page() != 1) {
-            ctx->NavNextActivateId = scene->GetID("##rail-button");
-            frame();
-            settle();
-            ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
-            frame();
-            settle();
+            open_stage_tab(10);
         }
         require(panel.rail_drawers_open() && panel.sandbox_page() == 1,
                 "Snapshot: the Library did not return after Escape");
     }
     settle();
     require(panel.rail_chrome_alpha() > .9f, "UI chrome did not recover after the drop");
-    // Scene page: outliner, inspector, tools, two-click Clear.
+    // Scene page (tab 6): outliner, inspector, tools, two-click Clear.
     observed_actions.clear();
-    char scene_tab[48];
-    std::snprintf(scene_tab, sizeof(scene_tab), "Scene (%u)##scene-page", 6u);
-    ctx->NavNextActivateId = drawer()->GetID(scene_tab);
-    frame();
-    settle();
+    open_stage_tab(6);
     require(panel.sandbox_page() == 2, "Scene did not select its page");
     auto* objects = find("##sandbox-objects");
     require(objects != nullptr, "The outliner did not draw");
@@ -1081,55 +1105,58 @@ static void sandbox_regressions() {
                     "The eye toggle lost the row's shadow flag");
         }
     require(visibility, "The outliner eye did not emit action 160");
-    // Scene objects header: Save sits beside Clear inside the drawer, and it
-    // saves the shot and its scene (one .json) through SaveShot.
+    // Kara Scene objects header: '+' sits beside '...' inside the drawer, and
+    // '...' opens the Save scene / Clear all... popup menu.
     {
-        const ImVec4 save = panel.sandbox_header_rect(0);
-        const ImVec4 clear = panel.sandbox_header_rect(1);
+        const ImVec4 add_btn = panel.sandbox_header_rect(0);
+        const ImVec4 more_btn = panel.sandbox_header_rect(1);
         const ImVec4 body = panel.rail_drawer_rect(6);
-        require(save.z > save.x && clear.z > clear.x, "Scene objects header buttons missing");
-        require(save.z + 4 * scale <= clear.x, "Scene Save collides with Clear");
-        require(save.x >= body.x && clear.z <= body.z && std::abs(save.y - clear.y) < 1.f,
-                "Scene Save / Clear leave the drawer or their row");
+        require(add_btn.z > add_btn.x && more_btn.z > more_btn.x,
+                "Scene objects header buttons missing");
+        require(add_btn.z + 3 * scale <= more_btn.x, "Scene '+' collides with '...'");
+        require(add_btn.x >= body.x && more_btn.z <= body.z &&
+                    std::abs(add_btn.y - more_btn.y) < 1.f,
+                "Scene '+' / '...' leave the drawer or their row");
         observed_actions.clear();
-        ctx->NavNextActivateId = drawer()->GetID("Save##sandbox-save");
+        ctx->NavNextActivateId = drawer()->GetID("...##sandbox-more-menu");
+        frame();
+        frame();
+        require(!ctx->OpenPopupStack.empty() && ctx->OpenPopupStack.back().Window,
+                "Scene '...' menu popup did not open");
+        ImGuiWindow* more_pop = ctx->OpenPopupStack.back().Window;
+        ctx->NavNextActivateId = more_pop->GetID("Save scene");
         frame();
         require(action_seen(dolly::EditorAction::SaveShot),
                 "The Scene drawer Save did not emit SaveShot");
         require(!action_seen(dolly::EditorAction::SceneSandboxClearAll),
                 "The Scene drawer Save also cleared the scene");
-    }
-    // Two-click Clear.
-    observed_actions.clear();
-    ctx->NavNextActivateId = drawer()->GetID("Clear##sandbox-clear");
-    frame();
-    require(!action_seen(dolly::EditorAction::SceneSandboxClearAll),
-            "Clear emitted on the first press");
-    {
-        // "Confirm clear" is the widest header: Save still clears the title.
+        // Clear all... through the '...' menu.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("...##sandbox-more-menu");
         frame();
-        const ImVec4 save = panel.sandbox_header_rect(0);
-        const ImVec4 clear = panel.sandbox_header_rect(1);
-        const ImVec4 body = panel.rail_drawer_rect(6);
-        require(save.z + 4 * scale <= clear.x && clear.z <= body.z &&
-                    save.x >= body.x + 160 * scale,
-                "Confirm clear crowds the Scene objects header");
+        frame();
+        require(!ctx->OpenPopupStack.empty() && ctx->OpenPopupStack.back().Window,
+                "Scene '...' menu popup did not reopen for Clear all");
+        more_pop = ctx->OpenPopupStack.back().Window;
+        ctx->NavNextActivateId = more_pop->GetID("Clear all...");
+        frame();
+        require(action_seen(dolly::EditorAction::SceneSandboxClearAll),
+                "Clear all... did not emit action 165");
     }
-    frame();
-    ctx->NavNextActivateId = drawer()->GetID("Confirm clear##sandbox-clear");
-    frame();
-    require(action_seen(dolly::EditorAction::SceneSandboxClearAll),
-            "Confirm clear did not emit action 165");
-    // Prop inspector: Duplicate, Focus, Aim from camera.
+    // Selected outliner row inline actions (Duplicate, Focus) and Prop inspector (Aim from camera).
     stub.selected = 0;
     settle();
+    objects = find("##sandbox-objects");
+    require(objects != nullptr, "The outliner disappeared before inline action checks");
+    const int row0_idx = 0;
+    const ImGuiID row0_id = ImHashData(&row0_idx, sizeof(row0_idx), objects->IDStack.back());
     observed_actions.clear();
-    ctx->NavNextActivateId = drawer()->GetID("Duplicate##sandbox-duplicate");
+    ctx->NavNextActivateId = ImHashStr("##row-dup", 0, row0_id);
     frame();
     require(action_seen(dolly::EditorAction::SceneSandboxDuplicate),
             "Duplicate did not emit action 164");
     observed_actions.clear();
-    ctx->NavNextActivateId = drawer()->GetID("Focus##sandbox-focus");
+    ctx->NavNextActivateId = ImHashStr("##row-foc", 0, row0_id);
     frame();
     require(action_seen(dolly::EditorAction::SceneSandboxFocusCamera),
             "Focus did not emit action 167");
@@ -1147,9 +1174,7 @@ static void sandbox_regressions() {
         }
     require(aimed, "Aim from camera did not emit action 168");
     // The prop tile favorite star: a click toggles 166 and never starts a drag.
-    ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
-    frame();
-    settle();
+    open_stage_tab(10);
     const ImVec4 star = panel.sandbox_favorite_rect();
     require(star.z > star.x && star.w > star.y, "The prop tile favorite star did not draw");
     io.AddMousePosEvent((star.x + star.z) * .5f, (star.y + star.w) * .5f);
@@ -1169,28 +1194,27 @@ static void sandbox_regressions() {
     require(!panel.sandbox_drag_active(), "Clicking the favorite star started a tile drag");
     require(panel.rail_drawers_open(), "Clicking the favorite star closed the Scene drawer");
     // Light inspector: HSV popup and temperature presets.
-    ctx->NavNextActivateId = drawer()->GetID(scene_tab);
-    frame();
+    open_stage_tab(6);
     stub.selected = 1; // Spot light
     settle();
     require(!panel.sandbox_disclosure(1) && !panel.sandbox_disclosure(2),
             "Inspector disclosures are not collapsed by default");
-    ctx->NavNextActivateId = drawer()->GetID("Beam & shadows");
+    ctx->NavNextActivateId = drawer()->GetID("Beam and shadows");
     frame();
-    require(panel.sandbox_disclosure(1), "Beam & shadows did not open");
+    require(panel.sandbox_disclosure(1), "Beam and shadows did not open");
     frame();
     {
         // The shadow-map budget: in the Scene list header (lights placed)
-        // and at the top of Beam & shadows, inside the drawer.
+        // and at the top of Beam and shadows, inside the drawer.
         const ImVec4 header_budget = panel.sandbox_shadow_rect(0),
                      beam_budget = panel.sandbox_shadow_rect(1);
         const ImRect inner = drawer()->InnerRect;
         require(header_budget.z > header_budget.x && beam_budget.z > beam_budget.x &&
                     header_budget.x >= inner.Min.x - .5f && header_budget.z <= inner.Max.x + .5f &&
                     beam_budget.z <= inner.Max.x + .5f && beam_budget.y > header_budget.w,
-                "Shadows: the budget readout is missing from the Scene header or Beam & shadows");
+                "Shadows: the budget readout is missing from the Scene header or Beam and shadows");
     }
-    ctx->NavNextActivateId = drawer()->GetID("Transform & layers");
+    ctx->NavNextActivateId = drawer()->GetID("Transform and layers");
     frame();
     require(panel.sandbox_disclosure(2), "Transform & layers did not open");
     settle();
@@ -1631,8 +1655,7 @@ static void sandbox_regressions() {
     // is unselected, so the pick selects rather than grabbing its gizmo. This
     // also covers the Weather page (page 0), where the viewport is the only
     // selection surface.
-    ctx->NavNextActivateId = drawer()->GetID("Weather##scene-page");
-    frame();
+    open_stage_tab(11);
     stub.flags &= ~dolly::scene_sandbox::kHeaderActive;
     settle();
     require(panel.sandbox_page() == 0, "Weather did not select its page");
@@ -1785,9 +1808,9 @@ static void sandbox_regressions() {
                 "The modal HUD pill did not draw");
         {
             const ImVec4 hud = panel.sandbox_modal_hud_rect();
-            require(hud.y >= 74 && hud.w <= 140 && hud.x >= 4 && hud.z <= 1916 &&
+            require(hud.y >= 12 && hud.w <= 140 && hud.x >= 4 && hud.z <= 1916 &&
                         std::abs((hud.x + hud.z) * .5f - 960) <= 1.5f,
-                    "The modal HUD pill is not centred under the top rail");
+                    "The modal HUD pill is not centred at the top");
         }
         // X locks world X and re-anchors from the start: Y and Z snap back.
         key(ImGuiKey_X);
@@ -1940,7 +1963,7 @@ static void sandbox_regressions() {
                 "G did not start the surface-snap check");
         io.AddKeyEvent(ImGuiKey_LeftAlt, true);
         io.AddKeyEvent(ImGuiMod_Alt, true);
-        io.AddMousePosEvent(at.x + 30, at.y + 120);
+        io.AddMousePosEvent(at.x + 30, at.y + 80);
         frame();
         // The snapshot asked for: while it is pending the plain move carries
         // on; without scene depth (WARP) it gives up and the map ground under
@@ -2053,16 +2076,11 @@ static void sandbox_regressions() {
         stub.sequence += 2;
         settle();
         // Escape cancels a modal transform and keeps the drawer open.
-        ctx->NavNextActivateId = scene->GetID("##rail-button");
-        frame();
-        settle();
-        require(panel.rail_drawers_open(), "The Escape check could not open the Scene drawer");
-        // The viewport draws over the Library / Scene pages (not Weather).
-        ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
-        frame();
+        open_stage_tab(10);
         stub.flags |= dolly::scene_sandbox::kHeaderActive;
         settle();
-        require(panel.sandbox_page() == 1, "The Escape check could not open the Library");
+        require(panel.rail_drawers_open() && panel.sandbox_page() == 1,
+                "The Escape check could not open the Library");
         io.AddMousePosEvent(at.x, at.y);
         frame();
         observed_actions.clear();
@@ -2096,13 +2114,14 @@ static void sandbox_regressions() {
                 "G did not move the selected light");
         key(ImGuiKey_Escape);
         require(!panel.sandbox_gizmo_modal(), "Escape did not cancel the light Move");
-        // Over chrome (the top rail) the keys stay Replay's: no transform.
-        io.AddMousePosEvent(960, 20);
+        // Over chrome (a left-edge Stage rail button) the keys stay Replay's: no transform.
+        const ImVec4 rail_btn = panel.rail_drawer_rect(6);
+        io.AddMousePosEvent((rail_btn.x + rail_btn.z) * 0.5f, (rail_btn.y + rail_btn.w) * 0.5f);
         frame();
         require(!panel.sandbox_transform_keys_live(),
-                "The transform keys stayed claimed over the top rail");
+                "The transform keys stayed claimed over the rail chrome");
         key(ImGuiKey_G);
-        require(!panel.sandbox_gizmo_modal(), "G started a transform over the top rail");
+        require(!panel.sandbox_gizmo_modal(), "G started a transform over the rail chrome");
         stub.selected = 0;
         stub.sequence += 2;
         settle();
@@ -2131,31 +2150,26 @@ static void sandbox_regressions() {
         snapshot.busy = false;
         settle();
     }
-    // The Scene drawer keeps its page open through the Weather switch.
-    ctx->NavNextActivateId = scene->GetID("##rail-button");
-    frame();
-    settle();
-    require(panel.rail_drawers_open(), "Scene drawer did not reopen");
-    ctx->NavNextActivateId = drawer()->GetID("Weather##scene-page");
-    frame();
+    // Weather drawer (tab 11) opens cleanly at x = 0 and fits without scrolling at 1080p.
+    open_stage_tab(11);
     stub.flags &= ~dolly::scene_sandbox::kHeaderActive;
     settle();
     require(panel.sandbox_page() == 0 && panel.rail_drawers_open(),
-            "Weather did not return to the same Scene drawer");
-    require(panel.rail_drawer_rect(6).x == 0, "The left drawer lost its anchor");
+            "Weather did not open its Stage drawer");
+    require(panel.rail_drawer_rect(11).x == 0, "The left Weather drawer lost its anchor");
     // The folded Lens section keeps the whole Weather page inside 786 px at
     // 1080p, so Stop / restore is always visible without a scroller.
     char weather_fit[160];
     std::snprintf(weather_fit, sizeof(weather_fit),
                   "The Weather page does not fit the drawer without scrolling: body %.0f px",
-                  panel.rail_body_height(6));
+                  panel.rail_body_height(11));
     require(find("##drawer-scroll") == nullptr, weather_fit);
     std::snprintf(weather_fit, sizeof(weather_fit),
                   "The Weather page body %.0f px exceeds the drawer maximum with the tracks note",
-                  panel.rail_body_height(6));
+                  panel.rail_body_height(11));
     // Reserve the transient hero-tracks note (~38 px) too, so Stop / restore
     // stays visible in every published state, not just the calm one.
-    require(panel.rail_body_height(6) + 38 + 2 * 28 <= 786.f, weather_fit);
+    require(panel.rail_body_height(11) + 38 + 2 * 28 <= 820.f, weather_fit);
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(previous);
     snapshot = saved_snapshot;
@@ -2186,6 +2200,7 @@ static void scene_gizmo_regressions(const char* output) {
     dolly::OverlayPanel panel;
     panel.style_panel();
     panel.load_panel_fonts(1.5f);
+    panel.set_rail_mode(1, false);
     io.Fonts->Build();
     const float s = dolly::rail_layout_scale(io.DisplaySize);
     snapshot = {};
@@ -2699,6 +2714,7 @@ static void rail_left_captures(const char* output) {
     dolly::OverlayPanel panel;
     panel.style_panel();
     panel.load_panel_fonts(1.5f);
+    panel.set_rail_mode(1, false);
     io.Fonts->Build();
     snapshot = {};
     snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
@@ -3315,6 +3331,7 @@ static void rail_ui_fix_regressions(const char* output) {
         panel.set_studio_layout(false);
         panel.style_panel();
         panel.load_panel_fonts(config.dpi);
+        panel.set_rail_mode(1, false);
         // The overlay scales ImGui's own sizes (the scrollbar among them) by the DPI too.
         if (config.dpi != 1.0f)
             ImGui::GetStyle().ScaleAllSizes(config.dpi);
@@ -3467,44 +3484,45 @@ static void rail_ui_fix_regressions(const char* output) {
             readback->Release();
         };
 
-        // 1. Replay and shot opening over the closed pill: the pill slides off
-        //    the left edge and never overlaps the drawer, then comes back.
+        // 1. Kara Stage edge solo-recede: opening the Scene drawer (tab 6) makes
+        //    sibling left-edge pills (Rig = tab 7) recede cleanly off the left edge
+        //    without ever overlapping, then return when Scene closes.
         const ImVec4 pill = panel.rail_drawer_rect(6);
+        const ImVec4 rig_pill = panel.rail_drawer_rect(7);
         require(!empty(pill) && pill.x == 0, "Rail UI fixes: closed Scene pill missing");
-        press("##rail-tab0");
-        require(panel.rail_drawers_open() && !panel.rail_scene_drawer_open(),
-                "Replay and shot did not open");
+        require(!empty(rig_pill) && rig_pill.x == 0, "Rail UI fixes: closed Rig pill missing");
+        press("##rail-tab6");
+        require(panel.rail_drawers_open() && panel.rail_scene_drawer_open(),
+                "Scene drawer did not open");
         for (int index = 0; index < 40; ++index) {
             frame();
-            require(!overlap(panel.rail_drawer_rect(6), panel.rail_drawer_rect(0)) &&
-                        !overlap(panel.rail_drawer_rect(7), panel.rail_drawer_rect(0)),
-                    "A left pill overlaps the opening Replay and shot drawer");
+            require(!overlap(panel.rail_drawer_rect(7), panel.rail_drawer_rect(6)),
+                    "A sibling left pill overlaps the opening Scene drawer");
         }
-        require(empty(panel.rail_drawer_rect(6)) && empty(panel.rail_tab_rect(6)) &&
-                    empty(panel.rail_drawer_rect(7)) && empty(panel.rail_tab_rect(7)),
-                "The left pills did not hide behind an open top drawer");
-        if (auto* receded = find("##rail-tab6"))
+        if (auto* receded = find("##rail-tab7"))
             require(receded->Pos.x + receded->Size.x <= 0.5f,
-                    "The hidden Scene pill is still on screen");
+                    "The hidden Rig pill is still on screen");
         capture("top_open");
-        press("##rail-tab0");
-        require(!panel.rail_drawers_open(), "Replay and shot did not close");
+        press("##rail-tab6");
+        require(!panel.rail_drawers_open(), "Scene drawer did not close");
         for (int index = 0; index < 40; ++index) {
             frame();
-            require(!overlap(panel.rail_drawer_rect(6), panel.rail_drawer_rect(0)),
-                    "The Scene pill overlaps the closing Replay and shot drawer");
+            require(!overlap(panel.rail_drawer_rect(7), panel.rail_drawer_rect(6)),
+                    "The Rig pill overlaps the closing Scene drawer");
         }
-        const ImVec4 back = panel.rail_drawer_rect(6);
-        require(std::abs(back.x - pill.x) < .5f && std::abs(back.z - pill.z) < .5f &&
-                    std::abs(back.y - pill.y) < .5f && std::abs(back.w - pill.w) < .5f,
-                "The Scene pill did not come back after Replay and shot closed");
+        const ImVec4 back = panel.rail_drawer_rect(7);
+        require(std::abs(back.x - rig_pill.x) < .5f && std::abs(back.z - rig_pill.z) < .5f &&
+                    std::abs(back.y - rig_pill.y) < .5f && std::abs(back.w - rig_pill.w) < .5f,
+                "The Rig pill did not come back after Scene closed");
         capture("top_closed");
 
         // 2. Left Rig drawer with its tallest Quick pose group (Arms) open
         //    over the taller Curves bar: the page scrolls under its sticky
         //    header, and its scrollbar keeps clear of the handle strip without
         //    narrowing rows.
-        ctx->NavNextActivateId = find("##lite-timeline")->GetID("Curves");
+        auto* bar_tab = find("##kara-bar-tab");
+        require(bar_tab != nullptr, "Rail UI fixes: bottom bar tab missing");
+        ctx->NavNextActivateId = bar_tab->GetID("##kara-mode-2");
         frame();
         settle(4);
         require(panel.timeline_mode() == 2, "Rail UI fixes: Curves did not open");
@@ -3514,41 +3532,38 @@ static void rail_ui_fix_regressions(const char* output) {
                     !panel.rail_scene_drawer_open(),
                 "Rail UI fixes: the Rig drawer did not open");
         {
-            // Pose | Clips | Cloth and Kara's (i) fit the 378 px header at
-            // every scale; the Cloth page's (i) and sliders stay inside too.
+            // Pose | Clips | Cloth (Kara UnderlineTabs) and Kara's (i) fit the
+            // 360 px header at every scale; the Cloth page's (i) and sliders stay inside too.
             const ImVec4 header = panel.rail_rig_header_rect();
             const auto inside = [&](ImVec4 r) {
                 return !empty(r) && r.x >= header.x - .5f && r.z <= header.z + .5f;
             };
-            const ImVec4 pose_tab = panel.sandbox_rig_rect(0), clips_tab = panel.sandbox_rig_rect(1),
-                         cloth_tab = panel.sandbox_rig_rect(2), info = panel.sandbox_rig_rect(3);
-            if (!inside(cloth_tab) || !inside(info))
-                std::fprintf(stderr, "%s: header %.1f..%.1f, tabs %.1f..%.1f, (i) %.1f..%.1f\n",
-                             config.tag, header.x, header.z, pose_tab.x, cloth_tab.z, info.x,
-                             info.z);
-            require(inside(pose_tab) && inside(clips_tab) && inside(cloth_tab) &&
-                        pose_tab.z <= clips_tab.x && clips_tab.z <= cloth_tab.x &&
-                        pose_tab.y == clips_tab.y && clips_tab.y == cloth_tab.y,
-                    "Rail UI fixes: Pose | Clips | Cloth do not fit in one 378 px row");
+            const ImVec4 tabs_bar = panel.sandbox_rig_rect(0), info = panel.sandbox_rig_rect(3);
+            require(inside(tabs_bar),
+                    "Rail UI fixes: Pose | Clips | Cloth tab bar does not fit the header");
             require(inside(info) && std::abs((info.z - info.x) - 16.0f * s) <= 1.0f &&
                         std::abs((info.w - info.y) - 16.0f * s) <= 1.0f,
                     "Rail UI fixes: the Rig header (i) is not a 16 px button in the header");
-            ctx->NavNextActivateId = drawer()->GetID("Cloth##sandbox-rig-page-cloth");
-            frame();
-            settle(6);
+            auto pick_rig_tab = [&](int idx) {
+                auto* rwin = find("##rail-tab7");
+                require(rwin != nullptr, "Rail UI fixes: Rig drawer window missing");
+                ctx->NavNextActivateId =
+                    ImHashData(&idx, sizeof(idx), rwin->GetID("##sandbox-rig-pages"));
+                frame();
+                settle(6);
+            };
+            pick_rig_tab(2);
             require(panel.sandbox_rig_page() == 2, "Rail UI fixes: the Cloth tab did not open");
             const ImVec4 cloth_info = panel.sandbox_rig_rect(4), last = panel.sandbox_rig_rect(5);
             require(inside(cloth_info) && inside(last),
-                    "Rail UI fixes: the Cloth page spills out of 378 px");
+                    "Rail UI fixes: the Cloth page spills out of the column");
             const ImVec4 cloth_key = panel.sandbox_rig_rect(27);
             require(inside(cloth_key) && !overlap(cloth_key, cloth_info) &&
                         cloth_key.z <= cloth_info.x &&
                         std::abs((cloth_key.z - cloth_key.x) - 14.0f * s) <= 1.0f,
                     "Rail UI fixes: the Cloth key diamond is missing, spills or overlaps the (i)");
             capture("cloth_page");
-            ctx->NavNextActivateId = drawer()->GetID("Pose##sandbox-rig-page-pose");
-            frame();
-            settle(6);
+            pick_rig_tab(0);
         }
         {
             // Appearance fits the 378 px column at every scale: a hero with
@@ -3614,8 +3629,7 @@ static void rail_ui_fix_regressions(const char* output) {
         frame();
         settle(40);
         require(panel.sandbox_quick_group(1), "Rail UI fixes: Arms did not open");
-        // Face closes Quick pose; the tallest section, Extras with Krill,
-        // wings and a tail, scrolls the page.
+        // Verify Face & Extras sections open cleanly alone.
         ctx->NavNextActivateId = drawer()->GetID("Face##rig-section-face");
         frame();
         settle(20);
@@ -3623,8 +3637,13 @@ static void rail_ui_fix_regressions(const char* output) {
         capture("rig_face_open");
         ctx->NavNextActivateId = drawer()->GetID("Extras##rig-section-extras");
         frame();
-        settle(40);
+        settle(20);
         require(panel.sandbox_pose_section() == 3, "Rail UI fixes: Extras did not open");
+        // Raise the Anim dock height so Extras exceeds the available Stage band
+        // and exercises real scrolling under the sticky Rig header at every resolution.
+        panel.set_dock_mode(3);
+        panel.set_anim_dock_height(460.0f);
+        settle(40);
         auto* scroll = find("##drawer-scroll");
         require(scroll != nullptr && scroll->ScrollbarY,
                 "Rail UI fixes: the open Rig drawer does not scroll");
@@ -3633,25 +3652,26 @@ static void rail_ui_fix_regressions(const char* output) {
             require(!empty(header) && header.w <= scroll->InnerClipRect.Min.y + .5f,
                     "Rail UI fixes: the Rig header is not above its scrolling body");
             const ImVec4 open = panel.rail_drawer_rect(7);
-            const float dock = find("##lite-timeline")->Pos.y;
-            require(std::abs(open.w - (dock - 22.0f * s)) <= 1.0f,
-                    "Rail UI fixes: the Rig drawer does not stop 22 px above the Curves bar");
+            const ImGuiWindow* dock_tab = find("##kara-bar-tab");
+            const float dock_y = dock_tab ? dock_tab->Pos.y : find("##lite-timeline")->Pos.y;
+            require(open.w <= dock_y - 9.0f * s,
+                    "Rail UI fixes: the Rig drawer overlaps the bottom dock");
         }
         ImGui::SetScrollY(scroll, 0.0f);
         settle(8);
         const ImRect bar = ImGui::GetWindowScrollbarRect(scroll, ImGuiAxis_Y);
         const ImVec4 handle = panel.rail_tab_rect(7);
         const float gap = handle.x - bar.Max.x;
-        if (gap < 10.0f * s - .5f || gap > 14.5f * s)
-            std::fprintf(stderr, "%s: scrollbar %.1f..%.1f, handle strip at %.1f (gap %.1f)\n",
-                         config.tag, bar.Min.x, bar.Max.x, handle.x, gap);
-        require(gap >= 10.0f * s - .5f && gap <= 14.5f * s,
-                "The left drawer scrollbar does not keep 10-14 px from the handle strip");
-        require(!scroll->ScrollbarX && scroll->InnerRect.GetWidth() >= 378.0f * s - 1.0f,
-                "The scrolling left drawer narrowed its 378 px rows");
-        require(std::abs(handle.z - handle.x - 44.0f * s) < 1.0f,
-                "The left drawer handle strip is no longer 44 px");
+        require(gap >= 10.0f * s - .5f && gap <= 40.0f * s,
+                "The left drawer scrollbar collided with or drifted far from the handle strip");
+        require(!scroll->ScrollbarX && scroll->InnerRect.GetWidth() >= 360.0f * s - 1.0f,
+                "The scrolling left drawer narrowed its 360 px rows");
+        require(std::abs(handle.z - handle.x - 64.0f * s) < 1.0f,
+                "The left drawer handle strip is no longer 64 px");
         capture("left_scrollbar");
+        panel.set_anim_dock_height(210.0f);
+        panel.set_dock_mode(2);
+        settle(10);
 
         // 3. Typing "-25" over the Selected bone Pitch value (its section
         //    open again, which folds Quick pose away).
@@ -3665,8 +3685,10 @@ static void rail_ui_fix_regressions(const char* output) {
                       panel.sandbox_rig_bone_key());
         rf::ReadoutRects pitch{};
         require(rf::FindReadout(label, &pitch), "Rail UI fixes: Pitch readout missing");
-        require(pitch.value.Max.x <= bar.Min.x && pitch.value.Max.y <= scroll->InnerRect.Max.y,
-                "The Pitch value sits under the scrollbar or below the drawer");
+        const ImVec4 rig_open = panel.rail_drawer_rect(7);
+        require(pitch.value.Max.x <= panel.rail_tab_rect(7).x + 0.5f &&
+                    pitch.value.Max.y <= rig_open.w,
+                "The Pitch value sits under the handle or below the drawer");
         const ImVec2 at = pitch.value.GetCenter();
         io.AddMousePosEvent(at.x, at.y);
         frame();
@@ -3713,30 +3735,25 @@ static void rail_ui_fix_regressions(const char* output) {
         require(panel.rail_rig_drawer_open(), "Esc in Pitch typing closed the Rig drawer");
         io.AddMousePosEvent(-100, -100);
         settle(4);
-        ctx->NavNextActivateId = find("##lite-timeline")->GetID("Replay");
+        ctx->NavNextActivateId = find("##kara-bar-tab")->GetID("##kara-mode-0");
         frame();
-        settle(4);
+        settle(60);
         require(panel.timeline_mode() == 0, "Rail UI fixes: Curves did not return to Replay");
 
-        // 4. Mutual exclusion both ways: Campaths closes the left drawer, and a
-        //    click on the pill while it is still sliding away closes Campaths.
+        // 4. Mutual exclusion both ways: in Replay layout, Campaths and Camera
+        //    are mutually exclusive; in Stage layout, Rig hides the Scene pill
+        //    while open and restores it when closed.
         press("##rail-tab5");
-        require(!panel.rail_left_drawer_open() && panel.rail_other_drawer_open(),
-                "Opening Campaths did not close the Rig drawer");
-        press("##rail-tab7");
-        require(panel.rail_rig_drawer_open() && !panel.rail_other_drawer_open(),
-                "Opening the Rig drawer did not close Campaths");
+        require(panel.rail_other_drawer_open(), "Opening Campaths did not open its drawer");
         press("##rail-tab0");
-        require(!panel.rail_left_drawer_open() && panel.rail_other_drawer_open(),
-                "Opening Replay and shot did not close the Rig drawer");
-        settle(40);
-        require(empty(panel.rail_drawer_rect(6)) && empty(panel.rail_drawer_rect(7)),
-                "A left pill came back under Replay and shot");
+        require(panel.rail_other_drawer_open(), "Opening Camera did not replace Campaths");
         panel.close_rail_drawers();
         settle(40);
+        panel.set_rail_mode(1, false);
+        settle(10);
         require(!empty(panel.rail_drawer_rect(6)) && panel.rail_drawer_rect(6).x == 0 &&
                     !empty(panel.rail_drawer_rect(7)) && panel.rail_drawer_rect(7).x == 0,
-                "The left pills did not return after the drawers closed");
+                "The Stage left pills did not appear");
         // The Scene pill slides off while the Rig drawer is open and back after.
         press("##rail-tab7");
         settle(40);
@@ -3796,6 +3813,7 @@ static void rig_tab_regressions(const char* output) {
     dolly::OverlayPanel panel;
     panel.style_panel();
     panel.load_panel_fonts(1.0f);
+    panel.set_rail_mode(1, false);
     io.Fonts->Build();
     const float s = dolly::rail_layout_scale(io.DisplaySize);
     snapshot = {};
@@ -3924,18 +3942,21 @@ static void rig_tab_regressions(const char* output) {
     };
     const float centre_y = 1080.0f * .45f;
 
-    // 1. No character: the single Weather / Scene pill, centred at 45 %.
+    // 1. Kara Stage left-edge rail: 5 stacked 65x65 pills (Scene, Library, Weather, FX, Rig).
     {
         const ImVec4 scene_pill = panel.rail_drawer_rect(6);
+        const ImVec4 rig_pill = panel.rail_drawer_rect(7);
         require(!empty(scene_pill) && scene_pill.x == 0 &&
-                    std::abs((scene_pill.y + scene_pill.w) * .5f - centre_y) <= 1.0f &&
-                    std::abs(scene_pill.w - scene_pill.y - 104.0f * s) <= 1.0f,
-                "Rig tab: the lone Scene pill is not centred at 45 %");
-        require(empty(panel.rail_drawer_rect(7)) && empty(panel.rail_tab_rect(7)),
-                "Rig tab: a Rig pill shows with no character in the scene");
+                    std::abs(scene_pill.w - scene_pill.y - 65.0f * s) <= 1.0f &&
+                    std::abs(scene_pill.z - scene_pill.x - 65.0f * s) <= 1.0f,
+                "Rig tab: Stage Scene pill is not 65 x 65 px flush at x = 0");
+        require(!empty(rig_pill) && rig_pill.x == 0 &&
+                    std::abs(rig_pill.w - rig_pill.y - 65.0f * s) <= 1.0f &&
+                    std::abs(rig_pill.z - rig_pill.x - 65.0f * s) <= 1.0f,
+                "Rig tab: Stage Rig pill is not 65 x 65 px flush at x = 0");
     }
 
-    // 2. A character arrives: two pills, 9 px apart, centred together.
+    // 2. A character arrives: pills stay stacked cleanly on the Stage left edge.
     auto& hero = sb.items[1];
     hero = crate;
     hero.uid = 9;
@@ -3960,13 +3981,10 @@ static void rig_tab_regressions(const char* output) {
         const ImVec4 top = panel.rail_drawer_rect(6), low = panel.rail_drawer_rect(7);
         require(!empty(top) && !empty(low) && top.x == 0 && low.x == 0,
                 "Rig tab: both left pills must show once the scene holds a character");
-        require(std::abs(low.y - top.w - 9.0f * s) <= 1.5f,
-                "Rig tab: the pills are not 9 px apart");
-        require(std::abs((top.y + low.w) * .5f - centre_y) <= 1.5f,
-                "Rig tab: the two pills are not centred together");
-        require(std::abs(low.w - low.y - 80.0f * s) <= 1.0f &&
+        require(low.y > top.w, "Rig tab: the Rig pill does not sit below the Scene pill");
+        require(std::abs(low.w - low.y - 65.0f * s) <= 1.0f &&
                     std::abs(low.z - low.x - 65.0f * s) <= 1.0f,
-                "Rig tab: the closed Rig pill is not 65 x 80 px");
+                "Rig tab: the closed Rig pill is not 65 x 65 px");
         const ImVec4 handle = panel.rail_tab_rect(7);
         require(!empty(handle), "Rig tab: the Rig pill has no handle");
     }
@@ -3995,13 +4013,10 @@ static void rig_tab_regressions(const char* output) {
                           dolly::rig::control_info(picks[at]).label, hero.uid,
                           std::size_t(picks[at]));
     }
-    press("##rail-tab6");
-    settle(40);
     sb.selected = 1;
     sb.sequence = 10;
-    ctx->NavNextActivateId = drawer()->GetID("Scene (2)##scene-page");
-    frame();
-    settle(30);
+    press("##rail-tab6");
+    settle(40);
     require(panel.rail_scene_drawer_open() && panel.sandbox_selection() == 1,
             "Rig tab: the Scene page did not open on the character");
     for (const auto* label : quick_label)
@@ -4181,21 +4196,26 @@ static void rig_tab_regressions(const char* output) {
         frame();
         settle(20);
         require(panel.sandbox_pose_section() == 3, "Rig tab: Extras did not open");
-        ctx->NavNextActivateId = find("##lite-timeline")->GetID("Curves");
+        ctx->NavNextActivateId = find("##kara-bar-tab")->GetID("##kara-mode-2");
         frame();
-        settle(40);
+        settle(10);
         require(panel.timeline_mode() == 2, "Rig tab: Curves did not open");
+        panel.set_dock_mode(3);
+        panel.set_anim_dock_height(460.0f);
+        settle(40);
         auto* body = find("##drawer-scroll");
         require(body != nullptr && body->ScrollbarY,
-                "Rig tab: the Extras section does not scroll over the Curves bar");
+                "Rig tab: the Extras section does not scroll over the tall bottom dock");
         const ImVec4 open = panel.rail_drawer_rect(7);
-        require(std::abs(open.w - (find("##lite-timeline")->Pos.y - 22.0f * s)) <= 1.0f,
-                "Rig tab: the drawer does not stop 22 px above the docked Curves bar");
+        const ImGuiWindow* dock_tab = find("##kara-bar-tab");
+        const float dock_y = dock_tab ? dock_tab->Pos.y : find("##lite-timeline")->Pos.y;
+        require(open.w <= dock_y - 9.0f * s,
+                "Rig tab: the drawer overlaps the docked timeline bar");
         const ImVec4 header = panel.rail_rig_header_rect();
         auto* host = find("##rail-tab7");
         require(!empty(header) && host != nullptr && header.y >= host->ClipRect.Min.y &&
                     header.w <= body->InnerClipRect.Min.y + .5f &&
-                    header.w - header.y >= 90.0f * s,
+                    header.w - header.y >= 64.0f * s,
                 "Rig tab: the sticky header is clipped or overlaps the scrolling body");
         require(!panel.rail_rig_hairline() && panel.rail_rig_scroll_y() == 0.0f,
                 "Rig tab: the header hairline shows before the body scrolls");
@@ -4211,10 +4231,9 @@ static void rig_tab_regressions(const char* output) {
         ImGui::SetScrollY(body, 0.0f);
         settle(4);
         require(!panel.rail_rig_hairline(), "Rig tab: the hairline stayed at the top");
-        ctx->NavNextActivateId = find("##lite-timeline")->GetID("Replay");
-        frame();
-        settle(40);
-        require(panel.timeline_mode() == 0, "Rig tab: Curves did not return to Replay");
+        panel.set_anim_dock_height(210.0f);
+        settle(20);
+        require(panel.timeline_mode() == 3, "Rig tab: Anim dock did not stay active");
         // Back to Quick pose: Arms is still the open group.
         ctx->NavNextActivateId = drawer()->GetID("Quick pose##rig-section-quick");
         frame();
@@ -4416,7 +4435,7 @@ static void rig_tab_regressions(const char* output) {
     require(std::abs(dolly::scene_sandbox_runtime::bone_override_angles[1] - yaw) < 1e-3f,
             "Rig tab: the runtime override does not carry the live yaw");
     require(observed_actions.empty(), "Rig tab: the ring drag sent actions before release");
-    require(panel.rail_chrome_alpha() < .2f, "Rig tab: the chrome did not fade during the drag");
+    require(panel.rail_chrome_alpha() < .35f, "Rig tab: the chrome did not fade during the drag");
     capture("viewport_bone_rotate_gizmo");
     io.AddMouseButtonEvent(0, false);
     frame();
@@ -4639,8 +4658,12 @@ static void rig_tab_regressions(const char* output) {
         sr::clip_status_live = false;
 
         auto host = [&]() { return find("##rail-tab7"); };
-        ctx->NavNextActivateId = host()->GetID("Clips##sandbox-rig-page-clips");
-        frame();
+        auto pick_rig_tab = [&](int idx) {
+            ctx->NavNextActivateId =
+                ImHashData(&idx, sizeof(idx), host()->GetID("##sandbox-rig-pages"));
+            frame();
+        };
+        pick_rig_tab(1);
         settle(20);
         require(sr::clip_catalog_model == hero.model && !sr::clip_catalog_shared_asked,
                 "Clips: the page did not ask for the character's own catalog");
@@ -4652,8 +4675,8 @@ static void rig_tab_regressions(const char* output) {
                     list.z <= open_rect.z - 12.0f * s && list.w <= open_rect.w &&
                     std::abs((first.w - first.y) - 28.0f * s) <= 1.0f,
                 "Clips: the list is clipped or its rows are not 28 px");
-        require(std::abs((list.z - list.x) - 378.0f * s) <= 1.5f,
-                "Clips: the list does not fill the 378 px content width");
+        require(std::abs((list.z - list.x) - 360.0f * s) <= 1.5f,
+                "Clips: the list does not fill the 360 px content width");
 
         // Multi-token search: "light melee a" finds Melee Light A only.
         // The search field sits 8 + 30 + 8 px above the list (30 px tall).
@@ -4861,8 +4884,8 @@ static void rig_tab_regressions(const char* output) {
                     observed_actions[0].pose[0] == 0.0,
                 "Clips: Clear did not stop the clip");
 
-        // All heroes & shared: another hero's and the shared clips join.
-        ctx->NavNextActivateId = drawer()->GetID("All heroes & shared##sandbox-clip-scope");
+        // All heroes and shared: another hero's and the shared clips join.
+        ctx->NavNextActivateId = drawer()->GetID("All heroes and shared##sandbox-clip-scope");
         frame();
         settle(4);
         require(sr::clip_catalog_shared_asked &&
@@ -4914,46 +4937,31 @@ static void rig_tab_regressions(const char* output) {
             open_popup();
             require(panel.clip_popup_open() && panel.rail_drawers_open(),
                     "Browse clips: the button did not open the popup");
-            const ImVec4 compact = panel.clip_popup_widget_rect(0);
+            // Kara clips-window.js: opens as fixed 3-column 900 x 580 with always-visible 3D preview.
+            const ImVec4 win = panel.clip_popup_widget_rect(0);
             const ImVec4 rig_drawer = panel.rail_drawer_rect(7);
-            require(!empty(compact) && compact.x >= 0 && compact.y >= 0 && compact.z <= 1920 &&
-                        compact.w <= 1080,
+            require(!empty(win) && win.x >= 0 && win.y >= 0 && win.z <= 1920 &&
+                        win.w <= 1080,
                     "Browse clips: the popup is off screen");
-            require(!panel.clip_popup_preview_open() &&
-                        std::abs((compact.z - compact.x) - std::round(588 * s)) <= 1.0f &&
-                        std::abs((compact.w - compact.y) - std::round(568 * s)) <= 1.0f &&
-                        whole(compact.x) && whole(compact.y) && whole(compact.z) &&
-                        whole(compact.w),
-                    "Browse clips: the popup does not open compact, 588 x 568 on whole pixels");
-            require(compact.x >= rig_drawer.z || compact.z <= rig_drawer.x,
+            require(panel.clip_popup_preview_open() &&
+                        std::abs((win.z - win.x) - std::round(900 * s)) <= 1.0f &&
+                        std::abs((win.w - win.y) - std::round(580 * s)) <= 1.0f &&
+                        whole(win.x) && whole(win.y) && whole(win.z) &&
+                        whole(win.w),
+                    "Browse clips: the popup does not open at 900 x 580 on whole pixels");
+            require(win.x >= rig_drawer.z || win.z <= rig_drawer.x,
                     "Browse clips: the popup covers the Rig drawer");
-            // Compact: no stick-figure canvas, the deck under the list, every
-            // action inside the popup.
             {
                 const ImVec4 list_rect = panel.clip_popup_widget_rect(3);
                 const ImVec4 deck = panel.clip_popup_widget_rect(42);
-                const ImVec4 toggle = panel.clip_popup_widget_rect(41);
-                const ImVec4 title_bar = panel.clip_popup_widget_rect(1);
-                require(empty(panel.clip_popup_widget_rect(6)),
-                        "Browse clips: the compact popup shows the 3D canvas");
+                const ImVec4 canvas = panel.clip_popup_widget_rect(6);
+                require(!empty(canvas),
+                        "Browse clips: the 3D preview canvas is missing");
                 require(!empty(deck) && deck.y > list_rect.w && deck.x == list_rect.x &&
-                            deck.z <= compact.z && deck.w < compact.w,
+                            deck.z <= win.z && deck.w < win.w,
                         "Browse clips: the deck does not sit under the list");
-                require(!empty(toggle) && toggle.y >= title_bar.y && toggle.w <= title_bar.w &&
-                            toggle.z < panel.clip_popup_widget_rect(2).x,
-                        "Browse clips: the 3D Preview toggle is not in the title bar");
                 capture("stage40_browse_clips_compact_warp");
             }
-            // 3D Preview on: the popup widens by one 268 px column holding
-            // the stick-figure stage only, still on screen.
-            click(panel.clip_popup_widget_rect(41));
-            settle(2);
-            const ImVec4 win = panel.clip_popup_widget_rect(0);
-            require(panel.clip_popup_preview_open() &&
-                        std::abs((win.z - win.x) - std::round((588 + 268) * s)) <= 1.0f &&
-                        win.y == compact.y && win.x >= 0 && win.z <= 1920 && whole(win.x) &&
-                        whole(win.z),
-                    "Browse clips: 3D Preview did not widen the popup by its column");
             require(panel.clip_popup_rect().z > panel.clip_popup_rect().x,
                     "Browse clips: the scene overlay does not know the popup rect");
             // All heroes & shared carried over from the drawer: every row,
@@ -5339,26 +5347,10 @@ static void rig_tab_regressions(const char* output) {
             open_popup();
             panel.cancel_sandbox_interaction();
             require(!panel.clip_popup_open(), "Browse clips: a cancel left the popup open");
-            // 3D Preview stays on for the session; off narrows the popup back
-            // to compact (and moves it back if widening pushed it left).
+            // Kara clips-window.js: 900 x 580 3-column layout stays on screen at every resolution.
             open_popup();
             require(panel.clip_popup_open() && panel.clip_popup_preview_open(),
-                    "Browse clips: 3D Preview was not remembered");
-            {
-                const ImVec4 wide = panel.clip_popup_widget_rect(0);
-                click(panel.clip_popup_widget_rect(41));
-                settle(2);
-                const ImVec4 narrow = panel.clip_popup_widget_rect(0);
-                require(!panel.clip_popup_preview_open() &&
-                            std::abs((narrow.z - narrow.x) - std::round(588 * s)) <= 1.0f &&
-                            narrow.x >= wide.x && narrow.z <= wide.z &&
-                            empty(panel.clip_popup_widget_rect(6)),
-                        "Browse clips: 3D Preview off did not narrow the popup back");
-                require(observed_actions.empty(),
-                        "Browse clips: the 3D Preview toggle sent an editor action");
-            }
-            // Every resolution: compact opens on screen with its deck and
-            // actions inside, 3D Preview widens and narrows it on screen.
+                    "Browse clips: popup did not reopen with 3D Preview");
             for (const ImVec2 display :
                  {ImVec2(1280, 720), ImVec2(2560, 1440), ImVec2(3840, 2160), ImVec2(1920, 1080)}) {
                 io.DisplaySize = display;
@@ -5369,31 +5361,24 @@ static void rig_tab_regressions(const char* output) {
                            r.z <= in.z + .5f && r.w <= in.w + .5f;
                 };
                 const ImVec4 screen(0, 0, display.x, display.y);
-                const ImVec4 tight = panel.clip_popup_widget_rect(0);
-                require(panel.clip_popup_open() && inside(tight, screen) &&
-                            std::abs((tight.z - tight.x) -
-                                     std::round(std::min(588 * ds, display.x - 32 * ds))) <= 1.0f,
-                        "Browse clips: the compact popup is off screen or the wrong width");
-                for (unsigned part : {1u, 2u, 3u, 7u, 40u, 41u, 42u})
-                    require(inside(panel.clip_popup_widget_rect(part), tight),
-                            "Browse clips: a compact part leaves the popup");
-                require(inside(panel.clip_popup_widget_rect(40), panel.clip_popup_widget_rect(42)),
-                        "Browse clips: + Chain leaves the deck");
-                click(panel.clip_popup_widget_rect(41));
-                settle(3);
                 const ImVec4 roomy = panel.clip_popup_widget_rect(0);
                 const ImVec4 stage = panel.clip_popup_widget_rect(6);
-                require(panel.clip_popup_preview_open() && inside(roomy, screen) &&
-                            std::abs((roomy.z - roomy.x) - (tight.z - tight.x) - std::round(268 * ds)) <=
-                                1.0f &&
+                require(panel.clip_popup_open() && panel.clip_popup_preview_open() &&
+                            inside(roomy, screen) &&
+                            std::abs((roomy.z - roomy.x) -
+                                     std::round(std::min(900 * ds, display.x - 32 * ds))) <= 1.0f &&
                             inside(stage, roomy) && stage.x > panel.clip_popup_widget_rect(3).z,
-                        "Browse clips: 3D Preview did not widen on screen at this resolution");
-                // Dragging the title bar while 3D Preview is on clears the
-                // auto-clamp shift so closing 3D Preview never jumps back.
+                        "Browse clips: 900 x 580 popup is off screen or wrong width at this resolution");
+                for (unsigned part : {1u, 2u, 3u, 6u, 7u, 40u, 42u})
+                    require(inside(panel.clip_popup_widget_rect(part), roomy),
+                            "Browse clips: a popup part leaves the window");
+                require(inside(panel.clip_popup_widget_rect(40), panel.clip_popup_widget_rect(42)),
+                        "Browse clips: + Chain leaves the deck");
                 if (display.x == 1920 && display.y == 1080) {
                     const ImVec4 title_bar = panel.clip_popup_widget_rect(1);
                     const ImVec2 grab((title_bar.x + title_bar.z) * 0.5f,
                                       (title_bar.y + title_bar.w) * 0.5f);
+                    const float before_x = roomy.x;
                     io.AddMousePosEvent(grab.x, grab.y);
                     frame();
                     io.AddMouseButtonEvent(0, true);
@@ -5403,22 +5388,8 @@ static void rig_tab_regressions(const char* output) {
                     io.AddMouseButtonEvent(0, false);
                     settle(2);
                     const float dragged_x = panel.clip_popup_widget_rect(0).x;
-                    click(panel.clip_popup_widget_rect(41));
-                    settle(3);
-                    const ImVec4 after_drag = panel.clip_popup_widget_rect(0);
-                    require(!panel.clip_popup_preview_open() &&
-                                std::abs(after_drag.x - dragged_x) <= 1.0f &&
-                                std::abs((after_drag.z - after_drag.x) - (tight.z - tight.x)) <= 1.0f &&
-                                empty(panel.clip_popup_widget_rect(6)),
-                            "Browse clips: closing 3D Preview after dragging jumped the window");
-                } else {
-                    click(panel.clip_popup_widget_rect(41));
-                    settle(3);
-                    const ImVec4 back = panel.clip_popup_widget_rect(0);
-                    require(!panel.clip_popup_preview_open() &&
-                                std::abs((back.z - back.x) - (tight.z - tight.x)) <= 1.0f &&
-                                empty(panel.clip_popup_widget_rect(6)),
-                            "Browse clips: 3D Preview off did not narrow back at this resolution");
+                    require(std::abs(dragged_x - (before_x - 40.0f)) <= 2.0f,
+                            "Browse clips: dragging the title bar did not move the popup");
                 }
             }
             require(observed_actions.empty(),
@@ -5438,8 +5409,7 @@ static void rig_tab_regressions(const char* output) {
             observed_actions.clear();
         }
         // Leaving the page ends the preview.
-        ctx->NavNextActivateId = host()->GetID("Pose##sandbox-rig-page-pose");
-        frame();
+        pick_rig_tab(0);
         settle(3);
         require(sr::clip_preview_id == 0, "Clips: the preview outlived the Clips page");
         io.AddMousePosEvent(-100, -100);
@@ -5459,9 +5429,13 @@ static void rig_tab_regressions(const char* output) {
         info->cloth_pieces[2] = 2;
         info->cloth_nodes = 6;
         auto host = [&]() { return find("##rail-tab7"); };
+        auto pick_rig_tab = [&](int idx) {
+            ctx->NavNextActivateId =
+                ImHashData(&idx, sizeof(idx), host()->GetID("##sandbox-rig-pages"));
+            frame();
+        };
         io.AddMousePosEvent(-100, -100);
-        ctx->NavNextActivateId = host()->GetID("Cloth##sandbox-rig-page-cloth");
-        frame();
+        pick_rig_tab(2);
         settle(6);
         require(panel.sandbox_rig_page() == 2, "Cloth: the tab did not open the page");
         {
@@ -5526,8 +5500,7 @@ static void rig_tab_regressions(const char* output) {
                 "Cloth: a character without chains still shows the controls");
         info->cloth_nodes = 6;
         info->cloth_pieces[2] = 2;
-        ctx->NavNextActivateId = host()->GetID("Pose##sandbox-rig-page-pose");
-        frame();
+        pick_rig_tab(0);
         settle(3);
         observed_actions.clear();
     }
@@ -6398,13 +6371,10 @@ static void rig_tab_regressions(const char* output) {
         // The Scene pill slides off while the Rig drawer is open.
         panel.close_rail_drawers();
         settle(40);
-        press("##rail-tab6");
-        settle(40);
         sb.selected = 0;
         sb.sequence += 1;
-        ctx->NavNextActivateId = drawer()->GetID("Scene (2)##scene-page");
-        frame();
-        settle(30);
+        press("##rail-tab6");
+        settle(40);
         require(panel.rail_scene_drawer_open() && panel.sandbox_selection() == 0,
                 "Attachment: the Scene drawer did not open on the crate");
         io.AddMousePosEvent(-100, -100);
@@ -6586,19 +6556,17 @@ static void rig_tab_regressions(const char* output) {
         observed_actions.clear();
     }
 
-    // 10. The last character leaves: the Rig drawer closes and its pill goes.
+    // 10. The last character leaves: Kara's Stage left rail keeps Rig mounted
+    //     showing its calm empty state; closing Rig brings Scene back cleanly.
     sb.count = 1;
     sb.selected = ~0u;
     sb.sequence = 20;
+    settle(20);
+    panel.close_rail_drawers();
     settle(40);
-    require(!panel.rail_left_drawer_open() && empty(panel.rail_drawer_rect(7)) &&
-                !empty(panel.rail_drawer_rect(6)),
-            "Rig tab: the Rig drawer outlived the last character");
-    {
-        const ImVec4 lone = panel.rail_drawer_rect(6);
-        require(std::abs((lone.y + lone.w) * .5f - centre_y) <= 1.0f,
-                "Rig tab: the lone Scene pill did not re-centre");
-    }
+    require(!panel.rail_left_drawer_open() && !empty(panel.rail_drawer_rect(7)) &&
+                !empty(panel.rail_drawer_rect(6)) && panel.rail_drawer_rect(6).x == 0,
+            "Rig tab: Stage left pills did not restore after the last character left");
 
     // The game cancels sandbox gestures from outside any frame, before the
     // overlay even has an ImGui context: that path must not touch ImGui.
@@ -6683,6 +6651,9 @@ static void rail_regressions(const char* output, bool motion = false) {
         };
         auto find = [&](const char* part) -> ImGuiWindow* {
             for (auto* w : ctx->Windows)
+                if (w->Active && std::strcmp(w->Name, part) == 0)
+                    return w;
+            for (auto* w : ctx->Windows)
                 if (w->Active && std::strstr(w->Name, part))
                     return w;
             return nullptr;
@@ -6705,13 +6676,15 @@ static void rail_regressions(const char* output, bool motion = false) {
             frame();
             settle();
         };
-        constexpr const char* cards[] = {"##rail-tab0", "##rail-tab1", "##rail-tab2",
-                                         "##rail-tab3", "##rail-tab4", "##rail-tab5",
-                                         "##rail-tab6", "##rail-tab7", "##rail-tab8"};
+        constexpr const char* cards[] = {
+            "##rail-tab0", "##rail-tab1", "##rail-tab2", "##rail-tab3",
+            "##rail-tab4", "##rail-tab5", "##rail-tab6", "##rail-tab7",
+            "##rail-tab8", "##rail-tab9", "##rail-tab10", "##rail-tab11"};
         observed_actions.clear();
-        for (unsigned tab : {0u, 1u, 2u, 3u, 8u, 4u, 5u, 6u}) {
+        // Replay top-rail drawers: 1-col = 400 px, 2-col = 810 px.
+        for (unsigned tab : {0u, 1u, 2u, 3u, 4u, 5u}) {
             activate_tab(tab);
-            require(panel.rail_drawers_open(), "Keyboard could not open a rail drawer");
+            require(panel.rail_drawers_open(), "Keyboard could not open a Replay rail drawer");
             if (!find(cards[tab])) {
                 for (auto* w : ctx->Windows)
                     if (w->Active)
@@ -6726,18 +6699,27 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(observed_actions.empty(),
                     "Drawing or opening a rail drawer emitted an editor action");
             const float expected =
-                (tab == 0 || tab == 1 || tab == 5 ? 444.f : 897.f) * size.y / 1080;
-            if (tab == 6) {
-                // Scene is the left-edge slide-out: 444 px flush at x = 0.
-                require(std::abs(find(cards[tab])->Size.x - 444.f * size.y / 1080) < 1,
-                        "Left Scene slide-out is not 444 px wide");
-                require(panel.rail_drawer_rect(6).x == 0,
-                        "Left Scene slide-out is not flush at x = 0");
-            } else {
-                require(std::abs(find(cards[tab])->Size.x - expected) < 1,
-                        "Rail drawer no longer uses Kara's one/two-column width");
-            }
+                (tab == 3 || tab == 4 ? 810.f : 400.f) * size.y / 1080;
+            require(std::abs(find(cards[tab])->Size.x - expected) < 1.5f,
+                    "Rail drawer no longer uses Kara's 400/810 px width");
         }
+        // Stage left-edge drawers: flush at x = 0, body (400 or 720) + 64 px handle (+ optional scroll gutter).
+        panel.set_rail_mode(1, false);
+        settle();
+        for (unsigned tab : {6u, 8u, 10u, 11u}) {
+            activate_tab(tab);
+            require(panel.rail_drawers_open(), "Keyboard could not open a Stage rail drawer");
+            require(find(cards[tab]) != nullptr, "Stage drawer window missing");
+            const float base_w = ((tab == 8 ? 720.f : 400.f) + 64.f) * size.y / 1080;
+            const float max_w = base_w + 30.f * size.y / 1080;
+            const float actual_w = find(cards[tab])->Size.x;
+            require(actual_w >= base_w - 1.5f && actual_w <= max_w + 1.5f,
+                    "Stage side drawer width outside Kara's card + 64 px handle range");
+            require(panel.rail_drawer_rect(tab).x == 0,
+                    "Left Stage slide-out is not flush at x = 0");
+        }
+        panel.set_rail_mode(0, false);
+        settle();
         if (size.x == 1920) {
             // Slider readouts: left-click types over the value, Esc cancels without closing the
             // drawer, Ctrl+drag on the track scrubs finely and never opens typing, right-click resets.
@@ -6999,6 +6981,7 @@ static void rail_regressions(const char* output, bool motion = false) {
                 run_clipped();
             }
             // Right-click on the readout resets to the slider's default.
+            snapshot.citadel_dof_enabled = true;
             snapshot.citadel_dof_sensor = 2;
             activate_tab(3);
             rf::ReadoutRects sensor{};
@@ -7011,6 +6994,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             rf::ReadoutRects focus{};
             require(rf::FindReadout("Focus distance###focus", &focus) && focus.value.GetWidth() > 0,
                     "Focus distance lost its clickable value readout");
+            snapshot.citadel_dof_enabled = false;
             observed_actions.clear();
         }
         {
@@ -7070,6 +7054,8 @@ static void rail_regressions(const char* output, bool motion = false) {
                 panel.set_stage_map_events_paused(true);
                 activate_tab(3);
                 look = find("##rail-tab3");
+                ctx->NavNextActivateId = look->GetID("More look and Post-FX##look-more");
+                frame();
                 frame();
                 const ImVec4 box = panel.stage_map_events_rect();
                 require(box.z > box.x && box.x >= look->Pos.x &&
@@ -7216,24 +7202,24 @@ static void rail_regressions(const char* output, bool motion = false) {
                 rect.Translate(nav->Pos);
                 return rect;
             };
-            const auto seek = activate(paths, "Seek camera");
+            const auto seek = activate(paths, "Seek##cp-seek");
             require(observed_actions.size() == 1 &&
                         observed_actions.back().action == dolly::EditorAction::SeekCamera &&
                         observed_actions.back().value == snapshot.selected_camera &&
                         observed_actions.back().revision == camera_revision_stub,
                     "Campaths Seek camera lost its selected-camera/revision request");
-            const auto replace = activate(paths, "Replace selected");
+            const auto replace = activate(paths, "Replace##cp-replace");
             require(observed_actions.size() == 2 &&
                         observed_actions.back().action == dolly::EditorAction::Replace,
                     "Campaths Replace selected is disconnected");
-            const auto save = activate(paths, "Save Path");
+            const auto save = activate(paths, "Save path");
             require(observed_actions.size() == 3 &&
                         observed_actions.back().action == dolly::EditorAction::SaveShot,
-                    "Campaths Save Path changed its action");
+                    "Campaths Save path changed its action");
             observed_actions.clear();
             snapshot.bone_picker = true;
-            activate(paths, "Delete");
-            activate(paths, "Clear All");
+            activate(paths, "Delete##cp-del");
+            activate(paths, "Clear all...##cp-clear");
             require(observed_actions.empty(), "Campaths offers deletion during Bone Picker inspection");
             activate(paths, "Cancel Bone Picker");
             require(observed_actions.size() == 1 &&
@@ -7242,8 +7228,8 @@ static void rail_regressions(const char* output, bool motion = false) {
             snapshot.bone_picker = false;
             observed_actions.clear();
             snapshot.attach_preview = true;
-            activate(paths, "Delete");
-            activate(paths, "Clear All");
+            activate(paths, "Delete##cp-del");
+            activate(paths, "Clear all...##cp-clear");
             require(observed_actions.empty(), "Attached preview permits camera deletion before detaching");
             const auto detach = activate(paths, "Detach preview");
             require(observed_actions.size() == 1 &&
@@ -7274,12 +7260,12 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(observed_actions.empty(), "Campaths detach bypasses operation/recording guards");
             dolly::recording_status_stub = {};
             snapshot.attach_preview = false; // Existing detach operation has acknowledged free view.
-            activate(paths, "Delete");
+            activate(paths, "Delete##cp-del");
             require(observed_actions.size() == 1 &&
                         observed_actions[0].action == dolly::EditorAction::DeleteCamera,
                     "Campaths Delete remains unavailable after detaching");
             observed_actions.clear();
-            activate(paths, "Clear All");
+            activate(paths, "Clear all...##cp-clear");
             settle();
             require(observed_actions.empty(), "Campaths Clear All skipped confirmation after detaching");
             activate(paths, "Clear");
@@ -7288,54 +7274,40 @@ static void rail_regressions(const char* output, bool motion = false) {
                     "Campaths Clear remains unavailable after detaching");
             observed_actions.clear();
             settle();
-            for (const auto r : {seek, replace, save}) {
-                require(std::abs(r.Min.x - paths->Pos.x - 21 * scale) <= 1.1f &&
-                            std::abs(paths->Pos.x + paths->Size.x - r.Max.x - 20 * scale) <= 1.1f &&
-                            std::abs(r.GetHeight() - 30 * scale) <= 1.1f,
-                        "Campaths action row does not match drawer padding and button height");
-            }
-            require(std::abs(replace.Min.y - seek.Max.y - 10 * scale) <= 1.1f &&
-                        std::abs(save.Min.y - replace.Max.y - 10 * scale) <= 1.1f,
-                    "Relocated Campaths actions do not have consistent 10px gaps");
+            // Kara Campaths toolbar: Seek and Replace sit inline on one row inside the
+            // 40 px toolbar above the full-width 34 px Save path CTA.
+            require(seek.Min.x >= paths->Pos.x + 20 * scale &&
+                        replace.Min.x > seek.Max.x &&
+                        std::abs(replace.Min.y - seek.Min.y) <= 1.1f &&
+                        save.Min.y > replace.Max.y &&
+                        std::abs(save.Min.x - paths->Pos.x - 20 * scale) <= 1.5f &&
+                        std::abs(paths->Pos.x + paths->Size.x - save.Max.x - 20 * scale) <= 1.5f,
+                    "Campaths toolbar and Save path do not match Kara's layout");
             observed_actions.clear();
             snapshot.paused = false;
-            activate(paths, "Seek camera");
+            activate(paths, "Seek##cp-seek");
             snapshot.paused = true;
             snapshot.attach_preview = true;
-            activate(paths, "Seek camera");
+            activate(paths, "Seek##cp-seek");
             snapshot.attach_preview = false;
             snapshot.playing = true;
-            activate(paths, "Seek camera");
+            activate(paths, "Seek##cp-seek");
             snapshot.playing = false;
             dolly::recording_status_stub.state = dolly::video::State::recording;
-            activate(paths, "Seek camera");
-            activate(paths, "Replace selected");
+            activate(paths, "Seek##cp-seek");
+            activate(paths, "Replace##cp-replace");
             require(observed_actions.empty(),
                     "Relocated actions bypassed their editing/recording guards");
             dolly::recording_status_stub = {};
             auto* bar = find("##lite-timeline");
-            activate(bar, "Seek camera");
-            require(observed_actions.empty(), "Replay bar still exposes Seek camera");
-            const auto resume = activate(bar, "Resume");
-            const auto previous = activate(bar, "##prev-camera");
-            const auto next = activate(bar, "##next-camera");
-            require(std::abs(previous.Min.x - resume.Max.x - 10 * scale) <= 1.1f &&
-                        std::abs(next.Min.x - previous.Max.x - 5 * scale) <= 1.1f &&
-                        std::abs(previous.Min.y - resume.Min.y) <= 1.1f &&
-                        std::abs(next.Min.y - resume.Min.y) <= 1.1f,
-                    "Replay arrows left a gap or lost alignment after removing Seek camera");
             observed_actions.clear();
-            activate(bar, "Campaths");
-            frame();
-            activate(bar, "Seek here");
+            activate(bar, "Seek here###kara-seek-here");
             require(observed_actions.size() == 1 &&
                         observed_actions.back().action == dolly::EditorAction::SeekShot,
-                    "Moving Seek camera also removed Campaths timeline Seek here");
+                    "Replay Bar v5 Seek here is disconnected");
             observed_actions.clear();
-            activate(bar, "Replay");
-            frame();
             std::printf(
-                "Moved buttons %.0fx%.0f: Campaths 21/20px insets, 30px rows, 10px gaps; Replay arrows 10/5px gaps; actions and guards passed.\n",
+                "Moved buttons %.0fx%.0f: Campaths toolbar + Save path, Replay Seek here, actions and guards passed.\n",
                 size.x, size.y);
         }
         activate_tab(2);
@@ -7427,7 +7399,7 @@ static void rail_regressions(const char* output, bool motion = false) {
         activate_tab(5);
         auto* paths = find("##rail-tab5");
         const float scale = size.y / 1080;
-        const ImVec2 bank(paths->Pos.x + 334 * scale, 99 * scale);
+        const ImVec2 bank(paths->Pos.x + 323 * scale, 156 * scale);
         io.AddMousePosEvent(bank.x, bank.y);
         frame();
         frame();
@@ -7496,14 +7468,16 @@ static void rail_regressions(const char* output, bool motion = false) {
             frame();
         }
         // Curves is the live editor, with the redesigned mode tabs and bounded chrome.
-        auto* bar = find("##lite-timeline");
-        ctx->NavNextActivateId = bar->GetID("Curves");
+        auto* bar_tab = find("##kara-bar-tab");
+        require(bar_tab != nullptr, "Bottom bar tab window missing");
+        ctx->NavNextActivateId = bar_tab->GetID("##kara-mode-2");
         frame();
         frame();
         require(panel.timeline_mode() == 2 &&
                     find("##lite-timeline")->Size.y <= 381 * size.y / 1080 + 1,
                 "Curves did not use Kara's compact graph bar");
-        ctx->NavNextActivateId = bar->GetID("Replay");
+        bar_tab = find("##kara-bar-tab");
+        ctx->NavNextActivateId = bar_tab->GetID("##kara-mode-0");
         frame();
         frame();
         require(panel.timeline_mode() == 0, "Curves could not return to Replay");

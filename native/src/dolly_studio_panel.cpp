@@ -206,14 +206,30 @@ const Tool* tool_for(int tab) noexcept {
 
 }  // namespace
 
-// A card's height eases to its measured content (snapping on first show and
-// with reduced motion), so a card never jumps when its object changes.
+// A3: Studio card height uses a critically-damped Spring (omega 19.5, dt
+// clamped, zero overshoot), opening smoothly from 0 on first show when motion
+// is enabled and snapping under reduced motion.
 float OverlayPanel::studio_card_height(int slot, float target) {
+    if (slot < 0 || slot >= 3)
+        return target;
     float& height = studio_card_h_[slot];
-    if (reduced_motion_ || height <= 0.0f || std::abs(height - target) < .75f)
+    if (!rail_design_) {
         height = target;
-    else
-        height += (target - height) * (1.0f - std::exp(-ImGui::GetIO().DeltaTime / .055f));
+        return height;
+    }
+    auto& sp = rail_design_->studio_card_spring[slot];
+    if (reduced_motion_) {
+        sp.snap(target);
+        height = target;
+        return height;
+    }
+    if (height <= 0.0f) {
+        // Card just opened: start smoothly from 0 (or header height) instead of snapping.
+        sp.snap(0.0f);
+    }
+    sp.set(target);
+    sp.step(ImGui::GetIO().DeltaTime, 19.5f, false, true, 0.5f, 2.0f);
+    height = std::max(1.0f, sp.value);
     return height;
 }
 
@@ -367,9 +383,10 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         !studio_collab_open_ && scene_chord_pressed(SceneKey::FxFilter, false)) {
         if (studio_layout_active(state)) {
             set_studio_fx_filter_open(!studio_fx_filter_open_);
+        } else if (rail_stage_layout() && rail_selected_ == int(kRailTabFx)) {
+            rail_selected_ = -1;
         } else {
-            rail_selected_ = rail_selected_ == 8 ? -1 : 8;
-            rail_paths_open_ = false;
+            open_rail_fx_drawer();
         }
         return;
     }
@@ -406,17 +423,14 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
         studio_collab_open_)
         return;
 
-    // Toggle Unified Studio <-> Classic Kara Rail (Replay only; Scene/Stage stays on Unified Studio).
-    if (!state.stage && scene_chord_pressed(SceneKey::StudioLayout, false)) {
-        set_studio_layout(!studio_layout_active(state));
-        return;
-    }
-    // Toggle Scene Outliner (default: O; rebindable).
+    // Toggle Scene drawer (default: O; rebindable).
     if (scene_chord_pressed(SceneKey::Outliner, false)) {
         if (studio_layout_active(state))
             studio_outliner_open_ = !studio_outliner_open_;
+        else if (rail_mode_ == 1 && rail_selected_ == int(kRailTabScene))
+            rail_selected_ = -1;
         else
-            rail_selected_ = (rail_selected_ == 6) ? -1 : 6;
+            open_rail_tab(kRailTabScene, true);
     }
     // Toggle 40 px Whisper Bar <-> Full NLE Dock (default: T; rebindable).
     if (!curve_fullscreen_ && scene_chord_pressed(SceneKey::Whisper, false))
@@ -642,9 +656,9 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         const ImVec2 badge_a(a.x + 12.0f * s, a.y + 9.0f * s);
         const ImVec2 badge_b(badge_a.x + 22.0f * s, badge_a.y + 22.0f * s);
         dl->AddRectFilled(badge_a, badge_b,
-                          t::U32(header.hovered ? t::accent_hover : t::accent_default), 5.0f * s);
+                          t::U32(header.hovered ? t::button_hover : t::button_default), 5.0f * s);
         icon(dl, Ico::Plus, ImVec2((badge_a.x + badge_b.x) * .5f, (badge_a.y + badge_b.y) * .5f),
-             s, t::U32(t::text_on_accent), 15.0f);
+             s, t::U32(t::text_primary), 15.0f);
         const float title_x = badge_b.x + 9.0f * s;
         k::PaintText(dl, k::Role::Title, "Library", ImVec2(title_x, a.y + 11.0f * s), 18,
                      t::U32(t::text_primary));
@@ -849,19 +863,19 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                 }
                 ImGui::EndDragDropTarget();
             }
-            // Kara's selected fill with an accent edge on the primary row.
+            // Kara's neutral #1F2027 selected row fill (never blue).
             if (selected) {
-                rdl->AddRectFilled(p0, p1, t::U32(t::bg_rail_selected), 4.0f * s);
+                rdl->AddRectFilled(p0, p1, t::U32(t::list_selected), 4.0f * s);
                 if (primary)
                     rdl->AddRect(ImVec2(p0.x + .5f * s, p0.y + .5f * s),
                                  ImVec2(p1.x - .5f * s, p1.y - .5f * s),
-                                 tint(t::accent_default, .85f), 3.5f * s, 0, s);
+                                 t::U32(t::border_chip), 3.5f * s, 0, s);
             } else if (row.hovered) {
-                rdl->AddRectFilled(p0, p1, t::U32(t::button_default), 4.0f * s);
+                rdl->AddRectFilled(p0, p1, t::U32(t::list_hover), 4.0f * s);
             }
             if (drop_target)
                 rdl->AddRect(ImVec2(p0.x + .5f * s, p0.y + .5f * s),
-                             ImVec2(p1.x - .5f * s, p1.y - .5f * s), t::U32(t::accent_hover),
+                             ImVec2(p1.x - .5f * s, p1.y - .5f * s), t::U32(t::text_primary),
                              3.5f * s, 0, 1.5f * s);
             const float cy = (p0.y + p1.y) * .5f;
             float x = p0.x + 8.0f * s;
@@ -885,11 +899,11 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
                                      ImVec2(1, 1),
                                      ImGui::GetColorU32(ImVec4(1, 1, 1, item.visible() ? 1.0f : 0.45f)),
                                      4.0f * s);
-                rdl->AddRect(t0, t1, t::U32(primary ? t::accent_hover : t::border_default),
+                rdl->AddRect(t0, t1, t::U32(primary ? t::border_chip : t::border_default),
                              4.0f * s, 0, s);
             } else {
                 icon(rdl, item_icon(item), ImVec2(x + 10.0f * s, cy), s,
-                     t::U32(primary && item.visible() ? t::accent_hover : ink));
+                     t::U32(primary && item.visible() ? t::text_primary : ink));
             }
             x += 26.0f * s;
             // Right side: the eye, then the bone chip (held props) or the kind.
@@ -1574,7 +1588,7 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
              {"Depth of Field##studio-sub", "Scene & FX##studio-sub", "Post-FX##studio-sub",
               "Shaders##studio-sub"},
              294.0f},
-            {2, {"Capture##studio-sub", "Camera & Layers##studio-sub"}, 264.0f},
+            {2, {"Capture##studio-sub", "Camera & Layers##studio-sub"}, 294.0f},
             {},
             {3, {"Conditions##studio-sub", "Sky & Fog##studio-sub", "Ground & Lens##studio-sub"},
              260.0f},
@@ -1982,10 +1996,11 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
          studio ? "Depth of field, particles, scene appearance, post-processing"
                 : "Depth of field, scene appearance, post-processing",
          0, 3);
-    // The classic rail's FX drawer (tab 8); Studio keeps it under Look.
+    // Stage FX drawer (tab 8).
     if (!studio)
-        push(Ico::Plume, "FX", "Live FX filter, ambient particles, Stage FX", 0, 8);
-    push(Ico::Weather, "Weather", "Wind, precipitation, ground and haze, sky, lens", 0, 6);
+        push(Ico::Plume, "FX", "Live FX filter, ambient particles, Stage FX", 0, int(kRailTabFx));
+    push(Ico::Weather, "Weather", "Wind, precipitation, ground and haze, sky, lens", 0,
+         studio ? 6 : int(kRailTabWeather));
     push(Ico::Export, "Export", "Video, capture layers, stills, camera files", 0, 4);
     push(Ico::Bone, "Bone camera",
          state.stage ? "Ride a Stage hero's bone for a set duration"
@@ -2005,10 +2020,6 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     push(Ico::Save, "Save shot", "Cameras, scene, rig poses and the Anim timeline", 1, 5,
          "Ctrl+S");
     push(Ico::Deselect, "Clear selection", "Deselect and free the right edge", 1, 6);
-    if (!state.stage)
-        push(Ico::Classic, studio ? "Classic rail" : "Unified Studio",
-             studio ? "Switch to Kara's Classic top rail" : "Switch to the Unified Studio layout", 1, 7,
-             layout_key);
     push(Ico::Settings, "Settings",
          "Gizmo size, constant screen-space gizmos, viewport preferences", 1, 8, settings_key);
     push(Ico::Monitor, pip_.open ? "Close camera preview" : "Camera preview",
@@ -2141,13 +2152,15 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             if (studio)
                 studio_drawer_tab_ = e.arg;
             else
-                rail_selected_ = e.arg;
+                open_rail_tab(unsigned(e.arg), true);
         } else if (e.kind == 1) {
             if (e.arg == 0) {
                 if (studio)
                     studio_outliner_open_ = !studio_outliner_open_;
+                else if (rail_mode_ == 1 && rail_selected_ == int(kRailTabScene))
+                    rail_selected_ = -1;
                 else
-                    rail_selected_ = rail_selected_ == 6 ? -1 : 6;
+                    open_rail_tab(kRailTabScene, true);
             } else if (e.arg == 1) {
                 if (studio) {
                     if (studio_library_open_) {
@@ -2162,7 +2175,7 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
                         d.send(EditorAction::SceneSandboxPrewarm, 0);
                     }
                 } else {
-                    rail_selected_ = 6;
+                    open_rail_tab(kRailTabLibrary, true);
                     sandbox.page = 1;
                     d.send(EditorAction::SceneSandboxActive, 1);
                     d.send(EditorAction::SceneSandboxPrewarm, 0);
@@ -2201,8 +2214,7 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
                 if (studio) {
                     set_studio_fx_filter_open(true);
                 } else {
-                    rail_selected_ = 8;
-                    rail_paths_open_ = false;
+                    open_rail_fx_drawer();
                 }
             } else if (e.arg == 14) {
                 const auto fx_now = editor_fx_filter_snapshot();
@@ -2328,22 +2340,22 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             run = i;
         const bool current = i == studio_palette_cursor_;
         if (current) {
-            rdl->AddRectFilled(p0, p1, t::U32(t::bg_rail_selected), 5.0f * s);
+            rdl->AddRectFilled(p0, p1, t::U32(t::list_selected), 5.0f * s);
             rdl->AddRectFilled(ImVec2(p0.x, p0.y + 9.0f * s),
                                ImVec2(p0.x + 3.0f * s, p1.y - 9.0f * s),
-                               t::U32(t::accent_default), 1.5f * s);
+                               t::U32(t::text_primary), 1.5f * s);
             if (studio_palette_scroll_) {
                 ImGui::SetCursorScreenPos(p0);
                 ImGui::Dummy(ImVec2(1.0f, (kRow - 2.0f) * s));
                 ImGui::SetScrollHereY(.5f);
             }
         } else if (row.hovered) {
-            rdl->AddRectFilled(p0, p1, t::U32(t::button_default), 5.0f * s);
+            rdl->AddRectFilled(p0, p1, t::U32(t::list_hover), 5.0f * s);
         }
         const float cy = (p0.y + p1.y) * .5f;
         const ImVec2 box(p0.x + 10.0f * s, cy - 14.0f * s);
         rdl->AddRectFilled(box, ImVec2(box.x + 28.0f * s, box.y + 28.0f * s),
-                           current ? tint(t::accent_default, .45f) : t::U32(t::bg_field),
+                           current ? t::U32(t::button_default) : t::U32(t::bg_field),
                            6.0f * s);
         icon(rdl, e.glyph, ImVec2(box.x + 14.0f * s, cy), s,
              t::U32(current ? t::text_primary : t::text_muted));
@@ -2532,7 +2544,7 @@ void OverlayPanel::draw_studio_settings(const EditorSnapshot&) {
                           sandbox.gizmo_constant_screen || sandbox.rig_shape_controls;
     k::BeginRegion(ImVec2(ca.x + kCardPad * s, foot_y + 5.0f * s), inner_w);
     k::BeginRow(30, 8);
-    if (k::Button("Reset defaults##studio-settings-reset", 118, k::Btn::Secondary, !modified)) {
+    if (k::Button("Reset defaults##studio-settings-reset", 132, k::Btn::Secondary, !modified)) {
         sandbox.gizmo_scale = 1.0f;
         sandbox.bone_dot_scale = 1.0f;
         sandbox.gizmo_constant_screen = false;
@@ -2591,40 +2603,29 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
     const unsigned count = std::min(fx.count, fx_filter::kMaxItems);
     const auto collab = editor_collab_snapshot();
     const bool view_only = collab && collab->view_only();
-    // Browsing (search, tabs, scrolling) stays live; changing the filter waits
-    // for a published list, a paused view, no recording and edit rights.
     const bool off = !fx.available() || locked || state.playing || view_only;
     const fx_filter::Item* solo = fx.solo_item();
 
     if (!card) {
-        char detail[48];
-        if (fx.hidden)
-            std::snprintf(detail, sizeof(detail), "%u live \xC2\xB7 %u hidden", fx.live,
-                          fx.hidden);
-        else
-            std::snprintf(detail, sizeof(detail), "%u live", fx.live);
         k::SectionTitle("Live FX filter",
-                        "Every particle system in view, by ability, combat or world. Mute "
-                        "one to remove it from the live view and exports; Solo shows one "
-                        "alone while you look.",
-                        fx.available() ? detail : nullptr);
+                        "The effects that play right now. Hide the ones you do not want in the "
+                        "shot, or solo one.");
         k::VGap(15);
     }
 
-    // Search + Hide all.
+    // Search (34 px) + Hide all / Show all (Secondary 74 px, never blue).
     {
         const bool hide_all = fx.hide_all();
-        const char* hide_label = hide_all ? "Show all particles##fx-hide-all"
-                                          : "Hide all particles##fx-hide-all";
-        const float hide_w = std::ceil(k::TextWidth("Show all particles") + 30.0f);
-        k::BeginRow(30, 8);
-        const ImRect field = k::Place(k::Avail() - hide_w - 8.0f, 30);
+        const char* hide_label = hide_all ? "Show all##fx-hide-all" : "Hide all##fx-hide-all";
+        const float hide_w = 74.0f;
+        k::BeginRow(34, 8);
+        const ImRect field = k::Place(k::Avail() - hide_w - 8.0f, 34);
         search_field("##fx-filter-query", fx_filter_query_, int(sizeof(fx_filter_query_)), field,
                      s, "Search effects, heroes, files");
         bool pressed = false;
         {
             f::Greyed dim(off);
-            pressed = k::Button(hide_label, hide_w, hide_all ? k::Btn::Primary : k::Btn::Secondary);
+            pressed = k::Button(hide_label, hide_w, k::Btn::Secondary);
         }
         k::ItemTooltip(hide_all ? "Bring every particle effect back."
                                 : "Hide every particle effect in the live view and exports "
@@ -2634,24 +2635,23 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
             d.send(EditorAction::SetFxHideAll, hide_all ? 0.0 : 1.0);
     }
 
-    // Category tabs + Reset filters.
+    // Category segmented (All | Abilities | Combat | World | Hidden N) + quiet Reset.
     k::VGap(10);
     {
-        char hidden_tab[40];
-        std::snprintf(hidden_tab, sizeof(hidden_tab), "Hidden %u###fx-tab-hidden", fx.hidden);
-        const char* tabs[]{"All##fx-tab", "Abilities##fx-tab", "Combat##fx-tab", "World##fx-tab",
-                           hidden_tab};
+        char hidden_tab[32];
+        if (fx.hidden > 0)
+            std::snprintf(hidden_tab, sizeof(hidden_tab), "Hidden %u", fx.hidden);
+        else
+            std::snprintf(hidden_tab, sizeof(hidden_tab), "Hidden");
+        const char* tabs[5]{"All", "Abilities", "Combat", "World", hidden_tab};
         const bool any = fx.hide_all() || fx.hidden || fx.solo_active();
-        const float reset_w = std::ceil(k::TextWidth("Reset filters") + 26.0f);
-        k::BeginRow(30, 4);
-        for (int i = 0; i < 5; ++i)
-            if (k::Tab(tabs[i], fx_filter_category_ == i))
-                fx_filter_category_ = i;
-        k::Spring(reset_w);
+        const float reset_w = std::ceil(k::TextWidth("Reset") + 16.0f);
+        k::BeginRow(34, 6);
+        k::Segmented("##fx-cat-tabs", &fx_filter_category_, tabs, 5, -(reset_w + 6.0f));
         bool reset = false;
         {
             f::Greyed dim(off || !any);
-            reset = k::Button("Reset filters##fx-reset", reset_w, k::Btn::Quiet);
+            reset = k::Button("Reset##fx-reset", reset_w, k::Btn::Quiet);
         }
         k::ItemTooltip("Show every effect again: clears each mute, the solo and Hide all.");
         k::EndRow();
@@ -2659,25 +2659,42 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
             d.send(EditorAction::ResetFxFilter, 0.0);
     }
 
-    // The list well: six rows, scrolling past that.
+    // Kara 242 px dk-well (#0E0E0E + 1 px #29292D, radius 4), 48 px selectable rows, no status dot.
     k::VGap(10);
-    const ImRect well = k::Place(0, kFxRows * kFxRowH + 2.0f * kFxWellPad);
-    auto* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(well.Min, well.Max, t::U32(t::bg_rail), 6.0f * s);
-    if (!d.measuring)
-        fx_filter_well_rect_[card ? 1 : 0] =
-            ImVec4(well.Min.x, well.Min.y, well.Max.x, well.Max.y);
+    constexpr float kKaraFxWellH = 242.0f;
+    constexpr float kKaraFxRowH = 48.0f;
     std::vector<unsigned> rows;
     rows.reserve(count);
     for (unsigned i = 0; i < count; ++i)
         if (fx_row_matches(fx.items[i], fx_filter_category_, fx_filter_query_))
             rows.push_back(i);
-    const float pad = kFxWellPad * s;
-    const ImVec2 list_at(well.Min.x + pad, well.Min.y + pad);
-    const ImVec2 list_size(well.GetWidth() - 2.0f * pad, well.GetHeight() - 2.0f * pad);
-    const float list_wanted = float(rows.size()) * kFxRowH * s;
+    if (!rows.empty()) {
+        bool found_sel = false;
+        for (unsigned idx : rows)
+            if (fx.items[idx].hash == d.fx_selected_hash)
+                found_sel = true;
+        if (!found_sel)
+            d.fx_selected_hash = fx.items[rows[0]].hash;
+    }
+
+    const ImRect well = k::Place(0, kKaraFxWellH);
+    auto* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(well.Min, well.Max, t::U32(t::bg_field), 4.0f * s);
+    dl->AddRect(well.Min, well.Max, t::U32(t::border_default), 4.0f * s, 0, std::max(1.0f, s));
+    if (!d.measuring)
+        fx_filter_well_rect_[card ? 1 : 0] =
+            ImVec4(well.Min.x, well.Min.y, well.Max.x, well.Max.y);
+
+    const ImVec2 list_at(well.Min.x + s, well.Min.y + s);
+    const ImVec2 list_size(std::max(1.0f, well.GetWidth() - 2.0f * s),
+                           std::max(1.0f, well.GetHeight() - 2.0f * s));
+    const float list_wanted = float(rows.size()) * kKaraFxRowH * s;
     const bool scrolls = list_wanted > list_size.y + .5f;
     ImGui::SetCursorScreenPos(list_at);
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4.0f * s);
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, t::border_default);
+    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, t::text_dim);
     ImGui::BeginChild(card ? "##fx-filter-list-card" : "##fx-filter-list", list_size,
                       ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoBackground | (scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
@@ -2692,82 +2709,87 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
                                              : "Load a replay; effects list as they play.")
                           : count == 0 ? "Scrub or play to a moment with effects."
                                        : "Clear the search or pick another tab.";
-        k::PaintText(rdl, k::Role::Body, line, ImVec2(at.x + 10.0f * s, at.y + 8.0f * s), 18,
+        k::PaintText(rdl, k::Role::Body, line, ImVec2(at.x + 10.0f * s, at.y + 10.0f * s), 18,
                      t::U32(t::text_muted));
-        k::PaintText(rdl, k::Role::Small, sub, ImVec2(at.x + 10.0f * s, at.y + 27.0f * s), 16,
+        k::PaintText(rdl, k::Role::Small, sub, ImVec2(at.x + 10.0f * s, at.y + 29.0f * s), 16,
                      t::U32(t::text_dim));
     }
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float row_w = list_size.x - (scrolls ? 10.0f * s : 0.0f);
+    const float row_w = list_size.x - (scrolls ? 6.0f * s : 0.0f);
     for (std::size_t at = 0; at < rows.size(); ++at) {
         const unsigned index = rows[at];
         const fx_filter::Item& item = fx.items[index];
         ImGui::PushID(int(index));
-        const ImVec2 p0(origin.x, origin.y + float(at) * kFxRowH * s);
-        const ImVec2 p1(p0.x + row_w, p0.y + (kFxRowH - 2.0f) * s);
+        const ImVec2 p0(origin.x, origin.y + float(at) * kKaraFxRowH * s);
+        const ImVec2 p1(p0.x + row_w, p0.y + kKaraFxRowH * s);
         const float cy = (p0.y + p1.y) * .5f;
+        const bool is_sel = (item.hash == d.fx_selected_hash);
         const bool shown = !fx.hide_all() && (solo ? solo == &item : !item.hidden());
 
-        // Right side first: mute, Solo, then the instance count.
-        const float eye_x = p1.x - 28.0f * s;
+        // Right-side hit geometry: eye (24 px), Solo pill (hover/selected/solo, never when hidden), count.
+        const float eye_x = p1.x - 32.0f * s;
         const float solo_w = badge_width("Solo") * s;
-        const float solo_x = eye_x - 6.0f * s - solo_w;
-        float right = solo_x - 8.0f * s;
+        const float solo_x = eye_x - 8.0f * s - solo_w;
+
+        const bool row_mouse_over = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                                    ImGui::IsMouseHoveringRect(p0, p1);
+
+        // Background + bottom 1 px hairline FIRST so instance count xN paints ON TOP!
+        if (is_sel)
+            rdl->AddRectFilled(p0, p1, t::U32(t::list_selected));
+        else if (row_mouse_over)
+            rdl->AddRectFilled(p0, p1, t::U32(t::list_hover));
+        if (at + 1 < rows.size())
+            rdl->AddLine(ImVec2(p0.x, p1.y - s), ImVec2(p1.x, p1.y - s), t::U32(t::border_default), s);
+
+        // Whole-row hover detection for showing Solo pill & #17171A hover / #1F2027 selected fill.
+        const bool show_solo = !item.hidden() && (row_mouse_over || is_sel || item.solo());
+        float right = (show_solo ? solo_x : eye_x) - 8.0f * s;
         char instances[16]{};
-        if (item.instances > 1) {
+        if (!item.hidden() && item.instances > 1) {
             std::snprintf(instances, sizeof(instances), "x%u", unsigned(item.instances));
             const float w = std::ceil(k::TextWidth(instances, k::Role::Small)) * s;
             right -= w;
             k::PaintText(rdl, k::Role::Small, instances, ImVec2(right, cy - 8.0f * s), 16,
-                         t::U32(t::text_dim));
+                         t::U32(shown ? t::text_dim : t::icon_disabled));
             right -= 8.0f * s;
         }
 
-        // The row body (hover + full-path tooltip).
         const Press row = press("##fx-row", p0, ImVec2(std::max(1.0f, right - p0.x), p1.y - p0.y));
-        if (item.solo()) {
-            rdl->AddRectFilled(p0, p1, t::U32(t::bg_rail_selected), 4.0f * s);
-            rdl->AddRect(ImVec2(p0.x + .5f * s, p0.y + .5f * s),
-                         ImVec2(p1.x - .5f * s, p1.y - .5f * s), tint(t::accent_default, .85f),
-                         3.5f * s, 0, s);
-        } else if (row.hovered) {
-            rdl->AddRectFilled(p0, p1, t::U32(t::button_default), 4.0f * s);
-        }
+        if (row.clicked && !d.measuring)
+            d.fx_selected_hash = item.hash;
         if (row.hovered)
             k::ShowTooltip(item.path);
 
-        // Emitting: a filled accent dot; recent but quiet: a dim ring.
-        const ImVec2 dot(p0.x + 14.0f * s, cy);
-        if (item.emitting())
-            rdl->AddCircleFilled(dot, 3.5f * s, t::U32(shown ? t::accent_default : t::text_dim),
-                                 14);
-        else
-            rdl->AddCircle(dot, 3.5f * s, t::U32(t::text_dim), 14, s);
-        const float x = p0.x + 28.0f * s;
+        // 8 px left pad, two lines (name + owner · file), NO status dot.
+        const float x = p0.x + 8.0f * s;
         const float text_w = std::max(20.0f, (right - x) / s);
+        const ImVec4 name_col = !shown ? t::icon_disabled
+                                       : (is_sel || row_mouse_over ? t::text_primary : t::text_muted);
+        const ImVec4 sub_col = !shown ? t::icon_disabled : t::text_dim;
         k::PaintText(rdl, k::Role::BodyMedium,
                      fit_text(item.name, text_w, k::Role::BodyMedium).c_str(),
-                     ImVec2(x, p0.y + 2.0f * s), 18,
-                     t::U32(shown ? (row.hovered || item.solo() ? t::text_primary : t::text_muted)
-                                  : t::text_dim));
+                     ImVec2(x, p0.y + 7.0f * s), 18, t::U32(name_col));
         char sub[96];
         std::snprintf(sub, sizeof(sub), "%s \xC2\xB7 %s", item.owner, fx_file_name(item.path));
         k::PaintText(rdl, k::Role::Small, fit_text(sub, text_w, k::Role::Small).c_str(),
-                     ImVec2(x, p0.y + 20.0f * s), 16, t::U32(t::text_dim));
+                     ImVec2(x, p0.y + 25.0f * s), 16, t::U32(sub_col));
 
-        // Solo: a chip pill, filled while this system plays alone.
+        // Solo pill (neutral grey #29292D when active, #17171A at rest — never blue).
         ImGui::BeginDisabled(off);
-        const Press solo_hit = press("##fx-solo", ImVec2(solo_x, cy - 10.0f * s),
-                                    ImVec2(solo_w, 20.0f * s));
-        badge(rdl, "Solo", ImVec2(solo_x, cy - 10.0f * s), s,
-              item.solo()       ? t::U32(t::accent_default)
-              : solo_hit.hovered ? t::U32(t::button_hover)
-                                 : t::U32(t::bg_field),
-              t::U32(item.solo() || solo_hit.hovered ? t::text_primary : t::text_muted), 20.0f);
-        if (solo_hit.hovered)
-            k::ShowTooltip(item.solo() ? "Stop the solo; every effect shows again."
-                                       : "Show only this effect while you look and export. "
-                                         "Never saved with the shot.");
+        Press solo_hit{};
+        if (show_solo) {
+            solo_hit = press("##fx-solo", ImVec2(solo_x, cy - 10.0f * s), ImVec2(solo_w, 20.0f * s));
+            badge(rdl, "Solo", ImVec2(solo_x, cy - 10.0f * s), s,
+                  item.solo()        ? t::U32(t::button_default)
+                  : solo_hit.hovered ? t::U32(t::button_hover)
+                                     : t::U32(t::bg_field_soft),
+                  t::U32(item.solo() || solo_hit.hovered ? t::text_primary : t::text_muted), 20.0f);
+            if (solo_hit.hovered)
+                k::ShowTooltip(item.solo() ? "Stop the solo; every effect shows again."
+                                           : "Show only this effect while you look and export. "
+                                             "Never saved with the shot.");
+        }
         const bool eye = icon_button("##fx-eye", item.hidden() ? Ico::EyeOff : Ico::Eye,
                                      ImVec2(eye_x, cy - 12.0f * s), s,
                                      item.hidden() ? "Show this effect."
@@ -2802,6 +2824,8 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
         ImGui::Dummy(ImVec2(1.0f, list_wanted));
     }
     ImGui::EndChild();
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar();
 
     k::VGap(10);
     k::Text(view_only ? "Viewers browse the list; the host sets the filter."
@@ -3299,10 +3323,10 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
             const Press pr = press(row_id, p0, ImVec2(lw, kListRowH * s));
             const bool is_sel = bkey == active_key;
             if (is_sel) {
-                ldl->AddRectFilled(p0, p1, t::U32(t::bg_rail_selected), 4.0f * s);
-                ldl->AddRect(p0, p1, tint(t::accent_default, 0.85f), 4.0f * s, 0, s);
+                ldl->AddRectFilled(p0, p1, t::U32(t::list_selected), 4.0f * s);
+                ldl->AddRect(p0, p1, t::U32(t::border_chip), 4.0f * s, 0, s);
             } else if (pr.hovered) {
-                ldl->AddRectFilled(p0, p1, t::U32(t::button_default), 4.0f * s);
+                ldl->AddRectFilled(p0, p1, t::U32(t::list_hover), 4.0f * s);
             }
             if (pr.hovered)
                 bp.hovered_key = bkey;

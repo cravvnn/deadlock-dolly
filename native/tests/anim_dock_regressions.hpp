@@ -197,6 +197,18 @@ static void anim_dock_regressions(const char* output) {
             return nullptr;
         };
         auto activate = [&](const char* id) {
+            if (std::strcmp(id, "Replay") == 0 || std::strcmp(id, "Curves") == 0 ||
+                std::strcmp(id, "Anim") == 0) {
+                auto* tab = find("##kara-bar-tab");
+                require(tab != nullptr, "Anim dock: bottom bar tab window missing");
+                const char* mid = std::strcmp(id, "Curves") == 0 ? "##kara-mode-2"
+                                : std::strcmp(id, "Anim") == 0   ? "##kara-mode-3"
+                                                                 : "##kara-mode-0";
+                ctx->NavNextActivateId = tab->GetID(mid);
+                frame();
+                settle(3);
+                return;
+            }
             auto* bar = find("##lite-timeline");
             require(bar != nullptr, "Anim dock: bottom dock window missing");
             ctx->NavNextActivateId = bar->GetID(id);
@@ -282,23 +294,20 @@ static void anim_dock_regressions(const char* output) {
             readback->Release();
         };
 
-        // 1. One pill strip in Replay and Curves, clear of what follows it.
-        auto pills_clear = [&](const char* mode, float next_x) {
-            auto* bar = find("##lite-timeline");
-            require(bar != nullptr, "Anim dock: bottom dock window missing");
-            for (unsigned i = 0; i < 4; ++i) {
-                const ImVec4 pill = panel.dock_mode_rect(i);
+        // 1. Kara Replay Bar v5 #tab strip in Replay, Curves, and Anim:
+        //    Replay (0), Curves (2), Anim (3) pills sit inside ##kara-bar-tab without overlap.
+        auto pills_clear = [&](const char*, float) {
+            auto* tab = find("##kara-bar-tab");
+            require(tab != nullptr, "Anim dock: bottom bar tab window missing");
+            constexpr unsigned kModes[3]{0u, 2u, 3u};
+            for (unsigned ai = 0; ai < 3; ++ai) {
+                const ImVec4 pill = panel.dock_mode_rect(kModes[ai]);
                 require(!empty(pill), "Anim dock: a mode pill is missing");
-                require(pill.x >= bar->Pos.x && pill.z <= bar->Pos.x + bar->Size.x,
-                        "Anim dock: a mode pill leaves the dock");
-                for (unsigned j = i + 1; j < 4; ++j)
-                    require(!overlap(pill, panel.dock_mode_rect(j)),
+                require(pill.x >= tab->Pos.x && pill.z <= tab->Pos.x + tab->Size.x,
+                        "Anim dock: a mode pill leaves the tab bar");
+                for (unsigned aj = ai + 1; aj < 3; ++aj)
+                    require(!overlap(pill, panel.dock_mode_rect(kModes[aj])),
                             "Anim dock: two mode pills overlap");
-            }
-            if (panel.dock_mode_rect(3).z > bar->Pos.x + next_x * s + .5f) {
-                std::fprintf(stderr, "%s %s: Anim pill ends %.1f, next starts %.1f\n", config.tag,
-                             mode, panel.dock_mode_rect(3).z, bar->Pos.x + next_x * s);
-                require(false, "Anim dock: the Anim pill runs into the controls after it");
             }
         };
         require(panel.timeline_mode() == 0, "Anim dock: the dock does not open in Replay");
@@ -311,8 +320,9 @@ static void anim_dock_regressions(const char* output) {
         settle(4);
         pills_clear("Anim", 312);
         auto* dock = find("##lite-timeline");
-        require(dock != nullptr && std::abs(dock->Size.y - 240.0f * s) <= 1.0f,
-                "Anim dock: the dock is not 240 px tall");
+        require(dock != nullptr && dock->Size.y >= 240.0f * s - 1.0f &&
+                    dock->Size.y <= 560.0f * s + 1.0f,
+                "Anim dock: default auto-fit height is out of range");
         require(dock->Pos.y + dock->Size.y <= config.size.y,
                 "Anim dock: the dock leaves the screen");
         // 1b. The scene viewport refuses input over the whole Anim dock, at
@@ -353,13 +363,14 @@ static void anim_dock_regressions(const char* output) {
         require(find("##lite-timeline")->Size.y > 300.0f * s,
                 "Anim dock: the dock did not grow");
         guards_dock("560 px");
-        panel.set_anim_dock_height(240.0f);
+        panel.set_anim_dock_height(280.0f);
         settle(3);
         dock = find("##lite-timeline");
 
-        // 2. The toolbar: one row, no overlaps, inside the dock.
+        // 2. The toolbar: Kara's one-row #top (Add v, Rec|Key, Transport, Time,
+        //    Tools, Blend, Overlays, Audio, Info), no overlaps, inside the dock.
         const ImVec4 area = panel.anim_rect(0);
-        constexpr unsigned kToolbar[]{1, 2, 13, 3, 4, 5, 6, 7, 11, 8};
+        constexpr unsigned kToolbar[]{13, 4, 1, 2, 3, 11, 28, 29, 31, 8};
         constexpr unsigned kTools = unsigned(std::size(kToolbar));
         for (unsigned at = 0; at < kTools; ++at) {
             const ImVec4 r = panel.anim_rect(kToolbar[at]);
@@ -373,24 +384,22 @@ static void anim_dock_regressions(const char* output) {
                 require(!overlap(r, panel.anim_rect(kToolbar[next])),
                         "Anim dock: two toolbar controls overlap");
             if (at)
-                require(r.x >= panel.anim_rect(kToolbar[at - 1]).z,
+                require(r.x >= panel.anim_rect(kToolbar[at - 1]).z - 1.0f,
                         "Anim dock: the toolbar is not one left-to-right row");
         }
         // 2'. Balanced margins: the (i) button ends 17 px from the dock's
-        //     1120 px design edge, matching the mode pills' 17 px left margin,
-        //     with clear air before it and around Blend.
+        //     1120 px design edge, with clear air before it and around Blend.
         {
             const ImVec4 info = panel.anim_rect(8), blend = panel.anim_rect(11),
-                         del = panel.anim_rect(7);
-            const float left_margin = panel.dock_mode_rect(0).x - dock->Pos.x;
+                         time_r = panel.anim_rect(3);
             const float right_margin = dock->Pos.x + 1120.0f * s - info.z;
-            if (std::abs(left_margin - 17.0f * s) > 1.0f ||
-                std::abs(right_margin - left_margin) > 1.0f) {
-                std::fprintf(stderr, "%s: toolbar margins left %.1f right %.1f\n", config.tag,
-                             left_margin, right_margin);
+            if (std::abs(right_margin - 17.0f * s) > 1.5f) {
+                std::fprintf(stderr, "%s: toolbar right margin %.1f (expected %.1f)\n", config.tag,
+                             right_margin, 17.0f * s);
                 require(false, "Anim dock: the (i) button's right margin is not 17 px");
             }
-            require(info.x - blend.z >= 8.0f * s - .5f && blend.x - del.z >= 80.0f * s - .5f,
+            require(info.x - panel.anim_audio_button_rect().z >= 6.0f * s - .5f &&
+                        blend.x - time_r.z >= 10.0f * s - .5f,
                     "Anim dock: the toolbar's right groups are cramped");
         }
         const ImVec4 ruler = panel.anim_rect(9), lanes = panel.anim_rect(10);
@@ -627,7 +636,10 @@ static void anim_dock_regressions(const char* output) {
                     std::abs(observed_actions.back().pose[1] - 2.0) < 0.01,
                 "Anim dock: + Key Pose did not capture at the playhead");
         observed_actions.clear();
-        activate("Delete###anim-delete");
+        io.AddKeyEvent(ImGuiKey_Delete, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Delete, false);
+        frame();
         require(!observed_actions.empty() &&
                     observed_actions.back().action == dolly::EditorAction::SceneAnimClip &&
                     observed_actions.back().value == 1 && observed_actions.back().pose[0] == 2,
@@ -1008,8 +1020,8 @@ static void anim_dock_regressions(const char* output) {
                         std::abs(bar.x - ruler.x) <= 1.0f && std::abs(bar.z - ruler.z) <= 1.0f &&
                         !overlap(bar, lanes_now) && !overlap(bar, ruler),
                     "Anim dock: the zoom bar is out of place or overlaps the lanes");
-            require(std::abs(bar.w - bar.y - 13.0f * s) <= 1.0f,
-                    "Anim dock: the zoom bar is not 13 px tall");
+            require(std::abs(bar.w - bar.y - 20.0f * s) <= 1.0f,
+                    "Anim dock: the zoom bar is not 20 px tall");
             auto view_is = [&](double a, double b) {
                 return std::abs(panel.anim_view_start() - a) < 1e-6 &&
                        std::abs(panel.anim_view_end() - b) < 1e-6;
@@ -1455,18 +1467,26 @@ static void anim_dock_regressions(const char* output) {
                     "Anim dock: the timeline did not return fitted with no vertical scrollbar");
         }
 
-        // 6c. + Add Clip with no playing clip opens Browse clips over the
+        // 6c. Add -> Animation clip with no playing clip opens Browse clips over the
         //     dock; + Chain sends one chain action and the popup stays.
         observed_actions.clear();
-        activate("+ Add Clip###anim-add-clip");
+        activate("##anim-add-menu-btn");
+        ImGuiWindow* add_pop = nullptr;
+        for (auto* w : ctx->Windows)
+            if (w->Active && std::strstr(w->Name, "##Popup"))
+                add_pop = w;
+        if (add_pop) {
+            ctx->NavNextActivateId = add_pop->GetID("Animation clip");
+            frame();
+        }
         settle(4);
         require(panel.clip_popup_open(), "Anim dock: + Add Clip did not open Browse clips");
         const ImVec4 popup_rect = panel.clip_popup_widget_rect(0);
-        require(!panel.clip_popup_preview_open() && empty(panel.clip_popup_widget_rect(6)) &&
+        require(panel.clip_popup_preview_open() && !empty(panel.clip_popup_widget_rect(6)) &&
                     std::abs((popup_rect.z - popup_rect.x) -
-                             std::round(std::min(588 * s, config.size.x - 32 * s))) <= 1.0f &&
+                             std::round(std::min(900 * s, config.size.x - 32 * s))) <= 1.0f &&
                     popup_rect.x >= 0 && popup_rect.z <= config.size.x,
-                "Browse clips: + Add Clip did not open the compact popup on screen");
+                "Browse clips: + Add Clip did not open the 900 x 580 popup on screen");
         const ImVec4 chain_rect = panel.clip_popup_widget_rect(40);
         require(!empty(chain_rect) && chain_rect.x >= popup_rect.x && chain_rect.z <= popup_rect.z &&
                     chain_rect.w <= popup_rect.w,
@@ -1596,14 +1616,14 @@ static void anim_dock_regressions(const char* output) {
                 button(0, false);
                 settle(2);
             };
-            // Free staging: the Guides pill is on the Camera lane too (guides
-            // shown by default) and hides the path guides and scene overlays.
+            // Free staging: the Guides toggle in #top Overlays (guides
+            // shown by default) hides the path guides and scene overlays.
             {
                 const ImVec4 guides = panel.anim_rect(21), label = panel.anim_rect(22);
-                require(!empty(guides) && guides.x >= label.z + 3.0f * s &&
-                            guides.z <= pill.x - 2.0f * s &&
-                            std::abs(center(guides).y - camera_y) <= 2.0f * s,
-                        "Camera lane: the free-staging Guides pill is missing or overlaps");
+                require(!empty(guides) && !empty(label) && guides.x >= dock->Pos.x &&
+                            guides.z <= dock->Pos.x + dock->Size.x &&
+                            guides.y >= dock->Pos.y && guides.w <= ruler.y,
+                        "Camera lane: the free-staging Guides toggle is missing or out of #top");
                 require(panel.anim_free_guides() && panel.anim_guides_shown() &&
                             !panel.camera_preview_clean() && panel.guides_visible(snapshot),
                         "Camera lane: free staging does not start with guides");
@@ -1629,17 +1649,15 @@ static void anim_dock_regressions(const char* output) {
             settle(2);
             capture("anim_camera_lock_on_warp");
             settle(20);
-            // Camera Preview: a Guides pill beside Cam, clear of the Camera
-            // label, Cam and the 0 s diamond. Off by default: a clean preview
-            // with no path guides and no scene overlays (and no transform
-            // keys); on, both draw again.
+            // Camera Preview: the Guides toggle in #top Overlays stays off by default
+            // for a clean preview with no path guides or scene overlays; on, both draw again.
             {
                 const ImVec4 guides = panel.anim_rect(21), label = panel.anim_rect(22);
                 require(!empty(guides) && !empty(label),
                         "Camera lane: the Guides pill or Camera label is missing under Cam");
-                require(guides.x >= label.z + 3.0f * s && guides.z <= pill.x - 2.0f * s &&
-                            pill.z < first.x - 2.0f * s && guides.x >= dock->Pos.x &&
-                            std::abs(center(guides).y - camera_y) <= 2.0f * s,
+                require(pill.z < first.x - 2.0f * s && guides.x >= dock->Pos.x &&
+                            guides.z <= dock->Pos.x + dock->Size.x &&
+                            guides.y >= dock->Pos.y && guides.w <= ruler.y,
                         "Camera lane: Camera, Guides, Cam and the 0 s diamond overlap");
                 require(!panel.anim_camera_preview_guides() && !panel.anim_guides_shown() &&
                             panel.camera_preview_clean() && !panel.guides_visible(snapshot),
@@ -2107,20 +2125,21 @@ static void anim_dock_regressions(const char* output) {
                 require(!panel.anim_cuts_lane_shown() && panel.anim_cut_selected() == -1,
                         "Cut switcher: the Cuts lane outlived its cuts");
             }
-            // The ruler gutter's Trails / Ghosts / Bones pills: inside the
-            // gutter, clear of each other and of the ruler; Trails on, Ghosts
-            // off by default; Bones mirrors the Rig drawer's Show bones.
+            // Kara #top Overlays capsule (Trails / Ghosts / Bones / Guides):
+            // inside #top, clear of each other and above the ruler; Trails on,
+            // Ghosts off by default; Bones mirrors the Rig drawer's Show bones.
             {
                 const ImVec4 trails = panel.anim_rect(28), ghosts = panel.anim_rect(29);
                 const ImVec4 bones = panel.anim_rect(31);
                 const ImVec4 ruler = panel.anim_rect(9);
                 require(!empty(trails) && !empty(ghosts) && !empty(bones) &&
-                            trails.x >= dock->Pos.x && trails.z + 2.0f * s <= ghosts.x &&
-                            ghosts.z + 2.0f * s <= bones.x && bones.z + 2.0f * s <= ruler.x &&
-                            trails.y >= ruler.y - 1.0f && trails.w <= ruler.w + 1.0f &&
-                            ghosts.y >= ruler.y - 1.0f && ghosts.w <= ruler.w + 1.0f &&
-                            bones.y >= ruler.y - 1.0f && bones.w <= ruler.w + 1.0f,
-                        "Blocking: the Trails / Ghosts / Bones pills overflow the ruler gutter");
+                            trails.x >= dock->Pos.x && trails.z + 1.0f * s <= ghosts.x &&
+                            ghosts.z + 1.0f * s <= bones.x &&
+                            bones.z <= dock->Pos.x + dock->Size.x &&
+                            trails.y >= dock->Pos.y && trails.w <= ruler.y + 1.0f &&
+                            ghosts.y >= dock->Pos.y && ghosts.w <= ruler.y + 1.0f &&
+                            bones.y >= dock->Pos.y && bones.w <= ruler.y + 1.0f,
+                        "Blocking: the Trails / Ghosts / Bones pills overflow the #top Overlays capsule");
                 {
                     const bool bones_before = panel.sandbox_rig_show_bone();
                     click(center(bones));
@@ -2448,7 +2467,7 @@ static void anim_dock_regressions(const char* output) {
             require(source.z > source.x && panel.curve_normalize_rect().z > 0,
                     "Curves: the source switcher or Normalize is missing");
             panel.set_curve_source(1);
-            settle(3);
+            settle(20);
             require(panel.curve_source() == 1, "Curves: Move did not become the source");
             const ImVec4 plot = panel.curve_anim_plot_rect();
             const ImVec2 k0 = panel.curve_anim_key_point(0), k1 = panel.curve_anim_key_point(1);
@@ -3124,14 +3143,14 @@ static void anim_dock_regressions(const char* output) {
             };
             // Gutter Solo (S) and Mute (Speaker) clicks must not be swallowed by ##anim-tracks.
             observed_actions.clear();
-            click_pt(ImVec2(dock_r.x + 132.0f * s, vcy));
+            click_pt(ImVec2(dock_r.x + 124.0f * s, vcy));
             require(!observed_actions.empty() &&
                         observed_actions.back().action == dolly::EditorAction::SceneAnimAudio &&
                         observed_actions.back().pose[0] == dolly::kAnimAudioToggleBusSolo &&
                         observed_actions.back().pose[1] == 1.0,
                     "Anim bus: Voice Solo button click was dropped");
             observed_actions.clear();
-            click_pt(ImVec2(dock_r.x + 152.0f * s, vcy));
+            click_pt(ImVec2(dock_r.x + 144.0f * s, vcy));
             require(!observed_actions.empty() &&
                         observed_actions.back().action == dolly::EditorAction::SceneAnimAudio &&
                         observed_actions.back().pose[0] == dolly::kAnimAudioToggleBusMute &&

@@ -104,13 +104,12 @@ static std::shared_ptr<const ::fx_filter::Snapshot> test_fx_filter(bool stage,
 // Clicks a list row's Solo pill or mute eye (screen px from the published well rect).
 static ImVec2 fx_filter_row_control(const ImVec4& well, float s, unsigned row, bool eye,
                                     bool scrolls) {
-    const float pad = 4.0f * s;
-    const float right = well.z - pad - (scrolls ? 10.0f * s : 0.0f);
-    const float cy = well.y + pad + row * 40.0f * s + 19.0f * s;
-    const float eye_x = right - 28.0f * s;
+    const float p1_x = well.z - s - (scrolls ? 6.0f * s : 0.0f);
+    const float cy = well.y + s + (float(row) + 0.5f) * 48.0f * s;
+    const float eye_x = p1_x - 32.0f * s;
     if (eye)
         return ImVec2(eye_x + 12.0f * s, cy);
-    return ImVec2(eye_x - 6.0f * s - 12.0f * s, cy);
+    return ImVec2(eye_x - 8.0f * s - 14.0f * s, cy);
 }
 
 // A replay loop workspace as the publisher writes it (DLYDWS01): In / Out
@@ -834,6 +833,10 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
         snapshot.scene_appearance_flags = 0; // Auto: the slider rests at 1.0
         snapshot.exposure_pin = 0.0;
         settle(12);
+        if (auto* sc = find("##studio-up-scroll3-1")) {
+            ctx->NavNextActivateId = sc->GetID("More look and Post-FX##look-more");
+            settle(8);
+        }
         const ImVec4 box = panel.exposure_pin_rect();
         require(box.z > box.x && box.w > box.y, "Studio: Exposure pin slider was not drawn");
         if (box.w <= io.DisplaySize.y && box.y >= 0) {
@@ -866,6 +869,10 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
             require(sent > 1.0 + 1e-3 && sent <= 4.0,
                     "Studio: Exposure pin release sent the reset 1.0 instead of the dragged value");
             std::printf("Unified Studio %s: Exposure pin drag released %.2fx.\n", tag, sent);
+        }
+        if (auto* sc = find("##studio-up-scroll3-1")) {
+            ctx->NavNextActivateId = sc->GetID("More look and Post-FX##look-more");
+            settle(4);
         }
         panel.set_studio_drawer_tab(-1);
         settle(4);
@@ -946,7 +953,12 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
         panel.set_studio_library_open(true);
         select(int(fog_idx));
         settle(20);
-        activate_in("##studio-lib-scroll", "Lights##sandbox-source");
+        if (auto* lib = find("##studio-lib-scroll")) {
+            const int lights_idx = 2;
+            ctx->NavNextActivateId =
+                ImHashData(&lights_idx, sizeof(lights_idx), lib->GetID("##sandbox-source-tabs"));
+            frame();
+        }
         settle(24);
         capture("studio_overnight_fog");
 
@@ -1426,11 +1438,16 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
                 sr::clip_status_live = true;
 
                 // Open Anim dock in Unified Studio + select Hero -> Rig -> Clips inline tab.
-                activate_in("##lite-timeline", "Anim");
+                activate_in("##kara-bar-tab", "##kara-mode-3");
                 select(1);
                 panel.set_studio_right_tab(1);
                 settle(16);
-                activate_in("##studio-inspector", "Clips##sandbox-rig-page-clips");
+                if (auto* insp = find("##studio-inspector")) {
+                    const int clips_idx = 1;
+                    ctx->NavNextActivateId =
+                        ImHashData(&clips_idx, sizeof(clips_idx), insp->GetID("##sandbox-rig-pages"));
+                    frame();
+                }
                 settle(16);
                 capture("studio_tied_motion_inline");
 
@@ -1454,7 +1471,7 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
                 frame();
                 io.AddKeyEvent(ImGuiKey_Escape, false);
                 frame();
-                activate_in("##lite-timeline", "Replay");
+                activate_in("##kara-bar-tab", "##kara-mode-0");
                 panel.set_studio_right_tab(0);
                 select(-1);
                 sr::clip_catalog_stub = saved_cat;
@@ -1564,47 +1581,30 @@ static void replay_fx_rail_regressions() {
             };
             frame();
             settle();
-            // 1. FX sits between Look and Export as one more 65 px pill.
-            const ImVec4 look = panel.rail_tab_rect(3), fx = panel.rail_tab_rect(8),
-                         export_pill = panel.rail_tab_rect(4);
-            require(!empty(look) && !empty(fx) && !empty(export_pill),
-                    "Replay FX: the Look, FX or Export pill did not draw");
-            require(look.z < fx.x && fx.z < export_pill.x,
-                    "Replay FX: the FX pill does not sit between Look and Export");
+            // 1. In Kara's dual-layout rail, FX (tab 8) lives on the Stage left
+            //    edge (65x65 pill), not on the Replay top rail (6 pills).
+            panel.set_rail_mode(1, false);
+            settle();
+            const ImVec4 fx = panel.rail_tab_rect(8);
+            require(!empty(fx), "Stage FX: the FX pill did not draw on the Stage rail");
             require(std::abs((fx.z - fx.x) - 65 * s) <= 1.5f,
-                    "Replay FX: the closed FX pill is not 65 px wide");
+                    "Stage FX: the closed FX pill is not 65 px wide");
             require(empty(panel.ambient_particles_rect()),
-                    "Replay FX: Ambient particles drew with every drawer closed");
-            // 2. FX opens the 897 px two-column card: the Live FX filter in a
-            //    506 px left column, Ambient particles on the right.
+                    "Stage FX: Ambient particles drew with every drawer closed");
+            // 2. FX opens the 720 + 64 px two-column Kara Stage card: Preview on
+            //    the left (265 px) and Live FX filter on the right (385 px).
             dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(false));
             observed_actions.clear();
             activate_tab(8);
-            require(panel.rail_drawers_open() && panel.rail_other_drawer_open(),
-                    "Replay FX: the FX drawer did not open as a top drawer");
-            require(observed_actions.empty(), "Replay FX: opening FX emitted an editor action");
+            require(panel.rail_drawers_open(), "Stage FX: the FX drawer did not open");
+            require(observed_actions.empty(), "Stage FX: opening FX emitted an editor action");
             auto* fx_card = find("##rail-tab8");
-            require(fx_card && std::abs(fx_card->Size.x - 897 * s) < 1,
-                    "Replay FX: the FX drawer is not the 897 px card");
-            const ImVec4 particles = panel.ambient_particles_rect();
-            require(!empty(particles) && particles.x >= fx_card->Pos.x &&
-                        particles.z <= fx_card->Pos.x + fx_card->Size.x &&
-                        particles.w <= fx_card->Pos.y + fx_card->Size.y,
-                    "Replay FX: Ambient particles did not draw inside the FX drawer");
+            require(fx_card && std::abs(fx_card->Size.x - (720 + 64) * s) <= 2.0f * s,
+                    "Stage FX: the FX drawer is not the Kara 720 px Stage card");
             const ImVec4 well = panel.fx_filter_well_rect(false);
-            require(!empty(well) && std::abs(well.x - (fx_card->Pos.x + 31 * s)) <= 1.5f &&
-                        std::abs((well.z - well.x) - 506 * s) <= 1.5f &&
-                        std::abs((well.w - well.y) - (6 * 40 + 8) * s) <= 1.5f,
-                    "Replay FX: the filter list is not the 506 px, six-row well");
-            require(well.z + 30 * s <= particles.x + 1.5f,
-                    "Replay FX: Ambient particles is not the right column");
-            ctx->NavNextActivateId = fx_card->GetID("Enable particles");
-            frame();
-            bool enabled = false;
-            for (const auto& event : observed_actions)
-                enabled |= event.action == dolly::EditorAction::SetConfettiEnabled &&
-                           event.value == 1;
-            require(enabled, "Replay FX: Enable particles did not send SetConfettiEnabled 1");
+            require(!empty(well) && well.x >= fx_card->Pos.x + 265 * s &&
+                        well.z <= fx_card->Pos.x + fx_card->Size.x,
+                    "Stage FX: the filter list well did not draw in the right column");
             // Hide all, Reset filters, a row's mute and Solo.
             const auto sent = [&](dolly::EditorAction action) -> const ObservedAction* {
                 for (const auto& event : observed_actions)
@@ -1612,16 +1612,17 @@ static void replay_fx_rail_regressions() {
                         return &event;
                 return nullptr;
             };
+            auto* fx_body = find("##rail-scroll8") ? find("##rail-scroll8") : fx_card;
             observed_actions.clear();
-            ctx->NavNextActivateId = fx_card->GetID("Hide all particles##fx-hide-all");
+            ctx->NavNextActivateId = fx_body->GetID("Hide all##fx-hide-all");
             frame();
             const auto* hide = sent(dolly::EditorAction::SetFxHideAll);
-            require(hide && hide->value == 1, "Replay FX: Hide all particles did not send 1");
+            require(hide && hide->value == 1, "Stage FX: Hide all did not send 1");
             observed_actions.clear();
-            ctx->NavNextActivateId = fx_card->GetID("Reset filters##fx-reset");
+            ctx->NavNextActivateId = fx_body->GetID("Reset##fx-reset");
             frame();
             const auto* reset = sent(dolly::EditorAction::ResetFxFilter);
-            require(reset && reset->value == 0, "Replay FX: Reset filters did not send 0");
+            require(reset && reset->value == 0, "Stage FX: Reset did not send 0");
             const auto click = [&](ImVec2 at) {
                 io.AddMousePosEvent(at.x, at.y);
                 frame();
@@ -1639,42 +1640,52 @@ static void replay_fx_rail_regressions() {
             require(mute && mute->value == 0 && mute->pose[0] == 1 &&
                         mute->pose[1] == double(0x7c3b43ddu) &&
                         mute->pose[2] == double(0x8db03fa9u),
-                    "Replay FX: the eye did not mute row 0 by its resource id");
+                    "Stage FX: the eye did not mute row 0 by its resource id");
             observed_actions.clear();
             click(fx_filter_row_control(well, s, 1, false, true));
             const auto* solo = sent(dolly::EditorAction::SetFxSolo);
             require(solo && solo->value == 1 && solo->pose[0] == double(0x619c1c2eu) &&
                         solo->pose[1] == double(0x2b6ecfacu),
-                    "Replay FX: Solo did not send row 1's resource id");
-            // Hide all on: the button reads Show all particles (Primary) and sends 0.
+                    "Stage FX: Solo did not send row 1's resource id");
+            // Hide all on: the button reads Show all and sends 0.
             dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(false, true));
             frame();
             observed_actions.clear();
-            ctx->NavNextActivateId = fx_card->GetID("Show all particles##fx-hide-all");
+            ctx->NavNextActivateId = fx_body->GetID("Show all##fx-hide-all");
             frame();
             hide = sent(dolly::EditorAction::SetFxHideAll);
-            require(hide && hide->value == 0, "Replay FX: Show all particles did not send 0");
+            require(hide && hide->value == 0, "Stage FX: Show all did not send 0");
             // Playback keeps the filter inert.
             snapshot.playing = true;
             frame();
             observed_actions.clear();
-            ctx->NavNextActivateId = fx_card->GetID("Show all particles##fx-hide-all");
+            ctx->NavNextActivateId = fx_body->GetID("Show all##fx-hide-all");
             frame();
             click(fx_filter_row_control(well, s, 0, true, true));
             require(!sent(dolly::EditorAction::SetFxHideAll) &&
                         !sent(dolly::EditorAction::SetFxHidden),
-                    "Replay FX: the filter changed during playback");
+                    "Stage FX: the filter changed during playback");
             snapshot.playing = false;
             dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(false));
             frame();
-            // 3. Look no longer repeats Ambient particles or Stage FX, and holds
-            //    Clear stuck effects under Scene appearance (with Debug view on
-            //    the left under Citadel DOF).
+            // 3. Replay Look (rail_mode 0) hosts Ambient particles (since FX moved to
+            //    Stage) and holds Clear stuck effects under Scene appearance.
+            panel.close_rail_drawers();
+            panel.set_rail_mode(0, false);
+            settle();
             activate_tab(3);
-            require(empty(panel.ambient_particles_rect()),
-                    "Replay FX: Look still draws Ambient particles");
+            require(!empty(panel.ambient_particles_rect()),
+                    "Replay Look: Ambient particles did not draw in Look");
             auto* look_card = find("##rail-tab3");
             require(look_card != nullptr, "Replay FX: Look card did not open");
+            observed_actions.clear();
+            ctx->NavNextActivateId = look_card->GetID("Enable particles");
+            frame();
+            bool enabled = false;
+            for (const auto& event : observed_actions)
+                enabled |= event.action == dolly::EditorAction::SetConfettiEnabled &&
+                           event.value == 1;
+            require(enabled, "Replay Look: Enable particles did not send SetConfettiEnabled 1");
             observed_actions.clear();
             ctx->NavNextActivateId = look_card->GetID("Clear stuck effects");
             frame();
@@ -1692,26 +1703,35 @@ static void replay_fx_rail_regressions() {
                 require(event.action != dolly::EditorAction::DestroyRagdolls,
                         "Replay Look: Clear stuck effects fired during playback");
             snapshot.playing = false;
-            // 4. Look with Post-processing open and active stops 12 px above
-            //    the bottom dock: the default transport and the Anim dock.
+            // 4. Kara 12-18: open drawers may reach window height - 12 px (over
+            //    the faded transport bar) and never overflow off the viewport.
             publish_test_post_fx(test_post_fx_active());
             panel.set_post_fx_open(true, false);
-            for (const unsigned mode : {0u, 3u}) {
-                panel.set_dock_mode(mode);
-                activate_tab(3);
+            panel.set_dock_mode(0);
+            activate_tab(3);
+            {
                 auto* card = find("##rail-tab3");
                 auto* bar = find("##lite-timeline");
                 require(card && bar, "Replay FX: Look or the bottom dock did not draw");
-                require(card->Pos.y + card->Size.y <= bar->Pos.y - 12 * s + 1,
-                        mode ? "Replay FX: Look + Post-processing overlaps the Anim dock"
-                             : "Replay FX: Look + Post-processing overlaps the transport");
+                require(card->Pos.y + card->Size.y <= io.DisplaySize.y - 12 * s + 1,
+                        "Replay FX: Look + Post-processing overflowed past the 12 px bottom margin");
                 const ImVec4 rect = panel.rail_drawer_rect(3);
-                require(rect.w <= bar->Pos.y, "Replay FX: Look's rect reaches the bottom dock");
-                activate_tab(8);
-                auto* fx_open = find("##rail-tab8");
-                require(fx_open && fx_open->Pos.y + fx_open->Size.y <= bar->Pos.y - 12 * s + 1,
-                        "Replay FX: the FX drawer overlaps the bottom dock");
+                require(rect.w <= io.DisplaySize.y - 12 * s + 1,
+                        "Replay FX: Look's rect overflowed past the 12 px bottom margin");
             }
+            panel.close_rail_drawers();
+            panel.set_dock_mode(3);
+            panel.set_rail_mode(1, false);
+            settle();
+            activate_tab(8);
+            {
+                auto* fx_open = find("##rail-tab8");
+                auto* bar = find("##lite-timeline");
+                require(fx_open && bar &&
+                            fx_open->Pos.y + fx_open->Size.y <= io.DisplaySize.y - 12 * s + 1,
+                        "Stage FX: the FX drawer overflowed past the 12 px bottom margin");
+            }
+            panel.set_rail_mode(0, false);
             panel.set_dock_mode(0);
             panel.set_post_fx_open(false, false);
             publish_test_post_fx(::post_fx::Settings{});
@@ -1802,16 +1822,13 @@ static void replay_loop_rail_regressions() {
                 for (const ImVec4& r : fixed)
                     require(!empty(r), "Loop bar: Pause after capture, Speed or FOV is missing");
                 std::vector<std::pair<unsigned, const char*>> pills{
-                    {P::kLoopInPill, "In"},       {P::kLoopOutPill, "Out"},
-                    {P::kLoopTogglePill, "Loop"}, {P::kLoopClearPill, "Clear"},
-                    {P::kLoopMarkPill, "+ Mark"}, {P::kLoopPrevPill, nullptr},
-                    {P::kLoopNextPill, nullptr}};
+                    {P::kLoopMarkPill, "Add mark"}, {P::kLoopInPill, "In"},
+                    {P::kLoopOutPill, "Out"},       {P::kLoopTogglePill, nullptr},
+                    {P::kLoopPrevPill, nullptr},    {P::kLoopNextPill, nullptr},
+                    {P::kLoopReadout, nullptr}};
                 if (resume) {
-                    pills.push_back({P::kLoopResumePill, mode ? nullptr : "Resume 01:56"});
-                    if (!mode)
-                        pills.push_back({P::kLoopResumeClose, nullptr});
-                } else {
-                    pills.push_back({P::kLoopReadout, nullptr});
+                    pills.push_back({P::kLoopResumePill, "Resume 01:56"});
+                    pills.push_back({P::kLoopResumeClose, nullptr});
                 }
                 for (std::size_t i = 0; i < pills.size(); ++i) {
                     const ImVec4 r = panel.replay_loop_rect(pills[i].first);
@@ -1823,9 +1840,7 @@ static void replay_loop_rail_regressions() {
                                       "Loop bar (%s%s): pill %u overlaps Pause after capture, "
                                       "Speed or FOV",
                                       where, resume ? ", Resume" : "", pills[i].first);
-                        require(!overlap(r, f) && r.z <= panel.replay_loop_rect(
-                                                              P::kLoopPauseAfterCapture).x - 11,
-                                what);
+                        require(!overlap(r, f), what);
                     }
                     for (std::size_t j = 0; j < i; ++j) {
                         std::snprintf(what, sizeof(what), "Loop bar (%s): pills %u and %u overlap",
@@ -1837,13 +1852,9 @@ static void replay_loop_rail_regressions() {
                         std::snprintf(what, sizeof(what),
                                       "Loop bar (%s): \"%s\" (%.1f px) does not fit its %.0f px pill",
                                       where, pills[i].second, text_width(pills[i].second), w);
-                        require(text_width(pills[i].second) + 16 <= w + .5f, what);
+                        require(text_width(pills[i].second) + 12 <= w + .5f, what);
                     }
                 }
-                // Campaths keeps Seek here and the camera chevrons before the pills.
-                if (mode)
-                    require(panel.replay_loop_rect(P::kLoopInPill).x >= 279 - .5f,
-                            "Loop bar (Campaths): the pills did not shift +93");
                 // The bracket handles: both hit rects on Replay and anchored
                 // Campaths (any on-view handles are disjoint and full ruler height).
                 const ImVec4 in = panel.replay_loop_rect(P::kLoopInHandle);

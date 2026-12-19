@@ -1894,7 +1894,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // rail, its drawers and the transport stay on top for input and pixels.
     // Drops and gizmos are refused geometrically over any of that chrome.
     const float scale = rail_layout_scale(io.DisplaySize);
-    const float top = studio_mode ? 0.0f : 74 * scale;
+    const float top = (studio_mode || rail_stage_layout()) ? 0.0f : 74 * scale;
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
     bool over_drawer = false;
     // Closed left-edge pills included: rail_drawer_rect(6) / (7) is the pill
@@ -2077,8 +2077,6 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Camera Preview (the Anim Camera lane's Cam lock) without Guides is a
     // clean shot: no markers, gizmos, light helpers, bones or IK diamonds, and
     // any held gesture ends. The orbit above still runs (and unlocks it).
-    // The soft lock follows the gestures: acquired on a drag start, released
-    // the same frame an Esc, a modal, focus loss or a Viewer role ends it.
     if (!allowed || camera_preview_clean()) {
         // Camera navigation keeps its own gate (update_viewport_fly /
         // _orbit above): a clean Camera Preview is unlocked by the orbit,
@@ -2107,6 +2105,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
                      ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
     ImGui::SetWindowFontScale(scale / rail_font_dpi_);
     ImGui::SetCursorPos(ImVec2(0, 0));
     ImGui::InvisibleButton("##sandbox-scene-hit", ImGui::GetWindowSize(),
@@ -2191,6 +2190,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // the projection pass below so the marker, the axes and the light helper all
     // read the pose this frame actually produced.
     if (gizmo.active) {
+        if (!gizmo.moved_3px &&
+            std::hypot(io.MousePos.x - gizmo.base_mouse.x, io.MousePos.y - gizmo.base_mouse.y) >=
+                3.0f)
+            gizmo.moved_3px = true;
         const unsigned index = [&] {
             for (unsigned i = 0; i < scene_count; ++i)
                 if (scene.items[i].uid == gizmo.uid)
@@ -2209,6 +2212,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (gizmo.override_active)
                 scene_sandbox_runtime::clear_drag_override();
             gizmo.active = false;
+            gizmo.moved_3px = false;
             gizmo.modal = false;
             gizmo.trackball = false;
             gizmo.override_active = false;
@@ -2263,6 +2267,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 gizmo.override_active = true;
             }
             gizmo.active = false;
+            gizmo.moved_3px = false;
             gizmo.modal = false;
             gizmo.trackball = false;
             if (gizmo.surface_snap)
@@ -2658,6 +2663,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     auto& ring = sandbox.ring;
     const auto rig_poses = editor_scene_rig_snapshot();
     if (ring.active) {
+        if (!ring.moved_3px &&
+            std::hypot(io.MousePos.x - ring.base_mouse.x, io.MousePos.y - ring.base_mouse.y) >=
+                3.0f)
+            ring.moved_3px = true;
         unsigned index = unsigned(scene_sandbox::kMaxItems);
         for (unsigned i = 0; i < scene_count; ++i)
             if (scene.items[i].uid == ring.uid)
@@ -2665,6 +2674,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const auto cancel = [&] {
             scene_sandbox_runtime::clear_bone_drag_override();
             ring.active = false;
+            ring.moved_3px = false;
             ring.override_active = false;
             ring.override_until = -1;
             ring.override_seq = 0;
@@ -2750,11 +2760,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     const auto clear_ik_drag = [&] {
         scene_sandbox_runtime::clear_ik_drag_override();
         ik_drag.active = false;
+        ik_drag.moved_3px = false;
         ik_drag.override_active = false;
         ik_drag.override_until = -1;
         ik_drag.override_seq = 0;
     };
     if (ik_drag.active) {
+        if (!ik_drag.moved_3px &&
+            std::hypot(io.MousePos.x - ik_drag.base_mouse.x, io.MousePos.y - ik_drag.base_mouse.y) >=
+                3.0f)
+            ik_drag.moved_3px = true;
         unsigned index = unsigned(scene_sandbox::kMaxItems);
         for (unsigned i = 0; i < scene_count; ++i)
             if (scene.items[i].uid == ik_drag.uid)
@@ -4095,8 +4110,37 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 view, origin_pos, scale, gizmo_mult, sandbox.gizmo_constant_screen);
             const std::array<Vec3, 3> axes{Vec3{length, 0, 0}, Vec3{0, length, 0},
                                            Vec3{0, 0, length}};
-            const std::array<ImVec4, 3> colours{t::curve_x, t::curve_y,
-                                                t::camera_marker_selected};
+            const std::array<ImVec4, 3> colours{t::curve_x, t::curve_y, t::curve_z};
+            // Combined All gizmo (sandbox.tool == 3, hotkey T): draw 3 subtle projected
+            // rotation rings around the object origin alongside the 3 move/scale axes.
+            if (sandbox.tool == 3) {
+                const double ring_r = length * 0.82;
+                constexpr int kRingSegs = 40;
+                for (int r_axis = 0; r_axis < 3; ++r_axis) {
+                    const int u_ax = (r_axis + 1) % 3;
+                    const int v_ax = (r_axis + 2) % 3;
+                    const ImU32 rcol = t::U32(ImVec4(colours[std::size_t(r_axis)].x,
+                                                     colours[std::size_t(r_axis)].y,
+                                                     colours[std::size_t(r_axis)].z, 0.72f));
+                    ImVec2 prev{};
+                    bool has_prev = false;
+                    for (int k = 0; k <= kRingSegs; ++k) {
+                        const double a = (double(k) / double(kRingSegs)) * 6.283185307179586;
+                        Vec3 pt = origin;
+                        pt[std::size_t(u_ax)] += std::cos(a) * ring_r;
+                        pt[std::size_t(v_ax)] += std::sin(a) * ring_r;
+                        ImVec2 scr{};
+                        if (project_world(view, pt, scr)) {
+                            if (has_prev)
+                                dl->AddLine(prev, scr, rcol, 1.4f * scale);
+                            prev = scr;
+                            has_prev = true;
+                        } else {
+                            has_prev = false;
+                        }
+                    }
+                }
+            }
             const int active_axis = sandbox.gizmo.active && sandbox.gizmo.mode == 0
                                         ? sandbox.gizmo.axis
                                         : (in_scene ? -2 : -1);
@@ -4525,6 +4569,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         sandbox.ik_limb = int(limb);
         sandbox.pose_section = 5;  // Limb IK opens on its own
         ik_drag.active = true;
+        ik_drag.moved_3px = false;
         ik_drag.limb = int(limb);
         ik_drag.axis = ik_hover_axis;
         ik_drag.uid = owner.uid;
@@ -4608,6 +4653,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (rig::ring_drag_begin(ring_shape, ring_hit, io.MousePos.x, io.MousePos.y,
                                      ring.math)) {
                 ring.active = true;
+                ring.moved_3px = false;
+                ring.base_mouse = io.MousePos;
                 ring.ring = ring_hit;
                 ring.uid = owner.uid;
                 ring.key = key;
@@ -4657,8 +4704,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (gizmo.override_active && !same_override)
                 clear_sandbox_override();
             gizmo.active = true;
+            gizmo.moved_3px = false;
             gizmo.modal = false;
-            gizmo.mode = axis_hit >= 0 ? 0 : sandbox.tool;
+            gizmo.mode = axis_hit >= 0 ? 0 : (sandbox.tool == 3 ? 0 : sandbox.tool);
             gizmo.axis = axis_hit;
             gizmo.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
             gizmo.uid = item.uid;
@@ -4698,6 +4746,13 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 sandbox.select_pending_until = now + 1;
                 sandbox.mirror_uid = scene.items[index].uid;
                 d.send(EditorAction::SceneSandboxSelect, index);
+            } else if (ImGui::IsMouseDoubleClicked(0)) {
+                // Kara 12-18: double-clicking a 3D object opens the Scene Inspector drawer.
+                if (studio_layout_active(state)) {
+                    studio_outliner_open_ = true;
+                } else {
+                    open_rail_tab(kRailTabScene, true);
+                }
             } else if (object_gizmo && may_move(index)) {
                 const auto& item = scene.items[index];
                 auto& gizmo = sandbox.gizmo;
@@ -4705,8 +4760,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 if (gizmo.override_active && !same_override)
                     clear_sandbox_override();
                 gizmo.active = true;
+                gizmo.moved_3px = false;
                 gizmo.modal = false;
-                gizmo.mode = sandbox.tool;
+                gizmo.mode = sandbox.tool == 3 ? 0 : sandbox.tool;
                 gizmo.axis = -1;
                 gizmo.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
                 gizmo.uid = item.uid;
@@ -4976,13 +5032,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
         const bool has_selected = sandbox.selected < scene_count;
         const unsigned selected = sandbox.selected;
-        // The Anim dock draws after the viewport and owns Delete and Ctrl+C /
-        // V / D whenever the pointer is over it or it holds a timeline
-        // selection. Claiming key ownership here also prevents the Anim dock
-        // from double-firing Ctrl+C / V / D on the same frame when focused.
+        // The Anim dock and Curves tab own Delete whenever active so pressing
+        // Delete on a curve/speed key never deletes the selected Scene object.
         const bool anim_owns_keys =
             timeline_mode() == 3 &&
             (over_transport || (anim_.sel_kind != 0 && anim_.sel_index >= 0));
+        const bool curves_owns_keys = timeline_mode() == 2;
         const ImGuiID vp_keys_owner = ImHashStr("##scene-vp-keys");
         const auto plain_ctrl = [&](ImGuiKey key) {
             if (!io.KeyCtrl || io.KeyAlt || io.KeyShift || anim_owns_keys)
@@ -5011,9 +5066,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     d.send(EditorAction::SceneSandboxDuplicate, i);
                     break;
                 }
-        } else if (has_selected && may_move(selected) &&
-                   ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !io.KeyCtrl && !io.KeyAlt &&
-                   !io.KeyShift && !anim_owns_keys) {
+        } else if (has_selected && may_move(selected) && !curves_owns_keys && !anim_owns_keys &&
+                   !io.KeyCtrl && !io.KeyAlt && !io.KeyShift &&
+                   ImGui::IsKeyPressed(ImGuiKey_Delete, ImGuiInputFlags_None, vp_keys_owner)) {
+            ImGui::SetKeyOwner(ImGuiKey_Delete, vp_keys_owner, ImGuiInputFlags_LockUntilRelease);
             if (d.send(EditorAction::SceneSandboxDelete, selected)) {
                 clear_sandbox_override();
                 sandbox.selected = ~0u;
@@ -5023,6 +5079,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 sandbox.select_pending_seq = scene.sequence;
                 sandbox.select_pending_until = now + 1;
             }
+        } else if (state.stage && !io.KeyCtrl && !io.KeyAlt && !io.KeyShift &&
+                   ImGui::IsKeyPressed(ImGuiKey_T, false)) {
+            sandbox.tool = 3; // Combined Move + Rotate + Scale ("All") gizmo
         } else if (has_selected && ImGui::IsKeyPressed(ImGuiKey_F) && !io.KeyCtrl && !io.KeyAlt &&
                    !io.KeyShift) {
             const Vec3& w = walked[selected];
@@ -5640,5 +5699,569 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     ImGui::PopStyleVar();
     ImGui::PopFont();
     panel_scale = old_scale;
+}
+
+// Kara Stage floating view tools (#vtools on left, #vnav + coupled #ball on right).
+// Called from OverlayPanel::draw_rail() right AFTER Stage drawers populate
+// rail_drawer_rects_ so strips ride opening/closing drawer edges with zero 1-frame
+// lag and inherit Kara's remapped popup style.
+void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
+    namespace k = rail_kit;
+    namespace t = rail_theme;
+    if (!rail_design_)
+        return;
+    auto& d = *rail_design_;
+    auto& sandbox = d.sandbox;
+    auto& io = ImGui::GetIO();
+    const float s = rail_layout_scale(io.DisplaySize);
+    const bool want_stage_tools =
+        rail_mode_ == 1 && !studio_layout_active(state) && !state.playing &&
+        !rail_picker_mode_ && !anim_whisper_;
+    const float slide_vis =
+        rail_mode_ == 1 ? std::clamp(1.f - d.mode_switch.slide.value, 0.f, 1.f) : 0.f;
+    const float target_a = want_stage_tools ? slide_vis : 0.f;
+    if (reduced_motion_) {
+        d.stage_tools_alpha = target_a;
+    } else {
+        const float dt = std::min(std::max(io.DeltaTime, 0.f), 0.05f);
+        d.stage_tools_alpha += (target_a - d.stage_tools_alpha) * (1.f - std::exp(-dt / 0.07f));
+        if (std::abs(d.stage_tools_alpha - target_a) < 0.004f)
+            d.stage_tools_alpha = target_a;
+    }
+    if (d.stage_tools_alpha <= 0.01f || !want_stage_tools)
+        return;
+
+    // Keep Stage Look-through-camera state synced with editor_anim_camera_lock();
+    // handle plain C here only when Anim dock is closed and no user chord claims C.
+    d.stage_look_cam = editor_anim_camera_lock();
+    if (!anim_view_ && !editor_scene_key_matches('C', 0) && !io.WantTextInput &&
+        !ImGui::IsAnyItemActive() &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+        !io.KeyCtrl && !io.KeyAlt && !io.KeyShift &&
+        ImGui::IsKeyPressed(ImGuiKey_C, false)) {
+        d.stage_look_cam = !d.stage_look_cam;
+        editor_set_anim_camera_lock(d.stage_look_cam);
+        if (d.stage_look_cam && state.camera_count > 0)
+            d.send(EditorAction::SeekShot, lite_shot_time_);
+    }
+
+    const auto scene_ptr = editor_scene_sandbox_snapshot();
+    const unsigned scene_count =
+        scene_ptr ? std::min<unsigned>(scene_ptr->count, unsigned(scene_sandbox::kMaxItems)) : 0u;
+
+    const auto tool_flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                            ImGuiWindowFlags_NoScrollWithMouse;
+    const bool show_vtools = (d.bar_hidden_mask & (1u << 20)) == 0u;
+    const bool show_vnav = (d.bar_hidden_mask & (1u << 21)) == 0u;
+    const bool show_vball = (d.bar_hidden_mask & (1u << 22)) == 0u;
+
+    const float strip_w = std::round(40.f * s);
+    const float strip_h = std::round((16.f + 4.f * 34.f + 3.f * 2.f + 4.f) * s);
+    const float ball_sz = std::round(76.f * s);
+    const float dock_top = rail_bottom_dock_top(state, io.DisplaySize, s);
+    const std::size_t max_edge_n =
+        std::max<std::size_t>(1, std::max(rail_stage_left_.size(), rail_stage_right_.size()));
+    const float max_edge_h =
+        float(max_edge_n) * 65.f * s + float(max_edge_n - 1) * 5.f * s;
+    const float edge_top = std::round((io.DisplaySize.y - max_edge_h) * 0.5f);
+    const float default_y = std::round(
+        std::clamp(edge_top, 100.f * s, std::max(100.f * s, dock_top - strip_h - 22.f * s)));
+
+    // Compute exact same-frame live reach of left/right Stage drawers (only open/closing
+    // drawers expand past the base 65 px pill edge; hovering a closed pill never bumps strips).
+    auto compute_edge_reach = [&](int side, float box_top, float box_bottom,
+                                  float& out_open_edge, float& out_gap) -> float {
+        const auto& vec = (side == 0) ? rail_stage_left_ : rail_stage_right_;
+        float reach = vec.empty() ? 0.f : 65.f * s;
+        out_open_edge = 0.f;
+        for (unsigned tab : vec) {
+            if (tab >= kRailTabs || tab == 5u)
+                continue;
+            if (d.open_spring[tab].value <= 0.001f)
+                continue;
+            const ImVec4 r = rail_drawer_rects_[tab];
+            if (r.z <= r.x + 1.f || r.w <= r.y + 1.f)
+                continue;
+            if (r.y - 8.f * s >= box_bottom || r.w + 8.f * s <= box_top)
+                continue;
+            const float edge_px = (side == 0) ? r.z : (io.DisplaySize.x - r.x);
+            if (edge_px > reach)
+                reach = edge_px;
+            if (edge_px > out_open_edge)
+                out_open_edge = edge_px;
+        }
+        // Kara index.html:1265 — 12 px beside closed pills, smoothly widens to 26 px beside open drawers.
+        const float open_t = std::clamp((reach / s - 65.f) / 160.f, 0.f, 1.f);
+        out_gap = (12.f + 14.f * open_t) * s;
+        return reach;
+    };
+
+    auto draw_grip6 = [&](ImDrawList* wdl, ImVec2 mn, bool hovered, bool held_drag) {
+        const ImU32 gcol = held_drag ? t::U32(t::text_primary)
+                           : hovered ? t::U32(t::text_muted)
+                                     : IM_COL32(93, 93, 99, 255);
+        const float cx = mn.x + strip_w * 0.5f;
+        const float cy = mn.y + 8.f * s;
+        for (int r = 0; r < 2; ++r)
+            for (int c = -1; c <= 1; ++c)
+                wdl->AddCircleFilled(ImVec2(cx + c * 4.f * s, cy + (r ? 2.f : -2.f) * s),
+                                     1.0f * s, gcol, 8);
+    };
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha,
+                        ImGui::GetStyle().Alpha * d.stage_tools_alpha);
+
+    // Left #vtools strip: Move (G), Rotate (R), Scale (S), All (T)
+    if (show_vtools) {
+        float target_y = d.stage_vtools_custom_pos ? d.stage_vtools_pos.y : default_y;
+        target_y = std::clamp(target_y, 12.f * s, std::max(12.f * s, io.DisplaySize.y - strip_h - 12.f * s));
+        float open_l = 0.f, gap_l = 12.f * s;
+        const float left_reach = compute_edge_reach(0, target_y, target_y + strip_h, open_l, gap_l);
+        float target_x = d.stage_vtools_custom_pos ? d.stage_vtools_pos.x : (left_reach + gap_l);
+        if (open_l > 0.f && !d.stage_vtools_dragging)
+            target_x = std::max(target_x, open_l + gap_l);
+        target_x = std::clamp(target_x, 12.f * s, std::max(12.f * s, io.DisplaySize.x - strip_w - 12.f * s));
+
+        if (d.stage_vtools_dragging || !d.stage_vtools_x.initialized) {
+            d.stage_vtools_x.snap(target_x);
+            d.stage_vtools_y.snap(target_y);
+        } else {
+            d.stage_vtools_x.set(target_x, true);
+            d.stage_vtools_y.set(target_y, true);
+            d.stage_vtools_x.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
+            d.stage_vtools_y.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
+        }
+        // Hard same-frame collision push so opening left drawers push #vtools directly (never behind!).
+        float vx = d.stage_vtools_x.value;
+        const float vy = d.stage_vtools_y.value;
+        if (!d.stage_vtools_dragging && open_l > 0.f && vx < open_l + 12.f * s) {
+            vx = std::min(open_l + 12.f * s, io.DisplaySize.x - strip_w - 12.f * s);
+            d.stage_vtools_x.value = vx;
+            d.stage_vtools_x.velocity = 0.f;
+        }
+        const ImVec2 vp(std::round(vx), std::round(vy));
+        ImGui::SetNextWindowPos(vp);
+        ImGui::SetNextWindowSize(ImVec2(strip_w, strip_h));
+        if (ImGui::Begin("##kara-vtools-win", nullptr, tool_flags)) {
+            ImGui::SetWindowFontScale(s / rail_font_dpi_);
+            auto* wdl = ImGui::GetWindowDrawList();
+            const ImVec2 ve(vp.x + strip_w, vp.y + strip_h);
+            wdl->AddRectFilled(vp, ve, t::U32(t::bg_window), 6.f * s);
+            wdl->AddRect(vp, ve,
+                         d.stage_vtools_dragging ? IM_COL32(69, 69, 75, 255)
+                                                 : t::U32(t::border_default),
+                         6.f * s, 0, s);
+
+            ImGui::SetCursorScreenPos(vp);
+            ImGui::InvisibleButton("##kara-vtools-grip", ImVec2(strip_w, 16.f * s));
+            const bool ghov = ImGui::IsItemHovered();
+            if (ghov && ImGui::IsMouseDoubleClicked(0)) {
+                d.stage_vtools_custom_pos = false;
+                d.stage_vtools_dragging = false;
+            } else if (ghov && ImGui::IsMouseClicked(0)) {
+                d.stage_vtools_dragging = true;
+                d.stage_strip_grab = ImVec2(io.MousePos.x - vp.x, io.MousePos.y - vp.y);
+            }
+            if (d.stage_vtools_dragging) {
+                if (ImGui::IsMouseDown(0)) {
+                    d.stage_vtools_custom_pos = true;
+                    d.stage_vtools_pos =
+                        ImVec2(io.MousePos.x - d.stage_strip_grab.x,
+                               io.MousePos.y - d.stage_strip_grab.y);
+                } else {
+                    d.stage_vtools_dragging = false;
+                }
+            }
+            if (ghov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
+                ImGui::OpenPopup("##kara-vtools-ctx");
+            draw_grip6(wdl, vp, ghov, d.stage_vtools_dragging);
+
+            static const char* const kToolTips[4]{
+                "Move (G)", "Rotate (R)", "Scale (S)", "Move, rotate and scale (T)"};
+            for (int i = 0; i < 4; ++i) {
+                const ImVec2 b0(vp.x + 3.f * s, vp.y + (16.f + i * 36.f) * s);
+                const ImVec2 b1(b0.x + 34.f * s, b0.y + 34.f * s);
+                ImGui::SetCursorScreenPos(b0);
+                char bid[32];
+                std::snprintf(bid, sizeof(bid), "##kara-vtool-%d", i);
+                if (ImGui::InvisibleButton(bid, ImVec2(34.f * s, 34.f * s)))
+                    sandbox.tool = i;
+                const bool hov = ImGui::IsItemHovered();
+                if (hov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
+                    ImGui::OpenPopup("##kara-vtools-ctx");
+                const bool on = sandbox.tool == i;
+                if (on)
+                    wdl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
+                else if (hov)
+                    wdl->AddRectFilled(b0, b1, t::U32(t::bg_field_soft), 4.f * s);
+                const ImU32 ic = t::U32(on || hov ? t::text_primary : t::text_muted);
+                const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
+                if (i == 0) {
+                    wdl->AddRect(ImVec2(c.x - 2.f * s, c.y - 2.f * s),
+                                 ImVec2(c.x + 2.f * s, c.y + 2.f * s), ic, 0, 0, 1.3f * s);
+                    wdl->AddLine(ImVec2(c.x, c.y - 7.5f * s), ImVec2(c.x, c.y + 7.5f * s), ic, 1.3f * s);
+                    wdl->AddLine(ImVec2(c.x - 7.5f * s, c.y), ImVec2(c.x + 7.5f * s, c.y), ic, 1.3f * s);
+                } else if (i == 1) {
+                    wdl->AddCircle(c, 6.2f * s, ic, 22, 1.35f * s);
+                    wdl->AddLine(ImVec2(c.x + 4.f * s, c.y - 6.5f * s),
+                                 ImVec2(c.x + 6.5f * s, c.y - 3.5f * s), ic, 1.35f * s);
+                } else if (i == 2) {
+                    wdl->AddRect(ImVec2(c.x - 6.5f * s, c.y - 6.5f * s),
+                                 ImVec2(c.x + 6.5f * s, c.y + 6.5f * s), ic, 0, 0, 1.25f * s);
+                    wdl->AddRect(ImVec2(c.x - 6.5f * s, c.y + 1.5f * s),
+                                 ImVec2(c.x - 1.5f * s, c.y + 6.5f * s), ic, 0, 0, 1.25f * s);
+                    wdl->AddLine(ImVec2(c.x - 1.f * s, c.y + 1.f * s),
+                                 ImVec2(c.x + 4.5f * s, c.y - 4.5f * s), ic, 1.3f * s);
+                } else {
+                    wdl->AddRect(ImVec2(c.x - 2.f * s, c.y - 2.f * s),
+                                 ImVec2(c.x + 2.f * s, c.y + 2.f * s), ic, 0, 0, 1.3f * s);
+                    wdl->AddLine(ImVec2(c.x, c.y - 2.f * s), ImVec2(c.x, c.y - 7.5f * s), ic, 1.3f * s);
+                    wdl->AddLine(ImVec2(c.x + 2.f * s, c.y), ImVec2(c.x + 7.5f * s, c.y), ic, 1.3f * s);
+                    wdl->PathArcTo(c, 6.5f * s, 1.57f, 3.14f, 12);
+                    wdl->PathStroke(ic, 0, 1.35f * s);
+                }
+                if (hov)
+                    k::ShowTooltip(kToolTips[i]);
+            }
+            if (ImGui::BeginPopup("##kara-vtools-ctx")) {
+                if (ImGui::MenuItem("Hide object tools")) {
+                    d.bar_hidden_mask |= (1u << 20);
+                    d.bar_mine_mask = d.bar_hidden_mask;
+                    d.customise_preset = 2;
+                }
+                if (ImGui::MenuItem("Reset position", nullptr, false, d.stage_vtools_custom_pos))
+                    d.stage_vtools_custom_pos = false;
+                ImGui::EndPopup();
+            }
+        }
+        ImGui::End();
+    }
+
+    // Right #vnav strip + coupled #ball (Kara index.html:1364, 1376-1377)
+    float vnav_x = 0.f, vnav_y = default_y;
+    {
+        const float min_y = show_vball ? (92.f * s) : (12.f * s);
+        float target_y = d.stage_vnav_custom_pos ? d.stage_vnav_pos.y : default_y;
+        target_y = std::clamp(target_y, min_y, std::max(min_y, io.DisplaySize.y - strip_h - 12.f * s));
+        const float box_top = show_vball ? (target_y - 84.f * s) : target_y;
+        float open_r = 0.f, gap_r = 12.f * s;
+        const float right_reach = compute_edge_reach(1, box_top, target_y + strip_h, open_r, gap_r);
+        float target_x = d.stage_vnav_custom_pos
+                             ? d.stage_vnav_pos.x
+                             : (io.DisplaySize.x - right_reach - strip_w - gap_r);
+        if (open_r > 0.f && !d.stage_vnav_dragging)
+            target_x = std::min(target_x, io.DisplaySize.x - open_r - strip_w - gap_r);
+        target_x = std::clamp(target_x, 12.f * s, std::max(12.f * s, io.DisplaySize.x - strip_w - 12.f * s));
+
+        if (d.stage_vnav_dragging || !d.stage_vnav_x.initialized) {
+            d.stage_vnav_x.snap(target_x);
+            d.stage_vnav_y.snap(target_y);
+        } else {
+            d.stage_vnav_x.set(target_x, true);
+            d.stage_vnav_y.set(target_y, true);
+            d.stage_vnav_x.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
+            d.stage_vnav_y.step(io.DeltaTime, 20.f, reduced_motion_, true, 0.2f, 1.0f);
+        }
+        vnav_x = d.stage_vnav_x.value;
+        vnav_y = d.stage_vnav_y.value;
+        if (!d.stage_vnav_dragging && open_r > 0.f) {
+            const float limit_x = io.DisplaySize.x - open_r - strip_w - 12.f * s;
+            if (vnav_x > limit_x) {
+                vnav_x = std::max(12.f * s, limit_x);
+                d.stage_vnav_x.value = vnav_x;
+                d.stage_vnav_x.velocity = 0.f;
+            }
+        }
+    }
+
+    if (show_vnav) {
+        const ImVec2 vp(std::round(vnav_x), std::round(vnav_y));
+        ImGui::SetNextWindowPos(vp);
+        ImGui::SetNextWindowSize(ImVec2(strip_w, strip_h));
+        if (ImGui::Begin("##kara-vnav-win", nullptr, tool_flags)) {
+            ImGui::SetWindowFontScale(s / rail_font_dpi_);
+            auto* wdl = ImGui::GetWindowDrawList();
+            const ImVec2 ve(vp.x + strip_w, vp.y + strip_h);
+            wdl->AddRectFilled(vp, ve, t::U32(t::bg_window), 6.f * s);
+            wdl->AddRect(vp, ve,
+                         d.stage_vnav_dragging ? IM_COL32(69, 69, 75, 255)
+                                               : t::U32(t::border_default),
+                         6.f * s, 0, s);
+
+            ImGui::SetCursorScreenPos(vp);
+            ImGui::InvisibleButton("##kara-vnav-grip", ImVec2(strip_w, 16.f * s));
+            const bool ghov = ImGui::IsItemHovered();
+            if (ghov && ImGui::IsMouseDoubleClicked(0)) {
+                d.stage_vnav_custom_pos = false;
+                d.stage_vnav_dragging = false;
+            } else if (ghov && ImGui::IsMouseClicked(0)) {
+                d.stage_vnav_dragging = true;
+                d.stage_strip_grab = ImVec2(io.MousePos.x - vp.x, io.MousePos.y - vp.y);
+            }
+            if (d.stage_vnav_dragging) {
+                if (ImGui::IsMouseDown(0)) {
+                    d.stage_vnav_custom_pos = true;
+                    d.stage_vnav_pos =
+                        ImVec2(io.MousePos.x - d.stage_strip_grab.x,
+                               io.MousePos.y - d.stage_strip_grab.y);
+                } else {
+                    d.stage_vnav_dragging = false;
+                }
+            }
+            if (ghov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
+                ImGui::OpenPopup("##kara-vnav-ctx");
+            draw_grip6(wdl, vp, ghov, d.stage_vnav_dragging);
+
+            static const char* const kNavTips[4]{
+                "Zoom: click or drag up/down", "Pan: drag view", "Look through camera (C)",
+                "Floor grid"};
+            for (int i = 0; i < 4; ++i) {
+                const ImVec2 b0(vp.x + 3.f * s, vp.y + (16.f + i * 36.f) * s);
+                const ImVec2 b1(b0.x + 34.f * s, b0.y + 34.f * s);
+                ImGui::SetCursorScreenPos(b0);
+                char bid[32];
+                std::snprintf(bid, sizeof(bid), "##kara-vnav-%d", i);
+                const bool clicked = ImGui::InvisibleButton(bid, ImVec2(34.f * s, 34.f * s));
+                const bool hov = ImGui::IsItemHovered();
+                if (hov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
+                    ImGui::OpenPopup("##kara-vnav-ctx");
+                if (clicked) {
+                    if (i == 0 && sandbox.selected < scene_count)
+                        d.send(EditorAction::SceneSandboxFocusCamera, sandbox.selected);
+                    else if (i == 2) {
+                        d.stage_look_cam = !d.stage_look_cam;
+                        editor_set_anim_camera_lock(d.stage_look_cam);
+                        if (d.stage_look_cam && state.camera_count > 0)
+                            d.send(EditorAction::SeekShot, lite_shot_time_);
+                    } else if (i == 3) {
+                        d.stage_floor_grid = !d.stage_floor_grid;
+                    }
+                }
+                if ((i == 0 || i == 1) && ImGui::IsItemActivated()) {
+                    d.stage_vnav_zoom_dragging = (i == 0);
+                    d.stage_vnav_pan_dragging = (i == 1);
+                    d.stage_vnav_drag_last = io.MousePos;
+                }
+                if (i == 0 && d.stage_vnav_zoom_dragging) {
+                    if (ImGui::IsMouseDown(0)) {
+                        const float dy = io.MousePos.y - d.stage_vnav_drag_last.y;
+                        d.stage_vnav_drag_last = io.MousePos;
+                        if (std::abs(dy) > 0.5f) {
+                            const double yaw = state.pose[4] * (3.141592653589793 / 180.0);
+                            const double pitch = state.pose[3] * (3.141592653589793 / 180.0);
+                            const double step = -double(dy) * 3.5;
+                            CameraPose next = state.pose;
+                            next[0] += std::cos(pitch) * std::cos(yaw) * step;
+                            next[1] += std::cos(pitch) * std::sin(yaw) * step;
+                            next[2] += -std::sin(pitch) * step;
+                            editor_request_pip_jump(next, 0.0);
+                        }
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+                    } else {
+                        d.stage_vnav_zoom_dragging = false;
+                    }
+                }
+                if (i == 1 && d.stage_vnav_pan_dragging) {
+                    if (ImGui::IsMouseDown(0)) {
+                        const float dx = io.MousePos.x - d.stage_vnav_drag_last.x;
+                        const float dy = io.MousePos.y - d.stage_vnav_drag_last.y;
+                        d.stage_vnav_drag_last = io.MousePos;
+                        if (std::abs(dx) > 0.5f || std::abs(dy) > 0.5f) {
+                            const double yaw = state.pose[4] * (3.141592653589793 / 180.0);
+                            const double cy = std::cos(yaw), sy = std::sin(yaw);
+                            CameraPose next = state.pose;
+                            next[0] += -sy * double(dx) * 1.8;
+                            next[1] += cy * double(dx) * 1.8;
+                            next[2] += double(dy) * 1.8;
+                            editor_request_pip_jump(next, 0.0);
+                        }
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                    } else {
+                        d.stage_vnav_pan_dragging = false;
+                    }
+                }
+                const bool on = (i == 3 && d.stage_floor_grid) ||
+                                (i == 2 && (d.stage_look_cam || state.playing)) ||
+                                (i == 0 && d.stage_vnav_zoom_dragging) ||
+                                (i == 1 && d.stage_vnav_pan_dragging);
+                if (on)
+                    wdl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
+                else if (hov)
+                    wdl->AddRectFilled(b0, b1, t::U32(t::bg_field_soft), 4.f * s);
+                const ImU32 ic = t::U32(on || hov ? t::text_primary : t::text_muted);
+                const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
+                if (i == 0) {
+                    wdl->AddCircle(ImVec2(c.x - 1.5f * s, c.y - 1.5f * s), 5.2f * s, ic, 18, 1.3f * s);
+                    wdl->AddLine(ImVec2(c.x + 2.5f * s, c.y + 2.5f * s),
+                                 ImVec2(c.x + 6.5f * s, c.y + 6.5f * s), ic, 1.4f * s);
+                    wdl->AddLine(ImVec2(c.x - 3.5f * s, c.y - 1.5f * s),
+                                 ImVec2(c.x + 0.5f * s, c.y - 1.5f * s), ic, 1.2f * s);
+                    wdl->AddLine(ImVec2(c.x - 1.5f * s, c.y - 3.5f * s),
+                                 ImVec2(c.x - 1.5f * s, c.y + 0.5f * s), ic, 1.2f * s);
+                } else if (i == 1) {
+                    wdl->AddRect(ImVec2(c.x - 5.f * s, c.y - 3.f * s),
+                                 ImVec2(c.x + 5.f * s, c.y + 5.f * s), ic, 2.f * s, 0, 1.3f * s);
+                    for (int fi = -1; fi <= 1; ++fi)
+                        wdl->AddLine(ImVec2(c.x + fi * 2.5f * s, c.y - 3.f * s),
+                                     ImVec2(c.x + fi * 2.5f * s, c.y - 6.5f * s), ic, 1.25f * s);
+                } else if (i == 2) {
+                    wdl->AddLine(ImVec2(c.x - 6.5f * s, c.y - 4.f * s),
+                                 ImVec2(c.x - 6.5f * s, c.y - 6.5f * s), ic, 1.25f * s);
+                    wdl->AddLine(ImVec2(c.x - 6.5f * s, c.y - 6.5f * s),
+                                 ImVec2(c.x - 4.f * s, c.y - 6.5f * s), ic, 1.25f * s);
+                    wdl->AddLine(ImVec2(c.x + 4.f * s, c.y - 6.5f * s),
+                                 ImVec2(c.x + 6.5f * s, c.y - 6.5f * s), ic, 1.25f * s);
+                    wdl->AddLine(ImVec2(c.x + 6.5f * s, c.y - 6.5f * s),
+                                 ImVec2(c.x + 6.5f * s, c.y - 4.f * s), ic, 1.25f * s);
+                    wdl->AddCircle(c, 2.6f * s, ic, 14, 1.3f * s);
+                } else {
+                    const ImVec2 pts[4]{ImVec2(c.x, c.y - 5.f * s), ImVec2(c.x + 7.5f * s, c.y),
+                                        ImVec2(c.x, c.y + 5.f * s), ImVec2(c.x - 7.5f * s, c.y)};
+                    wdl->AddPolyline(pts, 4, ic, ImDrawFlags_Closed, 1.3f * s);
+                    wdl->AddLine(ImVec2(c.x - 3.75f * s, c.y - 2.5f * s),
+                                 ImVec2(c.x + 3.75f * s, c.y + 2.5f * s), ic, 1.1f * s);
+                    wdl->AddLine(ImVec2(c.x + 3.75f * s, c.y - 2.5f * s),
+                                 ImVec2(c.x - 3.75f * s, c.y + 2.5f * s), ic, 1.1f * s);
+                }
+                if (hov)
+                    k::ShowTooltip(kNavTips[i]);
+            }
+            if (ImGui::BeginPopup("##kara-vnav-ctx")) {
+                if (ImGui::MenuItem("Hide view buttons")) {
+                    d.bar_hidden_mask |= (1u << 21);
+                    d.bar_mine_mask = d.bar_hidden_mask;
+                    d.customise_preset = 2;
+                }
+                if (ImGui::MenuItem("Reset position", nullptr, false, d.stage_vnav_custom_pos))
+                    d.stage_vnav_custom_pos = false;
+                ImGui::EndPopup();
+            }
+        }
+        ImGui::End();
+    }
+
+    // 76 x 76 Floor View Ring (#ball) coupled directly above #vnav (Kara index.html:1376)
+    if (show_vball) {
+        const float bx = std::clamp(vnav_x + strip_w * 0.5f - ball_sz * 0.5f, 8.f * s,
+                                    std::max(8.f * s, io.DisplaySize.x - ball_sz - 8.f * s));
+        const float by = std::clamp(vnav_y - 84.f * s, 8.f * s,
+                                    std::max(8.f * s, io.DisplaySize.y - ball_sz - 8.f * s));
+        const ImVec2 b0(std::round(bx), std::round(by));
+        const ImVec2 bc(b0.x + ball_sz * 0.5f, b0.y + (ball_sz * 0.5f - 5.5f * s));
+        ImGui::SetNextWindowPos(b0);
+        ImGui::SetNextWindowSize(ImVec2(ball_sz, ball_sz));
+        if (ImGui::Begin("##kara-vball-win", nullptr, tool_flags)) {
+            ImGui::SetWindowFontScale(s / rail_font_dpi_);
+            auto* wdl = ImGui::GetWindowDrawList();
+            ImGui::SetCursorScreenPos(b0);
+            ImGui::InvisibleButton("##kara-view-ring", ImVec2(ball_sz, ball_sz));
+            const bool bhov = ImGui::IsItemHovered();
+            if (bhov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
+                ImGui::OpenPopup("##kara-vball-ctx");
+            if (ImGui::IsItemActivated()) {
+                d.stage_ball_dragging = true;
+                d.stage_ball_moved = false;
+                d.stage_ball_start = io.MousePos;
+            }
+            if (d.stage_ball_dragging) {
+                if (ImGui::IsMouseDown(0)) {
+                    const float dx = io.MousePos.x - d.stage_ball_start.x;
+                    const float dy = io.MousePos.y - d.stage_ball_start.y;
+                    if (std::hypot(dx, dy) > 2.5f) {
+                        d.stage_ball_moved = true;
+                        d.stage_ball_start = io.MousePos;
+                        CameraPose next = state.pose;
+                        next[4] = std::fmod(next[4] - double(dx) * 0.55 + 540.0, 360.0) - 180.0;
+                        next[3] = std::clamp(next[3] + double(dy) * 0.45, -85.0, 85.0);
+                        editor_request_pip_jump(next, 0.0);
+                    }
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                } else {
+                    if (!d.stage_ball_moved && bhov) {
+                        static constexpr double kSnapAngles[6][2]{
+                            {0.0, 90.0}, {0.0, -90.0}, {0.0, 0.0},
+                            {0.0, 180.0}, {85.0, 0.0}, {-85.0, 0.0}};
+                        d.stage_ball_hover_face = (d.stage_ball_hover_face + 1) % 6;
+                        CameraPose next = state.pose;
+                        next[3] = kSnapAngles[d.stage_ball_hover_face][0];
+                        next[4] = kSnapAngles[d.stage_ball_hover_face][1];
+                        editor_request_pip_jump(next, 0.0);
+                    }
+                    d.stage_ball_dragging = false;
+                }
+            }
+            const float bg_alpha = bhov || d.stage_ball_dragging ? 0.85f : 0.50f;
+            wdl->AddCircleFilled(bc, 29.f * s, IM_COL32(7, 8, 9, int(bg_alpha * 255.f)), 32);
+
+            const double yaw = state.pose[4] * (3.141592653589793 / 180.0);
+            const double pitch = state.pose[3] * (3.141592653589793 / 180.0);
+            const double cp = std::cos(pitch), sp = std::sin(pitch);
+            const double cy = std::cos(yaw), sy = std::sin(yaw);
+            const double fwd[3]{cp * cy, cp * sy, -sp};
+            const double right_v[3]{sy, -cy, 0.0};
+            const double up_v[3]{sp * cy, sp * sy, cp};
+            auto proj_ball = [&](const double a[3], float radius) {
+                const double rx = a[0] * right_v[0] + a[1] * right_v[1] + a[2] * right_v[2];
+                const double uy = a[0] * up_v[0] + a[1] * up_v[1] + a[2] * up_v[2];
+                return ImVec2(bc.x + float(rx) * radius * s, bc.y - float(uy) * radius * s);
+            };
+            constexpr int kBallSegs = 48;
+            for (int i = 0; i < kBallSegs; ++i) {
+                const double a0 = double(i) / double(kBallSegs) * 6.283185307179586;
+                const double a1 = double(i + 1) / double(kBallSegs) * 6.283185307179586;
+                const double am = 0.5 * (a0 + a1);
+                const double p0[3]{std::sin(a0), -std::cos(a0), 0.0};
+                const double p1[3]{std::sin(a1), -std::cos(a1), 0.0};
+                const double pm[3]{std::sin(am), -std::cos(am), 0.0};
+                const double z = -(pm[0] * fwd[0] + pm[1] * fwd[1]);
+                const bool front = -pm[1] > 0.7;
+                const float alpha = front ? (z > 0 ? 0.95f : 0.60f) : (z > 0 ? 0.38f : 0.20f);
+                wdl->AddLine(proj_ball(p0, 23.f), proj_ball(p1, 23.f),
+                             IM_COL32(255, 255, 255, int(alpha * 255.f)),
+                             (front ? 1.5f : 1.0f) * s);
+            }
+            static const double kAxes[3][3]{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+            const ImVec4 kAxCols[3]{t::curve_x, t::curve_y, t::curve_z};
+            for (int i = 0; i < 3; ++i) {
+                const float len = i == 2 ? 20.f : 22.f;
+                wdl->AddLine(bc, proj_ball(kAxes[i], len), t::U32(kAxCols[i]), 1.3f * s);
+            }
+            static const char* const kFaceNames[6]{"Right", "Left", "Back", "Front", "Top", "Bottom"};
+            double best_dot = -2.0;
+            int best_face = 3;
+            for (int i = 0; i < 3; ++i) {
+                for (int sg = 0; sg < 2; ++sg) {
+                    const double sign = sg == 0 ? 1.0 : -1.0;
+                    const double ddot = -sign * fwd[i];
+                    if (ddot > best_dot) {
+                        best_dot = ddot;
+                        best_face = i * 2 + sg;
+                    }
+                }
+            }
+            const char* face_lbl = kFaceNames[best_face];
+            const float fw = k::TextWidth(face_lbl, k::Role::Small);
+            k::PaintText(wdl, k::Role::Small, face_lbl,
+                         ImVec2(bc.x - fw * 0.5f * s, b0.y + 62.f * s), 12.f,
+                         t::U32(bhov ? t::text_primary : t::text_muted));
+            if (bhov)
+                k::ShowTooltip("Drag to orbit \xC2\xB7 Click to cycle views \xC2\xB7 Right-click to hide.");
+            if (ImGui::BeginPopup("##kara-vball-ctx")) {
+                if (ImGui::MenuItem("Hide view ring")) {
+                    d.bar_hidden_mask |= (1u << 22);
+                    d.bar_mine_mask = d.bar_hidden_mask;
+                    d.customise_preset = 2;
+                }
+                ImGui::EndPopup();
+            }
+        }
+        ImGui::End();
+    }
+    ImGui::PopStyleVar(2);
+}
+bool OverlayPanel::stage_floor_grid() const noexcept {
+    return !rail_design_ || rail_design_->stage_floor_grid;
 }
 } // namespace dolly

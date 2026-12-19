@@ -41,10 +41,9 @@ using Popup = SandboxUiState::ClipPopup;
 
 namespace {
 
-// Design px (Kara 1920 x 1080 frame).
-// The compact popup (3D Preview off); the preview column adds kPreviewGrow.
-constexpr float kDefaultWidth = 588, kDefaultHeight = 568;
-constexpr float kMinWidth = 520, kMinHeight = 480;
+// Design px (Kara 1920 x 1080 frame): fixed 3-column 900 x 580 with always-visible 3D preview.
+constexpr float kDefaultWidth = 900, kDefaultHeight = 580;
+constexpr float kMinWidth = 900, kMinHeight = 580;
 constexpr float kPad = 20, kGap = 16, kTitle = 46;
 constexpr float kLeftWidth = 172;
 constexpr float kPreviewWidth = 252;
@@ -181,10 +180,10 @@ bool facet_row(const char* id, const char* label, int count, bool known, bool se
     const bool hovered = ImGui::IsItemHovered();
     auto* dl = ImGui::GetWindowDrawList();
     if (selected) {
-        dl->AddRectFilled(r.Min, r.Max, t::U32(t::button_default), 4 * s);
+        dl->AddRectFilled(r.Min, r.Max, t::U32(t::list_selected), 4 * s);
         dl->AddRectFilled(ImVec2(r.Min.x, r.Min.y + 5 * s),
                           ImVec2(r.Min.x + std::round(2 * s), r.Max.y - 5 * s),
-                          t::U32(t::accent_hover), 1 * s);
+                          t::U32(t::text_primary), 1 * s);
     } else if (hovered) {
         dl->AddRectFilled(r.Min, r.Max, t::U32(t::Mix(t::bg_surface, t::button_hover, .55f)),
                           4 * s);
@@ -237,18 +236,18 @@ int list_row(const ImRect& rect, const sr::ClipRow& row, bool selected, bool app
     ImGui::PopID();
     auto* dl = ImGui::GetWindowDrawList();
     if (selected) {
-        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::button_default), 4 * s);
+        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::list_selected), 4 * s);
         dl->AddRect(ImVec2(rect.Min.x + .5f, rect.Min.y + .5f),
-                    ImVec2(rect.Max.x - .5f, rect.Max.y - .5f), t::U32(t::accent_default),
+                    ImVec2(rect.Max.x - .5f, rect.Max.y - .5f), t::U32(t::border_chip),
                     4 * s, 0, 1.0f);
     } else if (hovered) {
-        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::Mix(t::bg_field, t::button_hover, .55f)),
+        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::list_hover),
                           4 * s);
     }
     if (applied)
         dl->AddRectFilled(ImVec2(rect.Min.x + std::round(3 * s), rect.Min.y + 7 * s),
                           ImVec2(rect.Min.x + std::round(5 * s), rect.Max.y - 7 * s),
-                          t::U32(t::accent_hover), 1 * s);
+                          t::U32(t::key_gold), 1 * s);
     if (favorite || star_hover || hovered)
         clip_ui::star(dl, star_centre, 5.5f * s,
                       t::U32(favorite     ? t::camera_marker_selected
@@ -486,6 +485,9 @@ bool OverlayPanel::studio_swap_open() const noexcept {
 }
 
 void OverlayPanel::escape_rail_drawers() noexcept {
+    // Escape cancels an active rail button drag first, restoring original order.
+    if (cancel_rail_drag())
+        return;
     // Escape first cancels a Curves key, handle, scrub or transport bar drag;
     // the drawers stay open for that press.
     if (timeline_ruler_scrubbing_ || timeline_bar_drag_ != 0) {
@@ -642,11 +644,11 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     // Geometry: placed beside the character on first draw, then the user's;
     // always inside the display.
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
-    // The layout this frame: a 3D Preview click lands on the next frame.
-    const bool preview = popup.preview_open;
-    const float grow = preview ? kPreviewGrow : 0.0f;
+    // Kara clips-window.js: 3D preview column is always visible in the floating 900x580 popup.
+    popup.preview_open = true;
+    const bool preview = true;
     if (!popup.placed || popup.placed_scale != sc) {
-        popup.w = std::round(std::min((kDefaultWidth + grow) * sc, display_w - 32 * sc));
+        popup.w = std::round(std::min(kDefaultWidth * sc, display_w - 32 * sc));
         popup.preview_shift = 0;
         popup.h = std::round(std::min(kDefaultHeight * sc, display_h - 32 * sc));
         // Opposite the character when it is on screen: its pelvis projected
@@ -676,7 +678,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         popup.placed = true;
         popup.placed_scale = sc;
     }
-    const float min_w = std::min((kMinWidth + grow) * sc, display_w), min_h = std::min(kMinHeight * sc, display_h);
+    const float min_w = std::min(kMinWidth * sc, display_w), min_h = std::min(kMinHeight * sc, display_h);
     popup.w = std::round(std::clamp(popup.w, min_w, std::max(min_w, display_w)));
     popup.h = std::round(std::clamp(popup.h, min_h, std::max(min_h, display_h)));
     popup.x = std::round(std::clamp(popup.x, 0.f, std::max(0.f, display_w - popup.w)));
@@ -746,16 +748,13 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     popup.close_rect = rect4(close);
     bool close_now = false;
     {
-        // Kara's (i) left of the close button: the popup's keys and gestures;
-        // the 3D Preview toggle left of it.
+        // Kara's (i) left of the close button (3D Preview is always visible; no blue toggle chip).
         const float info_size = k::kInfoButtonSize * sc;
         const ImVec2 info_at(std::round(close.Min.x - 8 * sc - info_size),
                              std::round((close.Min.y + close.Max.y - info_size) * .5f));
-        const ImRect toggle(ImVec2(std::round(info_at.x - (8 + kToggleWidth) * sc), close.Min.y),
-                            ImVec2(std::round(info_at.x - 8 * sc), close.Max.y));
-        popup.preview_rect = rect4(toggle);
+        popup.preview_rect = ImVec4();
         ImGui::SetCursorScreenPos(title.Min);
-        ImGui::InvisibleButton("##clip-popup-title", ImVec2(toggle.Min.x - title.Min.x - 4 * sc,
+        ImGui::InvisibleButton("##clip-popup-title", ImVec2(info_at.x - title.Min.x - 8 * sc,
                                                             title.GetHeight()));
         if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 0.0f)) {
             popup.gesture = 1;
@@ -777,55 +776,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         dl->AddLine(ImVec2(c.x - arm, c.y + arm), ImVec2(c.x + arm, c.y - arm), ink, 1.5f * sc);
         if (close_hover)
             k::ShowTooltip("Close (Esc)");
-        // 3D Preview: Dolly Blue while on, a quiet field while off. It widens
-        // the popup by the preview column (kept on screen) and narrows it
-        // back by the same amount.
-        {
-            ImGui::SetCursorScreenPos(toggle.Min);
-            const bool pressed = ImGui::InvisibleButton("##clip-popup-preview", toggle.GetSize());
-            const bool hot = ImGui::IsItemHovered();
-            ImVec4 fill = hot ? t::button_hover : t::bg_field, edge = t::border_default,
-                   ink = hot ? t::text_primary : t::text_muted;
-            if (preview) {
-                fill = t::Mix(t::bg_field, t::accent_default, hot ? .34f : .24f);
-                edge = t::accent_default;
-                ink = t::text_primary;
-            }
-            dl->AddRectFilled(toggle.Min, toggle.Max, t::U32(fill), 4 * sc);
-            dl->AddRect(ImVec2(toggle.Min.x + .5f, toggle.Min.y + .5f),
-                        ImVec2(toggle.Max.x - .5f, toggle.Max.y - .5f), t::U32(edge), 4 * sc, 0,
-                        sc);
-            const ImVec2 dot(std::round(toggle.Min.x + 13 * sc), (toggle.Min.y + toggle.Max.y) * .5f);
-            if (preview)
-                dl->AddCircleFilled(dot, 3.0f * sc, t::U32(t::accent_hover), 12);
-            else
-                dl->AddCircle(dot, 3.0f * sc, t::U32(t::text_dim), 12, 1.2f * sc);
-            k::PaintText(dl, k::Role::Body, "3D Preview",
-                         ImVec2(std::round(toggle.Min.x + 23 * sc), toggle.Min.y + 5 * sc), 18,
-                         t::U32(ink));
-            if (hot)
-                k::ShowTooltip(preview ? "3D Preview on: the stick figure plays the focused clip. "
-                                         "Click to hide it and keep the viewport open."
-                                       : "Show a 3D stick-figure preview of the focused clip "
-                                         "beside the list.");
-            if (pressed) {
-                popup.preview_open = !preview;
-                if (popup.preview_open) {
-                    const float wide =
-                        std::min(display_w, std::round(popup.w + kPreviewGrow * sc));
-                    const float x = std::round(
-                        std::clamp(popup.x, 0.f, std::max(0.f, display_w - wide)));
-                    popup.preview_shift = popup.x - x;
-                    popup.x = x;
-                    popup.w = wide;
-                } else {
-                    popup.w = std::round(popup.w - kPreviewGrow * sc);
-                    popup.x = std::round(popup.x + popup.preview_shift);
-                    popup.preview_shift = 0;
-                }
-                popup.gesture = 0;
-            }
-        }
         ImGui::SetCursorScreenPos(info_at);
         ImGui::InvisibleButton("##clip-popup-info", ImVec2(info_size, info_size));
         const bool info_hover = ImGui::IsItemHovered();
@@ -843,7 +793,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                      t::U32(t::text_primary));
         float x = title.Min.x + (kPad + k::TextWidth("Browse clips", k::Role::Title) + 10) * sc;
         std::string who = std::string("\xC2\xB7  ") + (item.name[0] ? item.name : "Character");
-        who = clip_ui::fit(who, std::max(0.0f, (toggle.Min.x - x) / sc - 12), k::Role::Body);
+        who = clip_ui::fit(who, std::max(0.0f, (info_at.x - x) / sc - 12), k::Role::Body);
         k::PaintText(dl, k::Role::Body, who.c_str(), ImVec2(std::round(x), ty), 18,
                      t::U32(t::text_muted));
         dl->AddRectFilled(ImVec2(win.Min.x + 1, title.Max.y), ImVec2(win.Max.x - 1, title.Max.y + 1),
@@ -1755,8 +1705,8 @@ void OverlayPanel::draw_studio_clip_browser(const EditorSnapshot& s, ImVec2 orig
         ImVec4 edge = t::border_default;
         ImVec4 ink = hot ? t::text_primary : t::text_muted;
         if (popup.preview_open) {
-            fill = t::Mix(t::bg_field, t::accent_default, hot ? .34f : .24f);
-            edge = t::accent_default;
+            fill = hot ? t::button_hover : t::button_default;
+            edge = t::border_chip;
             ink = t::text_primary;
         }
         dl->AddRectFilled(toggle.Min, toggle.Max, t::U32(fill), 4 * sc);

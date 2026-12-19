@@ -10,6 +10,7 @@ namespace fonts = rail_fonts;
 struct Greyed {
     bool on;
     explicit Greyed(bool dim);
+    Greyed(bool disabled, bool dim_visual);
     ~Greyed();
     Greyed(const Greyed&) = delete;
     Greyed& operator=(const Greyed&) = delete;
@@ -42,6 +43,7 @@ struct SliderOpts {
     bool hasReset = false; // right-click resets to `reset`
     float reset = 0.0f;
     bool disabled = false;         // the slider's own disabled look (50 %)
+    bool hideFill = false;         // omit blue track fill (e.g., Wind Direction compass slider)
     const char* typeFmt = nullptr; // format of the typed entry (default: the value format)
     bool unclamped_entry = false;  // Snap can author offsets beyond the fine slider range.
     bool hasHardLimits = false;    // Wider click-to-type / readout overshoot bounds [hardMin, hardMax]

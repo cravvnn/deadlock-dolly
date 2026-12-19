@@ -820,8 +820,8 @@ class IdlePresetTests(unittest.TestCase):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigPreset) == 172", header)
         drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
-        self.assertIn("Posed##sandbox-rig-posed", drawer)
-        self.assertIn("Bind##sandbox-rig-bind", drawer)
+        self.assertIn('k::Segmented("##rig-base-seg"', drawer)
+        self.assertIn('kBaseLabels[2]{"Idle", "Bind"}', drawer)
         self.assertIn("Open Rig##sandbox-open-rig", drawer)
         self.assertIn("EditorAction::SceneSandboxRigPreset", drawer)
 
@@ -2173,8 +2173,8 @@ class PosedBindAndRootTests(unittest.TestCase):
         self.assertIn("kPosed = Preset::Idle", header)
         drawers = (ROOT / "native/src/dolly_rail_drawers.cpp").read_text(encoding="utf-8")
         self.assertIn('"Root##rig-quick-root"', drawers)
-        self.assertIn('"Bind##sandbox-rig-bind"', drawers)
-        self.assertNotIn("Idle##sandbox-rig", drawers)
+        self.assertIn('k::Segmented("##rig-base-seg"', drawers)
+        self.assertIn('int(rig::Preset::Bind) : int(rig::kPosed)', drawers)
         runtime = (ROOT / "native/src/dolly_scene_sandbox_runtime_win.cpp").read_text(
             encoding="utf-8")
         self.assertIn("clipped && clip->playing && clip->drives_legs;", runtime)

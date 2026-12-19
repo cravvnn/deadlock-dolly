@@ -29,7 +29,7 @@ constexpr int kMaxSceneEntities = 32;
 constexpr int kDefaultMaxSceneEntities = 24;
 constexpr float kDefaultSceneRadius = 2800.0f;
 constexpr float kMaxSceneRadius = 8000.0f;
-constexpr int kMaxSamples = 300;
+constexpr int kMaxSamples = 9000;
 constexpr int kDefaultMaxSamples = 180;
 
 enum class HeroFilter : int {
