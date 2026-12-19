@@ -363,7 +363,8 @@ static void anim_dock_regressions(const char* output) {
         require(find("##lite-timeline")->Size.y > 300.0f * s,
                 "Anim dock: the dock did not grow");
         guards_dock("560 px");
-        panel.set_anim_dock_height(310.0f);
+        // Kara's dock for these five 36 px rows: 79 + 5 * 36 + 20 + 20 + 14.
+        panel.set_anim_dock_height(313.0f);
         settle(3);
         dock = find("##lite-timeline");
 
@@ -409,11 +410,11 @@ static void anim_dock_regressions(const char* output) {
                 "Anim dock: ruler and lanes out of place");
         const float x0 = ruler.x, x1 = ruler.z;
         auto x_at = [&](double time) {
-            const float pad = 14.0f * s;
+            const float pad = 20.0f * s;  // Kara sidePad(140) = 20
             return (x0 + pad) + float(time / 4.0) * ((x1 - x0) - 2.0f * pad);
         };
         // Lane centres in design px: with 0 markers the marker strip collapses
-        // to 0 px (ruler at 57, lanes at 79).
+        // to 0 px (ruler at 58, lanes at 79).
         auto y_at = [&](float design) { return dock->Pos.y + design * s; };
         capture("anim_dock_ui_warp");
 
@@ -1271,7 +1272,7 @@ static void anim_dock_regressions(const char* output) {
                         "Anim dock: the right-edge #side lane-height slider is missing or out of place");
             }
             auto x_v = [&](double time) {
-                const float pad = 14.0f * s;
+                const float pad = 20.0f * s;  // Kara sidePad(140) = 20
                 return (ruler_v.x + pad) +
                        float((time - panel.anim_view_start()) /
                              (panel.anim_view_end() - panel.anim_view_start())) *
@@ -1482,6 +1483,11 @@ static void anim_dock_regressions(const char* output) {
         for (auto* w : ctx->Windows)
             if (w->Active && std::strstr(w->Name, "##Popup"))
                 add_pop = w;
+        if (add_pop && output && config.size.x == 1920) {
+            // The proof: Kara's .pop Add menu, faded in, above the button.
+            settle(12);
+            capture("anim_add_menu_warp");
+        }
         if (add_pop) {
             ctx->NavNextActivateId = add_pop->GetID("Animation clip");
             frame();
@@ -1609,7 +1615,7 @@ static void anim_dock_regressions(const char* output) {
             {
                 const double saved_time = sr::anim_clock_stub.time;
                 const ImVec4 ruler_now = panel.anim_rect(9);
-                const float pad = 14.0f * s;
+                const float pad = 20.0f * s;  // Kara sidePad(140) = 20
                 auto xr = [&](double time) {
                     return (ruler_now.x + pad) +
                            float(time / 4.0) * ((ruler_now.z - ruler_now.x) - 2.0f * pad);
@@ -1772,7 +1778,7 @@ static void anim_dock_regressions(const char* output) {
                 // then narrows the track): place times on the current ruler.
                 const ImVec4 track = panel.anim_rect(9);
                 auto cut_x = [&](double time) {
-                    const float pad = 14.0f * s;
+                    const float pad = 20.0f * s;  // Kara sidePad(140) = 20
                     return (track.x + pad) +
                            float(time / 4.0) * ((track.z - track.x) - 2.0f * pad);
                 };
@@ -2968,7 +2974,7 @@ static void anim_dock_regressions(const char* output) {
             const ImVec4 ruler_now = panel.anim_rect(9);
             // The ruler as laid out now (the open drawer can add the lane scrollbar).
             auto xr = [&](double time) {
-                const float pad = 14.0f * s;
+                const float pad = 20.0f * s;  // Kara sidePad(140) = 20
                 return (ruler_now.x + pad) +
                        float(time / 4.0) * ((ruler_now.z - ruler_now.x) - 2.0f * pad);
             };
@@ -3249,9 +3255,9 @@ static void anim_dock_regressions(const char* output) {
             const double vs = panel.anim_view_start(), ve = panel.anim_view_end();
             require(!empty(bare_ruler) && ve > vs, "Anim dock: an empty timeline has no ruler");
             const double target = vs + (ve - vs) * 0.6;
-            const float tx = (bare_ruler.x + 14.0f * s) +
+            const float tx = (bare_ruler.x + 20.0f * s) +
                              float((target - vs) / (ve - vs)) *
-                                 ((bare_ruler.z - bare_ruler.x) - 28.0f * s);
+                                 ((bare_ruler.z - bare_ruler.x) - 40.0f * s);
             observed_actions.clear();
             const auto bare_sets = sr::anim_scrub_sets;
             move(ImVec2(tx, (bare_ruler.y + bare_ruler.w) * .5f));
@@ -3322,7 +3328,7 @@ static void anim_dock_regressions(const char* output) {
             const ImVec4 r_now = panel.anim_rect(9);
             const double vs = panel.anim_view_start(), ve = panel.anim_view_end();
             auto xr_sync = [&](double t) {
-                const float pad = 14.0f * s;
+                const float pad = 20.0f * s;  // Kara sidePad(140) = 20
                 return (r_now.x + pad) +
                        float((t - vs) / std::max(1e-6, ve - vs)) *
                            ((r_now.z - r_now.x) - 2.0f * pad);
