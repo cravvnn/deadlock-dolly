@@ -3,8 +3,44 @@
 - **Relay Rules:** Read `docs/collab/UI_RELAY.md` before editing.
 - **TURN:** `ANDREW`
 - **Last Handoff Commit:** `fe5927ef` (Kara → Andrew, 2026-12-18: prototype + desktop prompt padding). Base is still `fd62bdfb` (`0.8.24-beta`). `origin/main` (`0.8.36-beta`, 92 commits ahead) is **not** merged here.
-- **Needs Native DLL Rebuild:** `no` for this commit (no native files changed). Building the prototype into the overlay will need one.
+- **Needs Native DLL Rebuild:** `no` for Kara's commits (no native files changed). The fixes in "Kara's check of 0.9.0-beta" below will need one.
 - **Active Surfaces:** In-game Stage / Replay overlay (C++), the desktop prompt dialogs (`dolly/ui/question_dialog.py`, `dolly/ui/text_dialog.py`), and the new prototype `docs/collab/prototype/`.
+
+---
+
+## Kara's check of 0.9.0-beta (2026-12-19): fix these first
+
+Checked against `docs/collab/prototype/`, using Kara's in-game screenshots (not committed) and the `origin/main` code. Thank you, most of the prototype made it in.
+
+**Keep (Kara agrees)**
+- Ticked checkboxes grey (`#29292D`, `#5D5D5D` rim, white tick).
+- **Customise** as a button in the top bar (easier to find than the prototype's right-click), and its panel: Full / Minimal / Mine, Reset, an eye per part.
+- The grab handle on the bar.
+- Hero portraits and fold chevrons on hero rows in Anim.
+- The empty-timeline hint ("Place a character or a prop in the Scene drawer to animate it.").
+- The Asset browser drawer.
+- Lift to Stage now up to 300 s, and Delete only removes a Scene object when the 3D view owns the keys: both fixed, thanks.
+
+**Fix**
+1. **Everything draws about 12 % too small.** `rail_layout_scale()` (`native/src/dolly_rail_panel.cpp`) is `min(width / 1920, height / 1080)`: on a 16:10 screen at 150 % Windows scale that gives 1.33, not 1.5. Text measured about 14 % smaller than the prototype, controls about 12 %. Please follow the display scale (DPI) so it matches the prototype at the same Windows scale.
+2. **Anim rows are too short:** `kClipLane 28`, `kKeyLane / kCameraLane / kFxLane 24` (`dolly_anim_panel.cpp`). The prototype's rows are about 36. The lane-height slider is also missing in Stage Anim.
+3. **Row names are in VALVE Oracle.** Anim lane names use `Role::Label`, which `dolly_rail_kit.cpp` draws in Oracle. Oracle is for section titles only. Row names should be Inter, not bold.
+4. **Stage tabs** show only `Anim | Curves` (the `stage_ui_` branch in `dolly_rail_transport.cpp`). Keep `Replay | Curves | Anim` in both modes, as in the prototype.
+5. **Outliner** (with its count) is missing from the top bar. Keep it next to Customise.
+6. A floating **"All"** label in the middle of the Anim toolbar: remove it.
+7. The **loop** button uses a single round arrow, which reads as reset. Use the prototype's loop arrows.
+8. Remove the **"+ FX"** pill from the Stage FX row. Add ▾ → Stage effect already does it, and no other row has its own add button.
+9. Remove the **"Cam A ▾"** dropdown on the camera row: there is only one camera.
+10. **Clip names** are faint grey on purple (hard to read). Use the prototype's clip text colour.
+11. **Locks:** some rows show a filled grey lock box, others an outline lock. Use one look, the prototype's outline lock.
+12. **"Paradox ..."** is cut with a space before the dots. Use "Paradox…".
+13. The **playhead** runs down through the zoom bar and crosses the empty-timeline hint. The zoom bar has no key marks or playhead tick. Both should match the prototype.
+14. In drawers, body text ("Placement options", its summary, "Surface", "Snap grid (16 units)", card names) is about 4–5 % smaller than the title and tabs compared with the prototype.
+
+**Please explain (Kara will decide)**
+- **"Free / Cam"** on the camera row (view through the camera or free) is useful, but it reads like a label there. Could it live with the Stage view tools?
+- The **clip tool** icons and the **right-hand icon group** differ from the prototype: no hand tool, and an extra waveform ▾. What does each do?
+- The **info** button is a filled circle. The prototype's is an outline circle.
 
 ---
 
