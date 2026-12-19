@@ -1,3 +1,13 @@
+### Deadlock Dolly v0.9.0
+
+**0.9.0**
+
+- **Redesigned In-Game Overlay for Replay & Stage with Hero-Portrait Player Picker & Customisable Timeline.** *Before:* the legacy in-game rail and timeline bars used static layouts, raw ImGui popups and jumping tooltips, and an empty avatar placeholder on the Replay player selector. *After:* the in-game overlay delivers a complete Replay and Stage redesign with spring-driven drawers and timeline transitions, `Customise` bar toggles, a styled Replay player picker loading 20x20 hero head portraits directly from Deadlock's VPK alongside player names, hero names, and K/D, and statically anchored hover tooltips that never jump or flash across the bottom Anim timeline.
+
+- **Fast Replay-Only Pipeline & Seamless Live-Stream F9 (`Heroes UI`) Playback.** *Before:* entering `F9` dropped the Fast Replay stream and reloaded the raw `.dem`, returning required reloading back, and typing `demo_resume` in console inside `F9` stalled after roughly one second while `DollyReplayServer` remained paused; `Camera -> Fly` also kept a legacy Console-mode `Updates/s` dropdown. *After:* Replay mode runs exclusively on the live Fast Replay stream (removing the classic demo fallback and `Updates/s` control while raising the internal watchdog to 120 Hz); `F9` stays directly on the live stream with Valve's bottom scrubber hidden and all 12 top hero portraits interactive, keeps `P` play/pause and `,`/`.` seeking live inside `F9` without touching the game HUD, and auto-syncs Deadlock console `demo_resume` / `demo_pause` with `DollyReplayServer`.
+
+- **Smooth Single-Frame Timeline Zoom, Preview Bar Sync & Curve Precision.** *Before:* scrolling or holding `Alt + Scroll` on the Replay timeline evaluated the updated start tick against the previous frame's span while preview-bar drags lagged a frame behind, making ruler timestamps, tick lines, and camera chips flash and jump left and right. *After:* timeline zoom, pan, and preview-bar drags update the active span synchronously (with `Alt` key ownership claimed during wheel zoom) before painting the ruler, camera chips, kills, and playhead so zooming stays locked smoothly to the cursor with zero flash or jitter.
+
 ### Deadlock Dolly v0.8.36-beta
 
 **0.8.36-beta**
