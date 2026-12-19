@@ -5781,6 +5781,14 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
     // window's bottom (pill_bottom = H - 8).
     const float default_y = std::round(
         std::clamp(edge_top, 100.f * s, std::max(100.f * s, pill_bottom - strip_h)));
+    // place3's bar clamp (barTop - h - 22) whenever a strip's x-span reaches over
+    // the bar, e.g. pushed beside an open Stage drawer: a strip never covers the
+    // (faded) bar or its tab row.
+    auto clear_of_bar = [&](float x, float y, float bottom_extra, float min_y) {
+        if (x + strip_w <= bar_side || x >= io.DisplaySize.x - bar_side)
+            return y;
+        return std::min(y, std::max(min_y, std::round(dock_top - strip_h - bottom_extra - 22.f * s)));
+    };
 
     // Compute exact same-frame live reach of left/right Stage drawers (only open/closing
     // drawers expand past the base 65 px pill edge; hovering a closed pill never bumps strips).
@@ -5866,6 +5874,8 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
         if (open_l > 0.f && !d.stage_vtools_dragging)
             target_x = std::max(target_x, open_l + gap_l);
         target_x = std::clamp(target_x, 12.f * s, std::max(12.f * s, io.DisplaySize.x - strip_w - 12.f * s));
+        if (!d.stage_vtools_custom_pos)
+            target_y = clear_of_bar(target_x, target_y, 0.f, 12.f * s);
 
         if (d.stage_vtools_dragging || !d.stage_vtools_x.initialized) {
             d.stage_vtools_x.snap(target_x);
@@ -6000,6 +6010,8 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
         if (open_r > 0.f && !d.stage_vnav_dragging)
             target_x = std::min(target_x, io.DisplaySize.x - open_r - strip_w - gap_r);
         target_x = std::clamp(target_x, 12.f * s, std::max(12.f * s, io.DisplaySize.x - strip_w - 12.f * s));
+        if (!d.stage_vnav_custom_pos)
+            target_y = clear_of_bar(target_x, target_y, 0.f, min_y);
 
         if (d.stage_vnav_dragging || !d.stage_vnav_x.initialized) {
             d.stage_vnav_x.snap(target_x);

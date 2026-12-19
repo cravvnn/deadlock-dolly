@@ -3718,9 +3718,25 @@ static void rail_ui_fix_regressions(const char* output) {
             const float pills_top = std::round((io.DisplaySize.y - edge_h) * .5f);
             auto* vtools = ImGui::FindWindowByName("##kara-vtools-win");
             auto* vnav = ImGui::FindWindowByName("##kara-vnav-win");
+            // place3's bar clamp still applies to a strip pushed over the bar
+            // (beside an open Stage drawer): it stays 22 px above the dock.
+            const float bar_side = (io.DisplaySize.x - 1120.0f * s) * .5f;
+            const float dock_top = panel.anim_rect(0).y;
+            auto placed = [&](ImGuiWindow* w) {
+                const bool over_bar =
+                    w->Pos.x + w->Size.x > bar_side && w->Pos.x < io.DisplaySize.x - bar_side;
+                // Over the bar: lifted clear of the dock and its tab row (at
+                // least 22 px above the dock card). Beside it: the pills' top.
+                const bool ok = over_bar ? w->Pos.y + w->Size.y <= dock_top - 22.0f * s + 1.5f &&
+                                               w->Pos.y < pills_top - 1.5f
+                                         : std::abs(w->Pos.y - pills_top) <= 1.5f;
+                if (!ok)
+                    std::fprintf(stderr, "%s at y %.1f (x %.1f), pills top %.1f, dock top %.1f\n",
+                                 w->Name, w->Pos.y, w->Pos.x, pills_top, dock_top);
+                return ok;
+            };
             require(vtools != nullptr && vtools->Active && vnav != nullptr && vnav->Active &&
-                        std::abs(vtools->Pos.y - pills_top) <= 1.5f &&
-                        std::abs(vnav->Pos.y - pills_top) <= 1.5f,
+                        placed(vtools) && placed(vnav),
                     "Rail UI fixes: the Stage view tools left the side pills' top over a tall dock");
         }
         panel.set_anim_dock_height(460.0f);

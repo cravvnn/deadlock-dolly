@@ -1041,9 +1041,6 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float sfx_h = std::round(kSfxDrawerH * smooth01(anim_.sfx_anim));
     const float face_h = std::round(kFaceBarH * smooth01(anim_.face_anim));
     const float drawer_h = wave_h + voice_h + sfx_h + face_h;
-    // The audio rows only grew this frame (Shift+M, a first Voice / SFX clip,
-    // the Face bar): they scroll into view below, as 0.9.1's drawer always showed.
-    const bool drawer_grew = drawer_h > anim_.drawer_h + 0.01f;
     anim_.drawer_h = drawer_h;
     const float kRulerY = marker_count ? (kMarkerStripY + kMarkerStripH) : kRulerYRest;
     const float kLanesYBase = kRulerY + kRulerH + 1.0f;
@@ -2697,13 +2694,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float visible = lanes_bottom - kLanesY;
     const float scroll_max = std::max(0.0f, content - visible);
     anim_.scroll = std::clamp(anim_.scroll, 0.0f, scroll_max);
-    // While the audio rows grow, keep them in view (their top wins when the
-    // block is taller than the lanes' room).
-    if (drawer_grew) {
-        float want = std::max(anim_.scroll, audio_y + drawer_h - (kLanesY + visible));
-        want = std::min(want, audio_y - kLanesY);
-        anim_.scroll = std::clamp(want, 0.0f, scroll_max);
-    }
+    // Kara: cameras are never hidden. Opening the audio rows never scrolls
+    // the lanes, so Camera / Cuts stay the first visible row; the user
+    // scrolls down to reach audio rows that sit below the fold.
     // Reserve right-edge #side lane-height slider (kPartSide) + optional overflow scrollbar.
     const bool show_side = rail_part_visible(d.bar_hidden_mask, kPartSide);
     const float side_edge = show_side ? (kTrackEnd - kSideReserve) : kTrackEnd;
@@ -7189,16 +7182,27 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 // mirrored about the clip's middle inside the rim, in the
                 // prototype's neutral greys: lighter where it already played
                 // (left of the playhead), a brighter core inside the peaks.
-                // Users find speech in a Voice clip by this shape.
+                // Users find speech in a Voice clip by this shape. It starts
+                // after the clip's name, so the label stays a plain prototype
+                // .clip label (#D4D4D8 on the clip fill).
+                const float pw_design = x1 - x0;
+                const bool show_label = pw_design >= 22.0f && c.label[0];
+                const float label_fit_w = (pw_design - 18.0f) * s;
+                const float label_end =
+                    show_label ? pr.Min.x + 9.0f * s +
+                                     std::min(k::TextWidth(c.label, k::Role::Small) * s, label_fit_w) +
+                                     6.0f * s
+                               : pr.Min.x;
                 {
-                    const float wx0 = std::max(pr.Min.x + rim_th, o.x + kTrackX * s);
+                    const float wx0 =
+                        std::max({pr.Min.x + rim_th, o.x + kTrackX * s, std::round(label_end)});
                     const float wx1 = pr.Max.x - rim_th;
                     const float wy0 = pr.Min.y + rim_th + 1.0f, wy1 = pr.Max.y - rim_th - 1.0f;
                     const double dur = std::max(1e-3, double(c.duration_s));
                     if (wx1 > wx0 + 2.0f && wy1 > wy0 + 3.0f) {
                         const float pmid = std::round((wy0 + wy1) * .5f);
                         const float half_h = std::max(1.0f, (wy1 - wy0) * .5f);
-                        // Kept quieter than Music's (the name sits on it).
+                        // Kept quieter than Music's.
                         const ImU32 env_lit = fade(t::Rgb(0xA6A6A6, .36f));
                         const ImU32 env_dim = fade(t::Rgb(0x8B8B93, .3f));
                         const ImU32 core_lit = fade(t::Rgb(0xD4D4D8, .24f));
@@ -7227,19 +7231,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         }
                     }
                 }
-                const float pw_design = x1 - x0;
-                if (pw_design >= 22.0f && c.label[0]) {
-                    // The name sits on the waveform with a 1 px halo of the
-                    // clip's fill (like the prototype's plot labels).
+                if (show_label) {
                     dl->PushClipRect(pr.Min, pr.Max, true);
                     const ImVec2 at(pr.Min.x + 9.0f * s, (pr.Min.y + pr.Max.y) * .5f - 7.5f * s);
-                    const float fit_w = (pw_design - 18.0f) * s;
-                    for (const ImVec2 off :
-                         {ImVec2(-1, 0), ImVec2(1, 0), ImVec2(0, -1), ImVec2(0, 1), ImVec2(-1, -1),
-                          ImVec2(1, -1), ImVec2(-1, 1), ImVec2(1, 1)})
-                        k::PaintFit(dl, k::Role::Small, c.label, ImVec2(at.x + off.x, at.y + off.y),
-                                    15, fade(t::Rgb(0x29292D)), fit_w);
-                    k::PaintFit(dl, k::Role::Small, c.label, at, 15, fade(t::Rgb(0xD4D4D8)), fit_w);
+                    k::PaintFit(dl, k::Role::Small, c.label, at, 15, fade(t::Rgb(0xD4D4D8)),
+                                label_fit_w);
                     dl->PopClipRect();
                 }
                 anim_crisp_rim(dl, pr.Min, pr.Max, fade(ecol), 4.0f * s,

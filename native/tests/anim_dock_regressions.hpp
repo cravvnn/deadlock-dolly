@@ -2949,6 +2949,7 @@ static void anim_dock_regressions(const char* output) {
             std::snprintf(track->markers[0].label, sizeof(track->markers[0].label), "M1");
             track->markers[1].time_s = 3.0f;
             std::snprintf(track->markers[1].label, sizeof(track->markers[1].label), "Drop");
+            const float scroll_before_audio = panel.anim_scroll();
             dolly::anim_audio_stub = track;
             move(ImVec2(-100, -100));
             settle(30);
@@ -2959,10 +2960,25 @@ static void anim_dock_regressions(const char* output) {
             require(panel.anim_beat_pins_drawn() == 8 && panel.anim_marker_flags_drawn() == 2 &&
                         panel.anim_beat_lines_drawn() > 0,
                     "Anim audio: beat pins, marker flags or snap hairlines are missing");
-            const ImVec4 wave = panel.anim_waveform_rect(), face = panel.anim_face_bar_rect();
+            // Kara: cameras are never hidden. Opening the audio rows does not
+            // scroll the lanes; the user scrolls down to them.
+            require(panel.anim_scroll() == scroll_before_audio,
+                    "Anim audio: opening the audio rows scrolled the Camera row away");
+            ImVec4 wave = panel.anim_waveform_rect(), face = panel.anim_face_bar_rect();
+            for (int notch = 0;
+                 notch < 12 && (empty(face) || face.w > panel.anim_rect(10).w + .5f); ++notch) {
+                const ImVec4 lanes_v = panel.anim_rect(10);
+                move(ImVec2((lanes_v.x + lanes_v.z) * .5f, (lanes_v.y + lanes_v.w) * .5f));
+                io.AddMouseWheelEvent(0, -1.0f);
+                settle(4);
+                wave = panel.anim_waveform_rect();
+                face = panel.anim_face_bar_rect();
+            }
+            move(ImVec2(-100, -100));
+            settle(2);
             // Kara #tracks order: the audio rows sit in the lanes after the
             // actors (Camera, Abrams + Keys, the crate's Move row: 4 x 36 px)
-            // and before Stage FX; growing, they scrolled into view.
+            // and before Stage FX, reached by scrolling the lanes.
             {
                 const ImVec4 lanes_now = panel.anim_rect(10);
                 const float audio_top = lanes_now.y + (4.0f * 36.0f - panel.anim_scroll()) * s;
@@ -3189,14 +3205,27 @@ static void anim_dock_regressions(const char* output) {
             std::snprintf(vc.label, sizeof(vc.label), "Abrams 01");
             for (auto& pk : vc.peaks)
                 pk = 160;
+            const float scroll_before_drop = panel.anim_scroll();
             dolly::anim_bus_stub = bus_cfg;
             settle(24);
-            const ImVec4 vr = panel.anim_voice_rect();
-            require(panel.anim_waveform_open() && !empty(vr),
+            ImVec4 vr = panel.anim_voice_rect();
+            require(panel.anim_waveform_open(),
                     "Anim bus: dropping a Voice clip did not auto-open the Voice lane");
-            // The Voice row came into view in the lanes (Kara #tracks order).
-            require(vr.y >= panel.anim_rect(10).y - .5f && vr.w <= panel.anim_rect(10).w + .5f,
-                    "Anim bus: the Voice row did not scroll into view");
+            // Kara: cameras are never hidden. Opening the Voice row does not
+            // scroll the lanes; the user scrolls down to it (Kara #tracks order).
+            require(panel.anim_scroll() == scroll_before_drop,
+                    "Anim bus: opening the Voice row scrolled the Camera row away");
+            for (int notch = 0; notch < 12 && (empty(vr) || vr.w > panel.anim_rect(10).w + .5f);
+                 ++notch) {
+                const ImVec4 lanes_v = panel.anim_rect(10);
+                move(ImVec2((lanes_v.x + lanes_v.z) * .5f, (lanes_v.y + lanes_v.w) * .5f));
+                io.AddMouseWheelEvent(0, -1.0f);
+                settle(4);
+                vr = panel.anim_voice_rect();
+            }
+            require(!empty(vr) && vr.y >= panel.anim_rect(10).y - .5f &&
+                        vr.w <= panel.anim_rect(10).w + .5f,
+                    "Anim bus: the Voice row cannot be scrolled into view");
             capture((std::string("anim_bus_voice_") + config.tag + "_warp").c_str());
             const float vcy = (vr.y + vr.w) * .5f;
             const ImVec4 dock_r = panel.anim_rect(0);
