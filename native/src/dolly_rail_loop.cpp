@@ -647,17 +647,24 @@ void OverlayPanel::draw_replay_loop_marker_popup(const EditorSnapshot& state) {
         loop_popup_request_ = false;
         ImGui::OpenPopup("##loop-marker-popup");
     }
+    // Kara .pop.med (index.html editMark): 236 wide, #070809 + 1 px #29292D, r4, padding 10; the name
+    // box first (32 tall, #0E0E0E + #29292D, r4, 13 px, padded 10), then 20 px swatches 3 apart (a 14 px
+    // r3 colour, the chosen one ringed white) and the bin at the right. Enter saves; the quiet Save
+    // under them is the app's own.
     const float popup_font_scale =
-        k::ExactWindowFontScale(k::fonts::Get(k::Role::Body), 12.0f * s);
+        k::ExactWindowFontScale(k::fonts::Get(k::Role::Body), 13.0f * s);
+    ImGui::SetNextWindowSize(ImVec2(std::round(236 * s), 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 10 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * s, 8 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3 * s, 8 * s));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, std::max(1.f, s));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 4 * s);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, std::max(1.f, s));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10 * s, 9.5f * s));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x070809));
     ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
     if (ImGui::BeginPopup("##loop-marker-popup")) {
-        ImGui::SetWindowFontScale(popup_font_scale);
         const auto ws = loop_ws_;
         const dw::Marker* marker = ws ? ws->marker_at(loop_popup_tick_) : nullptr;
         if (!marker || !ws->available() || ws->read_only() || state.playing) {
@@ -674,45 +681,69 @@ void OverlayPanel::draw_replay_loop_marker_popup(const EditorSnapshot& state) {
                     pose[1 + i] = slots[i];
                 d.send(EditorAction::SetDemoMarker, double(loop_popup_tick_), &pose);
             };
-            k::PaintText(dl, k::Role::Small, "Bookmark colour", ImGui::GetCursorScreenPos(), 14,
-                         t::U32(t::text_muted));
-            ImGui::Dummy(ImVec2(1, 14 * s));
+            if (loop_popup_focus_) {
+                ImGui::SetKeyboardFocusHere();
+                loop_popup_focus_ = false;
+            }
+            const float inner_w = ImGui::GetContentRegionAvail().x;
+            ImGui::SetNextItemWidth(inner_w);
+            ImGui::SetWindowFontScale(popup_font_scale);
+            const bool active_before = ImGui::GetActiveID() == ImGui::GetID("##loop-marker-name");
+            ImGui::PushStyleColor(ImGuiCol_Border, active_before ? t::Rgb(0x5D5D5D) : t::border_default);
+            const bool entered =
+                ImGui::InputText("##loop-marker-name", loop_popup_label_, sizeof(loop_popup_label_),
+                                 ImGuiInputTextFlags_EnterReturnsTrue |
+                                     ImGuiInputTextFlags_AutoSelectAll);
+            ImGui::PopStyleColor();
+            ImGui::SetWindowFontScale(1.0f);
             // Eight swatches; a click recolours at once.
+            const ImVec2 row0 = ImGui::GetCursorScreenPos();
             for (int i = 0; i < int(dw::kMarkerColors); ++i) {
-                if (i)
-                    ImGui::SameLine(0, 6 * s);
+                ImGui::SetCursorScreenPos(ImVec2(row0.x + (-3.f + 23.f * float(i)) * s, row0.y));
                 ImGui::PushID(i);
                 const ImVec2 a = ImGui::GetCursorScreenPos();
                 const bool clicked = ImGui::InvisibleButton("##swatch", ImVec2(20 * s, 20 * s));
                 ImGui::PopID();
                 const ImVec2 b(a.x + 20 * s, a.y + 20 * s);
-                dl->AddRectFilled(ImVec2(a.x + 2 * s, a.y + 2 * s), ImVec2(b.x - 2 * s, b.y - 2 * s),
-                                  t::U32(marker_color(unsigned(i))), 4 * s);
+                dl->AddRectFilled(ImVec2(a.x + 3 * s, a.y + 3 * s), ImVec2(b.x - 3 * s, b.y - 3 * s),
+                                  t::U32(marker_color(unsigned(i))), 3 * s);
                 if (i == loop_popup_color_ || ImGui::IsItemHovered())
-                    dl->AddRect(a, b,
+                    dl->AddRect(ImVec2(a.x + .5f * s, a.y + .5f * s), ImVec2(b.x - .5f * s, b.y - .5f * s),
                                 t::U32(i == loop_popup_color_ ? t::text_primary : t::text_muted),
-                                5 * s, 0, s);
+                                4 * s, 0, std::max(1.f, s));
                 if (clicked && i != loop_popup_color_) {
                     loop_popup_color_ = i;
                     send_marker(i, marker->label);
                 }
             }
-            k::PaintText(dl, k::Role::Small, "Name (32 bytes)", ImGui::GetCursorScreenPos(), 14,
-                         t::U32(t::text_muted));
-            ImGui::Dummy(ImVec2(1, 14 * s));
-            if (loop_popup_focus_) {
-                ImGui::SetKeyboardFocusHere();
-                loop_popup_focus_ = false;
+            // Bin (Kara I.bin, 16 px, stroke 1): deletes the mark.
+            ImGui::SetCursorScreenPos(ImVec2(row0.x + inner_w - 24 * s, row0.y - 2 * s));
+            const bool remove = ImGui::InvisibleButton("##loop-marker-delete", ImVec2(24 * s, 24 * s));
+            {
+                const bool hov = ImGui::IsItemHovered();
+                const ImVec2 c(row0.x + inner_w - 12 * s, row0.y + 10 * s);
+                const ImU32 col = t::U32(hov ? t::text_primary : t::text_muted);
+                auto P = [&](float x, float y) { return ImVec2(c.x + (x - 8.f) * s, c.y + (y - 8.f) * s); };
+                dl->AddLine(P(3.5f, 4.75f), P(12.5f, 4.75f), col, s);
+                const ImVec2 lid[4]{P(6.5f, 4.5f), P(6.5f, 3.25f), P(9.5f, 3.25f), P(9.5f, 4.5f)};
+                dl->AddPolyline(lid, 4, col, ImDrawFlags_None, s);
+                const ImVec2 can[4]{P(4.75f, 4.75f), P(5.25f, 12.75f), P(10.75f, 12.75f), P(11.25f, 4.75f)};
+                dl->AddPolyline(can, 4, col, ImDrawFlags_None, s);
+                dl->AddLine(P(7.f, 7.f), P(7.f, 10.5f), col, s);
+                dl->AddLine(P(9.f, 7.f), P(9.f, 10.5f), col, s);
+                if (hov)
+                    k::ShowTooltip("Delete");
             }
-            ImGui::SetNextItemWidth(202 * s);
-            const bool entered =
-                ImGui::InputText("##loop-marker-name", loop_popup_label_, sizeof(loop_popup_label_),
-                                 ImGuiInputTextFlags_EnterReturnsTrue |
-                                     ImGuiInputTextFlags_AutoSelectAll);
-            const bool save = ImGui::Button("Save##loop-marker-save", ImVec2(98 * s, 26 * s));
-            ImGui::SameLine();
-            const bool remove =
-                ImGui::Button("Delete##loop-marker-delete", ImVec2(98 * s, 26 * s));
+            // The app's Save, as a Kara .quiet button (28 tall, 500 #A6A6A6, white on hover).
+            const float save_w = std::ceil(k::TextWidth("Save", k::Role::BodyMedium)) + 16.f;
+            ImGui::SetCursorScreenPos(ImVec2(row0.x + inner_w - save_w * s, row0.y + 26 * s));
+            const bool save = ImGui::InvisibleButton("##loop-marker-save", ImVec2(save_w * s, 28 * s));
+            {
+                const bool hov = ImGui::IsItemHovered();
+                const ImVec2 mn = ImGui::GetItemRectMin();
+                k::PaintText(dl, k::Role::BodyMedium, "Save", ImVec2(mn.x + 8 * s, mn.y + 6.5f * s), 15,
+                             t::U32(hov ? t::text_primary : t::text_muted));
+            }
             if (remove) {
                 d.send(EditorAction::RemoveDemoMarker, double(loop_popup_tick_));
                 ImGui::CloseCurrentPopup();
@@ -727,6 +758,6 @@ void OverlayPanel::draw_replay_loop_marker_popup(const EditorSnapshot& state) {
         ImGui::EndPopup();
     }
     ImGui::PopStyleColor(3);
-    ImGui::PopStyleVar(4);
+    ImGui::PopStyleVar(7);
 }
 } // namespace dolly
