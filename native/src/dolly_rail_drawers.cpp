@@ -13630,6 +13630,33 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
     }
     d.used_height = k::EndRegion();
+    // layout.js mountDrawer: every drawer column ends with divider('end'), and overlay.css
+    // `.dl-col > .dl-divider.is-end { margin-top: auto }` pushes it to the column's bottom, so the
+    // columns of a two-column drawer end on one line (Kara 12-18). The card has no bottom padding
+    // (.dl-card padding 20 20 0): the 1 px #161616 line sits 20 under the tallest column and is
+    // the card's last row. Rail drawers only; the Studio hosts these bodies in its own cards.
+    if (!studio_hide_footer_ && d.used_height > 0.0f) {
+        if (rail_stage_layout()) {
+            // Side edges: the card's last row is its 1 px #161616 rim, so the line is that rim;
+            // the rail panel closes the card `pad` under the body with the rim as its last row.
+            d.used_height += 1.0f;
+        } else {
+            // Top rail: the line right above the 64 px handle. The rail panel puts the handle
+            // (pad - 1) = 19 under the body, so the body reaches 2 px past its last section and
+            // the line is drawn in the row above the handle (inside the scroll extent too).
+            const float body = d.used_height;
+            const float full = k::Avail();
+            const bool two = tab == kRailTabLook || tab == kRailTabExport;
+            const float col_w = two ? std::floor((full - 50.0f) * 0.5f) : full;
+            ImDrawList* end_dl = ImGui::GetWindowDrawList();
+            for (int c = 0; c < (two ? 2 : 1); ++c) {
+                k::At(c ? full - col_w : 0.0f, body + 20.0f);
+                const ImRect line = k::Place(col_w, 1.0f);
+                end_dl->AddRectFilled(line.Min, line.Max, t::U32(t::border_soft));
+            }
+            d.used_height = body + 2.0f;
+        }
+    }
     // Confirmation binds to the camera publication that was actually reviewed.
     if (tab == 0) {
         if (d.reset && !measuring) {
