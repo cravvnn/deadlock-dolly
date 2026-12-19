@@ -311,7 +311,8 @@ bool kara_pop_row(const char* id, const char* label, float s, bool enabled = tru
     return clk;
 }
 // A tick row (Kara .pop .tick): 12 px box r4 (#17171A, #666972 rim; ticked #29292D, #5D5D5D rim and a
-// white 7x6 tick), 8 px gap, white label. Stays open; returns true when toggled.
+// white 7x6 tick), 8 px gap, white label. Returns true when toggled; like 0.9.1's menu items the
+// click also closes the menu.
 bool kara_pop_tick(const char* id, const char* label, bool* v, float s) {
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const float w = ImGui::GetContentRegionAvail().x;
@@ -338,6 +339,8 @@ bool kara_pop_tick(const char* id, const char* label, bool* v, float s) {
     }
     rail_kit::PaintText(dl, rail_kit::Role::Body, label, ImVec2(b1.x + 8.f * s, p.y + 6.5f * s), 15.f,
                         rail_theme::U32(rail_theme::text_primary));
+    if (clk)
+        ImGui::CloseCurrentPopup();
     return clk;
 }
 
@@ -2140,9 +2143,10 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 !timeline_panning_ && !d.rmb_hold_suppress_menu && !stage)
                 ImGui::OpenPopup("##kara-range-menu");
             if (kara_pop_begin("##kara-range-menu", 232.f, s)) {
+                static const char* const kKeyZ[]{"Z", nullptr};
                 static const char* const kKeyShiftL[]{"Shift", "L", nullptr};
                 static const char* const kKeyAltL[]{"Alt", "L", nullptr};
-                if (kara_pop_row("##range-zoom", "Zoom to In and Out", s, loop_complete))
+                if (kara_pop_row("##range-zoom", "Zoom to In and Out", s, loop_complete, false, kKeyZ))
                     set_view(float(view_of_tick(double(loop_in))),
                              float(view_of_tick(double(loop_out))));
                 const bool have_cam_span =
@@ -3496,6 +3500,12 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
                 if (part_id >= 0)
                     record_part(part_id, mn, mx);
+                // 0.9.1 marks a tool whose panel is open with a #29292D fill (the open .seg / menu
+                // anchor look); it reaches 4 px past the tool so the icon is not on its edge.
+                if (active)
+                    tdl->AddRectFilled(ImVec2(std::round(mn.x - 4.f * s), std::round(mn.y)),
+                                       ImVec2(std::round(mx.x + 4.f * s), std::round(mx.y)),
+                                       t::U32(t::button_default), 4.f * s);
                 const ImU32 ic = t::U32(active || hov ? t::text_primary : t::text_muted);
                 // Kara svg(n, 18, 18, 1.2), drawn in an 18 px box at the tool's left.
                 const float sw = 1.2f * s;
@@ -3532,7 +3542,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         const float ry = 9.f + ri * 4.f;
                         tdl->AddLine(P(3.5f, ry), P(14.5f, ry), ic, sw);
                         const float kx = ri == 0 ? 11.f : 6.5f;
-                        tdl->AddCircleFilled(P(kx, ry), 1.8f * s, t::U32(t::bg_surface), 10);
+                        tdl->AddCircleFilled(P(kx, ry), 1.8f * s,
+                                             t::U32(active ? t::button_default : t::bg_surface), 10);
                         tdl->AddCircle(P(kx, ry), 1.8f * s, ic, 10, sw);
                     }
                 }
