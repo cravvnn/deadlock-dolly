@@ -779,8 +779,11 @@ void stage_colour_field(ImDrawList* dl, const ImRect& r, const ImVec4& colour, c
 bool stage_check_info(const char* label, bool* v, const char* info, bool disabled) {
     k::BeginRow(18.0f, 4.5f);
     const bool changed = k::Checkbox(label, v, disabled);
+    // A "###" label keeps its id when its wording changes; the (i) takes the part after the
+    // "###" so it never shares the checkbox's id.
+    const char* stable = std::strstr(label, "###");
     char id[96];
-    std::snprintf(id, sizeof(id), "##info-%s", label);
+    std::snprintf(id, sizeof(id), "##info-%s", stable ? stable + 3 : label);
     k::InfoButton(id, info);
     k::EndRow();
     return changed;
@@ -10777,7 +10780,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     sandbox.key_rects[2], 30);
                         k::EndRow();
                         k::VGap(10);
-                        if (k::Checkbox("Include in Players##sandbox-flag", &players))
+                        if (k::Checkbox("Include in players###sandbox-flag-players", &players))
                             send_flags(visible, shadows, players);
                         k::ItemTooltip(
                             "Off by default: custom lights and props stay in Color and World, "
@@ -11484,7 +11487,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                              false))
                             send_flags(visible, shadows, players);
                         k::VGap(10);
-                        if (stage_check_info("Include in players##sandbox-prop", &players,
+                        if (stage_check_info("Include in players###sandbox-prop-players", &players,
                                              "Off by default: custom lights and props stay in "
                                              "Color and World, never the Players layer.",
                                              false))
@@ -12665,7 +12668,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             float pct = std::round(std::clamp(sandbox.gizmo_scale, 0.5f, 2.0f) * 100.0f);
             auto opts = f::Resets(100.0f);
             opts.snapStep = 10.0f;
-            const auto e = replay_ui::slider_line("3D gizmos and rings##rail-gizmo-size", &pct, 50.0f,
+            const auto e = replay_ui::slider_line("3D gizmos and rings###rail-gizmo-size", &pct, 50.0f,
                                                   200.0f, "%.0f %%", 132, 174, opts);
             if (!measuring && (e.changed || e.released)) {
                 sandbox.gizmo_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
@@ -12678,7 +12681,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             float pct = std::round(std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f) * 100.0f);
             auto opts = f::Resets(100.0f);
             opts.snapStep = 10.0f;
-            const auto e = replay_ui::slider_line("Bone dots and IK##rail-bone-size", &pct, 50.0f,
+            const auto e = replay_ui::slider_line("Bone dots and IK###rail-bone-size", &pct, 50.0f,
                                                   200.0f, "%.0f %%", 132, 174, opts);
             if (!measuring && (e.changed || e.released)) {
                 sandbox.bone_dot_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
