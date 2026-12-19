@@ -45,10 +45,17 @@ Checked against `docs/collab/prototype/`, using Kara's in-game screenshots (not 
 
     **Kara chose the box with the (i) icon for every hint.** Use it for Rig, the Live FX filter empty list, the Anim timeline and any other hint or empty state.
 
+16. **Customise shows the same list on every tab.** The four columns are fixed (`kCol0`–`kCol3` in `dolly_rail_transport.cpp`, around line 3370). So with Anim open it still lists Replay parts (Lift to Stage, Resume chip, Player picker, Seek here, Pause after capture, Play cinematic). The Anim parts are missing: Add, Record and key, Clip tools, Blend, View overlays. So are the Curves parts (Camera / Move / Face, Normalize, Fit and expand, Ease, Undo and redo) and Outliner. The prototype lists only the open tab's parts (`PARTS` in the prototype's `index.html`, filtered by tab).
+17. **Info icons don't match.** The drawer titles (Asset browser, Live FX filter) use an outline (i), but the bar's info button is a filled grey circle. Use the outline one everywhere, as in the prototype.
+18. **Anim row names don't line up.** Hero names start after their portrait, but "Barn light" and "Stage FX" start at the left edge. Give non-hero rows a line icon in the same spot so every name starts at the same x.
+19. **Drop the grey "Clip" word** after each hero name. It doesn't add anything, and it's what squeezes "Paradox…".
+20. **Ruler numbers bump into the In/Out brackets:** "0 s" touches the In bracket, and "10 s" sits against the Out bracket. Keep the labels clear of the brackets.
+21. **A key at 0 s is cut in half** at the lane's left edge (seen on the camera row). Keys at the very start should show whole.
+
 **Please explain (Kara will decide)**
 - **"Free / Cam"** on the camera row (view through the camera or free) is useful, but it reads like a label there. Could it live with the Stage view tools?
 - The **clip tool** icons and the **right-hand icon group** differ from the prototype: no hand tool, and an extra waveform ▾. What does each do?
-- The **info** button is a filled circle. The prototype's is an outline circle.
+- The purple **"Dynamo Singularity"** effect sits on the **Barn light** row while the Stage FX row is empty. Is it on the right row?
 
 ---
 
