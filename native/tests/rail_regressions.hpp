@@ -3603,8 +3603,10 @@ static void rail_ui_fix_regressions(const char* output) {
             settle(20);
             require(panel.sandbox_pose_section() == 6, "Rail UI fixes: Appearance did not open");
             const ImVec4 header = panel.rail_rig_header_rect();
+            // The prototype's 20/divider/20 section pitch makes this page scroll at 1440p; the
+            // scroll child sits at ImGui's whole-pixel (truncated) x, so the column starts there.
             const auto inside = [&](ImVec4 r) {
-                return !empty(r) && r.x >= header.x - .5f && r.z <= header.z + .5f;
+                return !empty(r) && r.x >= std::floor(header.x) - .5f && r.z <= header.z + .5f;
             };
             require(inside(panel.sandbox_rig_rect(21)) && inside(panel.sandbox_rig_rect(22)) &&
                         inside(panel.sandbox_rig_rect(23)) && inside(panel.sandbox_rig_rect(25)),

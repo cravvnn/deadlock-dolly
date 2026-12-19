@@ -2592,6 +2592,12 @@ bool fx_row_matches(const fx_filter::Item& item, int category, const char* query
 }
 }  // namespace
 
+// The Stage drawers' looks (dolly_rail_drawers.cpp): fx.js .fx-tabs (items as wide as their names, the rest shared) and
+// the quiet toolbar Reset with its reset glyph.
+bool stage_hug_segmented(const char* id, int* current, const char* const* labels, int count,
+                         float w, float pad, bool disabled);
+bool stage_reset_button(const char* label, bool disabled);
+
 void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked, bool card) {
     if (!rail_design_)
         return;
@@ -2610,7 +2616,8 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
         k::SectionTitle("Live FX filter",
                         "The effects that play right now. Hide the ones you do not want in the "
                         "shot, or solo one.");
-        k::VGap(15);
+        // fx.js: the body starts 20 under the title.
+        k::VGap(20);
     }
 
     // Search (34 px) + Hide all / Show all (Secondary 74 px, never blue).
@@ -2621,7 +2628,7 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
         k::BeginRow(34, 8);
         const ImRect field = k::Place(k::Avail() - hide_w - 8.0f, 34);
         search_field("##fx-filter-query", fx_filter_query_, int(sizeof(fx_filter_query_)), field,
-                     s, "Search effects, heroes...");
+                     s, "Search effects, heroes, files");
         bool pressed = false;
         {
             f::Greyed dim(off);
@@ -2636,6 +2643,8 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
     }
 
     // Category segmented (All | Abilities | Combat | World | Hidden N) + quiet Reset.
+    // fx.js: [tabs as wide as their names (+ 8 each side), the rest shared] 10 [the toolbar Reset
+    // with its glyph, quiet].
     k::VGap(10);
     {
         char hidden_tab[32];
@@ -2645,13 +2654,14 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
             std::snprintf(hidden_tab, sizeof(hidden_tab), "Hidden");
         const char* tabs[5]{"All", "Abilities", "Combat", "World", hidden_tab};
         const bool any = fx.hide_all() || fx.hidden || fx.solo_active();
-        const float reset_w = std::ceil(k::TextWidth("Reset") + 16.0f);
-        k::BeginRow(34, 6);
-        k::Segmented("##fx-cat-tabs", &fx_filter_category_, tabs, 5, -(reset_w + 6.0f));
+        const float reset_w = std::ceil(24.0f + k::TextWidth("Reset", k::Role::BodyMedium));
+        k::BeginRow(34, 10);
+        stage_hug_segmented("##fx-cat-tabs", &fx_filter_category_, tabs, 5, -(reset_w + 10.0f),
+                            8.0f, false);
         bool reset = false;
         {
             f::Greyed dim(off || !any);
-            reset = k::Button("Reset##fx-reset", reset_w, k::Btn::Quiet);
+            reset = stage_reset_button("Reset##fx-reset", false);
         }
         k::ItemTooltip("Show every effect again: clears each mute, the solo and Hide all.");
         k::EndRow();
@@ -2841,7 +2851,7 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
 
     k::VGap(10);
     k::Text(view_only ? "Viewers browse the list; the host sets the filter."
-                      : "Applies to live view and exports. Saved with shot.",
+                      : "Applies to the live view and to exports. Saved with the shot.",
             t::text_dim, k::Role::Small, 16);
 }
 
