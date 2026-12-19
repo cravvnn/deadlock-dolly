@@ -106,10 +106,18 @@ inline bool part_visible(std::uint64_t mask, int part) {
     return part >= 0 && rail_part_visible(mask, unsigned(part));
 }
 
-// The gaps above #preview and #bottom. Kara's #card has 20 for each; they are 16 here so the docked
-// card (and the scene guard around it) stays clear of the scene pointer the sandbox checks use.
-constexpr float kBarPreviewGap = 16.f;
-constexpr float kBarBottomGap = 16.f;
+// The gaps above #preview and #bottom (Kara .strip and #bottom margin-top 20).
+constexpr float kBarPreviewGap = 20.f;
+constexpr float kBarBottomGap = 20.f;
+// Kara #fit{bottom:28px}: the docked card's bottom edge sits 28 px above the screen's. A drag can
+// still take the bar down to 8 px above it (her limits(): innerHeight - 8, and 0.9.1's lowest place).
+constexpr float kBarDockGap = 28.f;
+constexpr float kBarEdgeGap = 8.f;
+// The legacy Unified Studio layout (test harness only) lays its cards out round a dock 8 px off
+// the bottom, as 0.9.1 did; it keeps that.
+constexpr float bar_dock_gap(bool studio_layout) {
+    return studio_layout ? kBarEdgeGap : kBarDockGap;
+}
 
 float replay_bar_card_height(const RailDesignState* d) {
     const std::uint64_t mask = d ? d->bar_hidden_mask : 0u;
@@ -126,7 +134,7 @@ float replay_bar_card_height(const RailDesignState* d) {
         h += lane_h;
     if (part_visible(mask, kPartPreview))
         h += kBarPreviewGap + 20.f; // gap + #preview
-    h += kBarBottomGap + 34.f + 14.f; // gap + #bottom + bottom pad
+    h += kBarBottomGap + 34.f + 15.f; // gap + #bottom + 13.5 padding + 1.5 border
     return h;
 }
 
@@ -999,9 +1007,10 @@ ImVec4 OverlayPanel::scene_transport_guard(const EditorSnapshot& state, ImVec2 d
                             : 1120 * scale;
     const float base_left = (display.x - 1120 * scale) * .5f;
     const float x0 = base_left + rail_bar_offset_.x;
-    const float top = display.y - height - 8 * scale + rail_bar_offset_.y - tab_h;
-    return ImVec4(x0 - 8 * scale, top - 8 * scale, x0 + width + 8 * scale,
-                  display.y - 8 * scale + rail_bar_offset_.y + 8 * scale);
+    const float bottom =
+        display.y - bar_dock_gap(studio_layout_active(state)) * scale + rail_bar_offset_.y;
+    const float top = bottom - height - tab_h;
+    return ImVec4(x0 - 8 * scale, top - 8 * scale, x0 + width + 8 * scale, bottom + 8 * scale);
 }
 float OverlayPanel::rail_bottom_dock_top(const EditorSnapshot& state, ImVec2 display,
                                          float scale) const {
@@ -1011,10 +1020,13 @@ float OverlayPanel::rail_bottom_dock_top(const EditorSnapshot& state, ImVec2 dis
         return display.y - (40.0f + 10.0f) * scale;
     const bool collapsed = rail_design_ && rail_design_->bar_collapsed;
     const float tab_h = collapsed ? 0.f : 44.f * scale;
-    const float docked_top = display.y - docked_transport_height(state, scale) - 8 * scale - tab_h;
+    const float dock_gap = bar_dock_gap(studio_layout_active(state));
+    const float docked_top =
+        display.y - docked_transport_height(state, scale) - dock_gap * scale - tab_h;
     // Floating/dragging the bottom bar upward off its dock should never squash
     // open Stage side drawers; only downward offsets adjust the bottom ceiling.
-    const float clamped_offset = std::clamp(rail_bar_offset_.y, 0.f, 8 * scale);
+    const float clamped_offset =
+        std::clamp(rail_bar_offset_.y, 0.f, std::max(8.f, dock_gap - kBarEdgeGap) * scale);
     return docked_top + clamped_offset;
 }
 void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
@@ -1172,11 +1184,15 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         const float mid = (min_off_x + max_off_x) * 0.5f;
         min_off_x = max_off_x = mid;
     }
+    // Up to 8 px under the screen's top edge; down to kBarEdgeGap above its bottom edge (docked at
+    // kBarDockGap).
+    const float dock_gap = bar_dock_gap(studio_layout_active(state));
     const float min_off_y =
         d.bar_collapsed
-            ? -std::max(0.f, io.DisplaySize.y - tab_h - 16.f * s - studio_strip_reserve_)
-            : -std::max(0.f, io.DisplaySize.y - height - 16.f * s - tab_h - studio_strip_reserve_);
-    const float max_off_y = 0.f;
+            ? -std::max(0.f, io.DisplaySize.y - tab_h - (8.f + dock_gap) * s - studio_strip_reserve_)
+            : -std::max(0.f, io.DisplaySize.y - height - (8.f + dock_gap) * s - tab_h -
+                                 studio_strip_reserve_);
+    const float max_off_y = (dock_gap - kBarEdgeGap) * s;
     const float center_off_x =
         std::clamp((io.DisplaySize.x - vis_w) * 0.5f - left, min_off_x, max_off_x);
     if (!curves_full) {
@@ -1188,7 +1204,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         curves_full
             ? ImVec2(full_margin, full_margin)
             : ImVec2(std::round(left + rail_bar_offset_.x),
-                     std::round(io.DisplaySize.y - height - 8 * s + rail_bar_offset_.y +
+                     std::round(io.DisplaySize.y - height - dock_gap * s + rail_bar_offset_.y +
                                 fold_shift));
     const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground |
@@ -3360,7 +3376,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         const float tab_h_open = std::round(43.f * s);
         const float tab_win_h = std::round(tab_h_open * (1.f - fold_t) + tab_h * fold_t);
         const float tab_y_expanded = card_pos.y - tab_h_open;
-        const float tab_y_collapsed = io.DisplaySize.y - tab_h - 8.f * s + rail_bar_offset_.y;
+        const float tab_y_collapsed = io.DisplaySize.y - tab_h - dock_gap * s + rail_bar_offset_.y;
         const ImVec2 tab_pos(
             card_pos.x, std::round(tab_y_expanded * (1.f - fold_t) + tab_y_collapsed * fold_t));
         tab_origin = tab_pos;

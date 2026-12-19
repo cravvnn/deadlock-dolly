@@ -1996,7 +1996,8 @@ static void sandbox_regressions() {
                 "G did not start the surface-snap check");
         io.AddKeyEvent(ImGuiKey_LeftAlt, true);
         io.AddKeyEvent(ImGuiMod_Alt, true);
-        io.AddMousePosEvent(at.x + 30, at.y + 80);
+        // Above the docked Replay bar's guard (it sits 28 px off the bottom, Kara #fit).
+        io.AddMousePosEvent(at.x + 30, at.y + 40);
         frame();
         // The snapshot asked for: while it is pending the plain move carries
         // on; without scene depth (WARP) it gives up and the map ground under
