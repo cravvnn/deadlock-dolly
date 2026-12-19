@@ -9149,6 +9149,10 @@ ImVec4 OverlayPanel::fx_browser_rect(unsigned index) const noexcept {
     }
 }
 
+// dolly_rail_drawers.cpp: the kit's segmented box with items as wide as their names (fx.js .fx-tabs).
+bool stage_hug_segmented(const char* id, int* current, const char* const* labels, int count,
+                         float w, float pad, bool disabled);
+
 void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, bool measuring) {
     if (!rail_design_)
         return;
@@ -9213,33 +9217,32 @@ void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, boo
                           !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
 
-    // One row as the Library's: [search, fills] 8 [category dropdown, hugs its value]. The seven
-    // categories (All, Favorites, Abilities, ...) do not fit a 360 px segmented control; the
-    // prototype's nearest control for a category list beside a search is the Library's filter.
-    bool tab_changed = false;
+    // Search (34 px, as the Library's search row), then the 0.9.1 category segmented control
+    // (All | Favorites | Abilities | Weapons | Environment | Items | NPC) under it, same id and
+    // behaviour. Kit look as the Live FX filter's tabs beside it (fx.js .fx-tabs: items hug their
+    // names, 8 px a side); the seven names do not fit the 265 px column, so the long ones are
+    // shortened with an ellipsis (0.9.1 shrank the cells to fit).
     {
-        const char* tabs[px::kFilterCount];
-        for (std::size_t i = 0; i < px::kFilterCount; ++i)
-            tabs[i] = px::kFilters[i];
-        const char* current = tabs[std::size_t(std::clamp(b.filter, 0, int(px::kFilterCount) - 1))];
-        // The closed dropdown: 13, value (500 12), 10, the 8 px chevron, 13.
-        const float cat_w = std::ceil(k::TextWidth(current, k::Role::BodyMedium) + 44.0f);
-        k::BeginRow(34, 8);
+        k::BeginRow(34, 0);
         auto* dl = ImGui::GetWindowDrawList();
-        k::InputField("##fx-drawer-search", b.query, int(sizeof(b.query)),
-                      k::Avail() - cat_w - 8.0f);
+        k::InputField("##fx-drawer-search", b.query, int(sizeof(b.query)), k::Avail());
         const ImVec2 lo = ImGui::GetItemRectMin();
         if (!b.query[0] && !ImGui::IsItemActive())
             k::PaintText(dl, k::Role::BodyMedium, "Search effects",
                          ImVec2(lo.x + 13 * sc, lo.y + (ImGui::GetItemRectSize().y - 18 * sc) * .5f),
                          18, t::U32(t::text_dim));
-        const int picked = f::Combo("##fx-drawer-cats", b.filter, tabs, int(px::kFilterCount),
-                                    current, cat_w, false);
-        if (picked >= 0 && picked < int(px::kFilterCount) && picked != b.filter && !measuring) {
-            b.filter = picked;
-            tab_changed = true;
-        }
         k::EndRow();
+    }
+    k::VGap(10);
+    bool tab_changed = false;
+    {
+        int prev_filter = b.filter;
+        const char* tabs[px::kFilterCount];
+        for (std::size_t i = 0; i < px::kFilterCount; ++i)
+            tabs[i] = px::kFilters[i];
+        if (stage_hug_segmented("##fx-drawer-cats", &b.filter, tabs, int(px::kFilterCount), 0.0f,
+                                8.0f, false))
+            tab_changed = (b.filter != prev_filter);
     }
     k::VGap(10);
 
@@ -9264,9 +9267,10 @@ void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, boo
     }
     k::VGap(10);
 
-    // Kara dk-well (#0E0E0E + 1 px #29292D, radius 4); 258 px puts its foot and the note under it
-    // level with the Live FX filter's (title 18, 20, 34, 10, 34, 10, 242 there; 34, 10, 18, 10 here).
-    constexpr float kWellH = 258.0f;
+    // Kara dk-well (#0E0E0E + 1 px #29292D, radius 4); 214 px puts its foot and the note under it
+    // level with the Live FX filter's (title 18, 20, 34, 10, 34, 10, 242 there; 34, 10, 34, 10, 18,
+    // 10 here).
+    constexpr float kWellH = 214.0f;
     const ImRect well = k::Place(0, kWellH);
     auto* wdl = ImGui::GetWindowDrawList();
     wdl->AddRectFilled(well.Min, well.Max, t::U32(t::bg_field), 4.0f * sc);

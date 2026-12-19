@@ -540,12 +540,44 @@ bool stage_hug_segmented(const char* id, int* current, const char* const* labels
         total += natural[i];
     }
     float cx[16]{}, cw[16]{};
-    {
+    if (total <= inner) {
         const float spare = (inner - total) / float(n);
-        const float squeeze = total > inner ? inner / total : 1.0f;
+        for (int i = 0; i < n; ++i)
+            cw[i] = natural[i] + spare;
+    } else {
+        // Too narrow for every name with its padding (the FX browser's seven categories in the
+        // 265 px Preview column): the padding gives way first, down to 2 px a side; then only the
+        // longest names give way, equally, and are cut with an ellipsis (short names stay whole).
+        float tight[16]{}, tight_total = 0.0f, text_total = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const float tw = k::TextWidth(labels[i], k::Role::Body) * s;
+            text_total += tw;
+            tight[i] = tw + 4.0f * s;
+            tight_total += tight[i];
+        }
+        if (tight_total <= inner) {
+            const float each = (inner - text_total) / float(n);
+            for (int i = 0; i < n; ++i)
+                cw[i] = tight[i] - 4.0f * s + each;
+        } else {
+            float sorted[16]{};
+            std::copy(tight, tight + n, sorted);
+            std::sort(sorted, sorted + n);
+            float left = inner, cap = sorted[n - 1];
+            for (int i = 0; i < n; ++i) {
+                if (sorted[i] * float(n - i) > left) {
+                    cap = left / float(n - i);
+                    break;
+                }
+                left -= sorted[i];
+            }
+            for (int i = 0; i < n; ++i)
+                cw[i] = std::min(tight[i], cap);
+        }
+    }
+    {
         float x = r.Min.x + inset;
         for (int i = 0; i < n; ++i) {
-            cw[i] = total > inner ? natural[i] * squeeze : natural[i] + spare;
             cx[i] = x;
             x += cw[i] + gap;
         }
