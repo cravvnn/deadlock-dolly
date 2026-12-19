@@ -6827,13 +6827,17 @@ bool tool_button(const char* label, Glyph glyph, Tone tone, bool disabled, float
     return pressed;
 }
 // kit.js iconButton at Campaths' 16 x 16 (.cp-ibtn): the glyph #A6A6A6 -> white, #5D5D5D disabled.
+// The glyph takes the prototype's 16 px place; the hit box is 24 x 24 around it, as in 0.9.1.
+// Two of them 6 apart share 2 px of hit box; ImGui gives that strip to the first one.
 bool icon_button(const char* id_str, Glyph glyph, bool disabled, const char* tip) {
     const ImRect r = k::Place(16.0f, 16.0f);
+    ImRect hit = r;
+    hit.Expand(4.0f * k::Scale());
     const ImGuiID id = ImGui::GetID(id_str);
-    if (!ImGui::ItemAdd(r, id))
+    if (!ImGui::ItemAdd(hit, id))
         return false;
     bool hov = false, held = false;
-    const bool pressed = behave(r, id, disabled, &hov, &held);
+    const bool pressed = behave(hit, id, disabled, &hov, &held);
     const k::HoverPress hp = k::HoverT(id, hov, held);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float give = disabled ? 0.0f : press_give(id, held);
