@@ -2932,11 +2932,22 @@ static void anim_dock_regressions(const char* output) {
                         panel.anim_beat_lines_drawn() > 0,
                     "Anim audio: beat pins, marker flags or snap hairlines are missing");
             const ImVec4 wave = panel.anim_waveform_rect(), face = panel.anim_face_bar_rect();
-            require(!empty(wave) && !empty(face) && face.y >= wave.w - .5f &&
-                        panel.anim_rect(10).y >= face.w - .5f &&
-                        std::abs((face.y - wave.y) - 36.0f * s) <= 1.0f &&
-                        std::abs((face.w - face.y) - 16.0f * s) <= 1.0f,  // 18 px slot, 2 px gap
-                    "Anim audio: the drawer pushes the lanes out of place");
+            // Kara #tracks order: the audio rows sit in the lanes after the
+            // actors (Camera, Abrams + Keys, the crate's Move row: 4 x 36 px)
+            // and before Stage FX; growing, they scrolled into view.
+            {
+                const ImVec4 lanes_now = panel.anim_rect(10);
+                const float audio_top = lanes_now.y + (4.0f * 36.0f - panel.anim_scroll()) * s;
+                if (std::abs(wave.y - audio_top) > 1.0f)
+                    std::fprintf(stderr, "%s: audio rows at %.1f, expected %.1f (scroll %.1f)\n",
+                                 config.tag, wave.y, audio_top, panel.anim_scroll());
+                require(!empty(wave) && !empty(face) && face.y >= wave.w - .5f &&
+                            std::abs(wave.y - audio_top) <= 1.0f &&
+                            wave.y >= lanes_now.y - .5f && face.w <= lanes_now.w + .5f &&
+                            std::abs((face.y - wave.y) - 36.0f * s) <= 1.0f &&
+                            std::abs((face.w - face.y) - 16.0f * s) <= 1.0f,  // 18 px slot, 2 gap
+                        "Anim audio: the audio rows are not after the actors, in the lanes");
+            }
             capture((std::string("anim_audio_drawer_") + config.tag + "_warp").c_str());
             // The high-resolution DLYWAV01 waveform: one continuous column
             // per physical pixel (no gaps), and DLYAUD01's peaks again once
@@ -3155,6 +3166,10 @@ static void anim_dock_regressions(const char* output) {
             const ImVec4 vr = panel.anim_voice_rect();
             require(panel.anim_waveform_open() && !empty(vr),
                     "Anim bus: dropping a Voice clip did not auto-open the Voice lane");
+            // The Voice row came into view in the lanes (Kara #tracks order).
+            require(vr.y >= panel.anim_rect(10).y - .5f && vr.w <= panel.anim_rect(10).w + .5f,
+                    "Anim bus: the Voice row did not scroll into view");
+            capture((std::string("anim_bus_voice_") + config.tag + "_warp").c_str());
             const float vcy = (vr.y + vr.w) * .5f;
             const ImVec4 dock_r = panel.anim_rect(0);
 
@@ -3228,6 +3243,12 @@ static void anim_dock_regressions(const char* output) {
             }
             require(sent_stop,
                     "Anim bus: Pause on a Voice-only timeline did not stop kAnimAudioPlayback");
+            // The look with Duck and a Voice solo on (Duck reads its depth).
+            bus_cfg->flags = dolly::kAnimBusAutoDuck | dolly::kAnimBusVoiceSolo;
+            move(ImVec2(-100, -100));
+            settle(2);
+            capture((std::string("anim_bus_duck_solo_") + config.tag + "_warp").c_str());
+            bus_cfg->flags = 0;
 
             move(ImVec2(-100, -100));
             dolly::anim_bus_stub.reset();

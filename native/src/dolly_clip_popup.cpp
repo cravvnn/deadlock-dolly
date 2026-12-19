@@ -79,15 +79,9 @@ BadgeLook badge_look(cb::Badge badge) {
         return {t::Rgb(0xA6A6A6), t::Rgb(0x29292D, .55f), t::Rgb(0x29292D, .50f)};
     }
 }
-// Kara's status words: "OK", "Retarget", "Additive", "Static".
-const char* badge_text(cb::Badge badge) {
-    switch (badge) {
-    case cb::Badge::Ok: return "OK";
-    case cb::Badge::Retarget: return "Retarget";
-    case cb::Badge::Additive: return "Additive";
-    default: return "Static";
-    }
-}
+// Kara's status words ("OK", "Retarget", "Additive", "Static") from the one
+// label source the Studio clip Status dropdown reads too.
+const char* badge_text(cb::Badge badge) { return cb::badge_label(badge); }
 float badge_width(cb::Badge badge) {
     return std::ceil(k::TextWidth(badge_text(badge), k::Role::Chip)) + 12;
 }
@@ -99,8 +93,8 @@ float paint_badge(ImDrawList* dl, ImVec2 at, cb::Badge badge) {
     const ImVec2 a(std::round(at.x), std::round(at.y));
     const ImVec2 b(a.x + std::round(w * s), a.y + std::round(16 * s));
     dl->AddRectFilled(a, b, t::U32(look.fill), 4 * s);
-    dl->AddRect(ImVec2(a.x + .5f, a.y + .5f), ImVec2(b.x - .5f, b.y - .5f), t::U32(look.edge),
-                4 * s, 0, 1.0f);
+    // a and b are whole pixels; AddRect strokes 0.5 px inside them (a crisp 1 px rim).
+    dl->AddRect(a, b, t::U32(look.edge), 4 * s, 0, 1.0f);
     k::PaintText(dl, k::Role::Chip, badge_text(badge), ImVec2(a.x + 6 * s, a.y + 1 * s), 14,
                  t::U32(look.text));
     return w;
