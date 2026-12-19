@@ -8,6 +8,7 @@
 #include "dolly_object_picker.hpp"
 #include "dolly_overlay.hpp"
 #include "dolly_rail_design.hpp"
+#include "dolly_rail_icons.h"
 #include "dolly_rig_appearance.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
@@ -5764,7 +5765,15 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
         std::max<std::size_t>(1, std::max(rail_stage_left_.size(), rail_stage_right_.size()));
     const float max_edge_h =
         float(max_edge_n) * 65.f * s + float(max_edge_n - 1) * 5.f * s;
-    const float edge_top = std::round((io.DisplaySize.y - max_edge_h) * 0.5f);
+    // Kara rail.js edgeTop(): the buttons' top, centred unless a bar with less
+    // than 75 px free beside it lifts them clear of it; the strips start there.
+    const float band_end = dock_top - 22.f * s;
+    const float band_top = std::max(12.f * s, std::min(84.f * s, band_end - 700.f * s));
+    const float bar_side = (io.DisplaySize.x - 1120.f * s) * .5f;
+    const float pill_bottom = bar_side >= 75.f * s ? io.DisplaySize.y - 8.f * s : band_end;
+    const float edge_top = std::max(
+        band_top,
+        std::min(std::round((io.DisplaySize.y - max_edge_h) * 0.5f), pill_bottom - max_edge_h));
     const float default_y = std::round(
         std::clamp(edge_top, 100.f * s, std::max(100.f * s, dock_top - strip_h - 22.f * s)));
 
@@ -5797,16 +5806,45 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
         return reach;
     };
 
-    auto draw_grip6 = [&](ImDrawList* wdl, ImVec2 mn, bool hovered, bool held_drag) {
-        const ImU32 gcol = held_drag ? t::U32(t::text_primary)
-                           : hovered ? t::U32(t::text_muted)
-                                     : IM_COL32(93, 93, 99, 255);
+    // Kara .vg: 12 px row under the 1 px rim + 2 px inset, 2 x 3 dots (r .9, 4 px
+    // apart) #5D5D63; #A6A6A6 while the pointer is on the strip, white on the grip
+    // itself and while the strip is held.
+    auto draw_grip6 = [&](ImDrawList* wdl, ImVec2 mn, bool hovered, bool held_drag,
+                          bool strip_hovered) {
+        const ImU32 gcol = held_drag || hovered ? t::U32(t::text_primary)
+                           : strip_hovered      ? t::U32(t::text_muted)
+                                                : IM_COL32(93, 93, 99, 255);
         const float cx = mn.x + strip_w * 0.5f;
-        const float cy = mn.y + 8.f * s;
+        const float cy = mn.y + 9.f * s;
         for (int r = 0; r < 2; ++r)
             for (int c = -1; c <= 1; ++c)
                 wdl->AddCircleFilled(ImVec2(cx + c * 4.f * s, cy + (r ? 2.f : -2.f) * s),
-                                     1.0f * s, gcol, 8);
+                                     0.9f * s, gcol, 8);
+    };
+    // Kara .vt i: the selected button's #29292D square glides between the buttons
+    // (transform .42 s --ease). Kept per strip in the window's state storage.
+    auto glide_thumb = [&](const char* key, float target) {
+        ImGuiStorage* st = ImGui::GetStateStorage();
+        const ImGuiID kid = ImGui::GetID(key);
+        const ImGuiID vid = ImGui::GetID("##thumb-v");
+        float y = st->GetFloat(kid, -1.f), v = st->GetFloat(vid, 0.f);
+        if (y < 0.f || reduced_motion_) {
+            y = target;
+            v = 0.f;
+        } else {
+            // critically damped, ~90 % of the way in 240 ms (the .42 s ease-out's feel)
+            const float dt = std::min(std::max(io.DeltaTime, 0.f), 0.05f), w = 16.f;
+            const float x0 = y - target, c2 = v + w * x0, e = std::exp(-w * dt);
+            y = target + e * (x0 + c2 * dt);
+            v = e * (v - w * c2 * dt);
+            if (std::abs(y - target) < 0.01f && std::abs(v) < 0.05f) {
+                y = target;
+                v = 0.f;
+            }
+        }
+        st->SetFloat(kid, y);
+        st->SetFloat(vid, v);
+        return y;
     };
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -5876,12 +5914,32 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
             }
             if (ghov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
                 ImGui::OpenPopup("##kara-vtools-ctx");
-            draw_grip6(wdl, vp, ghov, d.stage_vtools_dragging);
+            draw_grip6(wdl, vp, ghov, d.stage_vtools_dragging,
+                       ImGui::IsMouseHoveringRect(vp, ve, false));
 
             static const char* const kToolTips[4]{
                 "Move (G)", "Rotate (R)", "Scale (S)", "Move, rotate and scale (T)"};
+            // Kara #vtools: the move3 / turn3 / size3 / all3 icons (16 box drawn at
+            // 22 px, stroke 1 = 1.375 px), buttons 34 px at y 17 + 36 i inside the
+            // 1 px rim and 2 px inset; the #29292D square glides to the selected one.
+            static const char* const kToolIcons[4]{
+                "M 6.5 6.5 L 9.5 6.5 L 9.5 9.5 L 6.5 9.5 Z M 6 4.5 L 8 2.5 L 10 4.5 M 6 11.5 L 8 13.5 "
+                "L 10 11.5 M 4.5 6 L 2.5 8 L 4.5 10 M 11.5 6 L 13.5 8 L 11.5 10",
+                "M 13 8 C 12.996 10.385 11.307 12.435 8.967 12.897 C 6.627 13.358 4.287 12.102 3.378 "
+                "9.897 C 2.468 7.692 3.243 5.152 5.228 3.83 C 7.213 2.508 9.856 2.771 11.54 4.46 "
+                "M 11.75 2 L 11.75 4.75 L 9 4.75",
+                "M 2.5 9.5 L 6.5 9.5 L 6.5 13.5 L 2.5 13.5 Z M 2.5 6.5 L 2.5 2.5 L 13.5 2.5 L 13.5 13.5 "
+                "L 9.5 13.5 M 7 9 L 11 5 M 8 5 L 11 5 L 11 8",
+                "M 6.5 6.5 L 9.5 6.5 L 9.5 9.5 L 6.5 9.5 Z M 8 6.5 L 8 2.5 M 6.5 4 L 8 2.5 L 9.5 4 "
+                "M 9.5 8 L 13.5 8 M 12 6.5 L 13.5 8 L 12 9.5 M 3 9 C 3.378 11.032 4.968 12.622 7 13"};
+            if (sandbox.tool >= 0 && sandbox.tool < 4) {
+                const float ty = glide_thumb("##vt-thumb", float(sandbox.tool) * 36.f);
+                const ImVec2 t0(vp.x + 3.f * s, vp.y + (17.f + ty) * s);
+                wdl->AddRectFilled(t0, ImVec2(t0.x + 34.f * s, t0.y + 34.f * s),
+                                   t::U32(t::button_default), 4.f * s);
+            }
             for (int i = 0; i < 4; ++i) {
-                const ImVec2 b0(vp.x + 3.f * s, vp.y + (16.f + i * 36.f) * s);
+                const ImVec2 b0(vp.x + 3.f * s, vp.y + (17.f + i * 36.f) * s);
                 const ImVec2 b1(b0.x + 34.f * s, b0.y + 34.f * s);
                 ImGui::SetCursorScreenPos(b0);
                 char bid[32];
@@ -5889,39 +5947,22 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                 if (ImGui::InvisibleButton(bid, ImVec2(34.f * s, 34.f * s)))
                     sandbox.tool = i;
                 const bool hov = ImGui::IsItemHovered();
+                const bool held = ImGui::IsItemActive();
                 if (hov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
                     ImGui::OpenPopup("##kara-vtools-ctx");
                 const bool on = sandbox.tool == i;
-                if (on)
-                    wdl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
-                else if (hov)
+                const int v0 = wdl->VtxBuffer.Size;
+                if (hov)
                     wdl->AddRectFilled(b0, b1, t::U32(t::bg_field_soft), 4.f * s);
                 const ImU32 ic = t::U32(on || hov ? t::text_primary : t::text_muted);
                 const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
-                if (i == 0) {
-                    wdl->AddRect(ImVec2(c.x - 2.f * s, c.y - 2.f * s),
-                                 ImVec2(c.x + 2.f * s, c.y + 2.f * s), ic, 0, 0, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x, c.y - 7.5f * s), ImVec2(c.x, c.y + 7.5f * s), ic, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x - 7.5f * s, c.y), ImVec2(c.x + 7.5f * s, c.y), ic, 1.3f * s);
-                } else if (i == 1) {
-                    wdl->AddCircle(c, 6.2f * s, ic, 22, 1.35f * s);
-                    wdl->AddLine(ImVec2(c.x + 4.f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y - 3.5f * s), ic, 1.35f * s);
-                } else if (i == 2) {
-                    wdl->AddRect(ImVec2(c.x - 6.5f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y + 6.5f * s), ic, 0, 0, 1.25f * s);
-                    wdl->AddRect(ImVec2(c.x - 6.5f * s, c.y + 1.5f * s),
-                                 ImVec2(c.x - 1.5f * s, c.y + 6.5f * s), ic, 0, 0, 1.25f * s);
-                    wdl->AddLine(ImVec2(c.x - 1.f * s, c.y + 1.f * s),
-                                 ImVec2(c.x + 4.5f * s, c.y - 4.5f * s), ic, 1.3f * s);
-                } else {
-                    wdl->AddRect(ImVec2(c.x - 2.f * s, c.y - 2.f * s),
-                                 ImVec2(c.x + 2.f * s, c.y + 2.f * s), ic, 0, 0, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x, c.y - 2.f * s), ImVec2(c.x, c.y - 7.5f * s), ic, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x + 2.f * s, c.y), ImVec2(c.x + 7.5f * s, c.y), ic, 1.3f * s);
-                    wdl->PathArcTo(c, 6.5f * s, 1.57f, 3.14f, 12);
-                    wdl->PathStroke(ic, 0, 1.35f * s);
-                }
+                rail_icons::StrokeSvg(wdl, kToolIcons[i], ImVec2(c.x - 11.f * s, c.y - 11.f * s),
+                                      1.375f * s, 1.375f * s, ic);
+                if (held && !reduced_motion_) // .vt button:active { scale(.94) }
+                    for (int v = v0; v < wdl->VtxBuffer.Size; ++v) {
+                        auto& p = wdl->VtxBuffer[v].pos;
+                        p = ImVec2(c.x + (p.x - c.x) * .94f, c.y + (p.y - c.y) * .94f);
+                    }
                 if (hov)
                     k::ShowTooltip(kToolTips[i]);
             }
@@ -6012,13 +6053,14 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
             }
             if (ghov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
                 ImGui::OpenPopup("##kara-vnav-ctx");
-            draw_grip6(wdl, vp, ghov, d.stage_vnav_dragging);
+            draw_grip6(wdl, vp, ghov, d.stage_vnav_dragging,
+                       ImGui::IsMouseHoveringRect(vp, ve, false));
 
             static const char* const kNavTips[4]{
-                "Zoom: click or drag up/down", "Pan: drag view", "Look through camera (C)",
+                "Zoom: click or drag up or down", "Pan: drag", "Look through the camera (C)",
                 "Floor grid"};
             for (int i = 0; i < 4; ++i) {
-                const ImVec2 b0(vp.x + 3.f * s, vp.y + (16.f + i * 36.f) * s);
+                const ImVec2 b0(vp.x + 3.f * s, vp.y + (17.f + i * 36.f) * s);
                 const ImVec2 b1(b0.x + 34.f * s, b0.y + 34.f * s);
                 ImGui::SetCursorScreenPos(b0);
                 char bid[32];
@@ -6092,39 +6134,32 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                     wdl->AddRectFilled(b0, b1, t::U32(t::bg_field_soft), 4.f * s);
                 const ImU32 ic = t::U32(on || hov ? t::text_primary : t::text_muted);
                 const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
-                if (i == 0) {
-                    wdl->AddCircle(ImVec2(c.x - 1.5f * s, c.y - 1.5f * s), 5.2f * s, ic, 18, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x + 2.5f * s, c.y + 2.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y + 6.5f * s), ic, 1.4f * s);
-                    wdl->AddLine(ImVec2(c.x - 3.5f * s, c.y - 1.5f * s),
-                                 ImVec2(c.x + 0.5f * s, c.y - 1.5f * s), ic, 1.2f * s);
-                    wdl->AddLine(ImVec2(c.x - 1.5f * s, c.y - 3.5f * s),
-                                 ImVec2(c.x - 1.5f * s, c.y + 0.5f * s), ic, 1.2f * s);
-                } else if (i == 1) {
-                    wdl->AddRect(ImVec2(c.x - 5.f * s, c.y - 3.f * s),
-                                 ImVec2(c.x + 5.f * s, c.y + 5.f * s), ic, 2.f * s, 0, 1.3f * s);
-                    for (int fi = -1; fi <= 1; ++fi)
-                        wdl->AddLine(ImVec2(c.x + fi * 2.5f * s, c.y - 3.f * s),
-                                     ImVec2(c.x + fi * 2.5f * s, c.y - 6.5f * s), ic, 1.25f * s);
-                } else if (i == 2) {
-                    wdl->AddLine(ImVec2(c.x - 6.5f * s, c.y - 4.f * s),
-                                 ImVec2(c.x - 6.5f * s, c.y - 6.5f * s), ic, 1.25f * s);
-                    wdl->AddLine(ImVec2(c.x - 6.5f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x - 4.f * s, c.y - 6.5f * s), ic, 1.25f * s);
-                    wdl->AddLine(ImVec2(c.x + 4.f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y - 6.5f * s), ic, 1.25f * s);
-                    wdl->AddLine(ImVec2(c.x + 6.5f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y - 4.f * s), ic, 1.25f * s);
-                    wdl->AddCircle(c, 2.6f * s, ic, 14, 1.3f * s);
-                } else {
-                    const ImVec2 pts[4]{ImVec2(c.x, c.y - 5.f * s), ImVec2(c.x + 7.5f * s, c.y),
-                                        ImVec2(c.x, c.y + 5.f * s), ImVec2(c.x - 7.5f * s, c.y)};
-                    wdl->AddPolyline(pts, 4, ic, ImDrawFlags_Closed, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x - 3.75f * s, c.y - 2.5f * s),
-                                 ImVec2(c.x + 3.75f * s, c.y + 2.5f * s), ic, 1.1f * s);
-                    wdl->AddLine(ImVec2(c.x + 3.75f * s, c.y - 2.5f * s),
-                                 ImVec2(c.x - 3.75f * s, c.y + 2.5f * s), ic, 1.1f * s);
-                }
+                // Kara #vnav: zoom3 / hand3 / cam3 / grid3 (16 box at 22 px, stroke 1.375).
+                static const char* const kNavIcons[4]{
+                    "M 12.5 7.5 C 12.5 10.261 10.261 12.5 7.5 12.5 C 4.739 12.5 2.5 10.261 2.5 7.5 "
+                    "C 2.5 4.739 4.739 2.5 7.5 2.5 C 10.261 2.5 12.5 4.739 12.5 7.5 Z M 11.04 11.04 "
+                    "L 13.5 13.5 M 7.5 5.5 L 7.5 9.5 M 5.5 7.5 L 9.5 7.5",
+                    "M 5.5 8.5 L 5.5 4.5 C 5.5 3.948 5.948 3.5 6.5 3.5 C 7.052 3.5 7.5 3.948 7.5 4.5 "
+                    "L 7.5 6.5 M 7.5 4.5 L 7.5 3.5 C 7.5 2.948 7.948 2.5 8.5 2.5 C 9.052 2.5 9.5 2.948 "
+                    "9.5 3.5 L 9.5 6.5 M 9.5 4.5 C 9.5 3.948 9.948 3.5 10.5 3.5 C 11.052 3.5 11.5 3.948 "
+                    "11.5 4.5 L 11.5 6.5 M 11.5 6.5 C 11.5 5.948 11.948 5.5 12.5 5.5 C 13.052 5.5 13.5 "
+                    "5.948 13.5 6.5 L 13.5 9.5 C 13.5 12 12 13.5 9.5 13.5 C 7.3 13.5 6.2 12.8 5 11.2 "
+                    "L 2.8 8.4 C 2.519 7.981 2.594 7.418 2.975 7.087 C 3.357 6.756 3.925 6.762 4.3 7.1 "
+                    "L 5.5 8.5",
+                    "M 4.5 3.5 L 2.5 3.5 L 2.5 5.5 M 11.5 3.5 L 13.5 3.5 L 13.5 5.5 M 4.5 12.5 L 2.5 "
+                    "12.5 L 2.5 10.5 M 11.5 12.5 L 13.5 12.5 L 13.5 10.5 M 4.25 8 C 5.3 6.3 6.5 5.5 8 "
+                    "5.5 C 9.5 5.5 10.7 6.3 11.75 8 C 10.7 9.7 9.5 10.5 8 10.5 C 6.5 10.5 5.3 9.7 4.25 "
+                    "8 Z M 8.5 8 C 8.5 8.276 8.276 8.5 8 8.5 C 7.724 8.5 7.5 8.276 7.5 8 C 7.5 7.724 "
+                    "7.724 7.5 8 7.5 C 8.276 7.5 8.5 7.724 8.5 8 Z",
+                    "M 8 4.5 L 14 8 L 8 11.5 L 2 8 Z M 5 6.25 L 11 9.75 M 11 6.25 L 5 9.75"};
+                const int v0 = wdl->VtxBuffer.Size;
+                rail_icons::StrokeSvg(wdl, kNavIcons[i], ImVec2(c.x - 11.f * s, c.y - 11.f * s),
+                                      1.375f * s, 1.375f * s, ic);
+                if (ImGui::IsItemActive() && !reduced_motion_) // :active { scale(.94) }
+                    for (int v = v0; v < wdl->VtxBuffer.Size; ++v) {
+                        auto& p = wdl->VtxBuffer[v].pos;
+                        p = ImVec2(c.x + (p.x - c.x) * .94f, c.y + (p.y - c.y) * .94f);
+                    }
                 if (hov)
                     k::ShowTooltip(kNavTips[i]);
             }
