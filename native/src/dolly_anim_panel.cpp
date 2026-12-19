@@ -7188,16 +7188,22 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const float pw_design = x1 - x0;
                 const bool show_label = pw_design >= 22.0f && c.label[0];
                 const float label_fit_w = (pw_design - 18.0f) * s;
-                const float label_end =
-                    show_label ? pr.Min.x + 9.0f * s +
-                                     std::min(k::TextWidth(c.label, k::Role::Small) * s, label_fit_w) +
-                                     6.0f * s
-                               : pr.Min.x;
+                // When the name is cut or leaves under 12 px, the shape runs the
+                // clip's whole length as a quiet 5 px band along its bottom
+                // instead, so short clips keep their shape and the name stays clear.
+                const float label_text_w = show_label ? k::TextWidth(c.label, k::Role::Small) * s : 0.0f;
+                const float label_end = pr.Min.x + 9.0f * s + label_text_w + 6.0f * s;
+                const bool wave_after_label = !show_label || (label_text_w <= label_fit_w &&
+                                                              pr.Max.x - rim_th - label_end >= 12.0f * s);
                 {
-                    const float wx0 =
-                        std::max({pr.Min.x + rim_th, o.x + kTrackX * s, std::round(label_end)});
+                    const float wx0 = std::max({pr.Min.x + rim_th, o.x + kTrackX * s,
+                                                (show_label && wave_after_label) ? std::round(label_end)
+                                                                                 : pr.Min.x});
                     const float wx1 = pr.Max.x - rim_th;
-                    const float wy0 = pr.Min.y + rim_th + 1.0f, wy1 = pr.Max.y - rim_th - 1.0f;
+                    const float wy1 = pr.Max.y - rim_th - 1.0f;
+                    const float wy0 = wave_after_label ? pr.Min.y + rim_th + 1.0f
+                                                       : std::max(pr.Min.y + rim_th + 1.0f,
+                                                                  wy1 - 5.0f * s);
                     const double dur = std::max(1e-3, double(c.duration_s));
                     if (wx1 > wx0 + 2.0f && wy1 > wy0 + 3.0f) {
                         const float pmid = std::round((wy0 + wy1) * .5f);

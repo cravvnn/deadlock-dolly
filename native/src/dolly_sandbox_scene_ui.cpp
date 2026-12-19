@@ -5787,7 +5787,8 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
     auto clear_of_bar = [&](float x, float y, float bottom_extra, float min_y) {
         if (x + strip_w <= bar_side || x >= io.DisplaySize.x - bar_side)
             return y;
-        return std::min(y, std::max(min_y, std::round(dock_top - strip_h - bottom_extra - 22.f * s)));
+        return std::min(y, std::max(std::max(100.f * s, min_y),
+                                    std::round(dock_top - strip_h - bottom_extra - 22.f * s)));
     };
 
     // Compute exact same-frame live reach of left/right Stage drawers (only open/closing

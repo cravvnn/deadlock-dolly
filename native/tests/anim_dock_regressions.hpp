@@ -2922,6 +2922,7 @@ static void anim_dock_regressions(const char* output) {
                         std::abs(observed_actions.back().pose[1] - 1.5) < 1e-4,
                     "Anim audio: M did not drop one marker at the playhead");
             observed_actions.clear();
+            const float scroll_before_audio = panel.anim_scroll();
             chord(ImGuiKey_M, true);
             require(panel.anim_waveform_open() && audio_ops(dolly::kAnimAudioAddMarker) == 0,
                     "Anim audio: Shift+M did not open the waveform drawer (or sent a marker)");
@@ -2949,7 +2950,6 @@ static void anim_dock_regressions(const char* output) {
             std::snprintf(track->markers[0].label, sizeof(track->markers[0].label), "M1");
             track->markers[1].time_s = 3.0f;
             std::snprintf(track->markers[1].label, sizeof(track->markers[1].label), "Drop");
-            const float scroll_before_audio = panel.anim_scroll();
             dolly::anim_audio_stub = track;
             move(ImVec2(-100, -100));
             settle(30);
@@ -3226,6 +3226,9 @@ static void anim_dock_regressions(const char* output) {
             require(!empty(vr) && vr.y >= panel.anim_rect(10).y - .5f &&
                         vr.w <= panel.anim_rect(10).w + .5f,
                     "Anim bus: the Voice row cannot be scrolled into view");
+            move(ImVec2(-100, -100));
+            settle(2);
+            vr = panel.anim_voice_rect();
             capture((std::string("anim_bus_voice_") + config.tag + "_warp").c_str());
             const float vcy = (vr.y + vr.w) * .5f;
             const ImVec4 dock_r = panel.anim_rect(0);
