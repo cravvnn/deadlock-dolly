@@ -178,8 +178,10 @@ void Field(const char* value, float w = 0, bool disabled = false);
 // name over 28 characters keeps its first and last 13. Writes into `out` and returns it (use before Field).
 const char* CutPath(const char* path, char* out, size_t outSize);
 bool InputField(const char* id, char* buf, int bufSize, float w = 0); // same look, editable
-bool Slider(const char* id, float* v, float vmin, float vmax, float w = 0,
-            bool disabled = false); // 12 tall
+// 12 tall. Disabled, the track, fill and thumb show at `disabledAlpha`, blended against the card and drawn
+// opaque (one solid thumb colour, kit.css .5).
+bool Slider(const char* id, float* v, float vmin, float vmax, float w = 0, bool disabled = false,
+            float disabledAlpha = 0.5f);
 // Label + value row (18 tall) with a slider 15 px below (Kara .dk-slider--stacked): "Movement speed ... 400".
 bool SliderRow(const char* label, float* v, float vmin, float vmax, const char* fmt = "%.0f",
                bool disabled = false);

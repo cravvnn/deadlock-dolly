@@ -7738,7 +7738,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         float sv = float(sn.value);
                         // look.js Citadel lines: label 106, track 198, the value right-aligned.
                         auto se = replay_ui::slider_line("Sensor size", &sv, .5f, 3.f, "%.2f", 106,
-                                                         198, f::Resets(1));
+                                                         198, f::Resets(1).DisabledAlpha(.4f));
                         sn.value = sv;
                         d.finish(sn, se, EditorAction::SetCitadelDofSensorSize);
                     }
@@ -7748,7 +7748,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         float fv = float(fn.value);
                         auto fe = replay_ui::slider_line("Focus distance###focus", &fv, 0.f, 10000.f,
                                                          "%.0f in", 106, 198,
-                                                         f::Resets(200, f::Map::Log1p));
+                                                         f::Resets(200, f::Map::Log1p)
+                                                             .DisabledAlpha(.4f));
                         fn.value = fv;
                         d.finish(fn, fe, EditorAction::SetCitadelDofFocusDistance);
                     }
@@ -7865,7 +7866,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             auto& hn = d.number("Height###particle-height", s.confetti_spawn_height);
                             float hv = float(hn.value);
                             auto he = replay_ui::slider_line("Height###particle-height", &hv, 100,
-                                                             1500, "%.0f u", 86, 228);
+                                                             1500, "%.0f u", 86, 228,
+                                                             f::Opts().DisabledAlpha(.4f));
                             hn.value = hv;
                             d.finish(hn, he, EditorAction::SetConfettiSpawnHeight);
                         }
@@ -7876,7 +7878,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             float iv = float(in.value);
                             auto ie = replay_ui::slider_line("Intensity###particle-intensity", &iv,
                                                              .25f, 3.f, "%.2fx", 86, 228,
-                                                             f::Resets(1, f::Map::Log));
+                                                             f::Resets(1, f::Map::Log)
+                                                                 .DisabledAlpha(.4f));
                             in.value = iv;
                             d.finish(in, ie, EditorAction::SetParticleIntensity);
                         }

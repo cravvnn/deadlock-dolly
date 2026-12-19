@@ -43,6 +43,9 @@ struct SliderOpts {
     bool hasReset = false; // right-click resets to `reset`
     float reset = 0.0f;
     bool disabled = false;         // the slider's own disabled look (50 %)
+    // Opacity of the track, fill and thumb when disabled (here or inside a dimmed Greyed scope): every part is
+    // blended against the card once and drawn opaque, so the thumb is one solid colour (kit.css .5; look.js .4).
+    float disabledAlpha = 0.5f;
     bool hideFill = false;         // omit blue track fill (e.g., Wind Direction compass slider)
     const char* typeFmt = nullptr; // format of the typed entry (default: the value format)
     bool unclamped_entry = false;  // Snap can author offsets beyond the fine slider range.
@@ -50,6 +53,10 @@ struct SliderOpts {
     float hardMin = 0.0f;
     float hardMax = 0.0f;
     float snapStep = 0.0f;         // Alt-drag step; 0 picks scrub::AutoSnapStep from range / format
+    SliderOpts& DisabledAlpha(float a) {
+        disabledAlpha = a;
+        return *this;
+    }
     SliderOpts& Hard(float lo, float hi) {
         hasHardLimits = true;
         hardMin = lo;

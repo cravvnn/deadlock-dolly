@@ -1048,7 +1048,8 @@ bool InputField(const char* idStr, char* buf, int bufSize, float w) {
     return changed;
 }
 
-bool Slider(const char* idStr, float* v, float vmin, float vmax, float w, bool disabled) {
+bool Slider(const char* idStr, float* v, float vmin, float vmax, float w, bool disabled,
+            float disabledAlpha) {
     ImRect r = Place(w, 12.0f);
     ImGuiID id = ImGui::GetID(idStr);
     if (!ImGui::ItemAdd(r, id))
@@ -1070,20 +1071,38 @@ bool Slider(const char* idStr, float* v, float vmin, float vmax, float w, bool d
     } else {
         ClaimHover(r, id);
     }
-    AlphaScope dim(disabled);
     float t = vmax > vmin ? (*v - vmin) / (vmax - vmin) : 0.0f;
     t = t < 0 ? 0 : (t > 1 ? 1 : t);
     // Figma: 4 px track (radius 2) with accent fill up to a 12 px white thumb kept inside the track.
-    // The thumb snaps to whole design px, like the Figma slider fills.
+    // The thumb snaps to whole design px, like the Figma slider fills. Disabled, the track is one layer at
+    // `disabledAlpha` (kit.css .dk-slider.is-disabled .dk-slider__track { opacity: .5 }): each part is blended
+    // against the card once and drawn opaque, so the thumb is one solid colour, never see-through.
+    // Inside a dimmed Greyed scope the same: the dim comes from `disabledAlpha`, the rest of the alpha stays.
+    ImGuiContext& gc = *GImGui;
+    float dim = 1.0f, base = gc.Style.Alpha;
+    if (disabled) {
+        dim = disabledAlpha;
+    } else if ((gc.CurrentItemFlags & ImGuiItemFlags_Disabled) &&
+               gc.Style.Alpha < gc.DisabledAlphaBackup * 0.999f) {
+        dim = disabledAlpha;
+        base = gc.DisabledAlphaBackup;
+    }
+    dim = ImClamp(dim, 0.0f, 1.0f);
+    const float savedAlpha = gc.Style.Alpha;
+    gc.Style.Alpha = base;
+    auto col = [&](const ImVec4& c) {
+        return C(dim < 1.0f ? theme::Mix(theme::bg_surface, c, dim) : c);
+    };
     float thumbX = r.Min.x + std::round(t * (r.GetWidth() / s - 12.0f)) * s;
     ImDrawList* dl = DL();
     ImVec2 a(r.Min.x, r.Min.y + 4.0f * s), b(r.Max.x, r.Min.y + 8.0f * s);
-    dl->AddRectFilled(a, b, C(theme::button_default), 2.0f * s);
+    dl->AddRectFilled(a, b, col(theme::button_default), 2.0f * s);
     if (thumbX + 6.0f * s > a.x)
-        dl->AddRectFilled(a, ImVec2(thumbX + 6.0f * s, b.y), C(theme::accent_default), 2.0f * s,
+        dl->AddRectFilled(a, ImVec2(thumbX + 6.0f * s, b.y), col(theme::accent_default), 2.0f * s,
                           ImDrawFlags_RoundCornersLeft);
     dl->AddCircleFilled(ImVec2(thumbX + 6.0f * s, r.Min.y + 6.0f * s), 6.0f * s,
-                        C(theme::text_primary), 32);
+                        col(theme::text_primary), 32);
+    gc.Style.Alpha = savedAlpha;
     return changed;
 }
 
