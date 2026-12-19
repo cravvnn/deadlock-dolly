@@ -233,6 +233,31 @@ static void rail_motion_regressions() {
         require(window(1)->Size.x > 395.f * scale && window(1)->Size.y > 70.f * scale,
                 "Switching tabs does not animate both drawers smoothly");
         frames(50);
+        {
+            // A room handed over that nobody takes is given back in bounded time (rail.js
+            // topOpen hands it to the drawer that replaces it): Bone replaces Follow, then
+            // moves to the right rail before it takes the room. Follow's slot must not keep
+            // its drawer's width for good.
+            choose(2);
+            frames(2); // the switch has been seen; Bone still waits inWait for the room
+            ImGui::LoadIniSettingsFromMemory(
+                "[DollyUI][RailLayout]\nReplayLeft=0,1,3,5\nReplayRight=2,12,14,4\n");
+            // Follow's slot: from its left edge to the next pill's (Look's) left edge.
+            const auto follow_slot = [&] { return window(3)->Pos.x - window(1)->Pos.x; };
+            frames(20);
+            require(follow_slot() > 300.f * scale,
+                    "The handover test did not hold Follow's room while Bone waited");
+            frames(80); // 1 s in all: inWait 120 ms, the 250 ms bound and the slots' glide
+            require(follow_slot() < 80.f * scale,
+                    "A room handed over to a drawer that left that side was never given back");
+            require(window(2)->Size.x > 395.f * scale,
+                    "The drawer that moved to the right rail did not open there");
+            panel.close_rail_drawers();
+            frames(60);
+            ImGui::LoadIniSettingsFromMemory(
+                "[DollyUI][RailLayout]\nReplayLeft=0,1,2,3,5\nReplayRight=12,14,4\n");
+            frames(60);
+        }
         require(observed_actions.empty(),
                 "Motion or hidden measurement dispatched an editor action");
         // Export (tab 4) is right-anchored on Replay's top-right rail: its right edge never wobbles.

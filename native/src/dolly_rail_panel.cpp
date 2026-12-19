@@ -833,7 +833,11 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         // handle. A drawer it replaces goes up first (inWait 120 / 185 ms) and hands its
         // room over in the same glide. Closing plays it back: up first, then the room.
         constexpr float kOutSeen = 0.110f;
-        constexpr float kHandoverWait = 1.0e9f;
+        // A drawer that hands its room over keeps it until the drawer that replaces it
+        // takes it (that one waits inWait, then makes its room). Should it never come
+        // (it left that side of the rail meanwhile), the room goes back on its own at
+        // most kHandoverGrace after it was due, so a slot is never held open for good.
+        constexpr float kHandoverGrace = 0.25f;
         auto in_wait = [&](unsigned tab) { return widths[tab] > 400.f ? 0.185f : 0.120f; };
         auto top_selected = [&](unsigned tab) {
             return !rail_is_action(tab) && !mode_switching &&
@@ -958,9 +962,11 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 for (unsigned o : order)
                     if (o != tab && closed_now[o] && in_right(o) == right && d.top_phase[o] == 4) {
                         d.top_handover[o] = true;
-                        d.close_delay[o] = kHandoverWait;
                         wait = std::max(wait, in_wait(o));
                     }
+                for (unsigned o : order) // bounded: answered after `wait`, else given back
+                    if (o != tab && closed_now[o] && in_right(o) == right && d.top_handover[o])
+                        d.close_delay[o] = wait + kHandoverGrace;
                 if (d.top_phase[tab] == 4) // reopened while its room was still to be given back
                     d.top_phase[tab] = 0;
                 d.top_handover[tab] = false;
@@ -985,9 +991,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     }
                     break;
                 case 4:
-                    if (d.close_delay[tab] < kHandoverWait * 0.5f &&
-                        (d.close_delay[tab] -= dt) <= 0.f) {
+                    if ((d.close_delay[tab] -= dt) <= 0.f) {
                         d.top_phase[tab] = 0;
+                        d.top_handover[tab] = false;
                         set_room(tab, false);
                     }
                     break;
