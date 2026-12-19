@@ -121,7 +121,8 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
         k::VGap(15);
         k::Divider();
         k::VGap(16);
-        k::Text("View", t::text_muted, k::Role::BodyMedium, 15);
+        // Group labels read like the drawers' (export.js Depth / Layers): 400 #8B8B93.
+        k::Text("View", t::text_dim, k::Role::Body, 15);
         k::VGap(8);
         {
             f::Greyed off(!snapshot.ready || snapshot.finishing);
@@ -138,7 +139,7 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
         k::VGap(15);
         k::Divider();
         k::VGap(16);
-        k::Text("Body joints", t::text_muted, k::Role::BodyMedium, 15);
+        k::Text("Body joints", t::text_dim, k::Role::Body, 15);
         k::VGap(8);
         k::InputField("##bone-search", search, sizeof(search));
         if (!search[0] && !ImGui::IsItemActive())
@@ -186,11 +187,12 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
                 auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
                 bool on = int(index) == snapshot.selected;
                 dl = ImGui::GetWindowDrawList();
+                // The drawers' list look (Dec 18): #1F2027 selected fill, no blue in the list.
                 if (on)
-                    dl->AddRectFilled(lo, hi, t::U32(t::bg_rail_selected), 4 * scale);
+                    dl->AddRectFilled(lo, hi, t::U32(t::list_selected), 4 * scale);
                 ImVec2 dot(lo.x + 13 * scale, lo.y + 12.5f * scale);
                 if (on)
-                    dl->AddCircleFilled(dot, 5 * scale, t::U32(t::accent_hover));
+                    dl->AddCircleFilled(dot, 5 * scale, t::U32(t::text_primary));
                 dl->AddCircle(dot, 4.5f * scale, t::U32(on ? t::text_primary : t::text_muted), 0,
                               scale);
                 k::PaintText(dl, k::Role::Body, friendly ? friendly : bone.name,
@@ -206,7 +208,7 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
         k::VGap(15);
         k::Divider();
         k::VGap(16);
-        k::Text("Selection", t::text_muted, k::Role::BodyMedium, 15);
+        k::Text("Selection", t::text_dim, k::Role::Body, 15);
         k::VGap(6);
         if (selected) {
             const auto& bone = snapshot.catalog->bones[snapshot.selected];
@@ -223,11 +225,12 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
             k::VGap(6);
         }
         k::VGap(15);
-        k::BeginRow(30, 8);
-        if (k::Button("Cancel", 196.5, k::Btn::Secondary, false, k::Align::Left))
+        // The drawers' 34 px buttons, labels centred.
+        k::BeginRow(34, 8);
+        if (k::Button("Cancel", 196.5, k::Btn::Secondary))
             d.send(EditorAction::CancelBonePicker);
         if (k::Button("Use this bone", 196.5, k::Btn::Primary,
-                      !selected || !snapshot.ready || snapshot.finishing, k::Align::Left)) {
+                      !selected || !snapshot.ready || snapshot.finishing)) {
             CameraPose token{};
             token[0] = request;
             d.send(EditorAction::FinishBonePicker, double(snapshot.selected), &token);

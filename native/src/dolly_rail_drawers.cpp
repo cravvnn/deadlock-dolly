@@ -5,6 +5,7 @@
 #include "dolly_clip_ui.hpp"
 #include "dolly_object_picker.hpp"
 #include "dolly_rail_design.hpp"
+#include "dolly_rail_icons.h"
 #include "dolly_sandbox_catalog.hpp"
 #include "dolly_rig_expressions.hpp"
 #include "dolly_rig_pose.hpp"
@@ -6330,6 +6331,230 @@ void OverlayPanel::set_post_fx_open(bool open, bool more) {
     rail_design_->look_more_open = open;
     rail_design_->post_fx_halation_more = rail_design_->post_fx_flare_more = more;
 }
+namespace {
+// ---- Replay drawers (Camera, Follow, Bone, Look, Campaths, Export, Settings) ------------------
+// The replay-bar prototype's kit.js pieces the shared kit does not draw yet, built from the kit's
+// own parts (fonts, theme, hover / press clocks) so they read as the same system.
+namespace replay_ui {
+// kit.css .dk-dd hugging its value: 1 px rim + 12 px padding, the 500 12 value, 10 px, the 8 px
+// chevron, 12 px + 1 px rim (the kit's Dropdown takes a fixed width only).
+float dropdown_hug(const char* value) {
+    return std::ceil(k::TextWidth(value, k::Role::BodyMedium) + 44.0f);
+}
+// kit.js joined({control: dropdown}): the picker hugs its value (13 in, 10 before the chevron, the
+// chevron 12 before the divider) and the two arrows take the last 62 px.
+float joined_hug(const char* value) {
+    return std::ceil(k::TextWidth(value, k::Role::BodyMedium) + 105.0f);
+}
+
+// kit.js icon glyphs (16 x 16 viewBox, stroke 1, round caps and joins), H / V written as L.
+enum class Glyph { None, Reset, Trash, Seek, Replace, Undo, Redo };
+void draw_glyph(ImDrawList* dl, Glyph glyph, ImVec2 top_left, float s, ImU32 col) {
+    static const char* const reset[]{
+        "M13.3332 7.33333C13.1701 6.16014 12.6259 5.0731 11.7843 4.23966C10.9426 3.40621 9.85034 "
+        "2.8726 8.67562 2.72103C7.50089 2.56945 6.30892 2.80831 5.2833 3.40082C4.25769 3.99333 "
+        "3.45534 4.90662 2.99984 5.99999M2.6665 3.33333L2.6665 5.99999L5.33317 5.99999",
+        "M2.6665 8.66667C2.82954 9.83986 3.37379 10.9269 4.21541 11.7603C5.05703 12.5938 6.14933 "
+        "13.1274 7.32406 13.279C8.49878 13.4305 9.69076 13.1917 10.7164 12.5992C11.742 12.0067 "
+        "12.5443 11.0934 12.9998 10M13.3332 12.6667L13.3332 10L10.6665 10"};
+    static const char* const trash[]{
+        "M2.6665 4.66667L13.3332 4.66667", "M6.6665 7.33333L6.6665 11.3333",
+        "M9.3335 7.33333L9.3335 11.3333",
+        "M3.3335 4.66667L4.00016 12.6667C4.00016 13.0203 4.14064 13.3594 4.39069 13.6095C4.64074 "
+        "13.8595 4.97987 14 5.3335 14L10.6668 14C11.0205 14 11.3596 13.8595 11.6096 "
+        "13.6095C11.8597 13.3594 12.0002 13.0203 12.0002 12.6667L12.6668 4.66667",
+        "M6 4.66667L6 2.66667C6 2.48986 6.07024 2.32029 6.19526 2.19526C6.32029 2.07024 6.48986 2 "
+        "6.66667 2L9.33333 2C9.51014 2 9.67971 2.07024 9.80474 2.19526C9.92976 2.32029 10 2.48986 "
+        "10 2.66667L10 4.66667"};
+    static const char* const seek[]{"M2 3.33333L2 12.6667L7.33333 8L2 3.33333Z",
+                                    "M9.3335 3.33333L9.3335 12.6667L14.6668 8L9.3335 3.33333Z"};
+    static const char* const replace[]{
+        "M2 2.66667C2 2.48986 2.07024 2.32029 2.19526 2.19526C2.32029 2.07024 2.48986 2 2.66667 "
+        "2L5.33333 2C5.51014 2 5.67971 2.07024 5.80474 2.19526C5.92976 2.32029 6 2.48986 6 "
+        "2.66667L6 5.33333C6 5.51014 5.92976 5.67971 5.80474 5.80474C5.67971 5.92976 5.51014 6 "
+        "5.33333 6L2.66667 6C2.48986 6 2.32029 5.92976 2.19526 5.80474C2.07024 5.67971 2 5.51014 2 "
+        "5.33333L2 2.66667Z",
+        "M10 10.6667C10 10.4899 10.0702 10.3203 10.1953 10.1953C10.3203 10.0702 10.4899 10 10.6667 "
+        "10L13.3333 10C13.5101 10 13.6797 10.0702 13.8047 10.1953C13.9298 10.3203 14 10.4899 14 "
+        "10.6667L14 13.3333C14 13.5101 13.9298 13.6797 13.8047 13.8047C13.6797 13.9298 13.5101 14 "
+        "13.3333 14L10.6667 14C10.4899 14 10.3203 13.9298 10.1953 13.8047C10.0702 13.6797 10 "
+        "13.5101 10 13.3333L10 10.6667Z",
+        "M13.9998 7.33333L13.9998 5.33333C13.9998 4.97971 13.8594 4.64057 13.6093 "
+        "4.39052C13.3593 4.14048 13.0201 4 12.6665 4L8.6665 4M10.6665 2L8.6665 4L10.6665 6",
+        "M2 8.66667L2 10.6667C2 11.0203 2.14048 11.3594 2.39052 11.6095C2.64057 11.8595 2.97971 12 "
+        "3.33333 12L7.33333 12M5.33333 14L7.33333 12L5.33333 10"};
+    static const char* const undo[]{
+        "M6.00016 9.33333L3.3335 6.66667L6.00016 4",
+        "M3.3335 6.66667L10.6668 6.66667C11.3741 6.66667 12.0524 6.94762 12.5524 7.44772C13.0525 "
+        "7.94782 13.3335 8.62609 13.3335 9.33334C13.3335 10.0406 13.0525 10.7189 12.5524 "
+        "11.219C12.0524 11.7191 11.3741 12 10.6668 12L10.0002 12"};
+    static const char* const redo[]{
+        "M10 9.33333L12.6667 6.66667L10 4",
+        "M12.6665 6.66667L5.33317 6.66667C4.62593 6.66667 3.94765 6.94762 3.44755 7.44772C2.94746 "
+        "7.94782 2.6665 8.62609 2.6665 9.33334C2.6665 10.0406 2.94746 10.7189 3.44755 "
+        "11.219C3.94765 11.7191 4.62593 12 5.33317 12L5.99984 12"};
+    const char* const* paths = nullptr;
+    int count = 0;
+    switch (glyph) {
+    case Glyph::Reset: paths = reset; count = 2; break;
+    case Glyph::Trash: paths = trash; count = 5; break;
+    case Glyph::Seek: paths = seek; count = 2; break;
+    case Glyph::Replace: paths = replace; count = 4; break;
+    case Glyph::Undo: paths = undo; count = 2; break;
+    case Glyph::Redo: paths = redo; count = 2; break;
+    case Glyph::None: break;
+    }
+    for (int i = 0; i < count; ++i)
+        rail_icons::StrokeSvg(dl, paths[i], top_left, s, 1.0f * s, col, true);
+}
+
+// The kit's press give (kit.css --t-press-in / --t-press-out): 95 % at ~80 ms in, ~160 ms out.
+float press_give(ImGuiID id, bool held) {
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID key = id ^ 0x5eedb7a1u;
+    float v = st->GetFloat(key, 0.0f);
+    const float dt = std::min(std::max(ImGui::GetIO().DeltaTime, 0.0f), 0.05f);
+    const float target = held ? 1.0f : 0.0f;
+    v += (target - v) * (1.0f - std::exp(-dt / (held ? 0.027f : 0.053f)));
+    if (std::abs(target - v) < 0.002f)
+        v = target;
+    st->SetFloat(key, v);
+    return v;
+}
+// Scales what is drawn inside the scope about `c` (the press give); hit boxes never move.
+struct Give {
+    ImDrawList* dl;
+    int v0;
+    ImVec2 c;
+    float k;
+    Give(ImDrawList* d, ImVec2 centre, float scale)
+        : dl(d), v0(d->VtxBuffer.Size), c(centre), k(scale) {}
+    ~Give() {
+        if (std::abs(k - 1.0f) < 0.0005f)
+            return;
+        for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
+            ImVec2& p = dl->VtxBuffer[i].pos;
+            p.x = c.x + (p.x - c.x) * k;
+            p.y = c.y + (p.y - c.y) * k;
+        }
+    }
+    Give(const Give&) = delete;
+    Give& operator=(const Give&) = delete;
+};
+bool behave(const ImRect& r, ImGuiID id, bool disabled, bool* hov, bool* held) {
+    *hov = *held = false;
+    if (disabled || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled)) {
+        if (GImGui->ActiveId == id)
+            ImGui::ClearActiveID();
+        return false;
+    }
+    const bool pressed = ImGui::ButtonBehavior(r, id, hov, held);
+    if (*hov)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return pressed;
+}
+
+// kit.js toolbarButton (.dk-tbtn): 28 tall, padding 0 10 (Quiet 0), a 16 px glyph 8 px before the
+// 500 12 label. Quiet #A6A6A6 -> white; Default white, Label #A6A6A6 (Campaths' toolbar), Muted
+// #8B8B93 and Danger #E0705F get the #29292D fill under the pointer; Filled is 34 tall, padding 0 16,
+// #29292D / #34343A / #222226 with a 400 label. Disabled: #5D5D5D, no fill (Filled: #17171A).
+// QuietText is kit.js button({type: 'quiet'}) painted #8B8B93 -> white (Settings' Reset defaults):
+// 34 tall, no padding, a 400 label.
+enum class Tone { Default, Label, Quiet, Muted, Danger, Filled, QuietText };
+float tool_button_width(const char* label, Glyph glyph, Tone tone) {
+    const float pad = tone == Tone::Quiet || tone == Tone::QuietText ? 0.0f
+                      : tone == Tone::Filled                         ? 16.0f
+                                                                     : 10.0f;
+    const float glyph_w = glyph == Glyph::None ? 0.0f : 24.0f;
+    const bool regular = tone == Tone::Filled || tone == Tone::QuietText;
+    return std::ceil(pad * 2.0f + glyph_w +
+                     k::TextWidth(label, regular ? k::Role::Body : k::Role::BodyMedium));
+}
+bool tool_button(const char* label, Glyph glyph, Tone tone, bool disabled, float w = k::HUG) {
+    const bool filled = tone == Tone::Filled;
+    const bool regular = filled || tone == Tone::QuietText;
+    if (w == k::HUG)
+        w = tool_button_width(label, glyph, tone);
+    const ImRect r = k::Place(w, regular ? 34.0f : 28.0f);
+    const ImGuiID id = ImGui::GetID(label);
+    if (!ImGui::ItemAdd(r, id))
+        return false;
+    bool hov = false, held = false;
+    const bool pressed = behave(r, id, disabled, &hov, &held);
+    const k::HoverPress hp = k::HoverT(id, hov, held);
+    const float s = k::Scale();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float give = disabled ? 0.0f : press_give(id, held);
+    Give press(dl, r.GetCenter(), 1.0f - (1.0f - (w > 200.0f ? 0.985f : 0.97f)) * give);
+    ImVec4 fill(0, 0, 0, 0);
+    ImVec4 ink = t::text_primary;
+    switch (tone) {
+    case Tone::Quiet: ink = t::Mix(t::text_muted, t::text_primary, std::max(hp.hover, hp.press)); break;
+    case Tone::QuietText: ink = t::Mix(t::text_dim, t::text_primary, std::max(hp.hover, hp.press)); break;
+    case Tone::Label: ink = t::text_muted; break;
+    case Tone::Muted: ink = t::text_dim; break;
+    case Tone::Danger: ink = t::danger; break;
+    case Tone::Default: case Tone::Filled: break;
+    }
+    if (filled) {
+        fill = disabled ? t::bg_field_soft
+                        : t::Mix(t::Mix(t::button_default, t::button_hover, hp.hover),
+                                 t::button_pressed, hp.press);
+    } else if (tone != Tone::Quiet && tone != Tone::QuietText && !disabled &&
+               std::max(hp.hover, hp.press) > 0.01f) {
+        fill = t::button_default;
+        fill.w *= std::max(hp.hover, hp.press);
+    }
+    if (disabled) // .dk-tbtn:disabled #5D5D5D; a disabled .dk-btn--quiet is #8B8B93
+        ink = tone == Tone::QuietText ? t::text_dim : t::icon_disabled;
+    if (fill.w > 0.0f)
+        dl->AddRectFilled(r.Min, r.Max, t::U32(fill), 4.0f * s);
+    float x = r.Min.x +
+              (tone == Tone::Quiet || tone == Tone::QuietText ? 0.0f : filled ? 16.0f : 10.0f) * s;
+    if (glyph != Glyph::None) {
+        draw_glyph(dl, glyph, ImVec2(x, std::round(r.Min.y + (r.GetHeight() - 16.0f * s) * 0.5f)), s,
+                   t::U32(ink));
+        x += 24.0f * s;
+    }
+    k::PaintFit(dl, regular ? k::Role::Body : k::Role::BodyMedium, label,
+                ImVec2(x, r.Min.y + (r.GetHeight() - 18.0f * s) * 0.5f), 18.0f, t::U32(ink),
+                r.Max.x - x);
+    return pressed;
+}
+// kit.js iconButton at Campaths' 16 x 16 (.cp-ibtn): the glyph #A6A6A6 -> white, #5D5D5D disabled.
+bool icon_button(const char* id_str, Glyph glyph, bool disabled, const char* tip) {
+    const ImRect r = k::Place(16.0f, 16.0f);
+    const ImGuiID id = ImGui::GetID(id_str);
+    if (!ImGui::ItemAdd(r, id))
+        return false;
+    bool hov = false, held = false;
+    const bool pressed = behave(r, id, disabled, &hov, &held);
+    const k::HoverPress hp = k::HoverT(id, hov, held);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float give = disabled ? 0.0f : press_give(id, held);
+    Give press(dl, r.GetCenter(), 1.0f - 0.05f * give);
+    draw_glyph(dl, glyph, r.Min, k::Scale(),
+               t::U32(disabled ? t::icon_disabled
+                               : t::Mix(t::text_muted, t::text_primary, hp.hover)));
+    if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        k::ShowTooltip(tip);
+    return pressed;
+}
+// kit.js slider (.dk-slider, inline): the label box `label_w` wide (its text `indent` further in),
+// the track `track_w` wide right after it, the value right-aligned in the rest. Same ids and readout
+// as rail_fields::SliderLine(label, ...).
+f::Edit slider_line(const char* label, float* v, float lo, float hi, const char* fmt, float label_w,
+                    float track_w, const f::SliderOpts& o = f::SliderOpts{}, float indent = 0.0f) {
+    k::BeginRow(18.0f, 0.0f);
+    if (indent > 0.0f)
+        k::HGap(indent);
+    k::Text(label, o.disabled ? t::text_dim : t::text_muted, k::Role::Body, 18.0f, label_w - indent);
+    const f::Edit e = f::SliderValue(label, v, lo, hi, track_w, fmt, 0.0f, t::text_primary, o);
+    k::EndRow();
+    return e;
+}
+} // namespace replay_ui
+} // namespace
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
     auto& d = *rail_design_;
     d.measuring = measuring;
@@ -6463,7 +6688,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             f::Greyed dim(!live, !visual_live);
             if (sub <= 0) {
                 k::SectionTitle(s.stage ? "Stage and shot" : "Replay and shot");
-                k::VGap(15);
+                k::VGap(20);
                 int speed = nearest(s.playback_speed, speeds, 7);
                 if (s.stage) {
                     k::BeginRow(34, 10);
@@ -6482,12 +6707,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         if (steps[i] == lite_tick_step_)
                             step = i;
                     const bool step_off = s.playing || s.attach_preview;
+                    // camera.js Row / Speed and step: Speed + the dropdown hugging its value, and
+                    // the joined [ 1 tick v | < > ] hugging its value, flush right.
+                    const float step_w = replay_ui::joined_hug(labels[step]);
                     k::BeginRow(34, 10);
-                    k::Label("Speed", 42);
-                    if (k::Dropdown("##cam-speed", &speed, speed_labels, 7, 79, false))
+                    k::Label("Speed");
+                    if (k::Dropdown("##cam-speed", &speed, speed_labels, 7,
+                                    replay_ui::dropdown_hug(speed_labels[speed]), false))
                         d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
-                    k::Spring(164);
-                    const int step_res = k::JoinedStepper("##cam-step", &step, labels, 5, 164,
+                    k::Spring(step_w);
+                    const int step_res = k::JoinedStepper("##cam-step", &step, labels, 5, step_w,
                                                           step_off, (ImTextureID)0, step_off, step_off);
                     if (step_res == 1)
                         lite_tick_step_ = steps[step];
@@ -6506,25 +6735,29 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     d.send(EditorAction::Capture);
                 k::VGap(10);
                 {
+                    // camera.js Row / View and reset: one box [ View 4/5 | < > ] hugging its text,
+                    // and the quiet toolbar button (reset glyph + Reset path) flush right.
                     char view_buf[32];
                     const unsigned shown = (s.camera_count && s.selected_camera < s.camera_count)
                                                ? (s.selected_camera + 1)
                                                : 0u;
-                    std::snprintf(view_buf, sizeof(view_buf), "View %u/%u", shown, s.camera_count);
+                    std::snprintf(view_buf, sizeof(view_buf), "%u/%u", shown, s.camera_count);
                     const bool view_prev_off = !s.camera_count || s.playing || shown <= 1;
                     const bool view_next_off = !s.camera_count || s.playing || shown >= s.camera_count;
-                    const float rst_w = std::ceil(k::TextWidth("Reset path") + 20.0f);
+                    const float rst_w = replay_ui::tool_button_width(
+                        "Reset path", replay_ui::Glyph::Reset, replay_ui::Tone::Quiet);
                     k::BeginRow(34, 8);
                     const int vres = k::JoinedTextStepper(
-                        "##cam-view", view_buf, 168.0f, !s.camera_count || s.playing,
+                        "##cam-view", "View", view_buf, k::HUG, !s.camera_count || s.playing,
                         view_prev_off, view_next_off);
                     if (vres == -1)
                         d.send(EditorAction::PreviousView);
                     else if (vres == 1)
                         d.send(EditorAction::NextView);
                     k::Spring(rst_w);
-                    if (k::Button("Reset path", rst_w, k::Btn::Quiet,
-                                  s.playing || !s.camera_count || locked)) {
+                    if (replay_ui::tool_button("Reset path", replay_ui::Glyph::Reset,
+                                               replay_ui::Tone::Quiet,
+                                               s.playing || !s.camera_count || locked, rst_w)) {
                         d.reset = true;
                         d.confirm_revision = list_ok ? list.revision : 0;
                     }
@@ -6546,10 +6779,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     int gmode = (show_path_guides ? 1 : 0) | (grid_on ? 2 : 0);
                     static const char* const kGuideOpts[]{"Off", "Camera path", "Rule of thirds",
                                                           "Path and thirds"};
+                    // camera.js Row / Path guides and HUD: Path guides (500) + the dropdown hugging
+                    // its value, Game HUD flush right.
                     k::BeginRow(34, 10);
-                    k::Text("Path guides", t::text_muted, k::Role::BodyMedium, 18, 72);
-                    const float hud_w = s.stage ? 0.0f : (18.0f + k::TextWidth("Game HUD") + 10.0f);
-                    const float dd_w = s.stage ? 0.0f : std::max(120.0f, k::Avail() - hud_w - 10.0f);
+                    k::Text("Path guides", t::text_muted, k::Role::BodyMedium, 18);
+                    const float hud_w = s.stage ? 0.0f : std::ceil(20.0f + k::TextWidth("Game HUD"));
+                    const float dd_w = s.stage ? 0.0f : replay_ui::dropdown_hug(kGuideOpts[gmode]);
                     if (k::Dropdown("##cam-guides", &gmode, kGuideOpts, 4, dd_w, locked)) {
                         show_path_guides = (gmode & 1) != 0;
                         const bool want_grid = (gmode & 2) != 0;
@@ -6642,7 +6877,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             f::Greyed dim(!live, !visual_live);
             k::SectionTitle("Free camera",
                             "Set movement speed. Mouse wheel adjusts framing while flying.");
-            k::VGap(15);
+            k::VGap(20);
             {
                 const auto f9_key = binding(EditorAction::GameUI, "F9");
                 const float f9_w = std::max(34.0f, std::ceil(k::TextWidth(f9_key.c_str(), k::Role::Chip) + 14.0f));
@@ -6688,7 +6923,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         {
             f::Greyed dim(!live, !visual_live);
             k::SectionTitle("Follow a player");
-            k::VGap(15);
+            k::VGap(20);
             EditorRoster roster{};
             const bool roster_ok = editor_roster_snapshot(roster);
             std::vector<std::string> names;
@@ -6712,15 +6947,23 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
             }
             {
-                const float rst_w = std::ceil(k::TextWidth("Reset rig") + 20.0f);
+                // follow.js Row / Hero + reset: Replay hero + the dropdown hugging the hero's
+                // name, the quiet toolbar button (reset glyph + Reset rig) flush right.
+                const float rst_w = replay_ui::tool_button_width(
+                    "Reset rig", replay_ui::Glyph::Reset, replay_ui::Tone::Quiet);
+                const char* shown = index >= 0 ? items[index] : "Select a hero...";
                 k::BeginRow(34, 10);
-                k::Label("Replay hero", 74);
+                k::Label("Replay hero");
+                const float hero_w =
+                    std::min(replay_ui::dropdown_hug(shown), k::Avail() - rst_w - 10.0f);
                 int chosen = f::Combo("##follow-hero", index, items.data(), int(items.size()),
-                                      index >= 0 ? items[index] : "Select a hero...",
-                                      -(rst_w + 10.0f), off, "Waiting for replay players...");
+                                      shown, hero_w, off, "Waiting for replay players...");
                 if (chosen >= 0)
                     d.follow_handle = roster.players[chosen].handle;
-                if (k::Button("Reset rig", rst_w, k::Btn::Quiet, s.stage || !s.follow_pending))
+                k::Spring(rst_w);
+                if (replay_ui::tool_button("Reset rig", replay_ui::Glyph::Reset,
+                                           replay_ui::Tone::Quiet, s.stage || !s.follow_pending,
+                                           rst_w))
                     d.send(EditorAction::StopGameFollow);
                 k::EndRow();
             }
@@ -6742,7 +6985,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::Divider();
             k::VGap(20);
             k::SectionTitle("Camera position");
-            k::VGap(15);
+            k::VGap(20);
             double published[]{s.follow_distance, s.follow_shoulder, s.follow_height};
             for (int i = 0; i < 3; ++i)
                 if (d.follow_published[i] != published[i]) {
@@ -6753,11 +6996,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 f::Greyed inert(off);
                 const char* labels[]{"Distance", "Shoulder", "Height"};
                 for (int i = 0; i < 3; ++i) {
-                    f::SliderLine(labels[i], &d.follow[i], i ? -150.f : 0.f, i ? 150.f : 400.f,
-                                  "%.0f", 74, 0,
-                                  f::Resets(i == 0   ? 135.f
-                                            : i == 1 ? 34.f
-                                                     : 0.f));
+                    // follow.js slider lines: label 74, track 238, the value right-aligned.
+                    replay_ui::slider_line(labels[i], &d.follow[i], i ? -150.f : 0.f,
+                                           i ? 150.f : 400.f, "%.0f", 74, 238,
+                                           f::Resets(i == 0   ? 135.f
+                                                     : i == 1 ? 34.f
+                                                              : 0.f));
                     if (i < 2)
                         k::VGap(10);
                 }
@@ -6969,7 +7213,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             f::Greyed dim(!live, !visual_live);
             k::SectionTitle("Bone camera",
                             "Choose a player, pick an attachment point, then frame the camera.");
-            k::VGap(15);
+            k::VGap(20);
             const bool attach_ok = s.attach_available && !s.stage;
             EditorRoster roster{};
             bool roster_ok = editor_roster_snapshot(roster);
@@ -6988,10 +7232,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 s.attach_selected && s.attach_target_index != 0xFFFFFFFFu &&
                 std::size_t(s.attach_target_index) + 1 < items.size();
             int target = target_in_roster ? int(s.attach_target_index + 1) : 0;
+            // bone.js Row / Target: the chosen hero's 20 px portrait leads the value.
+            const ImTextureID target_portrait =
+                target > 0 && roster_ok && unsigned(target - 1) < roster.count
+                    ? k::HeroPortraitTexture(roster.players[target - 1].model_path)
+                    : (ImTextureID)0;
             k::BeginRow(34, 10);
             k::Label("Target", 48);
             const int tres = k::JoinedStepper("##attach-player", &target, items.data(),
-                                              int(items.size()), 0, !attach_ok, (ImTextureID)0,
+                                              int(items.size()), 0, !attach_ok, target_portrait,
                                               !attach_ok, !attach_ok);
             if (tres == 1)
                 d.send(target ? EditorAction::SetAttachTarget : EditorAction::AttachReset,
@@ -7037,21 +7286,26 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             const bool snap_ready = attach_ok && s.attach_selected && s.manual_active &&
                                     !s.attach_preview && s.paused && !s.playing;
             {
-                const float snap_w = std::ceil(k::TextWidth("Snap") + 28.0f);
-                const float reset_w = std::ceil(k::TextWidth("Reset") + 28.0f);
+                // bone.js Row / Attach, snap and reset: Attach here (primary, fill) | Snap
+                // (secondary, hug) | the filled toolbar button (reset glyph + Reset).
+                const float snap_w = std::ceil(k::TextWidth("Snap") + 32.0f);
+                const float reset_w = replay_ui::tool_button_width("Reset", replay_ui::Glyph::Reset,
+                                                                   replay_ui::Tone::Filled);
                 k::BeginRow(34, 8);
                 button(s.attach_preview ? "Detach" : "Attach here", EditorAction::AttachPreview,
                        -(snap_w + reset_w + 16.0f), s.attach_preview ? 0 : 1, !attach_ready,
                        s.attach_preview ? k::Btn::Secondary : k::Btn::Primary);
                 button("Snap", EditorAction::AttachSnap, snap_w, 0, !snap_ready, k::Btn::Secondary);
-                button("Reset", EditorAction::AttachReset, reset_w, 0, !attach_ok, k::Btn::Secondary);
+                if (replay_ui::tool_button("Reset", replay_ui::Glyph::Reset,
+                                           replay_ui::Tone::Filled, !attach_ok, reset_w))
+                    d.send(EditorAction::AttachReset, 0);
                 k::EndRow();
             }
             k::VGap(20);
             k::Divider();
             k::VGap(20);
             k::SectionTitle("Frame the camera", "Drag to adjust; double-click a value to type.");
-            k::VGap(15);
+            k::VGap(20);
             {
                 f::Greyed inert(!attach_ok);
                 const bool aim_off = !s.attach_selected || !s.attach_point || !s.paused ||
@@ -7081,8 +7335,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                               : 180.f;
                     auto opt = f::Opts();
                     opt.unclamped_entry = i < 3;
-                    auto e = f::SliderLine(axes[i], &v, -range, range, i < 3 ? "%.2f" : "%.1f",
-                                           74 - indent, indent, opt);
+                    // bone.js slider lines: the label column ends at 74 (indented rows 14 in,
+                    // label 60), track 238, the value right-aligned.
+                    auto e = replay_ui::slider_line(axes[i], &v, -range, range,
+                                                    i < 3 ? "%.2f" : "%.1f", 74, 238, opt, indent);
                     if (i < 3)
                         v = attach_offset_entry(v, s.attach_offsets[i]);
                     n.value = v;
@@ -7097,7 +7353,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
                 k::VGap(5);
                 k::Disclosure("Rotation and transition", &d.rotation);
-                k::VGap(10);
+                k::VGap(15);
                 if (d.rotation) {
                     offset(4, 14);
                     k::VGap(10);
@@ -7106,12 +7362,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     {
                         auto& bn = d.number("Blend in", s.source_blend);
                         float bv = float(bn.value);
-                        auto be = f::SliderLine("Blend in", &bv, 0, 10, "%.2f s", 60, 14,
-                                                f::Opts(f::Map::Log1p));
+                        auto be = replay_ui::slider_line("Blend in", &bv, 0, 10, "%.2f s", 74, 238,
+                                                         f::Opts(f::Map::Log1p), 14);
                         bn.value = bv;
                         d.finish(bn, be, EditorAction::SetSourceBlend);
                     }
-                    k::VGap(10);
+                    k::VGap(15);
                 }
                 if (commit && d.send(EditorAction::SetAttachOffsets, 0, &offsets)) {
                     for (int i = 0; i < 6; ++i) {
@@ -7123,7 +7379,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 {
                     auto& sn = d.number("Smooth", s.attach_smoothing);
                     float sv = float(sn.value);
-                    auto se = f::SliderLine("Smooth", &sv, 0, 1, "%.2f s", 74, 0);
+                    auto se = replay_ui::slider_line("Smooth", &sv, 0, 1, "%.2f s", 74, 238);
                     sn.value = sv;
                     d.finish(sn, se, EditorAction::SetAttachSmoothing);
                 }
@@ -7132,7 +7388,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(15);
                 k::Disclosure("Model visibility", &d.visibility);
                 if (d.visibility) {
-                    k::VGap(10);
+                    k::VGap(15);
                     k::BeginRow(18, 0);
                     k::HGap(14);
                     bool hide = s.attach_hide;
@@ -7141,7 +7397,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                (hide ? 1 : 0) | (s.attach_auto_clearance ? 2 : 0));
                     k::EndRow();
                     k::VGap(10);
-                    k::BeginRow(18, 8);
+                    k::BeginRow(18, 6);
                     k::HGap(14);
                     k::Label("Visible-model spacing");
                     k::InfoIcon(
@@ -7195,7 +7451,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             };
             auto citadel = [&]() {
                 k::SectionTitle("Citadel DOF", "Changes save to Effects at the playhead.");
-                k::VGap(15);
+                k::VGap(20);
                 f::Greyed off(!s.citadel_dof_available || !s.paused || s.playing ||
                               !s.camera_count);
                 bool cit_on = s.citadel_dof_enabled;
@@ -7210,8 +7466,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     {
                         auto& sn = d.number("Sensor size", s.citadel_dof_sensor);
                         float sv = float(sn.value);
-                        auto se = f::SliderLine("Sensor size", &sv, .5f, 3.f, "%.2f", 106, 0,
-                                                f::Resets(1));
+                        // look.js Citadel lines: label 106, track 198, the value right-aligned.
+                        auto se = replay_ui::slider_line("Sensor size", &sv, .5f, 3.f, "%.2f", 106,
+                                                         198, f::Resets(1));
                         sn.value = sv;
                         d.finish(sn, se, EditorAction::SetCitadelDofSensorSize);
                     }
@@ -7219,8 +7476,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     {
                         auto& fn = d.number("Focus distance###focus", s.citadel_dof_focus);
                         float fv = float(fn.value);
-                        auto fe = f::SliderLine("Focus distance###focus", &fv, 0.f, 10000.f,
-                                                "%.0f in", 106, 0, f::Resets(200, f::Map::Log1p));
+                        auto fe = replay_ui::slider_line("Focus distance###focus", &fv, 0.f, 10000.f,
+                                                         "%.0f in", 106, 198,
+                                                         f::Resets(200, f::Map::Log1p));
                         fn.value = fv;
                         d.finish(fn, fe, EditorAction::SetCitadelDofFocusDistance);
                     }
@@ -7233,7 +7491,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     "Depth of field",
                     "Ctrl: fine | Shift: fast | Alt: snap | Double-click: type. Changes save to Effects at "
                     "the playhead.");
-                k::VGap(15);
+                k::VGap(20);
                 {
                     f::Greyed off(!s.dof_available || !s.paused || s.playing || !s.camera_count);
                     bool enabled = s.dof[0] != 0 && s.dof[1] != 0 &&
@@ -7270,7 +7528,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     "Debug view",
                     s.stage ? "Live rendering overlay for inspecting the stage; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow. Not saved in shots or settings, and resets to Normal when the session ends."
                             : "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.");
-                k::VGap(15);
+                k::VGap(20);
                 static const char* const debug_views[kEditorDebugViewCount]{
                     "Normal",
                     "Albedo",
@@ -7306,14 +7564,62 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (sub == 1) {
                     draw_ambient_particles("Ambient particles", false);
                     k::NextColumn();
-                } else {
+                } else if (s.stage) {
                     draw_ambient_particles("Ambient particles", false);
+                    k::VGap(20);
+                    k::Divider();
+                    k::VGap(20);
+                } else {
+                    // look.js Section / Particles: Enable particles, 20, the presets, 20, then
+                    // Height / Intensity (label 86, track 228) and Despawn on ground 15 apart.
+                    // Same ids and actions as draw_ambient_particles.
+                    static constexpr int kPresetIds[3]{0, 5, 7};
+                    static const char* const kPresetLabels[3]{"Confetti", "Frozen flakes",
+                                                              "Crystals"};
+                    int preset_idx = 0;
+                    for (int i = 0; i < 3; ++i)
+                        if (kPresetIds[i] == s.confetti_preset)
+                            preset_idx = i;
+                    k::SectionTitle("Particles", "Follows the rendered camera and game time.");
+                    k::VGap(20);
+                    check("Enable particles", s.confetti_enabled, EditorAction::SetConfettiEnabled);
+                    if (!measuring)
+                        ambient_particles_rect_ = last_item_rect();
+                    k::VGap(20);
+                    if (k::Segmented("##particle-preset", &preset_idx, kPresetLabels, 3, 0))
+                        d.send(EditorAction::SetParticlePreset, kPresetIds[preset_idx]);
+                    k::VGap(20);
+                    {
+                        f::Greyed off(!s.confetti_enabled);
+                        {
+                            auto& hn = d.number("Height###particle-height", s.confetti_spawn_height);
+                            float hv = float(hn.value);
+                            auto he = replay_ui::slider_line("Height###particle-height", &hv, 100,
+                                                             1500, "%.0f u", 86, 228);
+                            hn.value = hv;
+                            d.finish(hn, he, EditorAction::SetConfettiSpawnHeight);
+                        }
+                        k::VGap(15);
+                        {
+                            auto& in = d.number("Intensity###particle-intensity",
+                                                s.confetti_intensity);
+                            float iv = float(in.value);
+                            auto ie = replay_ui::slider_line("Intensity###particle-intensity", &iv,
+                                                             .25f, 3.f, "%.2fx", 86, 228,
+                                                             f::Resets(1, f::Map::Log));
+                            in.value = iv;
+                            d.finish(in, ie, EditorAction::SetParticleIntensity);
+                        }
+                        k::VGap(15);
+                        check("Despawn on ground", s.confetti_despawn_on_ground,
+                              EditorAction::SetConfettiDespawnOnGround);
+                    }
                     k::VGap(20);
                     k::Divider();
                     k::VGap(20);
                 }
                 k::SectionTitle("Scene appearance");
-                k::VGap(15);
+                k::VGap(s.stage ? 15 : 20);
                 auto scene_toggle = [&](const char* label, bool value, EditorAction action, bool off) {
                     if (k::Checkbox(label, &value, off))
                         d.send(action);
@@ -11874,15 +12180,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             sandbox.catalog_cache.update(std::string_view(scene_ptr->cache_dir.data()), now);
             viewport_settings_load(sandbox, sandbox.catalog_cache.cache_dir());
         }
+        // settings.js: rows 25 under the title; the two size lines (label 132, track 174) and
+        // the two options 10 apart, the groups 15 apart, Reset defaults flush right in a 34 row.
         k::SectionTitle("Viewport gizmos");
-        k::VGap(12);
+        k::VGap(25);
         bool settings_changed = false;
         {
             float pct = std::round(std::clamp(sandbox.gizmo_scale, 0.5f, 2.0f) * 100.0f);
             auto opts = f::Resets(100.0f);
             opts.snapStep = 10.0f;
-            const auto e = f::SliderLine("3D gizmos & rings##rail-gizmo-size", &pct, 50.0f, 200.0f,
-                                         "%.0f %%", 122, 0, opts);
+            const auto e = replay_ui::slider_line("3D gizmos and rings##rail-gizmo-size", &pct, 50.0f,
+                                                  200.0f, "%.0f %%", 132, 174, opts);
             if (!measuring && (e.changed || e.released)) {
                 sandbox.gizmo_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
                 if (e.released)
@@ -11894,15 +12202,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             float pct = std::round(std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f) * 100.0f);
             auto opts = f::Resets(100.0f);
             opts.snapStep = 10.0f;
-            const auto e = f::SliderLine("Bone dots & IK##rail-bone-size", &pct, 50.0f, 200.0f,
-                                         "%.0f %%", 122, 0, opts);
+            const auto e = replay_ui::slider_line("Bone dots and IK##rail-bone-size", &pct, 50.0f,
+                                                  200.0f, "%.0f %%", 132, 174, opts);
             if (!measuring && (e.changed || e.released)) {
                 sandbox.bone_dot_scale = std::clamp(pct / 100.0f, 0.5f, 2.0f);
                 if (e.released)
                     settings_changed = true;
             }
         }
-        k::VGap(12);
+        k::VGap(15);
         if (k::Checkbox("Constant screen-space size##rail-gizmo-const",
                         &sandbox.gizmo_constant_screen) &&
             !measuring)
@@ -11911,12 +12219,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         if (k::Checkbox("Shape rig bone controls##rail-shape-rig", &sandbox.rig_shape_controls) &&
             !measuring)
             settings_changed = true;
-        k::VGap(14);
+        k::VGap(15);
         const bool modified = std::abs(sandbox.gizmo_scale - 1.0f) > 0.005f ||
                               std::abs(sandbox.bone_dot_scale - 1.0f) > 0.005f ||
                               sandbox.gizmo_constant_screen || sandbox.rig_shape_controls;
-        k::BeginRow(30, 8);
-        if (k::Button("Reset defaults##rail-settings-reset", k::HUG, k::Btn::Quiet, !modified) &&
+        const float reset_w = replay_ui::tool_button_width(
+            "Reset defaults##rail-settings-reset", replay_ui::Glyph::None, replay_ui::Tone::QuietText);
+        k::BeginRow(34, 0);
+        k::Spring(reset_w);
+        if (replay_ui::tool_button("Reset defaults##rail-settings-reset", replay_ui::Glyph::None,
+                                   replay_ui::Tone::QuietText, !modified, reset_w) &&
             !measuring) {
             sandbox.gizmo_scale = 1.0f;
             sandbox.bone_dot_scale = 1.0f;
@@ -12113,23 +12425,29 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     if (text && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                         k::ShowTooltip(text);
                 };
-                constexpr float kBlurWidth = 60.0f, kAngleWidth = 68.0f;
+                // The kit's dropdowns hug their widest choice (kit.css .dk-dd), so "Off" and
+                // "180 deg" are never cut.
+                float blur_w = 0.0f, angle_w = 0.0f;
+                for (const char* label : blur_labels)
+                    blur_w = std::max(blur_w, replay_ui::dropdown_hug(label));
+                for (const char* label : angle_labels)
+                    angle_w = std::max(angle_w, replay_ui::dropdown_hug(label));
                 k::BeginRow(34, 8);
                 bool fixed = s.video_fixed_step;
                 if (k::Checkbox("Fixed-step export", &fixed))
                     d.send(EditorAction::SetVideoFixedStep, fixed ? 1 : 0);
-                k::Spring(k::TextWidth("Blur") + 6.0f + kBlurWidth +
-                          (angled ? 6.0f + kAngleWidth : 0.0f));
+                k::Spring(std::ceil(k::TextWidth("Blur")) + 8.0f + blur_w +
+                          (angled ? 8.0f + angle_w : 0.0f));
                 {
                     f::Inert inert(off);
                     k::Label("Blur");
                     tooltip(off ? why : nullptr);
-                    if (k::Dropdown("##blur", &shown, blur_labels, 5, kBlurWidth, off) && !off)
+                    if (k::Dropdown("##blur", &shown, blur_labels, 5, blur_w, off) && !off)
                         d.send(EditorAction::SetVideoShutterSamples, blur_values[shown]);
                     tooltip(off ? why : "Blend sub-frames of each video frame into real motion blur.");
                 }
                 if (angled) {
-                    if (k::Dropdown("##shutter", &angle, angle_labels, 3, kAngleWidth))
+                    if (k::Dropdown("##shutter", &angle, angle_labels, 3, angle_w))
                         d.send(EditorAction::SetVideoShutterAngle, angle_values[angle]);
                     tooltip("Shutter angle. 180\xC2\xB0 is the film standard; 360\xC2\xB0 "
                             "blurs the most.");
@@ -12200,7 +12518,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             // Capture layers (Kara export.js: Depth group + 15 px + Layers group, EXR always visible).
             auto layer_rows = [&] {
                 k::SectionTitle("Capture layers");
-                k::VGap(15);
+                k::VGap(20);
                 k::Text("Depth", t::text_dim);
                 k::VGap(10);
                 check("Depth master (.mov)", s.video_depth, EditorAction::SetVideoDepth);
@@ -12350,10 +12668,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             if (sub <= 0) {
                 k::SectionTitle("Preview and stills",
                                 "Output folder and FFmpeg runtime: desktop Export tab.");
-                k::VGap(15);
+                k::VGap(20);
+                // export.js Row / Preview: Play shot and Screenshot share the row (176 + 8 + 176).
                 k::BeginRow(34, 8);
-                button("Play shot", EditorAction::PlayPath, 110.0f, 0,
-                       locked || s.camera_count < 2 || s.playing || pov);
+                button("Play shot", EditorAction::PlayPath, std::floor((k::Avail() - 8.0f) * 0.5f),
+                       0, locked || s.camera_count < 2 || s.playing || pov);
                 button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
                        finishing || s.playing || pov);
                 k::EndRow();
@@ -12365,7 +12684,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(20);
                 }
                 k::SectionTitle("Capture");
-                k::VGap(15);
+                k::VGap(20);
                 {
                     f::Inert inert(locked || s.playing);
                     fps_speed_row();
@@ -12383,7 +12702,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::NextColumn();
             if (sub != 0) {
                 k::SectionTitle("Camera source");
-                k::VGap(15);
+                k::VGap(20);
                 {
                     f::Inert inert(locked || s.playing);
                     if (s.stage) {
@@ -12394,11 +12713,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::Dropdown("##export-source", &src_i, stage_src, 1, 0, true);
                         k::EndRow();
                     } else {
+                        // export.js Field / Source: Source + the dropdown hugging its value.
                         const char* rep_src[]{"Camera path / Bone camera", "Player POV"};
                         int src_i = pov ? 1 : 0;
                         k::BeginRow(34, 10);
                         k::Label("Source");
-                        if (k::Dropdown("##export-source", &src_i, rep_src, 2, 0))
+                        if (k::Dropdown("##export-source", &src_i, rep_src, 2,
+                                        std::min(replay_ui::dropdown_hug(rep_src[src_i]),
+                                                 k::Avail())))
                             d.send(EditorAction::SetVideoSource, src_i);
                         k::EndRow();
                     }
@@ -12407,7 +12729,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::VGap(10);
                         pov_duration_row("##duration");
                     }
-                    k::VGap(10);
+                    k::VGap(15);
                     check("Export After Effects camera (.jsx)", s.video_ae_camera,
                           EditorAction::SetVideoAeCamera);
                     k::VGap(10);
@@ -12555,7 +12877,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::EndRow();
         } else {
             k::SectionTitle("Campaths");
-            k::VGap(15);
+            k::VGap(20);
             f::Greyed dim(!live, !visual_live);
             if (locked) {
                 k::Notice(rec.state == video::State::finalizing
@@ -12620,19 +12942,23 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
 
             // Kara Stepper / Pages row (34 px): [ 1-4 of 4 | < > ] ... Clear all... | Undo | Redo
+            // campaths.js: the pager box hugs "1-4" + the quieter "of 4"; Clear all... is the muted
+            // toolbar button with the trash glyph, then the 16 px Undo / Redo glyphs, 6 apart.
             const unsigned first = list.first + begin;
-            char range[48];
-            if (list_ok && list.total)
-                std::snprintf(range, sizeof(range), "%u-%u of %u", first + 1, list.first + end,
-                              list.total);
-            else
+            char range[48], of_total[24] = "";
+            if (list_ok && list.total) {
+                std::snprintf(range, sizeof(range), "%u-%u", first + 1, list.first + end);
+                std::snprintf(of_total, sizeof(of_total), "of %u", list.total);
+            } else {
                 std::snprintf(range, sizeof(range), "0 cameras");
+            }
             const bool prev_off = !can || !first || camera_pending_first_ != ~0u;
             const bool next_off = !can || first + rows >= list.total || camera_pending_first_ != ~0u;
-            const float clear_w = std::ceil(k::TextWidth("Clear all...") + 16.0f);
-            const float undo_w = 24.0f;
+            const float clear_w = replay_ui::tool_button_width(
+                "Clear all...##cp-clear", replay_ui::Glyph::Trash, replay_ui::Tone::Muted);
+            const float undo_w = 16.0f;
             k::BeginRow(34, 6);
-            const int pres = k::JoinedTextStepper("##cp-pager", range, 148.0f,
+            const int pres = k::JoinedTextStepper("##cp-pager", range, of_total, k::HUG,
                                                   !can || !list.total, prev_off, next_off);
             if (pres == -1) {
                 if (camera_row_page_)
@@ -12663,53 +12989,26 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             }
             k::Spring(clear_w + undo_w * 2.0f + 12.0f);
-            if (k::Button("Clear all...##cp-clear", clear_w, k::Btn::Quiet, !can || !list.total)) {
+            if (replay_ui::tool_button("Clear all...##cp-clear", replay_ui::Glyph::Trash,
+                                       replay_ui::Tone::Muted, !can || !list.total, clear_w)) {
                 d.clear = true;
                 d.confirm_revision = list.revision;
             }
-            // Compact 16px Undo / Redo buttons (campaths.js:156-159).
             const float scale = k::Scale();
             auto* dl = ImGui::GetWindowDrawList();
-            auto icon_act = [&](const char* cid, bool is_redo, bool disabled, const char* tip) {
-                const ImRect r = k::Place(undo_w, 24.0f);
-                const ImGuiID gid = ImGui::GetID(cid);
-                ImGui::ItemAdd(r, gid);
-                bool hov = false, held = false;
-                const bool clicked = !disabled && ImGui::ButtonBehavior(r, gid, &hov, &held);
-                const ImVec2 cc((r.Min.x + r.Max.x) * 0.5f, (r.Min.y + r.Max.y) * 0.5f);
-                const ImU32 col = t::U32(disabled ? t::icon_disabled
-                                                  : (hov ? t::text_primary : t::text_muted));
-                const float th = 1.4f * scale;
-                const float dir = is_redo ? 1.0f : -1.0f;
-                // Curved undo/redo arrow vector.
-                dl->AddLine(ImVec2(cc.x - 4.5f * dir * scale, cc.y - 1.5f * scale),
-                            ImVec2(cc.x + 2.5f * dir * scale, cc.y - 1.5f * scale), col, th);
-                dl->AddLine(ImVec2(cc.x + 2.5f * dir * scale, cc.y - 1.5f * scale),
-                            ImVec2(cc.x + 4.5f * dir * scale, cc.y + 1.0f * scale), col, th);
-                dl->AddLine(ImVec2(cc.x + 4.5f * dir * scale, cc.y + 1.0f * scale),
-                            ImVec2(cc.x + 2.5f * dir * scale, cc.y + 3.5f * scale), col, th);
-                dl->AddLine(ImVec2(cc.x + 2.5f * dir * scale, cc.y + 3.5f * scale),
-                            ImVec2(cc.x - 2.0f * dir * scale, cc.y + 3.5f * scale), col, th);
-                // Arrowhead at leading tip.
-                dl->AddLine(ImVec2(cc.x - 4.5f * dir * scale, cc.y - 1.5f * scale),
-                            ImVec2(cc.x - 1.5f * dir * scale, cc.y - 4.2f * scale), col, th);
-                dl->AddLine(ImVec2(cc.x - 4.5f * dir * scale, cc.y - 1.5f * scale),
-                            ImVec2(cc.x - 1.5f * dir * scale, cc.y + 1.2f * scale), col, th);
-                if (hov) {
-                    if (!disabled)
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    k::ShowTooltip(tip);
-                }
-                return clicked;
-            };
-            if (icon_act("##cp-undo", false, !can || !(list.flags & 1), "Undo"))
+            if (replay_ui::icon_button("##cp-undo", replay_ui::Glyph::Undo,
+                                       !can || !(list.flags & 1), "Undo"))
                 request(EditorAction::UndoShot, 0);
-            if (icon_act("##cp-redo", true, !can || !(list.flags & 2), "Redo"))
+            if (replay_ui::icon_button("##cp-redo", replay_ui::Glyph::Redo,
+                                       !can || !(list.flags & 2), "Redo"))
                 request(EditorAction::RedoShot, 0);
             k::EndRow();
             k::VGap(20);
 
-            constexpr float xs[]{10, 107, 189, 268};
+            // campaths.js columns: the titles at 10 / 107 / 189 / 268 along the top of their 29 px
+            // row, the row cells at 10 / 107 / 189 / 271 centred in 38.
+            constexpr float xs[]{10, 107, 189, 271};
+            constexpr float head_xs[]{10, 107, 189, 268};
             auto cell = [&](const ImRect& r, int col, const char* text, k::Role role,
                             const ImVec4& color) {
                 k::PaintText(dl, role, text,
@@ -12733,7 +13032,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const float w2 = k::TextWidth(t2, k::Role::Body) * scale;
                 const float cy = (eb.Min.y + eb.Max.y) * 0.5f;
                 k::PaintText(dl, k::Role::BodyMedium, t1,
-                             ImVec2((eb.Min.x + eb.Max.x - w1) * 0.5f, cy - 18.0f * scale), 18,
+                             ImVec2((eb.Min.x + eb.Max.x - w1) * 0.5f, cy - 20.0f * scale), 18,
                              t::U32(t::text_muted));
                 k::PaintText(dl, k::Role::Body, t2,
                              ImVec2((eb.Min.x + eb.Max.x - w2) * 0.5f, cy + 2.0f * scale), 18,
@@ -12742,7 +13041,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 auto head = k::Place(0, 29);
                 const char* labels[]{"Camera", "Arrive / s", "Aspect", "Bank"};
                 for (int i = 0; i < 4; ++i)
-                    cell(head, i, labels[i], k::Role::Body, t::text_dim);
+                    k::PaintText(dl, k::Role::Body, labels[i],
+                                 ImVec2(head.Min.x + head_xs[i] * scale, head.Min.y), 16,
+                                 t::U32(t::text_dim));
                 for (unsigned i = begin; i < end; ++i) {
                     const unsigned index = list.first + i;
                     const auto& cam = list.rows[i];
@@ -12849,25 +13150,35 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                       s.selected_camera + 1);
                     else
                         std::snprintf(sel_name, sizeof(sel_name), "No selection");
-                    k::BeginRow(40, 4);
+                    // campaths.js Toolbar / Selected camera: padding 0 4 0 12, the name, then the
+                    // Seek / Replace (Default, #A6A6A6) and Delete (Danger) toolbar buttons side
+                    // by side, each with its glyph.
+                    k::BeginRow(40, 0);
                     k::HGap(12);
-                    const float seek_w = std::ceil(k::TextWidth("Seek") + 16.0f);
-                    const float rep_w = std::ceil(k::TextWidth("Replace") + 16.0f);
-                    const float del_w = std::ceil(k::TextWidth("Delete") + 16.0f);
+                    using replay_ui::Glyph;
+                    using replay_ui::Tone;
+                    const float seek_w =
+                        replay_ui::tool_button_width("Seek##cp-seek", Glyph::Seek, Tone::Label);
+                    const float rep_w = replay_ui::tool_button_width("Replace##cp-replace",
+                                                                     Glyph::Replace, Tone::Label);
+                    const float del_w =
+                        replay_ui::tool_button_width("Delete##cp-del", Glyph::Trash, Tone::Danger);
                     k::Text(sel_name, t::text_dim, k::Role::Body, 18);
-                    k::Spring(seek_w + rep_w + del_w + 16.0f);
-                    if (k::Button("Seek##cp-seek", seek_w, k::Btn::Quiet, !can || !has_sel))
+                    k::Spring(seek_w + rep_w + del_w + 4.0f);
+                    if (replay_ui::tool_button("Seek##cp-seek", Glyph::Seek, Tone::Label,
+                                               !can || !has_sel, seek_w))
                         request(EditorAction::SeekCamera, s.selected_camera);
-                    if (k::Button("Replace##cp-replace", rep_w, k::Btn::Quiet,
-                                  !s.camera_count || s.playing || locked || !has_sel))
+                    if (replay_ui::tool_button("Replace##cp-replace", Glyph::Replace, Tone::Label,
+                                               !s.camera_count || s.playing || locked || !has_sel,
+                                               rep_w))
                         d.send(EditorAction::Replace);
-                    if (k::Button("Delete##cp-del", del_w, k::Btn::Danger, !can || !has_sel))
+                    if (replay_ui::tool_button("Delete##cp-del", Glyph::Trash, Tone::Danger,
+                                               !can || !has_sel, del_w))
                         request(EditorAction::DeleteCamera, s.selected_camera);
-                    k::HGap(4);
                     k::EndRow();
                 }
             }
-            k::VGap(20);
+            k::VGap(15);
             button("Save path", EditorAction::SaveShot, 0, 0, !can || !list.total, k::Btn::Primary);
             k::ItemTooltip("Saves the camera path together with the full scene (placed props, "
                            "characters, lights, rig poses, Anim timeline, weather and DOF) to "

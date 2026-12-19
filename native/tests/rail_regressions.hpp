@@ -7298,9 +7298,10 @@ static void rail_regressions(const char* output, bool motion = false) {
             observed_actions.clear();
             settle();
             // Kara Campaths toolbar: Seek and Replace sit inline on one row inside the
-            // 40 px toolbar above the full-width 34 px Save path CTA.
+            // 40 px toolbar above the full-width 34 px Save path CTA (campaths.js: the
+            // toolbar buttons touch, each with its own 10 px padding).
             require(seek.Min.x >= paths->Pos.x + 20 * scale &&
-                        replace.Min.x > seek.Max.x &&
+                        replace.Min.x >= seek.Max.x - 0.5f &&
                         std::abs(replace.Min.y - seek.Min.y) <= 1.1f &&
                         save.Min.y > replace.Max.y &&
                         std::abs(save.Min.x - paths->Pos.x - 20 * scale) <= 1.5f &&
