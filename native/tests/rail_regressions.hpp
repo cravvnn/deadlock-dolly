@@ -7500,6 +7500,45 @@ static void rail_regressions(const char* output, bool motion = false) {
         frame();
         frame();
         require(panel.timeline_mode() == 0, "Curves could not return to Replay");
+        // Replay timeline Alt+scroll zoom must update span synchronously before
+        // painting ruler, cameras and playhead so frame 0 matches settled frame 1
+        // with zero left/right flash or jitter.
+        if (auto* tl = find("##lite-timeline")) {
+            const float span_before = panel.timeline_view_end() - panel.timeline_view_start();
+            const ImVec2 probe_pos(tl->Pos.x + tl->Size.x * 0.55f, tl->Pos.y + tl->Size.y * 0.45f);
+            io.AddMousePosEvent(probe_pos.x, probe_pos.y);
+            frame();
+            io.AddKeyEvent(ImGuiMod_Alt, true);
+            io.AddKeyEvent(ImGuiKey_LeftAlt, true);
+            io.AddMouseWheelEvent(0.f, 1.0f);
+            frame();
+            const float start_z0 = panel.timeline_view_start();
+            const float end_z0 = panel.timeline_view_end();
+            auto capture_ruler_xs = [&]() {
+                std::vector<float> xs;
+                if (auto* w = find("##lite-timeline")) {
+                    const float y_hi = w->Pos.y + w->Size.y * 0.72f;
+                    for (const auto& v : w->DrawList->VtxBuffer)
+                        if (v.pos.y <= y_hi && v.col == IM_COL32(93, 93, 93, 255))
+                            xs.push_back(v.pos.x);
+                }
+                return xs;
+            };
+            const auto xs_frame0 = capture_ruler_xs();
+            frame();
+            const auto xs_frame1 = capture_ruler_xs();
+            io.AddKeyEvent(ImGuiMod_Alt, false);
+            io.AddKeyEvent(ImGuiKey_LeftAlt, false);
+            io.AddMousePosEvent(-100, -100);
+            frame();
+            require((end_z0 - start_z0) < span_before * 0.92f,
+                    "Replay timeline Alt+scroll did not zoom in");
+            require(xs_frame0.size() == xs_frame1.size() && !xs_frame0.empty(),
+                    "Replay timeline ruler major ticks flashed between zoom frame 0 and frame 1");
+            for (std::size_t vi = 0; vi < xs_frame0.size(); ++vi)
+                require(std::abs(xs_frame0[vi] - xs_frame1[vi]) <= 0.5f,
+                        "Replay timeline ruler/camera geometry shifted left/right on Alt+scroll zoom");
+        }
         const dolly::PickerPortrait portrait{[]() noexcept {},
                                              [](const dolly::PickerFrame&) noexcept {},
                                              []() noexcept -> ImTextureID { return 0; }};

@@ -2679,6 +2679,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const ImGuiID wheel_owner = ImGui::GetID("##anim-wheel");
         ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, wheel_owner);
         ImGui::SetKeyOwner(ImGuiKey_MouseWheelX, wheel_owner);
+        const bool alt_down = ImGui::GetKeyData(ImGuiMod_Alt)->Down;
+        if (alt_down)
+            ImGui::SetKeyOwner(ImGuiMod_Alt, wheel_owner, ImGuiInputFlags_LockUntilRelease);
         auto zoom = [&] {
             const double pivot = std::clamp(time_of(mouse.x), anim_.view_start, anim_.view_end);
             const double factor = std::pow(0.85, double(io.MouseWheel));
@@ -2693,7 +2696,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         };
         if (io.MouseWheel != 0.0f) {
             const bool ruler = hovered && (in_ruler || in_marker_strip);
-            if (io.KeyCtrl || io.KeyAlt) {
+            if (io.KeyCtrl || alt_down) {
                 zoom();
             } else if (io.KeyShift && !vbar_hovered) {
                 const double shift = -double(io.MouseWheel) * span * 0.1;

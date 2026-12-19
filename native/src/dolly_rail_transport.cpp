@@ -1547,11 +1547,13 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     lite_replay_total_seen_ = total;
                 }
             }
+            float span = 1.f;
             auto set_view = [&](float start, float end) {
                 const float w = std::clamp(end - start, min_view_span, full_range);
                 start = std::clamp(start, range_min, range_max - w);
                 timeline_view_start_ = start;
                 timeline_view_end_ = std::min(range_max, start + w);
+                span = std::max(1e-4f, timeline_view_end_ - timeline_view_start_);
             };
             if (timeline_view_id_ != active_view_id ||
                 timeline_view_end_ <= timeline_view_start_ ||
@@ -1563,7 +1565,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 set_view(timeline_view_request_[0], timeline_view_request_[1]);
                 timeline_view_request_[0] = timeline_view_request_[1] = 0;
             }
-            const float span = std::max(1e-4f, timeline_view_end_ - timeline_view_start_);
+            span = std::max(1e-4f, timeline_view_end_ - timeline_view_start_);
             auto view_of_tick = [&](double tk) -> double {
                 return shot ? (tk - (have_info ? double(info.start_tick) : 0.0)) / rate : tk;
             };
@@ -1893,22 +1895,118 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     }
                 }
             }
+            // Resolve #preview zoom-bar input BEFORE painting ruler, #cams, #kills, and #head
+            // so dragging or double-clicking the zoom bar never lags by one frame.
+            constexpr float kPreviewThumbMin = 28.f, kPreviewHandleHit = 12.f;
+            auto preview_thumb_of = [&](float& tx0, float& tx1) {
+                tx0 = kTrackX + ((timeline_view_start_ - range_min) / full_range) * track_w;
+                tx1 = kTrackX + ((timeline_view_end_ - range_min) / full_range) * track_w;
+                if (tx1 - tx0 < kPreviewThumbMin) {
+                    const float mid = std::clamp((tx0 + tx1) * 0.5f,
+                                                 kTrackX + kPreviewThumbMin * 0.5f,
+                                                 track_end - kPreviewThumbMin * 0.5f);
+                    tx0 = mid - kPreviewThumbMin * 0.5f;
+                    tx1 = mid + kPreviewThumbMin * 0.5f;
+                }
+            };
+            bool bar_hovered = false;
+            int bar_part = 0;
+            if (show_preview) {
+                ImGui::SetCursorScreenPos(screen(kTrackX, kBarY));
+                ImGui::InvisibleButton("##rail-zoom-bar", ImVec2(track_w * s, kBarH * s));
+                bar_hovered = ImGui::IsItemHovered();
+                if (bar_hovered)
+                    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+                float tx0 = 0.f, tx1 = 0.f;
+                preview_thumb_of(tx0, tx1);
+                const float mx_d = (io.MousePos.x - o.x) / s;
+                if (bar_hovered) {
+                    if (mx_d >= tx0 - 4.f && mx_d <= tx0 + kPreviewHandleHit)
+                        bar_part = 2;
+                    else if (mx_d >= tx1 - kPreviewHandleHit && mx_d <= tx1 + 4.f)
+                        bar_part = 3;
+                    else if (mx_d > tx0 + kPreviewHandleHit && mx_d < tx1 - kPreviewHandleHit)
+                        bar_part = 1;
+                }
+                if (bar_hovered && ImGui::IsMouseDoubleClicked(0)) {
+                    timeline_bar_drag_ = 0;
+                    set_view(range_min, range_max);
+                } else if (bar_hovered && ImGui::IsMouseClicked(0)) {
+                    timeline_bar_cancel_start_ = timeline_view_start_;
+                    timeline_bar_cancel_end_ = timeline_view_end_;
+                    if (bar_part == 0) {
+                        const float cur_span = timeline_view_end_ - timeline_view_start_;
+                        const float target =
+                            range_min + std::clamp((mx_d - kTrackX) / track_w, 0.f, 1.f) * full_range;
+                        set_view(target - cur_span * 0.5f, target + cur_span * 0.5f);
+                        timeline_bar_drag_ = 1;
+                    } else {
+                        timeline_bar_drag_ = bar_part;
+                    }
+                    timeline_bar_press_x_ = mx_d;
+                    timeline_bar_start_ = timeline_view_start_;
+                    timeline_bar_end_ = timeline_view_end_;
+                }
+                if (timeline_bar_drag_ != 0) {
+                    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                        set_view(timeline_bar_cancel_start_, timeline_bar_cancel_end_);
+                        timeline_bar_drag_ = 0;
+                    } else if (ImGui::IsMouseDown(0)) {
+                        const float delta = (mx_d - timeline_bar_press_x_) / track_w * full_range;
+                        if (timeline_bar_drag_ == 1) {
+                            const float w = timeline_bar_end_ - timeline_bar_start_;
+                            set_view(timeline_bar_start_ + delta, timeline_bar_start_ + delta + w);
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                        } else if (timeline_bar_drag_ == 2) {
+                            set_view(std::clamp(timeline_bar_start_ + delta, range_min,
+                                                timeline_bar_end_ - min_view_span),
+                                     timeline_bar_end_);
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                        } else if (timeline_bar_drag_ == 3) {
+                            set_view(timeline_bar_start_,
+                                     std::clamp(timeline_bar_end_ + delta,
+                                                timeline_bar_start_ + min_view_span, range_max));
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                        }
+                    } else {
+                        timeline_bar_drag_ = 0;
+                    }
+                } else if (bar_hovered) {
+                    ImGui::SetMouseCursor(bar_part >= 2 ? ImGuiMouseCursor_ResizeEW
+                                                        : ImGuiMouseCursor_Hand);
+                }
+            }
+
             const bool over_time_area =
                 ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
                 io.MousePos.x >= o.x + kTrackX * s && io.MousePos.x <= o.x + track_end * s &&
                 io.MousePos.y >= o.y + kRulerY * s && io.MousePos.y <= o.y + kTimeBottom * s;
-            if (over_time_area && io.MouseWheel != 0.f && !timeline_bar_drag_) {
-                const float cur_span = std::max(1e-4f, timeline_view_end_ - timeline_view_start_);
-                if (io.KeyShift) {
-                    const float shift = -io.MouseWheel * cur_span * 0.1f;
+            if ((over_time_area || bar_hovered) && (io.MouseWheel != 0.f || io.MouseWheelH != 0.f) &&
+                !timeline_bar_drag_) {
+                const ImGuiID wheel_owner = ImGui::GetID("##rail-timeline-wheel");
+                ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, wheel_owner);
+                ImGui::SetKeyOwner(ImGuiKey_MouseWheelX, wheel_owner);
+                if (ImGui::GetKeyData(ImGuiMod_Alt)->Down)
+                    ImGui::SetKeyOwner(ImGuiMod_Alt, wheel_owner, ImGuiInputFlags_LockUntilRelease);
+                if (io.MouseWheel != 0.f) {
+                    const float cur_span = span;
+                    if (io.KeyShift) {
+                        const float shift = -io.MouseWheel * cur_span * 0.1f;
+                        set_view(timeline_view_start_ + shift, timeline_view_end_ + shift);
+                    } else {
+                        const float frac = std::clamp(
+                            (io.MousePos.x - (o.x + kTrackX * s)) / std::max(1.f, track_w * s),
+                            0.f, 1.f);
+                        const float pivot = timeline_view_start_ + frac * cur_span;
+                        const float next_span = std::clamp(
+                            cur_span * std::pow(.85f, io.MouseWheel), min_view_span, full_range);
+                        set_view(pivot - frac * next_span, pivot - frac * next_span + next_span);
+                    }
+                }
+                if (io.MouseWheelH != 0.f) {
+                    const float shift = -io.MouseWheelH * span * 0.1f;
                     set_view(timeline_view_start_ + shift, timeline_view_end_ + shift);
-                } else {
-                    const float frac = std::clamp(
-                        (io.MousePos.x - (o.x + kTrackX * s)) / std::max(1.f, track_w * s), 0.f, 1.f);
-                    const float pivot = timeline_view_start_ + frac * cur_span;
-                    const float next_span =
-                        std::clamp(cur_span * std::pow(.85f, io.MouseWheel), min_view_span, full_range);
-                    set_view(pivot - frac * next_span, pivot - frac * next_span + next_span);
                 }
             }
             if (over_time_area &&
@@ -2328,84 +2426,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             // #preview COMBINED ZOOM + MINIMAP STRIP (20 px tall, 10 px pill)
             // =================================================================
             if (show_preview) {
-                constexpr float kThumbMin = 28.f, kHandleHit = 12.f;
-                auto thumb_of = [&](float& tx0, float& tx1) {
-                    tx0 = kTrackX + ((timeline_view_start_ - range_min) / full_range) * track_w;
-                    tx1 = kTrackX + ((timeline_view_end_ - range_min) / full_range) * track_w;
-                    if (tx1 - tx0 < kThumbMin) {
-                        const float mid = std::clamp((tx0 + tx1) * 0.5f, kTrackX + kThumbMin * 0.5f,
-                                                     track_end - kThumbMin * 0.5f);
-                        tx0 = mid - kThumbMin * 0.5f;
-                        tx1 = mid + kThumbMin * 0.5f;
-                    }
-                };
-                ImGui::SetCursorScreenPos(screen(kTrackX, kBarY));
-                ImGui::InvisibleButton("##rail-zoom-bar", ImVec2(track_w * s, kBarH * s));
-                const bool bar_hovered = ImGui::IsItemHovered();
-                if (bar_hovered)
-                    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
                 float tx0 = 0.f, tx1 = 0.f;
-                thumb_of(tx0, tx1);
-                const float mx_d = (io.MousePos.x - o.x) / s;
-                int bar_part = 0;
-                if (bar_hovered) {
-                    if (mx_d >= tx0 - 4.f && mx_d <= tx0 + kHandleHit)
-                        bar_part = 2;
-                    else if (mx_d >= tx1 - kHandleHit && mx_d <= tx1 + 4.f)
-                        bar_part = 3;
-                    else if (mx_d > tx0 + kHandleHit && mx_d < tx1 - kHandleHit)
-                        bar_part = 1;
-                }
-                if (bar_hovered && ImGui::IsMouseDoubleClicked(0)) {
-                    timeline_bar_drag_ = 0;
-                    set_view(range_min, range_max);
-                } else if (bar_hovered && ImGui::IsMouseClicked(0)) {
-                    timeline_bar_cancel_start_ = timeline_view_start_;
-                    timeline_bar_cancel_end_ = timeline_view_end_;
-                    if (bar_part == 0) {
-                        const float cur_span = timeline_view_end_ - timeline_view_start_;
-                        const float target =
-                            range_min + std::clamp((mx_d - kTrackX) / track_w, 0.f, 1.f) * full_range;
-                        set_view(target - cur_span * 0.5f, target + cur_span * 0.5f);
-                        timeline_bar_drag_ = 1;
-                    } else {
-                        timeline_bar_drag_ = bar_part;
-                    }
-                    timeline_bar_press_x_ = mx_d;
-                    timeline_bar_start_ = timeline_view_start_;
-                    timeline_bar_end_ = timeline_view_end_;
-                }
-                if (timeline_bar_drag_ != 0) {
-                    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
-                        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-                        set_view(timeline_bar_cancel_start_, timeline_bar_cancel_end_);
-                        timeline_bar_drag_ = 0;
-                    } else if (ImGui::IsMouseDown(0)) {
-                        const float delta = (mx_d - timeline_bar_press_x_) / track_w * full_range;
-                        if (timeline_bar_drag_ == 1) {
-                            const float w = timeline_bar_end_ - timeline_bar_start_;
-                            set_view(timeline_bar_start_ + delta, timeline_bar_start_ + delta + w);
-                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-                        } else if (timeline_bar_drag_ == 2) {
-                            set_view(std::clamp(timeline_bar_start_ + delta, range_min,
-                                                timeline_bar_end_ - min_view_span),
-                                     timeline_bar_end_);
-                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-                        } else if (timeline_bar_drag_ == 3) {
-                            set_view(timeline_bar_start_,
-                                     std::clamp(timeline_bar_end_ + delta,
-                                                timeline_bar_start_ + min_view_span, range_max));
-                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-                        }
-                    } else {
-                        timeline_bar_drag_ = 0;
-                    }
-                } else if (bar_hovered) {
-                    ImGui::SetMouseCursor(bar_part >= 2 ? ImGuiMouseCursor_ResizeEW
-                                                        : ImGuiMouseCursor_Hand);
-                }
-
-                thumb_of(tx0, tx1);
+                preview_thumb_of(tx0, tx1);
                 const float rad = kBarH * 0.5f * s;
                 const ImVec2 b_min = screen(kTrackX, kBarY);
                 const ImVec2 b_max = screen(track_end, kBarY + kBarH);

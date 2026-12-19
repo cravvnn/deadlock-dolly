@@ -13999,7 +13999,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "e680b316ba3e5173a827f403495902927186cc8280ba4276976ec35cbe1f6986",
+      "sha256": "c30c2abbd09576f78037a8d0cd173991ceb33a793fff1af0990debe95ca2692f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16311,7 +16311,7 @@
     },
     {
       "path": "native/src/dolly_rail_transport.cpp",
-      "sha256": "ffd6d84137387eb0fc929d06ec3b73ee7a9ea7c3244b2447552f8ac3ca120f00",
+      "sha256": "58f8ae1d4b33b95ff52ac0431e398beec22e5833f9a95382e3fe38505a48233a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -27225,7 +27225,7 @@
       "path": "native/src/dolly_anim_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e680b316ba3e5173a827f403495902927186cc8280ba4276976ec35cbe1f6986"
+      "sha256": "c30c2abbd09576f78037a8d0cd173991ceb33a793fff1af0990debe95ca2692f"
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -27666,7 +27666,7 @@
       "path": "native/src/dolly_rail_transport.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ffd6d84137387eb0fc929d06ec3b73ee7a9ea7c3244b2447552f8ac3ca120f00"
+      "sha256": "58f8ae1d4b33b95ff52ac0431e398beec22e5833f9a95382e3fe38505a48233a"
     },
     {
       "path": "native/src/dolly_remote_definitions.hpp",
