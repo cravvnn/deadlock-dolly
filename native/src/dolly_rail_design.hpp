@@ -906,7 +906,9 @@ enum RailBarPart : unsigned {
     kPartCurveFit = 30,
     kPartCurveEase = 31,
     kPartCurveUndo = 32,
-    kPartCount = 33
+    // Rail drawer visibility bits (one per RailTab 0..14, toggled from Customise Drawers column):
+    kPartDrawerBase = 33,
+    kPartCount = 48
 };
 
 inline bool rail_part_visible(std::uint64_t mask, unsigned part) noexcept {
@@ -1020,6 +1022,14 @@ struct RailDesignState {
     float anim_len_grab_x = 0.f;
     float anim_len_origin = 0.f;
     float anim_len_live = 0.f;
+    bool anim_dur_editing = false;
+    char anim_dur_draft[24]{};
+    bool curve_solo = false;
+    int curve_bar_drag = 0; // 0 none, 1 pan window, 2 left handle, 3 right handle
+    float curve_bar_press_x = 0.f;
+    double curve_bar_start = 0.0;
+    double curve_bar_end = 0.0;
+    ImVec4 bar_part_rects[kPartCount]{};
     bool customise_open = false;
     bool shortcuts_open = false;
     int customise_preset = 0; // 0 Full, 1 Minimal, 2 Mine

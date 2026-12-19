@@ -1396,5 +1396,61 @@ class SessionCarryoverPromptTests(unittest.TestCase):
         self.assertEqual(len(resets), 1)
 
 
+class StageCrashReportingTests(unittest.TestCase):
+    def test_require_connection_reports_crash_exit_code_after_socket_drop(self):
+        controller, console = stage_controller()
+        console.is_connected = False
+        exited = [None]
+
+        class DyingProcess:
+            def poll(self):
+                return exited[0]
+
+            def wait(self, timeout=None):
+                exited[0] = -1073741819  # 0xC0000005 access violation
+                return exited[0]
+
+        controller._session.process = DyingProcess()
+        with self.assertRaises(RuntimeError) as ctx:
+            controller._require_connection()
+        self.assertIn("Deadlock crashed", str(ctx.exception))
+        self.assertIn("0xC0000005", str(ctx.exception))
+
+    def test_midtown_startup_settles_between_npc_clear_and_changeteam(self):
+        bridge = FakeBridge()
+        bridge.scene_sandbox_status = lambda: {"world_generation": 1, "world_ready": True}
+        controller, console = stage_controller(bridge=bridge)
+        events = []
+
+        orig_request = controller._request
+
+        def recording_request(command, **kwargs):
+            events.append(("cmd", command))
+            if command == stage_mode.STAGE_PLAYER_QUERY:
+                return f"C_CitadelPlayerPawn: {stage_mode.STAGE_HERO}"
+            return orig_request(command, **kwargs)
+
+        controller._request = recording_request
+        controller._startup_wait = lambda fn, _desc, _cancel, timeout=0: {"world_generation": 2, "frame_count": 100}
+        controller._message = lambda *_a, **_kw: None
+        controller._startup_evidence = {}
+
+        class FakeCancel:
+            def is_set(self):
+                return False
+
+            def wait(self, seconds):
+                events.append(("settle", seconds))
+                return False
+
+        controller._enter_stage_map(bridge, FakeCancel())
+        npc_idx = next(i for i, e in enumerate(events) if e[0] == "cmd" and "citadel_destroy_all_npcs" in e[1])
+        settle_idx = next(i for i, e in enumerate(events) if e[0] == "settle")
+        team_idx = next(i for i, e in enumerate(events) if e[0] == "cmd" and e[1] == stage_mode.STAGE_TEAM_COMMAND)
+        self.assertLess(npc_idx, settle_idx)
+        self.assertLess(settle_idx, team_idx)
+        self.assertAlmostEqual(events[settle_idx][1], stage_mode.STAGE_NPC_CLEAR_SETTLE_SECONDS)
+
+
 if __name__ == "__main__":
     unittest.main()

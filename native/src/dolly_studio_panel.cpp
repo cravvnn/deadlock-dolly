@@ -2635,7 +2635,8 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
             d.send(EditorAction::SetFxHideAll, hide_all ? 0.0 : 1.0);
     }
 
-    // Category segmented (All | Abilities | Combat | World | Hidden N) + quiet Reset.
+    // Content-sized category chip strip (All | Abilities | Combat | World | Hidden N)
+    // + quiet Reset button with circular reset icon (Kara proto_drawer_fx.png).
     k::VGap(10);
     {
         char hidden_tab[32];
@@ -2645,15 +2646,61 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
             std::snprintf(hidden_tab, sizeof(hidden_tab), "Hidden");
         const char* tabs[5]{"All", "Abilities", "Combat", "World", hidden_tab};
         const bool any = fx.hide_all() || fx.hidden || fx.solo_active();
-        const float reset_w = std::ceil(k::TextWidth("Reset") + 16.0f);
-        k::BeginRow(34, 6);
-        k::Segmented("##fx-cat-tabs", &fx_filter_category_, tabs, 5, -(reset_w + 6.0f));
+        const float reset_w = std::ceil(k::TextWidth("Reset") + 28.0f);
+        auto* cdl = ImGui::GetWindowDrawList();
+        k::BeginRow(28, 4);
+        for (int ti = 0; ti < 5; ++ti) {
+            const float cw = std::ceil(k::TextWidth(tabs[ti], k::Role::BodyMedium)) + 14.0f;
+            const ImRect cr = k::Place(cw, 26.0f);
+            char tid[32];
+            std::snprintf(tid, sizeof(tid), "##fx-cat-%d", ti);
+            const ImGuiID gid = ImGui::GetID(tid);
+            ImGui::ItemAdd(cr, gid);
+            bool chov = false, cheld = false;
+            const bool cclk = ImGui::ButtonBehavior(cr, gid, &chov, &cheld);
+            const bool active = fx_filter_category_ == ti;
+            if (active)
+                cdl->AddRectFilled(cr.Min, cr.Max, t::U32(t::button_default), 4.0f * s);
+            else if (chov)
+                cdl->AddRectFilled(cr.Min, cr.Max, t::U32(t::bg_field_soft), 4.0f * s);
+            if (chov)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const float tw = k::TextWidth(tabs[ti], k::Role::BodyMedium) * s;
+            k::PaintText(cdl, k::Role::BodyMedium, tabs[ti],
+                         ImVec2(cr.Min.x + (cr.GetWidth() - tw) * 0.5f, cr.Min.y + 4.0f * s), 18.0f,
+                         t::U32(active || chov ? t::text_primary : t::text_muted));
+            if (cclk)
+                fx_filter_category_ = ti;
+        }
+        k::Spring(reset_w);
         bool reset = false;
         {
-            f::Greyed dim(off || !any);
-            reset = k::Button("Reset##fx-reset", reset_w, k::Btn::Quiet);
+            const bool rdis = off || !any;
+            const ImRect rr = k::Place(reset_w, 26.0f);
+            const ImGuiID rid = ImGui::GetID("Reset##fx-reset");
+            ImGui::ItemAdd(rr, rid);
+            bool rhov = false, rheld = false;
+            reset = !rdis && ImGui::ButtonBehavior(rr, rid, &rhov, &rheld);
+            if (rhov && !rdis) {
+                cdl->AddRectFilled(rr.Min, rr.Max, IM_COL32(28, 28, 31, 255), 4.0f * s);
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            }
+            const ImU32 rcol = t::U32(rdis ? t::text_dim : (rhov ? t::text_primary : t::text_muted));
+            const float cy = (rr.Min.y + rr.Max.y) * 0.5f;
+            const ImVec2 ic(rr.Min.x + 10.0f * s, cy);
+            const float sw = std::max(1.05f, 1.2f * s);
+            cdl->PathClear();
+            cdl->PathArcTo(ic, 4.0f * s, -2.55f, 2.25f, 16);
+            cdl->PathStroke(rcol, ImDrawFlags_None, sw);
+            const ImVec2 tip(ic.x - 3.3f * s, ic.y - 2.2f * s);
+            const ImVec2 head[3]{ImVec2(tip.x - 0.3f * s, tip.y - 2.3f * s), tip,
+                                 ImVec2(tip.x + 2.3f * s, tip.y + 0.2f * s)};
+            cdl->AddPolyline(head, 3, rcol, ImDrawFlags_None, sw);
+            k::PaintText(cdl, k::Role::BodyMedium, "Reset",
+                         ImVec2(rr.Min.x + 20.0f * s, cy - 9.0f * s), 18.0f, rcol);
+            if (rhov)
+                k::ShowTooltip("Show every effect again: clears each mute, the solo and Hide all.");
         }
-        k::ItemTooltip("Show every effect again: clears each mute, the solo and Hide all.");
         k::EndRow();
         if (reset && !off && any)
             d.send(EditorAction::ResetFxFilter, 0.0);

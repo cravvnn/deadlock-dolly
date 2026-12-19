@@ -144,29 +144,26 @@ static void stage_dock_regressions() {
         require(panel.timeline_mode() == 3, "Stage dock: Anim did not return");
         settle(4);
         pills_clear("Anim");
-        // The status pill has no replay tick: narrower than Replay's, on screen.
-        auto* status = find("##rail-status");
-        require(status != nullptr, "Stage dock: the status pill is missing");
-        const float stage_width = status->Size.x;
-        // The pill paints 42 px (scaled) up from the bottom edge; ImGui's 32 px
-        // minimum window height may extend the window rect past it at 720p.
-        require(status->Pos.x >= 0 && status->Pos.x + status->Size.x <= config.size.x &&
-                    status->Pos.y + 42 * s <= config.size.y + .5f,
-                "Stage dock: the status pill leaves the screen");
+        // Kara layout carries status/time in the bottom bar rather than a separate corner pill.
+        auto* card = find("##lite-timeline");
+        auto* tabw = find("##kara-bar-tab");
+        require(card != nullptr && tabw != nullptr, "Stage dock: the timeline bar is missing");
+        require(card->Pos.x >= 0 && card->Pos.x + card->Size.x <= config.size.x + 1.f &&
+                    card->Pos.y + card->Size.y <= config.size.y + 1.f,
+                "Stage dock: the timeline bar leaves the screen");
         snapshot.ready = false;
         settle(3);
-        status = find("##rail-status");
-        require(status != nullptr && status->Pos.x + status->Size.x <= config.size.x,
-                "Stage dock: the waiting status pill leaves the screen");
+        card = find("##lite-timeline");
+        require(card != nullptr && card->Pos.x + card->Size.x <= config.size.x + 1.f,
+                "Stage dock: the waiting timeline bar leaves the screen");
         snapshot.ready = true;
-        // Control: the same session as Replay keeps its tick and Pause button.
+        // Control: the same session as Replay returns outside Stage cleanly.
         snapshot.stage = false;
         snapshot.tick = 4096;
         settle(4);
         require(!panel.stage_ui(), "Stage dock: the Stage bit did not clear");
-        status = find("##rail-status");
-        require(status != nullptr && status->Size.x > stage_width + 20 * s,
-                "Stage dock: the Replay status pill lost its tick");
+        require(find("##lite-timeline") != nullptr && find("##kara-bar-tab") != nullptr,
+                "Stage dock: Replay timeline bar missing after Stage exit");
         panel.set_dock_mode(0);
         settle(3);
         require(panel.timeline_mode() == 0 && !empty(panel.dock_mode_rect(0)),

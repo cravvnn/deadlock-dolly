@@ -2403,8 +2403,8 @@ int main(int argc, char** argv) {
         }
         if (rail_hook) {
             ImGui::SetCurrentContext(screenshot_context);
-            require(ImGui::FindWindowByName("##rail-status") && ImGui::FindWindowByName("##lite-timeline"),
-                "Real rail hook lost status or transport");
+            require(ImGui::FindWindowByName("##lite-timeline") && ImGui::FindWindowByName("##kara-bar-tab"),
+                "Real rail hook lost transport card or tab");
             require(!dolly::overlay_close_drawers_on_escape(), "Closed rail consumed Escape");
             auto* tab = ImGui::FindWindowByName("##rail-tab2");
             require(tab != nullptr, "Real rail tab missing");
@@ -2417,7 +2417,9 @@ int main(int argc, char** argv) {
             require(!drawer || !drawer->Active, "Escape left a live rail drawer");
             snapshot.owner = dolly::EditorOwner::Flight;
             require(SUCCEEDED(chain->Present(0, 0)), "Rail flight Present failed");
-            require(!ImGui::FindWindowByName("##rail-status")->Active, "Flight failed to hide the rail");
+            require(!ImGui::FindWindowByName("##lite-timeline")->Active &&
+                    !ImGui::FindWindowByName("##kara-bar-tab")->Active,
+                    "Flight failed to hide the rail");
             dolly::shutdown_overlay();
             target->Release(); backbuffer->Release(); context->Release(); device->Release(); chain->Release();
             DestroyWindow(window); UnregisterClassW(wc.lpszClassName, instance);

@@ -608,6 +608,15 @@ static void kara_overlay_spec_regressions(const char* output) {
             settle(25);
         }
         capture("15_replay_curves_open");
+        if (auto* tab_w = ImGui::FindWindowByName("##kara-bar-tab")) {
+            ctx->NavNextActivateId = tab_w->GetID("##tab-customise");
+            frame();
+            settle(20);
+            capture("24_curves_customise");
+            ctx->NavNextActivateId = tab_w->GetID("##tab-customise");
+            frame();
+            settle(20);
+        }
         if (auto* tl_w = ImGui::FindWindowByName("##lite-timeline")) {
             ctx->NavNextActivateId = tl_w->GetID("Speed");
             frame();
@@ -640,9 +649,30 @@ static void kara_overlay_spec_regressions(const char* output) {
             frame();
             settle(20);
         }
+        if (auto* tab_w = ImGui::FindWindowByName("##kara-bar-tab")) {
+            ctx->NavNextActivateId = tab_w->GetID("##kara-bar-fold");
+            frame();
+            settle(35);
+            capture("22_replay_collapsed");
+            ctx->NavNextActivateId = tab_w->GetID("##kara-bar-fold");
+            frame();
+            settle(35);
+        }
         snapshot.stage = true;
         panel.set_rail_mode(1, true);
         settle(45);
+        if (auto* tab_w = ImGui::FindWindowByName("##kara-bar-tab")) {
+            ctx->NavNextActivateId = tab_w->GetID("##kara-mode-1");
+            frame();
+            settle(25);
+            ctx->NavNextActivateId = tab_w->GetID("##tab-customise");
+            frame();
+            settle(20);
+            capture("23_anim_customise");
+            ctx->NavNextActivateId = tab_w->GetID("##tab-customise");
+            frame();
+            settle(20);
+        }
     }
 
     // ---- Switch back to Replay via Camera button (13) ----

@@ -32,6 +32,7 @@ STAGE_PREFIX = "stage:"
 HIDEOUT_MAP = "dl_hideout"
 MIDTOWN_MAP = "dl_midtown"
 STAGE_MAPS = (HIDEOUT_MAP, MIDTOWN_MAP)
+STAGE_NPC_CLEAR_SETTLE_SECONDS = 0.30
 _MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
 
 # Midtown is a live match. Stop lane troopers, neutrals and practice bots
@@ -332,8 +333,20 @@ class StageModeMixin:
         # and remove any live NPC while the player has no team yet, so the
         # clear awards no souls, boons or kill-feed entries to the hero.
         self._stage_npc_preamble(clear=True)
+        # Let client scene-object light updates (C_BarnLight / deleted NPC
+        # attachments) drain before changeteam triggers player entity spawn.
+        if STAGE_NPC_CLEAR_SETTLE_SECONDS > 0:
+            if cancel_event is not None:
+                cancel_event.wait(STAGE_NPC_CLEAR_SETTLE_SECONDS)
+            else:
+                time.sleep(STAGE_NPC_CLEAR_SETTLE_SECONDS)
+        self._check_startup_cancelled(cancel_event)
+        if not self._alive():
+            raise RuntimeError(self._game_death_message("clearing Midtown NPCs"))
         hero = self._stage_spawn_playable_hero(cancel_event)
         self._check_startup_cancelled(cancel_event)
+        if not self._alive():
+            raise RuntimeError(self._game_death_message("spawning the playable stage hero"))
         # Spawning the hero and its testing controller must not bring back any
         # soul drip, pickup, Patron or voice line: silence quiet cvars once
         # more and sweep any late-spawning NPCs/Patrons after hero spawn.

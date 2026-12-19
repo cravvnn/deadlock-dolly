@@ -5878,6 +5878,111 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                 ImGui::OpenPopup("##kara-vtools-ctx");
             draw_grip6(wdl, vp, ghov, d.stage_vtools_dragging);
 
+            // Exact Kara SVG icons (16x16 viewBox rendered at 22x22 design px, stroke 1.375 px).
+            auto draw_stage_svg = [&](ImDrawList* dl, ImVec2 c, int icon_id, ImU32 col) {
+                const float u = (22.f / 16.f) * s;
+                const float sw = 1.375f * s;
+                const float ox = c.x - 8.f * u;
+                const float oy = c.y - 8.f * u;
+                auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
+                auto poly = [&](std::initializer_list<ImVec2> pts, bool closed = false) {
+                    dl->PathClear();
+                    for (const auto& pt : pts)
+                        dl->PathLineTo(pt);
+                    dl->PathStroke(col, closed ? ImDrawFlags_Closed : ImDrawFlags_None, sw);
+                };
+                switch (icon_id) {
+                case 0: // move3: center square + 4 outward chevron arrows
+                    dl->AddRect(P(6.5f, 6.5f), P(9.5f, 9.5f), col, 0.f, 0, sw);
+                    poly({P(6.f, 4.5f), P(8.f, 2.5f), P(10.f, 4.5f)});
+                    poly({P(6.f, 11.5f), P(8.f, 13.5f), P(10.f, 11.5f)});
+                    poly({P(4.5f, 6.f), P(2.5f, 8.f), P(4.5f, 10.f)});
+                    poly({P(11.5f, 6.f), P(13.5f, 8.f), P(11.5f, 10.f)});
+                    break;
+                case 1: // turn3: 315-deg arc + top-right arrowhead corner
+                    dl->PathClear();
+                    dl->PathArcTo(P(8.f, 8.f), 5.f * u, 0.0f, 5.497787f, 28);
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+                    poly({P(11.75f, 2.f), P(11.75f, 4.75f), P(9.f, 4.75f)});
+                    break;
+                case 2: // size3: inner corner box + outer open box + diagonal expand arrow
+                    dl->AddRect(P(2.5f, 9.5f), P(6.5f, 13.5f), col, 0.f, 0, sw);
+                    poly({P(2.5f, 6.5f), P(2.5f, 2.5f), P(13.5f, 2.5f), P(13.5f, 13.5f),
+                          P(9.5f, 13.5f)});
+                    dl->AddLine(P(7.f, 9.f), P(11.f, 5.f), col, sw);
+                    poly({P(8.f, 5.f), P(11.f, 5.f), P(11.f, 8.f)});
+                    break;
+                case 3: // all3: center square + up/right arrows + bottom-left rotation arc
+                    dl->AddRect(P(6.5f, 6.5f), P(9.5f, 9.5f), col, 0.f, 0, sw);
+                    dl->AddLine(P(8.f, 6.5f), P(8.f, 2.5f), col, sw);
+                    poly({P(6.5f, 4.f), P(8.f, 2.5f), P(9.5f, 4.f)});
+                    dl->AddLine(P(9.5f, 8.f), P(13.5f, 8.f), col, sw);
+                    poly({P(12.f, 6.5f), P(13.5f, 8.f), P(12.f, 9.5f)});
+                    dl->PathClear();
+                    dl->PathArcTo(P(8.f, 8.f), 5.f * u, 1.772f, 2.944f, 14);
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+                    break;
+                case 4: // zoom3: magnifier circle + handle + centered plus
+                    dl->AddCircle(P(7.5f, 7.5f), 5.f * u, col, 24, sw);
+                    dl->AddLine(P(11.04f, 11.04f), P(13.5f, 13.5f), col, sw);
+                    dl->AddLine(P(7.5f, 5.5f), P(7.5f, 9.5f), col, sw);
+                    dl->AddLine(P(5.5f, 7.5f), P(9.5f, 7.5f), col, sw);
+                    break;
+                case 5: // hand3: exact Kara rounded open hand + 4 fingers + thumb
+                    dl->PathClear();
+                    dl->PathLineTo(P(5.5f, 8.5f));
+                    dl->PathLineTo(P(5.5f, 4.5f));
+                    dl->PathArcTo(P(6.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+                    dl->PathLineTo(P(7.5f, 6.5f));
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+
+                    dl->PathClear();
+                    dl->PathLineTo(P(7.5f, 4.5f));
+                    dl->PathLineTo(P(7.5f, 3.5f));
+                    dl->PathArcTo(P(8.5f, 3.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+                    dl->PathLineTo(P(9.5f, 6.5f));
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+
+                    dl->PathClear();
+                    dl->PathArcTo(P(10.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+                    dl->PathLineTo(P(11.5f, 6.5f));
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+
+                    dl->PathClear();
+                    dl->PathArcTo(P(12.5f, 6.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+                    dl->PathLineTo(P(13.5f, 9.5f));
+                    dl->PathBezierCubicCurveTo(P(13.5f, 12.0f), P(12.0f, 13.5f), P(9.5f, 13.5f), 10);
+                    dl->PathBezierCubicCurveTo(P(7.3f, 13.5f), P(6.2f, 12.8f), P(5.0f, 11.2f), 8);
+                    dl->PathLineTo(P(2.8f, 8.4f));
+                    dl->PathArcTo(P(3.6f, 7.8f), 1.f * u, 2.50f, 5.45f, 8);
+                    dl->PathLineTo(P(5.5f, 8.5f));
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+                    break;
+                case 6: // cam3: 4 viewfinder corners + almond eye + center pupil
+                    poly({P(4.5f, 3.5f), P(2.5f, 3.5f), P(2.5f, 5.5f)});
+                    poly({P(11.5f, 3.5f), P(13.5f, 3.5f), P(13.5f, 5.5f)});
+                    poly({P(4.5f, 12.5f), P(2.5f, 12.5f), P(2.5f, 10.5f)});
+                    poly({P(11.5f, 12.5f), P(13.5f, 12.5f), P(13.5f, 10.5f)});
+                    dl->PathClear();
+                    dl->PathLineTo(P(4.25f, 8.f));
+                    dl->PathBezierCubicCurveTo(P(5.3f, 6.3f), P(6.5f, 5.5f), P(8.f, 5.5f), 10);
+                    dl->PathBezierCubicCurveTo(P(9.5f, 5.5f), P(10.7f, 6.3f), P(11.75f, 8.f), 10);
+                    dl->PathBezierCubicCurveTo(P(10.7f, 9.7f), P(9.5f, 10.5f), P(8.f, 10.5f), 10);
+                    dl->PathBezierCubicCurveTo(P(6.5f, 10.5f), P(5.3f, 9.7f), P(4.25f, 8.f), 10);
+                    dl->PathStroke(col, ImDrawFlags_Closed, sw);
+                    dl->AddCircleFilled(P(8.f, 8.f), 0.9f * u, col, 12);
+                    break;
+                case 7: // grid3: isometric floor diamond + 2x2 internal cross grid
+                    poly({P(8.f, 4.5f), P(14.f, 8.f), P(8.f, 11.5f), P(2.f, 8.f)}, true);
+                    dl->AddLine(P(5.f, 6.25f), P(11.f, 9.75f), col, sw);
+                    dl->AddLine(P(11.f, 6.25f), P(5.f, 9.75f), col, sw);
+                    break;
+                default:
+                    break;
+                }
+            };
+
+            d.bar_part_rects[kPartVTools] = ImVec4(vp.x, vp.y, ve.x, ve.y);
             static const char* const kToolTips[4]{
                 "Move (G)", "Rotate (R)", "Scale (S)", "Move, rotate and scale (T)"};
             for (int i = 0; i < 4; ++i) {
@@ -5898,30 +6003,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                     wdl->AddRectFilled(b0, b1, t::U32(t::bg_field_soft), 4.f * s);
                 const ImU32 ic = t::U32(on || hov ? t::text_primary : t::text_muted);
                 const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
-                if (i == 0) {
-                    wdl->AddRect(ImVec2(c.x - 2.f * s, c.y - 2.f * s),
-                                 ImVec2(c.x + 2.f * s, c.y + 2.f * s), ic, 0, 0, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x, c.y - 7.5f * s), ImVec2(c.x, c.y + 7.5f * s), ic, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x - 7.5f * s, c.y), ImVec2(c.x + 7.5f * s, c.y), ic, 1.3f * s);
-                } else if (i == 1) {
-                    wdl->AddCircle(c, 6.2f * s, ic, 22, 1.35f * s);
-                    wdl->AddLine(ImVec2(c.x + 4.f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y - 3.5f * s), ic, 1.35f * s);
-                } else if (i == 2) {
-                    wdl->AddRect(ImVec2(c.x - 6.5f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y + 6.5f * s), ic, 0, 0, 1.25f * s);
-                    wdl->AddRect(ImVec2(c.x - 6.5f * s, c.y + 1.5f * s),
-                                 ImVec2(c.x - 1.5f * s, c.y + 6.5f * s), ic, 0, 0, 1.25f * s);
-                    wdl->AddLine(ImVec2(c.x - 1.f * s, c.y + 1.f * s),
-                                 ImVec2(c.x + 4.5f * s, c.y - 4.5f * s), ic, 1.3f * s);
-                } else {
-                    wdl->AddRect(ImVec2(c.x - 2.f * s, c.y - 2.f * s),
-                                 ImVec2(c.x + 2.f * s, c.y + 2.f * s), ic, 0, 0, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x, c.y - 2.f * s), ImVec2(c.x, c.y - 7.5f * s), ic, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x + 2.f * s, c.y), ImVec2(c.x + 7.5f * s, c.y), ic, 1.3f * s);
-                    wdl->PathArcTo(c, 6.5f * s, 1.57f, 3.14f, 12);
-                    wdl->PathStroke(ic, 0, 1.35f * s);
-                }
+                draw_stage_svg(wdl, c, i, ic);
                 if (hov)
                     k::ShowTooltip(kToolTips[i]);
             }
@@ -5942,10 +6024,10 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
     // Right #vnav strip + coupled #ball (Kara index.html:1364, 1376-1377)
     float vnav_x = 0.f, vnav_y = default_y;
     {
-        const float min_y = show_vball ? (92.f * s) : (12.f * s);
+        const float min_y = show_vball ? (94.f * s) : (12.f * s);
         float target_y = d.stage_vnav_custom_pos ? d.stage_vnav_pos.y : default_y;
         target_y = std::clamp(target_y, min_y, std::max(min_y, io.DisplaySize.y - strip_h - 12.f * s));
-        const float box_top = show_vball ? (target_y - 84.f * s) : target_y;
+        const float box_top = show_vball ? (target_y - 86.f * s) : target_y;
         float open_r = 0.f, gap_r = 12.f * s;
         const float right_reach = compute_edge_reach(1, box_top, target_y + strip_h, open_r, gap_r);
         float target_x = d.stage_vnav_custom_pos
@@ -5984,6 +6066,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
             ImGui::SetWindowFontScale(s / rail_font_dpi_);
             auto* wdl = ImGui::GetWindowDrawList();
             const ImVec2 ve(vp.x + strip_w, vp.y + strip_h);
+            d.bar_part_rects[kPartVNav] = ImVec4(vp.x, vp.y, ve.x, ve.y);
             wdl->AddRectFilled(vp, ve, t::U32(t::bg_window), 6.f * s);
             wdl->AddRect(vp, ve,
                          d.stage_vnav_dragging ? IM_COL32(69, 69, 75, 255)
@@ -6013,6 +6096,72 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
             if (ghov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
                 ImGui::OpenPopup("##kara-vnav-ctx");
             draw_grip6(wdl, vp, ghov, d.stage_vnav_dragging);
+
+            auto draw_nav_svg = [&](ImDrawList* dl, ImVec2 c, int nav_id, ImU32 col) {
+                const float u = (22.f / 16.f) * s;
+                const float sw = 1.375f * s;
+                const float ox = c.x - 8.f * u;
+                const float oy = c.y - 8.f * u;
+                auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
+                auto poly = [&](std::initializer_list<ImVec2> pts, bool closed = false) {
+                    dl->PathClear();
+                    for (const auto& pt : pts)
+                        dl->PathLineTo(pt);
+                    dl->PathStroke(col, closed ? ImDrawFlags_Closed : ImDrawFlags_None, sw);
+                };
+                if (nav_id == 0) { // zoom3
+                    dl->AddCircle(P(7.5f, 7.5f), 5.f * u, col, 24, sw);
+                    dl->AddLine(P(11.04f, 11.04f), P(13.5f, 13.5f), col, sw);
+                    dl->AddLine(P(7.5f, 5.5f), P(7.5f, 9.5f), col, sw);
+                    dl->AddLine(P(5.5f, 7.5f), P(9.5f, 7.5f), col, sw);
+                } else if (nav_id == 1) { // hand3
+                    dl->PathClear();
+                    dl->PathLineTo(P(5.5f, 8.5f));
+                    dl->PathLineTo(P(5.5f, 4.5f));
+                    dl->PathArcTo(P(6.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+                    dl->PathLineTo(P(7.5f, 6.5f));
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+
+                    dl->PathClear();
+                    dl->PathLineTo(P(7.5f, 4.5f));
+                    dl->PathLineTo(P(7.5f, 3.5f));
+                    dl->PathArcTo(P(8.5f, 3.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+                    dl->PathLineTo(P(9.5f, 6.5f));
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+
+                    dl->PathClear();
+                    dl->PathArcTo(P(10.5f, 4.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+                    dl->PathLineTo(P(11.5f, 6.5f));
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+
+                    dl->PathClear();
+                    dl->PathArcTo(P(12.5f, 6.5f), 1.f * u, 3.14159265f, 6.28318530f, 8);
+                    dl->PathLineTo(P(13.5f, 9.5f));
+                    dl->PathBezierCubicCurveTo(P(13.5f, 12.0f), P(12.0f, 13.5f), P(9.5f, 13.5f), 10);
+                    dl->PathBezierCubicCurveTo(P(7.3f, 13.5f), P(6.2f, 12.8f), P(5.0f, 11.2f), 8);
+                    dl->PathLineTo(P(2.8f, 8.4f));
+                    dl->PathArcTo(P(3.6f, 7.8f), 1.f * u, 2.50f, 5.45f, 8);
+                    dl->PathLineTo(P(5.5f, 8.5f));
+                    dl->PathStroke(col, ImDrawFlags_None, sw);
+                } else if (nav_id == 2) { // cam3
+                    poly({P(4.5f, 3.5f), P(2.5f, 3.5f), P(2.5f, 5.5f)});
+                    poly({P(11.5f, 3.5f), P(13.5f, 3.5f), P(13.5f, 5.5f)});
+                    poly({P(4.5f, 12.5f), P(2.5f, 12.5f), P(2.5f, 10.5f)});
+                    poly({P(11.5f, 12.5f), P(13.5f, 12.5f), P(13.5f, 10.5f)});
+                    dl->PathClear();
+                    dl->PathLineTo(P(4.25f, 8.f));
+                    dl->PathBezierCubicCurveTo(P(5.3f, 6.3f), P(6.5f, 5.5f), P(8.f, 5.5f), 10);
+                    dl->PathBezierCubicCurveTo(P(9.5f, 5.5f), P(10.7f, 6.3f), P(11.75f, 8.f), 10);
+                    dl->PathBezierCubicCurveTo(P(10.7f, 9.7f), P(9.5f, 10.5f), P(8.f, 10.5f), 10);
+                    dl->PathBezierCubicCurveTo(P(6.5f, 10.5f), P(5.3f, 9.7f), P(4.25f, 8.f), 10);
+                    dl->PathStroke(col, ImDrawFlags_Closed, sw);
+                    dl->AddCircleFilled(P(8.f, 8.f), 0.9f * u, col, 12);
+                } else { // grid3
+                    poly({P(8.f, 4.5f), P(14.f, 8.f), P(8.f, 11.5f), P(2.f, 8.f)}, true);
+                    dl->AddLine(P(5.f, 6.25f), P(11.f, 9.75f), col, sw);
+                    dl->AddLine(P(11.f, 6.25f), P(5.f, 9.75f), col, sw);
+                }
+            };
 
             static const char* const kNavTips[4]{
                 "Zoom: click or drag up/down", "Pan: drag view", "Look through camera (C)",
@@ -6092,39 +6241,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                     wdl->AddRectFilled(b0, b1, t::U32(t::bg_field_soft), 4.f * s);
                 const ImU32 ic = t::U32(on || hov ? t::text_primary : t::text_muted);
                 const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
-                if (i == 0) {
-                    wdl->AddCircle(ImVec2(c.x - 1.5f * s, c.y - 1.5f * s), 5.2f * s, ic, 18, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x + 2.5f * s, c.y + 2.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y + 6.5f * s), ic, 1.4f * s);
-                    wdl->AddLine(ImVec2(c.x - 3.5f * s, c.y - 1.5f * s),
-                                 ImVec2(c.x + 0.5f * s, c.y - 1.5f * s), ic, 1.2f * s);
-                    wdl->AddLine(ImVec2(c.x - 1.5f * s, c.y - 3.5f * s),
-                                 ImVec2(c.x - 1.5f * s, c.y + 0.5f * s), ic, 1.2f * s);
-                } else if (i == 1) {
-                    wdl->AddRect(ImVec2(c.x - 5.f * s, c.y - 3.f * s),
-                                 ImVec2(c.x + 5.f * s, c.y + 5.f * s), ic, 2.f * s, 0, 1.3f * s);
-                    for (int fi = -1; fi <= 1; ++fi)
-                        wdl->AddLine(ImVec2(c.x + fi * 2.5f * s, c.y - 3.f * s),
-                                     ImVec2(c.x + fi * 2.5f * s, c.y - 6.5f * s), ic, 1.25f * s);
-                } else if (i == 2) {
-                    wdl->AddLine(ImVec2(c.x - 6.5f * s, c.y - 4.f * s),
-                                 ImVec2(c.x - 6.5f * s, c.y - 6.5f * s), ic, 1.25f * s);
-                    wdl->AddLine(ImVec2(c.x - 6.5f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x - 4.f * s, c.y - 6.5f * s), ic, 1.25f * s);
-                    wdl->AddLine(ImVec2(c.x + 4.f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y - 6.5f * s), ic, 1.25f * s);
-                    wdl->AddLine(ImVec2(c.x + 6.5f * s, c.y - 6.5f * s),
-                                 ImVec2(c.x + 6.5f * s, c.y - 4.f * s), ic, 1.25f * s);
-                    wdl->AddCircle(c, 2.6f * s, ic, 14, 1.3f * s);
-                } else {
-                    const ImVec2 pts[4]{ImVec2(c.x, c.y - 5.f * s), ImVec2(c.x + 7.5f * s, c.y),
-                                        ImVec2(c.x, c.y + 5.f * s), ImVec2(c.x - 7.5f * s, c.y)};
-                    wdl->AddPolyline(pts, 4, ic, ImDrawFlags_Closed, 1.3f * s);
-                    wdl->AddLine(ImVec2(c.x - 3.75f * s, c.y - 2.5f * s),
-                                 ImVec2(c.x + 3.75f * s, c.y + 2.5f * s), ic, 1.1f * s);
-                    wdl->AddLine(ImVec2(c.x + 3.75f * s, c.y - 2.5f * s),
-                                 ImVec2(c.x - 3.75f * s, c.y + 2.5f * s), ic, 1.1f * s);
-                }
+                draw_nav_svg(wdl, c, i, ic);
                 if (hov)
                     k::ShowTooltip(kNavTips[i]);
             }
@@ -6142,24 +6259,65 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
         ImGui::End();
     }
 
-    // 76 x 76 Floor View Ring (#ball) coupled directly above #vnav (Kara index.html:1376)
+    // 76 x 84 Floor View Ring (#ball) coupled directly above #vnav (Kara index.html:886-892)
     if (show_vball) {
+        const float ball_h = std::round(84.f * s);
         const float bx = std::clamp(vnav_x + strip_w * 0.5f - ball_sz * 0.5f, 8.f * s,
                                     std::max(8.f * s, io.DisplaySize.x - ball_sz - 8.f * s));
-        const float by = std::clamp(vnav_y - 84.f * s, 8.f * s,
-                                    std::max(8.f * s, io.DisplaySize.y - ball_sz - 8.f * s));
+        const float by = std::clamp(vnav_y - 86.f * s, 8.f * s,
+                                    std::max(8.f * s, io.DisplaySize.y - ball_h - 8.f * s));
         const ImVec2 b0(std::round(bx), std::round(by));
-        const ImVec2 bc(b0.x + ball_sz * 0.5f, b0.y + (ball_sz * 0.5f - 5.5f * s));
+        const ImVec2 bc(b0.x + 38.5f * s, b0.y + 32.5f * s);
         ImGui::SetNextWindowPos(b0);
-        ImGui::SetNextWindowSize(ImVec2(ball_sz, ball_sz));
+        ImGui::SetNextWindowSize(ImVec2(ball_sz, ball_h));
         if (ImGui::Begin("##kara-vball-win", nullptr, tool_flags)) {
             ImGui::SetWindowFontScale(s / rail_font_dpi_);
             auto* wdl = ImGui::GetWindowDrawList();
+            d.bar_part_rects[kPartVBall] = ImVec4(b0.x, b0.y, b0.x + ball_sz, b0.y + ball_h);
             ImGui::SetCursorScreenPos(b0);
-            ImGui::InvisibleButton("##kara-view-ring", ImVec2(ball_sz, ball_sz));
+            ImGui::InvisibleButton("##kara-view-ring", ImVec2(ball_sz, ball_h));
             const bool bhov = ImGui::IsItemHovered();
             if (bhov && ImGui::IsMouseClicked(1) && !d.rmb_hold_suppress_menu)
                 ImGui::OpenPopup("##kara-vball-ctx");
+
+            // Camera basis (Kara e = toward viewer, r = right, u = up)
+            const double yaw = state.pose[4] * (3.141592653589793 / 180.0);
+            const double pitch = state.pose[3] * (3.141592653589793 / 180.0);
+            const double cp = std::cos(pitch), sp = std::sin(pitch);
+            const double cy = std::cos(yaw), sy = std::sin(yaw);
+            const double e_v[3]{-cp * cy, -cp * sy, sp};
+            const double r_v[3]{sy, -cy, 0.0};
+            const double u_v[3]{sp * cy, sp * sy, cp};
+            auto dot3 = [](const double a[3], const double b[3]) {
+                return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            };
+            auto proj_ball = [&](const double a[3], float radius) {
+                return ImVec2(bc.x + float(dot3(a, r_v)) * radius * s,
+                              bc.y - float(dot3(a, u_v)) * radius * s);
+            };
+            static constexpr double kE3[3][3]{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+            static constexpr const char* kSides[3][2]{{"Right", "Left"}, {"Back", "Front"},
+                                                      {"Top", "Bottom"}};
+
+            // Detect hovered axis tip (r = 10 px, frontmost wins, matching Kara index.html:890).
+            int hot_axis = -1, hot_sign = 0;
+            double hot_depth = -1e9;
+            if (bhov && !d.stage_ball_dragging) {
+                for (int ai = 0; ai < 3; ++ai) {
+                    for (int sg : {1, -1}) {
+                        const double vec[3]{kE3[ai][0] * sg, kE3[ai][1] * sg, kE3[ai][2] * sg};
+                        const ImVec2 tip = proj_ball(vec, ai == 2 ? 20.f : 23.f);
+                        const double depth = dot3(vec, e_v);
+                        if (std::hypot(io.MousePos.x - tip.x, io.MousePos.y - tip.y) <= 10.f * s &&
+                            depth > hot_depth) {
+                            hot_depth = depth;
+                            hot_axis = ai;
+                            hot_sign = sg;
+                        }
+                    }
+                }
+            }
+
             if (ImGui::IsItemActivated()) {
                 d.stage_ball_dragging = true;
                 d.stage_ball_moved = false;
@@ -6180,34 +6338,48 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
                 } else {
                     if (!d.stage_ball_moved && bhov) {
-                        static constexpr double kSnapAngles[6][2]{
-                            {0.0, 90.0}, {0.0, -90.0}, {0.0, 0.0},
-                            {0.0, 180.0}, {85.0, 0.0}, {-85.0, 0.0}};
-                        d.stage_ball_hover_face = (d.stage_ball_hover_face + 1) % 6;
                         CameraPose next = state.pose;
-                        next[3] = kSnapAngles[d.stage_ball_hover_face][0];
-                        next[4] = kSnapAngles[d.stage_ball_hover_face][1];
+                        if (hot_axis >= 0) {
+                            int sg = hot_sign;
+                            if (sg * e_v[hot_axis] > 0.999)
+                                sg = -sg;
+                            if (hot_axis == 2) {
+                                next[3] = sg > 0 ? 85.0 : -85.0;
+                            } else {
+                                next[3] = 0.0;
+                                next[4] = hot_axis == 0 ? (sg > 0 ? 180.0 : 0.0)
+                                                        : (sg > 0 ? -90.0 : 90.0);
+                            }
+                        } else {
+                            static constexpr double kSnapAngles[6][2]{
+                                {0.0, 90.0}, {0.0, -90.0}, {0.0, 0.0},
+                                {0.0, 180.0}, {85.0, 0.0}, {-85.0, 0.0}};
+                            d.stage_ball_hover_face = (d.stage_ball_hover_face + 1) % 6;
+                            next[3] = kSnapAngles[d.stage_ball_hover_face][0];
+                            next[4] = kSnapAngles[d.stage_ball_hover_face][1];
+                        }
                         editor_request_pip_jump(next, 0.0);
                     }
                     d.stage_ball_dragging = false;
                 }
             }
-            const float bg_alpha = bhov || d.stage_ball_dragging ? 0.85f : 0.50f;
-            wdl->AddCircleFilled(bc, 29.f * s, IM_COL32(7, 8, 9, int(bg_alpha * 255.f)), 32);
 
-            const double yaw = state.pose[4] * (3.141592653589793 / 180.0);
-            const double pitch = state.pose[3] * (3.141592653589793 / 180.0);
-            const double cp = std::cos(pitch), sp = std::sin(pitch);
-            const double cy = std::cos(yaw), sy = std::sin(yaw);
-            const double fwd[3]{cp * cy, cp * sy, -sp};
-            const double right_v[3]{sy, -cy, 0.0};
-            const double up_v[3]{sp * cy, sp * sy, cp};
-            auto proj_ball = [&](const double a[3], float radius) {
-                const double rx = a[0] * right_v[0] + a[1] * right_v[1] + a[2] * right_v[2];
-                const double uy = a[0] * up_v[0] + a[1] * up_v[1] + a[2] * up_v[2];
-                return ImVec2(bc.x + float(rx) * radius * s, bc.y - float(uy) * radius * s);
+            // Dark circular backdrop (r = 29 px)
+            const float bg_alpha = bhov || d.stage_ball_dragging ? 0.85f : 0.50f;
+            wdl->AddCircleFilled(bc, 29.f * s, IM_COL32(7, 8, 9, int(bg_alpha * 255.f)), 36);
+
+            // Split ring into far (behind center) and near (front of center) + depth-sorted RGB axes.
+            const double flat = std::hypot(e_v[0], e_v[1]);
+            const bool lvl = std::abs(e_v[2]) * 23.0 < 0.6;
+            struct RingSeg {
+                ImVec2 a, b;
+                ImU32 col;
+                float w;
+                bool near_side;
             };
             constexpr int kBallSegs = 48;
+            RingSeg segs[kBallSegs];
+            int seg_count = 0;
             for (int i = 0; i < kBallSegs; ++i) {
                 const double a0 = double(i) / double(kBallSegs) * 6.283185307179586;
                 const double a1 = double(i + 1) / double(kBallSegs) * 6.283185307179586;
@@ -6215,39 +6387,83 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                 const double p0[3]{std::sin(a0), -std::cos(a0), 0.0};
                 const double p1[3]{std::sin(a1), -std::cos(a1), 0.0};
                 const double pm[3]{std::sin(am), -std::cos(am), 0.0};
-                const double z = -(pm[0] * fwd[0] + pm[1] * fwd[1]);
+                const double z = dot3(pm, e_v);
                 const bool front = -pm[1] > 0.7;
-                const float alpha = front ? (z > 0 ? 0.95f : 0.60f) : (z > 0 ? 0.38f : 0.20f);
-                wdl->AddLine(proj_ball(p0, 23.f), proj_ball(p1, 23.f),
-                             IM_COL32(255, 255, 255, int(alpha * 255.f)),
-                             (front ? 1.5f : 1.0f) * s);
+                const bool near_side = flat < 0.02 || z > 0.0;
+                if (!near_side && lvl)
+                    continue;
+                const float alpha = front ? (near_side ? 0.96f : 0.60f)
+                                          : (near_side ? 0.42f : 0.22f);
+                segs[seg_count++] = {proj_ball(p0, 23.f), proj_ball(p1, 23.f),
+                                     IM_COL32(255, 255, 255, int(alpha * 255.f)),
+                                     (front ? 1.85f : 1.0f) * s, near_side};
             }
-            static const double kAxes[3][3]{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-            const ImVec4 kAxCols[3]{t::curve_x, t::curve_y, t::curve_z};
-            for (int i = 0; i < 3; ++i) {
-                const float len = i == 2 ? 20.f : 22.f;
-                wdl->AddLine(bc, proj_ball(kAxes[i], len), t::U32(kAxCols[i]), 1.3f * s);
+            auto draw_ring_pass = [&](bool near_pass) {
+                for (int i = 0; i < seg_count; ++i)
+                    if (segs[i].near_side == near_pass)
+                        wdl->AddLine(segs[i].a, segs[i].b, segs[i].col, segs[i].w);
+            };
+            auto draw_axes_pass = [&]() {
+                const float foot =
+                    e_v[2] < 0.0 && flat > 0.001
+                        ? float(std::min(18.0, 23.0 * (-e_v[2]) / flat * 0.9))
+                        : 0.f;
+                int order[3]{0, 1, 2};
+                double depths[3]{dot3(kE3[0], e_v), dot3(kE3[1], e_v), dot3(kE3[2], e_v)};
+                std::sort(order, order + 3, [&](int a, int b) { return depths[a] < depths[b]; });
+                const ImVec4 kAxCols[3]{t::curve_x, t::curve_y, t::curve_z};
+                for (int oi = 0; oi < 3; ++oi) {
+                    const int i = order[oi];
+                    const float k0 = i == 2 ? foot : 0.f;
+                    const float k1 = i == 2 ? 20.f : 22.f;
+                    const ImVec2 p = proj_ball(kE3[i], k0);
+                    const ImVec2 q = proj_ball(kE3[i], k1);
+                    if (std::hypot(q.x - p.x, q.y - p.y) < 2.f * s)
+                        continue;
+                    ImVec4 col = kAxCols[i];
+                    col.w = depths[i] < -0.3 ? 0.55f : 0.95f;
+                    wdl->AddLine(p, q, t::U32(col), 1.35f * s);
+                }
+            };
+
+            if (e_v[2] < 0.0) {
+                draw_axes_pass();
+                draw_ring_pass(false);
+            } else {
+                draw_ring_pass(false);
+                draw_axes_pass();
             }
-            static const char* const kFaceNames[6]{"Right", "Left", "Back", "Front", "Top", "Bottom"};
+            draw_ring_pass(true);
+            if (hot_axis >= 0) {
+                const double vec[3]{kE3[hot_axis][0] * hot_sign, kE3[hot_axis][1] * hot_sign,
+                                    kE3[hot_axis][2] * hot_sign};
+                wdl->AddLine(bc, proj_ball(vec, hot_axis == 2 ? 20.f : 23.f),
+                             IM_COL32(255, 255, 255, 255), 1.6f * s);
+            }
+
+            // Direction label cleanly below the r=29 disc (y = 65..78 in 84 px window).
             double best_dot = -2.0;
-            int best_face = 3;
-            for (int i = 0; i < 3; ++i) {
-                for (int sg = 0; sg < 2; ++sg) {
-                    const double sign = sg == 0 ? 1.0 : -1.0;
-                    const double ddot = -sign * fwd[i];
-                    if (ddot > best_dot) {
-                        best_dot = ddot;
-                        best_face = i * 2 + sg;
+            const char* face_lbl = "Front";
+            if (hot_axis >= 0) {
+                face_lbl = kSides[hot_axis][hot_sign > 0 ? 0 : 1];
+            } else {
+                for (int i = 0; i < 3; ++i) {
+                    for (int sg : {1, -1}) {
+                        const double ddot = sg * e_v[i];
+                        if (ddot > best_dot + 0.001) {
+                            best_dot = ddot;
+                            face_lbl = kSides[i][sg > 0 ? 0 : 1];
+                        }
                     }
                 }
             }
-            const char* face_lbl = kFaceNames[best_face];
+            const bool full_ink = hot_axis >= 0 || best_dot > 0.9995 || bhov;
             const float fw = k::TextWidth(face_lbl, k::Role::Small);
             k::PaintText(wdl, k::Role::Small, face_lbl,
-                         ImVec2(bc.x - fw * 0.5f * s, b0.y + 62.f * s), 12.f,
-                         t::U32(bhov ? t::text_primary : t::text_muted));
+                         ImVec2(bc.x - fw * 0.5f * s, b0.y + 65.f * s), 13.f,
+                         t::U32(full_ink ? t::text_primary : t::text_muted));
             if (bhov)
-                k::ShowTooltip("Drag to orbit \xC2\xB7 Click to cycle views \xC2\xB7 Right-click to hide.");
+                k::ShowTooltip("Drag to orbit \xC2\xB7 Click an axis tip to snap view \xC2\xB7 Right-click to hide.");
             if (ImGui::BeginPopup("##kara-vball-ctx")) {
                 if (ImGui::MenuItem("Hide view ring")) {
                     d.bar_hidden_mask |= (1u << 22);

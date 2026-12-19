@@ -3658,10 +3658,13 @@ static void rail_ui_fix_regressions(const char* output) {
         frame();
         settle(20);
         require(panel.sandbox_pose_section() == 3, "Rail UI fixes: Extras did not open");
-        // Raise the Anim dock height so Extras exceeds the available Stage band
-        // and exercises real scrolling under the sticky Rig header at every resolution.
+        // Open Stage drawers reach down to 12 px above the viewport bottom (over the dimmed
+        // bottom dock per Kara Dec 18); exercise real scrolling under the sticky Rig header on a
+        // compact viewport height so Extras exceeds the available Stage band at every resolution.
+        const ImVec2 saved_disp = io.DisplaySize;
+        io.DisplaySize.y = 95.0f;
+        const float s_now = dolly::rail_layout_scale(io.DisplaySize);
         panel.set_dock_mode(3);
-        panel.set_anim_dock_height(460.0f);
         settle(40);
         auto* scroll = find("##drawer-scroll");
         require(scroll != nullptr && scroll->ScrollbarY,
@@ -3671,24 +3674,22 @@ static void rail_ui_fix_regressions(const char* output) {
             require(!empty(header) && header.w <= scroll->InnerClipRect.Min.y + .5f,
                     "Rail UI fixes: the Rig header is not above its scrolling body");
             const ImVec4 open = panel.rail_drawer_rect(7);
-            const ImGuiWindow* dock_tab = find("##kara-bar-tab");
-            const float dock_y = dock_tab ? dock_tab->Pos.y : find("##lite-timeline")->Pos.y;
-            require(open.w <= dock_y - 9.0f * s,
-                    "Rail UI fixes: the Rig drawer overlaps the bottom dock");
+            require(open.w <= io.DisplaySize.y - 11.0f * s_now,
+                    "Rail UI fixes: the Rig drawer overflows the viewport bottom margin");
         }
         ImGui::SetScrollY(scroll, 0.0f);
         settle(8);
         const ImRect bar = ImGui::GetWindowScrollbarRect(scroll, ImGuiAxis_Y);
         const ImVec4 handle = panel.rail_tab_rect(7);
         const float gap = handle.x - bar.Max.x;
-        require(gap >= 10.0f * s - .5f && gap <= 40.0f * s,
+        require(gap >= 10.0f * s_now - .5f && gap <= 40.0f * s_now,
                 "The left drawer scrollbar collided with or drifted far from the handle strip");
-        require(!scroll->ScrollbarX && scroll->InnerRect.GetWidth() >= 360.0f * s - 1.0f,
+        require(!scroll->ScrollbarX && scroll->InnerRect.GetWidth() >= 360.0f * s_now - 1.0f,
                 "The scrolling left drawer narrowed its 360 px rows");
-        require(std::abs(handle.z - handle.x - 64.0f * s) < 1.0f,
+        require(std::abs(handle.z - handle.x - 64.0f * s_now) < 1.0f,
                 "The left drawer handle strip is no longer 64 px");
         capture("left_scrollbar");
-        panel.set_anim_dock_height(210.0f);
+        io.DisplaySize = saved_disp;
         panel.set_dock_mode(2);
         settle(10);
 
@@ -3743,7 +3744,16 @@ static void rail_ui_fix_regressions(const char* output) {
         const float above = typed.text_top - typed.box.Min.y;
         const float below = typed.box.Max.y - typed.text_top - typed.kit_px;
         require(std::abs(above - below) <= 2.0f * s + 1.0f, "The typed text is not centred");
-        require(typed.box.Max.x <= bar.Min.x, "The inline entry runs under the scrollbar");
+        {
+            const auto* cur_scroll = find("##drawer-scroll");
+            const float right_limit =
+                (cur_scroll && cur_scroll->ScrollbarY)
+                    ? ImGui::GetWindowScrollbarRect(const_cast<ImGuiWindow*>(cur_scroll),
+                                                    ImGuiAxis_Y)
+                          .Min.x
+                    : panel.rail_tab_rect(7).x + 0.5f;
+            require(typed.box.Max.x <= right_limit, "The inline entry runs under the scrollbar");
+        }
         capture("typing");
         io.AddKeyEvent(ImGuiKey_Escape, true);
         frame();
@@ -4220,25 +4230,25 @@ static void rig_tab_regressions(const char* output) {
         settle(10);
         require(panel.timeline_mode() == 2, "Rig tab: Curves did not open");
         panel.set_dock_mode(3);
-        panel.set_anim_dock_height(460.0f);
+        const ImVec2 saved_disp = io.DisplaySize;
+        io.DisplaySize.y = 95.0f;
+        const float s_now = dolly::rail_layout_scale(io.DisplaySize);
         settle(40);
         auto* body = find("##drawer-scroll");
         require(body != nullptr && body->ScrollbarY,
-                "Rig tab: the Extras section does not scroll over the tall bottom dock");
+                "Rig tab: the Extras section does not scroll on a compact viewport");
         const ImVec4 open = panel.rail_drawer_rect(7);
-        const ImGuiWindow* dock_tab = find("##kara-bar-tab");
-        const float dock_y = dock_tab ? dock_tab->Pos.y : find("##lite-timeline")->Pos.y;
-        require(open.w <= dock_y - 9.0f * s,
-                "Rig tab: the drawer overlaps the docked timeline bar");
+        require(open.w <= io.DisplaySize.y - 11.0f * s_now,
+                "Rig tab: the drawer overflows the viewport bottom margin");
         const ImVec4 header = panel.rail_rig_header_rect();
         auto* host = find("##rail-tab7");
         require(!empty(header) && host != nullptr && header.y >= host->ClipRect.Min.y &&
                     header.w <= body->InnerClipRect.Min.y + .5f &&
-                    header.w - header.y >= 64.0f * s,
+                    header.w - header.y >= 64.0f * s_now,
                 "Rig tab: the sticky header is clipped or overlaps the scrolling body");
         require(!panel.rail_rig_hairline() && panel.rail_rig_scroll_y() == 0.0f,
                 "Rig tab: the header hairline shows before the body scrolls");
-        ImGui::SetScrollY(body, 160.0f * s);
+        ImGui::SetScrollY(body, 160.0f * s_now);
         settle(4);
         const ImVec4 still = panel.rail_rig_header_rect();
         require(panel.rail_rig_scroll_y() > 0.0f && panel.rail_rig_hairline(),
@@ -4250,7 +4260,7 @@ static void rig_tab_regressions(const char* output) {
         ImGui::SetScrollY(body, 0.0f);
         settle(4);
         require(!panel.rail_rig_hairline(), "Rig tab: the hairline stayed at the top");
-        panel.set_anim_dock_height(210.0f);
+        io.DisplaySize = saved_disp;
         settle(20);
         require(panel.timeline_mode() == 3, "Rig tab: Anim dock did not stay active");
         // Back to Quick pose: Arms is still the open group.
@@ -6681,8 +6691,8 @@ static void rail_regressions(const char* output, bool motion = false) {
         frame();
         require(panel.rail_enabled() && !panel.rail_drawers_open(),
                 "Rail must default to closed drawers");
-        require(find("##lite-timeline") && find("##rail-status"),
-                "Closed rail lost transport or status");
+        require(find("##lite-timeline") && find("##kara-bar-tab"),
+                "Closed rail lost transport card or tab");
         require(!find("Deadlock Dolly"), "Rail drew the classic panel as well");
         auto activate_tab = [&](unsigned tab) {
             panel.close_rail_drawers();
@@ -6722,14 +6732,14 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(std::abs(find(cards[tab])->Size.x - expected) < 1.5f,
                     "Rail drawer no longer uses Kara's 400/810 px width");
         }
-        // Stage left-edge drawers: flush at x = 0, body (400 or 720) + 64 px handle (+ optional scroll gutter).
+        // Stage left-edge drawers: flush at x = 0, body (400 or 810) + 64 px handle (+ optional scroll gutter).
         panel.set_rail_mode(1, false);
         settle();
         for (unsigned tab : {6u, 8u, 10u, 11u}) {
             activate_tab(tab);
             require(panel.rail_drawers_open(), "Keyboard could not open a Stage rail drawer");
             require(find(cards[tab]) != nullptr, "Stage drawer window missing");
-            const float base_w = ((tab == 8 ? 720.f : 400.f) + 64.f) * size.y / 1080;
+            const float base_w = ((tab == 8 ? 810.f : 400.f) + 64.f) * size.y / 1080;
             const float max_w = base_w + 30.f * size.y / 1080;
             const float actual_w = find(cards[tab])->Size.x;
             require(actual_w >= base_w - 1.5f && actual_w <= max_w + 1.5f,
@@ -7849,9 +7859,12 @@ static void rail_regressions(const char* output, bool motion = false) {
                         viewer.tick();
                         frame();
                         frame();
-                        // Fit is a secondary button, clickable, apart from Ease.
+                        // Fit is a top-row button, clickable, apart from bottom-row Ease.
                         const ImVec4 fit = panel.curve_fit_rect();
-                        require(fit.z > fit.x && fit.w > fit.y && fit.z < panel.curve_ease_rect(0).x,
+                        const ImVec4 ease0 = panel.curve_ease_rect(0);
+                        const bool fit_overlaps_ease =
+                            fit.x < ease0.z && ease0.x < fit.z && fit.y < ease0.w && ease0.y < fit.w;
+                        require(fit.z > fit.x && fit.w > fit.y && !fit_overlaps_ease,
                                 "Curves: the camera Fit button is missing or overlaps the Ease bar");
                         const ImVec4 linear = panel.curve_ease_rect(0),
                                      smooth = panel.curve_ease_rect(1),

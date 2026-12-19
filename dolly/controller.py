@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -696,6 +697,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             verify_owner(self)
             return MovieOutputContext(root, verify_owner)
 
+    _CRASH_EXIT_WAIT_SECONDS = 0.5
+
     def _require_connection(self):
         if self._session is not None and self._session.process.poll() is not None:
             # The OS closes the netcon socket when Deadlock crashes. Report the
@@ -705,6 +708,15 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if not self._alive():
             raise RuntimeError("Launch the local replay from Dolly first. Connections to separately launched games are disabled.")
         if not console_connected(self._console):
+            if self._session is not None:
+                wait = getattr(self._session.process, "wait", None)
+                if callable(wait):
+                    try:
+                        wait(timeout=self._CRASH_EXIT_WAIT_SECONDS)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if self._session.process.poll() is not None:
+                    raise RuntimeError(self._game_death_message("Dolly was running a console command"))
             raise RuntimeError("The console is disconnected. Use Connect after Deadlock finishes loading.")
 
     def _game_death_message(self, context):

@@ -456,8 +456,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     bool hovered_ui = false;
     const bool studio_mode = studio_layout_active(state) && !rail_picker_mode_;
 
-    // Z-order layer 0 (lowest chrome): bottom-left status pill sits UNDER drawers & transport.
-    {
+    // Legacy bottom-left status pill only draws in test-only Unified Studio mode;
+    // Kara's Replay/Stage bar carries time, tick, and playback state directly in #top.
+    if (studio_mode) {
         const char* status = !state.ready    ? (state.stage ? "Waiting for stage" : "Waiting for replay")
                              : state.busy    ? "Working"
                              : state.playing ? "Playing shot"
@@ -538,6 +539,13 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         for (unsigned i = 0; i < kRailTabs; ++i) {
             rail_tab_rects_[i] = ImVec4();
             rail_drawer_rects_[i] = ImVec4();
+            d.bar_part_rects[kPartDrawerBase + i] = ImVec4();
+            if (!rail_part_visible(d.bar_hidden_mask, kPartDrawerBase + i)) {
+                if (rail_selected_ == int(i))
+                    rail_selected_ = -1;
+                if (i == kRailTabCampaths)
+                    rail_paths_open_ = false;
+            }
         }
         rail_rig_header_rect_ = ImVec4();
         rail_rig_hairline_ = false;
@@ -905,6 +913,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         // Left group: flows left -> right starting at rail_left.
         float lx = rail_left;
         for (unsigned tab : rail_replay_left_) {
+            if (!rail_part_visible(d.bar_hidden_mask, kPartDrawerBase + tab))
+                continue;
             if (rail_picker_mode_ && tab != kRailTabCampaths)
                 continue;
             TopItem it = build_top_item(tab, 0);
@@ -917,9 +927,11 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             std::vector<TopItem> right_items;
             right_items.reserve(rail_replay_right_.size());
             float total_w = 0.f;
-            for (std::size_t i = 0; i < rail_replay_right_.size(); ++i) {
-                TopItem it = build_top_item(rail_replay_right_[i], 1);
-                total_w += it.width + (i ? kRailGap * s : 0.f);
+            for (unsigned tab : rail_replay_right_) {
+                if (!rail_part_visible(d.bar_hidden_mask, kPartDrawerBase + tab))
+                    continue;
+                TopItem it = build_top_item(tab, 1);
+                total_w += it.width + (!right_items.empty() ? kRailGap * s : 0.f);
                 right_items.push_back(it);
             }
             float rx = rail_right - total_w;
@@ -1085,6 +1097,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             if (!hidden) {
                 rail_tab_rects_[tab] = ImVec4(hit.Min.x, hit.Min.y, hit.Max.x, hit.Max.y);
                 rail_drawer_rects_[tab] = ImVec4(a.x, std::max(0.f, a.y), b.x, b.y);
+                d.bar_part_rects[kPartDrawerBase + tab] = rail_drawer_rects_[tab];
             }
             if (!hidden && !d.drag.active && ImGui::IsItemHovered())
                 k::ShowTooltip(names[tab]);
@@ -1122,14 +1135,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         constexpr float scroll_gap = 8.f, handle_gap = 12.f;
         const float scroll_lane = scroll_gap + style.ScrollbarSize / s + handle_gap;
         constexpr float header_gap = 12.f;
-        // Side buttons sit vertically centered; open drawers stay cleanly above
-        // the bottom dock (#tab + #card) so they never overlap timeline tabs.
+        // Side buttons sit vertically centered; open drawers reach 12 px above window
+        // bottom over the bottom dock (which smoothly dims to 40% via d.bar_under_drawer,
+        // matching Kara prototype drawers/scene.js, weather.js, rig.js).
         const float band_top = kStageBandTop * s;
         const float band_bottom =
-            std::max(band_top + kRailClosedSize * s,
-                     std::min(dock_top - 10.f * s, io.DisplaySize.y - 12.f * s));
+            std::max(band_top + kRailClosedSize * s, io.DisplaySize.y - 12.f * s);
         const float drop_bottom =
-            std::max(band_top + 280.f * s, std::min(dock_top - 10.f * s, io.DisplaySize.y - 12.f * s));
+            std::max(band_top + 280.f * s, io.DisplaySize.y - 12.f * s);
         const std::size_t max_edge_n =
             std::max<std::size_t>(1, std::max(rail_stage_left_.size(), rail_stage_right_.size()));
         const float max_edge_h =
@@ -1301,13 +1314,12 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 if (it.selected)
                     open_idx = int(i);
 
-                // Export (4) = 810 card (770 content), FX (8) = 720 card (680 content),
+                // Export (4) & FX (8) = 810 card (770 content = 360 + 50 + 360),
                 // Scene, Library, Weather, Rig, Settings = 400 card (360 content).
                 const float target_content =
                     it.action ? 0.f
-                    : (it.tab == kRailTabExport) ? 770.f
-                    : (it.tab == kRailTabFx)     ? 680.f
-                                                 : narrow_content_width;
+                    : (it.tab == kRailTabExport || it.tab == kRailTabFx) ? 770.f
+                                                                          : narrow_content_width;
                 it.content_width =
                     it.action ? 0.f
                               : std::min(target_content, std::max(360.f, io.DisplaySize.x / s - 120.f));
@@ -1701,6 +1713,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     rail_tab_rects_[tab] = ImVec4(hit.Min.x, hit.Min.y, hit.Max.x, hit.Max.y);
                     rail_drawer_rects_[tab] = ImVec4(std::max(0.f, a.x), a.y,
                                                      std::min(io.DisplaySize.x, b.x), b.y);
+                    d.bar_part_rects[kPartDrawerBase + tab] = rail_drawer_rects_[tab];
                 }
                 if (!hidden && !d.drag.active && ImGui::IsItemHovered())
                     k::ShowTooltip(names[tab]);
@@ -1729,8 +1742,17 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             }
         };
 
-        draw_stage_edge(0, rail_stage_left_);
-        draw_stage_edge(1, rail_stage_right_);
+        auto filter_stage_edge = [&](const std::vector<unsigned>& src) {
+            std::vector<unsigned> out;
+            out.reserve(src.size());
+            for (unsigned tab : src) {
+                if (rail_part_visible(d.bar_hidden_mask, kPartDrawerBase + tab))
+                    out.push_back(tab);
+            }
+            return out;
+        };
+        draw_stage_edge(0, filter_stage_edge(rail_stage_left_));
+        draw_stage_edge(1, filter_stage_edge(rail_stage_right_));
     }
 
     // Stage floating view tools (#vtools, #vnav, #ball) run right AFTER Stage

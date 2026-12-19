@@ -253,16 +253,17 @@ void draw_anim_overlay_glyph(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 
         dl->PathLineTo(pt(8.f, 13.f));
         dl->PathLineTo(pt(6.f, 11.75f));
         dl->PathStroke(col, ImDrawFlags_Closed, lw);
-    } else if (kind == 2) { // Bones (Kara svg('bones') 16x16: diagonal dog-bone outline)
+    } else if (kind == 2) { // Bones (Kara svg('bones') 16x16: clean diagonal dog-bone outline)
+        // Two smooth end knobs at top-right and bottom-left joined by parallel shaft lines.
         dl->PathClear();
-        dl->PathLineTo(pt(11.29f, 6.66f));
-        dl->PathArcTo(pt(12.96f, 5.0f), 1.67f * s, IM_PI * 0.55f, -IM_PI * 0.5f, 8);
-        dl->PathArcTo(pt(10.96f, 3.0f), 1.67f * s, 0.f, -IM_PI * 1.05f, 8);
-        dl->PathLineTo(pt(9.29f, 4.66f));
-        dl->PathLineTo(pt(4.62f, 9.33f));
-        dl->PathArcTo(pt(3.0f, 11.0f), 1.67f * s, -IM_PI * 0.45f, -IM_PI * 1.5f, 8);
-        dl->PathArcTo(pt(4.96f, 13.0f), 1.67f * s, IM_PI, -IM_PI * 0.05f, 8);
-        dl->PathLineTo(pt(6.62f, 11.33f));
+        dl->PathLineTo(pt(10.8f, 6.9f));
+        dl->PathArcTo(pt(12.3f, 5.4f), 1.55f * s, IM_PI * 0.40f, -IM_PI * 0.65f, 8);
+        dl->PathArcTo(pt(10.6f, 3.7f), 1.55f * s, -IM_PI * 0.25f, -IM_PI * 1.15f, 8);
+        dl->PathLineTo(pt(9.1f, 5.2f));
+        dl->PathLineTo(pt(5.2f, 9.1f));
+        dl->PathArcTo(pt(3.7f, 10.6f), 1.55f * s, -IM_PI * 0.60f, -IM_PI * 1.65f, 8);
+        dl->PathArcTo(pt(5.4f, 12.3f), 1.55f * s, IM_PI * 0.75f, -IM_PI * 0.15f, 8);
+        dl->PathLineTo(pt(6.9f, 10.8f));
         dl->PathStroke(col, ImDrawFlags_Closed, lw);
     } else { // Guides (Kara svg('guides') 16x16: 4 corner brackets + hollow 3x3 square)
         const ImVec2 tl[3]{pt(2.5f, 5.5f), pt(2.5f, 2.5f), pt(5.5f, 2.5f)};
@@ -278,26 +279,25 @@ void draw_anim_overlay_glyph(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 
 }
 
 void draw_anim_padlock(ImDrawList* dl, ImVec2 c, float s, bool locked, ImU32 col) {
-    const float lw = std::max(1.1f, 1.2f * s);
-    const ImVec2 b0(c.x - 3.6f * s, c.y - 0.5f * s);
-    const ImVec2 b1(c.x + 3.6f * s, c.y + 4.8f * s);
+    // Exact Kara 16x16 padlock (index.html:1321): shackle M5.5 7.5V5.5A2.5 2.5 0 0 1 10.5 5.5 + rect 3.5..12.5 x 7.5..13.5
+    const float lw = std::max(1.05f, 1.15f * s);
+    auto pt = [&](float x, float y) { return ImVec2(c.x + (x - 8.f) * s, c.y + (y - 8.f) * s); };
+    const ImVec2 b0 = pt(3.5f, 7.5f), b1 = pt(12.5f, 13.5f);
     if (locked) {
-        dl->AddRectFilled(b0, b1, col, 1.4f * s);
-        // Dark keyhole cut matching Kara .lk.on .kh
-        dl->AddLine(ImVec2(c.x, c.y + 1.2f * s), ImVec2(c.x, c.y + 3.2f * s),
-                    IM_COL32(41, 41, 45, 255), lw);
+        dl->AddRectFilled(b0, b1, col, 1.5f * s);
+        dl->AddLine(pt(8.0f, 9.75f), pt(8.0f, 11.4f), IM_COL32(28, 28, 32, 255), lw);
     } else {
-        dl->AddRect(b0, b1, col, 1.4f * s, 0, lw);
+        dl->AddRect(b0, b1, col, 1.5f * s, 0, lw);
     }
-    const float sh_y = locked ? (c.y - 0.5f * s) : (c.y - 2.2f * s);
     dl->PathClear();
-    dl->PathArcTo(ImVec2(c.x, sh_y - 2.0f * s), 2.3f * s, IM_PI, IM_PI * 2.0f, 10);
-    dl->PathStroke(col, ImDrawFlags_None, lw);
-    dl->AddLine(ImVec2(c.x - 2.3f * s, sh_y - 2.0f * s), ImVec2(c.x - 2.3f * s, c.y - 0.5f * s),
-                col, lw);
+    dl->PathLineTo(pt(5.5f, 7.5f));
+    dl->PathLineTo(pt(5.5f, 5.5f));
+    dl->PathArcTo(pt(8.0f, 5.5f), 2.5f * s, IM_PI, IM_PI * 2.0f, 12);
     if (locked)
-        dl->AddLine(ImVec2(c.x + 2.3f * s, sh_y - 2.0f * s),
-                    ImVec2(c.x + 2.3f * s, c.y - 0.5f * s), col, lw);
+        dl->PathLineTo(pt(10.5f, 7.5f));
+    else
+        dl->PathLineTo(pt(10.5f, 6.3f));
+    dl->PathStroke(col, ImDrawFlags_None, lw);
 }
 
 // Kara 16x16 1 px outline row icons (index.html:660):
@@ -355,14 +355,14 @@ void draw_anim_row_icon(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 col) 
 }
 
 void draw_anim_cam_chip_icon(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
-    const float lw = std::max(1.0f, 1.05f * s);
-    dl->AddRect(ImVec2(c.x - 4.8f * s, c.y - 3.0f * s), ImVec2(c.x + 1.2f * s, c.y + 3.0f * s),
-                col, 1.2f * s, 0, lw);
-    const ImVec2 lens[4]{ImVec2(c.x + 1.2f * s, c.y - 1.2f * s),
-                         ImVec2(c.x + 4.8f * s, c.y - 2.6f * s),
-                         ImVec2(c.x + 4.8f * s, c.y + 2.6f * s),
-                         ImVec2(c.x + 1.2f * s, c.y + 1.2f * s)};
-    dl->AddPolyline(lens, 4, col, ImDrawFlags_Closed, lw);
+    // Exact Kara I.video outline (18x18 -> 12 px): rounded body + open right lens trapezoid.
+    const float u = (12.f / 18.f) * s;
+    const float lw = std::max(1.05f, 1.15f * s);
+    const float ox = c.x - 9.f * u, oy = c.y - 9.f * u;
+    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
+    dl->AddRect(P(2.0f, 4.0f), P(12.0f, 14.0f), col, 1.5f * u, 0, lw);
+    const ImVec2 lens[4]{P(12.0f, 7.5f), P(16.6f, 4.9f), P(16.6f, 13.1f), P(12.0f, 10.5f)};
+    dl->AddPolyline(lens, 4, col, ImDrawFlags_None, lw);
 }
 // The (i) help card: short sections of "gesture  action" rows covering the
 // timeline, the viewport (RMB flight, modal transforms), cameras and cuts,
@@ -1287,6 +1287,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     if (show_anim_add) {
         k::At(kAddMenuX, kTopY);
         const ImRect ar = k::Place(kAddMenuW, kTopH);
+        d.bar_part_rects[kPartAnimAdd] = ImVec4(ar.Min.x, ar.Min.y, ar.Max.x, ar.Max.y);
         const ImGuiID aid = ImGui::GetID("##anim-add-menu-btn");
         bool ahov = false, aheld = false, apressed = false;
         if (editable) {
@@ -1411,6 +1412,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     if (show_anim_rec) {
         const ImVec2 seg0 = screen(kRecKeyX, kTopY);
         const ImVec2 seg1 = screen(kRecKeyX + kRecKeyW, kTopY + kTopH);
+        d.bar_part_rects[kPartAnimRec] = ImVec4(seg0.x, seg0.y, seg1.x, seg1.y);
         dl->AddRectFilled(seg0, seg1, t::U32(t::bg_field), 6.f * s);
         dl->AddRect(seg0, seg1, t::U32(t::border_chip), 6.f * s, 0, s);
 
@@ -1783,6 +1785,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     send_playhead(typed, playhead_limit);
             }
             anim_.rects[3] = ImVec4(box.Min.x, box.Min.y, box.Max.x, box.Max.y);
+            d.bar_part_rects[kPartReadout] = anim_.rects[3];
         } else {
             const ImVec2 r0 = screen(kTimeX, kTopY);
             const ImVec2 r1 = screen(kTimeX + kTimeW, kTopY + kTopH);
@@ -1795,6 +1798,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             const bool rhov = ImGui::IsItemHovered();
             anim_.rects[3] = ImVec4(r0.x, r0.y, r1.x, r1.y);
+            d.bar_part_rects[kPartReadout] = anim_.rects[3];
             char cur_txt[20], dur_txt[24], tick_txt[36];
             std::snprintf(cur_txt, sizeof(cur_txt), "%.2f", now);
             std::snprintf(dur_txt, sizeof(dur_txt), " / %.2f s", double(duration));
@@ -1896,30 +1900,42 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 dl->AddLine(pt(4.25f, 6.75f), pt(5.0f, 7.4f), ic, st);
                 dl->AddLine(pt(8.0f, 5.0f), pt(8.0f, 6.0f), ic, st);
                 dl->AddLine(pt(11.75f, 6.75f), pt(11.0f, 7.4f), ic, st);
-            } else { // Hand (Kara: open hand palm + fingers + thumb)
+            } else { // Hand (Kara hand3: 4 clean non-overlapping finger/palm strokes)
+                const float u = (18.f / 16.f) * s;
+                auto hp = [&](float x, float y) { return ImVec2(c.x + (x - 8.f) * u, c.y + (y - 8.f) * u); };
                 dl->PathClear();
-                dl->PathLineTo(pt(5.5f, 8.5f));
-                dl->PathLineTo(pt(5.5f, 4.5f));
-                dl->PathArcTo(pt(6.5f, 4.5f), 1.0f * s, IM_PI, IM_PI * 2.0f, 6);
-                dl->PathLineTo(pt(7.5f, 6.5f));
-                dl->PathLineTo(pt(7.5f, 3.5f));
-                dl->PathArcTo(pt(8.5f, 3.5f), 1.0f * s, IM_PI, IM_PI * 2.0f, 6);
-                dl->PathLineTo(pt(9.5f, 6.5f));
-                dl->PathLineTo(pt(9.5f, 4.5f));
-                dl->PathArcTo(pt(10.5f, 4.5f), 1.0f * s, IM_PI, IM_PI * 2.0f, 6);
-                dl->PathLineTo(pt(11.5f, 6.5f));
-                dl->PathArcTo(pt(12.5f, 6.5f), 1.0f * s, IM_PI, IM_PI * 2.0f, 6);
-                dl->PathLineTo(pt(13.5f, 9.5f));
-                dl->PathBezierCubicCurveTo(pt(13.5f, 12.0f), pt(12.0f, 13.5f), pt(9.5f, 13.5f), 8);
-                dl->PathBezierCubicCurveTo(pt(7.3f, 13.5f), pt(6.2f, 12.8f), pt(5.0f, 11.2f), 6);
-                dl->PathLineTo(pt(2.8f, 8.4f));
-                dl->PathBezierCubicCurveTo(pt(2.2f, 7.6f), pt(3.5f, 6.4f), pt(4.3f, 7.1f), 6);
-                dl->PathLineTo(pt(5.5f, 8.5f));
+                dl->PathLineTo(hp(5.5f, 8.5f));
+                dl->PathLineTo(hp(5.5f, 4.5f));
+                dl->PathArcTo(hp(6.5f, 4.5f), 1.0f * u, IM_PI, IM_PI * 2.0f, 8);
+                dl->PathLineTo(hp(7.5f, 6.5f));
+                dl->PathStroke(ic, ImDrawFlags_None, st);
+
+                dl->PathClear();
+                dl->PathLineTo(hp(7.5f, 4.5f));
+                dl->PathLineTo(hp(7.5f, 3.5f));
+                dl->PathArcTo(hp(8.5f, 3.5f), 1.0f * u, IM_PI, IM_PI * 2.0f, 8);
+                dl->PathLineTo(hp(9.5f, 6.5f));
+                dl->PathStroke(ic, ImDrawFlags_None, st);
+
+                dl->PathClear();
+                dl->PathArcTo(hp(10.5f, 4.5f), 1.0f * u, IM_PI, IM_PI * 2.0f, 8);
+                dl->PathLineTo(hp(11.5f, 6.5f));
+                dl->PathStroke(ic, ImDrawFlags_None, st);
+
+                dl->PathClear();
+                dl->PathArcTo(hp(12.5f, 6.5f), 1.0f * u, IM_PI, IM_PI * 2.0f, 8);
+                dl->PathLineTo(hp(13.5f, 9.5f));
+                dl->PathBezierCubicCurveTo(hp(13.5f, 12.0f), hp(12.0f, 13.5f), hp(9.5f, 13.5f), 8);
+                dl->PathBezierCubicCurveTo(hp(7.3f, 13.5f), hp(6.2f, 12.8f), hp(5.0f, 11.2f), 6);
+                dl->PathLineTo(hp(2.8f, 8.4f));
+                dl->PathArcTo(hp(3.6f, 7.8f), 1.0f * u, 2.50f, 5.45f, 8);
+                dl->PathLineTo(hp(5.5f, 8.5f));
                 dl->PathStroke(ic, ImDrawFlags_None, st);
             }
             if (hov)
                 k::ShowTooltip(kToolTips[ti]);
         }
+        d.bar_part_rects[kPartAnimTools] = ImVec4(tr0.x, tr0.y, tr1.x, tr1.y);
     }
 
     // Delete / Backspace keyboard handler (keeps full Delete behavior without cluttering #top).
@@ -2301,12 +2317,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                        "Drag to change, double-click to type.");
         anim_.rects[11] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                  ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+        d.bar_part_rects[kPartAnimBlend] =
+            ImVec4(screen(kBlendX, kTopY).x, screen(kBlendX, kTopY).y, anim_.rects[11].z,
+                   anim_.rects[11].w);
     }
 
     // 7. Kara 4-button Overlays segmented capsule (Trails | Ghosts | Bones | Guides, 124 x 34 px)
     if (show_anim_overlays) {
         const ImVec2 o0 = screen(kOverSegX, kTopY);
         const ImVec2 o1 = screen(kOverSegX + kOverSegW, kTopY + kTopH);
+        d.bar_part_rects[kPartAnimOverlays] = ImVec4(o0.x, o0.y, o1.x, o1.y);
         dl->AddRectFilled(o0, o1, t::U32(t::bg_field), 6.f * s);
         dl->AddRect(o0, o1, t::U32(t::border_chip), 6.f * s, 0, s);
         const bool lock_now = editor_anim_camera_lock();
@@ -2419,8 +2439,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         std::snprintf(buf, sizeof(buf), "FX %d", track + 1);
         return buf;
     };
+    const bool show_anim_cams = rail_part_visible(d.bar_hidden_mask, kPartCams);
     const float bar_lane_h = std::clamp(d.bar_lane_h, 24.f, 64.f);
-    const float dyn_cam_h = std::round(bar_lane_h);
+    const float dyn_cam_h = show_anim_cams ? std::round(bar_lane_h) : 0.f;
     const float dyn_row_h = std::round(std::max(34.f, bar_lane_h * 1.125f));
     const float dyn_key_h = std::round(std::max(28.f, bar_lane_h * 0.94f));
     const float dyn_fx_h = dyn_row_h;
@@ -3154,6 +3175,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     };
 
     const bool gestures = editable && transport;
+    // Kara #end (||) duration handle takes priority over BOTH loop handles and ruler scrub!
+    const float end_x_early = x_of(double(eff_duration));
+    const float end_ex0_early = std::clamp(end_x_early, kTrackX, track_end - 10.f);
+    const bool on_end_handle =
+        gestures && in_ruler && end_x_early >= kTrackX - 10.f && end_x_early <= track_end + 4.f &&
+        mouse_x >= end_ex0_early - 2.f && mouse_x <= end_ex0_early + 14.f;
     // Loop range handles on the ruler: visible & interactive only when Loop is ON.
     const bool loop_handles_on = transport && loop && double(duration) > loop_min_span;
     const float loop_in_design = loop_handles_on ? x_of(eff_loop_in) : 0.0f;
@@ -3161,9 +3188,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // Hit test: [ in-handle, ] out-handle (both full ruler height, +-6.5 px),
     // and top 5.5 px range bar between them.
     int loop_hover = 0; // 1 = in [, 2 = out ], 3 = bar move
-    if (loop_handles_on && hovered && in_ruler && mouse_x >= kTrackX - 6.0f &&
-        mouse_x <= track_end + 6.0f && anim_.drag == DragNone && anim_.pan_button < 0 &&
-        marker_hit < 0) {
+    if (!on_end_handle && !d.anim_len_dragging && loop_handles_on && hovered && in_ruler &&
+        mouse_x >= kTrackX - 6.0f && mouse_x <= track_end + 6.0f && anim_.drag == DragNone &&
+        anim_.pan_button < 0 && marker_hit < 0) {
         const bool in_vis = loop_in_design >= kTrackX - 1.0f && loop_in_design <= track_end + 1.0f;
         const bool out_vis = loop_out_design >= kTrackX - 1.0f && loop_out_design <= track_end + 1.0f;
         const float d_in = in_vis ? std::abs(mouse_x - loop_in_design) : 1e9f;
@@ -3464,6 +3491,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                   : timeline->moves[std::size_t(hit_index)].time;
                 anim_.draft_time = anim_.origin_time;
             }
+        } else if (on_end_handle) {
+            // Start Kara #end (||) timeline duration drag immediately (priority over ruler scrub).
+            d.anim_len_dragging = true;
+            d.anim_len_grab_x = io.MousePos.x;
+            d.anim_len_origin = duration;
+            d.anim_len_live = duration;
         } else if (loop_hover != 0) {
             anim_.loop_origin_in = eff_loop_in;
             anim_.loop_origin_out = eff_loop_out;
@@ -3474,6 +3507,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                          : loop_hover == 2 ? DragLoopOut
                                            : DragLoopMove;
         } else if (transport && !collab_tl_.mirroring && anim_.bus_drag_clip_id == 0 &&
+                   !d.anim_len_dragging &&
                    (in_ruler || (in_drawer && !drawer_clip_hit) || in_marker_strip)) {
             // The ruler (and the open audio drawer under it) scrubs the
             // playhead everywhere outside the loop handles.
@@ -6320,31 +6354,34 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
     }
     // Kara #end draggable length handle (10 x 20 px at x_of(eff_duration), index.html:132).
-    if (transport && editable && end_x_design >= kTrackX - 10.f && end_x_design <= track_end + 2.f) {
+    if (transport && editable && (d.anim_len_dragging ||
+                                  (end_x_design >= kTrackX - 10.f && end_x_design <= track_end + 4.f))) {
         const float ex0 = std::clamp(end_x_design, kTrackX, track_end - 10.f);
         const ImVec2 e0 = screen(ex0, kRulerY);
         const ImVec2 e1 = screen(ex0 + 10.f, kRulerY + kRulerH);
         ImGui::SetCursorScreenPos(e0);
         ImGui::InvisibleButton("##anim-len-end", ImVec2(14.f * s, kRulerH * s));
-        const bool ehov = ImGui::IsItemHovered();
-        const bool eact = ImGui::IsItemActive();
+        const bool ehov = ImGui::IsItemHovered() || on_end_handle;
         if (ehov || d.anim_len_dragging)
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-        if (ImGui::IsItemActivated() && anim_.drag == DragNone) {
+        if (ImGui::IsItemActivated() && anim_.drag == DragNone && !d.anim_len_dragging) {
             d.anim_len_dragging = true;
             d.anim_len_grab_x = io.MousePos.x;
             d.anim_len_origin = duration;
             d.anim_len_live = duration;
         }
         if (d.anim_len_dragging) {
-            if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
                 d.anim_len_dragging = false;
-            } else if (eact && ImGui::IsMouseDown(0)) {
+            } else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 const float dx = (io.MousePos.x - d.anim_len_grab_x) / s;
                 const float raw = d.anim_len_origin + float(double(dx) * px_time);
                 d.anim_len_live =
                     std::clamp(std::round(raw * 10.f) / 10.f, float(anim::kDurationMin),
                                float(anim::kDurationMax));
+                if (double(d.anim_len_live) > anim_.view_end)
+                    anim_.view_end = double(d.anim_len_live);
                 char ltip[32];
                 std::snprintf(ltip, sizeof(ltip), "%.1f s", double(d.anim_len_live));
                 k::ShowTooltipImmediate(ltip);
@@ -6365,7 +6402,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                           (ehov || d.anim_len_dragging) ? IM_COL32(74, 74, 80, 255)
                                                         : IM_COL32(52, 52, 58, 255),
                           3.f * s, ImDrawFlags_RoundCornersRight);
-        const ImU32 gcol = IM_COL32(166, 166, 166, 255);
+        const ImU32 gcol = (ehov || d.anim_len_dragging) ? IM_COL32(255, 255, 255, 255)
+                                                         : IM_COL32(166, 166, 166, 255);
         dl->AddRectFilled(ImVec2(e0.x + 3.f * s, e0.y + 6.f * s),
                           ImVec2(e0.x + 4.f * s, e0.y + 14.f * s), gcol);
         dl->AddRectFilled(ImVec2(e0.x + 6.f * s, e0.y + 6.f * s),
@@ -7165,9 +7203,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     if (scene)
         d.sandbox.catalog_cache.update(std::string_view(scene->cache_dir.data()), ImGui::GetTime());
     for (const Lane& lane : lanes) {
+        if (lane.h <= 0.f)
+            continue;
         const float top = lane_top(lane);
         if (top + lane.h < kLanesY || top > lanes_bottom)
             continue;
+        if (lane.kind == LaneCamera)
+            d.bar_part_rects[kPartCams] = ImVec4(o.x + 20.f * s, o.y + top * s,
+                                                 o.x + track_end * s, o.y + (top + lane.h) * s);
         const bool camera_row = lane.kind == LaneCamera || lane.kind == LaneCuts;
         // Subtle horizontal section dividers centred symmetrically inside the
         // 4 px group gap (and 2 px sub-lane gap) so stacked groups align evenly.
@@ -8605,6 +8648,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         dl->AddLine(screen(play_x, bar_top - 1.f), screen(play_x, bar_bottom + 1.f),
                     t::U32(t::playhead), 2.f * s);
         anim_.rects[14] = ImVec4(trough_min.x, trough_min.y, trough_max.x, trough_max.y);
+        d.bar_part_rects[kPartPreview] = anim_.rects[14];
         anim_.rects[15] = ImVec4(thumb_min.x, thumb_min.y, thumb_max.x, thumb_max.y);
         if (bar_hovered && !anim_.bar_drag)
             k::ShowTooltip("Drag window to pan \xC2\xB7 Drag round ends to zoom \xC2\xB7 Double-click to fit.",
@@ -8642,6 +8686,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const ImVec2 s_min = screen(kSideX0, kRulerY);
         const ImVec2 s_max = screen(kSideX0 + kSideW, lanes_bottom);
         anim_.rects[18] = ImVec4(s_min.x, s_min.y, s_max.x, s_max.y);
+        d.bar_part_rects[kPartSide] = anim_.rects[18];
         ImGui::SetCursorScreenPos(s_min);
         ImGui::InvisibleButton("##anim-side-resizer",
                                ImVec2(kSideW * s, std::max(24.f, lanes_bottom - kRulerY) * s));
@@ -9190,15 +9235,38 @@ void OverlayPanel::draw_stage_fx_browser_column(const EditorSnapshot& state, boo
     }
     k::VGap(10);
 
-    // Category segmented control (All | Favorites | Abilities | Combat | World).
+    // Content-sized category chip strip matching Live FX filter in Column 1.
     bool tab_changed = false;
     {
-        int prev_filter = b.filter;
-        const char* tabs[px::kFilterCount];
-        for (std::size_t i = 0; i < px::kFilterCount; ++i)
-            tabs[i] = px::kFilters[i];
-        if (k::Segmented("##fx-drawer-cats", &b.filter, tabs, int(px::kFilterCount), 0.0f))
-            tab_changed = (b.filter != prev_filter);
+        auto* cdl = ImGui::GetWindowDrawList();
+        const int prev_filter = b.filter;
+        k::BeginRow(28, 3);
+        for (std::size_t ti = 0; ti < px::kFilterCount; ++ti) {
+            const char* lbl = px::kFilters[ti];
+            const float cw = std::ceil(k::TextWidth(lbl, k::Role::Small)) + 10.0f;
+            const ImRect cr = k::Place(cw, 26.0f);
+            char tid[32];
+            std::snprintf(tid, sizeof(tid), "##fx-drawer-cat-%zu", ti);
+            const ImGuiID gid = ImGui::GetID(tid);
+            ImGui::ItemAdd(cr, gid);
+            bool chov = false, cheld = false;
+            const bool cclk = ImGui::ButtonBehavior(cr, gid, &chov, &cheld);
+            const bool active = b.filter == int(ti);
+            if (active)
+                cdl->AddRectFilled(cr.Min, cr.Max, t::U32(t::button_default), 4.0f * sc);
+            else if (chov)
+                cdl->AddRectFilled(cr.Min, cr.Max, t::U32(t::bg_field_soft), 4.0f * sc);
+            if (chov)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const float tw = k::TextWidth(lbl, k::Role::Small) * sc;
+            k::PaintText(cdl, k::Role::Small, lbl,
+                         ImVec2(cr.Min.x + (cr.GetWidth() - tw) * 0.5f, cr.Min.y + 5.5f * sc),
+                         15.0f, t::U32(active || chov ? t::text_primary : t::text_muted));
+            if (cclk)
+                b.filter = int(ti);
+        }
+        k::EndRow();
+        tab_changed = (b.filter != prev_filter);
     }
     k::VGap(10);
 

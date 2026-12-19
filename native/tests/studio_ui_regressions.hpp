@@ -1591,16 +1591,16 @@ static void replay_fx_rail_regressions() {
                     "Stage FX: the closed FX pill is not 65 px wide");
             require(empty(panel.ambient_particles_rect()),
                     "Stage FX: Ambient particles drew with every drawer closed");
-            // 2. FX opens the 720 + 64 px two-column Kara Stage card: Preview on
-            //    the left (265 px) and Live FX filter on the right (385 px).
+            // 2. FX opens the 810 + 64 px two-column Kara Stage card: Stage FX on
+            //    the left (360 px) and Live FX filter on the right (360 px).
             dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(false));
             observed_actions.clear();
             activate_tab(8);
             require(panel.rail_drawers_open(), "Stage FX: the FX drawer did not open");
             require(observed_actions.empty(), "Stage FX: opening FX emitted an editor action");
             auto* fx_card = find("##rail-tab8");
-            require(fx_card && std::abs(fx_card->Size.x - (720 + 64) * s) <= 2.0f * s,
-                    "Stage FX: the FX drawer is not the Kara 720 px Stage card");
+            require(fx_card && std::abs(fx_card->Size.x - (810 + 64) * s) <= 2.0f * s,
+                    "Stage FX: the FX drawer is not the Kara 810 px Stage card");
             const ImVec4 well = panel.fx_filter_well_rect(false);
             require(!empty(well) && well.x >= fx_card->Pos.x + 265 * s &&
                         well.z <= fx_card->Pos.x + fx_card->Size.x,

@@ -696,7 +696,7 @@ Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char*
 }
 
 Edit DragField(const char* idStr, double* v, double speed, double reset, float w, bool disabled,
-               double snapStep, bool centered) {
+               double snapStep, bool centered, const char* suffix) {
     Edit e;
     const ImRect r = kit::Place(w, 30.0f);
     const ImGuiID id = ImGui::GetID(idStr);
@@ -737,7 +737,7 @@ Edit DragField(const char* idStr, double* v, double speed, double reset, float w
                 ImVec2(r.Max.x - bt * 0.5f, r.Max.y - bt * 0.5f), C(theme::border_default),
                 std::max(0.0f, 4.0f * s - bt * 0.5f), 0, bt);
     char text[32];
-    snprintf(text, sizeof(text), "%.2f", *v);
+    snprintf(text, sizeof(text), "%.2f%s", *v, suffix ? suffix : "");
     dl->PushClipRect(r.Min, r.Max, true);
     const float tx = centered
                          ? std::round(r.Min.x + (r.GetWidth() -

@@ -2,6 +2,7 @@
 #include "dolly_cinema.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_design.hpp"
+#include "dolly_rail_icons.h"
 #include "dolly_lite.hpp"
 #include "dolly_replay_events.hpp"
 #include "dolly_visualization_runtime.hpp"
@@ -38,7 +39,7 @@ void fit_text_ellipsis(const char* src, float max_w, rail_fonts::Role role, char
         std::snprintf(out, cap, "%s", src);
         return;
     }
-    const char* ell = "\xE2\x80\xA6";
+    const char* ell = "...";
     const float ell_w = rail_kit::TextWidth(ell, role);
     if (ell_w >= max_w) {
         std::snprintf(out, cap, "%s", ell);
@@ -119,14 +120,28 @@ float replay_bar_card_height(const RailDesignState* d) {
     return h;
 }
 
+float curves_bar_card_height(const RailDesignState* d) {
+    const std::uint64_t mask = d ? d->bar_hidden_mask : 0u;
+    const float lane_h = d ? std::clamp(d->bar_lane_h, 24.f, 64.f) : 32.f;
+    float h = 59.f + 20.f; // #top (10..44) + gap (15) + #ruler (20)
+    if (part_visible(mask, kPartCams))
+        h += lane_h;
+    h += std::max(144.f, lane_h * 4.5f); // #plot
+    if (part_visible(mask, kPartPreview))
+        h += 20.f + 20.f; // gap + #preview
+    h += 16.f + 34.f + 14.f; // gap + #bottom + bottom pad
+    return h;
+}
+
 void draw_mini_cam_icon(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
-    dl->AddRect(ImVec2(c.x - 5.5f * s, c.y - 3.2f * s), ImVec2(c.x + 1.5f * s, c.y + 3.2f * s),
-                col, 1.5f * s, 0, 1.15f * s);
-    const ImVec2 lens[4]{ImVec2(c.x + 1.5f * s, c.y - 1.3f * s),
-                         ImVec2(c.x + 5.2f * s, c.y - 2.8f * s),
-                         ImVec2(c.x + 5.2f * s, c.y + 2.8f * s),
-                         ImVec2(c.x + 1.5f * s, c.y + 1.3f * s)};
-    dl->AddPolyline(lens, 4, col, ImDrawFlags_Closed, 1.1f * s);
+    // Exact Kara I.video outline (18x18 -> 13 px): rounded body + open right lens trapezoid.
+    const float u = (13.f / 18.f) * s;
+    const float lw = std::max(1.05f, 1.2f * s);
+    const float ox = c.x - 9.f * u, oy = c.y - 9.f * u;
+    auto P = [&](float x, float y) { return ImVec2(ox + x * u, oy + y * u); };
+    dl->AddRect(P(2.0f, 4.0f), P(12.0f, 14.0f), col, 1.5f * u, 0, lw);
+    const ImVec2 lens[4]{P(12.0f, 7.5f), P(16.6f, 4.9f), P(16.6f, 13.1f), P(12.0f, 10.5f)};
+    dl->AddPolyline(lens, 4, col, ImDrawFlags_None, lw);
 }
 
 void draw_transport_glyph(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 col) {
@@ -314,8 +329,31 @@ void draw_kara_cam_tag_pic(ImDrawList* dl, ImVec2 c, float s, const char* num, b
                         ImVec2(c.x - tw * 0.5f * s, c.y - 6.5f * s), 13.f, txt);
 }
 
+constexpr rail_icons::Rail kara_customise_drawer_icon(unsigned tab, bool stage_layout) noexcept {
+    switch (tab) {
+    case OverlayPanel::kRailTabCamera:     return rail_icons::Rail::Camera;
+    case OverlayPanel::kRailTabFollow:     return rail_icons::Rail::Follow;
+    case OverlayPanel::kRailTabBone:       return rail_icons::Rail::Bone;
+    case OverlayPanel::kRailTabLook:       return rail_icons::Rail::Look;
+    case OverlayPanel::kRailTabExport:     return rail_icons::Rail::Export;
+    case OverlayPanel::kRailTabCampaths:   return rail_icons::Rail::Campaths;
+    case OverlayPanel::kRailTabScene:      return stage_layout ? rail_icons::Rail::SceneCube
+                                                               : rail_icons::Rail::Scene;
+    case OverlayPanel::kRailTabRig:        return rail_icons::Rail::Rig;
+    case OverlayPanel::kRailTabFx:         return rail_icons::Rail::Fx;
+    case OverlayPanel::kRailTabSettings:   return rail_icons::Rail::Settings;
+    case OverlayPanel::kRailTabLibrary:    return rail_icons::Rail::Library;
+    case OverlayPanel::kRailTabWeather:    return rail_icons::Rail::Weather;
+    case OverlayPanel::kRailTabModeStage:  return rail_icons::Rail::Stage;
+    case OverlayPanel::kRailTabModeCamera: return rail_icons::Rail::Camera;
+    case OverlayPanel::kRailTabViewport:   return rail_icons::Rail::Viewport;
+    default:                               return rail_icons::Rail::Camera;
+    }
+}
+
 void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool on,
-                             const char* speed_lbl, const char* time_lbl) {
+                             const char* speed_lbl, const char* time_lbl,
+                             bool stage_layout = false, ImTextureID hero_tex = (ImTextureID)0) {
     const ImU32 ic = on ? rail_theme::U32(rail_theme::text_hover) : IM_COL32(92, 92, 98, 210);
     const float sw = 1.25f * s;
     switch (part) {
@@ -500,7 +538,16 @@ void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool o
         dl->AddPolyline(arc, 7, ic, ImDrawFlags_None, sw);
         break;
     }
-    case kPartPlayer: { // Kara 20x20 rounded avatar badge + person silhouette
+    case kPartPlayer: { // Kara 20x20 rounded hero portrait or person silhouette
+        if (hero_tex) {
+            const ImVec2 a0(c.x - 10.f * s, c.y - 10.f * s);
+            const ImVec2 a1(c.x + 10.f * s, c.y + 10.f * s);
+            dl->AddImageRounded(hero_tex, a0, a1, ImVec2(0.f, 0.f), ImVec2(1.f, 1.f),
+                                on ? IM_COL32(255, 255, 255, 255) : IM_COL32(160, 160, 168, 120),
+                                3.f * s);
+            dl->AddRect(a0, a1, IM_COL32(255, 255, 255, on ? 28 : 16), 3.f * s, 0, s);
+            break;
+        }
         const ImU32 tile = on ? IM_COL32(26, 28, 34, 255) : IM_COL32(24, 24, 28, 120);
         const ImU32 trim = on ? IM_COL32(54, 58, 68, 255) : IM_COL32(62, 62, 68, 140);
         dl->AddRectFilled(ImVec2(c.x - 10.f * s, c.y - 10.f * s),
@@ -636,7 +683,13 @@ void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool o
         break;
     }
     default: {
-        dl->AddCircleFilled(c, 3.f * s, ic, 12);
+        if (part >= int(kPartDrawerBase) && part < int(kPartCount)) {
+            const unsigned tab = unsigned(part - int(kPartDrawerBase));
+            rail_icons::DrawRail(dl, kara_customise_drawer_icon(tab, stage_layout), c, s * 0.72f,
+                                 ic);
+        } else {
+            dl->AddCircleFilled(c, 3.f * s, ic, 12);
+        }
         break;
     }
     }
@@ -823,7 +876,7 @@ float OverlayPanel::docked_transport_height(const EditorSnapshot& state, float s
     (void)state;
     if (!curve_view_)
         return replay_bar_card_height(rail_design_.get()) * s;
-    return 341 * s;
+    return curves_bar_card_height(rail_design_.get()) * s;
 }
 // The bottom dock as the scene viewport refuses it (8 px margin all round), at
 // the viewport's layout scale: clicks, drags and the wheel over it never reach
@@ -932,7 +985,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     const float target_design_h =
         curves_full ? std::max(341.f, (io.DisplaySize.y - 2 * full_margin) / s)
         : anim_view_ ? anim_dock_height()
-        : curve_view_ ? 341.f
+        : curve_view_ ? curves_bar_card_height(&d)
                       : replay_bar_card_height(&d);
     if (!d.bar_height_spring.initialized || curves_full || d.bar_side_dragging ||
         anim_.drag != 0 || (anim_view_ && (anim_.user_resized || anim_.drawer_h > 0.01f))) {
@@ -964,10 +1017,16 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     }
 
     // Track per-part bounding boxes in screen space for Customise hover #ring.
-    ImVec4 part_rects[kPartCount]{};
+    // Keep floating Stage view (kPartVTools..kPartVBall) and rail drawer pills
+    // (kPartDrawerBase..kPartCount-1) populated by their own owners later in draw_rail.
+    for (int pi = 0; pi < int(kPartDrawerBase); ++pi) {
+        if (pi >= int(kPartVTools) && pi <= int(kPartVBall))
+            continue;
+        d.bar_part_rects[pi] = ImVec4();
+    }
     auto record_part = [&](int part, ImVec2 mn, ImVec2 mx) {
         if (part >= 0 && part < kPartCount)
-            part_rects[part] = ImVec4(mn.x, mn.y, mx.x, mx.y);
+            d.bar_part_rects[part] = ImVec4(mn.x, mn.y, mx.x, mx.y);
     };
 
     unsigned outliner_count = 0;
@@ -1065,8 +1124,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     if (!fold_hidden) {
     ImGui::SetNextWindowPos(card_pos);
     ImGui::SetNextWindowSize(ImVec2(width, height));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-                        curve_view_ ? ImVec2(17 * s, 17 * s) : ImVec2());
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2());
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * card_alpha);
     ImGui::Begin("##lite-timeline", nullptr,
                  flags | (fold_t > 0.1f ? ImGuiWindowFlags_NoInputs : ImGuiWindowFlags_None));
@@ -1113,14 +1171,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         timeline_bar_drag_ = 0;
         timeline_ruler_scrubbing_ = false;
         timeline_panning_ = false;
-        // The graph engine retains its revision/session-bound edits and preview cancellation.
-        // The surrounding rail has no persisted Arrange geometry.
-        ImGui::SetCursorPos(ImVec2(17 * s, 17 * s));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(17 * s, 17 * s));
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10 * s, 7 * s));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * s, 10 * s));
+        // Kara Curves v5 renders directly in card design space (0..win_w, 0..win_h)
+        // matching Replay and Anim, while keeping all revision/session-bound edits.
         draw_curve_workspace(state, list);
-        ImGui::PopStyleVar(3);
     } else if (anim_view_) {
         timeline_bar_drag_ = 0;
         timeline_ruler_scrubbing_ = false;
@@ -2688,7 +2741,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 f::Inert off(!state.paused || state.playing || state.attach_preview ||
                              !state.manual_active || state.horizontal_fov <= 0);
                 k::At(bx, kBottomY);
-                auto e = f::DragField("##lite-fov", &fov.value, .1, 90, 64);
+                auto e = f::DragField("##lite-fov", &fov.value, .1, 90, 68, false, 0.0, false,
+                                      "\xC2\xB0");
                 fov.active = e.active;
                 loop_rects_[kLoopFov] = ImVec4(fmin.x, fmin.y, ImGui::GetItemRectMax().x,
                                                ImGui::GetItemRectMax().y);
@@ -2698,7 +2752,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     if (std::isfinite(factor))
                         editor_request_framing_factor(factor);
                 }
-                bx += 74.f;
+                bx += 78.f;
             }
 
             // 2. Joined Player dropdown stepper [20x20 HeroIcon PlayerName v | < >]
@@ -3507,7 +3561,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
 
     // Live #ring highlight drawn on foreground list so #tab and floating parts never clip.
     if (d.customise_open && d.customise_hover_part >= 0 && d.customise_hover_part < kPartCount) {
-        const ImVec4 hr = part_rects[d.customise_hover_part];
+        const ImVec4 hr = d.bar_part_rects[d.customise_hover_part];
         if (hr.z > hr.x + 1.f && hr.w > hr.y + 1.f) {
             auto* fg = ImGui::GetForegroundDrawList();
             const float pad = 3.f * s;
@@ -3521,10 +3575,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     // ----- Floating 1120 px Customise (#custom) panel (tab-filtered per Kara #16) -
     if (d.customise_open && !curves_full) {
         d.customise_hover_part = -1;
-        // Kara #16: filter Customise parts by the active tab (r=Replay, c=Curves, a=Anim).
+        // Kara #16: filter Customise parts by active tab (r=Replay, c=Curves, a=Anim)
+        // + Drawers column + stacked Tab / Stage view column in Stage mode.
         constexpr unsigned kTabR = 1u, kTabC = 2u, kTabA = 4u;
         const unsigned cur_tab = anim_view_ ? kTabA : (curve_view_ ? kTabC : kTabR);
-        const bool show_stage_view = stage_ui_ || rail_mode_ == 1 || anim_view_;
+        const bool show_stage_view = rail_mode_ == 1 || stage_ui_;
         struct CustomItem {
             int part;
             const char* name;
@@ -3535,9 +3590,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             {kPartSearch, "Search", kTabR | kTabC | kTabA, false},
             {kPartCollab, "Collab", kTabR | kTabC | kTabA, false},
             {kPartOutliner, "Outliner", kTabR | kTabC | kTabA, false},
-            {kPartVTools, "Stage object tools", kTabR | kTabC | kTabA, true},
-            {kPartVNav, "Stage view buttons", kTabR | kTabC | kTabA, true},
-            {kPartVBall, "Stage view ring", kTabR | kTabC | kTabA, true},
+        };
+        static const CustomItem kAllStageView[]{
+            {kPartVTools, "Object tools", kTabR | kTabC | kTabA, true},
+            {kPartVNav, "View buttons", kTabR | kTabC | kTabA, true},
+            {kPartVBall, "View direction", kTabR | kTabC | kTabA, true},
         };
         static const CustomItem kAllTop[]{
             {kPartAnimAdd, "Add", kTabA, false},
@@ -3572,32 +3629,89 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             {kPartPauseAfter, "Pause after capture", kTabR | kTabC, false},
             {kPartCine, "Play cinematic", kTabR | kTabC, false},
         };
-        struct BuiltCol {
+        static constexpr const char* kDrawerNames[kRailTabs]{
+            "Camera", "Follow", "Bone", "Look", "Export", "Campaths",
+            "Scene",  "Rig",    "FX",
+            "Settings", "Library", "Weather",
+            "Stage", "Camera", "Camera viewport"
+        };
+        struct BuiltGroup {
             const char* head;
             std::vector<CustomItem> items;
         };
+        struct BuiltCol {
+            std::vector<BuiltGroup> groups;
+        };
         std::vector<BuiltCol> cols;
-        auto push_col = [&](const char* head, const CustomItem* src, std::size_t n) {
-            BuiltCol bc{head, {}};
+        auto make_group = [&](const char* head, const CustomItem* src, std::size_t n) -> BuiltGroup {
+            BuiltGroup bg{head, {}};
             for (std::size_t i = 0; i < n; ++i) {
                 if ((src[i].tabs & cur_tab) == 0u)
                     continue;
                 if (src[i].stage_only && !show_stage_view)
                     continue;
-                bc.items.push_back(src[i]);
+                bg.items.push_back(src[i]);
             }
-            if (!bc.items.empty())
-                cols.push_back(std::move(bc));
+            return bg;
         };
-        push_col(show_stage_view ? "Tab and Stage view" : "Tab", kAllTab, std::size(kAllTab));
-        push_col("Top row", kAllTop, std::size(kAllTop));
-        push_col("Timeline", kAllTime, std::size(kAllTime));
-        push_col("Bottom row", kAllBot, std::size(kAllBot));
-        int max_rows = 1;
-        for (const auto& bc : cols)
-            max_rows = std::max(max_rows, int(bc.items.size()));
+        {
+            BuiltCol col0;
+            auto tab_g = make_group("Tab", kAllTab, std::size(kAllTab));
+            if (!tab_g.items.empty())
+                col0.groups.push_back(std::move(tab_g));
+            if (show_stage_view) {
+                auto sv_g = make_group("Stage view", kAllStageView, std::size(kAllStageView));
+                if (!sv_g.items.empty())
+                    col0.groups.push_back(std::move(sv_g));
+            }
+            if (!col0.groups.empty())
+                cols.push_back(std::move(col0));
+        }
+        auto push_single = [&](const char* head, const CustomItem* src, std::size_t n) {
+            auto bg = make_group(head, src, n);
+            if (!bg.items.empty()) {
+                BuiltCol bc;
+                bc.groups.push_back(std::move(bg));
+                cols.push_back(std::move(bc));
+            }
+        };
+        push_single("Top row", kAllTop, std::size(kAllTop));
+        push_single("Timeline", kAllTime, std::size(kAllTime));
+        push_single("Bottom row", kAllBot, std::size(kAllBot));
+        {
+            BuiltGroup dg{"Drawers", {}};
+            const auto& left_list = rail_mode_ == 1 ? rail_stage_left_ : rail_replay_left_;
+            const auto& right_list = rail_mode_ == 1 ? rail_stage_right_ : rail_replay_right_;
+            auto add_drawer_list = [&](const std::vector<unsigned>& list) {
+                for (unsigned tab : list) {
+                    if (tab < kRailTabs)
+                        dg.items.push_back({int(kPartDrawerBase + tab), kDrawerNames[tab], cur_tab,
+                                            false});
+                }
+            };
+            add_drawer_list(left_list);
+            add_drawer_list(right_list);
+            if (!dg.items.empty()) {
+                BuiltCol bc;
+                bc.groups.push_back(std::move(dg));
+                cols.push_back(std::move(bc));
+            }
+        }
+        constexpr float kRowH = 38.f;
+        constexpr float kHeadH = 26.f;
+        constexpr float kGroupGap = 16.f;
+        float max_col_h = kHeadH + kRowH;
+        for (const auto& bc : cols) {
+            float h = 0.f;
+            for (std::size_t gi = 0; gi < bc.groups.size(); ++gi) {
+                if (gi > 0)
+                    h += kGroupGap;
+                h += kHeadH + float(bc.groups[gi].items.size()) * kRowH;
+            }
+            max_col_h = std::max(max_col_h, h);
+        }
         const float cw = 1120.f * s;
-        const float ch = (88.f + float(max_rows) * 38.f + 22.f) * s;
+        const float ch = (62.f + max_col_h + 22.f) * s;
         const float base_x = (io.DisplaySize.x - cw) * 0.5f + rail_bar_offset_.x;
         const float base_y = std::max(8.f * s, tab_origin.y - ch - 6.f * s);
         ImGui::SetNextWindowPos(ImVec2(base_x + d.custom_panel_offset.x,
@@ -3683,68 +3797,91 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             format_replay_mmss(pic_sec, pic_time_buf, sizeof(pic_time_buf));
         }
 
+        ImTextureID pic_hero_tex = (ImTextureID)0;
+        if (replay_player_filter_ >= 0) {
+            char hm[128]{};
+            if (editor_player_hero_model(unsigned(replay_player_filter_), hm, sizeof(hm)) && hm[0])
+                pic_hero_tex = k::HeroPortraitTexture(hm);
+        }
+
         const int num_cols = std::max(1, int(cols.size()));
-        const float col_gap = 16.f;
+        const float col_gap = num_cols >= 5 ? 10.f : 16.f;
         const float cw_col = (1080.f - col_gap * float(num_cols - 1)) / float(num_cols);
+        const bool tight_5 = num_cols >= 5;
+        const float pic_l = tight_5 ? 6.f : 8.f;
+        const float pic_w = tight_5 ? 40.f : 46.f;
+        const float lbl_l = tight_5 ? 52.f : 62.f;
+        const float eye_r = tight_5 ? 13.f : 16.f;
         for (int c = 0; c < num_cols; ++c) {
             const float cx = 20.f + float(c) * (cw_col + col_gap);
             const auto& col = cols[std::size_t(c)];
-            const int n_rows = int(col.items.size());
-            k::At(cx, 62);
-            k::Text(col.head, t::text_primary, k::Role::Label, 18);
-            const float card_y = 88.f;
-            const float row_h = 38.f;
-            const float card_h = float(n_rows) * row_h;
-            pdl->AddRectFilled(ImVec2(po.x + cx * s, po.y + card_y * s),
-                               ImVec2(po.x + (cx + cw_col) * s, po.y + (card_y + card_h) * s),
-                               t::U32(t::bg_field_soft), 8.f * s);
-            for (int r = 0; r < n_rows; ++r) {
-                const auto& item = col.items[std::size_t(r)];
-                const bool on = part_visible(d.bar_hidden_mask, item.part);
-                const float ry = card_y + float(r) * row_h;
-                ImGui::SetCursorScreenPos(ImVec2(po.x + cx * s, po.y + ry * s));
-                char rid[48];
-                std::snprintf(rid, sizeof(rid), "##custom-part-%d", item.part);
-                if (ImGui::InvisibleButton(rid, ImVec2(cw_col * s, row_h * s))) {
-                    const std::uint64_t bit = std::uint64_t(1) << unsigned(item.part);
-                    if (on)
-                        d.bar_hidden_mask |= bit;
-                    else
-                        d.bar_hidden_mask &= ~bit;
-                    if (d.bar_hidden_mask == 0u) {
-                        d.customise_preset = 0;
-                    } else if (d.bar_hidden_mask == kMinimalBarMask) {
-                        d.customise_preset = 1;
-                    } else {
-                        d.bar_mine_mask = d.bar_hidden_mask;
-                        d.customise_preset = 2;
+            float gy = 62.f;
+            for (std::size_t gi = 0; gi < col.groups.size(); ++gi) {
+                if (gi > 0)
+                    gy += kGroupGap;
+                const auto& grp = col.groups[gi];
+                const int n_rows = int(grp.items.size());
+                k::At(cx, gy);
+                k::Text(grp.head, t::text_primary, k::Role::Label, 18);
+                const float card_y = gy + kHeadH;
+                const float card_h = float(n_rows) * kRowH;
+                pdl->AddRectFilled(ImVec2(po.x + cx * s, po.y + card_y * s),
+                                   ImVec2(po.x + (cx + cw_col) * s, po.y + (card_y + card_h) * s),
+                                   t::U32(t::bg_field_soft), 8.f * s);
+                for (int r = 0; r < n_rows; ++r) {
+                    const auto& item = grp.items[std::size_t(r)];
+                    const bool on = part_visible(d.bar_hidden_mask, item.part);
+                    const float ry = card_y + float(r) * kRowH;
+                    ImGui::SetCursorScreenPos(ImVec2(po.x + cx * s, po.y + ry * s));
+                    char rid[48];
+                    std::snprintf(rid, sizeof(rid), "##custom-part-%d", item.part);
+                    if (ImGui::InvisibleButton(rid, ImVec2(cw_col * s, kRowH * s))) {
+                        const std::uint64_t bit = std::uint64_t(1) << unsigned(item.part);
+                        if (on)
+                            d.bar_hidden_mask |= bit;
+                        else
+                            d.bar_hidden_mask &= ~bit;
+                        if (d.bar_hidden_mask == 0u) {
+                            d.customise_preset = 0;
+                        } else if (d.bar_hidden_mask == kMinimalBarMask) {
+                            d.customise_preset = 1;
+                        } else {
+                            d.bar_mine_mask = d.bar_hidden_mask;
+                            d.customise_preset = 2;
+                        }
                     }
+                    const bool rhov = ImGui::IsItemHovered();
+                    if (rhov)
+                        d.customise_hover_part = item.part;
+                    const ImVec2 rmn = ImGui::GetItemRectMin(), rmx = ImGui::GetItemRectMax();
+                    if (rhov)
+                        pdl->AddRectFilled(rmn, rmx, IM_COL32(31, 31, 35, 255),
+                                           (r == 0 || r == n_rows - 1) ? 8.f * s : 0.f);
+                    if (r + 1 < n_rows)
+                        pdl->AddLine(ImVec2(rmn.x, rmx.y), ImVec2(rmx.x, rmx.y),
+                                     IM_COL32(36, 36, 40, 255), s);
+                    // Kara miniature part thumbnail (.pic)
+                    const ImVec2 tmn(rmn.x + pic_l * s, rmn.y + 6.f * s);
+                    const ImVec2 tmx(rmn.x + (pic_l + pic_w) * s, rmn.y + 32.f * s);
+                    if (on) {
+                        pdl->AddRectFilled(tmn, tmx, IM_COL32(10, 10, 11, 255), 5.f * s);
+                    } else {
+                        pdl->AddRect(tmn, tmx, IM_COL32(52, 52, 58, 255), 5.f * s, 0, s);
+                    }
+                    draw_kara_customise_pic(
+                        pdl, ImVec2((tmn.x + tmx.x) * 0.5f, (tmn.y + tmx.y) * 0.5f), s, item.part,
+                        on, pic_speed_buf, pic_time_buf, rail_mode_ == 1, pic_hero_tex);
+                    const float lbl_w_d = std::max(24.f, cw_col - lbl_l - eye_r - 10.f);
+                    char fit_lbl[64]{};
+                    fit_text_ellipsis(item.name, lbl_w_d, k::Role::Body, fit_lbl, sizeof(fit_lbl));
+                    k::PaintText(
+                        pdl, k::Role::Body, fit_lbl, ImVec2(rmn.x + lbl_l * s, rmn.y + 11.f * s),
+                        16.f, t::U32(on ? (rhov ? t::text_primary : t::text_hover) : t::text_dim));
+                    draw_kara_eye(pdl, ImVec2(rmx.x - eye_r * s, (rmn.y + rmx.y) * 0.5f), s, on,
+                                  on ? t::U32(rhov ? t::text_primary : t::text_muted)
+                                     : IM_COL32(106, 106, 112, 255));
                 }
-                const bool rhov = ImGui::IsItemHovered();
-                if (rhov)
-                    d.customise_hover_part = item.part;
-                const ImVec2 rmn = ImGui::GetItemRectMin(), rmx = ImGui::GetItemRectMax();
-                if (rhov)
-                    pdl->AddRectFilled(rmn, rmx, IM_COL32(31, 31, 35, 255),
-                                       (r == 0 || r == n_rows - 1) ? 8.f * s : 0.f);
-                if (r + 1 < n_rows)
-                    pdl->AddLine(ImVec2(rmn.x, rmx.y), ImVec2(rmx.x, rmx.y),
-                                 IM_COL32(36, 36, 40, 255), s);
-                // Kara 46x26 miniature part thumbnail (.pic)
-                const ImVec2 tmn(rmn.x + 8.f * s, rmn.y + 6.f * s);
-                const ImVec2 tmx(rmn.x + 54.f * s, rmn.y + 32.f * s);
-                if (on) {
-                    pdl->AddRectFilled(tmn, tmx, IM_COL32(10, 10, 11, 255), 5.f * s);
-                } else {
-                    pdl->AddRect(tmn, tmx, IM_COL32(52, 52, 58, 255), 5.f * s, 0, s);
-                }
-                draw_kara_customise_pic(pdl, ImVec2((tmn.x + tmx.x) * 0.5f, (tmn.y + tmx.y) * 0.5f),
-                                        s, item.part, on, pic_speed_buf, pic_time_buf);
-                k::PaintText(pdl, k::Role::Body, item.name, ImVec2(rmn.x + 64.f * s, rmn.y + 11.f * s),
-                             16.f, t::U32(on ? (rhov ? t::text_primary : t::text_hover) : t::text_dim));
-                draw_kara_eye(pdl, ImVec2(rmx.x - 18.f * s, (rmn.y + rmx.y) * 0.5f), s, on,
-                              on ? t::U32(rhov ? t::text_primary : t::text_muted)
-                                 : IM_COL32(106, 106, 112, 255));
+                gy = card_y + card_h;
             }
         }
         k::EndRegion();
