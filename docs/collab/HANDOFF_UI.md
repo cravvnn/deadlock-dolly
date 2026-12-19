@@ -2,11 +2,74 @@
 
 - **Relay Rules:** Read `docs/collab/UI_RELAY.md` before editing.
 - **TURN:** `ANDREW`
-- **Last Handoff Commit:** `fe5927ef` (Kara → Andrew, 2026-12-18: prototype + desktop prompt padding). Base is still `fd62bdfb` (`0.8.24-beta`). `origin/main` (`0.8.36-beta`, 92 commits ahead) is **not** merged here.
-- **Needs Native DLL Rebuild:** `no` for Kara's commits (no native files changed). The fixes in "Kara's check of 0.9.0-beta" below will need one.
+- **Last Handoff Commit:** `17673c3f` on `collab/kara-ui-0.9.2` (Kara → Andrew, 2026-12-20: the 0.9.2 UI, based on `v0.9.1-beta`; see the first section). Earlier: `fe5927ef` on this branch (2026-12-18).
+- **Needs Native DLL Rebuild:** `yes` for `collab/kara-ui-0.9.2` (native overlay code changed). `no` for the docs on this branch.
 - **Active Surfaces:** In-game Stage / Replay overlay (C++), the desktop prompt dialogs (`dolly/ui/question_dialog.py`, `dolly/ui/text_dialog.py`), and the new prototype `docs/collab/prototype/`.
 
 ---
+
+## 0.9.2 UI: the 0.9.1 overlay redrawn to Kara's prototype (2026-12-20)
+
+- **Branch:** `collab/kara-ui-0.9.2`, based on `v0.9.1-beta` (`39a447a2`), head `17673c3f`. Code only: 21 changed files under `native/`. No new files, no DLL, no `build_info.json`, no `SOURCE_FILES.txt` / `FORMAL_COVERAGE.json` changes. It is not merged into this branch or into main.
+- **Goal:** keep 0.9.1's logic, functions, settings, actions and IDs, and draw everything like the HTML prototype (`docs/collab/prototype/`).
+- **Needs Native DLL Rebuild:** `yes`. The release (version bump, DLL, tag, main) stays with you.
+
+### What changed, by area
+- **Kit** (`dolly_rail_kit`, `dolly_rail_fields`, theme): kit.css values for buttons, dropdowns, segmented controls, sliders (solid disabled thumb), checkboxes (ticked `#29292D` with rim `#5D5D5D`, unticked `#17171A` with rim `#666972`), steppers in the bar look, hint boxes (`#8B8B93`), tooltips (0.30 s / 0.30 s), Oracle titles.
+- **Replay bar** (`dolly_rail_transport`, `dolly_rail_loop`): docked 28 px above the bottom with 20 px gaps; Customise and Shortcuts panels as in the prototype (Full / Minimal / Mine presets, anatomy, rows light their part on the bar); crisp 1 px rims; the readout takes h:mm:ss, mm:ss, seconds or a tick. The In/Out set underline, marks, kill pins and menus keep 0.9.1's behaviour and IDs.
+- **Anim dock** (`dolly_anim_panel`, `dolly_clip_popup`): prototype track order (Camera / Cuts, actors, Music, Voice, SFX, Face, Stage FX). The audio rows sit in the lanes, and opening them never scrolls the Camera row away. Prototype clip look; Voice / SFX waveforms after the clip name (a quiet 5 px band along the bottom when the name is cut); Duck depth; Solo / Mute; one badge label source (OK / Retarget / Additive / Static).
+- **Curves** (`dolly_curve_panel`): prototype card, lane-height side bar, Speed view with Fit, key diamonds, output time in the Speed tooltip. Customise / Minimal hide parts per the prototype's parts list.
+- **Replay drawers** (`dolly_rail_drawers`): Camera, Follow, Bone, Look, Campaths, Export and Settings restyled, with end dividers and stable `###` IDs. Campaths undo / redo have a 24 px hit box.
+- **Stage drawers** (`dolly_rail_drawers`, `dolly_sandbox_scene_ui`, `dolly_studio_panel`): Scene, Library, Weather, FX and Rig restyled. FX categories are a segmented control again (same ID).
+- **Rail** (`dolly_rail_panel`, `dolly_ui_layout`, `dolly_camera_pip_ui`): rail motion (make room, then wipe). Stage drawers reach over the dock, and the bar fades under them. The view tools sit at the pills' top and stay clear of the bar. The top-rail handover is bounded.
+
+### Checks (overlay_smoke on a hidden desktop, Oracle font present)
+- **Pass (exit 0):** default smoke, `--rail-hook-check`, `--rail-check`, `--kara-check`, `--collab-check`, `--rail-stage`, `--rail-studio`, `--collab-preview`, `--wave1-preview`, `--rail-motion`, `--rail-ui-fixes`, `--rail-rig`, `--rail-gizmo`, `--rail-anim`, `--kara-preview`.
+- **Fails: `--rail-left`** ("Combo pick: the dropdown did not open: ##sandbox-filter"). It fails the same way on an untouched `v0.9.1-beta` build (checked tonight), so this branch did not cause it. The test picks Filter::Characters (index 8) from a props list that has had 8 entries since 0.8.5, through a Library tab that the rail layout hides.
+- **Not built or run:** the other test programs (only overlay_smoke was built). In `clip_browse_tests.cpp` only the three expected badge words changed.
+- **Tests:** where a check asserted an old look that the prototype changes, it was updated to the prototype value. The logic review found no weakened logic check; there are more checks than in 0.9.1.
+- **Build note:** this machine's ninja recorded no header dependencies (localized `/showIncludes` prefix). After a header-only change, delete the overlay_smoke objects before trusting a run.
+
+### Prototype parts with no code (not added; your call)
+- Replay bar: Customise "Drawers" column; Skip back / forward (Shift+, / Shift+.); step size on right-click; Alt+drag a camera's time; Z for Zoom to In and Out; per-part right-click "Hide" menu; In..Out red past 120 s.
+- Anim: locks on the audio rows; "Loop" in Browse clips details.
+- Curves: In/Out band on the ruler; Loop for Replay playback.
+- Camera: Updates/s. Export: RenderLock `.crav` section.
+- Scene: "Attached to" for characters and lights. FX: the animated Preview (0.9.1's 3D FX browser stays).
+- Kit: the disclosure height spring and the slider value glide.
+
+### Kept from 0.9.1 (not in the prototype), restyled
+- Replay bar: Customise tool in the tab, bar grip, bar menu rows (Shortcuts, Hide the timeline, Reset bar position), player menu with K/D, kill tooltip, editable readout.
+- Anim: hero portraits, the Cuts row and "+ Cut", Duck / S / mute buttons, the Face row, the Sync pill, extra Add menu rows.
+- Curves: the FOV box, Play / Stop cinematic, the "Custom" ease, blocking reasons in the graph.
+- Drawers: Camera rigs and guides, Stop / restore, Stage Timescale, Look extras, Export Blur / .blend / Lift to Stage / Sky / Clean plate, the Campaths clear-all confirm, the Rig extras, the Scene extras, Weather Stage FX / Sky / Lens.
+- Rail: the bottom-left status chip, the PiP placeholder, pill drag and reorder, the view tools' menus.
+
+### Decisions made overnight (design doubt: prototype; behaviour doubt: 0.9.1)
+- Curves: Customise / Minimal hide parts per the prototype's parts list. `kMinimalBarMask` is the same as 0.9.1.
+- Stage FX categories: a segmented control, as in 0.9.1 (the first pass had made it a dropdown).
+- Voice / SFX waveforms kept (people find speech by them), drawn after the clip name.
+- Anim audio rows never auto-scroll, so Camera stays the first row (Kara: cameras are never hidden).
+- The Jump menu closes after a toggle (0.9.1).
+- Shortcuts captions "Loop range" and "Right-click the bar" kept, because they are true for 0.9.1.
+- Dock gap 28 px; the legacy Unified Studio test layout keeps 8.
+
+### Still open (small)
+- Curves card is 340 px; the prototype is 355. Change the fixed 341 in `dolly_rail_transport.cpp` (`docked_transport_height`, `target_design_h`) to 187 + lane + max(136, 4 x lane), so the graph gets its 136 px and the side bar can grow the docked lane.
+- FX categories: at 265 px four names are shortened with "...". Hug the labels with less padding, or use two rows.
+- Music waveform: the prototype is one flat grey (`#59595F`); ours has a brighter played part and core.
+- Replay card rim is 1.5 px (prototype 1 px), so its contents sit 1 px high.
+- Checkbox gap 5 px for "Pause after capture" and "Hero wakes" (the kit gap is 8).
+- Look: no end divider under the left column. Curves expand icon is mirrored. The PiP "Capture" label uses Oracle; it should be Inter 500.
+- Segmented: hit cells are equal shares, but the selected item is drawn wider.
+- A double-click on the Curves value labels also re-docks a moved bar. Fit in the Speed view resets the other curve views.
+- A few ImGui IDs differ from 0.9.1 (sandbox "Include in players", Settings sliders, `##curve-fullscreen`, Customise presets). Nothing saved uses them.
+- The FOV box is 66 px (prototype 64): the kit DragField leaves width - 26 for centred text.
+- The Settings drawer (tab 9) can't be opened in 0.9.1: the layout loader swaps 9 for 14. Keep or remove?
+- Add the U+2026 / U+2013 glyph ranges; an InputField "soft" option; `widths[]` says FX 810 but the content is 680; Look particle presets stay clickable while particles are off; `--rail-check <dir>` stops at shot 13.
+
+---
+
 
 ## Kara's check of 0.9.0-beta (2026-12-19): fix these first
 
