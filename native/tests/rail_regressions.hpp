@@ -3680,6 +3680,23 @@ static void rail_ui_fix_regressions(const char* output) {
         // one-choice bodygroups make Appearance that tall, under the sticky Rig header,
         // at every resolution.
         panel.set_dock_mode(3);
+        {
+            // Kara index.html place3 / rail.js edgeTop: with room beside the bar (at
+            // least 75 px) the Stage view tools start at the side pills' top (the taller
+            // edge, centred in the window), however tall the dock (here its 560 maximum).
+            panel.set_anim_dock_height(560.0f);
+            settle(40);
+            const std::size_t edge_n = std::max<std::size_t>(
+                1, std::max(panel.rail_stage_left().size(), panel.rail_stage_right().size()));
+            const float edge_h = float(edge_n) * 65.0f * s + float(edge_n - 1) * 5.0f * s;
+            const float pills_top = std::round((io.DisplaySize.y - edge_h) * .5f);
+            auto* vtools = ImGui::FindWindowByName("##kara-vtools-win");
+            auto* vnav = ImGui::FindWindowByName("##kara-vnav-win");
+            require(vtools != nullptr && vtools->Active && vnav != nullptr && vnav->Active &&
+                        std::abs(vtools->Pos.y - pills_top) <= 1.5f &&
+                        std::abs(vnav->Pos.y - pills_top) <= 1.5f,
+                    "Rail UI fixes: the Stage view tools left the side pills' top over a tall dock");
+        }
         panel.set_anim_dock_height(460.0f);
         auto tall_rig = std::const_pointer_cast<dolly::scene_sandbox_runtime::RigInfo>(
             dolly::scene_sandbox_runtime::rig_info_stub);
