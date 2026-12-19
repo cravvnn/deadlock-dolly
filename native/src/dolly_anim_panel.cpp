@@ -3574,7 +3574,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
                 char tip[48];
                 std::snprintf(tip, sizeof(tip), "Slip %.2f s", double(draft.trim_in));
-                k::ShowTooltip(tip);
+                k::ShowTooltipImmediate(tip);
             } else if (anim_.drag == DragStripStretch) {
                 const double orig_len = std::max(double(anim::kStripMinLength), double(draft.length));
                 const double new_len = std::clamp(
@@ -3589,7 +3589,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 char tip[64];
                 std::snprintf(tip, sizeof(tip), "Stretch %.2fx (%.2f s)", double(draft.speed),
                               double(draft.length));
-                k::ShowTooltip(tip);
+                k::ShowTooltipImmediate(tip);
             } else if (anim_.drag == DragStripMove) {
                 const double min_d = -double(draft.start);
                 const double max_d = double(anim::kDurationMax) - double(draft.end());
@@ -7084,7 +7084,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (hot && !open && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
                 char pill_tip[160];
                 capture_hint(CaptureHint::CameraPill, nullptr, pill_tip, sizeof(pill_tip));
-                k::ShowTooltip(pill_tip);
+                k::ShowTooltip(pill_tip, ImRect(lo, hi));
             }
         }
         if (title) {
@@ -7574,7 +7574,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     std::snprintf(tip, sizeof(tip), "Blend %.2f s", blend_authored);
                 else
                     std::snprintf(tip, sizeof(tip), "Hard cut");
-                k::ShowTooltip(tip);
+                k::ShowTooltipImmediate(tip);
             } else if (over && !anim_.moved) {
                 char tip[224];
                 int used = std::snprintf(tip, sizeof(tip),
@@ -8380,7 +8380,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 else
                     std::snprintf(tip, sizeof(tip), "%.2f s \xC2\xB7 Tick %lld (Sync off)", now,
                                   static_cast<long long>(scrub_tick));
-                k::ShowTooltip(tip);
+                k::ShowTooltipImmediate(tip);
             }
         }
     }
@@ -8454,7 +8454,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.rects[14] = ImVec4(trough_min.x, trough_min.y, trough_max.x, trough_max.y);
         anim_.rects[15] = ImVec4(thumb_min.x, thumb_min.y, thumb_max.x, thumb_max.y);
         if (bar_hovered && !anim_.bar_drag)
-            k::ShowTooltip("Drag window to pan \xC2\xB7 Drag round ends to zoom \xC2\xB7 Double-click to fit.");
+            k::ShowTooltip("Drag window to pan \xC2\xB7 Drag round ends to zoom \xC2\xB7 Double-click to fit.",
+                           ImRect(trough_min, trough_max));
     }
     // ----- Vertical lane scrollbar visuals (neutral Kara chrome) ---
     if (vbar_shown) {
@@ -8476,7 +8477,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.rects[17] = ImVec4(thumb_min.x, thumb_min.y, thumb_max.x, thumb_max.y);
         if (vbar_hovered && !anim_.vbar_drag)
             k::ShowTooltip("Drag to scroll the lanes; click to jump. Wheel over the lanes "
-                           "scrolls them; Shift+Wheel pans the timeline instead.");
+                           "scrolls them; Shift+Wheel pans the timeline instead.",
+                           ImRect(trough_min, trough_max));
     } else {
         anim_.rects[16] = anim_.rects[17] = ImVec4();
     }

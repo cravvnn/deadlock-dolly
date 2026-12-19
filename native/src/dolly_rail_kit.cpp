@@ -1699,6 +1699,7 @@ float HelpKeysLayout(ImDrawList* dl, const char* keys, ImVec2 originScreen, floa
 
 namespace {
 ImTextureID gHelpBackdrop = 0, gHelpEmblem = 0;
+HeroPortraitFn gHeroPortraitFn = nullptr;
 // Recolours the vertices `dl` gained since `first` with a vertical blend from
 // `top` to `bottom` across [y0, y1] (a gradient that keeps the shape's
 // rounded corners).
@@ -1717,6 +1718,16 @@ void ShadeVertical(ImDrawList* dl, int first, float y0, float y1, const ImVec4& 
 void SetHelpCardArt(ImTextureID backdrop, ImTextureID emblem) {
     gHelpBackdrop = backdrop;
     gHelpEmblem = emblem;
+}
+
+void SetHeroPortraitProvider(HeroPortraitFn fn) {
+    gHeroPortraitFn = fn;
+}
+
+ImTextureID HeroPortraitTexture(const char* model_path) noexcept {
+    if (!gHeroPortraitFn || !model_path || !*model_path)
+        return 0;
+    return gHeroPortraitFn(model_path);
 }
 
 void ShowHelpCard(const char* title, const HelpSection* sections, int count,
@@ -1995,6 +2006,184 @@ int& TooltipFrame() {
     static int frame = -1;
     return frame;
 }
+struct TooltipRuntime {
+    std::uint64_t key = 0;
+    int last_req_frame = -10;
+    int last_shown_frame = -10;
+    double hover_start = 0.0;
+    double warm_until = 0.0;
+    ImRect latched_anchor{};
+    bool has_latched = false;
+};
+TooltipRuntime& TooltipRt() {
+    static TooltipRuntime rt;
+    return rt;
+}
+std::uint64_t TooltipHash(const char* text) noexcept {
+    std::uint64_t h = 14695981039346656037ull;
+    if (!text)
+        return h;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
+        h ^= *p;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+ImVec2 PlaceAnchoredTooltip(const ImRect& anchor, ImVec2 size, ImVec2 disp, float s) {
+    const float margin = 8.0f * s;
+    const float gap = 6.0f * s;
+    float x = std::round((anchor.Min.x + anchor.Max.x - size.x) * 0.5f);
+    // Prefer above the hovered control (Kara .dk-tip), flipping below only if clipped at top.
+    float y = std::round(anchor.Min.y - gap - size.y);
+    if (y < margin) {
+        const float below = std::round(anchor.Max.y + gap);
+        if (disp.y <= 0.0f || below + size.y <= disp.y - margin)
+            y = below;
+    }
+    if (disp.x > 0.0f) {
+        if (size.x + 2.0f * margin <= disp.x)
+            x = ImClamp(x, margin, disp.x - size.x - margin);
+        else
+            x = ImMax(0.0f, ImMin(x, disp.x - size.x));
+    }
+    if (disp.y > 0.0f) {
+        if (size.y + 2.0f * margin <= disp.y)
+            y = ImClamp(y, margin, disp.y - size.y - margin);
+        else
+            y = ImMax(0.0f, ImMin(y, disp.y - size.y));
+    }
+    return ImVec2(x, y);
+}
+void ShowTooltipImpl(const char* text, const ImRect* explicit_anchor, bool immediate) {
+    // Kara .dk-tip: bg_field_soft (#17171A), subtle 1 px inside rim, soft shadow,
+    // radius 7, padding 6/10, Inter 12 / 16 line height, anchored statically above
+    // the hovered control with 0.35 s cold delay and 0.25 s warm handoff.
+    if (!text || !*text)
+        return;
+    const float s = S();
+    std::vector<TooltipLine> lines;
+    const float maxW = LayoutTooltip(text, lines);
+    if (lines.empty())
+        return;
+    const ImVec2 size = TooltipBox(maxW, lines);
+    const TooltipLook& look = Tooltips();
+    const ImGuiIO& io = ImGui::GetIO();
+    const int frame = ImGui::GetFrameCount();
+    TooltipRuntime& rt = TooltipRt();
+    const bool use_delay = !immediate && !look.atOffset && look.hoverDelay > 0.0f;
+    float alpha = 1.0f;
+    float rise_y = 0.0f;
+    if (use_delay) {
+        if (ImGui::IsMouseDown(0) || ImGui::IsMouseDown(1) || ImGui::IsMouseDown(2)) {
+            rt.has_latched = false;
+            rt.last_req_frame = -10;
+            return;
+        }
+        const double now = ImGui::GetTime();
+        const std::uint64_t key = TooltipHash(text);
+        const bool continued = (rt.last_req_frame == frame - 1 || rt.last_req_frame == frame);
+        if (!continued || key != rt.key) {
+            const bool warm = now <= rt.warm_until && (frame - rt.last_shown_frame) <= 20;
+            rt.key = key;
+            rt.hover_start = warm ? (now - double(look.hoverDelay)) : now;
+            rt.has_latched = false;
+        }
+        rt.last_req_frame = frame;
+        const double elapsed = now - rt.hover_start;
+        if (elapsed < double(look.hoverDelay))
+            return;
+        rt.last_shown_frame = frame;
+        rt.warm_until = now + double(look.warmGrace);
+        const float t_in = ImClamp(float((elapsed - double(look.hoverDelay)) / 0.12), 0.0f, 1.0f);
+        const float ease = 1.0f - (1.0f - t_in) * (1.0f - t_in);
+        alpha = ease;
+        rise_y = (1.0f - ease) * 3.0f * s;
+    }
+
+    ImVec2 pos;
+    if (look.atOffset) {
+        pos = PlaceTooltip(io.MousePos, size, io.DisplaySize);
+    } else {
+        ImRect anchor;
+        if (explicit_anchor && explicit_anchor->GetWidth() > 0.0f &&
+            explicit_anchor->GetHeight() > 0.0f) {
+            anchor = *explicit_anchor;
+        } else if (!immediate && use_delay && rt.has_latched) {
+            anchor = rt.latched_anchor;
+        } else {
+            const ImVec2 imin = ImGui::GetItemRectMin();
+            const ImVec2 imax = ImGui::GetItemRectMax();
+            const float pad = 4.0f * s;
+            const bool mouse_on_item =
+                !immediate && (imax.x > imin.x) && (imax.y > imin.y) &&
+                io.MousePos.x >= imin.x - pad && io.MousePos.x <= imax.x + pad &&
+                io.MousePos.y >= imin.y - pad && io.MousePos.y <= imax.y + pad;
+            if (mouse_on_item) {
+                anchor = ImRect(imin, imax);
+            } else {
+                const float r = 8.0f * s;
+                anchor = ImRect(ImVec2(io.MousePos.x, io.MousePos.y - r),
+                                ImVec2(io.MousePos.x, io.MousePos.y + r));
+            }
+            if (!immediate && use_delay) {
+                rt.latched_anchor = anchor;
+                rt.has_latched = true;
+            }
+        }
+        pos = PlaceAnchoredTooltip(anchor, size, io.DisplaySize, s);
+    }
+    const ImVec2 drawn_pos(pos.x, std::round(pos.y + rise_y));
+    ImGui::SetNextWindowPos(drawn_pos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+    const ImGuiWindowFlags tip_flags =
+        ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+        ImGuiWindowFlags_NoFocusOnAppearing;
+    if (ImGui::Begin("##Tooltip_kara", nullptr, tip_flags)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 p = ImGui::GetWindowPos();
+        const ImRect box(p, ImVec2(p.x + size.x, p.y + size.y));
+        auto mul_alpha = [&](ImVec4 col) {
+            col.w *= alpha;
+            return col;
+        };
+        if (look.shadow.w > 0.0f)
+            DropShadow(dl, box, 7.0f, mul_alpha(look.shadow), look.shadowBlur, look.shadowY);
+        else
+            DropShadow(dl, box, 7.0f, ImVec4(0, 0, 0, 0.48f * alpha), 18.0f, 5.0f);
+        const float t = ImMax(1.0f, std::round(s));
+        const ImVec2 ia(box.Min.x + t * 0.5f, box.Min.y + t * 0.5f);
+        const ImVec2 ib(box.Max.x - t * 0.5f, box.Max.y - t * 0.5f);
+        const float rr = ImMax(0.0f, 7.0f * s - t * 0.5f);
+        dl->AddRectFilled(box.Min, box.Max, C(mul_alpha(theme::bg_field_soft)), 7.0f * s);
+        dl->AddRect(ia, ib, C(ImVec4(1.0f, 1.0f, 1.0f, 0.09f * alpha)), rr, 0, t);
+        TooltipRect() = box;
+        TooltipFrame() = frame;
+        float y = 6.0f;
+        for (const TooltipLine& line : lines) {
+            if (line.b < line.e) {
+                if (line.bullet)
+                    dl->AddCircleFilled(
+                        ImVec2(std::round(p.x + 13.5f * s), std::round(p.y + (y + 8.0f) * s)),
+                        ImMax(1.5f, 1.8f * s), C(mul_alpha(theme::text_muted)), 12);
+                DrawRange(dl, Role::Body, line.b, line.e,
+                          ImVec2(p.x + (10.0f + line.indent) * s, p.y + y * s), 16.0f,
+                          C(mul_alpha(line.secondary ? theme::text_muted : theme::text_primary)));
+            }
+            y += line.height;
+        }
+        ImGui::Dummy(size);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
 } // namespace
 
 ImVec2 MeasureTooltip(const char* text, int* lineCount) {
@@ -2029,57 +2218,15 @@ bool LastTooltip(ImRect* out) {
 }
 
 void ShowTooltip(const char* text) {
-    // Kara Info bubble: bg/field, 1 px border/default inside stroke, soft shadow,
-    // radius 7, padding 8/12, Inter 12 / 16 line height, wraps at 300.
-    if (!text)
-        return;
-    const float s = S();
-    std::vector<TooltipLine> lines;
-    const float maxW = LayoutTooltip(text, lines);
-    if (lines.empty())
-        return;
-    const ImVec2 size = TooltipBox(maxW, lines);
-    const TooltipLook& look = Tooltips();
-    if (look.atOffset) // group D: Kara's spot next to the software cursor, kept on screen (above the pointer near the bottom)
-        ImGui::SetNextWindowPos(
-            PlaceTooltip(ImGui::GetIO().MousePos, size, ImGui::GetIO().DisplaySize));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
-    if (ImGui::BeginTooltip()) {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        const ImRect box(p, ImVec2(p.x + size.x, p.y + size.y));
-        if (look.shadow.w > 0.0f)
-            DropShadow(dl, box, 7.0f, look.shadow, look.shadowBlur, look.shadowY);
-        else
-            DropShadow(dl, box, 7.0f, ImVec4(0, 0, 0, 0.45f), 18.0f, 4.0f);
-        const float t = ImMax(1.0f, std::round(s));
-        const ImVec2 ia(box.Min.x + t * 0.5f, box.Min.y + t * 0.5f);
-        const ImVec2 ib(box.Max.x - t * 0.5f, box.Max.y - t * 0.5f);
-        const float rr = ImMax(0.0f, 7.0f * s - t * 0.5f);
-        dl->AddRectFilled(box.Min, box.Max, C(theme::bg_field_soft), 7.0f * s);
-        TooltipRect() = box;
-        TooltipFrame() = ImGui::GetFrameCount();
-        float y = 6.0f;
-        for (const TooltipLine& line : lines) {
-            if (line.b < line.e) {
-                if (line.bullet)
-                    dl->AddCircleFilled(
-                        ImVec2(std::round(p.x + 13.5f * s), std::round(p.y + (y + 8.0f) * s)),
-                        ImMax(1.5f, 1.8f * s), C(theme::text_muted), 12);
-                DrawRange(dl, Role::Body, line.b, line.e,
-                          ImVec2(p.x + (10.0f + line.indent) * s, p.y + y * s), 16.0f,
-                          C(line.secondary ? theme::text_muted : theme::text_primary));
-            }
-            y += line.height;
-        }
-        ImGui::Dummy(size);
-        ImGui::EndTooltip();
-    }
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
+    ShowTooltipImpl(text, nullptr, false);
+}
+
+void ShowTooltip(const char* text, const ImRect& anchor) {
+    ShowTooltipImpl(text, &anchor, false);
+}
+
+void ShowTooltipImmediate(const char* text) {
+    ShowTooltipImpl(text, nullptr, true);
 }
 
 void SetFooterSlot(FooterSlotFn fn) {

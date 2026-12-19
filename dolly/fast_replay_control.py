@@ -268,12 +268,15 @@ class FastReplayMixin:
             raise RuntimeError(str(exc)) from exc
         return {"tick": int(tick), "queued": True}
 
-    def _fast_camera_before_move(self):
+    def _fast_camera_before_move(self, *, owner="panel"):
         """The camera a replay control keeps across a stream seek or step.
 
-        Returns the followed participant, whether a stock Game Follow rig is on, the
-        native bridge (None without native flight) and the displayed pose.
+        Returns the followed participant, whether a stock Game Follow rig or F9
+        Heroes UI is active, the native bridge (None without native flight) and
+        the displayed pose.
         """
+        if owner == "game_ui" and self._game_ui_visible and not self._native_active:
+            return None, True, None, None
         intent = self._participant_follow_current()
         game_follow = intent is None and bool(self._follow_active)
         bridge = self._native_bridge() if self._supports_native_flight() else None
@@ -337,7 +340,7 @@ class FastReplayMixin:
         does: a followed participant is found again, a stock Game Follow rig stays on its
         hero and a free camera keeps its pose."""
         fast = self._fast
-        camera = self._fast_camera_before_move()
+        camera = self._fast_camera_before_move(owner=owner)
         intent = camera[0]
         try:
             before_frame = self._fast_frame_count(camera[2])

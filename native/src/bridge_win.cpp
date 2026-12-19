@@ -889,7 +889,7 @@ CompatResolution gCompat;
 std::shared_ptr<const attach_runtime::HeroNodes> gHeroNodes;
 
 struct DemoState {
-    bool playing = false, paused = false, seeking = false;
+    bool playing = false, paused = false, engine_paused = false, seeking = false;
     int tick = 0;
     double time = 0;
     double interval = 0;
@@ -1510,6 +1510,7 @@ static bool read_demo(DemoState& result, bool stream_view = true) noexcept {
     }
     result.paused = reinterpret_cast<bool(__fastcall*)(void*)>(gEngine + gEngineLayout.paused)(
         reinterpret_cast<void*>(demo));
+    result.engine_paused = result.paused;
     result.seeking = reinterpret_cast<bool(__fastcall*)(void*)>(gEngine + gEngineLayout.seeking)(
         reinterpret_cast<void*>(demo));
     result.tick = reinterpret_cast<int(__fastcall*)(void*)>(gEngine + gEngineLayout.tick)(
@@ -1997,6 +1998,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     original_fov = steady_game_fov(original_fov, usable_game_fov);
     DemoState demo{};
     bool demo_ok = read_demo(demo);
+    editor_set_engine_paused(demo_ok && demo.playing && !stage_session && !demo.seeking,
+                             demo.engine_paused);
     // Published for the worker's seek relief: the setup hook is the only place
     // that reads the game's demo state safely, once per main view.
     gDemoSeeking.store(demo.seeking, std::memory_order_relaxed);

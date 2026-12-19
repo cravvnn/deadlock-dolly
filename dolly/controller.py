@@ -432,6 +432,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._native_last_status = {}
         self._native_handoff_details = {}
         self._native_pause_intent = None
+        self._external_pause_mismatch = None
         self._console = None
         # Reused across the startup and per-shot replay-camera handoff checks.
         # The reviewed monitor opens a read-only process handle and re-verifies
@@ -5107,6 +5108,75 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise
             self._message('Game HUD shown during replay.' if enabled else 'Game HUD hidden during replay.')
 
+    def sync_external_replay_pause(self, editor_status=None, *, debounce_seconds=0.15, clock=time.monotonic):
+        """Mirror a Deadlock console ``demo_resume`` / ``demo_pause`` onto Fast Replay.
+
+        While the user is in F9 Heroes UI or the F7 console, typing ``demo_resume``
+        resumes ``engine2.dll`` directly without going through Dolly's console shim,
+        which would stall after ~1 s while ``DollyReplayServer`` remains paused.
+        When raw ``engine_paused`` differs from ``fast.paused`` steadily for
+        ``debounce_seconds``, bring the stream server into sync without touching
+        Deadlock's HUD or camera ownership.
+        """
+        if not self._fast_active() or self._stage_map:
+            self._external_pause_mismatch = None
+            return False
+        fast = self._fast
+        if (fast is None or fast.scrub_resumed or self._recording_replay is not None
+                or (self._thread is not None and self._thread.is_alive())):
+            self._external_pause_mismatch = None
+            return False
+        if not self._op_lock.acquire(blocking=False):
+            return False
+        try:
+            if not self._fast_active() or self._stage_map or fast is not self._fast:
+                self._external_pause_mismatch = None
+                return False
+            if editor_status is None:
+                bridge = self._native_bridge()
+                if bridge is None or not callable(getattr(bridge, "editor_status", None)):
+                    self._external_pause_mismatch = None
+                    return False
+                try:
+                    editor_status = bridge.editor_status()
+                except (NativeBridgeError, OSError, RuntimeError, ValueError):
+                    return False
+            in_game_control = bool(
+                self._game_ui_visible or self._console_open
+                or editor_status.get("game_ui") or editor_status.get("console_open")
+            )
+            engine_paused = editor_status.get("engine_paused")
+            if not in_game_control or not isinstance(engine_paused, bool):
+                self._external_pause_mismatch = None
+                return False
+            stream_paused = bool(fast.paused)
+            if engine_paused == stream_paused:
+                self._external_pause_mismatch = None
+                return False
+            now = float(clock())
+            prior = self._external_pause_mismatch
+            if prior is None or prior[0] != engine_paused:
+                self._external_pause_mismatch = (engine_paused, now)
+                if debounce_seconds > 0:
+                    return False
+            elif now - prior[1] < debounce_seconds:
+                return False
+            try:
+                fast.sync_external_pause(engine_paused)
+            except FastReplayError as exc:
+                LOG.debug("Could not sync external replay pause state: %s", exc)
+                self._external_pause_mismatch = None
+                return False
+            self._external_pause_mismatch = None
+            self._message(
+                "Replay paused (synced from game console)." if engine_paused
+                else "Replay playing (synced from game console).",
+                replay_paused=engine_paused,
+            )
+            return True
+        finally:
+            self._op_lock.release()
+
     def _toggle_replay_time(self, paused):
         try:
             self._request('demo_resume' if paused else 'demo_pause')
@@ -5256,6 +5326,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             current = bridge.status()
             self._require_native_demo(current, allow_idle=True)
             paused = bool(current["paused"])
+            if self._fast_active() and callable(getattr(bridge, "editor_status", None)):
+                try:
+                    eng_paused = bridge.editor_status().get("engine_paused")
+                except (NativeBridgeError, OSError, RuntimeError, ValueError):
+                    eng_paused = None
+                if isinstance(eng_paused, bool):
+                    self._fast.set_observed_player_paused(eng_paused)
             if self._thread and self._thread.is_alive() and (self._playback_details or {}).get("frozen"):
                 raise RuntimeError("Stop the frozen preview before resuming replay time.")
             if paused:
@@ -5266,9 +5343,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             shot_owns_hud = (self._thread is not None and self._thread.is_alive()
                              and any(name in self._playback_restore for name in REPLAY_HUD_NAMES))
             # The HUD follows the clock: its cvar round trips run after the pause or
-            # resume itself, so the keybind responds at once.
+            # resume itself, so the keybind responds at once. In F9 Heroes UI the
+            # game HUD stays visible and interactive, so never hide it on toggle.
             hud = None
-            if not shot_owns_hud:
+            if not shot_owns_hud and not self._game_ui_visible:
                 hud = self._apply_replay_hud if paused else self._restore_replay_hud
             if self._native_manual:
                 if paused:
@@ -5471,7 +5549,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 target = max(MIN_SAFE_SEEK_TICK, int(round(int(info["tick"]) + seconds * rate)))
                 if info.get("total_ticks") is not None:
                     target = min(target, max(MIN_SAFE_SEEK_TICK, int(info["total_ticks"]) - 1))
-                self._fast_seek_replay(target, owner='flight')
+                target_owner = "game_ui" if self._game_ui_visible else "flight"
+                self._fast_seek_replay(target, owner=target_owner)
                 return self.status()
             bridge = self._native_bridge()
             if bridge is None:

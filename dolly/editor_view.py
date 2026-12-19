@@ -45,7 +45,7 @@ def playback_values(controls: EditorControls, previous=None):
     # an unfinished edit must never block input-owner/camera-count refreshes.
     previous = previous or {}
     speed = previous.get("playback_speed", 1.0)
-    rate = previous.get("playback_rate", 60)
+    rate = previous.get("playback_rate", 120)
     try:
         candidate = float(controls.read("speed", 1.0))
         if math.isfinite(candidate) and .05 <= candidate <= 4:
@@ -53,7 +53,7 @@ def playback_values(controls: EditorControls, previous=None):
     except (ValueError, TypeError):
         pass
     try:
-        candidate = float(controls.read("rate", 60))
+        candidate = float(controls.read("rate", 120))
         if candidate in (30, 60, 120):
             rate = int(candidate)
     except (ValueError, TypeError):

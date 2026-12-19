@@ -1068,6 +1068,29 @@ bool editor_roster_snapshot(EditorRoster& out) noexcept {
     out.players[0].entity_index = 76;
     return true;
 }
+std::unordered_map<std::uint32_t, std::string> player_hero_models_stub;
+void editor_record_player_hero(std::uint32_t controller_index, const char* model_path) noexcept {
+    if (controller_index && controller_index <= 64 && model_path && *model_path)
+        player_hero_models_stub[controller_index] = model_path;
+}
+void editor_clear_player_heroes() noexcept {
+    player_hero_models_stub.clear();
+}
+bool editor_player_hero_model(std::uint32_t controller_index, char* out,
+                              std::size_t capacity) noexcept {
+    if (!out || !capacity)
+        return false;
+    out[0] = '\0';
+    const auto it = player_hero_models_stub.find(controller_index);
+    if (it == player_hero_models_stub.end() || it->second.empty())
+        return false;
+    std::snprintf(out, capacity, "%s", it->second.c_str());
+    return true;
+}
+bool editor_has_hero_portrait(const char*) noexcept { return true; }
+void editor_store_hero_portrait(const char*, std::shared_ptr<const HeroPortrait>) noexcept {}
+std::shared_ptr<const HeroPortrait> editor_hero_portrait(const char*) noexcept { return {}; }
+void editor_set_engine_paused(bool, bool) noexcept {}
 // Scene sandbox publication used by the Scene drawer's Objects and lights page.
 SceneSandboxConfig scene_sandbox_stub{};
 bool editor_scene_sandbox(SceneSandboxConfig& out) noexcept {

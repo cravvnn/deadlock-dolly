@@ -322,6 +322,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     if (rail_heading_)
         heading_font = rail_heading_;
     k::SetScale(s);
+    k::Tooltips().hoverDelay = 0.35f;
+    k::Tooltips().warmGrace = 0.25f;
     ImGui::PushFont(panel_font);
     const float font_scale = s / rail_font_dpi_;
     const auto previous = ImGui::GetStyle();

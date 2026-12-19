@@ -726,7 +726,7 @@ class DollyApp:
         self.shot_time = tk.DoubleVar(value=0.0)
         self.time_text = tk.StringVar(value="0")
         self.speed = tk.StringVar(value="1")
-        self.rate = tk.StringVar(value="60")
+        self.rate = tk.StringVar(value="120")
         self.smoothing = tk.StringVar(value="Balanced")
         self.frozen = tk.BooleanVar(value=False)
         self.hide_hud = tk.BooleanVar(value=True)
@@ -6576,6 +6576,13 @@ class DollyApp:
             was_connected = bool(getattr(self, "_poll_connected", False))
             connected = bool(status.get("connected"))
             self._poll_connected = connected
+            if connected and not self.busy:
+                sync_pause = getattr(self.controller, "sync_external_replay_pause", None)
+                if callable(sync_pause):
+                    try:
+                        sync_pause()
+                    except Exception:  # noqa: BLE001 - external sync must never break GUI poll
+                        LOG.debug("External replay pause sync failed", exc_info=True)
             if was_connected and not connected:
                 from .editor_dispatch import anim_audio_stop
                 anim_audio_stop(self)

@@ -185,8 +185,10 @@ void PaintInfoButton(ImDrawList* dl, ImVec2 topLeft, bool hovered);
 // read-only "Seamless" loop badge on clips.
 void PaintInfinity(ImDrawList* dl, ImVec2 centre, float width, ImU32 col, float thickness);
 constexpr float kInfoButtonSize = 16.0f;
-void ItemTooltip(const char* text); // call right after any item: Figma info-bubble tooltip on hover
-void ShowTooltip(const char* text); // shows the info-bubble tooltip now (at the mouse)
+void ItemTooltip(const char* text); // call right after any item: Kara info-bubble tooltip on hover
+void ShowTooltip(const char* text); // shows the Kara info-bubble tooltip anchored above hovered control
+void ShowTooltip(const char* text, const ImRect& anchor); // explicit screen-px anchor rect
+void ShowTooltipImmediate(const char* text); // live drag/scrub readout (bypasses hover delay & drag suppression)
 // The info bubble's box for `text` (screen px at the current scale): explicit '\n' paragraphs, each word-wrapped, so
 // the height always covers every drawn line; `lineCount` receives the line count.
 ImVec2 MeasureTooltip(const char* text, int* lineCount = nullptr);
@@ -218,6 +220,10 @@ bool LastHelpCard(ImRect* out);
 // Kara's help card art: the atmospheric backdrop texture tinted across the card and the Deadlock compass emblem
 // watermarked in its bottom-right corner (0 = none; the card falls back to its plain navy fill).
 void SetHelpCardArt(ImTextureID backdrop, ImTextureID emblem);
+// Hero portrait SRV lookup owned by the DX11 overlay (0 = not yet loaded / unavailable).
+using HeroPortraitFn = ImTextureID (*)(const char* model_path) noexcept;
+void SetHeroPortraitProvider(HeroPortraitFn fn);
+ImTextureID HeroPortraitTexture(const char* model_path) noexcept;
 
 // Placeholder card used by the drawer stubs (dim outline + name) of the given content height.
 void Placeholder(const char* name, float height);
@@ -262,6 +268,9 @@ struct TooltipLook {
     ImVec4 shadow =
         ImVec4(0, 0, 0, 0); // Figma DROP_SHADOW (alpha 0 = none); blur and y offset in design px
     float shadowBlur = 0.0f, shadowY = 0.0f;
+    // Kara tooltip pacing (0.0 in raw unit tests, 0.35 s cold / 0.25 s warm handoff in live overlay).
+    float hoverDelay = 0.0f;
+    float warmGrace = 0.25f;
 };
 TooltipLook& Tooltips();
 

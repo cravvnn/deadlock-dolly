@@ -20,6 +20,7 @@
 #include "dolly_demo_workspace_wire.hpp"
 #include "dolly_shot_timing.hpp"
 #include "dolly_wave2_wire.hpp"
+#include "dolly_hero_portrait.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1872,7 +1873,7 @@ struct EditorSnapshot {
     std::uint32_t debug_view = 0;
     bool debug_view_available = false;
     double playback_speed = 1;
-    std::uint32_t playback_rate = 60;
+    std::uint32_t playback_rate = 120;
     std::uint32_t video_fps = 60, video_bitrate_mbps = 20, video_codec = 0;
     bool video_fixed_step = false;
     bool video_depth = false;
@@ -2079,6 +2080,23 @@ bool editor_camera_list(EditorCameraList& out) noexcept;
 bool editor_bones_snapshot(EditorBones& out) noexcept;
 // Latest native player roster; false while no valid block arrived.
 bool editor_roster_snapshot(EditorRoster& out) noexcept;
+// Sticky in-process map from replay controller entity index (1..64) to hero
+// model path, plus worker-decoded hero portraits shared with the DX11 overlay.
+void editor_record_player_hero(std::uint32_t controller_index, const char* model_path) noexcept;
+void editor_clear_player_heroes() noexcept;
+bool editor_player_hero_model(std::uint32_t controller_index, char* out,
+                              std::size_t capacity) noexcept;
+bool editor_has_hero_portrait(const char* model_path) noexcept;
+void editor_store_hero_portrait(const char* model_path,
+                                std::shared_ptr<const HeroPortrait> portrait) noexcept;
+std::shared_ptr<const HeroPortrait> editor_hero_portrait(const char* model_path) noexcept;
+// Raw CDemoPlayer::IsPaused() reported before Fast Replay's stream pause OR,
+// carried in EditorStatus.reserved bits 8..9 so Python can sync external
+// console demo_resume / demo_pause with DollyReplayServer.
+constexpr std::uint32_t kEditorReservedVisMask = 0xFFu;
+constexpr std::uint32_t kEditorReservedEnginePausedKnown = 0x100u;
+constexpr std::uint32_t kEditorReservedEnginePaused = 0x200u;
+void editor_set_engine_paused(bool known, bool paused) noexcept;
 bool editor_enqueue(EditorAction action, double value = 0,
                     const CameraPose* pose_override = nullptr) noexcept;
 // Free slots in the event ring right now (0 when it is full or busy). A

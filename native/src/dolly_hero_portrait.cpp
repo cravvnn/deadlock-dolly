@@ -96,21 +96,36 @@ std::string text(const Bytes& b, std::size_t& p) {
     ++p;
     return std::string(reinterpret_cast<const char*>(b.data() + start), length);
 }
-std::string portrait_stem(const char* model) {
+std::string hero_stem(const char* model) {
     if (!model)
         return {};
     std::string path(model);
-    auto name = path.substr(path.find_last_of("/\\") + 1);
-    name.resize(name.find('.') == std::string::npos ? name.size() : name.find('.'));
+    const std::size_t sep = path.find_last_of("/\\");
+    std::string name = sep == std::string::npos ? path : path.substr(sep + 1);
+    const std::size_t dot = name.find('.');
+    if (dot != std::string::npos)
+        name.resize(dot);
+    for (char& ch : name)
+        if (ch >= 'A' && ch <= 'Z')
+            ch = char(ch - 'A' + 'a');
     if (name.empty() || name.size() > 64 ||
         name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos)
+        return {};
+    return name;
+}
+std::string portrait_stem(const char* model) {
+    const std::string name = hero_stem(model);
+    if (name.empty())
         return {};
     // Generated from scripts/heroes.vdata: model stem -> compiled portrait
     // stem (panorama images compile as <name>.<ext> -> <name>_<ext>).
     static constexpr const char* portraits[][2] = {
         {"abrams", "bull_sm_psd"},
         {"archer", "archer_sm_psd"},
+        {"archer_v2", "archer_sm_psd"},
         {"astro", "astro_sm_psd"},
+        {"atlas", "bull_sm_psd"},
+        {"atlas_detective", "bull_sm_psd"},
         {"baba", "baba_sm_psd"},
         {"bebop", "bebop_sm_psd"},
         {"boho", "hornet_sm_png"},
@@ -121,12 +136,18 @@ std::string portrait_stem(const char* model) {
         {"doorman", "doorman_sm_psd"},
         {"drifter", "drifter_sm_psd"},
         {"dynamo", "sumo_sm_psd"},
+        {"engineer", "engineer_sm_psd"},
+        {"familiar", "familiar_sm_psd"},
         {"familiar_wip", "familiar_sm_psd"},
         {"fencer", "fencer_sm_psd"},
+        {"forge", "engineer_sm_psd"},
         {"fortuna", "fortuna_sm_psd"},
         {"frank", "frank_sm_psd"},
+        {"frank_basebody", "frank_sm_psd"},
         {"geist", "spectre_sm_psd"},
         {"gen_man", "trapper_sm_psd"},
+        {"ghost", "spectre_sm_psd"},
+        {"gigawatt", "gigawatt_sm_psd"},
         {"gigawatt_prisoner", "gigawatt_sm_psd"},
         {"graffiti_girl", "graf_sm_psd"},
         {"haze", "haze_sm_psd"},
@@ -134,6 +155,7 @@ std::string portrait_stem(const char* model) {
         {"inferno", "inferno_sm_psd"},
         {"ivy", "tengu_sm_psd"},
         {"kelvin", "kelvin_sm_psd"},
+        {"krill", "digger_sm_psd"},
         {"lash", "skyrunner_sm_psd"},
         {"magician", "magician_sm_psd"},
         {"mcginnis", "engineer_sm_psd"},
@@ -141,17 +163,22 @@ std::string portrait_stem(const char* model) {
         {"nano", "nano_sm_psd"},
         {"necro", "necro_sm_psd"},
         {"operative", "operative_sm_psd"},
+        {"orion", "archer_sm_psd"},
         {"pocket", "synth_sm_psd"},
         {"priest", "priest_sm_psd"},
+        {"prof_dynamo", "sumo_sm_psd"},
         {"punkgoat", "punkgoat_sm_psd"},
         {"ratking", "ratking_sm_psd"},
         {"shiv", "shiv_sm_psd"},
+        {"synth", "synth_sm_psd"},
+        {"tengu", "tengu_sm_psd"},
         {"unicorn", "unicorn_sm_psd"},
         {"vampirebat", "vampirebat_sm_psd"},
         {"viper", "kali_sm_psd"},
         {"viscous", "viscous_sm_psd"},
         {"warden", "warden_sm_psd"},
         {"werewolf", "werewolf_sm_psd"},
+        {"werewolf_transform", "werewolf_sm_psd"},
         {"wraith", "wraith_sm_psd"},
         {"wrecker", "wrecker_sm_psd"},
         {"yamato", "yamato_sm_psd"},
@@ -162,6 +189,14 @@ std::string portrait_stem(const char* model) {
     return name + "_sm_psd";
 }
 } // namespace
+
+std::string hero_portrait_key(const char* model_path) noexcept {
+    try {
+        return hero_stem(model_path);
+    } catch (...) {
+        return {};
+    }
+}
 
 HeroPortrait decode_hero_portrait(const Bytes& b) noexcept {
     try {
@@ -199,52 +234,99 @@ HeroPortrait decode_hero_portrait(const Bytes& b) noexcept {
 
 HeroPortrait load_hero_portrait(const std::filesystem::path& directory,
                                 const char* model) noexcept {
+    if (!model || !*model)
+        return {};
+    auto loaded = load_hero_portraits(directory, {std::string(model)});
+    return loaded.empty() ? HeroPortrait{} : std::move(loaded.front().second);
+}
+
+std::vector<std::pair<std::string, HeroPortrait>> load_hero_portraits(
+    const std::filesystem::path& directory, const std::vector<std::string>& models) noexcept {
+    std::vector<std::pair<std::string, HeroPortrait>> out;
     try {
-        const auto wanted = portrait_stem(model);
-        if (wanted.empty())
-            return {};
+        struct Request {
+            std::string key;
+            std::string wanted;
+            bool done = false;
+        };
+        std::vector<Request> requests;
+        requests.reserve(models.size());
+        for (const auto& model : models) {
+            if (requests.size() >= 64)
+                break;
+            const auto key = hero_stem(model.c_str());
+            const auto wanted = portrait_stem(model.c_str());
+            if (key.empty() || wanted.empty())
+                continue;
+            bool dup = false;
+            for (const auto& r : requests)
+                if (r.key == key) {
+                    dup = true;
+                    break;
+                }
+            if (!dup)
+                requests.push_back({key, wanted, false});
+        }
+        if (requests.empty())
+            return out;
         const auto header = read(directory, 0, 28);
         const auto version = u32(header, 4);
         if (u32(header, 0) != 0x55aa1234 || (version != 1 && version != 2))
-            return {};
+            return out;
         const unsigned header_size = version == 2 ? 28 : 12;
         const auto tree = read(directory, header_size, u32(header, 8));
         std::size_t p = 0;
-        for (;;) {
+        std::size_t remaining = requests.size();
+        for (; remaining > 0;) {
             const auto ext = text(tree, p);
             if (ext.empty())
                 break;
-            for (;;) {
+            for (; remaining > 0;) {
                 const auto folder = text(tree, p);
                 if (folder.empty())
                     break;
-                for (;;) {
+                for (; remaining > 0;) {
                     const auto name = text(tree, p);
                     if (name.empty())
                         break;
                     const auto preload = u16(tree, p + 4), archive = u16(tree, p + 6);
                     const auto offset = u32(tree, p + 8), length = u32(tree, p + 12);
                     if (u16(tree, p + 16) != 0xffff)
-                        return {};
+                        return out;
                     p += 18;
                     if (p > tree.size() || preload > tree.size() - p)
-                        return {};
-                    if (ext == "vtex_c" && folder == "panorama/images/heroes" && name == wanted) {
-                        if (length > 1024 * 1024 || (archive > 999 && archive != 0x7fff))
-                            return {};
-                        auto file = directory;
-                        std::uint64_t start = offset;
-                        if (archive == 0x7fff)
-                            start += header_size + tree.size();
-                        else {
-                            char suffix[24]{};
-                            std::snprintf(suffix, sizeof(suffix), "pak01_%03u.vpk", archive);
-                            file = directory.parent_path() / suffix;
+                        return out;
+                    if (ext == "vtex_c" && folder == "panorama/images/heroes") {
+                        bool any_match = false;
+                        for (const auto& r : requests)
+                            if (!r.done && r.wanted == name) {
+                                any_match = true;
+                                break;
+                            }
+                        if (any_match && length <= 1024 * 1024 &&
+                            (archive <= 999 || archive == 0x7fff)) {
+                            auto file = directory;
+                            std::uint64_t start = offset;
+                            if (archive == 0x7fff)
+                                start += header_size + tree.size();
+                            else {
+                                char suffix[24]{};
+                                std::snprintf(suffix, sizeof(suffix), "pak01_%03u.vpk", archive);
+                                file = directory.parent_path() / suffix;
+                            }
+                            auto resource = Bytes(tree.begin() + p, tree.begin() + p + preload);
+                            const auto tail = read(file, start, length);
+                            resource.insert(resource.end(), tail.begin(), tail.end());
+                            auto decoded = decode_hero_portrait(resource);
+                            for (auto& r : requests) {
+                                if (!r.done && r.wanted == name) {
+                                    r.done = true;
+                                    --remaining;
+                                    if (!decoded.bgra.empty())
+                                        out.emplace_back(r.key, decoded);
+                                }
+                            }
                         }
-                        auto resource = Bytes(tree.begin() + p, tree.begin() + p + preload);
-                        const auto tail = read(file, start, length);
-                        resource.insert(resource.end(), tail.begin(), tail.end());
-                        return decode_hero_portrait(resource);
                     }
                     p += preload;
                 }
@@ -252,6 +334,6 @@ HeroPortrait load_hero_portrait(const std::filesystem::path& directory,
         }
     } catch (...) {
     }
-    return {};
+    return out;
 }
 } // namespace dolly

@@ -934,7 +934,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             save_layout();
         }
         if (IsItemHovered())
-            SetTooltip("Show selected Position, Rotation and Framing graphs in aligned lanes.");
+            rail_kit::ShowTooltip("Show selected Position, Rotation and Framing graphs in aligned lanes.");
         if (curve_compare_) {
             const auto timeline_seed = GetCurrentWindow()->ID;
             join_header(CalcTextSize("Graphs").x + 2 * GetStyle().FramePadding.x, 8 * s);
@@ -976,7 +976,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             !curve_before_)
             curve_before_ = graph;
         if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            SetTooltip(
+            rail_kit::ShowTooltip(
                 "Show a read-only original snapshot. It stays fixed across edits and Undo until Update original.\nShortest-path yaw and roll share the current continuous angle branch; authored values stay unchanged.");
         EndDisabled();
         const float view_tools_width = CalcTextSize("Fit all").x +
@@ -994,7 +994,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             const auto low = GetItemRectMin(), high = GetItemRectMax();
             curve_frame_all_rect_ = ImVec4(low.x, low.y, high.x, high.y);
             if (IsItemHovered())
-                SetTooltip("Show every camera and the full curves; resets zoom and pan.");
+                rail_kit::ShowTooltip("Show every camera and the full curves; resets zoom and pan.");
             SameLine();
             BeginDisabled(!matching || !curve_before_);
             if (Button("Update original###Replace Before")) {
@@ -1003,7 +1003,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             }
             EndDisabled();
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                SetTooltip("Use the current published curves as the read-only original snapshot.");
+                rail_kit::ShowTooltip("Use the current published curves as the read-only original snapshot.");
             const float right = GetCurrentWindow()->DC.CursorPosPrevLine.x - GetWindowPos().x;
             if (right + GetStyle().ItemSpacing.x + CalcTextSize(camera_context).x <=
                 GetWindowContentRegionMax().x) {
@@ -1025,7 +1025,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 const auto fit_min = GetItemRectMin(), fit_max = GetItemRectMax();
                 curve_frame_all_rect_ = ImVec4(fit_min.x, fit_min.y, fit_max.x, fit_max.y);
                 if (IsItemHovered())
-                    SetTooltip("Show every camera and the full curves; resets zoom and pan.");
+                    rail_kit::ShowTooltip("Show every camera and the full curves; resets zoom and pan.");
                 BeginDisabled(!matching || !curve_before_);
                 if (Button("Update original###Replace Before")) {
                     curve_before_ = graph;
@@ -1057,7 +1057,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             const auto fit_min = GetItemRectMin(), fit_max = GetItemRectMax();
             curve_frame_all_rect_ = ImVec4(fit_min.x, fit_min.y, fit_max.x, fit_max.y);
             if (IsItemHovered())
-                SetTooltip("Show every camera and the full curves; resets zoom and pan.");
+                rail_kit::ShowTooltip("Show every camera and the full curves; resets zoom and pan.");
             SameLine();
             BeginDisabled(!matching || !curve_before_);
             if (Button("Update original###Replace Before")) {
@@ -1066,7 +1066,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             }
             EndDisabled();
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                SetTooltip("Use the current published curves as the read-only original snapshot.");
+                rail_kit::ShowTooltip("Use the current published curves as the read-only original snapshot.");
         }
     }
 
@@ -1186,7 +1186,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         tangent_mode_rect_ = ImVec4(mode_low.x, mode_low.y, mode_high.x, mode_high.y);
         EndDisabled();
         if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            SetTooltip(
+            rail_kit::ShowTooltip(
                 "XYZ arrival/departure slopes in Smooth mode.\nAuto calculates; Flat stops; Linked shares a slope; Broken edits each side.");
         for (unsigned side = 0; side < 2; ++side) {
             SameLine();
@@ -2618,7 +2618,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         else
             TextDisabled("%s", display_reason);
         if (compact_header && IsItemHovered())
-            SetTooltip("%s", reason);
+            rail_kit::ShowTooltip(reason);
         const float footer_y = GetWindowContentRegionMax().y - row_gap - transport_height;
         SetCursorPosY(std::max(GetCursorPosY(), footer_y));
         Separator();
@@ -2712,7 +2712,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             EndCombo();
         }
         if (!show_speed_label && IsItemHovered())
-            SetTooltip("Playback speed");
+            rail_kit::ShowTooltip("Playback speed");
         SameLine();
         const auto now_ms = GetTickCount64();
         if (state.pause_after_capture == pause_capture_pending_value_ ||

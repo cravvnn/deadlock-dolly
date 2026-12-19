@@ -1322,7 +1322,46 @@ inline void publish_roster(unsigned char* mapping, HMODULE client,
                     entry.model_path[sizeof(entry.model_path) - 1] = 0;
                     entry.model = token;
                 }
+                if (entry.model_path[0]) {
+                    std::uint32_t controller_handle = 0;
+                    if (read_value(player.instance + dolly::reviewed::FollowTarget::PAWN_CONTROLLER,
+                                   controller_handle) &&
+                        controller_handle && controller_handle != 0xffffffffu) {
+                        const std::uint32_t controller_index = controller_handle & 0x7fffu;
+                        if (controller_index > 0 && controller_index <= 64)
+                            dolly::editor_record_player_hero(controller_index, entry.model_path);
+                    }
+                }
                 roster.players[roster.count++] = entry;
+            }
+            // Worker-thread batch decode of any newly seen hero portraits in one
+            // VPK directory pass so the Replay player picker shows icons immediately.
+            try {
+                std::vector<std::string> missing;
+                for (std::uint32_t i = 0; i < roster.count; ++i) {
+                    const char* model = roster.players[i].model_path;
+                    if (model[0] && !dolly::editor_has_hero_portrait(model))
+                        missing.emplace_back(model);
+                }
+                if (!missing.empty()) {
+                    const auto exe = std::filesystem::path(module_path(nullptr));
+                    const auto vpk =
+                        exe.parent_path().parent_path().parent_path() / "citadel/pak01_dir.vpk";
+                    auto decoded = dolly::load_hero_portraits(vpk, missing);
+                    for (const auto& model : missing) {
+                        const auto key = dolly::hero_portrait_key(model.c_str());
+                        std::shared_ptr<const dolly::HeroPortrait> found;
+                        for (auto& item : decoded) {
+                            if (item.first == key && !item.second.bgra.empty()) {
+                                found = std::make_shared<const dolly::HeroPortrait>(
+                                    std::move(item.second));
+                                break;
+                            }
+                        }
+                        dolly::editor_store_hero_portrait(model.c_str(), std::move(found));
+                    }
+                }
+            } catch (...) {
             }
         }
     }

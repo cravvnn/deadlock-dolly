@@ -467,6 +467,11 @@ class FastReplay:
         with self._player_lock:
             return self._player_paused
 
+    @property
+    def scrub_resumed(self) -> bool:
+        with self._scrub_lock:
+            return bool(self._scrub_resumed)
+
     def pause_player(self) -> None:
         """The real ``demo_pause``: stop the game's clock, particles and cloth."""
         with self._player_lock:
@@ -543,6 +548,32 @@ class FastReplay:
                 remaining -= chunk
             self.resume_player()
             return reply
+
+    def set_observed_player_paused(self, paused: bool) -> None:
+        """Align cached ``_player_paused`` with the engine's live ``CDemoPlayer::IsPaused()``."""
+        with self._player_lock:
+            self._player_paused = bool(paused)
+
+    def sync_external_pause(self, paused: bool) -> dict | None:
+        """Adopt a pause/resume that Deadlock's console already applied to engine2.
+
+        Updates ``_player_paused`` without re-sending ``demo_pause`` / ``demo_resume``
+        to the console and switches ``DollyReplayServer`` to match so the stream ring
+        never stalls after a console ``demo_resume``.
+        """
+        paused = bool(paused)
+        with self._player_lock:
+            with self._scrub_lock:
+                self._scrub_resumed = False
+                self._scrub_lock.notify_all()
+            self._player_paused = paused
+            if paused:
+                if self.paused:
+                    return None
+                return self._call("pause")
+            if not self.paused:
+                return None
+            return self._call("play", self.rate)
 
     def step(self, count=1, *, wait=True, timeout=SEEK_TIMEOUT) -> int:
         """Play ``count`` ticks forward while paused; a backward step is a seek.

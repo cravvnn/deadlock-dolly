@@ -19,7 +19,9 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <unordered_map>
 #include "MinHook.h"
 #include "dolly_editor.hpp"
 #include "dolly_sandbox_catalog.hpp"
@@ -145,6 +147,11 @@ std::atomic<std::uint64_t> gCinematicRequest{0}, gCinematicCanceled{0};
 std::shared_ptr<const EditorAttachConfig> gAttachConfig;
 std::shared_ptr<const EditorRoster> gRoster;
 std::shared_ptr<const EditorBones> gBones;
+std::atomic<bool> gEnginePausedKnown{false}, gEnginePaused{false};
+std::mutex gPlayerHeroMutex;
+std::unordered_map<std::uint32_t, std::string> gPlayerHeroModels;
+std::unordered_map<std::string, std::shared_ptr<const HeroPortrait>> gHeroPortraits;
+std::uint32_t gReplayEventsTotalTicks = 0;
 std::atomic<double> gSpeed{400};
 std::atomic<double> gLiteFramingFactor{1.0};
 // Live Dolly Zoom (Vertigo, B-04): pending wheel-free factor (legacy API) and
@@ -447,6 +454,15 @@ bool reserved_input_configured(unsigned vk) noexcept {
             c->bindings[i].vk == vk && c->bindings[i].modifiers == modifiers())
             return true;
     }
+    // In Replay Game UI (F9 Heroes UI, never Stage Play Hero), swallow Dolly's
+    // replay transport bindings (PlayPause, SeekBack, SeekForward) so pressing
+    // P / , / . controls the Fast Replay stream instead of game spectator binds.
+    if (owner == EditorOwner::GameUI && !gGameMenu.load() && !editor_snapshot().stage) {
+        for (unsigned i : {2u, 7u, 8u}) {
+            if (c->bindings[i].vk == vk && c->bindings[i].modifiers == modifiers())
+                return true;
+        }
+    }
     return false;
 }
 bool reserved_input(unsigned vk) noexcept {
@@ -615,6 +631,13 @@ constexpr bool in_game_shortcut(unsigned action) noexcept {
     return action == unsigned(EditorAction::Panel) || action == unsigned(EditorAction::GameUI) ||
            action == unsigned(EditorAction::Flight);
 }
+// Replay transport shortcuts allowed in F9 Replay Game UI (never Stage Play Hero):
+// PlayPause (P), SeekBack (,) and SeekForward (.).
+constexpr bool game_ui_replay_shortcut(unsigned action) noexcept {
+    return action == unsigned(EditorAction::PlayPause) ||
+           action == unsigned(EditorAction::SeekBack) ||
+           action == unsigned(EditorAction::SeekForward);
+}
 void dispatch_key_press(unsigned vk) noexcept {
     // Raw-input and window-message callers check foreground ownership before
     // recording a key. Shortcuts run only on that key's fresh down edge, never
@@ -758,11 +781,12 @@ void dispatch_key_press(unsigned vk) noexcept {
         if (owner == EditorOwner::Panel && (gTextInput.load() || sandbox_busy) &&
             (!in_game_shortcut(i) || !function_key(vk)))
             continue;
-        // Game UI passes ordinary controls (Escape included) through; only the
-        // configured Panel, Game UI and Flight bindings are editor shortcuts
-        // in that mode. Flight only queues a request: input stays with the
-        // game until the controller has armed the camera and set the owner.
-        if (owner == EditorOwner::GameUI && !in_game_shortcut(i))
+        // Game UI passes ordinary controls (Escape included) through; Panel,
+        // Game UI and Flight shortcuts always stay live, and in Replay mode
+        // (never Stage Play Hero) PlayPause / SeekBack / SeekForward stay live
+        // so the user can pause, resume and seek directly inside F9 Heroes UI.
+        if (owner == EditorOwner::GameUI && !in_game_shortcut(i) &&
+            !(game_ui_replay_shortcut(i) && !editor_snapshot().stage))
             continue;
         // Before the first camera exists the editor is enabled in Disabled
         // owner mode: the same three shortcuts work so the replay can be
@@ -1696,6 +1720,82 @@ bool editor_roster_snapshot(EditorRoster& out) noexcept {
         return false;
     out = *roster;
     return true;
+}
+void editor_record_player_hero(std::uint32_t controller_index, const char* model_path) noexcept {
+    if (!controller_index || controller_index > 64 || !model_path || !*model_path)
+        return;
+    try {
+        std::lock_guard<std::mutex> lock(gPlayerHeroMutex);
+        auto& slot = gPlayerHeroModels[controller_index];
+        if (slot != model_path)
+            slot = model_path;
+    } catch (...) {
+    }
+}
+void editor_clear_player_heroes() noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(gPlayerHeroMutex);
+        gPlayerHeroModels.clear();
+    } catch (...) {
+    }
+}
+bool editor_player_hero_model(std::uint32_t controller_index, char* out,
+                              std::size_t capacity) noexcept {
+    if (!out || !capacity)
+        return false;
+    out[0] = '\0';
+    if (!controller_index || controller_index > 64)
+        return false;
+    try {
+        std::lock_guard<std::mutex> lock(gPlayerHeroMutex);
+        const auto it = gPlayerHeroModels.find(controller_index);
+        if (it == gPlayerHeroModels.end() || it->second.empty())
+            return false;
+        std::snprintf(out, capacity, "%s", it->second.c_str());
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+bool editor_has_hero_portrait(const char* model_path) noexcept {
+    const auto key = hero_portrait_key(model_path);
+    if (key.empty())
+        return true;
+    try {
+        std::lock_guard<std::mutex> lock(gPlayerHeroMutex);
+        return gHeroPortraits.find(key) != gHeroPortraits.end();
+    } catch (...) {
+        return true;
+    }
+}
+void editor_store_hero_portrait(const char* model_path,
+                                std::shared_ptr<const HeroPortrait> portrait) noexcept {
+    const auto key = hero_portrait_key(model_path);
+    if (key.empty())
+        return;
+    try {
+        std::lock_guard<std::mutex> lock(gPlayerHeroMutex);
+        if (gHeroPortraits.size() >= 64 && gHeroPortraits.find(key) == gHeroPortraits.end())
+            return;
+        gHeroPortraits[key] = std::move(portrait);
+    } catch (...) {
+    }
+}
+std::shared_ptr<const HeroPortrait> editor_hero_portrait(const char* model_path) noexcept {
+    const auto key = hero_portrait_key(model_path);
+    if (key.empty())
+        return {};
+    try {
+        std::lock_guard<std::mutex> lock(gPlayerHeroMutex);
+        const auto it = gHeroPortraits.find(key);
+        return it == gHeroPortraits.end() ? std::shared_ptr<const HeroPortrait>{} : it->second;
+    } catch (...) {
+        return {};
+    }
+}
+void editor_set_engine_paused(bool known, bool paused) noexcept {
+    gEnginePaused.store(paused, std::memory_order_release);
+    gEnginePausedKnown.store(known, std::memory_order_release);
 }
 bool editor_bones_snapshot(EditorBones& out) noexcept {
     auto bones = std::atomic_load(&gBones);
@@ -3270,6 +3370,12 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                          [](const EditorLiteReplayInfo& info) { return valid_lite_replay_info(info); });
         accept_seqlocked(memory + kReplayEventsOffset, gReplayEvents,
                          [](const EditorReplayEvents& events) { return valid_replay_events(events); });
+        if (auto ev = std::atomic_load(&gReplayEvents)) {
+            if (ev->status == 2 && ev->total_ticks != gReplayEventsTotalTicks) {
+                gReplayEventsTotalTicks = ev->total_ticks;
+                editor_clear_player_heroes();
+            }
+        }
         accept_seqlocked(memory + kEditorCinematicOffset, gCinematicStatus,
                          [](const EditorCinematicStatus& status) {
                              return std::memcmp(status.magic, "DLYCIN01", 8) == 0 &&
@@ -4122,6 +4228,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         }
     std::atomic_store(&gLiteReplay, std::shared_ptr<const EditorLiteReplayInfo>{});
     std::atomic_store(&gReplayEvents, std::shared_ptr<const EditorReplayEvents>{});
+    gReplayEventsTotalTicks = 0;
+    editor_clear_player_heroes();
+    editor_set_engine_paused(false, false);
     std::atomic_store(&gCinematicStatus, std::shared_ptr<const EditorCinematicStatus>{});
     std::atomic_store(&gDebugViewConfig, std::shared_ptr<const EditorDebugViewConfig>{});
     std::atomic_store(&gSceneKeysConfig, std::shared_ptr<const EditorSceneKeysConfig>{});
@@ -4241,7 +4350,10 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     status.tick = state.tick;
     status.frame_count = gFrame.load();
     status.dropped_events = gDropped.load();
-    status.reserved = static_cast<std::uint32_t>(visualization_runtime_state());
+    status.reserved =
+        (static_cast<std::uint32_t>(visualization_runtime_state()) & kEditorReservedVisMask) |
+        (gEnginePausedKnown.load(std::memory_order_acquire) ? kEditorReservedEnginePausedKnown : 0u) |
+        (gEnginePaused.load(std::memory_order_acquire) ? kEditorReservedEnginePaused : 0u);
     std::memcpy(status.message, state.message, sizeof(status.message));
     if (state.enabled && !state.input_available)
         std::snprintf(

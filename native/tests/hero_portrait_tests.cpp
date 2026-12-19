@@ -94,6 +94,14 @@ int main(int argc, char** argv) {
             dolly::load_hero_portrait(root / "pak01_dir.vpk", "models/heroes/abrams/abrams.vmdl");
         require(image.bgra.size() == 16 && image.bgra[0] == 68,
                 "Alias and archive/preload assembly");
+        require(dolly::hero_portrait_key("models/heroes_staging/Atlas/ATLAS.vmdl") == "atlas",
+                "Hero portrait key normalizes path, extension and case");
+        const auto batch = dolly::load_hero_portraits(
+            root / "pak01_dir.vpk",
+            {"models/heroes/atlas/atlas.vmdl", "models/heroes/abrams/abrams.vmdl", "unknown.vmdl"});
+        require(batch.size() == 2 && batch[0].second.bgra.size() == 16 &&
+                    batch[1].second.bgra.size() == 16,
+                "Batch portrait loader resolves aliases in one VPK pass");
         require(dolly::load_hero_portrait(root / "pak01_dir.vpk", "unknown.vmdl").bgra.empty(),
                 "Missing hero never receives another hero's portrait");
         // Read fresh on a new picker: artwork updates cannot leave a process-lifetime stale cache.

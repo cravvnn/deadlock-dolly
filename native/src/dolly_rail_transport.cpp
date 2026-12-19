@@ -1,3 +1,4 @@
+#include "dolly_attach.hpp"
 #include "dolly_cinema.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_design.hpp"
@@ -2523,9 +2524,46 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 bx += 74.f;
             }
 
-            // 2. Joined Player dropdown stepper [Hero v | < >]
+            // 2. Joined Player dropdown stepper [20x20 HeroIcon PlayerName v | < >]
             if (!stage && part_visible(d.bar_hidden_mask, kPartPlayer)) {
-                const float pw_name = 138.f;
+                auto paint_hero_avatar = [&](ImDrawList* draw, ImVec2 a0, ImVec2 a1,
+                                             const char* model_path, const char* fallback_label) {
+                    const float rr = 4.f * s;
+                    const ImTextureID tex = k::HeroPortraitTexture(model_path);
+                    if (tex) {
+                        draw->AddImageRounded(tex, a0, a1, ImVec2(0.f, 0.f), ImVec2(1.f, 1.f),
+                                              IM_COL32(255, 255, 255, 255), rr);
+                        draw->AddRect(ImVec2(a0.x + 0.5f * s, a0.y + 0.5f * s),
+                                      ImVec2(a1.x - 0.5f * s, a1.y - 0.5f * s),
+                                      IM_COL32(255, 255, 255, 24), std::max(0.f, rr - 0.5f * s), 0,
+                                      s);
+                        return;
+                    }
+                    draw->AddRectFilled(a0, a1, IM_COL32(34, 34, 40, 255), rr);
+                    draw->AddRect(ImVec2(a0.x + 0.5f * s, a0.y + 0.5f * s),
+                                  ImVec2(a1.x - 0.5f * s, a1.y - 0.5f * s),
+                                  t::U32(t::border_default), std::max(0.f, rr - 0.5f * s), 0, s);
+                    char initial[2]{'?', '\0'};
+                    if (fallback_label) {
+                        for (const unsigned char* p =
+                                 reinterpret_cast<const unsigned char*>(fallback_label);
+                             *p; ++p) {
+                            if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+                                (*p >= '0' && *p <= '9')) {
+                                initial[0] =
+                                    (*p >= 'a' && *p <= 'z') ? char(*p - 'a' + 'A') : char(*p);
+                                break;
+                            }
+                        }
+                    }
+                    const float iw = k::TextWidth(initial, k::Role::Small) * s;
+                    k::PaintText(draw, k::Role::Small, initial,
+                                 ImVec2((a0.x + a1.x - iw) * 0.5f,
+                                        (a0.y + a1.y - 14.f * s) * 0.5f),
+                                 14.f, t::U32(t::text_muted));
+                };
+
+                const float pw_name = 152.f;
                 const float pw_tot = pw_name + 1.f + 60.f;
                 const ImVec2 p0 = screen(bx, kBottomY);
                 const ImVec2 p1 = screen(bx + pw_tot, kBottomY + 34.f);
@@ -2534,46 +2572,214 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 dl->AddRect(p0, p1, t::U32(t::border_default), 4.f * s, 0, s);
                 const char* pname =
                     player >= 0 ? replay_player_name(events, replay_player_filter_) : "Players";
+                char sel_model[128]{};
+                if (player >= 0)
+                    editor_player_hero_model(unsigned(replay_player_filter_), sel_model,
+                                             sizeof(sel_model));
+                const char* sel_hero = sel_model[0] ? attach_hero_name(sel_model) : nullptr;
                 ImGui::SetCursorScreenPos(p0);
                 const bool pdrop_clk =
                     ImGui::InvisibleButton("##kara-player-drop", ImVec2(pw_name * s, 34.f * s));
                 const bool pdrop_hov = ImGui::IsItemHovered();
-                if (pdrop_hov && !players.empty())
+                const bool pmenu_open = ImGui::IsPopupOpen("##kara-player-menu");
+                if ((pdrop_hov || pmenu_open) && !players.empty())
                     dl->AddRectFilled(ImVec2(p0.x + s, p0.y + s),
                                       ImVec2(p0.x + pw_name * s, p1.y - s),
                                       t::U32(t::bg_field_soft), 3.f * s);
-                // Small hero avatar circle + truncated name + down chevron
-                dl->AddCircleFilled(screen(bx + 15.f, kBottomY + 17.f), 7.f * s,
-                                    IM_COL32(41, 41, 45, 255), 16);
+                // Kara picture picker rule: 8 px left inset, 20x20 rounded hero head, 8 px gap.
+                paint_hero_avatar(dl, screen(bx + 8.f, kBottomY + 7.f),
+                                  screen(bx + 28.f, kBottomY + 27.f), sel_model,
+                                  sel_hero ? sel_hero : pname);
                 char pfit[64]{};
-                fit_text_ellipsis(pname, pw_name - 48.f, k::Role::BodyMedium, pfit, sizeof(pfit));
-                k::PaintText(dl, k::Role::BodyMedium, pfit, screen(bx + 28.f, kBottomY + 9.5f), 15.f,
+                fit_text_ellipsis(pname, pw_name - 56.f, k::Role::BodyMedium, pfit, sizeof(pfit));
+                k::PaintText(dl, k::Role::BodyMedium, pfit, screen(bx + 36.f, kBottomY + 9.5f), 15.f,
                              t::U32(players.empty() ? t::text_dim : t::text_primary));
                 const ImVec2 ch[3]{screen(bx + pw_name - 15.f, kBottomY + 15.f),
                                    screen(bx + pw_name - 11.5f, kBottomY + 19.f),
                                    screen(bx + pw_name - 8.f, kBottomY + 15.f)};
                 dl->AddPolyline(ch, 3, t::U32(t::text_muted), ImDrawFlags_None, 1.3f * s);
+                if (pdrop_hov && !pmenu_open && !players.empty()) {
+                    char ptip[160]{};
+                    if (sel_hero && *sel_hero)
+                        std::snprintf(ptip, sizeof(ptip), "%s \xC2\xB7 %s\nClick to switch player.",
+                                      pname, sel_hero);
+                    else
+                        std::snprintf(ptip, sizeof(ptip), "%s\nClick to switch player.", pname);
+                    k::ShowTooltip(ptip);
+                }
                 if (pdrop_clk && !players.empty())
                     ImGui::OpenPopup("##kara-player-menu");
-                if (ImGui::BeginPopup("##kara-player-menu")) {
+
+                // Kara .dk-menu dropdown: bg_surface, 1 px border_default, radius 6, shadow,
+                // 30 px rows with 20x20 hero head icons, PlayerName · HeroName, and K/D.
+                if (ImGui::IsPopupOpen("##kara-player-menu")) {
+                    struct PlayerRowInfo {
+                        int pid = 0;
+                        const char* name = "";
+                        const char* hero = nullptr;
+                        char model[128]{};
+                        char kd[24]{};
+                        float name_w = 0.f;
+                        float hero_w = 0.f;
+                        float kd_w = 0.f;
+                    };
+                    std::vector<PlayerRowInfo> rows;
+                    rows.reserve(players.size());
+                    const k::ListLook& L = k::DropdownListLook();
+                    const float pad_d = L.pad;
+                    const float row_h_d = L.rowH;
+                    float max_row_w = 248.f;
                     for (std::size_t pi = 0; pi < players.size(); ++pi) {
-                        const int pid = players[pi];
+                        PlayerRowInfo row{};
+                        row.pid = players[pi];
+                        row.name = replay_player_name(events, row.pid);
+                        if (editor_player_hero_model(unsigned(row.pid), row.model,
+                                                     sizeof(row.model)))
+                            row.hero = attach_hero_name(row.model);
                         unsigned pk = 0, pd = 0;
                         for (unsigned ei = 0; ei < events.count; ++ei) {
-                            auto ek = replay_event_kind(events.kills[ei], pid);
+                            const auto ek = replay_event_kind(events.kills[ei], row.pid);
                             pk += ek == ReplayEventKind::Kill;
                             pd += ek == ReplayEventKind::Death;
                         }
-                        char item[128];
-                        std::snprintf(item, sizeof(item), "%s  (%uK / %uD)",
-                                      replay_player_name(events, pid), pk, pd);
-                        if (ImGui::MenuItem(item, nullptr, pid == replay_player_filter_)) {
-                            replay_player_filter_ = pid;
-                            if (state.ready && !state.busy && !state.playing && !state.attach_preview)
-                                d.send(EditorAction::FocusReplayPlayer, pid);
+                        std::snprintf(row.kd, sizeof(row.kd), "%uK / %uD", pk, pd);
+                        row.name_w = std::ceil(k::TextWidth(row.name, k::Role::BodyMedium));
+                        if (row.hero && *row.hero) {
+                            char sep_hero[80]{};
+                            std::snprintf(sep_hero, sizeof(sep_hero), " \xC2\xB7 %s", row.hero);
+                            row.hero_w = std::ceil(k::TextWidth(sep_hero, k::Role::Small));
                         }
+                        row.kd_w = std::ceil(k::TextWidth(row.kd, k::Role::Small));
+                        const float wanted_w = 8.f + 20.f + 8.f + std::min(row.name_w, 190.f) +
+                                               row.hero_w + 18.f + row.kd_w + 22.f;
+                        max_row_w = std::max(max_row_w, wanted_w);
+                        rows.push_back(row);
                     }
-                    ImGui::EndPopup();
+                    const float pop_w_d = std::clamp(max_row_w + pad_d * 2.f, 260.f, 416.f);
+                    const float content_h_d = float(rows.size()) * row_h_d + pad_d * 2.f;
+                    const float pop_w = std::round(pop_w_d * s);
+                    const float max_pop_h =
+                        std::max(120.f * s, std::min(420.f * s, io.DisplaySize.y - 24.f * s));
+                    const bool scrollable = content_h_d * s > max_pop_h + 1.f;
+                    const float pop_h = std::round(std::min(content_h_d * s, max_pop_h));
+                    ImVec2 pop_pos(std::round(p0.x), std::round(p0.y - 5.f * s - pop_h));
+                    if (pop_pos.y < 8.f * s)
+                        pop_pos.y = std::round(p1.y + 5.f * s);
+                    pop_pos.x = std::clamp(pop_pos.x, 8.f * s,
+                                           std::max(8.f * s, io.DisplaySize.x - pop_w - 8.f * s));
+                    pop_pos.y = std::clamp(pop_pos.y, 8.f * s,
+                                           std::max(8.f * s, io.DisplaySize.y - pop_h - 8.f * s));
+                    ImGui::SetNextWindowPos(pop_pos, ImGuiCond_Always);
+                    ImGui::SetNextWindowSize(ImVec2(pop_w, pop_h), ImGuiCond_Always);
+                    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.f, 0.f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.f);
+                    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+                    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.f, 0.f, 0.f, 0.f));
+                    const ImGuiWindowFlags pop_flags =
+                        ImGuiWindowFlags_NoBackground |
+                        (scrollable ? ImGuiWindowFlags_None
+                                    : (ImGuiWindowFlags_NoScrollbar |
+                                       ImGuiWindowFlags_NoScrollWithMouse));
+                    if (ImGui::BeginPopup("##kara-player-menu", pop_flags)) {
+                        ImDrawList* pdl = ImGui::GetWindowDrawList();
+                        const ImVec2 win_p = ImGui::GetWindowPos();
+                        const ImVec2 win_sz = ImGui::GetWindowSize();
+                        const ImRect frame_box(win_p,
+                                               ImVec2(win_p.x + win_sz.x, win_p.y + win_sz.y));
+                        k::DropShadow(pdl, frame_box, L.radius,
+                                      L.shadow.w > 0.f ? L.shadow : ImVec4(0.f, 0.f, 0.f, 0.50f),
+                                      L.shadowBlur > 0.f ? L.shadowBlur : 20.f,
+                                      L.shadowY > 0.f ? L.shadowY : 6.f);
+                        pdl->AddRectFilled(frame_box.Min, frame_box.Max, t::U32(L.bg),
+                                           L.radius * s);
+                        const float bt = std::max(1.f, std::round(s));
+                        pdl->AddRect(ImVec2(frame_box.Min.x + bt * 0.5f,
+                                            frame_box.Min.y + bt * 0.5f),
+                                     ImVec2(frame_box.Max.x - bt * 0.5f,
+                                            frame_box.Max.y - bt * 0.5f),
+                                     t::U32(L.border), std::max(0.f, L.radius * s - bt * 0.5f), 0,
+                                     bt);
+                        const float pad_px = pad_d * s;
+                        const float row_h_px = row_h_d * s;
+                        const float inner_w = win_sz.x - pad_px * 2.f - (scrollable ? 10.f * s : 0.f);
+                        const ImVec2 list_origin = ImGui::GetCursorScreenPos();
+                        for (std::size_t ri = 0; ri < rows.size(); ++ri) {
+                            const auto& row = rows[ri];
+                            const ImVec2 r0(list_origin.x + pad_px,
+                                            list_origin.y + pad_px + row_h_px * float(ri));
+                            const ImVec2 r1(r0.x + inner_w, r0.y + row_h_px);
+                            ImGui::SetCursorScreenPos(r0);
+                            ImGui::PushID(int(ri));
+                            const bool clicked =
+                                ImGui::InvisibleButton("##pl-row", ImVec2(inner_w, row_h_px));
+                            const bool hovered = ImGui::IsItemHovered();
+                            ImGui::PopID();
+                            const bool selected = row.pid == replay_player_filter_;
+                            if (hovered || selected) {
+                                pdl->AddRectFilled(
+                                    r0, r1, t::U32(hovered ? L.rowHover : L.rowSelected),
+                                    L.rowRadius * s);
+                            }
+                            const ImVec2 av0(r0.x + 8.f * s, r0.y + (row_h_px - 20.f * s) * 0.5f);
+                            const ImVec2 av1(av0.x + 20.f * s, av0.y + 20.f * s);
+                            paint_hero_avatar(pdl, av0, av1, row.model,
+                                              row.hero ? row.hero : row.name);
+                            const float right_zone_d = row.kd_w + 26.f;
+                            const float left_budget_d =
+                                std::max(40.f, inner_w / s - 36.f - right_zone_d - 10.f);
+                            const float hero_budget_d =
+                                (row.hero && *row.hero) ? std::min(row.hero_w, left_budget_d * 0.45f)
+                                                        : 0.f;
+                            const float name_budget_d =
+                                std::max(36.f, left_budget_d - hero_budget_d);
+                            char fit_name[72]{};
+                            fit_text_ellipsis(row.name, name_budget_d, k::Role::BodyMedium,
+                                              fit_name, sizeof(fit_name));
+                            const float text_x = r0.x + 36.f * s;
+                            k::PaintText(pdl, k::Role::BodyMedium, fit_name,
+                                         ImVec2(text_x, r0.y + (row_h_px - 18.f * s) * 0.5f), 18.f,
+                                         t::U32(hovered || selected ? t::text_primary
+                                                                    : ImVec4(0.90f, 0.90f, 0.92f, 1.f)));
+                            if (row.hero && *row.hero && hero_budget_d > 14.f) {
+                                char sep_hero[80]{};
+                                std::snprintf(sep_hero, sizeof(sep_hero), " \xC2\xB7 %s", row.hero);
+                                char fit_hero[80]{};
+                                fit_text_ellipsis(sep_hero, hero_budget_d, k::Role::Small, fit_hero,
+                                                  sizeof(fit_hero));
+                                const float actual_name_w =
+                                    k::TextWidth(fit_name, k::Role::BodyMedium) * s;
+                                k::PaintText(pdl, k::Role::Small, fit_hero,
+                                             ImVec2(text_x + actual_name_w,
+                                                    r0.y + (row_h_px - 14.f * s) * 0.5f + 0.5f * s),
+                                             14.f, t::U32(t::text_muted));
+                            }
+                            const float kd_x = r1.x - (row.kd_w + 24.f) * s;
+                            k::PaintText(pdl, k::Role::Small, row.kd,
+                                         ImVec2(kd_x, r0.y + (row_h_px - 14.f * s) * 0.5f + 0.5f * s),
+                                         14.f, t::U32(t::text_dim));
+                            if (selected) {
+                                const float cx = r1.x - 12.f * s;
+                                const float cy = (r0.y + r1.y) * 0.5f;
+                                const ImVec2 chk[3]{ImVec2(cx - 4.f * s, cy),
+                                                    ImVec2(cx - 1.2f * s, cy + 3.f * s),
+                                                    ImVec2(cx + 4.2f * s, cy - 3.2f * s)};
+                                pdl->AddPolyline(chk, 3, t::U32(t::text_primary), ImDrawFlags_None,
+                                                 1.5f * s);
+                            }
+                            if (clicked) {
+                                replay_player_filter_ = row.pid;
+                                if (state.ready && !state.busy && !state.playing &&
+                                    !state.attach_preview)
+                                    d.send(EditorAction::FocusReplayPlayer, row.pid);
+                                ImGui::CloseCurrentPopup();
+                            }
+                        }
+                        ImGui::SetCursorScreenPos(list_origin);
+                        ImGui::Dummy(ImVec2(win_sz.x, content_h_d * s));
+                        ImGui::EndPopup();
+                    }
+                    ImGui::PopStyleColor();
+                    ImGui::PopStyleVar(3);
                 }
                 dl->AddLine(screen(bx + pw_name, kBottomY + 4.f),
                             screen(bx + pw_name, kBottomY + 30.f), t::U32(t::border_default), s);

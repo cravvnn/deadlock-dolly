@@ -38,7 +38,9 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <unordered_map>
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_impl_dx11.h"
@@ -424,6 +426,7 @@ void reset_depth_lifecycle() noexcept {
     depth_live.clear_device();
 }
 void release_cut_thumbnails() noexcept;
+void release_hero_portraits() noexcept;
 void release_device() noexcept {
     rail_drawers_open.store(false);
     anim_dock_open.store(false, std::memory_order_release);
@@ -439,9 +442,11 @@ void release_device() noexcept {
     rail_background_attempted = false;
     release(rail_background_view);
     rail_kit::SetHelpCardArt(0, 0);
+    rail_kit::SetHeroPortraitProvider(nullptr);
     release(help_card_backdrop_view);
     release(help_card_emblem_view);
     release_cut_thumbnails();
+    release_hero_portraits();
     // Release every thumbnail SRV before the device goes away; a reset must not
     // leave a reference behind.
     sandbox_catalog::textures::release_device_resources();
@@ -562,6 +567,54 @@ void release_cut_thumbnails() noexcept {
     for (void* view : views)
         if (view)
             static_cast<ID3D11ShaderResourceView*>(view)->Release();
+}
+
+// Replay hero head portraits: upload worker-decoded BGRA pixels once per hero
+// stem on Present (zero disk I/O on the render thread), released on device reset.
+std::unordered_map<std::string, ID3D11ShaderResourceView*> hero_portrait_views;
+void release_hero_portraits() noexcept {
+    for (auto& kv : hero_portrait_views)
+        release(kv.second);
+    hero_portrait_views.clear();
+}
+ImTextureID lookup_hero_portrait(const char* model_path) noexcept {
+    if (!device || !model_path || !*model_path)
+        return 0;
+    try {
+        const auto key = hero_portrait_key(model_path);
+        if (key.empty())
+            return 0;
+        if (const auto it = hero_portrait_views.find(key); it != hero_portrait_views.end())
+            return reinterpret_cast<ImTextureID>(it->second);
+        if (hero_portrait_views.size() >= 64)
+            return 0;
+        const auto decoded = editor_hero_portrait(model_path);
+        if (!decoded || decoded->bgra.empty() || !decoded->width || !decoded->height)
+            return 0;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = decoded->width;
+        desc.Height = decoded->height;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init{};
+        init.pSysMem = decoded->bgra.data();
+        init.SysMemPitch = decoded->width * 4;
+        ID3D11Texture2D* tex = nullptr;
+        ID3D11ShaderResourceView* view = nullptr;
+        if (FAILED(device->CreateTexture2D(&desc, &init, &tex)))
+            return 0;
+        const HRESULT made = device->CreateShaderResourceView(tex, nullptr, &view);
+        tex->Release(); // SRV retains the texture reference
+        if (FAILED(made) || !view)
+            return 0;
+        hero_portrait_views.emplace(key, view);
+        return reinterpret_cast<ImTextureID>(view);
+    } catch (...) {
+        return 0;
+    }
 }
 
 float half_to_float(std::uint16_t h) noexcept {
@@ -1516,6 +1569,7 @@ void render_overlay(IDXGISwapChain* chain) {
                 help_card_emblem_view = load_help_card_emblem(device);
                 rail_kit::SetHelpCardArt(reinterpret_cast<ImTextureID>(help_card_backdrop_view),
                                          reinterpret_cast<ImTextureID>(help_card_emblem_view));
+                rail_kit::SetHeroPortraitProvider(lookup_hero_portrait);
             }
             // Created before the rail so the drawer, tabs and transport stay on
             // top of the viewport gizmos; the scene window still receives every

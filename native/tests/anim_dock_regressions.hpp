@@ -460,8 +460,8 @@ static void anim_dock_regressions(const char* output) {
         frame();
         require(panel.anim_trims_drawn() == 1, "Anim dock: the last strip's free edge is hidden");
         move(ImVec2(x_at(0.8), lane_y));
-        frame();
-        frame();
+        for (int f = 0; f < 24; ++f)
+            frame();
         bool named = false;
         for (auto* window : ctx->Windows)
             named |= window->Active && std::strstr(window->Name, "##Tooltip") != nullptr;

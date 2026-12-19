@@ -6666,14 +6666,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::VGap(15);
             scalar("Movement speed", s.speed, 1, 2500, "%.0f", EditorAction::SetSpeed, true,
                    f::Opts(f::Map::Log).Hard(1.0f, 10000.0f));
-            k::VGap(15);
-            const char* rates[]{"30", "60", "120"};
-            int rate = s.playback_rate == 30 ? 0 : s.playback_rate == 120 ? 2 : 1;
-            k::BeginRow(34, 10);
-            k::Label("Updates/s", 64);
-            if (k::Dropdown("##cam-updates", &rate, rates, 3, 79, s.playing))
-                d.send(EditorAction::SetPlaybackRate, rate == 0 ? 30 : rate == 1 ? 60 : 120);
-            k::EndRow();
         }
         if (sub < 0 && (locked || s.busy)) {
             k::VGap(14);

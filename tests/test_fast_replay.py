@@ -1358,5 +1358,117 @@ class RingName(unittest.TestCase):
         self.assertLessEqual(rs.STUB_NAME_OFFSET + rs.STUB_NAME_BYTES, rs.REPLAY_NAME_OFFSET)
 
 
+class F9ReplayAndConsoleSync(unittest.TestCase):
+    def test_editor_wire_unpacks_engine_paused_without_disturbing_visualization_state(self):
+        from dolly import editor_wire as ew
+        for reserved, want_vis, want_eng in (
+            (2, "ready", None),
+            (2 | 0x100, "ready", False),
+            (2 | 0x300, "ready", True),
+        ):
+            header = ew.HEADER.pack(
+                ew.STATUS_MAGIC, 2, ew.EDITOR_ABI, 3, 1 | 2 | 4 | 16 | 32 | 64,
+                0, 0, 0, 0, 320.0, *([0.0] * 7), b"", 0.0, 100, reserved, 10,
+            )
+            data = header + b"\0" * (ew.STATUS_BYTES - len(header))
+            status = ew.unpack_status(data)
+            self.assertEqual(status["visualization_state"], want_vis)
+            self.assertIs(status["engine_paused"], want_eng)
+
+    def test_watchdog_rate_defaults_to_120_hz(self):
+        from dolly import editor_view as ev, editor_wire as ew
+        controls = ev.EditorControls()
+        self.assertEqual(ev.playback_values(controls), (1.0, 120))
+        packed = ew.pack_config(2, 1, 0, {"enabled": True, "owner": "panel"})
+        unpacked = ew.CONFIG.unpack(packed)
+        # playback_rate sits right after playback_speed
+        self.assertIn(120, unpacked)
+
+    def test_toggle_replay_in_f9_keeps_game_hud_untouched(self):
+        ctrl = Controller()
+        ctrl._game_ui_visible = True
+        ctrl._native_manual = False
+        ctrl._demo = "match.dem"
+        fast = Mock()
+        fast.attached = True
+        fast.running = True
+        fast.paused = True
+        ctrl._fast = fast
+        bridge = Mock()
+        bridge.status.return_value = {"state": "stopped", "paused": True, "tick": 500, "frame_count": 5, "phase": 1.0}
+        bridge.editor_status.return_value = {"engine_paused": True, "game_ui": True}
+        ctrl._native_bridge = lambda: bridge
+        ctrl._require_demo = lambda **kw: {"demo": "match.dem", "tick": 500, "tick_rate": 64.0, "total_ticks": 10000}
+        ctrl._require_native_demo = lambda *a, **kw: None
+        ctrl._apply_replay_hud = Mock()
+        ctrl._restore_replay_hud = Mock()
+        ctrl._toggle_replay_time = Mock()
+        ctrl.status = lambda: {"ok": True}
+
+        ctrl.toggle_replay()
+        ctrl._toggle_replay_time.assert_called_once_with(True)
+        ctrl._apply_replay_hud.assert_not_called()
+        ctrl._restore_replay_hud.assert_not_called()
+        fast.set_observed_player_paused.assert_called_once_with(True)
+
+    def test_seek_relative_in_f9_keeps_game_ui_without_entering_flight(self):
+        ctrl = Controller()
+        ctrl._game_ui_visible = True
+        ctrl._native_active = False
+        ctrl._demo = "match.dem"
+        fast = Mock()
+        fast.attached = True
+        fast.running = True
+        fast.paused = False
+        fast.seek.return_value = 564
+        ctrl._fast = fast
+        ctrl._require_demo = lambda **kw: {"demo": "match.dem", "tick": 500, "tick_rate": 64.0, "total_ticks": 10000}
+        ctrl._fast_demo = lambda: {"demo": "match.dem", "tick": 564}
+        ctrl.enter_native_flight = Mock()
+        ctrl._refuse_replay_seek = lambda: None
+        ctrl.status = lambda: {"tick": 564}
+
+        ctrl.seek_relative(1.0)
+        fast.seek.assert_called_once_with(564)
+        ctrl.enter_native_flight.assert_not_called()
+        self.assertTrue(ctrl._game_ui_visible)
+
+    def test_sync_external_replay_pause_debounces_and_syncs_console_demo_resume(self):
+        ctrl = Controller()
+        ctrl._game_ui_visible = True
+        ctrl._stage_map = None
+        fast = Mock()
+        fast.attached = True
+        fast.running = True
+        fast.paused = True
+        fast.scrub_resumed = False
+        ctrl._fast = fast
+
+        now = [10.0]
+        ed = {"game_ui": True, "console_open": False, "engine_paused": False}
+        # First observation starts debounce without firing.
+        self.assertFalse(ctrl.sync_external_replay_pause(ed, debounce_seconds=0.15, clock=lambda: now[0]))
+        fast.sync_external_pause.assert_not_called()
+        # Still inside debounce window.
+        now[0] = 10.10
+        self.assertFalse(ctrl.sync_external_replay_pause(ed, debounce_seconds=0.15, clock=lambda: now[0]))
+        fast.sync_external_pause.assert_not_called()
+        # Past debounce window -> syncs DollyReplayServer to playing!
+        now[0] = 10.20
+        self.assertTrue(ctrl.sync_external_replay_pause(ed, debounce_seconds=0.15, clock=lambda: now[0]))
+        fast.sync_external_pause.assert_called_once_with(False)
+
+        # Outside GameUI/Console it does not touch stream state.
+        fast.sync_external_pause.reset_mock()
+        ctrl._game_ui_visible = False
+        ctrl._console_open = False
+        now[0] = 20.0
+        self.assertFalse(ctrl.sync_external_replay_pause(
+            {"game_ui": False, "console_open": False, "engine_paused": False},
+            debounce_seconds=0.0, clock=lambda: now[0],
+        ))
+        fast.sync_external_pause.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

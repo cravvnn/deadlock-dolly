@@ -144,6 +144,25 @@ static void rail_motion_regressions() {
                             "Tooltip: the drawn four-line bubble is clipped or off screen");
                 }
             }
+            // Kara hover delay suppresses single-frame flashes when sweeping across the bottom
+            // Anim timeline, while ShowTooltipImmediate still renders live drag readouts.
+            io.AddMousePosEvent(size.x * .5f, size.y - 24.f);
+            ImGui::NewFrame();
+            bool delayed_shown = true, imm_shown = false;
+            ImRect imm_rect{};
+            tip_scope([&] {
+                rk::Tooltips().atOffset = false;
+                rk::Tooltips().hoverDelay = 0.35f;
+                rk::ShowTooltip("Delayed Anim hover");
+                delayed_shown = rk::LastTooltip(nullptr);
+                rk::ShowTooltipImmediate("1.25 s \xC2\xB7 Tick 4200");
+                imm_shown = rk::LastTooltip(&imm_rect);
+                rk::Tooltips().hoverDelay = 0.0f;
+            });
+            ImGui::Render();
+            require(!delayed_shown, "Tooltip: hoverDelay failed to suppress frame-1 flash");
+            require(imm_shown && imm_rect.Max.y <= size.y - 24.f,
+                    "Tooltip: bottom-edge tooltip did not open cleanly above the cursor");
             io.AddMousePosEvent(-100, -100);
             frames(3);
         }

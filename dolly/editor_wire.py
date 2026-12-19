@@ -1398,7 +1398,7 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     tick = values.get("replay_tick", 0)
     if isinstance(tick, bool) or not isinstance(tick, int) or not -0x80000000 <= tick <= 0x7fffffff:
         raise ValueError("Invalid replay tick")
-    playback_rate = _uint(values.get("playback_rate", 60), "playback update rate")
+    playback_rate = _uint(values.get("playback_rate", 120), "playback update rate")
     if playback_rate not in (30, 60, 120):
         raise ValueError("Native editor playback update rate must be 30, 60, or 120")
     video_fps = _uint(values.get("video_fps", 60), "video fps")
@@ -1528,13 +1528,16 @@ def unpack_status(data, ack_event=0):
     serials = [e["sequence"] for e in events]
     if len(set(serials)) != len(serials) or (serials and serials != list(range(ack_event + 1, serials[-1] + 1))):
         raise ValueError("Native editor action queue lost synchronization; stop and reconnect the editor")
+    vis_code = reserved & 0xFF
+    engine_paused = bool(reserved & 0x200) if (reserved & 0x100) else None
     return {"ready": bool(flags & 16), "enabled": bool(flags & 1), "focused": bool(flags & 2),
             "paused": bool(flags & 4), "flight_active": bool(flags & 8), "overlay_available": bool(flags & 32),
             "input_available": bool(flags & 64), "stage": bool(flags & STAGE_STATUS_FLAG),
+            "engine_paused": engine_paused,
             "input_mode": OWNERS[owner],
             "console_open": owner == 4, "game_ui": owner == 3, "reshade_open": owner == 6,
             "selected_camera": selected, "camera_count": count, "last_event": latest, "dropped_events": dropped,
             "speed": speed, "applied_pose": pose, "message": message.split(b"\0", 1)[0].decode("utf-8", errors="replace"),
             "visualization_state": ({0: "disconnected", 1: "waiting", 2: "ready", 3: "disabled",
-                                     4: "invalid", 5: "updating", 6: "unavailable"}.get(reserved, "unknown")),
+                                     4: "invalid", 5: "updating", 6: "unavailable"}.get(vis_code, "unknown")),
             "phase": phase, "tick": tick, "frame_count": frames, "events": events}

@@ -2463,6 +2463,56 @@ void editor_input_checks() {
                     rebound.action == std::uint32_t(EditorAction::Flight),
                 "The configured Flight binding did not reach Dolly from the game UI");
         dolly::gAcknowledged = dolly::gLastEvent;
+
+        // In Replay F9 Game UI, PlayPause (P), SeekBack (,) and SeekForward (.) stay live and
+        // reserved; in Stage Play Hero (stage bit 28) they pass straight to the game.
+        shortcuts = std::make_shared<EditorConfig>(*shortcuts);
+        shortcuts->bindings[2] = {'P', 0};
+        shortcuts->bindings[7] = {VK_OEM_COMMA, 0};
+        shortcuts->bindings[8] = {VK_OEM_PERIOD, 0};
+        shortcuts->reserved &= ~(1u << 28);
+        std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(shortcuts));
+        editor_set_owner(EditorOwner::GameUI);
+        for (unsigned vk : {unsigned('P'), unsigned(VK_OEM_COMMA), unsigned(VK_OEM_PERIOD)}) {
+            dolly::gKeys[vk] = false;
+            dolly::gBlocked[vk] = false;
+        }
+        require(dolly::reserved_input_configured('P') &&
+                    dolly::reserved_input_configured(VK_OEM_COMMA) &&
+                    dolly::reserved_input_configured(VK_OEM_PERIOD),
+                "Replay F9 Game UI must reserve PlayPause and SeekBack/SeekForward");
+        const auto f9_before = event_count();
+        dolly::key_event('P', true);
+        dolly::key_event('P', false);
+        require(event_count() == f9_before + 1 &&
+                    dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount].action ==
+                        std::uint32_t(EditorAction::PlayPause) &&
+                    dolly::gOwner == EditorOwner::GameUI,
+                "P in Replay F9 Game UI must enqueue PlayPause without leaving GameUI");
+        dolly::key_event(VK_OEM_COMMA, true);
+        dolly::key_event(VK_OEM_COMMA, false);
+        require(event_count() == f9_before + 2 &&
+                    dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount].action ==
+                        std::uint32_t(EditorAction::SeekBack),
+                "SeekBack in Replay F9 Game UI must enqueue SeekBack");
+        auto stage_cfg = std::make_shared<EditorConfig>(*shortcuts);
+        stage_cfg->reserved |= (1u << 28);
+        std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(stage_cfg));
+        require(!dolly::reserved_input_configured('P') &&
+                    !dolly::reserved_input_configured(VK_OEM_COMMA),
+                "Stage Play Hero must never swallow replay transport keys");
+        const auto stage_before = event_count();
+        dolly::key_event('P', true);
+        dolly::key_event('P', false);
+        require(event_count() == stage_before,
+                "Stage Play Hero must never enqueue PlayPause");
+        // Raw CDemoPlayer pause bit rides in EditorStatus::reserved bits 8..9 without moving
+        // visualization_state in bits 0..7.
+        dolly::editor_set_engine_paused(true, false);
+        require(dolly::gEnginePausedKnown.load() && !dolly::gEnginePaused.load(),
+                "Engine paused state did not record live unpaused demo");
+        dolly::editor_set_engine_paused(false, false);
+        dolly::gAcknowledged = dolly::gLastEvent;
     }
 
     editor_set_owner(EditorOwner::Flight);
