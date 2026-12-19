@@ -52,9 +52,9 @@ LIGHT_TYPE_LABELS = tuple(LIGHT_LABELS[name] for name in LIGHT_TYPES)
 LIGHT_LABEL_TO_TYPE = {label: name for name, label in LIGHT_LABELS.items()}
 LIGHT_TYPE_INDEX = {name: index for index, name in enumerate(LIGHT_TYPES)}
 
-# Kara's desktop palette, pre-mixed for opaque PNG pixels.
-_PANEL_TOP = (21, 23, 27)
-_PANEL_BOTTOM = (15, 16, 18)
+# Match Kara's single clean Asset Browser tile fill (#17171A) edge-to-edge.
+_PANEL_TOP = (23, 23, 26)
+_PANEL_BOTTOM = (23, 23, 26)
 _EDGE = (41, 41, 45)
 _LIGHT_INK = (232, 200, 121)
 _CATEGORY_TINTS = {
@@ -74,7 +74,7 @@ _NUMBER = re.compile(rb"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 
 # Bump when the model renderer changes; ensure_model_thumbnail_version clears
 # the old model tiles (never thumbs/lights/*.png) before the first new render.
-THUMB_VERSION = "v4-characters-3d-1"
+THUMB_VERSION = "v5-flat-tile-1"
 THUMB_VERSION_NAME = ".thumb_version"
 THUMB_REFRESH_NAME = ".thumb_refresh"
 _VERSION_GUARD = threading.Lock()
@@ -887,16 +887,15 @@ def _render_light(light_type: str) -> bytes:
 
 
 def _finish(raster: _Raster) -> bytes:
-    """Downsample, apply the rounded-card alpha and encode a PNG."""
+    """Downsample and encode a flat-background RGBA PNG (UI rounds the card)."""
     size = THUMB_SIZE
     factor = SUPERSAMPLE
     width = raster.width
-    height = raster.height
     output = bytearray(size * size * 4)
+    samples = factor * factor
     for y in range(size):
         for x in range(size):
             total = [0, 0, 0]
-            alpha = 0.0
             for sy in range(factor):
                 for sx in range(factor):
                     px, py = x * factor + sx, y * factor + sy
@@ -904,17 +903,11 @@ def _finish(raster: _Raster) -> bytes:
                     total[0] += raster.pixels[offset]
                     total[1] += raster.pixels[offset + 1]
                     total[2] += raster.pixels[offset + 2]
-                    # Rounded rectangle coverage at this subsample.
-                    cx = min(max(px + 0.5, 10 * factor), size * factor - 10 * factor)
-                    cy = min(max(py + 0.5, 10 * factor), size * factor - 10 * factor)
-                    distance = math.hypot(px + 0.5 - cx, py + 0.5 - cy)
-                    alpha += _clamp(10 * factor - distance + 0.5, 0.0, 1.0)
-            samples = factor * factor
             offset = (y * size + x) * 4
             output[offset] = total[0] // samples
             output[offset + 1] = total[1] // samples
             output[offset + 2] = total[2] // samples
-            output[offset + 3] = int(round(alpha / samples * 255))
+            output[offset + 3] = 255
     return _png_bytes(size, size, output)
 
 

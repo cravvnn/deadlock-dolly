@@ -769,7 +769,7 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6.0f * s);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_surface);
     ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
-    if (ImGui::BeginPopup("##pip_source_menu")) {
+    if (rail_kit::BeginPopupMenu("##pip_source_menu")) {
         pip_.menu_open = true;
         const auto choose = [&](pip::PipSourceKind kind, std::uint32_t id) {
             if (pip_.kind != kind || pip_.source_id != id) {
@@ -841,7 +841,7 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         }
         if (ImGui::MenuItem("Refresh preview"))
             pip_.refresh_requested = true;
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);

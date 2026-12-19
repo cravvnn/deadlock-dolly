@@ -40,28 +40,49 @@ def validate_value(name, value):
     return float(value)
 
 
+MODE_HERO_CHASE = 2
+MODE_PLAYER_VIEW = 3
+
+
 @dataclass(frozen=True)
 class FollowSettings:
-    """Camera-space height, distance behind the pivot, and shoulder to the right."""
+    """Camera-space height, distance behind the pivot, and shoulder to the right.
+
+    Defaults to Deadlock's native PlayerView (mode 3) with the hero's stock
+    camera rig (``custom_offsets=False``), so the camera naturally follows the
+    character's movement, aim, and abilities without locking offsets. Setting
+    ``custom_offsets=True`` applies custom ``distance``/``shoulder``/``height``
+    overrides while keeping the chosen ``mode`` (``3`` PlayerView or ``2`` Hero
+    Chase).
+    """
     distance: float = 135
     shoulder: float = 34
     height: float = 0
+    mode: int = MODE_PLAYER_VIEW
+    custom_offsets: bool = False
 
     def values(self):
+        if isinstance(self.mode, bool) or self.mode not in (MODE_HERO_CHASE, MODE_PLAYER_VIEW):
+            raise ValueError("Game Follow mode must be PlayerView (3) or Hero Chase (2)")
+        if not isinstance(self.custom_offsets, bool):
+            raise ValueError("Game Follow custom_offsets must be a boolean")
         if isinstance(self.distance, bool) or not isinstance(self.distance, (int, float)) or self.distance < 0:
             raise ValueError("Game Follow distance must be nonnegative")
-        values = {
-            PREFIX + "x_offset": -self.distance,
-            PREFIX + "y_offset": -self.shoulder,
-            PREFIX + "z_offset": self.height,
-            FOLLOW_AIM: 1,
-            ENABLED: 1,
-        }
         # Validate UI inputs before negation can turn Boolean values into ints.
         for value in (self.shoulder, self.height):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError("Game Follow offsets must be numbers")
-        return {name: validate_value(name, value) for name, value in values.items()}
+        checked = {
+            PREFIX + "x_offset": -self.distance,
+            PREFIX + "y_offset": -self.shoulder,
+            PREFIX + "z_offset": self.height,
+            FOLLOW_AIM: 1,
+            ENABLED: 1 if self.custom_offsets else 0,
+        }
+        validated = {name: validate_value(name, value) for name, value in checked.items()}
+        if not self.custom_offsets:
+            return {ENABLED: 0.0}
+        return validated
 
 
 class FollowTransaction:
@@ -69,9 +90,12 @@ class FollowTransaction:
 
     read/write are caller-supplied typed, ownership-checked operations. Capability
     discovery belongs to the controller and must precede this transaction.
-    Standing and crouching share the current standing pivot while Follow owns
-    the rig. ADS offsets and wall settings stay as found. The aimed FOV starts
-    from the normal lens so the weapon's own zoom is applied once, not a second time.
+    In stock-rig mode (``custom_offsets=False``), overrides remain disabled so
+    each hero's native Deadlock rig and movement offsets drive the camera.
+    When custom offsets are enabled, standing and crouching share the current
+    standing pivot while Follow owns the rig, ADS offsets and wall settings stay
+    as found, and aimed FOV starts from the normal lens so weapon zoom is
+    applied once.
     """
     def __init__(self, read, write):
         self.read = read
@@ -91,6 +115,23 @@ class FollowTransaction:
         if not self.originals:
             # Finish all reads and validation before the first mutation.
             snapshot = {name: validate_value(name, self.read(name)) for name in NAMES}
+        if not settings.custom_offsets:
+            if not self.originals:
+                self.originals = snapshot
+            try:
+                self._write_verified(ENABLED, 0.0)
+                for name, orig in self.originals.items():
+                    if name != ENABLED:
+                        current = validate_value(name, self.read(name))
+                        if struct.pack('<f', current) != struct.pack('<f', orig):
+                            self._write_verified(name, orig)
+            except Exception as failure:
+                try:
+                    self.restore()
+                except Exception as restoration:
+                    raise RuntimeError("Game Follow failed; original settings still need restoration") from restoration
+                raise failure
+            return
         normal_fov = (validate_value(PREFIX + "fov", self.read(PREFIX + "fov"))
                       if self.originals else snapshot[PREFIX + "fov"])
         try:

@@ -656,7 +656,7 @@ void OverlayPanel::draw_replay_loop_marker_popup(const EditorSnapshot& state) {
     ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
     ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
-    if (ImGui::BeginPopup("##loop-marker-popup")) {
+    if (rail_kit::BeginPopupMenu("##loop-marker-popup")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         const auto ws = loop_ws_;
         const dw::Marker* marker = ws ? ws->marker_at(loop_popup_tick_) : nullptr;
@@ -724,7 +724,7 @@ void OverlayPanel::draw_replay_loop_marker_popup(const EditorSnapshot& state) {
                 ImGui::CloseCurrentPopup();
             }
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar(4);

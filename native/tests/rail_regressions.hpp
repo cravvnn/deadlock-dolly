@@ -4966,26 +4966,26 @@ static void rig_tab_regressions(const char* output) {
             open_popup();
             require(panel.clip_popup_open() && panel.rail_drawers_open(),
                     "Browse clips: the button did not open the popup");
-            // Kara clips-window.js: opens as fixed 3-column 900 x 580 with always-visible 3D preview.
+            // Clean 2-column 632 x 580 clip browser (no redundant 3D stick-figure preview box).
             const ImVec4 win = panel.clip_popup_widget_rect(0);
             const ImVec4 rig_drawer = panel.rail_drawer_rect(7);
             require(!empty(win) && win.x >= 0 && win.y >= 0 && win.z <= 1920 &&
                         win.w <= 1080,
                     "Browse clips: the popup is off screen");
-            require(panel.clip_popup_preview_open() &&
-                        std::abs((win.z - win.x) - std::round(900 * s)) <= 1.0f &&
+            require(!panel.clip_popup_preview_open() &&
+                        std::abs((win.z - win.x) - std::round(632 * s)) <= 1.0f &&
                         std::abs((win.w - win.y) - std::round(580 * s)) <= 1.0f &&
                         whole(win.x) && whole(win.y) && whole(win.z) &&
                         whole(win.w),
-                    "Browse clips: the popup does not open at 900 x 580 on whole pixels");
+                    "Browse clips: the popup does not open at 632 x 580 on whole pixels");
             require(win.x >= rig_drawer.z || win.z <= rig_drawer.x,
                     "Browse clips: the popup covers the Rig drawer");
             {
                 const ImVec4 list_rect = panel.clip_popup_widget_rect(3);
                 const ImVec4 deck = panel.clip_popup_widget_rect(42);
                 const ImVec4 canvas = panel.clip_popup_widget_rect(6);
-                require(!empty(canvas),
-                        "Browse clips: the 3D preview canvas is missing");
+                require(empty(canvas),
+                        "Browse clips: the removed 3D preview canvas is still drawn");
                 require(!empty(deck) && deck.y > list_rect.w && deck.x == list_rect.x &&
                             deck.z <= win.z && deck.w < win.w,
                         "Browse clips: the deck does not sit under the list");
@@ -5008,13 +5008,10 @@ static void rig_tab_regressions(const char* output) {
             require(observed_actions.empty(), "Browse clips: opening sent an editor action");
             // Panes sit inside the window, rows are 28 px whole pixels.
             const ImVec4 list_rect = panel.clip_popup_widget_rect(3);
-            const ImVec4 canvas = panel.clip_popup_widget_rect(6);
             const ImVec4 first_row = panel.clip_popup_widget_rect(4);
-            require(!empty(list_rect) && !empty(canvas) && list_rect.x > win.x &&
-                        canvas.z < win.z && canvas.x > list_rect.z && list_rect.w < win.w &&
-                        canvas.w < win.w && canvas.y < list_rect.y + 1.0f &&
-                        canvas.w > panel.clip_popup_widget_rect(42).w - 1.0f,
-                    "Browse clips: a pane spills out of the popup or the stage is short");
+            require(!empty(list_rect) && list_rect.x > win.x &&
+                        list_rect.z < win.z && list_rect.w < win.w,
+                    "Browse clips: a pane spills out of the popup");
             require(std::abs((first_row.w - first_row.y) - std::round(28 * s)) <= 0.5f &&
                         whole(first_row.x) && whole(first_row.y),
                     "Browse clips: list rows are not 28 px on whole pixels");
@@ -5077,23 +5074,6 @@ static void rig_tab_regressions(const char* output) {
                         sr::clip_preview_time >= 0.0f && sr::clip_preview_in_place == 1 &&
                         sr::clip_preview_sets > sets_before,
                     "Browse clips: hovering a row did not preview it in game");
-            require(sr::clip_pose_last_id == own->rows[0].id && sr::clip_pose_last_in_place,
-                    "Browse clips: the stick figure did not sample the hovered clip");
-            {
-                const unsigned bones = panel.clip_popup_stick_bones();
-                require(bones >= 20 && bones < info->names.size(),
-                        "Browse clips: the stick figure did not drop the root and helpers");
-                const ImVec4 last = panel.clip_popup_joint(0);
-                require(unsigned(last.w) == bones,
-                        "Browse clips: not every stick joint projected");
-                for (unsigned kept = 0; kept < bones; ++kept) {
-                    const ImVec4 j = panel.clip_popup_joint(kept);
-                    require(std::isfinite(j.x) && std::isfinite(j.y) && j.z == 1.0f &&
-                                j.x > canvas.x && j.x < canvas.z && j.y > canvas.y &&
-                                j.y < canvas.w,
-                            "Browse clips: a stick joint left the canvas");
-                }
-            }
             // The clock runs: a later frame samples a later time.
             {
                 const double before = panel.clip_popup_clock();
@@ -5122,44 +5102,6 @@ static void rig_tab_regressions(const char* output) {
             require(panel.clip_popup_selected() == own->rows[2].id &&
                         sr::clip_preview_id == own->rows[2].id && observed_actions.empty(),
                     "Browse clips: Down did not move the selection and preview");
-
-            // Orbit: drag turns, the wheel zooms (and never dollies the game
-            // camera), double-click resets.
-            {
-                const ImVec2 c((canvas.x + canvas.z) * .5f, (canvas.y + canvas.w) * .5f);
-                const ImVec4 orbit0 = panel.clip_popup_orbit();
-                io.AddMousePosEvent(c.x, c.y);
-                settle(2);
-                io.AddMouseButtonEvent(0, true);
-                frame();
-                io.AddMousePosEvent(c.x + 60.0f, c.y + 20.0f);
-                frame();
-                io.AddMousePosEvent(c.x + 100.0f, c.y + 30.0f);
-                frame();
-                require(panel.clip_popup_orbit().w == 3.0f, "Browse clips: no orbit gesture");
-                io.AddMouseButtonEvent(0, false);
-                frame();
-                const ImVec4 orbit1 = panel.clip_popup_orbit();
-                require(orbit1.x < orbit0.x - 10.0f && orbit1.y > orbit0.y,
-                        "Browse clips: dragging the canvas did not orbit");
-                dolly::orbit_steps.clear();
-                io.AddMouseWheelEvent(0.0f, 2.0f);
-                frame();
-                require(panel.clip_popup_orbit().z > orbit1.z && dolly::orbit_steps.empty(),
-                        "Browse clips: the wheel did not zoom the stick figure only");
-                io.AddMouseButtonEvent(0, true);
-                frame();
-                io.AddMouseButtonEvent(0, false);
-                frame();
-                io.AddMouseButtonEvent(0, true);
-                frame();
-                io.AddMouseButtonEvent(0, false);
-                frame();
-                const ImVec4 orbit2 = panel.clip_popup_orbit();
-                require(orbit2.x == orbit0.x && orbit2.y == orbit0.y && orbit2.z == 1.0f,
-                        "Browse clips: double-click did not reset the orbit");
-                require(observed_actions.empty(), "Browse clips: orbiting sent an editor action");
-            }
 
             // Apply: one SceneSandboxRigClip for the selection with the
             // popup's Loop / In place / Speed.
@@ -5376,10 +5318,11 @@ static void rig_tab_regressions(const char* output) {
             open_popup();
             panel.cancel_sandbox_interaction();
             require(!panel.clip_popup_open(), "Browse clips: a cancel left the popup open");
-            // Kara clips-window.js: 900 x 580 3-column layout stays on screen at every resolution.
+            // Compact 632 x 580 2-column Browse clips popup stays on screen at every resolution
+            // without the legacy 3D stick-figure preview box (hover/select previews on the live hero).
             open_popup();
-            require(panel.clip_popup_open() && panel.clip_popup_preview_open(),
-                    "Browse clips: popup did not reopen with 3D Preview");
+            require(panel.clip_popup_open() && !panel.clip_popup_preview_open(),
+                    "Browse clips: popup did not reopen in compact 2-column layout");
             for (const ImVec2 display :
                  {ImVec2(1280, 720), ImVec2(2560, 1440), ImVec2(3840, 2160), ImVec2(1920, 1080)}) {
                 io.DisplaySize = display;
@@ -5392,13 +5335,13 @@ static void rig_tab_regressions(const char* output) {
                 const ImVec4 screen(0, 0, display.x, display.y);
                 const ImVec4 roomy = panel.clip_popup_widget_rect(0);
                 const ImVec4 stage = panel.clip_popup_widget_rect(6);
-                require(panel.clip_popup_open() && panel.clip_popup_preview_open() &&
+                require(panel.clip_popup_open() && !panel.clip_popup_preview_open() &&
                             inside(roomy, screen) &&
                             std::abs((roomy.z - roomy.x) -
-                                     std::round(std::min(900 * ds, display.x - 32 * ds))) <= 1.0f &&
-                            inside(stage, roomy) && stage.x > panel.clip_popup_widget_rect(3).z,
-                        "Browse clips: 900 x 580 popup is off screen or wrong width at this resolution");
-                for (unsigned part : {1u, 2u, 3u, 6u, 7u, 40u, 42u})
+                                     std::round(std::min(632 * ds, display.x - 32 * ds))) <= 1.0f &&
+                            empty(stage),
+                        "Browse clips: 632 x 580 popup is off screen or wrong width at this resolution");
+                for (unsigned part : {1u, 2u, 3u, 7u, 40u, 42u})
                     require(inside(panel.clip_popup_widget_rect(part), roomy),
                             "Browse clips: a popup part leaves the window");
                 require(inside(panel.clip_popup_widget_rect(40), panel.clip_popup_widget_rect(42)),

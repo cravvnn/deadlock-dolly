@@ -52,7 +52,7 @@ def exercise_camera_modes(case, root):
     monitor = Mock()
     monitor.sample.side_effect = lambda: {name: {'value': value} for name, value in console.values.items()}
     target = Mock()
-    target.sample_target.return_value = {'handle': player['handle'], 'mode': 2}
+    target.sample_target.return_value = {'handle': player['handle'], 'mode': 3}
     target.sample_health_hud_context.return_value = {'handle': player['handle']}
     with patch('dolly.follow_capabilities.FollowCapabilityMonitor', return_value=monitor), \
          patch('dolly.follow_target.FollowTargetMonitor', return_value=target), \
@@ -61,15 +61,15 @@ def exercise_camera_modes(case, root):
         bridge.roster = [{**player, 'handle': 0x18002}]
         before = list(console.events)
         with case.assertRaisesRegex(RuntimeError, 'current roster'):
-            controller.start_selected_game_follow(FollowSettings(distance=250), player)
+            controller.start_selected_game_follow(FollowSettings(distance=250, custom_offsets=True), player)
         case.assertEqual(console.values, original)
         case.assertFalse(any(event.startswith('spec_target ') for event in console.events[len(before):]))
         target.sample_target.assert_not_called()
         bridge.roster = [dict(player)]
-        controller.start_selected_game_follow(FollowSettings(distance=250), player)
+        controller.start_selected_game_follow(FollowSettings(distance=250, custom_offsets=True), player)
         case.assertTrue(controller._follow_active)
         case.assertIn('spec_target 2', console.events)
-        case.assertEqual(console.values['citadel_spectator_mode'], 2)
+        case.assertEqual(console.values['citadel_spectator_mode'], 3)
         case.assertEqual(console.values[ENABLED], 1)
         case.assertEqual(console.values[PREFIX + 'x_offset'], -250)
         case.assertEqual(console.values[PREFIX + 'pivot_z_offset_crouching'], 86.)
@@ -78,6 +78,12 @@ def exercise_camera_modes(case, root):
         case.assertEqual(bridge.owner, 'panel')
         case.assertEqual(target.sample_target.call_count, 2)
         target.close.assert_called_once()
+        # Live update switches PlayerView <-> Hero Chase and Custom <-> Stock hero rig even while playing.
+        console.paused = False
+        controller.update_game_follow(FollowSettings(distance=180, mode=2, custom_offsets=False))
+        case.assertEqual(console.values['citadel_spectator_mode'], 2)
+        case.assertEqual(console.values[ENABLED], 0)
+        console.paused = True
         # Return directly from an active rig, as F9 does. Stopping Follow
         # separately would hide a missing restore in the UI handoff itself.
         handoff_start = len(console.events)
@@ -95,7 +101,7 @@ def exercise_camera_modes(case, root):
         other = {**player, 'handle': 0x10003, 'entity_index': 3}
         console.tick = 1
         bridge.roster = [dict(other)]
-        target.sample_target.return_value = {'handle': other['handle'], 'mode': 2}
+        target.sample_target.return_value = {'handle': other['handle'], 'mode': 3}
         target.sample_health_hud_context.return_value = {'handle': other['handle']}
         switch_start = len(console.events)
         request = console.request
@@ -115,10 +121,12 @@ def exercise_camera_modes(case, root):
         case.assertTrue(resumed)
         case.assertEqual(console.tick, 1)
         case.assertTrue(console.paused)
+        case.assertEqual(console.values['citadel_spectator_mode'], 3)
+        case.assertEqual(console.values[ENABLED], 0)
         events = console.events[switch_start:]
         case.assertIn('spec_target 3', events)
         case.assertLess(events.index('demo_resume'), events.index('demo_gototick 1 0 1'))
-        case.assertLess(events.index('demo_gototick 1 0 1'), events.index(ENABLED + ' 1'))
+        case.assertLess(events.index('demo_gototick 1 0 1'), events.index(ENABLED + ' 0'))
         controller.toggle_game_ui(True)
         case.assertEqual(console.values[PREFIX + 'ads_fov'], 45)
 

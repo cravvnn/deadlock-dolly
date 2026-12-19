@@ -285,7 +285,7 @@ void draw_anim_padlock(ImDrawList* dl, ImVec2 c, float s, bool locked, ImU32 col
     const ImVec2 b0 = pt(3.5f, 7.5f), b1 = pt(12.5f, 13.5f);
     if (locked) {
         dl->AddRectFilled(b0, b1, col, 1.5f * s);
-        dl->AddLine(pt(8.0f, 9.75f), pt(8.0f, 11.4f), IM_COL32(28, 28, 32, 255), lw);
+        dl->AddLine(pt(8.0f, 9.75f), pt(8.0f, 11.4f), rail_theme::U32(28, 28, 32, 255), lw);
     } else {
         dl->AddRect(b0, b1, col, 1.5f * s, 0, lw);
     }
@@ -1318,7 +1318,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         dl->AddPolyline(ch, 3, t::U32(t::text_muted), ImDrawFlags_None, 1.3f * s);
         if (ahov && !aopen)
             k::ShowTooltip("Add a camera cut, pose key, move key, clip, stage effect, or audio.");
-        if (ImGui::BeginPopup("##anim-add-menu")) {
+        bool open_audio_from_add = false;
+        const bool add_open_above = ar.Max.y + 260.0f * s > io.DisplaySize.y - 8.0f * s;
+        ImGui::SetNextWindowPos(
+            ImVec2(ar.Min.x, add_open_above ? ar.Min.y - 4.0f * s : ar.Max.y + 4.0f * s),
+            ImGuiCond_Appearing, ImVec2(0.0f, add_open_above ? 1.0f : 0.0f));
+        if (rail_kit::BeginPopupMenu("##anim-add-menu")) {
             if (ImGui::MenuItem("Cut to next camera", nullptr, false, editable)) {
                 CameraPose p{};
                 p[0] = camera_cuts::kCutAdd;
@@ -1379,8 +1384,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 open_rail_tab(kRailTabLibrary, true);
             }
             if (ImGui::MenuItem("Audio & markers...", "Shift+M", false, editable && transport)) {
+                open_audio_from_add = true;
                 ImGui::CloseCurrentPopup();
-                ImGui::OpenPopup("##anim-audio-menu");
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Audio marker", "M", false, editable && transport)) {
@@ -1404,8 +1409,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     anim_.last_replay_scrub_tick = -1;
                 }
             }
-            ImGui::EndPopup();
+            rail_kit::EndPopupMenu();
         }
+        if (open_audio_from_add)
+            ImGui::OpenPopup("##anim-audio-menu");
     }
 
     // 2. [Rec | Key] segmented capsule (66 x 34 px at x = 100, Kara index.html:577)
@@ -1432,11 +1439,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const bool rhov = ImGui::IsItemHovered();
         anim_.rects[13] = ImVec4(r0.x, r0.y, r1.x, r1.y);
         if (autokey_on)
-            dl->AddRectFilled(r0, r1, IM_COL32(255, 72, 77, 41), 4.f * s);
+            dl->AddRectFilled(r0, r1, rail_theme::U32(255, 72, 77, 41), 4.f * s);
         else if (rhov && timeline)
-            dl->AddRectFilled(r0, r1, IM_COL32(28, 28, 31, 255), 4.f * s);
+            dl->AddRectFilled(r0, r1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
         const ImVec2 rc((r0.x + r1.x) * 0.5f, (r0.y + r1.y) * 0.5f);
-        const ImU32 rcol = autokey_on ? IM_COL32(255, 72, 77, 255)
+        const ImU32 rcol = autokey_on ? rail_theme::U32(255, 72, 77, 255)
                                       : t::U32(rhov ? t::text_primary : t::text_muted);
         dl->AddCircle(rc, 6.0f * s, rcol, 18, 1.25f * s);
         dl->AddCircleFilled(rc, (autokey_on ? 3.8f : 2.9f) * s, rcol, 14);
@@ -1478,7 +1485,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const bool khov = ImGui::IsItemHovered();
         anim_.rects[4] = ImVec4(k0.x, k0.y, k1.x, k1.y);
         if (khov && can_key)
-            dl->AddRectFilled(k0, k1, IM_COL32(28, 28, 31, 255), 4.f * s);
+            dl->AddRectFilled(k0, k1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
         const ImVec2 kc((k0.x + k1.x) * 0.5f, (k0.y + k1.y) * 0.5f);
         const float kr = (key_here ? 5.6f : 5.0f) * s;
         const ImVec2 kpts[4]{ImVec2(kc.x, kc.y - kr), ImVec2(kc.x + kr, kc.y),
@@ -1649,7 +1656,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (loop_on && tr_live)
                 dl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
             else if (hov && tr_live)
-                dl->AddRectFilled(b0, b1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                dl->AddRectFilled(b0, b1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
             const ImU32 ic = t::U32(!tr_live  ? t::text_dim
                                     : bi == 2 ? t::text_primary
@@ -1873,7 +1880,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const bool hov = ImGui::IsItemHovered();
             const bool on = d.anim_clip_tool == ti;
             if (!on && hov)
-                dl->AddRectFilled(b0, b1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                dl->AddRectFilled(b0, b1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             const ImU32 ic = t::U32(on || hov ? t::text_primary : t::text_muted);
             const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
             const float st = std::max(1.05f, 1.15f * s);
@@ -2354,7 +2361,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (states[oi])
                 dl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
             else if (hov)
-                dl->AddRectFilled(b0, b1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                dl->AddRectFilled(b0, b1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             const ImU32 ic = t::U32(states[oi] || hov ? t::text_primary : t::text_muted);
             draw_anim_overlay_glyph(dl, ImVec2((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f), s, oi,
                                     ic);
@@ -2399,7 +2406,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         dl->AddCircleFilled(ImVec2(ic.x, ic.y - 2.3f * s), 0.9f * s, icol, 10);
         dl->AddLine(ImVec2(ic.x, ic.y - 0.2f * s), ImVec2(ic.x, ic.y + 3.2f * s), icol, 1.35f * s);
         if (ihov && !d.shortcuts_open)
-            k::ShowHelpCard("Anim timeline", kAnimHelp, int(std::size(kAnimHelp)), ImRect(b0, b1));
+            k::ShowTooltip("Shortcuts and visual timeline anatomy");
     }
 
     // ----- Lanes ---------------------------------------------------------------
@@ -4433,7 +4440,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, t::button_pressed);
     ImGui::PushStyleColor(ImGuiCol_SliderGrab, t::Rgb(0x8B8B93));
     ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, t::text_primary);
-    if (ImGui::BeginPopup("##anim-menu")) {
+    if (rail_kit::BeginPopupMenu("##anim-menu")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         if (!editable)
             ImGui::CloseCurrentPopup();
@@ -4903,10 +4910,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     const bool hov = ImGui::IsItemHovered();
                     if (hov)
                         pdl->AddRectFilled(p0, ImVec2(p0.x + sz, p0.y + sz),
-                                           IM_COL32(28, 28, 31, 255), 4 * s);
+                                           rail_theme::U32(28, 28, 31, 255), 4 * s);
                     if (cur_sw == si)
                         pdl->AddRect(p0, ImVec2(p0.x + sz, p0.y + sz),
-                                     IM_COL32(255, 255, 255, 255), 4 * s, 0, s);
+                                     rail_theme::U32(255, 255, 255, 255), 4 * s, 0, s);
                     const float pad = 3 * s;
                     pdl->AddRectFilled(ImVec2(p0.x + pad, p0.y + pad),
                                        ImVec2(p0.x + sz - pad, p0.y + sz - pad),
@@ -4914,7 +4921,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     if (si == 0)
                         pdl->AddRect(ImVec2(p0.x + pad, p0.y + pad),
                                      ImVec2(p0.x + sz - pad, p0.y + sz - pad),
-                                     IM_COL32(139, 139, 147, 255), 3 * s, 0, s);
+                                     rail_theme::U32(139, 139, 147, 255), 3 * s, 0, s);
                 }
                 ImGui::Separator();
             }
@@ -5221,11 +5228,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         } else {
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     } else {
         anim_.menu_speed_index = -1;
     }
-    if (ImGui::BeginPopup("##anim-cam-menu")) {
+    if (rail_kit::BeginPopupMenu("##anim-cam-menu")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         if (!editable) {
             ImGui::CloseCurrentPopup();
@@ -5316,7 +5323,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (kara_menu_check("Expanded cuts", "Shift+C", anim_.cuts_expanded))
                 anim_.cuts_expanded = !anim_.cuts_expanded;
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     // The M menu: Anim audio & markers. It opens above its toolbar pill,
     // right-aligned to it, like the dock's other popovers.
@@ -5325,7 +5332,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         ImGui::SetNextWindowPos(
             ImVec2(anim_.audio_button_rect.z, anim_.audio_button_rect.y - 4.0f * s),
             ImGuiCond_Appearing, ImVec2(1.0f, 1.0f));
-    if (ImGui::BeginPopup("##anim-audio-menu")) {
+    if (rail_kit::BeginPopupMenu("##anim-audio-menu")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         anim_.audio_menu_open = true;
         if (!editable || !transport) {
@@ -5432,12 +5439,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                audio_loaded || total_bus_clips > 0 || marker_count != 0))
                 send_audio(kAnimAudioClear);
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     } else {
         anim_.audio_gain_dragging = false;
     }
     // Right-click menu for Voice/SFX bus clip pills (Delete clip).
-    if (ImGui::BeginPopup("##anim-bus-clip-menu")) {
+    if (rail_kit::BeginPopupMenu("##anim-bus-clip-menu")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         if (!editable || !transport || anim_.bus_menu_clip_id <= 0) {
             ImGui::CloseCurrentPopup();
@@ -5451,14 +5458,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 d.send(EditorAction::SceneAnimAudio, 0.0, &p);
             }
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     // A marker pin's right-click menu: its label and time, then Jump, Rename
     // and Delete. It opens at the pointer like the dock's other menus.
     anim_.marker_menu_open = false;
     for (auto& rect : anim_.marker_menu_rects)
         rect = ImVec4();
-    if (ImGui::BeginPopup("##anim-marker-menu")) {
+    if (rail_kit::BeginPopupMenu("##anim-marker-menu")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         const int index = anim_.marker_menu_index;
         if (!editable || !transport || index < 0 || unsigned(index) >= marker_count) {
@@ -5499,7 +5506,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 d.send(EditorAction::SceneAnimAudio, 0.0, &p);
             }
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     // Rename a camera: Kara's compact popup, the name prefilled and focused
     // (23 UTF-8 bytes at most). Enter or Save commits one SceneAnimCamera
@@ -5516,7 +5523,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
     ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
-    if (ImGui::BeginPopup("##anim-cam-rename")) {
+    if (rail_kit::BeginPopupMenu("##anim-cam-rename")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         if (!editable || !cameras.has(anim_.cam_rename_id)) {
             ImGui::CloseCurrentPopup();
@@ -5562,7 +5569,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 ImGui::CloseCurrentPopup();
             }
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar(4);
@@ -5581,7 +5588,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
     anim_.marker_rename_open = false;
-    if (ImGui::BeginPopup("##anim-marker-rename")) {
+    if (rail_kit::BeginPopupMenu("##anim-marker-rename")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         const int index = anim_.marker_rename_index;
         if (!editable || index < 0 || unsigned(index) >= marker_count) {
@@ -5621,7 +5628,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 ImGui::CloseCurrentPopup();
             }
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar(4);
@@ -5637,7 +5644,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
     ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
-    if (ImGui::BeginPopup("##anim-obj-rename")) {
+    if (rail_kit::BeginPopupMenu("##anim-obj-rename")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         int found_idx = -1;
         if (editable && scene) {
@@ -5688,12 +5695,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 ImGui::CloseCurrentPopup();
             }
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar(4);
     bool fx_menu_preview_live = false;
-    if (ImGui::BeginPopup("##anim-fx-menu")) {
+    if (rail_kit::BeginPopupMenu("##anim-fx-menu")) {
         ImGui::SetWindowFontScale(popup_font_scale);
         const int index = anim_.fx_menu_index;
         const stage_fx::Cue* cue =
@@ -6106,7 +6113,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 clear_sel();
             }
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     if (!d.sandbox.fx_browser.open && !fx_menu_preview_live && anim_.fx_dock_preview_active) {
         stage_fx_runtime::clear_preview();
@@ -6194,7 +6201,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // ----- Paint ruler, lane bodies and tracks from one consistent view --------
     const double step = nice_step(span / track_w);
     dl->AddRectFilled(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH),
-                      IM_COL32(23, 23, 23, 255));
+                      rail_theme::U32(23, 23, 23, 255));
     dl->AddLine(screen(20.f, kRulerY + kRulerH), screen(track_end, kRulerY + kRulerH),
                 t::U32(t::border_default), s);
     // Vertical gutter separator (Kara --g: 140px border-right: 1px solid #29292d)
@@ -6228,7 +6235,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
          tick += step) {
         const float x = x_of(tick);
         dl->AddLine(screen(x, kRulerY + kRulerH - 6), screen(x, kRulerY + kRulerH),
-                    IM_COL32(93, 93, 93, 255), s);
+                    rail_theme::U32(93, 93, 93, 255), s);
         char label[24];
         std::snprintf(label, sizeof(label), step < 1.0 ? "%.2f s" : "%.0f s", std::max(0.0, tick));
         const float lw = k::TextWidth(label, k::Role::Small);
@@ -6264,7 +6271,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         for (int minor = 1; minor < 5; ++minor) {
             const float mx = x_of(tick + step * minor / 5.0);
             dl->AddLine(screen(mx, kRulerY + kRulerH - 3), screen(mx, kRulerY + kRulerH),
-                        IM_COL32(55, 55, 55, 255), s);
+                        rail_theme::U32(55, 55, 55, 255), s);
         }
     }
     // The timeline's post-end veil (#post) + gold shot-end tick and Replay Clip In/Out range.
@@ -6272,9 +6279,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     if (end_x_design < track_end) {
         const float px_end = std::max(kTrackX, end_x_design);
         dl->AddRectFilled(screen(px_end, kRulerY + kRulerH), screen(track_end, lanes_bottom),
-                          IM_COL32(0, 0, 0, 82));
+                          rail_theme::U32(0, 0, 0, 82));
         dl->AddLine(screen(px_end, kRulerY + kRulerH), screen(px_end, lanes_bottom),
-                    IM_COL32(93, 93, 93, 255), s);
+                    rail_theme::U32(93, 93, 93, 255), s);
     }
     if (state.duration > 0.05 && state.duration < double(duration) - 0.05) {
         const float sx = x_of(state.duration);
@@ -6282,7 +6289,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const float cx = std::round(o.x + sx * s) + .5f;
             dl->AddLine(ImVec2(cx, o.y + (kRulerY + 2) * s),
                         ImVec2(cx, o.y + (kRulerY + kRulerH) * s),
-                        IM_COL32(232, 200, 121, 185), std::max(1.0f, 1.25f * s));
+                        rail_theme::U32(232, 200, 121, 185), std::max(1.0f, 1.25f * s));
         }
     }
     if (have_replay_info && replay_ws && replay_ws->available() &&
@@ -6293,14 +6300,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const double clip_out_s =
             double(std::int64_t(replay_ws->out_tick) - replay_info.start_tick) /
             replay_info.tick_rate;
-        const ImU32 clip_col = IM_COL32(212, 212, 216, 235);
-        const ImU32 clip_hair = IM_COL32(47, 92, 183, 72);
+        const ImU32 clip_col = rail_theme::U32(212, 212, 216, 235);
+        const ImU32 clip_hair = rail_theme::U32(47, 92, 183, 72);
         if (replay_ws->complete()) {
             const float c0 = std::clamp(x_of(clip_in_s), kTrackX, track_end);
             const float c1 = std::clamp(x_of(clip_out_s), kTrackX, track_end);
             if (c1 > c0) {
                 dl->AddRectFilled(screen(c0, kRulerY), screen(c1, kRulerY + kRulerH),
-                                  IM_COL32(47, 92, 183, 107));
+                                  rail_theme::U32(47, 92, 183, 107));
             }
         }
         auto draw_clip_edge = [&](double edge_s) {
@@ -6332,7 +6339,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         if (bar_r > bar_l) {
             const bool bar_hot = loop_hover == 3 || anim_.drag == DragLoopMove;
             dl->AddRectFilled(ImVec2(bar_l, bar_top), ImVec2(bar_r, foot),
-                              bar_hot ? IM_COL32(47, 92, 183, 132) : IM_COL32(47, 92, 183, 107));
+                              bar_hot ? rail_theme::U32(47, 92, 183, 132) : rail_theme::U32(47, 92, 183, 107));
         }
         if (draw_in_design >= kTrackX - 2 && draw_in_design <= track_end + 2) {
             const float gx = std::clamp(px_in, o.x + kTrackX * s + 1.5f * s,
@@ -6399,11 +6406,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::ShowTooltip("Drag to change the timeline length");
         }
         dl->AddRectFilled(e0, e1,
-                          (ehov || d.anim_len_dragging) ? IM_COL32(74, 74, 80, 255)
-                                                        : IM_COL32(52, 52, 58, 255),
+                          (ehov || d.anim_len_dragging) ? rail_theme::U32(74, 74, 80, 255)
+                                                        : rail_theme::U32(52, 52, 58, 255),
                           3.f * s, ImDrawFlags_RoundCornersRight);
-        const ImU32 gcol = (ehov || d.anim_len_dragging) ? IM_COL32(255, 255, 255, 255)
-                                                         : IM_COL32(166, 166, 166, 255);
+        const ImU32 gcol = (ehov || d.anim_len_dragging) ? rail_theme::U32(255, 255, 255, 255)
+                                                         : rail_theme::U32(166, 166, 166, 255);
         dl->AddRectFilled(ImVec2(e0.x + 3.f * s, e0.y + 6.f * s),
                           ImVec2(e0.x + 4.f * s, e0.y + 14.f * s), gcol);
         dl->AddRectFilled(ImVec2(e0.x + 6.f * s, e0.y + 6.f * s),
@@ -6436,8 +6443,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     if (beat_count) {
         dl->PushClipRect(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH), true);
         const float foot = o.y + (kRulerY + kRulerH) * s;
-        const ImU32 pin = IM_COL32(110, 110, 118, 220);
-        const ImU32 downbeat = IM_COL32(166, 166, 174, 240);
+        const ImU32 pin = rail_theme::U32(110, 110, 118, 220);
+        const ImU32 downbeat = rail_theme::U32(166, 166, 174, 240);
         for (unsigned i = 0; i < beat_count; ++i) {
             const double time = double(audio->beats[i]);
             if (time < anim_.view_start - 1e-6 || time > anim_.view_end + 1e-6)
@@ -6555,8 +6562,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // Snap to beats on: very faint beat hairlines across the lanes.
     if (audio_snap && beat_count) {
         dl->PushClipRect(screen(kTrackX, kLanesY), screen(track_end, lanes_bottom), true);
-        const ImU32 hair = IM_COL32(255, 255, 255, 15);
-        const ImU32 bar_hair = IM_COL32(255, 255, 255, 28);
+        const ImU32 hair = rail_theme::U32(255, 255, 255, 15);
+        const ImU32 bar_hair = rail_theme::U32(255, 255, 255, 28);
         const double min_gap = 4.0 * px_time;  // never denser than one line per 4 px
         double last = -1e9;
         for (unsigned i = 0; i < beat_count; ++i) {
@@ -7420,7 +7427,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     dl->PushClipRect(screen(kTrackX, kLanesY), screen(track_end, lanes_bottom), true);
     if (show_loop_range) {
         const ImU32 veil_col = ImGui::GetColorU32(ImVec4(0, 0, 0, .14f));
-        const ImU32 line_col = IM_COL32(93, 93, 93, 180);
+        const ImU32 line_col = rail_theme::U32(93, 93, 93, 180);
         // Dim & hairline before loop_in when loop_in > 0.
         if (eff_loop_in > 1e-3) {
             const float px_in = std::round(o.x + draw_in_design * s) + .5f;
@@ -7539,7 +7546,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         cut_thumbs::lookup(cut_thumbs::key_of(cut.cam_id, double(cut.start)));
                     if (thumb) {
                         dl->AddImageRounded(thumb, t0, t1, ImVec2(0, 0), ImVec2(1, 1),
-                                            IM_COL32_WHITE, 2.5f * s);
+                                            rail_theme::U32(255, 255, 255, 255), 2.5f * s);
                         ++anim_.cut_thumbs_drawn;
                     } else {
                         // Not captured yet: a dark framed camera badge.
@@ -7798,7 +7805,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (std::abs(ch.placed_x - ch.raw_x) > 3.0f && ch.raw_x >= kTrackX &&
                 ch.raw_x <= track_end) {
                 dl->AddLine(screen(ch.raw_x, top + camera.h - 4.0f),
-                            screen(ch.raw_x, top + camera.h), IM_COL32(138, 138, 146, 200), s);
+                            screen(ch.raw_x, top + camera.h), rail_theme::U32(138, 138, 146, 200), s);
             }
             const float x0 = ch.placed_x - ch.w * 0.5f;
             const float x1 = ch.placed_x + ch.w * 0.5f;
@@ -7812,7 +7819,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 if (chosen)
                     dl->AddRect(ImVec2(lo.x - s, lo.y - s), ImVec2(hi.x + s, hi.y + s),
                                 t::U32(t::key_gold), rad + s, 0, 1.25f * s);
-                const ImU32 dark = IM_COL32(23, 23, 26, 255);
+                const ImU32 dark = rail_theme::U32(23, 23, 26, 255);
                 const float icon_x = x0 + 9.5f;
                 draw_anim_cam_chip_icon(dl, screen(icon_x, cy), s, dark);
                 const float num_w = k::TextWidth(ch.label, k::Role::Small);
@@ -7862,7 +7869,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const double t0 = std::max(0.0, anim_.view_start);
             const double t1 = std::min(double(duration), anim_.view_end);
             if (t1 > t0) {
-                const ImU32 wave_col = IM_COL32(245, 166, 76, 130);
+                const ImU32 wave_col = rail_theme::U32(245, 166, 76, 130);
                 for (int step = 0; step <= kWaveSteps; ++step) {
                     const double ts = t0 + (t1 - t0) * (double(step) / double(kWaveSteps));
                     double inten = 0.0, spd = 1.0;
@@ -7875,7 +7882,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     has_prev = true;
                 }
             }
-            const ImU32 shake_fill = IM_COL32(245, 158, 66, 240);
+            const ImU32 shake_fill = rail_theme::U32(245, 158, 66, 240);
             for (std::uint32_t i = 0; i < cine.shake_key_count && i < cinema::kMaxShakeKeys; ++i) {
                 const auto& sk = cine.shake_keys[i];
                 const float sx = x_of(sk.time);
@@ -7920,10 +7927,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const bool pointer_free = hovered && anim_.drag == DragNone &&
                                   !ImGui::IsPopupOpen("##anim-menu");
         // Kara .mix neutral crossfade (#3A3A41 bg, #5D5D5D rim, #E6E6EA @ 80% curves)
-        const ImU32 band_fill = IM_COL32(58, 58, 65, 255);
-        const ImU32 band_rim = IM_COL32(93, 93, 93, 255);
-        const ImU32 curve_ink = IM_COL32(230, 230, 234, 204);
-        const ImU32 handle_ink = IM_COL32(255, 255, 255, 240);
+        const ImU32 band_fill = rail_theme::U32(58, 58, 65, 255);
+        const ImU32 band_rim = rail_theme::U32(93, 93, 93, 255);
+        const ImU32 curve_ink = rail_theme::U32(230, 230, 234, 204);
+        const ImU32 handle_ink = rail_theme::U32(255, 255, 255, 240);
         for (const Lane& lane : lanes) {
             if (lane.kind != LaneClip)
                 continue;
@@ -8002,7 +8009,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         const float tx = x_of(tc);
                         if (tx > span.solo0 + 2.f && tx < span.solo1 - 2.f)
                             dl->AddLine(screen(tx, bottom - 5.f), screen(tx, bottom),
-                                        IM_COL32(255, 255, 255, 43), s);
+                                        rail_theme::U32(255, 255, 255, 43), s);
                     }
                     dl->PopClipRect();
                 }
@@ -8167,7 +8174,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const ImVec2 pts[4]{ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r),
                                 ImVec2(c.x - r, c.y)};
             const ImU32 fill = chosen_key ? t::U32(t::text_primary) : accent;
-            const ImU32 rim_col = IM_COL32(15, 16, 18, 255);
+            const ImU32 rim_col = rail_theme::U32(15, 16, 18, 255);
             if (easing == anim::Easing::Step) {
                 dl->AddRectFilled(ImVec2(c.x - r * .8f, c.y - r * .8f),
                                   ImVec2(c.x + r * .8f, c.y + r * .8f), fill, s);
@@ -8460,7 +8467,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             continue;
         if (lane_is_locked(ln)) {
             dl->AddRectFilled(screen(kTrackX, ly0), screen(track_end, ly0 + ln.h),
-                              IM_COL32(14, 14, 14, 148));
+                              rail_theme::U32(14, 14, 14, 148));
         }
     }
     if (d.anim_clip_tool == 1 && hovered && lane_hit && !lane_is_locked(*lane_hit) &&
@@ -8477,7 +8484,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const float ry0 = std::min(anim_.marquee_start.y, anim_.marquee_end.y);
         const float ry1 = std::max(anim_.marquee_start.y, anim_.marquee_end.y);
         const ImVec2 lo = screen(rx0, ry0), hi = screen(rx1, ry1);
-        dl->AddRectFilled(lo, hi, IM_COL32(255, 255, 255, 18), 2 * s);
+        dl->AddRectFilled(lo, hi, rail_theme::U32(255, 255, 255, 18), 2 * s);
         dl->AddRect(lo, hi, t::U32(t::text_muted), 2 * s, 0, s);
     }
     dl->PopClipRect();
@@ -8515,7 +8522,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const ImU32 ph = t::U32(t::playhead);
             if (snapped) {
                 dl->AddRectFilled(ImVec2(cx - 2.0f * s, top.y), ImVec2(cx + 2.0f * s, bottom.y),
-                                  IM_COL32(255, 255, 255, 36), s);
+                                  rail_theme::U32(255, 255, 255, 36), s);
                 anim_.snap_shown = true;
             }
             dl->AddLine(ImVec2(cx, top.y), ImVec2(cx, bottom.y), ph, 2.0f * s);
@@ -8602,15 +8609,15 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const float play_x = px_of_bar(now);
         if (play_x > kTrackX + 2.f)
             dl->AddRectFilled(screen(kTrackX + 1.f, bar_top + 1.f),
-                              screen(play_x, bar_bottom - 1.f), IM_COL32(166, 166, 166, 16),
+                              screen(play_x, bar_bottom - 1.f), rail_theme::U32(166, 166, 166, 16),
                               radius, ImDrawFlags_RoundCornersLeft);
         if (show_loop_range && eff_loop_out > eff_loop_in) {
             dl->AddRectFilled(screen(px_of_bar(eff_loop_in), bar_top + 1.f),
                               screen(px_of_bar(eff_loop_out), bar_bottom - 1.f),
-                              IM_COL32(47, 92, 183, 64));
+                              rail_theme::U32(47, 92, 183, 64));
         }
         // Crisp 1 px #D4D4D8 ticks for all Anim items (Kara #preview .bg u)
-        const ImU32 tick_col = IM_COL32(212, 212, 216, 180);
+        const ImU32 tick_col = rail_theme::U32(212, 212, 216, 180);
         auto draw_bar_tick = [&](double t, ImU32 col) {
             const float kx = px_of_bar(t);
             dl->AddLine(screen(kx, bar_top + 4.f), screen(kx, bar_bottom - 4.f), col, s);
@@ -8632,7 +8639,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 draw_bar_tick(double(fx->cues[i].start), tick_col);
         }
         for (unsigned i = 0; i < marker_count; ++i)
-            draw_bar_tick(double(audio->markers[i].time_s), IM_COL32(232, 180, 74, 215));
+            draw_bar_tick(double(audio->markers[i].time_s), rail_theme::U32(232, 180, 74, 215));
         const bool hot = anim_.bar_drag != 0 || (bar_hovered && bar_part != 0);
         const ImVec2 thumb_min = screen(tx0, bar_top + 1.f), thumb_max = screen(tx1, bar_bottom - 1.f);
         dl->AddRect(thumb_min, thumb_max, t::U32(hot ? t::text_hover : t::text_muted), 9.f * s, 0, s);
@@ -8642,7 +8649,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             dl->AddCircleFilled(screen(hx, (bar_top + bar_bottom) * 0.5f), 9.f * s,
                                 t::U32(t::bg_field_soft), 20);
             dl->AddCircle(screen(hx, (bar_top + bar_bottom) * 0.5f), 9.f * s,
-                          hhot ? t::U32(t::text_primary) : IM_COL32(148, 148, 148, 255), 20, s);
+                          hhot ? t::U32(t::text_primary) : rail_theme::U32(148, 148, 148, 255), 20, s);
         }
         // Contained white #FFFFFF playhead inside #preview (Kara #preview .ph)
         dl->AddLine(screen(play_x, bar_top - 1.f), screen(play_x, bar_bottom + 1.f),
@@ -8713,7 +8720,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         dl->AddRectFilled(ImVec2(s_min.x + 2.f * s, s_min.y + 2.f * s),
                           ImVec2(s_max.x - 2.f * s, s_max.y - 2.f * s),
-                          IM_COL32(52, 52, 58, 255), 6.f * s);
+                          rail_theme::U32(52, 52, 58, 255), 6.f * s);
         const float kcx = (s_min.x + s_max.x) * 0.5f;
         const ImU32 kcol =
             t::U32(shov || d.bar_side_dragging ? t::text_primary : t::text_muted);

@@ -214,6 +214,7 @@ class ExportPage:
         # shows the row while the region is complete; the text beside the check
         # is the range ("12:34 – 13:04 · 30.0 s") or why it is unavailable.
         self.video_range_row = self.video_range_check = self.video_range_text = None
+        self.video_pov_range_row = None
         if state.export_loop_range is not None:
             row = self.video_range_row = card.row(height=18, top=8)
             self.video_range_check = _check(row, "Use In/Out range", state.export_loop_range,
@@ -222,6 +223,11 @@ class ExportPage:
             self.video_range_text = tk.StringVar(row.host)
             row.label(textvariable=self.video_range_text)
             row.set_visible(False)
+            pov_row = self.video_pov_range_row = card.row(height=18, top=8)
+            pov_row.label("Timeline range", width=LABEL_WIDTH)
+            pov_row.gap(10)
+            pov_row.label(textvariable=self.video_range_text, tone="text")
+            pov_row.set_visible(False)
 
         row = card.row(top=15)
         row.label("Format", width=LABEL_WIDTH)

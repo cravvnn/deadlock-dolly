@@ -2617,8 +2617,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     raise RuntimeError('The game spectator camera mode is unrecognized.')
                 self._follow_mode_original = original_mode
                 self._follow_mode_session = self._session
-                self._request('citadel_spectator_mode 2')
-                self._verify_game_ui_values({'citadel_spectator_mode': 2})
+                target_mode = settings.mode
+                self._request('citadel_spectator_mode ' + numeric(target_mode))
+                self._verify_game_ui_values({'citadel_spectator_mode': target_mode})
                 # Stock camera blends use replay time. Waiting at a paused
                 # tick cannot finish a blend started by spec_target/mode2.
                 # Let only that measured transition run, then restore the
@@ -2810,10 +2811,36 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self.open_pov_panel()
                 self._follow_active = True
                 self._follow_settings = settings
-                self._message("Game Follow preview: hero aim drives the camera; replay remains paused.")
+                mode_label = "Hero Chase" if settings.mode == 2 else "PlayerView"
+                rig_label = "custom offsets" if settings.custom_offsets else "stock hero rig"
+                self._message(f"Game Follow ({mode_label} · {rig_label}): tracks character movement.")
             except BaseException:
                 self.stop_game_follow()
                 raise
+
+    def update_game_follow(self, settings):
+        """Update Follow mode (PlayerView / Hero Chase) or rig offsets live, even while playing."""
+        from .follow_camera import FollowSettings
+        with self._op_lock:
+            if not isinstance(settings, FollowSettings):
+                raise ValueError("Choose valid Game Follow settings.")
+            settings.values()
+            self._follow_settings = settings
+            intent = self._participant_follow_current()
+            if intent is not None:
+                intent['settings'] = settings
+            if not self._follow_active or self._follow_transaction is None or self._recorder_active():
+                return
+            self._require_quiet_session("updating Game Follow")
+            current_mode = read_cvar_value("citadel_spectator_mode", self._request("citadel_spectator_mode"))
+            if current_mode != settings.mode:
+                self._suppress_own_health_hud()
+                self._request("citadel_spectator_mode " + numeric(settings.mode))
+                self._verify_game_ui_values({"citadel_spectator_mode": settings.mode})
+            self._follow_transaction.apply(settings)
+            mode_label = "Hero Chase" if settings.mode == 2 else "PlayerView"
+            rig_label = "custom offsets" if settings.custom_offsets else "stock hero rig"
+            self._message(f"Game Follow ({mode_label} · {rig_label}).")
 
     def stop_game_follow(self, *, _preserve_participant=False):
         """Restore the complete rig before another camera can take ownership."""

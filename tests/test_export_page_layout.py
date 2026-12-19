@@ -162,9 +162,33 @@ class ExportPageLayoutTests(unittest.TestCase):
         app.video_source.set("Player POV")
         app._video_source_changed()
         self.assertTrue(app.video_pov_controls.visible and app.video_pov_hint.visible)
+        self.assertFalse(self.view.video_pov_range_row.visible)
         app.video_source.set("Camera path")
         app._video_source_changed()
         self.assertFalse(app.video_pov_controls.visible or app.video_pov_hint.visible)
+
+    def test_pov_auto_uses_timeline_range_and_hides_duration_dropdown(self):
+        app = self.app
+        status = {
+            "available": True, "loop_complete": True, "tick_rate": 64.0,
+            "in_tick": 640, "out_tick": 1280, "loop_enabled": False,
+            "export_range": False,
+        }
+        with patch.object(app.controller, "demo_workspace_status", return_value=status):
+            app.video_source.set("Player POV")
+            app._video_source_changed()
+            self.assertFalse(app.video_pov_controls.visible)
+            self.assertFalse(self.view.video_range_row.visible)
+            self.assertTrue(self.view.video_pov_range_row.visible)
+            self.assertIn("10.0 s", self.view.video_range_text.get())
+            # Updating the camera note must not re-show the duration dropdown.
+            app._update_export_camera_note()
+            self.assertFalse(app.video_pov_controls.visible)
+            # Switching back to Camera path restores the manual checkbox row.
+            app.video_source.set("Camera path")
+            app._video_source_changed()
+            self.assertTrue(self.view.video_range_row.visible)
+            self.assertFalse(self.view.video_pov_range_row.visible)
 
     def test_narrow_fallback_and_destroy_trace_cleanup(self):
         page = self.view.export_page

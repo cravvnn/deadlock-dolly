@@ -747,6 +747,7 @@ bool Dropdown(const char* idStr, int* current, const char* const* items, int cou
     if (pos.y + popH > ImGui::GetIO().DisplaySize.y)
         pos.y = r.Min.y - L.gap * s - popH;
     ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(ImVec2(popW, popH));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
     if (ImGui::BeginPopup(popupId, ImGuiWindowFlags_NoBackground |
@@ -1116,15 +1117,15 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
     }
 
     int result = 0;
+    bool open_dd = false;
     char popupId[64];
     snprintf(popupId, sizeof(popupId), "##jsdd%08x", baseId);
     ImGui::PushID(idStr);
     ImGuiID ddId = ImGui::GetID("dd");
     bool ddHov = false, ddHeld = false;
     if (ImGui::ItemAdd(ddRect, ddId)) {
-        if (!disabled && SafeButtonBehavior(ddRect, ddId, &ddHov, &ddHeld) &&
-            !ImGui::IsPopupOpen(popupId))
-            ImGui::OpenPopup(popupId);
+        if (!disabled && SafeButtonBehavior(ddRect, ddId, &ddHov, &ddHeld))
+            open_dd = true;
         if (disabled)
             ddHov = ClaimHover(ddRect, ddId);
         if (ddHov && !disabled)
@@ -1149,6 +1150,8 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
     ImGui::PopID();
+    if (open_dd && !ImGui::IsPopupOpen(popupId))
+        ImGui::OpenPopup(popupId);
 
     {
         AlphaScope dim(disabled);
@@ -1198,10 +1201,16 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
     const float popW = std::max(r.GetWidth(), 160.0f * s);
     const float popH = rowH * std::max(1, count) +
                        (count > 1 ? L.rowGap * s * (count - 1) : 0.0f) + pad * 2.0f;
+    const float dispH = ImGui::GetIO().DisplaySize.y;
     ImVec2 pos(r.Min.x, r.Max.y + L.gap * s);
-    if (pos.y + popH > ImGui::GetIO().DisplaySize.y)
+    if (dispH > 0.0f && pos.y + popH > dispH - 8.0f * s)
         pos.y = r.Min.y - L.gap * s - popH;
+    if (dispH > 0.0f) {
+        const float minY = 8.0f * s;
+        pos.y = std::clamp(pos.y, minY, std::max(minY, dispH - popH - 8.0f * s));
+    }
     ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(ImVec2(popW, popH));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
     if (ImGui::BeginPopup(popupId, ImGuiWindowFlags_NoBackground |
@@ -1244,6 +1253,64 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
     }
     ImGui::PopStyleVar(2);
     return result;
+}
+
+namespace {
+void PushPopupMenuStyle(float s) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                        ImVec2(std::round(8.0f * s), std::round(6.0f * s)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                        ImVec2(std::round(10.0f * s), std::round(5.0f * s)));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                        ImVec2(std::round(8.0f * s), std::round(4.0f * s)));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f * s);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 8.0f * s);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, std::max(1.0f, std::round(s)));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::bg_surface);
+    ImGui::PushStyleColor(ImGuiCol_Border, theme::border_default);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, theme::bg_rail_selected);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, theme::button_pressed);
+    ImGui::PushStyleColor(ImGuiCol_Separator, theme::border_soft);
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::text_primary);
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, theme::text_dim);
+}
+} // namespace
+
+bool BeginPopupMenu(const char* id, ImGuiWindowFlags flags) {
+    const float s = S();
+    PushPopupMenuStyle(s);
+    const bool open = ImGui::BeginPopup(id, flags);
+    if (open) {
+        ImFont* f = fonts::Get(Role::Body);
+        ImGui::PushFont(f);
+        ImGui::SetWindowFontScale(ExactWindowFontScale(f, fonts::PixelSize(Role::Body) * s));
+    } else {
+        ImGui::PopStyleColor(7);
+        ImGui::PopStyleVar(6);
+    }
+    return open;
+}
+
+bool BeginPopupContextMenu(const char* id, ImGuiPopupFlags popup_flags) {
+    const float s = S();
+    PushPopupMenuStyle(s);
+    const bool open = ImGui::BeginPopupContextItem(id, popup_flags);
+    if (open) {
+        ImFont* f = fonts::Get(Role::Body);
+        ImGui::PushFont(f);
+        ImGui::SetWindowFontScale(ExactWindowFontScale(f, fonts::PixelSize(Role::Body) * s));
+    } else {
+        ImGui::PopStyleColor(7);
+        ImGui::PopStyleVar(6);
+    }
+    return open;
+}
+
+void EndPopupMenu() {
+    ImGui::PopFont();
+    ImGui::EndPopup();
+    ImGui::PopStyleColor(7);
+    ImGui::PopStyleVar(6);
 }
 
 int JoinedTextStepper(const char* idStr, const char* text, float w, bool disabled,

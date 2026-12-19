@@ -2,6 +2,7 @@
 #include "dolly_overlay_panel.hpp"
 #include "dolly_ui_tokens_generated.hpp"
 #include "dolly_rail_design.hpp"
+#include "dolly_rail_kit.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -501,7 +502,7 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
         else if (hits > 1)
             ImGui::OpenPopup("##overlapping-bones");
     }
-    if (ImGui::BeginPopup("##overlapping-bones")) {
+    if (rail_kit::BeginPopupMenu("##overlapping-bones")) {
         ImGui::TextUnformatted("Choose the joint at this point");
         ImGui::Separator();
         for (unsigned i = 0; i < candidate_count; ++i) {
@@ -512,7 +513,7 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
             if (ImGui::Selectable(bone.name))
                 picker_select(request, index);
         }
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     ImGui::End();
 }

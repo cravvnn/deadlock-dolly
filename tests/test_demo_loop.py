@@ -262,6 +262,30 @@ class RangeExportTests(Sandbox):
         self.assertIsNone(ctrl.loop_export_window())
         self.assertFalse(ctrl.demo_workspace_status()["export_range"])
 
+    def test_player_pov_auto_uses_timeline_in_out_without_checkbox(self):
+        from dolly.editor_publication import demo_range_plan, _pov_duration
+        ctrl = self.ctrl()
+        app = SimpleNamespace(
+            controller=ctrl,
+            project=SimpleNamespace(keyframes=[], tick_rate=64.0, start_tick=0),
+            video_source=SimpleNamespace(get=lambda: "Player POV"),
+            video_pov_duration=SimpleNamespace(get=lambda: "10"),
+        )
+        # Without In/Out, falls back to the Replay duration dropdown.
+        self.assertFalse(demo_range_plan(app)["on"])
+        self.assertEqual(_pov_duration(app), 10.0)
+        # Setting In/Out on the timeline auto-activates for Player POV with no checkbox.
+        ctrl.set_loop_range(6400, 7360)  # 15.0 s
+        plan = demo_range_plan(app)
+        self.assertTrue(plan["ok"])
+        self.assertTrue(plan["on"])
+        self.assertEqual(plan["seconds"], 15.0)
+        self.assertEqual(_pov_duration(app), 15.0)
+        # Clearing Out falls back cleanly to the Replay duration dropdown.
+        ctrl.set_loop_out(None)
+        self.assertFalse(demo_range_plan(app)["on"])
+        self.assertEqual(_pov_duration(app), 10.0)
+
 
 class ResumeTests(Sandbox):
     def test_last_tick_only_at_close_inside_the_guards(self):

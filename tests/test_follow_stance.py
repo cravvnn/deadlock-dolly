@@ -1,6 +1,9 @@
 """Concrete stance pivots share the regular Follow transaction and restoration."""
 import unittest
-from dolly.follow_camera import BOUNDS, ENABLED, FOLLOW_AIM, PREFIX, FollowSettings, FollowTransaction
+from dolly.follow_camera import (
+    BOUNDS, ENABLED, FOLLOW_AIM, MODE_HERO_CHASE, MODE_PLAYER_VIEW, PREFIX,
+    FollowSettings, FollowTransaction,
+)
 
 class FollowStance(unittest.TestCase):
     def rig(self):
@@ -11,16 +14,37 @@ class FollowStance(unittest.TestCase):
             values[PREFIX + 'pivot_' + axis + '_offset_crouching'] = crouching
         return values
 
+    def test_default_stock_rig_keeps_overrides_disabled_and_tracks_player_view(self):
+        values = self.rig(); original = dict(values)
+        default = FollowSettings()
+        self.assertEqual(default.mode, MODE_PLAYER_VIEW)
+        self.assertFalse(default.custom_offsets)
+        transaction = FollowTransaction(values.__getitem__, values.__setitem__)
+        transaction.apply(default)
+        self.assertEqual(values[ENABLED], 0.)
+        self.assertEqual(values, original)
+        # Switching to custom overrides then back to stock hero rig restores native cvars live.
+        transaction.apply(FollowSettings(distance=205, shoulder=-17, height=12,
+                                         mode=MODE_HERO_CHASE, custom_offsets=True))
+        self.assertEqual(values[ENABLED], 1.)
+        self.assertEqual(values[PREFIX + 'x_offset'], -205.)
+        transaction.apply(FollowSettings(mode=MODE_PLAYER_VIEW, custom_offsets=False))
+        self.assertEqual(values[ENABLED], 0.)
+        self.assertEqual(values, original)
+        transaction.restore()
+        self.assertEqual(values, original)
+        self.assertFalse(transaction.originals)
+
     def test_same_pivot_on_update_and_exact_restore(self):
         values = self.rig(); original = dict(values)
         transaction = FollowTransaction(values.__getitem__, values.__setitem__)
-        transaction.apply(FollowSettings(distance=205, shoulder=-17, height=12))
+        transaction.apply(FollowSettings(distance=205, shoulder=-17, height=12, custom_offsets=True))
         for axis, expected in zip('xyz', (13., -11., 86.)):
             self.assertEqual(values[PREFIX + 'pivot_' + axis + '_offset'], expected)
             self.assertEqual(values[PREFIX + 'pivot_' + axis + '_offset_crouching'], expected)
         # A repeated Apply uses the current standing pivot, retaining the first snapshot.
         values[PREFIX + 'pivot_z_offset'] = 110.
-        transaction.apply(FollowSettings(height=20))
+        transaction.apply(FollowSettings(height=20, custom_offsets=True))
         self.assertEqual(values[PREFIX + 'pivot_z_offset_crouching'], 110.)
         self.assertEqual(transaction.originals, original)
         for suffix in ('ads_x_offset', 'ads_y_offset', 'ads_z_offset', 'x_worst_case_offset', 'y_worst_case_offset', 'z_worst_case_offset'):
@@ -39,7 +63,7 @@ class FollowStance(unittest.TestCase):
             values[name] = value
         transaction = FollowTransaction(values.__getitem__, write)
         with self.assertRaisesRegex(RuntimeError, 'original settings still need restoration'):
-            transaction.apply(FollowSettings())
+            transaction.apply(FollowSettings(custom_offsets=True))
         self.assertIn(broken, [name for name, value in attempts])
         self.assertEqual(transaction.originals, original)
         self.assertFalse(transaction.restoring)  # Only true inside restore callbacks.

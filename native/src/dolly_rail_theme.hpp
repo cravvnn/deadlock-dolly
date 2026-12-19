@@ -76,4 +76,14 @@ inline ImU32 U32(const ImVec4& c) {
     return ImGui::GetColorU32(c);
 }
 
+// Packs an 8-bit RGBA colour for ImDrawList, applying the current ImGui style alpha.
+inline ImU32 U32(int r, int g, int b, int a = 255) {
+    return ImGui::GetColorU32(IM_COL32(r, g, b, a));
+}
+
+// Applies the current ImGui style alpha to an already-packed ImU32 colour.
+inline ImU32 Fade(ImU32 col) {
+    return ImGui::GetColorU32(col);
+}
+
 } // namespace theme

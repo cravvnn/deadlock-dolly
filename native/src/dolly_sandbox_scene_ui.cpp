@@ -5800,7 +5800,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
     auto draw_grip6 = [&](ImDrawList* wdl, ImVec2 mn, bool hovered, bool held_drag) {
         const ImU32 gcol = held_drag ? t::U32(t::text_primary)
                            : hovered ? t::U32(t::text_muted)
-                                     : IM_COL32(93, 93, 99, 255);
+                                     : rail_theme::U32(93, 93, 99, 255);
         const float cx = mn.x + strip_w * 0.5f;
         const float cy = mn.y + 8.f * s;
         for (int r = 0; r < 2; ++r)
@@ -5850,7 +5850,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
             const ImVec2 ve(vp.x + strip_w, vp.y + strip_h);
             wdl->AddRectFilled(vp, ve, t::U32(t::bg_window), 6.f * s);
             wdl->AddRect(vp, ve,
-                         d.stage_vtools_dragging ? IM_COL32(69, 69, 75, 255)
+                         d.stage_vtools_dragging ? rail_theme::U32(69, 69, 75, 255)
                                                  : t::U32(t::border_default),
                          6.f * s, 0, s);
 
@@ -6007,7 +6007,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                 if (hov)
                     k::ShowTooltip(kToolTips[i]);
             }
-            if (ImGui::BeginPopup("##kara-vtools-ctx")) {
+            if (rail_kit::BeginPopupMenu("##kara-vtools-ctx")) {
                 if (ImGui::MenuItem("Hide object tools")) {
                     d.bar_hidden_mask |= (1u << 20);
                     d.bar_mine_mask = d.bar_hidden_mask;
@@ -6015,7 +6015,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                 }
                 if (ImGui::MenuItem("Reset position", nullptr, false, d.stage_vtools_custom_pos))
                     d.stage_vtools_custom_pos = false;
-                ImGui::EndPopup();
+                rail_kit::EndPopupMenu();
             }
         }
         ImGui::End();
@@ -6069,7 +6069,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
             d.bar_part_rects[kPartVNav] = ImVec4(vp.x, vp.y, ve.x, ve.y);
             wdl->AddRectFilled(vp, ve, t::U32(t::bg_window), 6.f * s);
             wdl->AddRect(vp, ve,
-                         d.stage_vnav_dragging ? IM_COL32(69, 69, 75, 255)
+                         d.stage_vnav_dragging ? rail_theme::U32(69, 69, 75, 255)
                                                : t::U32(t::border_default),
                          6.f * s, 0, s);
 
@@ -6245,7 +6245,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                 if (hov)
                     k::ShowTooltip(kNavTips[i]);
             }
-            if (ImGui::BeginPopup("##kara-vnav-ctx")) {
+            if (rail_kit::BeginPopupMenu("##kara-vnav-ctx")) {
                 if (ImGui::MenuItem("Hide view buttons")) {
                     d.bar_hidden_mask |= (1u << 21);
                     d.bar_mine_mask = d.bar_hidden_mask;
@@ -6253,7 +6253,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                 }
                 if (ImGui::MenuItem("Reset position", nullptr, false, d.stage_vnav_custom_pos))
                     d.stage_vnav_custom_pos = false;
-                ImGui::EndPopup();
+                rail_kit::EndPopupMenu();
             }
         }
         ImGui::End();
@@ -6366,7 +6366,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
 
             // Dark circular backdrop (r = 29 px)
             const float bg_alpha = bhov || d.stage_ball_dragging ? 0.85f : 0.50f;
-            wdl->AddCircleFilled(bc, 29.f * s, IM_COL32(7, 8, 9, int(bg_alpha * 255.f)), 36);
+            wdl->AddCircleFilled(bc, 29.f * s, rail_theme::U32(7, 8, 9, int(bg_alpha * 255.f)), 36);
 
             // Split ring into far (behind center) and near (front of center) + depth-sorted RGB axes.
             const double flat = std::hypot(e_v[0], e_v[1]);
@@ -6395,7 +6395,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                 const float alpha = front ? (near_side ? 0.96f : 0.60f)
                                           : (near_side ? 0.42f : 0.22f);
                 segs[seg_count++] = {proj_ball(p0, 23.f), proj_ball(p1, 23.f),
-                                     IM_COL32(255, 255, 255, int(alpha * 255.f)),
+                                     rail_theme::U32(255, 255, 255, int(alpha * 255.f)),
                                      (front ? 1.85f : 1.0f) * s, near_side};
             }
             auto draw_ring_pass = [&](bool near_pass) {
@@ -6438,7 +6438,7 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                 const double vec[3]{kE3[hot_axis][0] * hot_sign, kE3[hot_axis][1] * hot_sign,
                                     kE3[hot_axis][2] * hot_sign};
                 wdl->AddLine(bc, proj_ball(vec, hot_axis == 2 ? 20.f : 23.f),
-                             IM_COL32(255, 255, 255, 255), 1.6f * s);
+                             rail_theme::U32(255, 255, 255, 255), 1.6f * s);
             }
 
             // Direction label cleanly below the r=29 disc (y = 65..78 in 84 px window).
@@ -6464,13 +6464,13 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
                          t::U32(full_ink ? t::text_primary : t::text_muted));
             if (bhov)
                 k::ShowTooltip("Drag to orbit \xC2\xB7 Click an axis tip to snap view \xC2\xB7 Right-click to hide.");
-            if (ImGui::BeginPopup("##kara-vball-ctx")) {
+            if (rail_kit::BeginPopupMenu("##kara-vball-ctx")) {
                 if (ImGui::MenuItem("Hide view ring")) {
                     d.bar_hidden_mask |= (1u << 22);
                     d.bar_mine_mask = d.bar_hidden_mask;
                     d.customise_preset = 2;
                 }
-                ImGui::EndPopup();
+                rail_kit::EndPopupMenu();
             }
         }
         ImGui::End();

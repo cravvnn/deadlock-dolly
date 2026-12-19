@@ -457,7 +457,7 @@ class ReviewFixContractTests(unittest.TestCase):
 
     def test_source_menu_uses_kara_dropdown_styling(self):
         ui = source("native", "src", "dolly_camera_pip_ui.cpp")
-        self.assertIn('BeginPopup("##pip_source_menu")', ui)
+        self.assertIn('BeginPopupMenu("##pip_source_menu")', ui)
         self.assertNotIn("ImGui::Selectable(", ui)
 
 

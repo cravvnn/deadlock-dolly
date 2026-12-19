@@ -1136,14 +1136,15 @@ FOLLOW_CONFIG = struct.Struct("<8s4I3d")
 
 
 def pack_follow(sequence, settings, *, available=False, active=False, pending=False, show_hud=False):
-    from .follow_camera import FollowSettings
+    from .follow_camera import FollowSettings, MODE_HERO_CHASE
     if not isinstance(settings, FollowSettings):
         raise ValueError("Invalid Game Follow settings")
     settings.values()
     if any(type(value) is not bool for value in (available, active, pending, show_hud)):
         raise ValueError("Game Follow switches must be booleans")
     flags = int(available) | int(active) << 1 | int(pending) << 2 | int(show_hud) << 3
-    return FOLLOW_CONFIG.pack(b'DLYFOLL1', _uint(sequence, 'sequence'), 1, flags, 0,
+    options = int(bool(settings.custom_offsets)) | (int(settings.mode == MODE_HERO_CHASE) << 1)
+    return FOLLOW_CONFIG.pack(b'DLYFOLL1', _uint(sequence, 'sequence'), 1, flags, options,
                               settings.distance, settings.shoulder, settings.height)
 
 

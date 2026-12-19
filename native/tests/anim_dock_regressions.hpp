@@ -417,24 +417,33 @@ static void anim_dock_regressions(const char* output) {
         auto y_at = [&](float design) { return dock->Pos.y + design * s; };
         capture("anim_dock_ui_warp");
 
-        // 2a. The (i) help card: Kara's structured card above the button,
-        //     right-aligned to it, fully on screen, with every section.
+        // 2a. The (i) Shortcuts & visual timeline anatomy modal (Kara #keys):
+        //     clicking (i) opens it cleanly above the bar, fully on screen.
         {
             const ImVec4 info = panel.anim_rect(8);
-            move(ImVec2((info.x + info.z) * .5f, (info.y + info.w) * .5f));
+            const ImVec2 ic((info.x + info.z) * .5f, (info.y + info.w) * .5f);
+            move(ic);
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
             settle(3);
-            ImRect card{};
-            require(dolly::rail_kit::LastHelpCard(&card), "Anim dock: the (i) help card is missing");
-            require(card.Min.x >= 0.0f && card.Min.y >= 0.0f && card.Max.x <= config.size.x &&
-                        card.Max.y <= config.size.y,
-                    "Anim dock: the (i) help card leaves the display");
-            require(card.Max.y <= info.y && card.Max.x >= info.z - 1.0f &&
-                        card.GetWidth() >= 400.0f * s && card.GetHeight() >= 200.0f * s &&
-                        card.GetHeight() <= 470.0f * s,
-                    "Anim dock: the (i) help card is not a compact card above the button");
+            ImGuiWindow* keys_win = find("##kara-keys-panel");
+            require(keys_win != nullptr && keys_win->Active,
+                    "Anim dock: clicking (i) did not open Kara's Shortcuts & anatomy panel");
+            require(keys_win->Pos.x >= 0.0f && keys_win->Pos.y >= 0.0f &&
+                        keys_win->Pos.x + keys_win->Size.x <= config.size.x + 1.0f &&
+                        keys_win->Pos.y + keys_win->Size.y <= config.size.y + 1.0f &&
+                        keys_win->Size.x >= 1000.0f * s && keys_win->Size.y >= 400.0f * s,
+                    "Anim dock: Kara's Shortcuts & anatomy panel leaves the display");
             capture((std::string("stage39_anim_help_card_") + config.tag + "_warp").c_str());
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
             move(ImVec2(-100, -100));
             settle(3);
+            keys_win = find("##kara-keys-panel");
+            require(keys_win == nullptr || !keys_win->Active,
+                    "Anim dock: clicking (i) again did not close Kara's Shortcuts panel");
         }
 
         // 2b. Option A crossfades: two fused bands with an X, no trim handle
@@ -1489,11 +1498,11 @@ static void anim_dock_regressions(const char* output) {
         settle(4);
         require(panel.clip_popup_open(), "Anim dock: + Add Clip did not open Browse clips");
         const ImVec4 popup_rect = panel.clip_popup_widget_rect(0);
-        require(panel.clip_popup_preview_open() && !empty(panel.clip_popup_widget_rect(6)) &&
+        require(!panel.clip_popup_preview_open() && empty(panel.clip_popup_widget_rect(6)) &&
                     std::abs((popup_rect.z - popup_rect.x) -
-                             std::round(std::min(900 * s, config.size.x - 32 * s))) <= 1.0f &&
+                             std::round(std::min(632 * s, config.size.x - 32 * s))) <= 1.0f &&
                     popup_rect.x >= 0 && popup_rect.z <= config.size.x,
-                "Browse clips: + Add Clip did not open the 900 x 580 popup on screen");
+                "Browse clips: + Add Clip did not open the 632 x 580 popup on screen");
         const ImVec4 chain_rect = panel.clip_popup_widget_rect(40);
         require(!empty(chain_rect) && chain_rect.x >= popup_rect.x && chain_rect.z <= popup_rect.z &&
                     chain_rect.w <= popup_rect.w,

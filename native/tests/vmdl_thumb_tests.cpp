@@ -536,8 +536,8 @@ void test_vtex_block_decoders_and_card() {
                 "C ABI renders portrait card");
         const std::size_t center = (48 * 96 + 48) * 4;
         require(card[center + 0] > 210 && card[center + 1] > 100 && card[center + 2] < 60
-                    && card[center + 3] == 255 && card[3] == 0,
-                "portrait card keeps orange RGB at center and rounded transparent corners");
+                    && card[center + 3] == 255 && card[3] == 255,
+                "portrait card keeps orange RGB at center and flat full-bleed opaque corners");
         require(dolly_render_vtex_card(vtex.data(), 32, 96, 96, card.data()) == 0,
                 "truncated vtex_c fails closed");
     }

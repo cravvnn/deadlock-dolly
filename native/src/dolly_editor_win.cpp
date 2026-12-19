@@ -1183,6 +1183,8 @@ EditorSnapshot editor_snapshot() noexcept {
         result.follow_active = (follow->flags & 2) != 0;
         result.follow_pending = (follow->flags & 4) != 0;
         result.replay_show_hud = (follow->flags & 8) != 0;
+        result.follow_custom_offsets = (follow->reserved & 1u) != 0;
+        result.follow_hero_chase = (follow->reserved & 2u) != 0;
         result.follow_distance = follow->distance;
         result.follow_shoulder = follow->shoulder;
         result.follow_height = follow->height;
@@ -2595,7 +2597,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          state.owner != EditorOwner::Panel || value != 0))
         return false;
     if (action == EditorAction::StartGameFollow) {
-        if (!state.follow_available || !state.ready || !state.paused || state.busy ||
+        if (!state.follow_available || !state.ready || state.busy ||
             state.playing || state.attach_preview || state.owner != EditorOwner::Panel ||
             !pose_override || value < 0 || value > 400)
             return false;
@@ -2604,16 +2606,24 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 return false;
         if (std::abs((*pose_override)[0]) > 150 || std::abs((*pose_override)[1]) > 150)
             return false;
-        EditorRoster roster{};
-        if (!editor_roster_snapshot(roster) || (*pose_override)[2] < 0 ||
-            (*pose_override)[2] != std::floor((*pose_override)[2]) ||
-            (*pose_override)[2] >= roster.count)
-            return false;
-        const auto& player = roster.players[std::size_t((*pose_override)[2])];
-        if ((*pose_override)[3] != player.handle || (*pose_override)[4] != player.entity_index ||
-            (*pose_override)[5] != std::uint32_t(player.model) ||
-            (*pose_override)[6] != std::uint32_t(player.model >> 32))
-            return false;
+        if ((*pose_override)[2] == -1) {
+            const double mode = (*pose_override)[3];
+            const double custom = (*pose_override)[4];
+            if ((mode != 2 && mode != 3) || (custom != 0 && custom != 1) ||
+                (*pose_override)[5] != 0 || (*pose_override)[6] != 0)
+                return false;
+        } else {
+            EditorRoster roster{};
+            if (!editor_roster_snapshot(roster) || (*pose_override)[2] < 0 ||
+                (*pose_override)[2] != std::floor((*pose_override)[2]) ||
+                (*pose_override)[2] >= roster.count)
+                return false;
+            const auto& player = roster.players[std::size_t((*pose_override)[2])];
+            if ((*pose_override)[3] != player.handle || (*pose_override)[4] != player.entity_index ||
+                (*pose_override)[5] != std::uint32_t(player.model) ||
+                (*pose_override)[6] != std::uint32_t(player.model >> 32))
+                return false;
+        }
     }
     if (action == EditorAction::SetReplayHud &&
         (!state.ready || state.busy || state.playing || state.owner != EditorOwner::Panel ||
@@ -3404,7 +3414,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                          [](const EditorFollowConfig& follow) {
                              return std::memcmp(follow.magic, "DLYFOLL1", 8) == 0 &&
                                     follow.abi == 1 && !(follow.flags & ~15u) &&
-                                    !follow.reserved && std::isfinite(follow.distance) &&
+                                    !(follow.reserved & ~3u) && std::isfinite(follow.distance) &&
                                     follow.distance >= 0 && follow.distance <= 400 &&
                                     std::isfinite(follow.shoulder) &&
                                     std::abs(follow.shoulder) <= 150 &&

@@ -41,9 +41,9 @@ using Popup = SandboxUiState::ClipPopup;
 
 namespace {
 
-// Design px (Kara 1920 x 1080 frame): fixed 3-column 900 x 580 with always-visible 3D preview.
-constexpr float kDefaultWidth = 900, kDefaultHeight = 580;
-constexpr float kMinWidth = 900, kMinHeight = 580;
+// Design px (Kara 1920 x 1080 frame): clean 2-column 632 x 580 clip browser (live in-game preview).
+constexpr float kDefaultWidth = 632, kDefaultHeight = 580;
+constexpr float kMinWidth = 560, kMinHeight = 580;
 constexpr float kPad = 20, kGap = 16, kTitle = 46;
 constexpr float kLeftWidth = 172;
 constexpr float kPreviewWidth = 252;
@@ -644,9 +644,9 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     // Geometry: placed beside the character on first draw, then the user's;
     // always inside the display.
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
-    // Kara clips-window.js: 3D preview column is always visible in the floating 900x580 popup.
-    popup.preview_open = true;
-    const bool preview = true;
+    // Live in-game character preview is active on hover/select; omit the redundant right-hand 3D box.
+    popup.preview_open = false;
+    const bool preview = false;
     if (!popup.placed || popup.placed_scale != sc) {
         popup.w = std::round(std::min(kDefaultWidth * sc, display_w - 32 * sc));
         popup.preview_shift = 0;
@@ -782,11 +782,10 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         k::PaintInfoButton(dl, info_at, info_hover);
         if (info_hover)
             k::ShowTooltip(timeline_first
-                               ? "Up/Down browse, Enter or double-click adds the clip to the Anim "
-                                 "timeline, Esc closes. 3D Preview shows the stick figure: drag "
-                                 "to orbit, wheel zooms."
-                               : "Up/Down browse, Enter or double-click applies, Esc closes. 3D "
-                                 "Preview shows the stick figure: drag to orbit, wheel zooms.");
+                               ? "Up/Down browse, hover or select to preview live on the character, "
+                                 "Enter or double-click adds the clip to the Anim timeline, Esc closes."
+                               : "Up/Down browse, hover or select to preview live on the character, "
+                                 "Enter or double-click applies, Esc closes.");
         // "Browse clips · Abrams".
         const float ty = title.Min.y + 14 * sc;
         k::PaintText(dl, k::Role::Title, "Browse clips", ImVec2(title.Min.x + kPad * sc, ty), 18,

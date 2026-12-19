@@ -352,14 +352,19 @@ class DownloadAndExtractTests(unittest.TestCase):
             finally:
                 _make_readonly_safe_rmtree(Path(tmp))
 
-    def test_zstd_archive_supported_on_python_314(self):
-        try:
-            from compression import zstd as stdlib_zstd  # type: ignore[import-not-found]
-        except ImportError:
-            self.skipTest("stdlib compression.zstd requires Python 3.14+")
-
+    def test_zstd_archive_supported_without_python_314(self):
+        # Build a valid RFC 8878 zstd single-segment raw-block frame so this
+        # test runs on Python 3.12 with Dolly's bundled DollyReplayServer.exe.
         demo_bytes = b"PBDEMS2\x00" + (b"zstd-replay-payload-" * 200)
-        archive_bytes = stdlib_zstd.compress(demo_bytes)
+        assert len(demo_bytes) < (1 << 16)
+        block_hdr = ((len(demo_bytes) << 3) | 1).to_bytes(3, "little")
+        archive_bytes = (
+            replay_fetch.ZSTD_MAGIC
+            + bytes([0xA0])  # Single_Segment=1, Frame_Content_Size_Flag=2 (4-byte FCS)
+            + len(demo_bytes).to_bytes(4, "little")
+            + block_hdr
+            + demo_bytes
+        )
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "replays"
             try:
@@ -371,9 +376,32 @@ class DownloadAndExtractTests(unittest.TestCase):
                         opener=urllib.request.build_opener(),
                     )
                 self.assertEqual(result.compression, "zstd")
+                self.assertEqual(result.demo_bytes, len(demo_bytes))
                 self.assertEqual(result.path.read_bytes(), demo_bytes)
             finally:
                 _make_readonly_safe_rmtree(Path(tmp))
+
+    def test_truncated_zstd_archive_rejected_and_cleaned(self):
+        demo_bytes = b"PBDEMS2\x00" + (b"zstd-truncated-" * 200)
+        block_hdr = ((len(demo_bytes) << 3) | 1).to_bytes(3, "little")
+        truncated = (
+            replay_fetch.ZSTD_MAGIC
+            + bytes([0xA0])
+            + len(demo_bytes).to_bytes(4, "little")
+            + block_hdr
+            + demo_bytes[:100]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "replays"
+            with _MockHTTPServer({"/1422450/999001_1.dem.bz2": (200, {}, truncated)}) as srv:
+                with self.assertRaises(replay_fetch.CorruptReplayError):
+                    replay_fetch.download_and_extract_replay(
+                        999001,
+                        f"{srv.base_url}/1422450/999001_1.dem.bz2",
+                        dest,
+                        opener=urllib.request.build_opener(),
+                    )
+            self.assertEqual(list(dest.iterdir()), [])
 
     def test_cdn_404_raises_replay_expired_and_cleans_temps(self):
         with tempfile.TemporaryDirectory() as tmp:

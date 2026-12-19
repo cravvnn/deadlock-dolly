@@ -236,7 +236,7 @@ void draw_kara_kbd(ImDrawList* dl, ImVec2 pos, float s, const char* key, float& 
     const ImVec2 a = pos;
     const ImVec2 b(pos.x + w * s, pos.y + h * s);
     dl->AddRectFilled(a, b, rail_theme::U32(rail_theme::bg_field_soft), 4.f * s);
-    dl->AddRect(a, b, IM_COL32(52, 52, 58, 255), 4.f * s, 0, s);
+    dl->AddRect(a, b, rail_theme::U32(52, 52, 58, 255), 4.f * s, 0, s);
     rail_kit::PaintText(dl, rail_kit::Role::Small, key,
                         ImVec2(a.x + (w - tw) * 0.5f * s, a.y + 3.f * s), 14.f,
                         rail_theme::U32(rail_theme::text_hover));
@@ -282,8 +282,8 @@ void draw_kara_bookmark_flag(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
 }
 
 void draw_kara_range_band(ImDrawList* dl, ImVec2 c, float s, bool on) {
-    const ImU32 fill = on ? IM_COL32(47, 92, 183, 155) : IM_COL32(95, 95, 102, 70);
-    const ImU32 rim = on ? rail_theme::U32(rail_theme::pin_kill) : IM_COL32(92, 92, 98, 200);
+    const ImU32 fill = on ? rail_theme::U32(47, 92, 183, 155) : rail_theme::U32(95, 95, 102, 70);
+    const ImU32 rim = on ? rail_theme::U32(rail_theme::pin_kill) : rail_theme::U32(92, 92, 98, 200);
     dl->AddRectFilled(ImVec2(c.x - 12.f * s, c.y - 6.f * s),
                       ImVec2(c.x + 12.f * s, c.y + 6.f * s), fill, 1.f * s);
     dl->AddRectFilled(ImVec2(c.x - 12.f * s, c.y - 6.f * s),
@@ -293,9 +293,9 @@ void draw_kara_range_band(ImDrawList* dl, ImVec2 c, float s, bool on) {
 }
 
 void draw_kara_slider_pic(ImDrawList* dl, ImVec2 c, float s, bool on) {
-    const ImU32 track_rim = on ? IM_COL32(74, 74, 80, 255) : IM_COL32(62, 62, 68, 170);
-    const ImU32 thumb_fill = on ? IM_COL32(23, 23, 26, 255) : IM_COL32(23, 23, 26, 110);
-    const ImU32 thumb_rim = on ? rail_theme::U32(rail_theme::pin_kill) : IM_COL32(92, 92, 98, 200);
+    const ImU32 track_rim = on ? rail_theme::U32(74, 74, 80, 255) : rail_theme::U32(62, 62, 68, 170);
+    const ImU32 thumb_fill = on ? rail_theme::U32(23, 23, 26, 255) : rail_theme::U32(23, 23, 26, 110);
+    const ImU32 thumb_rim = on ? rail_theme::U32(rail_theme::pin_kill) : rail_theme::U32(92, 92, 98, 200);
     dl->AddRect(ImVec2(c.x - 14.f * s, c.y - 5.f * s), ImVec2(c.x + 14.f * s, c.y + 5.f * s),
                 track_rim, 5.f * s, 0, s);
     dl->AddRectFilled(ImVec2(c.x - 8.f * s, c.y - 5.f * s), ImVec2(c.x + 5.f * s, c.y + 5.f * s),
@@ -305,9 +305,9 @@ void draw_kara_slider_pic(ImDrawList* dl, ImVec2 c, float s, bool on) {
 }
 
 void draw_kara_vbar_pic(ImDrawList* dl, ImVec2 c, float s, bool on) {
-    const ImU32 bar = on ? IM_COL32(52, 52, 58, 255) : IM_COL32(52, 52, 58, 140);
-    const ImU32 rim = on ? rail_theme::U32(rail_theme::pin_kill) : IM_COL32(92, 92, 98, 200);
-    const ImU32 fill = on ? IM_COL32(23, 23, 26, 255) : IM_COL32(23, 23, 26, 110);
+    const ImU32 bar = on ? rail_theme::U32(52, 52, 58, 255) : rail_theme::U32(52, 52, 58, 140);
+    const ImU32 rim = on ? rail_theme::U32(rail_theme::pin_kill) : rail_theme::U32(92, 92, 98, 200);
+    const ImU32 fill = on ? rail_theme::U32(23, 23, 26, 255) : rail_theme::U32(23, 23, 26, 110);
     dl->AddRectFilled(ImVec2(c.x - 2.5f * s, c.y - 8.f * s), ImVec2(c.x + 2.5f * s, c.y + 8.f * s),
                       bar, 2.5f * s);
     dl->AddCircleFilled(ImVec2(c.x, c.y - 5.5f * s), 3.3f * s, fill, 12);
@@ -317,9 +317,9 @@ void draw_kara_vbar_pic(ImDrawList* dl, ImVec2 c, float s, bool on) {
 }
 
 void draw_kara_cam_tag_pic(ImDrawList* dl, ImVec2 c, float s, const char* num, bool on) {
-    const ImU32 fill = on ? IM_COL32(23, 23, 26, 255) : IM_COL32(23, 23, 26, 100);
-    const ImU32 rim = on ? IM_COL32(93, 93, 93, 255) : IM_COL32(72, 72, 78, 170);
-    const ImU32 txt = on ? rail_theme::U32(rail_theme::text_muted) : IM_COL32(92, 92, 98, 200);
+    const ImU32 fill = on ? rail_theme::U32(23, 23, 26, 255) : rail_theme::U32(23, 23, 26, 100);
+    const ImU32 rim = on ? rail_theme::U32(93, 93, 93, 255) : rail_theme::U32(72, 72, 78, 170);
+    const ImU32 txt = on ? rail_theme::U32(rail_theme::text_muted) : rail_theme::U32(92, 92, 98, 200);
     dl->AddRectFilled(ImVec2(c.x - 8.f * s, c.y - 8.f * s), ImVec2(c.x + 8.f * s, c.y + 8.f * s),
                       fill, 3.f * s);
     dl->AddRect(ImVec2(c.x - 8.f * s, c.y - 8.f * s), ImVec2(c.x + 8.f * s, c.y + 8.f * s),
@@ -354,7 +354,7 @@ constexpr rail_icons::Rail kara_customise_drawer_icon(unsigned tab, bool stage_l
 void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool on,
                              const char* speed_lbl, const char* time_lbl,
                              bool stage_layout = false, ImTextureID hero_tex = (ImTextureID)0) {
-    const ImU32 ic = on ? rail_theme::U32(rail_theme::text_hover) : IM_COL32(92, 92, 98, 210);
+    const ImU32 ic = on ? rail_theme::U32(rail_theme::text_hover) : rail_theme::U32(92, 92, 98, 210);
     const float sw = 1.25f * s;
     switch (part) {
     case kPartSearch: {
@@ -438,7 +438,7 @@ void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool o
         break;
     }
     case kPartMarks: { // Kara FLAG
-        draw_kara_bookmark_flag(dl, c, s, on ? IM_COL32(245, 166, 76, 255) : ic);
+        draw_kara_bookmark_flag(dl, c, s, on ? rail_theme::U32(245, 166, 76, 255) : ic);
         break;
     }
     case kPartCams: { // Kara tag(1)
@@ -460,7 +460,7 @@ void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool o
         break;
     }
     case kPartFights: { // Kara .ft fight cluster chip
-        const ImU32 bg = on ? IM_COL32(245, 166, 76, 92) : IM_COL32(100, 100, 108, 55);
+        const ImU32 bg = on ? rail_theme::U32(245, 166, 76, 92) : rail_theme::U32(100, 100, 108, 55);
         const ImU32 kcol = on ? rail_theme::U32(rail_theme::pin_kill) : ic;
         const ImU32 dcol = on ? rail_theme::U32(rail_theme::pin_death) : ic;
         dl->AddRectFilled(ImVec2(c.x - 11.f * s, c.y - 7.f * s),
@@ -513,8 +513,8 @@ void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool o
         break;
     }
     case kPartCine: { // Kara .go blue pill + play triangle
-        const ImU32 bg = on ? rail_theme::U32(rail_theme::accent_default) : IM_COL32(72, 72, 80, 120);
-        const ImU32 tri_col = on ? IM_COL32(255, 255, 255, 255) : ic;
+        const ImU32 bg = on ? rail_theme::U32(rail_theme::accent_default) : rail_theme::U32(72, 72, 80, 120);
+        const ImU32 tri_col = on ? rail_theme::U32(255, 255, 255, 255) : ic;
         dl->AddRectFilled(ImVec2(c.x - 13.f * s, c.y - 8.f * s),
                           ImVec2(c.x + 13.f * s, c.y + 8.f * s), bg, 3.f * s);
         const ImVec2 tri[3]{ImVec2(c.x - 2.3f * s, c.y - 3.5f * s),
@@ -543,13 +543,13 @@ void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool o
             const ImVec2 a0(c.x - 10.f * s, c.y - 10.f * s);
             const ImVec2 a1(c.x + 10.f * s, c.y + 10.f * s);
             dl->AddImageRounded(hero_tex, a0, a1, ImVec2(0.f, 0.f), ImVec2(1.f, 1.f),
-                                on ? IM_COL32(255, 255, 255, 255) : IM_COL32(160, 160, 168, 120),
+                                on ? rail_theme::U32(255, 255, 255, 255) : rail_theme::U32(160, 160, 168, 120),
                                 3.f * s);
-            dl->AddRect(a0, a1, IM_COL32(255, 255, 255, on ? 28 : 16), 3.f * s, 0, s);
+            dl->AddRect(a0, a1, rail_theme::U32(255, 255, 255, on ? 28 : 16), 3.f * s, 0, s);
             break;
         }
-        const ImU32 tile = on ? IM_COL32(26, 28, 34, 255) : IM_COL32(24, 24, 28, 120);
-        const ImU32 trim = on ? IM_COL32(54, 58, 68, 255) : IM_COL32(62, 62, 68, 140);
+        const ImU32 tile = on ? rail_theme::U32(26, 28, 34, 255) : rail_theme::U32(24, 24, 28, 120);
+        const ImU32 trim = on ? rail_theme::U32(54, 58, 68, 255) : rail_theme::U32(62, 62, 68, 140);
         dl->AddRectFilled(ImVec2(c.x - 10.f * s, c.y - 10.f * s),
                           ImVec2(c.x + 10.f * s, c.y + 10.f * s), tile, 3.f * s);
         dl->AddRect(ImVec2(c.x - 10.f * s, c.y - 10.f * s),
@@ -591,13 +591,13 @@ void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool o
         break;
     }
     case kPartAnimRec: { // Kara .dot + .dia (Record + key)
-        const ImU32 red = on ? IM_COL32(255, 72, 77, 255) : ic;
+        const ImU32 red = on ? rail_theme::U32(255, 72, 77, 255) : ic;
         dl->AddCircleFilled(ImVec2(c.x - 5.5f * s, c.y), 3.3f * s, red, 14);
         const ImVec2 dpts[4]{ImVec2(c.x + 5.5f * s, c.y - 3.8f * s),
                              ImVec2(c.x + 9.3f * s, c.y),
                              ImVec2(c.x + 5.5f * s, c.y + 3.8f * s),
                              ImVec2(c.x + 1.7f * s, c.y)};
-        dl->AddConvexPolyFilled(dpts, 4, on ? IM_COL32(232, 200, 121, 255) : ic);
+        dl->AddConvexPolyFilled(dpts, 4, on ? rail_theme::U32(232, 200, 121, 255) : ic);
         break;
     }
     case kPartAnimTools: { // Kara svg('tsel') pointer cursor
@@ -633,9 +633,9 @@ void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool o
     }
     case kPartCurveNorm: { // Kara svg('norm') normalized wave + top/bottom bounds
         dl->AddLine(ImVec2(c.x - 6.5f * s, c.y - 4.5f * s),
-                    ImVec2(c.x + 6.5f * s, c.y - 4.5f * s), IM_COL32(120, 120, 128, 170), s);
+                    ImVec2(c.x + 6.5f * s, c.y - 4.5f * s), rail_theme::U32(120, 120, 128, 170), s);
         dl->AddLine(ImVec2(c.x - 6.5f * s, c.y + 4.5f * s),
-                    ImVec2(c.x + 6.5f * s, c.y + 4.5f * s), IM_COL32(120, 120, 128, 170), s);
+                    ImVec2(c.x + 6.5f * s, c.y + 4.5f * s), rail_theme::U32(120, 120, 128, 170), s);
         const ImVec2 wv[4]{ImVec2(c.x - 6.0f * s, c.y + 3.0f * s),
                            ImVec2(c.x - 2.0f * s, c.y - 3.5f * s),
                            ImVec2(c.x + 2.0f * s, c.y + 3.5f * s),
@@ -666,8 +666,8 @@ void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool o
             scv[i] = ImVec2(c.x - 6.0f * s + u * 12.0f * s, c.y + 4.5f * s - smooth * 9.0f * s);
         }
         dl->AddPolyline(scv, 9, ic, ImDrawFlags_None, sw);
-        dl->AddCircleFilled(scv[0], 1.7f * s, on ? IM_COL32(232, 200, 121, 255) : ic, 10);
-        dl->AddCircleFilled(scv[8], 1.7f * s, on ? IM_COL32(232, 200, 121, 255) : ic, 10);
+        dl->AddCircleFilled(scv[0], 1.7f * s, on ? rail_theme::U32(232, 200, 121, 255) : ic, 10);
+        dl->AddCircleFilled(scv[8], 1.7f * s, on ? rail_theme::U32(232, 200, 121, 255) : ic, 10);
         break;
     }
     case kPartCurveUndo: { // Kara svg('undo') curved back arrow
@@ -715,13 +715,13 @@ void draw_kara_shortcut_pic(ImDrawList* dl, ImVec2 c, float s, int icon_id) {
         break;
     case 4: { // ruler + playhead
         dl->AddLine(ImVec2(c.x - 11.f * s, c.y + 3.f * s), ImVec2(c.x + 11.f * s, c.y + 3.f * s),
-                    IM_COL32(93, 93, 98, 255), s);
+                    rail_theme::U32(93, 93, 98, 255), s);
         for (int i = -2; i <= 2; ++i)
             dl->AddLine(ImVec2(c.x + i * 4.5f * s, c.y + 3.f * s),
                         ImVec2(c.x + i * 4.5f * s, c.y + (i == 0 ? -1.5f : 0.5f) * s),
-                        IM_COL32(130, 130, 138, 255), s);
+                        rail_theme::U32(130, 130, 138, 255), s);
         dl->AddLine(ImVec2(c.x + 1.5f * s, c.y - 5.5f * s), ImVec2(c.x + 1.5f * s, c.y + 5.f * s),
-                    IM_COL32(255, 255, 255, 255), 1.3f * s);
+                    rail_theme::U32(255, 255, 255, 255), 1.3f * s);
         break;
     }
     case 5: // camera chip [2]
@@ -729,7 +729,7 @@ void draw_kara_shortcut_pic(ImDrawList* dl, ImVec2 c, float s, int icon_id) {
         break;
     case 6: { // ruler ticks
         dl->AddLine(ImVec2(c.x - 11.f * s, c.y + 3.f * s), ImVec2(c.x + 11.f * s, c.y + 3.f * s),
-                    IM_COL32(110, 110, 118, 255), s);
+                    rail_theme::U32(110, 110, 118, 255), s);
         for (int i = -2; i <= 2; ++i)
             dl->AddLine(ImVec2(c.x + i * 4.5f * s, c.y + 3.f * s),
                         ImVec2(c.x + i * 4.5f * s, c.y - (i % 2 == 0 ? 2.5f : 0.f) * s),
@@ -743,7 +743,7 @@ void draw_kara_shortcut_pic(ImDrawList* dl, ImVec2 c, float s, int icon_id) {
         dl->AddRect(ImVec2(c.x - 10.f * s, c.y - 5.f * s), ImVec2(c.x + 10.f * s, c.y + 5.f * s),
                     ic, 2.f * s, 0, s);
         dl->AddLine(ImVec2(c.x - 6.f * s, c.y + 2.f * s), ImVec2(c.x + 6.f * s, c.y + 2.f * s),
-                    IM_COL32(120, 120, 128, 255), s);
+                    rail_theme::U32(120, 120, 128, 255), s);
         break;
     case 9: // eye (see through)
         draw_kara_eye(dl, c, s * 0.9f, true, ic);
@@ -752,7 +752,7 @@ void draw_kara_shortcut_pic(ImDrawList* dl, ImVec2 c, float s, int icon_id) {
         draw_kara_range_band(dl, c, s * 0.9f, true);
         break;
     case 11: // bookmark flag
-        draw_kara_bookmark_flag(dl, c, s * 0.9f, IM_COL32(245, 166, 76, 255));
+        draw_kara_bookmark_flag(dl, c, s * 0.9f, rail_theme::U32(245, 166, 76, 255));
         break;
     case 12: // loop
         draw_transport_glyph(dl, c, s * 0.9f, 6, ic);
@@ -773,16 +773,16 @@ void draw_kara_shortcut_pic(ImDrawList* dl, ImVec2 c, float s, int icon_id) {
     case 16: { // key diamond (amber/coral)
         const ImVec2 d[4]{ImVec2(c.x, c.y - 4.5f * s), ImVec2(c.x + 4.5f * s, c.y),
                           ImVec2(c.x, c.y + 4.5f * s), ImVec2(c.x - 4.5f * s, c.y)};
-        dl->AddConvexPolyFilled(d, 4, IM_COL32(232, 180, 74, 255));
+        dl->AddConvexPolyFilled(d, 4, rail_theme::U32(232, 180, 74, 255));
         break;
     }
     case 17: // bezier handle circle
         dl->AddLine(ImVec2(c.x - 8.f * s, c.y + 3.f * s), ImVec2(c.x + 5.f * s, c.y - 3.f * s),
-                    IM_COL32(242, 193, 78, 220), sw);
+                    rail_theme::U32(242, 193, 78, 220), sw);
         dl->AddCircleFilled(ImVec2(c.x + 5.f * s, c.y - 3.f * s), 3.0f * s,
-                            IM_COL32(242, 193, 78, 255), 12);
+                            rail_theme::U32(242, 193, 78, 255), 12);
         dl->AddCircle(ImVec2(c.x + 5.f * s, c.y - 3.f * s), 3.0f * s,
-                      IM_COL32(255, 255, 255, 255), 12, s);
+                      rail_theme::U32(255, 255, 255, 255), 12, s);
         break;
     case 18: { // curve ease S
         ImVec2 pts[9];
@@ -819,9 +819,9 @@ void draw_kara_shortcut_pic(ImDrawList* dl, ImVec2 c, float s, int icon_id) {
         break;
     case 23: // clip pill
         dl->AddRectFilled(ImVec2(c.x - 10.f * s, c.y - 4.5f * s), ImVec2(c.x + 10.f * s, c.y + 4.5f * s),
-                          IM_COL32(41, 41, 45, 255), 2.f * s);
+                          rail_theme::U32(41, 41, 45, 255), 2.f * s);
         dl->AddRect(ImVec2(c.x - 10.f * s, c.y - 4.5f * s), ImVec2(c.x + 10.f * s, c.y + 4.5f * s),
-                    IM_COL32(93, 93, 93, 255), 2.f * s, 0, s);
+                    rail_theme::U32(93, 93, 93, 255), 2.f * s, 0, s);
         break;
     case 24: // move3 gizmo
         draw_kara_customise_pic(dl, c, s * 0.9f, kPartVTools, true, "", "");
@@ -1029,37 +1029,25 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             d.bar_part_rects[part] = ImVec4(mn.x, mn.y, mx.x, mx.y);
     };
 
-    unsigned outliner_count = 0;
-    if (const auto scene_snap = editor_scene_sandbox_snapshot())
-        outliner_count = std::min<unsigned>(scene_snap->count, scene_sandbox::kMaxItems);
-    char outliner_badge[16]{};
-    std::snprintf(outliner_badge, sizeof(outliner_badge), "%u", outliner_count);
-    const float outliner_badge_w =
-        std::max(22.f, std::ceil(k::TextWidth(outliner_badge, k::Role::Small)) + 10.f);
     auto tab_tool_w = [](const char* lbl) -> float {
         return std::ceil(25.f + k::TextWidth(lbl, k::Role::BodyMedium) + 10.f);
     };
     const float w_search = tab_tool_w("Search");
     const float w_collab = tab_tool_w("Collab");
-    const float w_outliner =
-        std::ceil(25.f + k::TextWidth("Outliner", k::Role::BodyMedium) + 5.f + outliner_badge_w + 8.f);
     const float w_customise = tab_tool_w("Customise");
     const bool show_search = part_visible(d.bar_hidden_mask, kPartSearch);
     const bool show_collab = part_visible(d.bar_hidden_mask, kPartCollab);
-    const bool show_outliner = part_visible(d.bar_hidden_mask, kPartOutliner);
     // Kara #4: keep all three mode pills (Replay | Curves | Anim) in both Replay and Stage modes.
+    // Outliner removed from #tab (Scene drawer lives on the left Stage rail); symmetric 6-dot
+    // drag grip sits cleanly on the left of #tab before the mode capsule.
     const int mode_count = 3;
     const float modes_w = mode_count * 72.f + (mode_count - 1) * 2.f + 6.f;
-    // Kara #bar.low keeps ALL mode tabs + tab tools (Search, Collab, Outliner, Customise) +
-    // flipped chevron; left padding animates 18.5 -> 6.25 px (symmetric around 34 px mode pill).
-    const float pill_x = 18.5f * (1.f - fold_t) + 6.25f * fold_t;
+    const float pill_x = 20.f;
     float target_content_w = pill_x + modes_w + 18.f; // divider + padding
     if (show_search)
         target_content_w += w_search + 4.f;
     if (show_collab)
         target_content_w += w_collab + 4.f;
-    if (show_outliner)
-        target_content_w += w_outliner + 4.f;
     target_content_w += w_customise + 6.f; // Customise (always visible so Minimal never strands user)
     target_content_w += 38.f;              // fold chevron
     if (!d.tab_w_spring.initialized)
@@ -1344,7 +1332,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const bool clk = ImGui::InvisibleButton(id, ImVec2(bw * s, 28.f * s));
                     const bool hov = ImGui::IsItemHovered();
                     if (hov && can_edit)
-                        dl->AddRectFilled(b0, b1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                        dl->AddRectFilled(b0, b1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
                     const float tw = k::TextWidth(lbl, k::Role::BodyMedium);
                     k::PaintText(dl, k::Role::BodyMedium, lbl,
                                  ImVec2(b0.x + (bw - tw) * 0.5f * s, b0.y + 6.5f * s), 15.f,
@@ -1452,7 +1440,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     if (loop_active)
                         dl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
                     else if (hov && !dis)
-                        dl->AddRectFilled(b0, b1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                        dl->AddRectFilled(b0, b1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
                     const ImVec2 c((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f);
                     const ImU32 ic = t::U32(dis           ? t::text_dim
                                             : bi == 2     ? t::text_primary
@@ -1501,7 +1489,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         }
                     }
                 }
-                if (ImGui::BeginPopup("##kara-jump-menu")) {
+                if (rail_kit::BeginPopupMenu("##kara-jump-menu")) {
                     ImGui::TextDisabled("Jump to");
                     ImGui::Separator();
                     bool jm = (d.jump_filter_mask & 1u) != 0;
@@ -1518,7 +1506,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         d.jump_filter_mask = jf ? (d.jump_filter_mask | 8u) : (d.jump_filter_mask & ~8u);
                     ImGui::Separator();
                     ImGui::MenuItem("Land 3 s early", nullptr, &d.jump_early_3s);
-                    ImGui::EndPopup();
+                    rail_kit::EndPopupMenu();
                 }
                 tx += tw_seg + 10.f;
             }
@@ -1834,7 +1822,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const float rm = next_x - mx - 24.f;
                     const std::uint32_t rgb =
                         dw::kMarkerRgb[mk.color < dw::kMarkerColors ? mk.color : 0];
-                    const ImU32 mcol = IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
+                    const ImU32 mcol = rail_theme::U32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
                     const char* lbl = mk.label[0] ? mk.label : "Mark";
                     const bool show_lbl = rm >= 24.f;
                     char fitted[64]{};
@@ -2027,7 +2015,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             if (ruler_hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
                 !timeline_panning_ && !d.rmb_hold_suppress_menu && !stage)
                 ImGui::OpenPopup("##kara-range-menu");
-            if (ImGui::BeginPopup("##kara-range-menu")) {
+            if (rail_kit::BeginPopupMenu("##kara-range-menu")) {
                 ImGui::TextDisabled("In and Out");
                 ImGui::Separator();
                 if (ImGui::MenuItem("Zoom to In and Out", "Z", false, loop_complete))
@@ -2052,7 +2040,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 if (ImGui::MenuItem("Clear In and Out", "Alt+L", false,
                                     (has_in || has_out) && ws_editable))
                     d.send(EditorAction::ClearLoopRegion, 0.0);
-                ImGui::EndPopup();
+                rail_kit::EndPopupMenu();
             }
 
             if (timeline_ruler_scrubbing_) {
@@ -2225,7 +2213,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
 
             // Paint #ruler background, ticks, labels, In..Out band & white grips
             dl->AddRectFilled(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH),
-                              IM_COL32(23, 23, 23, 255));
+                              rail_theme::U32(23, 23, 23, 255));
             dl->AddLine(screen(kTrackX, kRulerY + kRulerH), screen(track_end, kRulerY + kRulerH),
                         t::U32(t::border_default), s);
             dl->PushClipRect(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH), true);
@@ -2234,7 +2222,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 const float xo = std::min(track_end, x_of(view_of_tick(double(loop_out))));
                 if (xo > xi)
                     dl->AddRectFilled(screen(xi, kRulerY), screen(xo, kRulerY + kRulerH),
-                                      IM_COL32(47, 92, 183, loop_on ? 128 : 96));
+                                      rail_theme::U32(47, 92, 183, loop_on ? 128 : 96));
             }
             // Kara seconds-based STEPS ruler (00:00, 05:00, 10:00... with 5 px label offset).
             double major_sec = 60.0, minor_sec = 15.0;
@@ -2255,7 +2243,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 if (x >= kTrackX - 1.f && x <= track_end + 1.f) {
                     dl->AddLine(screen(x, kRulerY + kRulerH - (is_major ? 6.f : 3.f)),
                                 screen(x, kRulerY + kRulerH),
-                                is_major ? IM_COL32(93, 93, 93, 255) : IM_COL32(55, 55, 55, 255), s);
+                                is_major ? rail_theme::U32(93, 93, 93, 255) : rail_theme::U32(55, 55, 55, 255), s);
                 }
             }
             const float head_px_d = x_of(double(cursor_val));
@@ -2333,7 +2321,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const float xo = std::min(track_end, x_of(view_of_tick(double(loop_out))));
                     if (xo > xi)
                         dl->AddRectFilled(screen(xi, kCamsY), screen(xo, kCamsY + kCamsH),
-                                          IM_COL32(47, 92, 183, loop_on ? 24 : 14));
+                                          rail_theme::U32(47, 92, 183, loop_on ? 24 : 14));
                 }
                 if (cam_vis && !cam_vis->cameras().empty() && span > 0) {
                     const auto& cams = cam_vis->cameras();
@@ -2428,7 +2416,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                             ch.true_x >= kTrackX - 2.f && ch.true_x <= track_end + 2.f) {
                             dl->AddLine(screen(ch.true_x, kCamsY + kCamsH - 4.f),
                                         screen(ch.true_x, kCamsY + kCamsH),
-                                        IM_COL32(139, 139, 147, 255), s);
+                                        rail_theme::U32(139, 139, 147, 255), s);
                         }
                         if (ch.draw_x + ch.w * 0.5f < kTrackX - 8.f ||
                             ch.draw_x - ch.w * 0.5f > track_end + 8.f)
@@ -2505,7 +2493,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const float xo = std::min(track_end, x_of(view_of_tick(double(loop_out))));
                     if (xo > xi)
                         dl->AddRectFilled(screen(xi, kKillsY), screen(xo, kKillsY + kKillsH),
-                                          IM_COL32(47, 92, 183, loop_on ? 24 : 14));
+                                          rail_theme::U32(47, 92, 183, loop_on ? 24 : 14));
                 }
                 int hovered = -1;
                 float nearest = 8.f * s;
@@ -2619,7 +2607,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 }
                 dl->AddRectFilled(ImVec2(s_min.x + 2.f * s, s_min.y + 2.f * s),
                                   ImVec2(s_max.x - 2.f * s, s_max.y - 2.f * s),
-                                  IM_COL32(52, 52, 58, 255), 6.f * s);
+                                  rail_theme::U32(52, 52, 58, 255), 6.f * s);
                 const float kcx = (s_min.x + s_max.x) * 0.5f;
                 const ImU32 kcol = t::U32(shov || d.bar_side_dragging ? t::text_primary : t::text_muted);
                 for (float ky : {s_min.y + 8.f * s, s_max.y - 8.f * s}) {
@@ -2649,12 +2637,12 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 if (play_x > kTrackX + 2.f)
                     dl->AddRectFilled(screen(kTrackX + 1.f, kBarY + 1.f),
                                       screen(play_x, kBarY + kBarH - 1.f),
-                                      IM_COL32(166, 166, 166, 16), rad, ImDrawFlags_RoundCornersLeft);
+                                      rail_theme::U32(166, 166, 166, 16), rad, ImDrawFlags_RoundCornersLeft);
                 // Warm amber fight-cluster bands (>= 4 kills in 12 s)
                 if (!shot && !stage && part_visible(d.bar_hidden_mask, kPartFights)) {
                     const ImU32 fcol = d.customise_hover_part == kPartFights
-                                           ? IM_COL32(245, 166, 76, 128)
-                                           : IM_COL32(245, 166, 76, 52);
+                                           ? rail_theme::U32(245, 166, 76, 128)
+                                           : rail_theme::U32(245, 166, 76, 52);
                     for (const auto& fc : fights) {
                         const float fa = std::clamp(
                             (float(fc.start_tick) - range_min) / full_range, 0.f, 1.f);
@@ -2674,7 +2662,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         float((view_of_tick(double(loop_out)) - range_min) / full_range), 0.f, 1.f);
                     dl->AddRectFilled(screen(kTrackX + ia * track_w, kBarY + 1.f),
                                       screen(kTrackX + ib * track_w, kBarY + kBarH - 1.f),
-                                      IM_COL32(166, 166, 166, 28));
+                                      rail_theme::U32(166, 166, 166, 28));
                 }
                 // Kill / death / mark ticks on minimap
                 if (!shot && !stage && kills_ready) {
@@ -2701,7 +2689,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                        0.f, 1.f) *
                                 track_w;
                         dl->AddLine(screen(mx_m, kBarY + 3.f), screen(mx_m, kBarY + kBarH - 3.f),
-                                    IM_COL32(245, 166, 76, 255), 2.f * s);
+                                    rail_theme::U32(245, 166, 76, 255), 2.f * s);
                     }
                 }
                 // View window outline + round 18x18 handles
@@ -2715,7 +2703,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     dl->AddCircleFilled(screen(hx, kBarY + kBarH * 0.5f), 9.f * s,
                                         t::U32(t::bg_field_soft), 20);
                     dl->AddCircle(screen(hx, kBarY + kBarH * 0.5f), 9.f * s,
-                                  hhot ? t::U32(t::text_primary) : IM_COL32(148, 148, 148, 255), 20, s);
+                                  hhot ? t::U32(t::text_primary) : rail_theme::U32(148, 148, 148, 255), 20, s);
                 }
                 // White playhead tick on minimap
                 dl->AddLine(screen(play_x, kBarY - 2.f), screen(play_x, kBarY + kBarH + 2.f),
@@ -2763,14 +2751,14 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const ImTextureID tex = k::HeroPortraitTexture(model_path);
                     if (tex) {
                         draw->AddImageRounded(tex, a0, a1, ImVec2(0.f, 0.f), ImVec2(1.f, 1.f),
-                                              IM_COL32(255, 255, 255, 255), rr);
+                                              rail_theme::U32(255, 255, 255, 255), rr);
                         draw->AddRect(ImVec2(a0.x + 0.5f * s, a0.y + 0.5f * s),
                                       ImVec2(a1.x - 0.5f * s, a1.y - 0.5f * s),
-                                      IM_COL32(255, 255, 255, 24), std::max(0.f, rr - 0.5f * s), 0,
+                                      rail_theme::U32(255, 255, 255, 24), std::max(0.f, rr - 0.5f * s), 0,
                                       s);
                         return;
                     }
-                    draw->AddRectFilled(a0, a1, IM_COL32(34, 34, 40, 255), rr);
+                    draw->AddRectFilled(a0, a1, rail_theme::U32(34, 34, 40, 255), rr);
                     draw->AddRect(ImVec2(a0.x + 0.5f * s, a0.y + 0.5f * s),
                                   ImVec2(a1.x - 0.5f * s, a1.y - 0.5f * s),
                                   t::U32(t::border_default), std::max(0.f, rr - 0.5f * s), 0, s);
@@ -3024,7 +3012,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         dir < 0 ? "##previous-player" : "##next-player", ImVec2(28.f * s, 28.f * s));
                     const bool ahov = ImGui::IsItemHovered();
                     if (ahov && !pdis)
-                        dl->AddRectFilled(a0, a1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                        dl->AddRectFilled(a0, a1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
                     draw_transport_glyph(dl, ImVec2((a0.x + a1.x) * 0.5f, (a0.y + a1.y) * 0.5f), s,
                                          dir < 0 ? 1 : 4,
                                          t::U32(pdis ? t::text_dim
@@ -3084,7 +3072,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         dir < 0 ? "##prev-camera" : "##next-camera", ImVec2(28.f * s, 28.f * s));
                     const bool ahov = ImGui::IsItemHovered();
                     if (ahov && !cdis)
-                        dl->AddRectFilled(a0, a1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                        dl->AddRectFilled(a0, a1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
                     draw_transport_glyph(dl, ImVec2((a0.x + a1.x) * 0.5f, (a0.y + a1.y) * 0.5f), s,
                                          dir < 0 ? 1 : 4,
                                          t::U32(cdis ? t::text_dim
@@ -3206,31 +3194,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         }
         k::EndRegion();
     }
-    // Subtle top-edge grab handle on #card hinting the bar can be dragged (Kara 12-18 #3).
-    if (!curves_full) {
-        const float grip_cx = std::min(1060.f, std::max(560.f, (content_w + 1120.f) * 0.5f));
-        const ImVec2 g0(o.x + (grip_cx - 24.f) * s, o.y + 1.f * s);
-        ImGui::SetCursorScreenPos(g0);
-        ImGui::InvisibleButton("##kara-bar-grip", ImVec2(48.f * s, 8.f * s));
-        const bool ghov = ImGui::IsItemHovered();
-        const bool gact = ImGui::IsItemActive();
-        if (gact && ImGui::IsMouseDragging(0))
-            update_bar_drag();
-        if (ghov && ImGui::IsMouseDoubleClicked(0)) {
-            rail_bar_offset_ = ImVec2();
-            d.bar_drag_raw_offset = ImVec2();
-        }
-        if (ghov || gact)
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-        if (ghov && !gact)
-            k::ShowTooltip("Drag to move bar · Double-click to dock");
-        const ImU32 gcol = gact   ? t::U32(t::text_primary)
-                           : ghov ? t::U32(t::text_muted)
-                                  : IM_COL32(93, 93, 99, 210);
-        dl->AddRectFilled(ImVec2(o.x + (grip_cx - 18.f) * s, o.y + 3.5f * s),
-                          ImVec2(o.x + (grip_cx + 18.f) * s, o.y + 6.5f * s), gcol, 1.5f * s);
-    }
-    // Kara's bar can be moved by its unused background with clean non-sticky center snap;
+    // Kara's bar can be moved by its unused background (and the centered 6-dot #tab grip);
     // double-click docks it; right-click opens the bar context menu.
     const bool background = GImGui->ActiveId == ImGui::GetCurrentWindow()->MoveId;
     if (background && ImGui::IsMouseDragging(0))
@@ -3247,7 +3211,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             !timeline_panning_)
             ImGui::OpenPopup("##kara-bar-ctx");
     }
-    if (ImGui::BeginPopup("##kara-bar-ctx")) {
+    if (rail_kit::BeginPopupMenu("##kara-bar-ctx")) {
         if (ImGui::MenuItem("Customise bar...")) {
             d.customise_open = true;
             d.shortcuts_open = false;
@@ -3265,7 +3229,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         if (ImGui::MenuItem("Reset bar position", nullptr, false,
                             rail_bar_offset_.x != 0.f || rail_bar_offset_.y != 0.f))
             rail_bar_offset_ = ImVec2();
-        ImGui::EndPopup();
+        rail_kit::EndPopupMenu();
     }
     ImGui::End();
     ImGui::PopStyleVar(2);
@@ -3314,6 +3278,36 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         k::BeginRegion(to, content_w);
         const float pill_y = 5.5f;
         const float pill_h = 34.f;
+        // Centered 2x3 vertical 6-dot drag grip on the left of #tab (never overlaps #top controls).
+        {
+            const float gx = pill_x * 0.5f;
+            const ImVec2 g0(to.x + 3.f * s, to.y + pill_y * s);
+            ImGui::SetCursorScreenPos(g0);
+            ImGui::InvisibleButton("##kara-bar-grip", ImVec2((pill_x - 5.f) * s, pill_h * s));
+            const bool ghov = ImGui::IsItemHovered();
+            const bool gact = ImGui::IsItemActive();
+            if (gact && ImGui::IsMouseDragging(0))
+                update_bar_drag();
+            if (ghov && ImGui::IsMouseDoubleClicked(0)) {
+                rail_bar_offset_ = ImVec2();
+                d.bar_drag_raw_offset = ImVec2();
+            }
+            if (ghov || gact)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+            if (ghov && !gact)
+                k::ShowTooltip("Drag to move bar · Double-click to dock");
+            const ImU32 gcol = gact   ? t::U32(t::text_primary)
+                               : ghov ? t::U32(t::text_muted)
+                                      : t::U32(t::Rgb(0x5D5D63, 0.85f));
+            const float gcy = to.y + (pill_y + pill_h * 0.5f) * s;
+            for (int r = -1; r <= 1; ++r) {
+                for (int c = 0; c < 2; ++c) {
+                    const float dx = to.x + (gx + (c == 0 ? -2.2f : 2.2f)) * s;
+                    const float dy = gcy + float(r) * 4.2f * s;
+                    tdl->AddCircleFilled(ImVec2(dx, dy), 1.15f * s, gcol, 8);
+                }
+            }
+        }
         tdl->AddRectFilled(ImVec2(to.x + pill_x * s, to.y + pill_y * s),
                            ImVec2(to.x + (pill_x + modes_w) * s, to.y + (pill_y + pill_h) * s),
                            t::U32(t::bg_field), 6.f * s);
@@ -3355,7 +3349,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             dock_mode_rects_[id] = ImVec4(mn.x, mn.y, mx.x, mx.y);
             if (!active && hov && !disabled)
-                tdl->AddRectFilled(mn, mx, IM_COL32(28, 28, 31, 255), 4.f * s);
+                tdl->AddRectFilled(mn, mx, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             const float tw = k::TextWidth(label, k::Role::BodyMedium);
             const ImVec4 ink = disabled        ? t::text_dim
                                : active || hov ? t::text_primary
@@ -3391,7 +3385,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 if (active)
                     tdl->AddRectFilled(mn, mx, t::U32(t::button_default), 4.f * s);
                 else if (hov)
-                    tdl->AddRectFilled(mn, mx, IM_COL32(28, 28, 31, 255), 4.f * s);
+                    tdl->AddRectFilled(mn, mx, rail_theme::U32(28, 28, 31, 255), 4.f * s);
                 const ImU32 ic = t::U32(active || hov ? t::text_primary : t::text_muted);
                 const ImVec2 c(mn.x + 14.f * s, mn.y + 14.f * s);
                 if (icon_kind == 0) { // Search magnifier
@@ -3444,7 +3438,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const float bx = mn.x + (25.f + k::TextWidth(lbl, k::Role::BodyMedium) + 5.f) * s;
                     const ImVec2 b0(bx, mn.y + 6.f * s);
                     const ImVec2 b1(bx + badge_w * s, mn.y + 22.f * s);
-                    tdl->AddRectFilled(b0, b1, IM_COL32(23, 23, 26, 255), 3.f * s);
+                    tdl->AddRectFilled(b0, b1, rail_theme::U32(23, 23, 26, 255), 3.f * s);
                     const float btw = k::TextWidth(badge_txt, k::Role::Small);
                     k::PaintText(tdl, k::Role::Small, badge_txt,
                                  ImVec2(b0.x + (badge_w - btw) * 0.5f * s, b0.y + 2.f * s), 12.f, ic);
@@ -3455,21 +3449,17 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 return clicked;
             };
         if (show_search && draw_tab_tool("##tab-search", "Search", w_search, studio_palette_open_,
-                                         kPartSearch, 0, "Quick search across Dolly (K)."))
+                                         kPartSearch, 0, "Quick search across Dolly (K).")) {
             studio_palette_open_ = !studio_palette_open_;
+            if (studio_palette_open_) {
+                studio_palette_focus_ = true;
+                studio_palette_cursor_ = 0;
+                studio_palette_query_[0] = '\0';
+            }
+        }
         if (show_collab && draw_tab_tool("##tab-collab", "Collab", w_collab, studio_collab_open_,
                                          kPartCollab, 1, "Open Live Collab session controls."))
             set_studio_collab_open(!studio_collab_open_);
-        const bool outliner_open = (rail_mode_ == 1 && rail_selected_ == int(kRailTabScene));
-        if (show_outliner &&
-            draw_tab_tool("##tab-outliner", "Outliner", w_outliner, outliner_open, kPartOutliner, 2,
-                          "Toggle the Scene Outliner drawer (O).", outliner_badge,
-                          outliner_badge_w)) {
-            if (outliner_open)
-                rail_selected_ = -1;
-            else
-                open_rail_tab(kRailTabScene, true);
-        }
         if (draw_tab_tool("##tab-customise", "Customise", w_customise, d.customise_open, -1, 3,
                           "Hide or show parts of the timeline bar.")) {
             if (d.bar_collapsed)
@@ -3493,7 +3483,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             const bool fhov = ImGui::IsItemHovered();
             const ImVec2 fmn = ImGui::GetItemRectMin(), fmx = ImGui::GetItemRectMax();
             if (fhov)
-                tdl->AddRectFilled(fmn, fmx, IM_COL32(28, 28, 31, 255), 4.f * s);
+                tdl->AddRectFilled(fmn, fmx, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             const ImVec2 fc((fmn.x + fmx.x) * 0.5f, (fmn.y + fmx.y) * 0.5f);
             const ImU32 fcol = t::U32(fhov ? t::text_primary : t::text_muted);
             const float dir = 1.f - 2.f * fold_t;
@@ -3523,7 +3513,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 !timeline_panning_)
                 ImGui::OpenPopup("##kara-tab-ctx");
         }
-        if (ImGui::BeginPopup("##kara-tab-ctx")) {
+        if (rail_kit::BeginPopupMenu("##kara-tab-ctx")) {
             if (ImGui::MenuItem("Customise bar...")) {
                 d.bar_collapsed = false;
                 d.customise_open = true;
@@ -3547,7 +3537,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 rail_bar_offset_ = ImVec2();
                 d.bar_drag_raw_offset = ImVec2();
             }
-            ImGui::EndPopup();
+            rail_kit::EndPopupMenu();
         }
         ImGui::End();
         ImGui::PopStyleVar();
@@ -3560,13 +3550,14 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     }
 
     // Live #ring highlight drawn on foreground list so #tab and floating parts never clip.
-    if (d.customise_open && d.customise_hover_part >= 0 && d.customise_hover_part < kPartCount) {
+    if ((d.customise_open || d.shortcuts_open) && d.customise_hover_part >= 0 &&
+        d.customise_hover_part < kPartCount) {
         const ImVec4 hr = d.bar_part_rects[d.customise_hover_part];
         if (hr.z > hr.x + 1.f && hr.w > hr.y + 1.f) {
             auto* fg = ImGui::GetForegroundDrawList();
             const float pad = 3.f * s;
             fg->AddRectFilled(ImVec2(hr.x - pad, hr.y - pad), ImVec2(hr.z + pad, hr.w + pad),
-                              IM_COL32(255, 255, 255, 14), 4.f * s);
+                              t::U32(ImVec4(1.f, 1.f, 1.f, 0.06f)), 4.f * s);
             kara_stroke_rect(fg, ImVec2(hr.x - pad, hr.y - pad), ImVec2(hr.z + pad, hr.w + pad),
                              t::U32(t::text_muted), 4.f * s, ImDrawFlags_RoundCornersAll, s);
         }
@@ -3589,7 +3580,6 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         static const CustomItem kAllTab[]{
             {kPartSearch, "Search", kTabR | kTabC | kTabA, false},
             {kPartCollab, "Collab", kTabR | kTabC | kTabA, false},
-            {kPartOutliner, "Outliner", kTabR | kTabC | kTabA, false},
         };
         static const CustomItem kAllStageView[]{
             {kPartVTools, "Object tools", kTabR | kTabC | kTabA, true},
@@ -3761,8 +3751,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             const bool rhov = !reset_disabled && ImGui::IsItemHovered();
             const ImVec2 rmn = ImGui::GetItemRectMin(), rmx = ImGui::GetItemRectMax();
             if (rhov)
-                pdl->AddRectFilled(rmn, rmx, IM_COL32(28, 28, 31, 255), 4.f * s);
-            const ImU32 rcol = reset_disabled ? IM_COL32(90, 90, 96, 160)
+                pdl->AddRectFilled(rmn, rmx, rail_theme::U32(28, 28, 31, 255), 4.f * s);
+            const ImU32 rcol = reset_disabled ? rail_theme::U32(90, 90, 96, 160)
                                               : t::U32(rhov ? t::text_primary : t::text_muted);
             draw_kara_reset_icon(pdl, ImVec2(rmn.x + 16.f * s, (rmn.y + rmx.y) * 0.5f), s, rcol);
             k::PaintText(pdl, k::Role::BodyMedium, "Reset",
@@ -3775,7 +3765,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             const bool chov = ImGui::IsItemHovered();
             const ImVec2 cmn = ImGui::GetItemRectMin(), cmx = ImGui::GetItemRectMax();
             if (chov)
-                pdl->AddRectFilled(cmn, cmx, IM_COL32(28, 28, 31, 255), 4.f * s);
+                pdl->AddRectFilled(cmn, cmx, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             draw_kara_close_x(pdl, ImVec2((cmn.x + cmx.x) * 0.5f, (cmn.y + cmx.y) * 0.5f), s,
                               t::U32(chov ? t::text_primary : t::text_muted));
         }
@@ -3855,18 +3845,18 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         d.customise_hover_part = item.part;
                     const ImVec2 rmn = ImGui::GetItemRectMin(), rmx = ImGui::GetItemRectMax();
                     if (rhov)
-                        pdl->AddRectFilled(rmn, rmx, IM_COL32(31, 31, 35, 255),
+                        pdl->AddRectFilled(rmn, rmx, rail_theme::U32(31, 31, 35, 255),
                                            (r == 0 || r == n_rows - 1) ? 8.f * s : 0.f);
                     if (r + 1 < n_rows)
                         pdl->AddLine(ImVec2(rmn.x, rmx.y), ImVec2(rmx.x, rmx.y),
-                                     IM_COL32(36, 36, 40, 255), s);
+                                     rail_theme::U32(36, 36, 40, 255), s);
                     // Kara miniature part thumbnail (.pic)
                     const ImVec2 tmn(rmn.x + pic_l * s, rmn.y + 6.f * s);
                     const ImVec2 tmx(rmn.x + (pic_l + pic_w) * s, rmn.y + 32.f * s);
                     if (on) {
-                        pdl->AddRectFilled(tmn, tmx, IM_COL32(10, 10, 11, 255), 5.f * s);
+                        pdl->AddRectFilled(tmn, tmx, rail_theme::U32(10, 10, 11, 255), 5.f * s);
                     } else {
-                        pdl->AddRect(tmn, tmx, IM_COL32(52, 52, 58, 255), 5.f * s, 0, s);
+                        pdl->AddRect(tmn, tmx, rail_theme::U32(52, 52, 58, 255), 5.f * s, 0, s);
                     }
                     draw_kara_customise_pic(
                         pdl, ImVec2((tmn.x + tmx.x) * 0.5f, (tmn.y + tmx.y) * 0.5f), s, item.part,
@@ -3879,7 +3869,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         16.f, t::U32(on ? (rhov ? t::text_primary : t::text_hover) : t::text_dim));
                     draw_kara_eye(pdl, ImVec2(rmx.x - eye_r * s, (rmn.y + rmx.y) * 0.5f), s, on,
                                   on ? t::U32(rhov ? t::text_primary : t::text_muted)
-                                     : IM_COL32(106, 106, 112, 255));
+                                     : rail_theme::U32(106, 106, 112, 255));
                 }
                 gy = card_y + card_h;
             }
@@ -3911,6 +3901,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
 
     // ----- Floating 1120 px Shortcuts & Anatomy (#keys) panel ----------------
     if (d.shortcuts_open && !curves_full) {
+        d.customise_hover_part = -1;
         const float kw = 1120.f * s;
         const float kh = 472.f * s;
         const float base_x = (io.DisplaySize.x - kw) * 0.5f + rail_bar_offset_.x;
@@ -3929,11 +3920,12 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                      t::U32(t::border_default), 6.f * s, 0, s);
         k::BeginRegion(po, 1120.f);
         const char* mode_title =
-            curve_view_ ? "Curves" : anim_view_ ? "Anim" : "Replay timeline";
+            curve_view_ ? "Curves" : anim_view_ ? "Anim" : "Replay";
         k::At(20, 16);
         k::Text(mode_title, t::text_primary, k::Role::Title, 24);
-        k::At(210, 22);
-        k::Text("Shortcuts and visual timeline anatomy", t::text_dim, k::Role::Body, 16);
+        const float cap_x = 20.f + std::ceil(k::TextWidth(mode_title, k::Role::Title)) + 16.f;
+        k::At(cap_x, 22);
+        k::Text("Point at a row to see it on the bar", t::text_dim, k::Role::Body, 16);
         ImGui::SetCursorScreenPos(ImVec2(po.x + 1068.f * s, po.y + 15.f * s));
         if (ImGui::InvisibleButton("##kara-keys-close", ImVec2(28.f * s, 28.f * s)))
             d.shortcuts_open = false;
@@ -3941,12 +3933,12 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             const bool chov = ImGui::IsItemHovered();
             const ImVec2 cmn = ImGui::GetItemRectMin(), cmx = ImGui::GetItemRectMax();
             if (chov)
-                pdl->AddRectFilled(cmn, cmx, IM_COL32(28, 28, 31, 255), 4.f * s);
+                pdl->AddRectFilled(cmn, cmx, t::U32(t::Rgb(0x1C1C1F)), 4.f * s);
             draw_kara_close_x(pdl, ImVec2((cmn.x + cmx.x) * 0.5f, (cmn.y + cmx.y) * 0.5f), s,
                               t::U32(chov ? t::text_primary : t::text_muted));
         }
 
-        // Visual Anatomy strip (#ana, 128 px high)
+        // Visual Anatomy strip (#ana, 128 px high, tab-specific matching Kara SHOW = {r, c, a})
         const ImVec2 a0(po.x + 20.f * s, po.y + 58.f * s);
         const ImVec2 a1(po.x + 1100.f * s, po.y + 186.f * s);
         pdl->AddRectFilled(a0, a1, t::U32(t::bg_field_soft), 8.f * s);
@@ -3954,43 +3946,76 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         const float aw = 1040.f;
         pdl->AddRectFilled(ImVec2(a0.x + 20.f * s, a0.y + 22.f * s),
                            ImVec2(a0.x + (20.f + aw) * s, a0.y + 38.f * s),
-                           IM_COL32(38, 38, 42, 255));
+                           t::U32(t::Rgb(0x26262A)));
         pdl->AddLine(ImVec2(a0.x + 20.f * s, a0.y + 66.f * s),
                      ImVec2(a0.x + (20.f + aw) * s, a0.y + 66.f * s),
-                     IM_COL32(44, 44, 48, 255), s);
+                     t::U32(t::Rgb(0x2C2C30)), s);
         pdl->AddRectFilled(ImVec2(a0.x + 20.f * s, a0.y + 72.f * s),
                            ImVec2(a0.x + (20.f + aw) * s, a0.y + 84.f * s),
-                           IM_COL32(31, 31, 35, 255), 6.f * s);
+                           t::U32(t::Rgb(0x1F1F23)), 6.f * s);
         struct AnaCallout {
             const char* name;
             const char* note;
             int sym;
+            int part;
         };
-        static const AnaCallout kAnaItems[8]{
-            {"In to Out", "Loop range", 0},
-            {"Camera", "Click to seek", 1},
-            {"Current cam", "Where you are", 2},
-            {"Kill", "Silver top pin", 3},
-            {"Death", "Coral bottom pin", 4},
-            {"Fight", "4+ kills in 12 s", 5},
-            {"Zoom bar", "Visible window", 6},
-            {"Side bar", "Lane height", 7},
+        static const AnaCallout kAnaRep[8]{
+            {"In to Out", "Loop range", 0, kPartEdit},
+            {"Camera", "Click to seek", 1, kPartCams},
+            {"Current cam", "Where you are", 2, kPartCams},
+            {"Kill", "Silver top pin", 3, kPartKills},
+            {"Death", "Coral bottom pin", 4, kPartKills},
+            {"Fight", "4+ kills in 12 s", 5, kPartFights},
+            {"Zoom bar", "Visible window", 6, kPartPreview},
+            {"Side bar", "Lane height", 7, kPartSide},
         };
+        static const AnaCallout kAnaCur[8]{
+            {"In to Out", "Visible span", 0, kPartPreview},
+            {"Camera", "Click to seek", 1, kPartCams},
+            {"Current cam", "Selected key", 2, kPartCams},
+            {"Key", "Drag up or down", 8, -1},
+            {"Selected key", "White with ring", 9, -1},
+            {"Tangent handle", "Shapes the ease", 10, kPartCurveEase},
+            {"Zoom bar", "Visible window", 6, kPartPreview},
+            {"Side bar", "Lane height", 7, kPartSide},
+        };
+        static const AnaCallout kAnaAni[8]{
+            {"In to Out", "Timeline span", 0, kPartPreview},
+            {"Camera", "Click to seek", 1, kPartCams},
+            {"Current cam", "Where you are", 2, kPartCams},
+            {"Clip", "Drag edge to trim", 11, kPartAnimTools},
+            {"Key", "Drag in time", 12, kPartAnimRec},
+            {"Effect", "Stage FX strip", 13, kPartAnimAdd},
+            {"Zoom bar", "Visible window", 6, kPartPreview},
+            {"Side bar", "Lane height", 7, kPartSide},
+        };
+        const AnaCallout* ana_items =
+            curve_view_ ? kAnaCur : anim_view_ ? kAnaAni : kAnaRep;
         for (int i = 0; i < 8; ++i) {
-            const float cx = 20.f + (float(i) + 0.5f) * (aw / 8.f);
+            const float cell_w = aw / 8.f;
+            const float cell_x0 = 20.f + float(i) * cell_w;
+            const float cx = cell_x0 + cell_w * 0.5f;
             const float sx = a0.x + cx * s;
+            const ImVec2 h0(a0.x + cell_x0 * s, a0.y + 4.f * s);
+            const ImVec2 h1(a0.x + (cell_x0 + cell_w) * s, a1.y - 4.f * s);
+            if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(h0, h1, false)) {
+                pdl->AddRectFilled(h0, h1, t::U32(ImVec4(1.f, 1.f, 1.f, 0.05f)), 6.f * s);
+                if (ana_items[i].part >= 0)
+                    d.customise_hover_part = ana_items[i].part;
+            }
             float sy = a0.y + 52.f * s;
-            if (i == 0) {
+            const int sym = ana_items[i].sym;
+            if (sym == 0) {
                 sy = a0.y + 30.f * s;
                 pdl->AddRectFilled(ImVec2(sx - 34.f * s, sy - 8.f * s),
                                    ImVec2(sx + 34.f * s, sy + 8.f * s),
-                                   IM_COL32(47, 92, 183, 150));
+                                   t::U32(ImVec4(47.f / 255.f, 92.f / 255.f, 183.f / 255.f, 0.59f)));
                 pdl->AddLine(ImVec2(sx - 34.f * s, sy - 8.f * s),
                              ImVec2(sx - 34.f * s, sy + 8.f * s), t::U32(t::pin_kill), 2.5f * s);
                 pdl->AddLine(ImVec2(sx + 34.f * s, sy - 8.f * s),
                              ImVec2(sx + 34.f * s, sy + 8.f * s), t::U32(t::pin_kill), 2.5f * s);
-            } else if (i == 1 || i == 2) {
-                const bool active = i == 2;
+            } else if (sym == 1 || sym == 2) {
+                const bool active = sym == 2;
                 pdl->AddRectFilled(ImVec2(sx - 10.f * s, sy - 9.f * s),
                                    ImVec2(sx + 10.f * s, sy + 9.f * s),
                                    active ? t::U32(t::playhead) : t::U32(t::bg_field_soft), 4.f * s);
@@ -4000,99 +4025,135 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 k::PaintText(pdl, k::Role::Small, active ? "4" : "2",
                              ImVec2(sx - 3.5f * s, sy - 6.5f * s), 13.f,
                              active ? t::U32(t::bg_surface) : t::U32(t::text_muted));
-            } else if (i == 3 || i == 4) {
-                const bool is_k = i == 3;
+            } else if (sym == 3 || sym == 4) {
+                const bool is_k = sym == 3;
                 const ImU32 col = t::U32(is_k ? t::pin_kill : t::pin_death);
                 pdl->AddLine(ImVec2(sx, sy - 9.f * s), ImVec2(sx, sy + 9.f * s), col, 2.f * s);
                 pdl->AddCircleFilled(ImVec2(sx, is_k ? sy - 7.f * s : sy + 7.f * s), 3.f * s, col, 12);
-            } else if (i == 5) {
+            } else if (sym == 5) {
                 sy = a0.y + 78.f * s;
                 pdl->AddRectFilled(ImVec2(sx - 20.f * s, sy - 6.f * s),
                                    ImVec2(sx + 20.f * s, sy + 6.f * s),
-                                   IM_COL32(245, 166, 76, 110), 2.f * s);
-            } else if (i == 6) {
+                                   t::U32(ImVec4(245.f / 255.f, 166.f / 255.f, 76.f / 255.f, 0.43f)),
+                                   2.f * s);
+            } else if (sym == 6) {
                 sy = a0.y + 78.f * s;
                 pdl->AddRectFilled(ImVec2(sx - 30.f * s, sy - 6.f * s),
                                    ImVec2(sx + 30.f * s, sy + 6.f * s),
-                                   IM_COL32(44, 44, 48, 255), 6.f * s);
+                                   t::U32(t::Rgb(0x2C2C30)), 6.f * s);
                 pdl->AddRect(ImVec2(sx - 30.f * s, sy - 6.f * s),
                              ImVec2(sx + 30.f * s, sy + 6.f * s), t::U32(t::pin_kill), 6.f * s, 0, s);
-            } else {
+            } else if (sym == 7) {
                 pdl->AddRectFilled(ImVec2(sx - 4.f * s, a0.y + 26.f * s),
                                    ImVec2(sx + 4.f * s, a0.y + 78.f * s),
-                                   IM_COL32(52, 52, 58, 255), 3.f * s);
+                                   t::U32(t::Rgb(0x34343A)), 3.f * s);
+            } else if (sym == 8) {
+                const ImVec2 dm[4]{ImVec2(sx, sy - 5.5f * s), ImVec2(sx + 5.5f * s, sy),
+                                   ImVec2(sx, sy + 5.5f * s), ImVec2(sx - 5.5f * s, sy)};
+                pdl->AddConvexPolyFilled(dm, 4, t::U32(t::Rgb(0xF0525A)));
+            } else if (sym == 9) {
+                pdl->AddCircle(ImVec2(sx, sy), 8.f * s, t::U32(t::text_primary), 18, 1.3f * s);
+                const ImVec2 dm[4]{ImVec2(sx, sy - 5.f * s), ImVec2(sx + 5.f * s, sy),
+                                   ImVec2(sx, sy + 5.f * s), ImVec2(sx - 5.f * s, sy)};
+                pdl->AddConvexPolyFilled(dm, 4, t::U32(t::text_primary));
+            } else if (sym == 10) {
+                pdl->AddLine(ImVec2(sx - 18.f * s, sy), ImVec2(sx + 18.f * s, sy),
+                             t::U32(t::text_muted), 1.3f * s);
+                pdl->AddCircleFilled(ImVec2(sx - 18.f * s, sy), 3.5f * s, t::U32(t::bg_surface), 14);
+                pdl->AddCircle(ImVec2(sx - 18.f * s, sy), 3.5f * s, t::U32(t::pin_kill), 14, 1.3f * s);
+                pdl->AddCircleFilled(ImVec2(sx + 18.f * s, sy), 3.5f * s, t::U32(t::bg_surface), 14);
+                pdl->AddCircle(ImVec2(sx + 18.f * s, sy), 3.5f * s, t::U32(t::pin_kill), 14, 1.3f * s);
+            } else if (sym == 11) {
+                pdl->AddRectFilled(ImVec2(sx - 34.f * s, sy - 9.f * s),
+                                   ImVec2(sx + 34.f * s, sy + 9.f * s),
+                                   t::U32(t::Rgb(0x25262B)), 4.f * s);
+                pdl->AddRect(ImVec2(sx - 34.f * s, sy - 9.f * s),
+                             ImVec2(sx + 34.f * s, sy + 9.f * s),
+                             t::U32(t::border_chip), 4.f * s, 0, s);
+            } else if (sym == 12) {
+                const ImVec2 dm[4]{ImVec2(sx, sy - 5.5f * s), ImVec2(sx + 5.5f * s, sy),
+                                   ImVec2(sx, sy + 5.5f * s), ImVec2(sx - 5.5f * s, sy)};
+                pdl->AddConvexPolyFilled(dm, 4, t::U32(t::key_gold));
+            } else if (sym == 13) {
+                pdl->AddRectFilled(ImVec2(sx - 34.f * s, sy - 9.f * s),
+                                   ImVec2(sx + 34.f * s, sy + 9.f * s),
+                                   t::U32(t::Rgb(0x3B2B5C)), 4.f * s);
+                pdl->AddRect(ImVec2(sx - 34.f * s, sy - 9.f * s),
+                             ImVec2(sx + 34.f * s, sy + 9.f * s),
+                             t::U32(t::Rgb(0x7A5BB5)), 4.f * s, 0, s);
             }
             pdl->AddLine(ImVec2(sx, sy + 11.f * s), ImVec2(sx, a0.y + 92.f * s),
-                         IM_COL32(93, 93, 93, 255), s);
-            const float nw = k::TextWidth(kAnaItems[i].name, k::Role::BodyMedium);
-            const float dw = k::TextWidth(kAnaItems[i].note, k::Role::Small);
-            k::PaintText(pdl, k::Role::BodyMedium, kAnaItems[i].name,
+                         t::U32(t::Rgb(0x5D5D5D)), s);
+            const float nw = k::TextWidth(ana_items[i].name, k::Role::BodyMedium);
+            const float dw = k::TextWidth(ana_items[i].note, k::Role::Small);
+            k::PaintText(pdl, k::Role::BodyMedium, ana_items[i].name,
                          ImVec2(sx - nw * 0.5f * s, a0.y + 94.f * s), 15.f, t::U32(t::text_primary));
-            k::PaintText(pdl, k::Role::Small, kAnaItems[i].note,
+            k::PaintText(pdl, k::Role::Small, ana_items[i].note,
                          ImVec2(sx - dw * 0.5f * s, a0.y + 110.f * s), 13.f, t::U32(t::text_dim));
         }
 
-        // 3-column shortcut reference cards (context-aware per active mode)
+        // 3-column shortcut reference cards (context-aware per active mode, hover highlights bar)
         struct KeyRow {
             const char* what;
             const char* how;
             bool is_kbd;
             int pic;
+            int part;
         };
-        static const KeyRow kRep0[]{{"Play / pause", "P", true, 0},
-                                    {"Step ticks", ", / .", true, 1},
-                                    {"Previous / next camera", "PgUp / PgDn", true, 2},
-                                    {"Jump stops menu", "Right-click |< >|", false, 3},
-                                    {"Scrub playhead", "Drag ruler", false, 4},
-                                    {"Go to a camera", "Click chip", false, 5}};
-        static const KeyRow kRep1[]{{"Zoom timeline", "Mouse wheel", false, 6},
-                                    {"Pan timeline", "Right-drag ruler", false, 6},
-                                    {"Fit entire range", "Double-click ruler", false, 6},
-                                    {"Resize lane height", "Drag side bar", false, 7},
-                                    {"Move / dock bar", "Drag / dbl-click bg", false, 8},
-                                    {"See through overlay", "Hold RMB", false, 9}};
-        static const KeyRow kRep2[]{{"Set In / Out", "[ / ]", true, 10},
-                                    {"Add bookmark", "M", true, 11},
-                                    {"Loop In to Out", "Shift+L", true, 12},
-                                    {"Clear In and Out", "Alt+L", true, 13},
-                                    {"Quick search", "K", true, 14},
-                                    {"Hide / show timeline", "Click chevron", false, 15}};
-        static const KeyRow kCur0[]{{"Play / pause", "Space", true, 0},
-                                    {"Previous / next key", "PgUp / PgDn", true, 2},
-                                    {"Move key value", "Drag diamond", false, 16},
-                                    {"Shape curve handle", "Drag circle", false, 17},
-                                    {"Solo channel", "Click gutter row", false, 18},
-                                    {"Expand to window", "Shift+`", true, 19}};
-        static const KeyRow kCur1[]{{"Zoom timeline", "Mouse wheel", false, 6},
-                                    {"Pan graph", "Right-drag plot", false, 6},
-                                    {"Fit curves to view", "Click Fit", false, 19},
-                                    {"Normalize channels", "Click Normalize", false, 20},
-                                    {"Delete speed key", "Del", true, 21},
-                                    {"Undo / redo edit", "Ctrl+Z / Y", true, 22}};
-        static const KeyRow kCur2[]{{"Linear / Easy / Step", "Bottom Ease seg", false, 18},
-                                    {"Add speed key", "Click Add key", false, 27},
-                                    {"Switch curve source", "Camera / Move / Face", false, 25},
-                                    {"Toggle loop", "Shift+L", true, 12},
-                                    {"Move / dock bar", "Drag / dbl-click bg", false, 8},
-                                    {"See through overlay", "Hold RMB", false, 9}};
-        static const KeyRow kAni0[]{{"Play / pause", "Space", true, 0},
-                                    {"Add or toggle key", "I", true, 16},
-                                    {"Clip tools", "V / B / Y / X / H", true, 23},
-                                    {"Delete selected", "Del", true, 21},
-                                    {"Split clip at blade", "Click with B", false, 23},
-                                    {"Cut / blend camera", "Right-click Cam lane", false, 25}};
-        static const KeyRow kAni1[]{{"Move / Rotate / Scale", "G / R / S / T", true, 24},
-                                    {"Look through camera", "C", true, 25},
-                                    {"Focus selected", "F", true, 19},
-                                    {"Orbit / Pan viewport", "Drag / Shift+Drag", false, 28},
-                                    {"Toggle Stage grid", "Grid button", false, 29},
-                                    {"Lock track row", "Click row padlock", false, 26}};
-        static const KeyRow kAni2[]{{"Zoom timeline", "Mouse wheel", false, 6},
-                                    {"Pan timeline", "Right-drag or H", false, 6},
-                                    {"Resize bar height", "Drag side bar", false, 7},
-                                    {"Loop range", "Shift+L", true, 12},
-                                    {"Quick search", "K", true, 14},
-                                    {"See through overlay", "Hold RMB", false, 9}};
+        static const KeyRow kRep0[]{{"Play / pause", "P", true, 0, kPartSpeed},
+                                    {"Step ticks", ", / .", true, 1, kPartReadout},
+                                    {"Previous / next camera", "PgUp / PgDn", true, 2, kPartCams},
+                                    {"Jump stops menu", "Right-click |< >|", false, 3, kPartReadout},
+                                    {"Scrub playhead", "Drag ruler", false, 4, kPartReadout},
+                                    {"Go to a camera", "Click chip", false, 5, kPartCams}};
+        static const KeyRow kRep1[]{{"Zoom timeline", "Mouse wheel", false, 6, kPartPreview},
+                                    {"Pan timeline", "Right-drag ruler", false, 6, kPartPreview},
+                                    {"Fit entire range", "Double-click ruler", false, 6, kPartPreview},
+                                    {"Resize lane height", "Drag side bar", false, 7, kPartSide},
+                                    {"Move / dock bar", "Drag / dbl-click bg", false, 8, -1},
+                                    {"See through overlay", "Hold RMB", false, 9, -1}};
+        static const KeyRow kRep2[]{{"Set In / Out", "[ / ]", true, 10, kPartEdit},
+                                    {"Add bookmark", "M", true, 11, kPartMarks},
+                                    {"Loop In to Out", "Shift+L", true, 12, kPartEdit},
+                                    {"Clear In and Out", "Alt+L", true, 13, kPartEdit},
+                                    {"Quick search", "K", true, 14, kPartSearch},
+                                    {"Hide / show timeline", "Click chevron", false, 15, -1}};
+        static const KeyRow kCur0[]{{"Play / pause", "Space", true, 0, kPartReadout},
+                                    {"Previous / next key", "PgUp / PgDn", true, 2, kPartCams},
+                                    {"Move key value", "Drag diamond", false, 16, -1},
+                                    {"Shape curve handle", "Drag circle", false, 17, kPartCurveEase},
+                                    {"Solo channel", "Click gutter row", false, 18, -1},
+                                    {"Expand to window", "Shift+`", true, 19, kPartCurveFit}};
+        static const KeyRow kCur1[]{{"Zoom timeline", "Mouse wheel", false, 6, kPartPreview},
+                                    {"Pan graph", "Right-drag plot", false, 6, kPartPreview},
+                                    {"Fit curves to view", "Click Fit", false, 19, kPartCurveFit},
+                                    {"Normalize channels", "Click Normalize", false, 20, kPartCurveNorm},
+                                    {"Delete speed key", "Del", true, 21, -1},
+                                    {"Undo / redo edit", "Ctrl+Z / Y", true, 22, kPartCurveUndo}};
+        static const KeyRow kCur2[]{{"Linear / Easy / Step", "Bottom Ease seg", false, 18, kPartCurveEase},
+                                    {"Add speed key", "Click Add key", false, 27, -1},
+                                    {"Switch curve source", "Camera / Move / Face", false, 25, kPartCurveSource},
+                                    {"Toggle loop", "Shift+L", true, 12, -1},
+                                    {"Move / dock bar", "Drag / dbl-click bg", false, 8, -1},
+                                    {"See through overlay", "Hold RMB", false, 9, -1}};
+        static const KeyRow kAni0[]{{"Play / pause", "Space", true, 0, kPartReadout},
+                                    {"Add or toggle key", "I", true, 16, kPartAnimRec},
+                                    {"Clip tools", "V / B / Y / X / H", true, 23, kPartAnimTools},
+                                    {"Delete selected", "Del", true, 21, -1},
+                                    {"Split clip at blade", "Click with B", false, 23, kPartAnimTools},
+                                    {"Cut / blend camera", "Right-click Cam lane", false, 25, kPartCams}};
+        static const KeyRow kAni1[]{{"Move / Rotate / Scale", "G / R / S / T", true, 24, kPartVTools},
+                                    {"Look through camera", "C", true, 25, kPartVNav},
+                                    {"Focus selected", "F", true, 19, kPartVNav},
+                                    {"Orbit / Pan viewport", "Drag / Shift+Drag", false, 28, kPartVBall},
+                                    {"Toggle Stage grid", "Grid button", false, 29, kPartVNav},
+                                    {"Lock track row", "Click row padlock", false, 26, -1}};
+        static const KeyRow kAni2[]{{"Zoom timeline", "Mouse wheel", false, 6, kPartPreview},
+                                    {"Pan timeline", "Right-drag or H", false, 6, kPartPreview},
+                                    {"Resize bar height", "Drag side bar", false, 7, kPartSide},
+                                    {"Loop range", "Shift+L", true, 12, -1},
+                                    {"Quick search", "K", true, 14, kPartSearch},
+                                    {"See through overlay", "Hold RMB", false, 9, -1}};
         const char* const kSecTitlesRep[3]{"Playback and cameras", "Navigate", "Marks and range"};
         const char* const kSecTitlesCur[3]{"Keys and handles", "View and zoom", "Curves and timing"};
         const char* const kSecTitlesAni[3]{"Playback and clips", "Stage viewport", "Timeline and tools"};
@@ -4115,19 +4176,28 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                t::U32(t::bg_field_soft), 8.f * s);
             for (int r = 0; r < 6; ++r) {
                 const float ry = cy + r * rh;
+                const ImVec2 rm0(po.x + cx * s, po.y + ry * s);
+                const ImVec2 rm1(po.x + (cx + cw_col) * s, po.y + (ry + rh) * s);
+                const bool rhov = ImGui::IsWindowHovered() &&
+                                  ImGui::IsMouseHoveringRect(rm0, rm1, false);
+                if (rhov) {
+                    pdl->AddRectFilled(rm0, rm1, t::U32(ImVec4(1.f, 1.f, 1.f, 0.05f)), 4.f * s);
+                    if (kSecRows[c][r].part >= 0)
+                        d.customise_hover_part = kSecRows[c][r].part;
+                }
                 if (r > 0)
                     pdl->AddLine(ImVec2(po.x + cx * s, po.y + ry * s),
                                  ImVec2(po.x + (cx + cw_col) * s, po.y + ry * s),
-                                 IM_COL32(36, 36, 40, 255), s);
+                                 t::U32(t::Rgb(0x242428)), s);
                 // Kara .kr .pic miniature graphic (38x24 rounded-5 #0a0a0b chip)
                 const ImVec2 kmn(po.x + (cx + 8.f) * s, po.y + (ry + 6.f) * s);
                 const ImVec2 kmx(po.x + (cx + 46.f) * s, po.y + (ry + 30.f) * s);
-                pdl->AddRectFilled(kmn, kmx, IM_COL32(10, 10, 11, 255), 5.f * s);
+                pdl->AddRectFilled(kmn, kmx, t::U32(t::Rgb(0x0A0A0B)), 5.f * s);
                 draw_kara_shortcut_pic(pdl, ImVec2((kmn.x + kmx.x) * 0.5f, (kmn.y + kmx.y) * 0.5f),
                                        s, kSecRows[c][r].pic);
                 k::PaintText(pdl, k::Role::Body, kSecRows[c][r].what,
                              ImVec2(po.x + (cx + 54.f) * s, po.y + (ry + 10.f) * s), 16.f,
-                             t::U32(t::text_hover));
+                             t::U32(rhov ? t::text_primary : t::text_hover));
                 if (kSecRows[c][r].is_kbd) {
                     const float kw_est =
                         std::max(20.f, std::ceil(k::TextWidth(kSecRows[c][r].how, k::Role::Small)) + 12.f);
@@ -4140,7 +4210,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     k::PaintText(pdl, k::Role::Small, kSecRows[c][r].how,
                                  ImVec2(po.x + (cx + cw_col - hw - 10.f) * s,
                                         po.y + (ry + 11.f) * s),
-                                 14.f, t::U32(t::text_muted));
+                                 14.f, t::U32(rhov ? t::text_hover : t::text_muted));
                 }
             }
         }

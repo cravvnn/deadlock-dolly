@@ -554,16 +554,13 @@ bool render_portrait_card(const std::uint8_t* vtex_data, std::size_t vtex_size,
         crop_x = (sw - crop_w) * 0.5f;
     }
 
-    // Subtle dark studio card backdrop behind any transparent icon margins.
-    const float corner_radius =
-        std::min(10.0f, std::min(static_cast<float>(out_w), static_cast<float>(out_h)) * 0.25f);
+    // Match Kara's single clean Asset Browser tile fill (#17171A) with zero nested card mask.
+    const float bg_r = 23.0f;
+    const float bg_g = 23.0f;
+    const float bg_b = 26.0f;
     for (std::uint32_t y = 0; y < out_h; ++y) {
         const float v0 = crop_y + (static_cast<float>(y) / static_cast<float>(out_h)) * crop_h;
         const float v1 = crop_y + (static_cast<float>(y + 1) / static_cast<float>(out_h)) * crop_h;
-        const float bg_t = static_cast<float>(y) / static_cast<float>(std::max<std::uint32_t>(1, out_h - 1));
-        const float bg_r = 22.0f + (15.0f - 22.0f) * bg_t;
-        const float bg_g = 24.0f + (16.0f - 24.0f) * bg_t;
-        const float bg_b = 29.0f + (19.0f - 29.0f) * bg_t;
         for (std::uint32_t x = 0; x < out_w; ++x) {
             const float u0 = crop_x + (static_cast<float>(x) / static_cast<float>(out_w)) * crop_w;
             const float u1 = crop_x + (static_cast<float>(x + 1) / static_cast<float>(out_w)) * crop_w;
@@ -599,20 +596,11 @@ bool render_portrait_card(const std::uint8_t* vtex_data, std::size_t vtex_size,
             const float g = sg * sa + bg_g * (1.0f - sa);
             const float b = sb * sa + bg_b * (1.0f - sa);
 
-            const float cx = std::clamp(static_cast<float>(x) + 0.5f, corner_radius,
-                                        static_cast<float>(out_w) - corner_radius);
-            const float cy = std::clamp(static_cast<float>(y) + 0.5f, corner_radius,
-                                        static_cast<float>(out_h) - corner_radius);
-            const float dist = std::sqrt((static_cast<float>(x) + 0.5f - cx) *
-                                             (static_cast<float>(x) + 0.5f - cx) +
-                                         (static_cast<float>(y) + 0.5f - cy) *
-                                             (static_cast<float>(y) + 0.5f - cy));
-            const float alpha = std::clamp(corner_radius + 0.5f - dist, 0.0f, 1.0f);
             const std::size_t dst = (static_cast<std::size_t>(y) * out_w + x) * 4u;
             out_rgba[dst + 0] = static_cast<std::uint8_t>(std::clamp(r + 0.5f, 0.0f, 255.0f));
             out_rgba[dst + 1] = static_cast<std::uint8_t>(std::clamp(g + 0.5f, 0.0f, 255.0f));
             out_rgba[dst + 2] = static_cast<std::uint8_t>(std::clamp(b + 0.5f, 0.0f, 255.0f));
-            out_rgba[dst + 3] = static_cast<std::uint8_t>(alpha * 255.0f + 0.5f);
+            out_rgba[dst + 3] = 255;
         }
     }
     return true;

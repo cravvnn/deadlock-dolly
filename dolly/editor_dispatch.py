@@ -5806,14 +5806,30 @@ def _dispatch(app, event, bridge, *, publish):
             _native_operation(app, "Activating viewport orbit",
                               lambda: app.controller.enter_native_flight(owner="panel"), bridge)
     elif action == "start_game_follow":
-        from .follow_camera import FollowSettings
-        settings = FollowSettings(distance=event['value'], shoulder=event['pose'][0],
-                                  height=event['pose'][1])
-        settings.values()
+        from .follow_camera import FollowSettings, MODE_HERO_CHASE, MODE_PLAYER_VIEW
         if getattr(app, 'preview_attach', False):
             raise ValueError('Detach the bone preview before Game Follow.')
-        roster = bridge.editor_roster()
         pose = event['pose']
+        if pose[2] == -1:
+            mode = int(pose[3])
+            custom_flag = int(pose[4])
+            if (pose[3] != mode or mode not in (MODE_HERO_CHASE, MODE_PLAYER_VIEW)
+                    or pose[4] != custom_flag or custom_flag not in (0, 1)
+                    or pose[5] != 0 or pose[6] != 0):
+                raise ValueError('Invalid Game Follow update.')
+            settings = FollowSettings(distance=event['value'], shoulder=pose[0], height=pose[1],
+                                      mode=mode, custom_offsets=bool(custom_flag))
+            settings.values()
+            _native_operation(app, 'Updating Game Follow',
+                              lambda: app.controller.update_game_follow(settings), bridge)
+            return True
+        prev = getattr(app.controller, '_follow_settings', None)
+        mode = prev.mode if isinstance(prev, FollowSettings) else MODE_PLAYER_VIEW
+        custom_offsets = prev.custom_offsets if isinstance(prev, FollowSettings) else False
+        settings = FollowSettings(distance=event['value'], shoulder=pose[0], height=pose[1],
+                                  mode=mode, custom_offsets=custom_offsets)
+        settings.values()
+        roster = bridge.editor_roster()
         index = int(pose[2])
         players = roster.get('players', []) if isinstance(roster, dict) else []
         if (pose[2] != index or not 0 <= index < len(players)
@@ -5823,8 +5839,16 @@ def _dispatch(app, event, bridge, *, publish):
                 or pose[6] != (players[index].get('model', 0) >> 32)):
             raise ValueError('The player list changed. Select the hero again.')
         player = dict(players[index])
-        _native_operation(app, 'Starting Game Follow',
-                          lambda: app.controller.start_selected_game_follow(settings, player), bridge)
+        def start_follow():
+            status = bridge.status()
+            if not status.get('paused'):
+                if getattr(app.controller, '_fast_active', lambda: False)():
+                    app.controller._fast.pause()
+                else:
+                    app.controller._request('demo_pause', timeout=2.0, allow_error=True)
+                app.controller._wait_paused_native_view(bridge, int(status.get('frame_count', 0)))
+            return app.controller.start_selected_game_follow(settings, player)
+        _native_operation(app, 'Starting Game Follow', start_follow, bridge)
     elif action == "stop_game_follow":
         _native_operation(app, 'Restoring Game Follow settings', app.controller.stop_game_follow, bridge)
     elif action == "set_video_source":

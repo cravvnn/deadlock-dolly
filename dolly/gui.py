@@ -1639,16 +1639,17 @@ class DollyApp:
         self.tools_page = self.tools_view.tools_page
 
     def _video_source_changed(self, _event=None):
+        from .editor_publication import demo_range_plan
         pov = self.video_source.get() == "Player POV"
         single_attach = len(self.project.keyframes) == 1 and self.project.keyframes[0].source == "attach"
-        if pov or single_attach:
-            self.video_pov_controls.pack(fill="x", before=self.video_camera_options)
-        else:
-            self.video_pov_controls.pack_forget()
+        plan = demo_range_plan(self) if pov else {}
+        pov_auto_range = bool(pov and plan.get("available") and plan.get("ok"))
+        self.video_pov_controls.set_visible((pov and not pov_auto_range) or single_attach)
         hint = getattr(self, "video_pov_hint", None)
         if hint is not None:
             hint.set_visible(pov)
         self.video_start_button.configure(text="Record POV" if pov else "Record video")
+        self._sync_export_loop_range()
         self._update_export_camera_note()
         self._publish_native_editor_state()
 
@@ -1677,18 +1678,29 @@ class DollyApp:
         from .demo_workspace import format_time
         from .demo_loop import format_duration
         plan = demo_range_plan(self)
-        visible = bool(plan.get("available"))
-        if getattr(self, "_range_row_visible", None) != visible:
-            self._range_row_visible = visible
-            row.set_visible(visible)
-        if not plan.get("available"):
+        pov = getattr(self, "video_source", None) is not None and self.video_source.get() == "Player POV"
+        single_attach = len(self.project.keyframes) == 1 and self.project.keyframes[0].source == "attach"
+        pov_auto_range = bool(pov and plan.get("available") and plan.get("ok"))
+        pov_controls = getattr(self, "video_pov_controls", None)
+        if pov_controls is not None:
+            show_dur = (pov and not pov_auto_range) or single_attach
+            pov_controls.set_visible(show_dur)
+        available = bool(plan.get("available"))
+        pov_row = getattr(view, "video_pov_range_row", None)
+        if pov_row is not None:
+            row.set_visible(available and not pov)
+            pov_row.set_visible(available and pov)
+        else:
+            row.set_visible(available)
+        self._range_row_visible = available
+        if not available:
             if variable.get():
                 variable.set(False)
             return
         if variable.get() != bool(plan.get("on")):
             variable.set(bool(plan.get("on")))
         check = getattr(view, "video_range_check", None)
-        if check is not None:
+        if check is not None and not pov:
             check.state(["!disabled"] if plan.get("ok") else ["disabled"])
         status = self.controller.demo_workspace_status()
         rate = status.get("tick_rate") or getattr(self.project, "tick_rate", 64) or 64
@@ -7871,11 +7883,12 @@ class DollyApp:
         if label is None:
             return
         if hasattr(self, "video_pov_controls"):
+            from .editor_publication import demo_range_plan
+            pov = self.video_source.get() == "Player POV"
             single_attach = len(self.project.keyframes) == 1 and self.project.keyframes[0].source == "attach"
-            if self.video_source.get() == "Player POV" or single_attach:
-                self.video_pov_controls.pack(fill="x", before=self.video_camera_options)
-            else:
-                self.video_pov_controls.pack_forget()
+            plan = demo_range_plan(self) if pov else {}
+            pov_auto_range = bool(pov and plan.get("available") and plan.get("ok"))
+            self.video_pov_controls.set_visible((pov and not pov_auto_range) or single_attach)
         if hasattr(self, "video_source") and self.video_source.get() == "Player POV":
             label.configure(text="Camera: Player POV (F9 / normal replay), Deadlock's selected hero view. "
                                  "The saved camera path is unchanged.")

@@ -984,6 +984,10 @@ struct RailDesignState {
     std::uint32_t follow_handle = 0;
     float follow[3]{135, 34, 0};
     double follow_published[3]{-1, 0, 0};
+    int follow_mode = 0;         // 0 = PlayerView (mode 3), 1 = Hero Chase (mode 2)
+    bool follow_custom = false;  // false = stock hero rig, true = custom distance/shoulder/height
+    int follow_pub_mode = -1;
+    int follow_pub_custom = -1;
     bool measuring = false;
     unsigned page = 0;
     SandboxUiState sandbox;

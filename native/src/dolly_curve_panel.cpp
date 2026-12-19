@@ -46,8 +46,8 @@ void key_circle(ImDrawList* draw, ImVec2 p, float s, ImU32 fill, bool chosen) {
     const float r = (chosen ? kKeyDotChosen : kKeyDot) * s;
     const ImVec2 d[]{ImVec2(p.x, p.y - r), ImVec2(p.x + r, p.y),
                      ImVec2(p.x, p.y + r), ImVec2(p.x - r, p.y)};
-    draw->AddConvexPolyFilled(d, 4, chosen ? IM_COL32(255, 255, 255, 255) : fill);
-    draw->AddPolyline(d, 4, IM_COL32(15, 16, 18, 255), ImDrawFlags_Closed,
+    draw->AddConvexPolyFilled(d, 4, chosen ? rail_theme::U32(255, 255, 255, 255) : fill);
+    draw->AddPolyline(d, 4, rail_theme::U32(15, 16, 18, 255), ImDrawFlags_Closed,
                       (chosen ? 2.0f : 1.5f) * s);
 }
 // Kara hollow silver Bezier handle: #0F1012 fill with #D4D4D8 1.25 px stroke (white on hover/drag).
@@ -57,9 +57,9 @@ void handle_dot(ImDrawList* draw, ImVec2 p, ImVec2 key, float s, bool hot, bool 
     if (hot || grabbed)
         draw->AddCircle(p, r + 2.25f * s,
                         ImGui::GetColorU32(ImVec4(1, 1, 1, grabbed ? .9f : .55f)), 20, 1.25f * s);
-    draw->AddCircleFilled(p, r, IM_COL32(15, 16, 18, 255), 16);
+    draw->AddCircleFilled(p, r, rail_theme::U32(15, 16, 18, 255), 16);
     draw->AddCircle(p, r,
-                    (hot || grabbed) ? IM_COL32(255, 255, 255, 255) : IM_COL32(212, 212, 216, 255),
+                    (hot || grabbed) ? rail_theme::U32(255, 255, 255, 255) : rail_theme::U32(212, 212, 216, 255),
                     16, (hot || grabbed ? 1.5f : 1.25f) * s);
 }
 void curve_playhead_cap(ImDrawList* draw, float x, float top_y, float s, ImU32 col) {
@@ -544,7 +544,7 @@ void kara_draw_side_resizer(ImDrawList* dl, const KaraCurveLayout& L, RailDesign
     }
     dl->AddRectFilled(ImVec2(s_min.x + 2.f * s, s_min.y + 2.f * s),
                       ImVec2(s_max.x - 2.f * s, s_max.y - 2.f * s),
-                      IM_COL32(52, 52, 58, 255), 6.f * s);
+                      rail_theme::U32(52, 52, 58, 255), 6.f * s);
     const float kcx = (s_min.x + s_max.x) * 0.5f;
     const ImU32 kcol = t::U32(shov || d.bar_side_dragging ? t::text_primary : t::text_muted);
     for (float ky : {s_min.y + 8.f * s, s_max.y - 8.f * s}) {
@@ -666,7 +666,7 @@ void kara_draw_curve_preview(ImDrawList* dl, const KaraCurveLayout& L, RailDesig
     for (double kt : key_times) {
         const float u = float(std::clamp((kt - full_start) / full_span, 0.0, 1.0));
         const float kx = bx0 + 18.f + u * std::max(1.f, bw - 36.f);
-        dl->AddLine(L.pt(kx, by + 5.f), L.pt(kx, by + bh - 5.f), IM_COL32(180, 180, 188, 220), s);
+        dl->AddLine(L.pt(kx, by + 5.f), L.pt(kx, by + bh - 5.f), rail_theme::U32(180, 180, 188, 220), s);
     }
     // View window outline + round 18x18 handles.
     dl->AddRect(L.pt(tx0, by + 1.f), L.pt(tx1, by + bh - 1.f),
@@ -676,7 +676,7 @@ void kara_draw_curve_preview(ImDrawList* dl, const KaraCurveLayout& L, RailDesig
         const bool hhot = d.curve_bar_drag == (hi + 2) || (bar_hov && bar_part == (hi + 2));
         dl->AddCircleFilled(L.pt(hx, by + bh * 0.5f), 9.f * s, t::U32(t::bg_field_soft), 20);
         dl->AddCircle(L.pt(hx, by + bh * 0.5f), 9.f * s,
-                      hhot ? t::U32(t::text_primary) : IM_COL32(148, 148, 148, 255), 20, s);
+                      hhot ? t::U32(t::text_primary) : rail_theme::U32(148, 148, 148, 255), 20, s);
     }
     // Playhead tick on preview bar.
     const float pu = float(std::clamp((playhead - full_start) / full_span, 0.0, 1.0));
@@ -705,7 +705,7 @@ KaraCurveRulerResult kara_draw_curve_ruler(ImDrawList* dl, const KaraCurveLayout
 
     // #ruler dark band spanning left gutter + track, plus vertical gutter divider down to graph_bot.
     dl->AddRectFilled(L.pt(L.left_x, L.ruler_y), L.pt(L.track_end, L.ruler_y + L.ruler_h),
-                      IM_COL32(23, 23, 23, 255));
+                      rail_theme::U32(23, 23, 23, 255));
     dl->AddLine(L.pt(L.left_x, L.ruler_y + L.ruler_h), L.pt(L.track_end, L.ruler_y + L.ruler_h),
                 t::U32(t::border_default), s);
     dl->AddLine(L.pt(L.track_x, L.ruler_y), L.pt(L.track_x, L.graph_bot),
@@ -720,13 +720,13 @@ KaraCurveRulerResult kara_draw_curve_ruler(ImDrawList* dl, const KaraCurveLayout
         const float cb = std::min(L.track_end, xb);
         if (cb > ca)
             dl->AddRectFilled(L.pt(ca, L.ruler_y), L.pt(cb, L.ruler_y + L.ruler_h - 1.f),
-                              IM_COL32(47, 92, 183, 107));
+                              rail_theme::U32(47, 92, 183, 107));
         if (xa >= L.track_x - 2.f && xa <= L.track_end + 2.f)
             dl->AddRectFilled(L.pt(xa - 1.f, L.ruler_y), L.pt(xa + 1.f, L.ruler_y + L.ruler_h - 1.f),
-                              IM_COL32(212, 212, 216, 255));
+                              rail_theme::U32(212, 212, 216, 255));
         if (xb >= L.track_x - 2.f && xb <= L.track_end + 2.f)
             dl->AddRectFilled(L.pt(xb - 1.f, L.ruler_y), L.pt(xb + 1.f, L.ruler_y + L.ruler_h - 1.f),
-                              IM_COL32(212, 212, 216, 255));
+                              rail_theme::U32(212, 212, 216, 255));
     }
 
     // Major & minor ticks + labels (0 s, 10 s, 20 s, ...).
@@ -749,7 +749,7 @@ KaraCurveRulerResult kara_draw_curve_ruler(ImDrawList* dl, const KaraCurveLayout
         const bool is_major = rem < minor_sec * 0.15;
         const float tick_h = is_major ? 6.f : 3.f;
         dl->AddLine(L.pt(tx, L.ruler_y + L.ruler_h - tick_h), L.pt(tx, L.ruler_y + L.ruler_h),
-                    is_major ? IM_COL32(110, 110, 120, 220) : IM_COL32(72, 72, 80, 180), s);
+                    is_major ? rail_theme::U32(110, 110, 120, 220) : rail_theme::U32(72, 72, 80, 180), s);
         if (is_major) {
             char lbl[24];
             if (major_sec < 1.0)
@@ -759,7 +759,7 @@ KaraCurveRulerResult kara_draw_curve_ruler(ImDrawList* dl, const KaraCurveLayout
             const float lw = k::TextWidth(lbl, k::Role::Small);
             if (tx + 4.f + lw <= L.track_end - 4.f)
                 k::PaintText(dl, k::Role::Small, lbl, L.pt(tx + 4.f, L.ruler_y + 3.5f), 11.f,
-                             IM_COL32(168, 168, 176, 255));
+                             rail_theme::U32(168, 168, 176, 255));
         }
     }
     dl->PopClipRect();
@@ -876,7 +876,7 @@ int kara_draw_curve_cams(ImDrawList* dl, const KaraCurveLayout& L, RailDesignSta
         if (std::abs(ch.draw_x - ch.true_x) > 3.f && ch.true_x >= L.track_x - 2.f &&
             ch.true_x <= L.track_end + 2.f) {
             dl->AddLine(L.pt(ch.true_x, L.cams_y + L.cams_h - 4.f),
-                        L.pt(ch.true_x, L.cams_y + L.cams_h), IM_COL32(139, 139, 147, 255), s);
+                        L.pt(ch.true_x, L.cams_y + L.cams_h), rail_theme::U32(139, 139, 147, 255), s);
         }
         if (ch.draw_x + ch.w * 0.5f < L.track_x - 8.f ||
             ch.draw_x - ch.w * 0.5f > L.track_end + 8.f)
@@ -997,7 +997,7 @@ KaraCurveTopActions kara_draw_curve_top(ImDrawList* dl, const KaraCurveLayout& L
             if (active)
                 dl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
             else if (hov && avail)
-                dl->AddRectFilled(b0, b1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                dl->AddRectFilled(b0, b1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             const float tw = k::TextWidth(kSrcLabels[si], k::Role::BodyMedium);
             const ImU32 ink = !avail           ? t::U32(t::text_dim)
                               : active || hov  ? t::U32(t::text_primary)
@@ -1046,7 +1046,7 @@ KaraCurveTopActions kara_draw_curve_top(ImDrawList* dl, const KaraCurveLayout& L
             if (on)
                 dl->AddRectFilled(c0, c1, t::U32(t::button_default), 4.f * s);
             else if (hov && en)
-                dl->AddRectFilled(c0, c1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                dl->AddRectFilled(c0, c1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             const ImU32 ic = !en            ? t::U32(t::text_dim)
                              : on || hov    ? t::U32(t::text_primary)
                                             : t::U32(t::text_hover);
@@ -1222,7 +1222,7 @@ KaraCurveTopActions kara_draw_curve_top(ImDrawList* dl, const KaraCurveLayout& L
             const ImVec2 dm[4]{ImVec2(dc.x, dc.y - r), ImVec2(dc.x + r, dc.y),
                                ImVec2(dc.x, dc.y + r), ImVec2(dc.x - r, dc.y)};
             dl->AddConvexPolyFilled(dm, 4,
-                                    args.can_speed_add ? IM_COL32(232, 180, 74, 255)
+                                    args.can_speed_add ? rail_theme::U32(232, 180, 74, 255)
                                                        : t::U32(t::text_dim));
         }
         k::PaintText(dl, k::Role::BodyMedium, "Add key", ImVec2(g0.x + 24.f * s, g0.y + 9.5f * s),
@@ -1267,7 +1267,7 @@ KaraCurveTopActions kara_draw_curve_top(ImDrawList* dl, const KaraCurveLayout& L
         const bool rhov = ImGui::IsItemHovered();
         speed_rects[2] = ImVec4(r0.x, r0.y, r1.x, r1.y);
         if (rhov && args.can_speed_reset)
-            dl->AddRectFilled(r0, r1, IM_COL32(28, 28, 31, 255), 4.f * s);
+            dl->AddRectFilled(r0, r1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
         const float rw = k::TextWidth("Reset to 1x", k::Role::BodyMedium);
         k::PaintText(dl, k::Role::BodyMedium, "Reset to 1x",
                      ImVec2(r0.x + (86.f - rw) * 0.5f * s, r0.y + 9.5f * s), 15.f,
@@ -1441,7 +1441,7 @@ KaraCurveBottomActions kara_draw_curve_bottom(ImDrawList* dl, const KaraCurveLay
             if (active)
                 dl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
             else if (hov && args.ease_ok)
-                dl->AddRectFilled(b0, b1, IM_COL32(28, 28, 31, 255), 4.f * s);
+                dl->AddRectFilled(b0, b1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
             const char* lbl = args.ease_labels[i];
             const float tw = k::TextWidth(lbl, k::Role::BodyMedium);
             k::PaintText(dl, k::Role::BodyMedium, lbl,
@@ -1473,7 +1473,7 @@ KaraCurveBottomActions kara_draw_curve_bottom(ImDrawList* dl, const KaraCurveLay
         const bool uclk = ImGui::InvisibleButton("##kara-curve-undo", ImVec2(28.f * s, 28.f * s));
         const bool uhov = ImGui::IsItemHovered();
         if (uhov && args.can_undo)
-            dl->AddRectFilled(u0, u1, IM_COL32(28, 28, 31, 255), 4.f * s);
+            dl->AddRectFilled(u0, u1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
         draw_kara_undo_icon(dl, ImVec2((u0.x + u1.x) * 0.5f, (u0.y + u1.y) * 0.5f), 16.f * s,
                             t::U32(!args.can_undo ? t::text_dim
                                    : uhov         ? t::text_primary
@@ -1489,7 +1489,7 @@ KaraCurveBottomActions kara_draw_curve_bottom(ImDrawList* dl, const KaraCurveLay
         const bool rclk = ImGui::InvisibleButton("##kara-curve-redo", ImVec2(28.f * s, 28.f * s));
         const bool rhov = ImGui::IsItemHovered();
         if (rhov && args.can_redo)
-            dl->AddRectFilled(r0, r1, IM_COL32(28, 28, 31, 255), 4.f * s);
+            dl->AddRectFilled(r0, r1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
         draw_kara_undo_icon(dl, ImVec2((r0.x + r1.x) * 0.5f, (r0.y + r1.y) * 0.5f), 16.f * s,
                             t::U32(!args.can_redo ? t::text_dim
                                    : rhov         ? t::text_primary
@@ -1514,7 +1514,7 @@ KaraCurveBottomActions kara_draw_curve_bottom(ImDrawList* dl, const KaraCurveLay
         ImGui::SetCursorScreenPos(p0);
         const bool clk = ImGui::InvisibleButton("##kara-curve-cine-play", ImVec2(pw * s, 34.f * s));
         const bool hov = ImGui::IsItemHovered();
-        const ImU32 bg = !en ? IM_COL32(42, 54, 86, 160)
+        const ImU32 bg = !en ? rail_theme::U32(42, 54, 86, 160)
                              : (hov ? t::U32(t::accent_hover) : t::U32(t::accent_default));
         dl->AddRectFilled(p0, p1, bg, 4.f * s);
         const float tw = k::TextWidth(plbl, k::Role::BodyMedium);
@@ -2410,7 +2410,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         const float vw = k::TextWidth(vbuf, k::Role::Small);
                         k::PaintText(dl, k::Role::Small, vbuf,
                                      L.pt(cx + cw - vw - 2.f, cy + 5.f), 13.f,
-                                     dimmed ? IM_COL32(139, 139, 147, 100)
+                                     dimmed ? rail_theme::U32(139, 139, 147, 100)
                                             : t::U32(t::text_hover));
                         // Clicking the sibling value also switches active channel.
                         ImGui::SetCursorScreenPos(L.pt(val_x, cy));
@@ -2428,7 +2428,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         }
 
         // #plot background
-        dl->AddRectFilled(plot_min, plot_max, IM_COL32(15, 16, 18, 255));
+        dl->AddRectFilled(plot_min, plot_max, rail_theme::U32(15, 16, 18, 255));
         if (!showing) {
             const char* empty_msg = state.camera_count ? "Updating shot curves..."
                                                        : "Capture a camera to start a curve.";
@@ -2525,8 +2525,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 frame_all();
 
             // Nice-step Y gridlines + right-aligned #axis labels in the gutter.
-            const ImU32 grid_col = IM_COL32(28, 28, 31, 255);
-            const ImU32 zero_col = IM_COL32(48, 48, 53, 255);
+            const ImU32 grid_col = rail_theme::U32(28, 28, 31, 255);
+            const ImU32 zero_col = rail_theme::U32(48, 48, 53, 255);
             if (curve_normalize_) {
                 for (int i = 0; i < 3; ++i) {
                     const float y_px = a.y + (b.y - a.y) * i * 0.5f;
@@ -2536,7 +2536,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     const float lw = k::TextWidth(lbl, k::Role::Small);
                     k::PaintText(dl, k::Role::Small, lbl,
                                  ImVec2(L.pt(L.track_x - 8.f - lw, 0.f).x, y_px - 6.f * s), 11.f,
-                                 IM_COL32(111, 111, 120, 255));
+                                 rail_theme::U32(111, 111, 120, 255));
                 }
             } else {
                 double yticks[12];
@@ -2555,7 +2555,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     const float lw = k::TextWidth(lbl, k::Role::Small);
                     k::PaintText(dl, k::Role::Small, lbl,
                                  ImVec2(L.pt(L.track_x - 8.f - lw, 0.f).x, y_px - 6.f * s), 11.f,
-                                 IM_COL32(111, 111, 120, 255));
+                                 rail_theme::U32(111, 111, 120, 255));
                 }
             }
             // Vertical key lines.
@@ -2565,7 +2565,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     continue;
                 const float kx = screen(kt, active_scale.low).x;
                 dl->AddLine(ImVec2(kx, plot_min.y), ImVec2(kx, plot_max.y),
-                            idx == state.selected_camera ? IM_COL32(58, 58, 64, 255) : grid_col, s);
+                            idx == state.selected_camera ? rail_theme::U32(58, 58, 64, 255) : grid_col, s);
             }
 
             dl->PushClipRect(plot_min, plot_max, true);
@@ -2734,7 +2734,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         const ImVec2 dm[4]{ImVec2(kp.x, kp.y - r), ImVec2(kp.x + r, kp.y),
                                            ImVec2(kp.x, kp.y + r), ImVec2(kp.x - r, kp.y)};
                         dl->AddConvexPolyFilled(dm, 4, sib_col);
-                        dl->AddPolyline(dm, 4, IM_COL32(15, 16, 18, d.curve_solo ? 64 : 255),
+                        dl->AddPolyline(dm, 4, rail_theme::U32(15, 16, 18, d.curve_solo ? 64 : 255),
                                         ImDrawFlags_Closed, 1.3f * s);
                         if (hovered && !d.curve_solo) {
                             const float dist = std::hypot(io.MousePos.x - kp.x, io.MousePos.y - kp.y);
@@ -3004,7 +3004,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     const bool grabbed = (drag_shown == i);
                     const bool hot = grabbed || (ease_hit == i);
                     const ImU32 arm =
-                        hot ? IM_COL32(212, 212, 216, 255) : IM_COL32(139, 139, 147, 255);
+                        hot ? rail_theme::U32(212, 212, 216, 255) : rail_theme::U32(139, 139, 147, 255);
                     dl->AddLine(shown_anchors[i], shown_points[i], arm, s);
                     handle_dot(dl, shown_points[i], shown_anchors[i], s, hot, grabbed);
                 }
@@ -3674,7 +3674,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 OpenPopup("##curve-graphs");
             const auto low = GetItemRectMin(), high = GetItemRectMax();
             curve_graphs_rect_ = ImVec4(low.x, low.y, high.x, high.y);
-            if (BeginPopup("##curve-graphs")) {
+            if (rail_kit::BeginPopupMenu("##curve-graphs")) {
                 TextDisabled("Visible graphs");
                 Separator();
                 PushOverrideID(timeline_seed);
@@ -3697,7 +3697,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     EndDisabled();
                 }
                 PopID();
-                EndPopup();
+                rail_kit::EndPopupMenu();
             }
         }
         join_header(CalcTextSize("Show original").x + GetFrameHeight() +
@@ -3749,7 +3749,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             join_header(CalcTextSize("View").x + 2 * GetStyle().FramePadding.x, 6 * s);
             if (Button("View"))
                 OpenPopup("##curve-view-options");
-            if (BeginPopup("##curve-view-options")) {
+            if (rail_kit::BeginPopupMenu("##curve-view-options")) {
                 if (Button("Fit all###Fit")) {
                     frame_all();
                     CloseCurrentPopup();
@@ -3765,7 +3765,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     CloseCurrentPopup();
                 }
                 EndDisabled();
-                EndPopup();
+                rail_kit::EndPopupMenu();
             }
         }
         Separator();
@@ -4249,11 +4249,11 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             auto* draw = GetWindowDrawList();
             draw->AddRectFilled(
                 origin, ImVec2(origin.x + extent.x, origin.y + extent.y),
-                rail_drawing_ ? IM_COL32(15, 16, 18, 255) : GetColorU32(curve_color(ui::FIELD)),
+                rail_drawing_ ? rail_theme::U32(15, 16, 18, 255) : GetColorU32(curve_color(ui::FIELD)),
                 3 * s);
             const ImU32 grid_col =
-                rail_drawing_ ? IM_COL32(28, 28, 31, 255) : GetColorU32(curve_color(ui::EDGE, .65f));
-            const ImU32 zero_grid_col = IM_COL32(48, 48, 53, 255);
+                rail_drawing_ ? rail_theme::U32(28, 28, 31, 255) : GetColorU32(curve_color(ui::EDGE, .65f));
+            const ImU32 zero_grid_col = rail_theme::U32(48, 48, 53, 255);
             for (int i = 0; i < 3; ++i) {
                 const double value = scale.high - (scale.high - scale.low) * i * .5;
                 const float y = a.y + (b.y - a.y) * i * .5f;
@@ -4281,8 +4281,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         continue;
                     const float kx = screen(kt, scale.low).x;
                     draw->AddLine(ImVec2(kx, a.y), ImVec2(kx, b.y),
-                                  idx == state.selected_camera ? IM_COL32(58, 58, 64, 255)
-                                                               : IM_COL32(28, 28, 31, 255));
+                                  idx == state.selected_camera ? rail_theme::U32(58, 58, 64, 255)
+                                                               : rail_theme::U32(28, 28, 31, 255));
                 }
             }
             const unsigned divisions = b.x - a.x > 600 * s ? 5 : 3;
@@ -4591,7 +4591,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         const ImVec2 d[]{ImVec2(kp.x, kp.y - r), ImVec2(kp.x + r, kp.y),
                                          ImVec2(kp.x, kp.y + r), ImVec2(kp.x - r, kp.y)};
                         draw->AddConvexPolyFilled(d, 4, sib_col);
-                        draw->AddPolyline(d, 4, IM_COL32(15, 16, 18, 255), ImDrawFlags_Closed,
+                        draw->AddPolyline(d, 4, rail_theme::U32(15, 16, 18, 255), ImDrawFlags_Closed,
                                           1.25f * s);
                         if (hovered) {
                             const float dist = std::hypot(io.MousePos.x - kp.x, io.MousePos.y - kp.y);
@@ -5010,8 +5010,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 for (int i = 0; i < shown_count; ++i) {
                     const bool grabbed = drag_shown == i;
                     const bool hot = grabbed || ease_hit == i;
-                    const ImU32 arm = hot ? IM_COL32(212, 212, 216, 255)
-                                          : IM_COL32(139, 139, 147, 255);
+                    const ImU32 arm = hot ? rail_theme::U32(212, 212, 216, 255)
+                                          : rail_theme::U32(139, 139, 147, 255);
                     draw->AddLine(shown_anchors[i], shown_points[i], arm, s);
                     handle_dot(draw, shown_points[i], shown_anchors[i], s, hot, grabbed);
                 }
@@ -5392,7 +5392,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         SameLine();
         if (Button("More"))
             OpenPopup("##curve-transport-more");
-        if (BeginPopup("##curve-transport-more")) {
+        if (rail_kit::BeginPopupMenu("##curve-transport-more")) {
             TextUnformatted("Playback and camera");
             Separator();
             BeginDisabled(!state.paused || state.playing || state.attach_preview ||
@@ -5424,7 +5424,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             }
             EndDisabled();
             TextDisabled("Replay ticks, players and kills remain in Replay.");
-            EndPopup();
+            rail_kit::EndPopupMenu();
         }
         if (!narrow)
             SameLine(std::max(GetCursorPosX(), GetWindowContentRegionMax().x - right_transport -
@@ -5669,7 +5669,7 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
     if (k::Button("More", 60))
         OpenPopup("##curve-transport-more");
     SetNextWindowSize(ImVec2(296 * s, 184 * s));
-    if (BeginPopup("##curve-transport-more")) {
+    if (rail_kit::BeginPopupMenu("##curve-transport-more")) {
         k::BeginRegion(ImVec2(GetWindowPos().x + 12 * s, GetWindowPos().y + 12 * s), 272);
         k::Text("Playback and camera", t::text_primary, k::Role::BodyMedium);
         k::VGap(6);
@@ -5701,7 +5701,7 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
         }
         k::EndRow();
         k::EndRegion();
-        EndPopup();
+        rail_kit::EndPopupMenu();
     }
     k::BeginRegion(o, win_w);
     const double speeds[]{.05, .1, .25, .5, 1, 2, 4};
@@ -6423,7 +6423,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                     kara_format_gutter_val(vbuf, sizeof(vbuf), ch_val, !face && ch == 6, face);
                     const float vw = k::TextWidth(vbuf, k::Role::Small);
                     k::PaintText(dl, k::Role::Small, vbuf, L.pt(cx + cw - vw - 2.f, cy + 4.f), 12.f,
-                                 dimmed ? IM_COL32(139, 139, 147, 100) : t::U32(t::text_hover));
+                                 dimmed ? rail_theme::U32(139, 139, 147, 100) : t::U32(t::text_hover));
                 }
             }
         }
@@ -6451,7 +6451,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     InvisibleButton("##curve-anim-plot", ImVec2(box1.x - box0.x, box1.y - box0.y),
                     ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const bool hovered = IsItemHovered();
-    dl->AddRectFilled(box0, box1, IM_COL32(15, 16, 18, 255));
+    dl->AddRectFilled(box0, box1, rail_theme::U32(15, 16, 18, 255));
     const float time_left = L.pt(L.time_left, 0.f).x;
     const float time_right = L.pt(L.time_right, 0.f).x;
     auto time_x = [&](double time) {
@@ -6504,8 +6504,8 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     };
     // Nice-step grid & right-aligned #axis labels in the gutter.
     {
-        const ImU32 gcol = IM_COL32(28, 28, 31, 255);
-        const ImU32 zcol = IM_COL32(48, 48, 53, 255);
+        const ImU32 gcol = rail_theme::U32(28, 28, 31, 255);
+        const ImU32 zcol = rail_theme::U32(48, 48, 53, 255);
         if (curve_normalize_) {
             for (int i = 0; i < 3; ++i) {
                 const float y_px = a.y + (b.y - a.y) * i * .5f;
@@ -6515,7 +6515,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                 const float lw = k::TextWidth(lbl, k::Role::Small);
                 k::PaintText(dl, k::Role::Small, lbl,
                              ImVec2(L.pt(L.track_x - 8.f - lw, 0.f).x, y_px - 6.f * s), 11.f,
-                             IM_COL32(111, 111, 120, 255));
+                             rail_theme::U32(111, 111, 120, 255));
             }
         } else {
             double yticks[12];
@@ -6531,14 +6531,14 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                 const float lw = k::TextWidth(lbl, k::Role::Small);
                 k::PaintText(dl, k::Role::Small, lbl,
                              ImVec2(L.pt(L.track_x - 8.f - lw, 0.f).x, y_px - 6.f * s), 11.f,
-                             IM_COL32(111, 111, 120, 255));
+                             rail_theme::U32(111, 111, 120, 255));
             }
         }
         for (int index : keys) {
             const float kx = time_x(key_time(index));
             if (kx >= box0.x && kx <= box1.x)
                 dl->AddLine(ImVec2(kx, box0.y), ImVec2(kx, box1.y),
-                            index == curve_anim_key_ ? IM_COL32(58, 58, 64, 255) : gcol, s);
+                            index == curve_anim_key_ ? rail_theme::U32(58, 58, 64, 255) : gcol, s);
         }
     }
     dl->PushClipRect(box0, box1, true);
@@ -6599,8 +6599,8 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         curve_anim_points_[std::size_t(index)] = p;
         const bool chosen = index == curve_anim_key_ || dragged;
         const ImU32 fill =
-            chosen ? IM_COL32(255, 255, 255, 255) : t::U32(anim_curve_color(face, channel));
-        const ImU32 edge = IM_COL32(15, 16, 18, 255);
+            chosen ? rail_theme::U32(255, 255, 255, 255) : t::U32(anim_curve_color(face, channel));
+        const ImU32 edge = rail_theme::U32(15, 16, 18, 255);
         const float r = (chosen ? kKeyDotChosen : kKeyDot) * s;
         switch (key_easing(index)) {
         case anim::Easing::Step:
@@ -6720,7 +6720,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         for (int i = 0; i < shown_count; ++i) {
             const bool grabbed = drag_shown == i;
             const bool hot = grabbed || handle_hit == i;
-            const ImU32 arm = hot ? IM_COL32(212, 212, 216, 255) : IM_COL32(139, 139, 147, 255);
+            const ImU32 arm = hot ? rail_theme::U32(212, 212, 216, 255) : rail_theme::U32(139, 139, 147, 255);
             dl->AddLine(shown_anchors[i], shown_points[i], arm, s);
             handle_dot(dl, shown_points[i], shown_anchors[i], s, hot, grabbed);
         }
@@ -7497,7 +7497,7 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
     InvisibleButton("##curve-speed-plot", ImVec2(box1.x - box0.x, box1.y - box0.y),
                     ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const bool hovered = IsItemHovered();
-    dl->AddRectFilled(box0, box1, IM_COL32(15, 16, 18, 255));
+    dl->AddRectFilled(box0, box1, rail_theme::U32(15, 16, 18, 255));
     const float time_left = L.pt(L.time_left, 0.f).x;
     const float time_right = L.pt(L.time_right, 0.f).x;
     auto time_x = [&](double time) {
@@ -7526,21 +7526,21 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
                   {2, "2x", false},     {4, "4x", true}};
         for (const auto& line : kGrid) {
             const float y = speed_y(line.speed);
-            dl->AddLine(ImVec2(box0.x, y), ImVec2(box1.x, y), IM_COL32(28, 28, 31, 255), s);
+            dl->AddLine(ImVec2(box0.x, y), ImVec2(box1.x, y), rail_theme::U32(28, 28, 31, 255), s);
             if (line.label_it) {
                 const float lw = k::TextWidth(line.label, k::Role::Small);
                 k::PaintText(dl, k::Role::Small, line.label,
                              ImVec2(L.pt(L.track_x - 8.f - lw, 0.f).x, y - 6.f * s), 11.f,
-                             IM_COL32(111, 111, 120, 255));
+                             rail_theme::U32(111, 111, 120, 255));
             }
         }
         const float y1 = speed_y(1.0);
         if (shown.empty())
-            dl->AddLine(ImVec2(box0.x, y1), ImVec2(box1.x, y1), IM_COL32(93, 93, 93, 255), s);
+            dl->AddLine(ImVec2(box0.x, y1), ImVec2(box1.x, y1), rail_theme::U32(93, 93, 93, 255), s);
         else
             for (float x = box0.x; x < box1.x; x += 10 * s)
                 dl->AddLine(ImVec2(x, y1), ImVec2(std::min(box1.x, x + 6 * s), y1),
-                            IM_COL32(93, 93, 93, 255), s);
+                            rail_theme::U32(93, 93, 93, 255), s);
         {
             const float lw = k::TextWidth("1x", k::Role::Small);
             k::PaintText(dl, k::Role::Small, "1x",
@@ -7550,11 +7550,11 @@ void OverlayPanel::draw_curve_speed_workspace(const EditorSnapshot& state,
         for (int i = 0; i < int(shown.size()); ++i) {
             const float kx = time_x(shown[std::size_t(i)].time);
             dl->AddLine(ImVec2(kx, box0.y), ImVec2(kx, box1.y),
-                        i == speed_sel_ ? IM_COL32(58, 58, 64, 255) : IM_COL32(28, 28, 31, 255), s);
+                        i == speed_sel_ ? rail_theme::U32(58, 58, 64, 255) : rail_theme::U32(28, 28, 31, 255), s);
         }
     }
     dl->PushClipRect(box0, box1, true);
-    constexpr ImU32 kSpeedSilver = IM_COL32(212, 212, 216, 255);
+    const ImU32 kSpeedSilver = rail_theme::U32(212, 212, 216, 255);
     if (shown.empty()) {
         const char* hint = "Constant 1.0x. Double-click or press Add key.";
         const float w = k::TextWidth(hint, k::Role::Small) * s;

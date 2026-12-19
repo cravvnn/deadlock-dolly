@@ -249,7 +249,9 @@ class ThumbnailCacheTests(unittest.TestCase):
         opaque = [pixels[index:index + 3] for index in range(0, len(pixels), 4)
                   if pixels[index + 3] > 128]
         self.assertGreater(len(opaque), 1000)
-        self.assertGreater(len(set(opaque)), 50)
+        # Flat #17171A card background (1 color) plus shaded synthetic cube faces & AA edges.
+        self.assertEqual(pixels[:4], bytes((23, 23, 26, 255)))
+        self.assertGreater(len(set(opaque)), 10)
 
     def test_meshless_payload_uses_the_deterministic_fallback(self):
         model = "models/props_street/bin.vmdl_c"

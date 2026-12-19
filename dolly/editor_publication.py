@@ -104,7 +104,9 @@ def demo_range_plan(app) -> dict:
     raw_ticks = int(status["out_tick"]) - int(status["in_tick"])
     range_ticks = (max(1, int(round(float(plan["seconds"]) * float(rate))))
                    if plan.get("ok") and plan.get("seconds") else raw_ticks)
-    plan.update(source=source, available=True, on=bool(status.get("export_range")),
+    auto_pov = source == "pov"
+    range_on = bool(plan.get("ok")) if auto_pov else bool(status.get("export_range"))
+    plan.update(source=source, available=True, on=range_on, auto=auto_pov,
                 range_ticks=range_ticks)
     return plan
 
@@ -133,7 +135,7 @@ def demo_workspace_fields(app) -> dict:
     flags |= wire.FLAG_LOOP_ON if status.get("loop_enabled") else 0
     flags |= wire.FLAG_LOOP_HELD if status.get("loop_held") else 0
     flags |= wire.FLAG_SEAMLESS if status.get("seamless") else 0
-    flags |= wire.FLAG_RANGE_ON if status.get("export_range") else 0
+    flags |= wire.FLAG_RANGE_ON if plan.get("on") else 0
     flags |= wire.FLAG_RANGE_OK if plan.get("ok") else 0
     flags |= wire.FLAG_READ_ONLY if status.get("read_only") else 0
     markers = [(m["tick"], m["color"], m["label"]) for m in status.get("markers", [])][:wire.MAX_MARKERS]

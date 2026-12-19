@@ -148,7 +148,7 @@ bool kara_icon_btn(const char* label, const char* id_str, int icon_kind, float w
                                        : t::button_default;
         dl->AddRectFilled(r.Min, r.Max, t::U32(bg), 4.0f * s);
     } else if (hov && !eff_disabled) {
-        dl->AddRectFilled(r.Min, r.Max, IM_COL32(28, 28, 31, 255), 4.0f * s);
+        dl->AddRectFilled(r.Min, r.Max, rail_theme::U32(28, 28, 31, 255), 4.0f * s);
     }
     const ImVec4 ink_v = eff_disabled
                              ? t::text_dim
@@ -268,8 +268,8 @@ void three_point_popup(RailDesignState& d, const char* name, unsigned selected_i
 double export_source_seconds(const EditorSnapshot& s) noexcept {
     if (!s.stage) {
         if (const auto ws = editor_demo_workspace_snapshot();
-            ws && ws->available() && ws->complete() && ws->range_on() && ws->range_ok() &&
-            ws->range_ticks > 0) {
+            ws && ws->available() && ws->complete() && ws->range_ok() &&
+            (ws->range_on() || s.video_pov) && ws->range_ticks > 0) {
             EditorLiteReplayInfo info{};
             if (editor_lite_replay_info(info) && info.tick_rate > 1.0 &&
                 std::isfinite(info.tick_rate)) {
@@ -958,7 +958,7 @@ void OverlayPanel::draw_kara_footer(const EditorSnapshot& s, bool record_action)
     k::Spring(92);
     k::ShortcutChip("F7", 29);
     if (k::Button("Console", k::HUG, k::Btn::Quiet))
-        d.send(EditorAction::Console);
+        d.send(EditorAction::Console, s.owner == EditorOwner::Console ? 0.0 : 1.0);
     k::EndRow();
 }
 void OverlayPanel::sync_sandbox_selection(const SceneSandboxConfig& scene, unsigned scene_count,
@@ -3949,7 +3949,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                 auto* tdl = ImGui::GetWindowDrawList();
                 const float sc = k::Scale();
                 if (thov) {
-                    tdl->AddRectFilled(tr.Min, tr.Max, IM_COL32(28, 28, 31, 255), 4.0f * sc);
+                    tdl->AddRectFilled(tr.Min, tr.Max, rail_theme::U32(28, 28, 31, 255), 4.0f * sc);
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 }
                 k::PaintText(tdl, k::Role::Title, cname,
@@ -3964,8 +3964,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                                  ImDrawFlags_None, 1.3f * sc);
                 if (tclk && !measuring)
                     ImGui::OpenPopup("##rig-char-menu");
-                push_kara_popup_style(sc);
-                if (ImGui::BeginPopup("##rig-char-menu")) {
+                if (k::BeginPopupMenu("##rig-char-menu")) {
                     for (unsigned ci : characters) {
                         const auto& row = scene.items[ci];
                         const char* rname = row.name[0] ? row.name : "Character";
@@ -3982,9 +3981,8 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                             }
                         }
                     }
-                    ImGui::EndPopup();
+                    k::EndPopupMenu();
                 }
-                pop_kara_popup_style();
             } else {
                 k::Text(cname, t::text_primary, k::Role::Title, 18);
             }
@@ -4017,7 +4015,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             auto* rdl = ImGui::GetWindowDrawList();
             const float sc = k::Scale();
             if (rhov && resettable) {
-                rdl->AddRectFilled(rr.Min, rr.Max, IM_COL32(28, 28, 31, 255), 4.0f * sc);
+                rdl->AddRectFilled(rr.Min, rr.Max, rail_theme::U32(28, 28, 31, 255), 4.0f * sc);
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             }
             const ImU32 rcol = t::U32(!resettable ? t::icon_disabled
@@ -6857,8 +6855,26 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             for (auto& name : names)
                 items.push_back(name.c_str());
-            const bool off = s.stage || !s.follow_available || s.playing || !s.paused ||
-                             s.attach_preview;
+            const bool off = s.stage || !s.follow_available || s.playing || s.attach_preview;
+            const int pub_mode = s.follow_hero_chase ? 1 : 0;
+            const int pub_custom = s.follow_custom_offsets ? 1 : 0;
+            if (d.follow_pub_mode != pub_mode) {
+                d.follow_mode = pub_mode;
+                d.follow_pub_mode = pub_mode;
+            }
+            if (d.follow_pub_custom != pub_custom) {
+                d.follow_custom = s.follow_custom_offsets;
+                d.follow_pub_custom = pub_custom;
+            }
+            auto send_follow_live = [&] {
+                CameraPose p{};
+                p[0] = d.follow[1];
+                p[1] = d.follow[2];
+                p[2] = -1.0;
+                p[3] = d.follow_mode == 1 ? 2.0 : 3.0;
+                p[4] = d.follow_custom ? 1.0 : 0.0;
+                d.send(EditorAction::StartGameFollow, d.follow[0], &p);
+            };
             if (s.stage) {
                 k::Notice("Follow is for Replay mode and is unavailable on a live stage.");
                 k::VGap(10);
@@ -6875,6 +6891,18 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (kara_icon_btn("Reset rig", "Reset rig", 0, rst_w, k::Btn::Quiet,
                                   s.stage || !s.follow_pending))
                     d.send(EditorAction::StopGameFollow);
+                k::EndRow();
+            }
+            if (!s.stage) {
+                k::VGap(12);
+                f::Greyed mode_inert(off);
+                static const char* const kFollowModes[2]{"PlayerView", "Hero Chase"};
+                k::BeginRow(34, 10);
+                k::Label("Mode", 74);
+                if (k::Segmented("##follow-mode", &d.follow_mode, kFollowModes, 2, 0, off))
+                    send_follow_live();
+                k::ItemTooltip("PlayerView follows the hero's live aim and movement; Hero Chase "
+                               "uses Deadlock's chase orbit camera.");
                 k::EndRow();
             }
             if (!s.stage && (!s.follow_available || s.attach_preview)) {
@@ -6894,7 +6922,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::VGap(20);
             k::Divider();
             k::VGap(20);
-            k::SectionTitle("Camera position");
+            k::SectionTitle("Camera rig");
             k::VGap(15);
             double published[]{s.follow_distance, s.follow_shoulder, s.follow_height};
             for (int i = 0; i < 3; ++i)
@@ -6904,16 +6932,36 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             {
                 f::Greyed inert(off);
+                int rig_idx = d.follow_custom ? 1 : 0;
+                static const char* const kRigKinds[2]{"Stock hero", "Custom"};
+                k::BeginRow(34, 10);
+                k::Label("Rig", 74);
+                if (k::Segmented("##follow-rig-kind", &rig_idx, kRigKinds, 2, 0, off)) {
+                    d.follow_custom = (rig_idx == 1);
+                    send_follow_live();
+                }
+                k::ItemTooltip("Stock hero uses Deadlock's native per-hero camera rig and tracks "
+                               "movement, slides and abilities naturally. Custom overrides "
+                               "distance, shoulder and height live.");
+                k::EndRow();
+                k::VGap(12);
                 const char* labels[]{"Distance", "Shoulder", "Height"};
+                bool offset_committed = false;
                 for (int i = 0; i < 3; ++i) {
-                    f::SliderLine(labels[i], &d.follow[i], i ? -150.f : 0.f, i ? 150.f : 400.f,
-                                  "%.0f", 74, 0,
-                                  f::Resets(i == 0   ? 135.f
-                                            : i == 1 ? 34.f
-                                                     : 0.f));
+                    const auto edit = f::SliderLine(
+                        labels[i], &d.follow[i], i ? -150.f : 0.f, i ? 150.f : 400.f, "%.0f", 74, 0,
+                        f::Resets(i == 0   ? 135.f
+                                  : i == 1 ? 34.f
+                                           : 0.f));
+                    if (edit.changed)
+                        d.follow_custom = true;
+                    if (edit.released || (edit.changed && !edit.active))
+                        offset_committed = true;
                     if (i < 2)
                         k::VGap(10);
                 }
+                if (offset_committed && !off)
+                    send_follow_live();
                 k::VGap(15);
                 if (k::Button("Apply follow", 0, k::Btn::Secondary, index < 0) && index >= 0) {
                     CameraPose p{};
@@ -8089,7 +8137,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const ImVec2 p1(p0.x + std::round(size_px), p0.y + std::round(size_px));
                         if (tex) {
                             dl->AddImageRounded(tex, p0, p1, ImVec2(0, 0), ImVec2(1, 1),
-                                                IM_COL32_WHITE, size_px * 0.5f);
+                                                rail_theme::U32(255, 255, 255, 255), size_px * 0.5f);
                         } else {
                             dl->AddCircleFilled(center, half, t::U32(t::bg_field_soft), 18);
                             dl->AddCircle(center, half, t::U32(t::border_default), 18, scale);
@@ -8636,10 +8684,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             }
                         }
                     } else if (sb.tab == 0) {
-                        // ===== Quote-Search Results across Conversations =====
-                        const float row_h = 44.0f * scale;
+                        // ===== Quote-Search Results across Conversations (Kara 48 px two-line rows) =====
+                        const float row_h = 48.0f * scale;
                         const float inner_w = ImGui::GetContentRegionAvail().x;
-                        const float pad = 6.0f * scale;
+                        const float pad = 4.0f * scale;
                         ImGuiListClipper clipper;
                         clipper.Begin(int(sb.filtered_convos.size()), row_h + 4 * scale);
                         while (clipper.Step()) {
@@ -8657,24 +8705,25 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                         ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
                                     ImGui::IsMouseHoveringRect(cmin, cmax, true);
                                 const bool row_clicked = ImGui::IsItemClicked(0);
+                                dl->PushClipRect(cmin, cmax, true);
                                 dl->AddRectFilled(
                                     cmin, cmax, t::U32(hov ? t::bg_rail_hover : t::bg_field),
-                                    6.5f * scale);
+                                    6.0f * scale);
                                 if (hov)
                                     dl->AddRect(cmin, cmax, t::U32(t::border_default),
-                                                6.5f * scale, 0, 1.0f);
+                                                6.0f * scale, 0, 1.0f);
                                 const float text_max = (cmax.x - cmin.x - 84 * scale) / scale;
                                 k::PaintText(
                                     dl, k::Role::Label,
                                     sandbox_fit(c.speakers, text_max, k::Role::Label).c_str(),
-                                    ImVec2(cmin.x + 10 * scale, cmin.y + 5 * scale), 15,
+                                    ImVec2(cmin.x + 10 * scale, cmin.y + 7 * scale), 16,
                                     t::U32(t::text_primary));
                                 std::string sub = c.subtitle;
                                 if (!c.first_quote.empty())
                                     sub += "  \xC2\xB7  \"" + c.first_quote + "\"";
                                 k::PaintText(dl, k::Role::Small,
                                              sandbox_fit(sub, text_max, k::Role::Small).c_str(),
-                                             ImVec2(cmin.x + 10 * scale, cmin.y + 23 * scale), 13,
+                                             ImVec2(cmin.x + 10 * scale, cmin.y + 26 * scale), 15,
                                              t::U32(t::text_muted));
                                 const float dcy = (cmin.y + cmax.y) * .5f;
                                 if (hov) {
@@ -8718,13 +8767,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     if (row_clicked && !measuring)
                                         sb.selected_convo = c.index;
                                 }
+                                dl->PopClipRect();
                                 ImGui::PopID();
                             }
                         }
                     } else {
-                        // ===== Virtualized VO / Abilities / Weapons rows (with spoken quotes!) =====
+                        // ===== Virtualized VO / Abilities / Weapons rows (Kara 48 px two-line / 34 px single-line) =====
                         const bool show_quotes = (sb.tab == 1);
-                        const float row_h = (show_quotes ? 38.0f : 30.0f) * scale;
+                        const float row_h = (show_quotes ? 48.0f : 34.0f) * scale;
                         const float inner_w = ImGui::GetContentRegionAvail().x;
                         const double bus_code = (sb.tab == 1) ? 1.0 : 2.0;
                         ImGuiListClipper clipper;
@@ -8743,10 +8793,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     ImGui::IsMouseHoveringRect(rmin, rmax, true);
                                 const bool row_dbl =
                                     ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
+                                dl->PushClipRect(rmin, rmax, true);
                                 if (hov) {
                                     dl->AddRectFilled(
-                                        ImVec2(rmin.x + 4 * scale, rmin.y + 1 * scale),
-                                        ImVec2(rmax.x - 4 * scale, rmax.y - 1 * scale),
+                                        ImVec2(rmin.x + 3 * scale, rmin.y + 2 * scale),
+                                        ImVec2(rmax.x - 3 * scale, rmax.y - 2 * scale),
                                         t::U32(t::bg_rail_hover), 5.0f * scale);
                                 } else if (i > 0) {
                                     dl->AddLine(ImVec2(rmin.x + 8 * scale, rmin.y),
@@ -8767,21 +8818,21 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                     k::PaintText(
                                         dl, k::Role::BodyMedium,
                                         sandbox_fit(q, text_max, k::Role::BodyMedium).c_str(),
-                                        ImVec2(rmin.x + 10 * scale, rmin.y + 4 * scale), 15,
+                                        ImVec2(rmin.x + 10 * scale, rmin.y + 7 * scale), 16,
                                         t::U32(t::text_primary));
                                     const std::string sub = r.hero_name + "  \xC2\xB7  " + r.name;
                                     k::PaintText(
                                         dl, k::Role::Small,
                                         sandbox_fit(sub, text_max, k::Role::Small).c_str(),
-                                        ImVec2(rmin.x + 10 * scale, rmin.y + 20 * scale), 13,
+                                        ImVec2(rmin.x + 10 * scale, rmin.y + 26 * scale), 15,
                                         t::U32(t::text_muted));
                                 } else {
                                     k::PaintText(
                                         dl, k::Role::Small,
                                         sandbox_fit(r.name, text_max, k::Role::Small).c_str(),
                                         ImVec2(rmin.x + 10 * scale,
-                                               rmin.y + (row_h - 14 * scale) * .5f),
-                                        14, t::U32(t::text_primary));
+                                               rmin.y + (row_h - 15 * scale) * .5f),
+                                        15, t::U32(t::text_primary));
                                 }
                                 const float cy = (rmin.y + rmax.y) * .5f;
                                 bool hit_btn = false;
@@ -8812,6 +8863,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                         ImVec2(rmax.x - 10 * scale - hw, cy - 7 * scale), 14,
                                         t::U32(t::text_dim));
                                 }
+                                dl->PopClipRect();
                                 if (row_dbl && !hit_btn && !measuring)
                                     send_audio_op(kAnimAudioDropSound, double(r.id), playhead_s,
                                                   bus_code);
@@ -8936,18 +8988,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
                 ImGui::PopID();
                 auto* dl = ImGui::GetWindowDrawList();
-                // Kara library.js tile: 115 x 143 (#17171A footer band, #26272D flush thumbnail
-                // top, radius 4, zero container-inside-container framing).
+                // One single clean tile card (#17171A edge-to-edge, radius 4, zero nested boxes).
                 dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::bg_field_soft), 4 * scale);
                 const float thumb_h = std::min(115.0f * scale, rect.GetHeight() - 28.0f * scale);
                 const ImVec2 tb_min = rect.Min;
                 const ImVec2 tb_max(rect.Max.x, rect.Min.y + thumb_h);
-                dl->AddRectFilled(tb_min, tb_max, t::U32(t::Rgb(0x26272D)), 4 * scale,
-                                  ImDrawFlags_RoundCornersTop);
                 if (texture) {
                     dl->AddImageRounded(reinterpret_cast<ImTextureID>(texture), tb_min, tb_max,
-                                        ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 4 * scale,
-                                        ImDrawFlags_RoundCornersTop);
+                                        ImVec2(0, 0), ImVec2(1, 1), t::U32(ImVec4(1, 1, 1, 1)),
+                                        4 * scale, ImDrawFlags_RoundCornersTop);
                 } else {
                     const ImU32 ink = t::U32(t::text_dim);
                     const ImVec2 c((tb_min.x + tb_max.x) * .5f, (tb_min.y + tb_max.y) * .5f);
@@ -8963,10 +9012,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     dl->AddLine(c, left, ink, 1.1f * scale);
                     dl->AddLine(c, right, ink, 1.1f * scale);
                 }
-                if (selected || hovered)
-                    dl->AddRect(ImVec2(rect.Min.x + .5f * scale, rect.Min.y + .5f * scale),
-                                ImVec2(rect.Max.x - .5f * scale, rect.Max.y - .5f * scale),
-                                t::U32(t::text_dim), 4 * scale, 0, 1.0f * scale);
+                dl->AddRect(ImVec2(rect.Min.x + .5f * scale, rect.Min.y + .5f * scale),
+                            ImVec2(rect.Max.x - .5f * scale, rect.Max.y - .5f * scale),
+                            t::U32(selected || hovered ? t::text_dim : t::border_soft),
+                            4 * scale, 0, 1.0f * scale);
                 const std::string fitted =
                     sandbox_fit(label, (rect.GetWidth() - 12 * scale) / scale);
                 const float text_width = k::TextWidth(fitted.c_str(), k::Role::Small);
@@ -9165,11 +9214,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::EndRow();
 
                 // '+' Add popup menu.
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6 * scale, 6 * scale));
-                ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6 * scale);
-                ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_surface);
-                ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
-                if (ImGui::BeginPopup("##sandbox-add-popup")) {
+                if (k::BeginPopupMenu("##sandbox-add-popup")) {
                     const unsigned plumes = scene_plume_count(scene, scene_count);
                     const unsigned fogs = scene_fog_volume_count(scene, scene_count);
                     if (ImGui::MenuItem("Add prop (Library)")) {
@@ -9201,9 +9246,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                 ImGui::GetIO().DisplaySize.y * .5f),
                                          1, ss::kPlaceFogVolume);
                     }
-                    ImGui::EndPopup();
+                    k::EndPopupMenu();
                 }
-                if (ImGui::BeginPopup("##sandbox-more-popup")) {
+                if (k::BeginPopupMenu("##sandbox-more-popup")) {
                     if (ImGui::MenuItem("Save scene", "Ctrl+S", false, !s.busy && !s.playing))
                         d.send(EditorAction::SaveShot, 0);
                     ImGui::PushStyleColor(ImGuiCol_Text, t::danger);
@@ -9212,10 +9257,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             clear_sandbox_override();
                     }
                     ImGui::PopStyleColor();
-                    ImGui::EndPopup();
+                    k::EndPopupMenu();
                 }
-                ImGui::PopStyleColor(2);
-                ImGui::PopStyleVar(2);
 
                 if (scene_published && scene_count) {
                     const ss::ShadowBudget budget =
@@ -9740,7 +9783,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const ImVec2 chip0(swatch.Min.x + 8 * scale, swatch.Min.y + 9 * scale);
                         const ImVec2 chip1(chip0.x + 16 * scale, chip0.y + 16 * scale);
                         dl->AddRectFilled(chip0, chip1, t::U32(fill), 3 * scale);
-                        dl->AddRect(chip0, chip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0, scale);
+                        dl->AddRect(chip0, chip1, rail_theme::U32(255, 255, 255, 64), 3 * scale, 0, scale);
                         char hex[16];
                         std::snprintf(hex, sizeof(hex), "%02X%02X%02X",
                                       int(std::lround(std::clamp(sandbox.color[0], 0.0, 1.0) *
@@ -10322,7 +10365,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const ImVec2 chip0(swatch.Min.x + 8 * scale, swatch.Min.y + 9 * scale);
                         const ImVec2 chip1(chip0.x + 16 * scale, chip0.y + 16 * scale);
                         dl->AddRectFilled(chip0, chip1, t::U32(fill), 3 * scale);
-                        dl->AddRect(chip0, chip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0, scale);
+                        dl->AddRect(chip0, chip1, rail_theme::U32(255, 255, 255, 64), 3 * scale, 0, scale);
                         char hex[16];
                         std::snprintf(
                             hex, sizeof(hex), "%02X%02X%02X", int(std::lround(fill.x * 255.0f)),
@@ -10592,7 +10635,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const ImVec2 chip0(swatch.Min.x + 8 * scale, swatch.Min.y + 9 * scale);
                         const ImVec2 chip1(chip0.x + 16 * scale, chip0.y + 16 * scale);
                         dl->AddRectFilled(chip0, chip1, t::U32(fill), 3 * scale);
-                        dl->AddRect(chip0, chip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0, scale);
+                        dl->AddRect(chip0, chip1, rail_theme::U32(255, 255, 255, 64), 3 * scale, 0, scale);
                         char hex[16];
                         std::snprintf(
                             hex, sizeof(hex), "%02X%02X%02X", int(std::lround(fill.x * 255.0f)),
@@ -10821,7 +10864,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         bool shov = false, sheld = false;
                         const bool sclk = !swap_off && ImGui::ButtonBehavior(sw_r, sid, &shov, &sheld);
                         if (shov && !swap_off) {
-                            mdl->AddRectFilled(sw_r.Min, sw_r.Max, IM_COL32(28, 28, 31, 255),
+                            mdl->AddRectFilled(sw_r.Min, sw_r.Max, rail_theme::U32(28, 28, 31, 255),
                                                4.0f * scale);
                             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                         }
@@ -11066,14 +11109,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             if (!measuring) {
                                 char ctx_id[40];
                                 std::snprintf(ctx_id, sizeof(ctx_id), "##con-ctx-%u", c->id);
-                                if (ImGui::BeginPopupContextItem(ctx_id)) {
+                                if (k::BeginPopupContextMenu(ctx_id)) {
                                     if (ImGui::MenuItem("Remove constraint")) {
                                         CameraPose p{};
                                         p[0] = double(kConstraintOpRemove);
                                         d.send(EditorAction::SceneStageConstraint, double(c->id),
                                                &p);
                                     }
-                                    ImGui::EndPopup();
+                                    k::EndPopupMenu();
                                 }
                             }
                             // Visible remove (trash) button flush right on every constraint row (scene.js:15).
@@ -11636,7 +11679,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const ImVec2 chip0(swatch.Min.x + 8 * scale, swatch.Min.y + 9 * scale);
                         const ImVec2 chip1(chip0.x + 16 * scale, chip0.y + 16 * scale);
                         dl->AddRectFilled(chip0, chip1, t::U32(fill), 3 * scale);
-                        dl->AddRect(chip0, chip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0, scale);
+                        dl->AddRect(chip0, chip1, rail_theme::U32(255, 255, 255, 64), 3 * scale, 0, scale);
                         char hex[16];
                         std::snprintf(hex, sizeof(hex), "%02X%02X%02X",
                                       int(std::lround(d.fog_edit[0] * 255.0)),
@@ -11822,7 +11865,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                 tint_swatch.Min.y + 9 * scale);
                             const ImVec2 tchip1(tchip0.x + 16 * scale, tchip0.y + 16 * scale);
                             dl->AddRectFilled(tchip0, tchip1, t::U32(tint_fill), 3 * scale);
-                            dl->AddRect(tchip0, tchip1, IM_COL32(255, 255, 255, 64), 3 * scale, 0,
+                            dl->AddRect(tchip0, tchip1, rail_theme::U32(255, 255, 255, 64), 3 * scale, 0,
                                         scale);
                             char tint_hex[16];
                             std::snprintf(tint_hex, sizeof(tint_hex), "%02X%02X%02X",
@@ -12165,7 +12208,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 loop_region && loop_rate && loop_ws->range_ok() && loop_ws->range_ticks > 0
                     ? double(loop_ws->range_ticks) / loop_info.tick_rate
                     : loop_span_secs;
-            const bool loop_range_on = loop_region && loop_ws->range_on() && loop_ws->range_ok();
+            const bool loop_range_on =
+                loop_region && loop_ws->range_ok() && (pov || loop_ws->range_on());
             auto loop_mmss = [&](double secs, char* out, std::size_t cap) {
                 const long long total = static_cast<long long>(std::floor(std::max(0.0, secs) + 0.5));
                 if (total >= 3600)
@@ -12199,6 +12243,20 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 } else {
                     std::snprintf(line, sizeof(line), "The In/Out range does not overlap this shot.");
                 }
+                if (pov) {
+                    if (loop_ws->range_ok()) {
+                        f::Inert range_inert(true);
+                        k::BeginRow(30, 10);
+                        k::Label("Timeline range", 89);
+                        k::Field(line, 0, true);
+                        k::EndRow();
+                        k::ItemTooltip("Player POV automatically exports the Replay timeline In ([) "
+                                       "to Out (]) range.");
+                    } else {
+                        k::Text(line, t::text_muted, k::Role::Small, 18, 0);
+                    }
+                    return;
+                }
                 bool on = loop_range_on;
                 k::BeginRow(18, 12);
                 if (k::Checkbox("Use In/Out range##loop-export-range", &on, !ok) && ok)
@@ -12210,6 +12268,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             };
             auto pov_duration_row = [&](const char* id) {
                 if (loop_range_on) {
+                    if (pov)
+                        return; // Timeline range row already displays the active In/Out span.
                     // The range sets the length while "Use In/Out range" is on.
                     char len[32];
                     std::snprintf(len, sizeof(len), "%.1f s (In/Out)", loop_secs);
@@ -12597,7 +12657,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::EndRow();
                     }
                     loop_range_row();
-                    if (!s.stage && (pov || (s.camera_count == 1 && s.attach_selected))) {
+                    if (!s.stage && ((pov && !loop_range_on) ||
+                                     (s.camera_count == 1 && s.attach_selected))) {
                         k::VGap(10);
                         pov_duration_row("##duration");
                     }

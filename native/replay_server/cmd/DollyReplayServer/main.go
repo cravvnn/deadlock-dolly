@@ -27,6 +27,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"runtime"
@@ -35,6 +36,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
+
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/microdemo"
 )
@@ -42,7 +45,8 @@ import (
 const usage = `usage:
   DollyReplayServer microdemo <in.dem> <startTick> <seconds> <out.dem> [--strip] [--rebase=N] [--jump=t:T] [--keyframes=N] [--non-transmitted=copy|omit] [--verify]
   DollyReplayServer index <in.dem> [seeks]
-  DollyReplayServer serve <in.dem> --pid <pid> --stub <out_stub.dem> [--pipe <name>] [--shm <name>] [--ring-mb=N] [--idle-seconds=S] [--start=T] [--hide=M] [--attach-sync=full|delta] [--fx-names=F]`
+  DollyReplayServer serve <in.dem> --pid <pid> --stub <out_stub.dem> [--pipe <name>] [--shm <name>] [--ring-mb=N] [--idle-seconds=S] [--start=T] [--hide=M] [--attach-sync=full|delta] [--fx-names=F]
+  DollyReplayServer zstd-decompress <in.zst|-> [out.dem|-]`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -56,6 +60,8 @@ func main() {
 		err = runIndex(os.Args[2:])
 	case "serve":
 		err = runServe(os.Args[2:])
+	case "zstd-decompress":
+		err = runZstdDecompress(os.Args[2:])
 	default:
 		err = errors.New(usage)
 	}
@@ -242,5 +248,57 @@ func runIndex(args []string) error {
 	fmt.Printf("seek x%d: avg %v, p50 %v, p95 %v, max %v\n", seeks,
 		(sum / time.Duration(seeks)).Round(time.Microsecond), times[seeks/2].Round(time.Microsecond),
 		times[seeks*95/100].Round(time.Microsecond), times[seeks-1].Round(time.Microsecond))
+	return nil
+}
+
+func decompressZstdStream(in io.Reader, out io.Writer) error {
+	dec, err := zstd.NewReader(in,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(128<<20),
+	)
+	if err != nil {
+		return err
+	}
+	defer dec.Close()
+	_, err = io.Copy(out, dec)
+	return err
+}
+
+func runZstdDecompress(args []string) error {
+	if len(args) < 1 || len(args) > 2 {
+		return errors.New(usage)
+	}
+	var in io.Reader = os.Stdin
+	if args[0] != "-" {
+		f, err := os.Open(args[0])
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+	var out io.Writer = os.Stdout
+	var outFile *os.File
+	if len(args) == 2 && args[1] != "-" {
+		f, err := os.Create(args[1])
+		if err != nil {
+			return err
+		}
+		outFile = f
+		defer func() {
+			if outFile != nil {
+				_ = outFile.Close()
+			}
+		}()
+		out = f
+	}
+	if err := decompressZstdStream(in, out); err != nil {
+		return err
+	}
+	if outFile != nil {
+		err := outFile.Close()
+		outFile = nil
+		return err
+	}
 	return nil
 }

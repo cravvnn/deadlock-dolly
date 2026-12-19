@@ -751,7 +751,9 @@ def _decompress_archive(
         if magic.startswith(BZ2_MAGIC):
             return _decompress_bz2_stream(src, dest_temp_path, cancel_check=cancel_check)
         if magic == ZSTD_MAGIC:
-            return _decompress_zstd_stream(src, dest_temp_path, cancel_check=cancel_check)
+            return _decompress_zstd_stream(
+                src, dest_temp_path, cancel_check=cancel_check, archive_path=archive_path
+            )
         raise CorruptReplayError(
             "Downloaded replay archive is corrupt or not a recognized bzip2/zstd stream."
         )
@@ -794,43 +796,126 @@ def _decompress_bz2_stream(
     return "bz2", demo_hasher.hexdigest(), total_out
 
 
+def _decompress_zstd_via_replay_server(
+    archive_path: Path,
+    dest_temp_path: Path,
+    *,
+    cancel_check: CancelCheck | None = None,
+) -> tuple[str, str, int]:
+    from .replay_stream import helper_path
+
+    server_exe = helper_path()
+    if not server_exe.is_file():
+        raise CorruptReplayError(
+            "Downloaded replay uses zstd compression, and DollyReplayServer.exe is missing."
+        )
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    proc = subprocess.Popen(
+        [str(server_exe), "zstd-decompress", str(archive_path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=creationflags,
+    )
+    demo_hasher = hashlib.sha256()
+    total_out = 0
+    with ProcessJob(proc, required=False) as job:
+        try:
+            assert proc.stdout is not None and proc.stderr is not None
+            with dest_temp_path.open("wb") as dst:
+                while True:
+                    _check_cancelled(cancel_check)
+                    chunk = proc.stdout.read(DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    demo_hasher.update(chunk)
+                    total_out += len(chunk)
+                err_bytes = proc.stderr.read()
+                rc = proc.wait()
+                if rc != 0:
+                    detail = err_bytes.decode("utf-8", errors="replace").strip() or f"exit {rc}"
+                    raise CorruptReplayError(f"Failed to decompress zstd replay archive: {detail}")
+                if total_out <= 0:
+                    raise CorruptReplayError("Downloaded zstd replay archive is truncated or empty.")
+                dst.flush()
+                os.fsync(dst.fileno())
+        except BaseException:
+            if proc.poll() is None:
+                job.terminate(1)
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+            raise
+        finally:
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+    return "zstd", demo_hasher.hexdigest(), total_out
+
+
 def _decompress_zstd_stream(
     src,
     dest_temp_path: Path,
     *,
     cancel_check: CancelCheck | None = None,
+    archive_path: Path | None = None,
 ) -> tuple[str, str, int]:
+    stdlib_zstd = None
     try:
         from compression import zstd as stdlib_zstd  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise CorruptReplayError(
-            "Downloaded replay uses zstd compression, which requires Python 3.14+ stdlib compression.zstd."
-        ) from exc
+    except ImportError:
+        stdlib_zstd = None
 
-    decompressor = stdlib_zstd.ZstdDecompressor()
-    demo_hasher = hashlib.sha256()
-    total_out = 0
-    try:
-        with dest_temp_path.open("wb") as dst:
-            while True:
-                _check_cancelled(cancel_check)
-                chunk = src.read(DOWNLOAD_CHUNK_BYTES)
-                if not chunk:
-                    break
-                out = decompressor.decompress(chunk)
-                if out:
-                    dst.write(out)
-                    demo_hasher.update(out)
-                    total_out += len(out)
-            if not decompressor.eof or total_out <= 0:
-                raise CorruptReplayError("Downloaded zstd replay archive is truncated or empty.")
-            dst.flush()
-            os.fsync(dst.fileno())
-    except Exception as exc:
-        if isinstance(exc, ReplayFetchError):
-            raise
-        raise CorruptReplayError(f"Failed to decompress zstd replay archive: {exc}") from exc
-    return "zstd", demo_hasher.hexdigest(), total_out
+    if stdlib_zstd is not None:
+        decompressor = stdlib_zstd.ZstdDecompressor()
+        demo_hasher = hashlib.sha256()
+        total_out = 0
+        try:
+            with dest_temp_path.open("wb") as dst:
+                while True:
+                    _check_cancelled(cancel_check)
+                    chunk = src.read(DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    out = decompressor.decompress(chunk)
+                    if out:
+                        dst.write(out)
+                        demo_hasher.update(out)
+                        total_out += len(out)
+                if not decompressor.eof or total_out <= 0:
+                    raise CorruptReplayError("Downloaded zstd replay archive is truncated or empty.")
+                dst.flush()
+                os.fsync(dst.fileno())
+        except Exception as exc:
+            if isinstance(exc, ReplayFetchError):
+                raise
+            raise CorruptReplayError(f"Failed to decompress zstd replay archive: {exc}") from exc
+        return "zstd", demo_hasher.hexdigest(), total_out
+
+    resolved_path = archive_path
+    if resolved_path is None:
+        src_name = getattr(src, "name", None)
+        if isinstance(src_name, (str, os.PathLike)):
+            candidate = Path(src_name)
+            if candidate.is_file():
+                resolved_path = candidate
+    if resolved_path is not None:
+        try:
+            return _decompress_zstd_via_replay_server(
+                resolved_path, dest_temp_path, cancel_check=cancel_check
+            )
+        except Exception as exc:
+            if isinstance(exc, ReplayFetchError):
+                raise
+            raise CorruptReplayError(f"Failed to decompress zstd replay archive: {exc}") from exc
+
+    raise CorruptReplayError(
+        "Downloaded replay uses zstd compression, and no local zstd decompressor is available."
+    )
 
 
 def download_and_extract_replay(

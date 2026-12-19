@@ -1405,10 +1405,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     std::clamp((rail_body_height_[otab] + pad * 2.f) * s,
                                kRailClosedSize * s, max_drawer_h);
                 if (d.stage_anchor_tab[edge] != int(otab)) {
-                    d.stage_anchor_y[edge] =
-                        std::round((io.DisplaySize.y - target_open_h) * 0.5f);
+                    d.stage_drawer_y_offset = 0.f;
                     d.stage_anchor_tab[edge] = int(otab);
                 }
+                // Always center open Stage drawers around viewport midpoint (Kara layout) so
+                // bottom-slot drawers like Rig open cleanly from the middle rather than sagging
+                // toward the bottom edge when their measured height updates.
+                d.stage_anchor_y[edge] =
+                    std::round((io.DisplaySize.y - target_open_h) * 0.5f);
                 const float fit_top = std::max(band_top, drop_bottom - target_open_h);
                 if (d.stage_anchor_y[edge] + d.stage_drawer_y_offset * s > fit_top)
                     d.stage_anchor_y[edge] = fit_top - d.stage_drawer_y_offset * s;
@@ -1418,7 +1422,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             const float center_group_y =
                 active_idx >= 0
                     ? std::clamp(
-                          d.stage_anchor_y[edge] + d.stage_drawer_y_offset * s,
+                          std::round((io.DisplaySize.y - items[std::size_t(active_idx)].height) * 0.5f) +
+                              d.stage_drawer_y_offset * s,
                           band_top,
                           std::max(band_top, drop_bottom - items[std::size_t(active_idx)].height))
                     : ((rest_top + stack_h > band_bottom)
@@ -1464,6 +1469,15 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     sp.set(it.target_y, true);
                     sp.step(io.DeltaTime, kRailSlotOmega, reduced_motion_, true, 0.5f, 2.0f);
                     it.draw_y = sp.value;
+                    // Never let an expanding Stage drawer push past the viewport bottom while
+                    // gliding up from a lower rail pill (e.g. Rig at slot 5).
+                    if (it.selected) {
+                        const float max_y = std::max(band_top, drop_bottom - it.height);
+                        if (it.draw_y > max_y) {
+                            it.draw_y = max_y;
+                            sp.value = max_y;
+                        }
+                    }
                 }
             }
             // A5: coupled 1:1 contact push on this Stage edge while dragging.

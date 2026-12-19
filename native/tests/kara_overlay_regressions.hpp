@@ -487,6 +487,193 @@ static void kara_overlay_spec_regressions(const char* output) {
                 "Kara #27: FX drawer did not widen to 810 px for Stage FX browser + Live FX filter");
         click_tab(8);
         settle(55);
+
+        // #28: Weather Preset JoinedStepper dropdown opens its popup cleanly on click.
+        auto find_open_popup = [&]() -> ImGuiWindow* {
+            for (auto* w : ctx->Windows)
+                if (w && w->Active && (w->Flags & ImGuiWindowFlags_Popup))
+                    return w;
+            return nullptr;
+        };
+        {
+            std::vector<unsigned char> wx_map(dolly::kMappingBytes);
+            const auto wx_wire = dolly::weather::encode(
+                dolly::weather::preset_settings(dolly::weather::Preset::Off), 2u, "dl_midtown", 0);
+            std::memcpy(wx_map.data() + dolly::weather::kWireOffset, &wx_wire, sizeof(wx_wire));
+            dolly::weather_runtime::poll_editor_block(wx_map.data());
+        }
+        click_tab(11);
+        settle(55);
+        {
+            ImGuiWindow* wx_w = nullptr;
+            for (auto* w : ctx->Windows)
+                if (w && w->Active && std::strstr(w->Name, "##drawer-scroll"))
+                    wx_w = w;
+            if (!wx_w)
+                wx_w = ImGui::FindWindowByName("##rail-tab11");
+            require(wx_w != nullptr, "Kara #28: Weather drawer window missing");
+            const ImGuiID step_id = wx_w->GetID("##wx-preset");
+            ctx->NavNextActivateId = ImHashStr("dd", 0, step_id);
+            frame();
+            settle(4);
+            ImGuiWindow* pop = find_open_popup();
+            require(pop != nullptr && pop->Size.x >= 150.f && pop->Size.y >= 120.f &&
+                        pop->Pos.y >= 0.f && pop->Pos.y + pop->Size.y <= 1080.f,
+                    "Kara #28: Weather Preset JoinedStepper dropdown did not open on screen");
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            settle(4);
+        }
+        click_tab(11);
+        settle(55);
+
+        // #29: Anim Add v opens Kara-styled padded popup menu (not raw 0-padding ImGui).
+        if (auto* tw = ImGui::FindWindowByName("##kara-bar-tab")) {
+            ctx->NavNextActivateId = tw->GetID("##kara-mode-3");
+            frame();
+            settle(25);
+        }
+        if (auto* tl_w = ImGui::FindWindowByName("##lite-timeline")) {
+            ctx->NavNextActivateId = tl_w->GetID("##anim-add-menu-btn");
+            frame();
+            settle(4);
+            ImGuiWindow* pop = find_open_popup();
+            require(pop != nullptr && pop->WindowPadding.x >= 6.f && pop->WindowPadding.y >= 4.f,
+                    "Kara #29: Anim Add menu did not open with Kara popup padding");
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            settle(4);
+        }
+
+        // #30: Outliner is removed from the top #tab bar and from Customise -> Tab.
+        if (auto* tw = ImGui::FindWindowByName("##kara-bar-tab")) {
+            ctx->NavNextActivateId = tw->GetID("##tab-customise");
+            frame();
+            settle(6);
+            if (auto* cw = ImGui::FindWindowByName("##kara-customise-panel")) {
+                const ImGuiID out_id = cw->GetID("##custom-part-2");
+                ctx->NavNextActivateId = out_id;
+                frame();
+                require(ImGui::FindWindowByName("##kara-customise-panel") != nullptr,
+                        "Kara #30: Customise panel unexpectedly closed");
+            }
+            ctx->NavNextActivateId = tw->GetID("##tab-customise");
+            frame();
+            settle(6);
+        }
+
+        // #31: Stage Rig opens vertically centered around display midpoint (not near bottom).
+        click_tab(7);
+        settle(60);
+        {
+            const ImVec4 rr = panel.rail_drawer_rect(7);
+            const float mid_y = (rr.y + rr.w) * 0.5f;
+            require(rect_w(rr) > 350.f && std::abs(mid_y - 540.f) <= 90.f,
+                    "Kara #31: Stage Rig drawer did not open centered vertically");
+        }
+        click_tab(7);
+        settle(55);
+
+        // #32: Anim (i) opens Kara's visual Shortcuts & Anatomy modal (##kara-keys-panel).
+        if (auto* tl_w = ImGui::FindWindowByName("##lite-timeline")) {
+            ctx->NavNextActivateId = tl_w->GetID("##anim-info");
+            frame();
+            settle(6);
+            auto* kw = ImGui::FindWindowByName("##kara-keys-panel");
+            require(kw != nullptr && kw->Active && kw->Size.x >= 700.f,
+                    "Kara #32: Anim (i) did not open Kara Shortcuts & Anatomy modal");
+            ctx->NavNextActivateId = kw->GetID("##kara-keys-close");
+            frame();
+            settle(6);
+        }
+
+        // #33: Curves RMB hold see-through fade attenuates ALL Curves draw colors (no opaque black canvas/blue ruler).
+        if (auto* tw = ImGui::FindWindowByName("##kara-bar-tab")) {
+            ctx->NavNextActivateId = tw->GetID("##kara-mode-2");
+            frame();
+            settle(25);
+        }
+        {
+            io.AddMousePosEvent(960.f, 220.f);
+            frame();
+            io.AddMouseButtonEvent(1, true);
+            for (int f = 0; f < 30; ++f)
+                frame();
+            require(panel.rail_chrome_alpha() <= 0.35f,
+                    "Kara #33: RMB hold did not fade rail chrome alpha");
+            auto* tl_w = ImGui::FindWindowByName("##lite-timeline");
+            require(tl_w != nullptr && tl_w->DrawList != nullptr,
+                    "Kara #33: Curves window missing during RMB fade");
+            unsigned max_alpha = 0;
+            for (const ImDrawVert& v : tl_w->DrawList->VtxBuffer) {
+                const unsigned a = (v.col >> 24) & 0xFFu;
+                if (a > max_alpha)
+                    max_alpha = a;
+            }
+            require(max_alpha <= 120u,
+                    "Kara #33: Curves left opaque (unfaded) draw vertices while holding RMB");
+            io.AddMouseButtonEvent(1, false);
+            io.AddMousePosEvent(-100.f, -100.f);
+            settle(20);
+        }
+
+        // #34: Replay clickable menus (Player picker, 1x speed) & Quick Search Console toggle (value=1.0).
+        snapshot.stage = false;
+        panel.set_rail_mode(0, true);
+        settle(40);
+        if (auto* tw = ImGui::FindWindowByName("##kara-bar-tab")) {
+            ctx->NavNextActivateId = tw->GetID("##kara-mode-0");
+            frame();
+            settle(20);
+        }
+        if (auto* tl_w = ImGui::FindWindowByName("##lite-timeline")) {
+            ctx->NavNextActivateId = tl_w->GetID("##kara-player-drop");
+            frame();
+            settle(4);
+            ImGuiWindow* ppop = find_open_popup();
+            require(ppop != nullptr && ppop->Size.x >= 180.f && ppop->Size.y >= 100.f,
+                    "Kara #34: Replay Player picker popup did not open");
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            settle(4);
+
+            ctx->NavNextActivateId = tl_w->GetID("##rail-speed");
+            frame();
+            settle(4);
+            ImGuiWindow* spop = find_open_popup();
+            require(spop != nullptr && spop->Size.y >= 100.f,
+                    "Kara #34: Replay 1x speed dropdown did not open");
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            settle(4);
+        }
+        if (auto* tw = ImGui::FindWindowByName("##kara-bar-tab")) {
+            observed_actions.clear();
+            ctx->NavNextActivateId = tw->GetID("##tab-search");
+            frame();
+            settle(4);
+            io.AddInputCharactersUTF8("Console");
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            settle(4);
+            bool sent_console_on = false;
+            for (const auto& a : observed_actions) {
+                if (a.action == dolly::EditorAction::Console && a.value > 0.5)
+                    sent_console_on = true;
+            }
+            require(sent_console_on,
+                    "Kara #34: Quick Search Console did not toggle console on (value == 1.0)");
+        }
+        // Restore Stage mode cleanly for subsequent preview captures / exit check.
+        snapshot.stage = true;
+        panel.set_rail_mode(1, true);
+        settle(45);
     }
 
     // ---- 0.8.24-beta Anim Multi-Bus Audio preview capture (for Kara's Figma timeline polish) ----
@@ -501,6 +688,28 @@ static void kara_overlay_spec_regressions(const char* output) {
             settle(25);
         }
         capture("07_new_0824_anim_multibus_audio");
+
+        // Capture Kara-styled Anim Add v popup menu and Anim (i) Shortcuts & Anatomy modal.
+        if (auto* tl_w = ImGui::FindWindowByName("##lite-timeline")) {
+            ctx->NavNextActivateId = tl_w->GetID("##anim-add-menu-btn");
+            frame();
+            settle(4);
+            capture("25_anim_add_menu_open");
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            settle(4);
+
+            ctx->NavNextActivateId = tl_w->GetID("##anim-info");
+            frame();
+            settle(6);
+            capture("26_anim_shortcuts_anatomy");
+            if (auto* kw = ImGui::FindWindowByName("##kara-keys-panel")) {
+                ctx->NavNextActivateId = kw->GetID("##kara-keys-close");
+                frame();
+                settle(6);
+            }
+        }
 
         // Also capture + Library -> Props & Audio
         click_tab(10); // Library drawer on Stage left edge
@@ -529,6 +738,24 @@ static void kara_overlay_spec_regressions(const char* output) {
         click_tab(11); // Weather (4 segmented tabs)
         settle(55);
         capture("09_stage_weather_4tabs");
+        {
+            ImGuiWindow* wx_w = nullptr;
+            for (auto* w : ctx->Windows)
+                if (w && w->Active && std::strstr(w->Name, "##drawer-scroll"))
+                    wx_w = w;
+            if (!wx_w)
+                wx_w = ImGui::FindWindowByName("##rail-tab11");
+            if (wx_w) {
+                ctx->NavNextActivateId = ImHashStr("dd", 0, wx_w->GetID("##wx-preset"));
+                frame();
+                settle(4);
+                capture("09b_stage_weather_preset_open");
+                io.AddKeyEvent(ImGuiKey_Escape, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_Escape, false);
+                settle(4);
+            }
+        }
         click_tab(11);
         settle(50);
 
@@ -608,6 +835,17 @@ static void kara_overlay_spec_regressions(const char* output) {
             settle(25);
         }
         capture("15_replay_curves_open");
+        {
+            io.AddMousePosEvent(960.f, 220.f);
+            frame();
+            io.AddMouseButtonEvent(1, true);
+            for (int f = 0; f < 28; ++f)
+                frame();
+            capture("27_curves_rmb_faded");
+            io.AddMouseButtonEvent(1, false);
+            io.AddMousePosEvent(-100.f, -100.f);
+            settle(16);
+        }
         if (auto* tab_w = ImGui::FindWindowByName("##kara-bar-tab")) {
             ctx->NavNextActivateId = tab_w->GetID("##tab-customise");
             frame();
@@ -630,6 +868,16 @@ static void kara_overlay_spec_regressions(const char* output) {
             ctx->NavNextActivateId = tab_w->GetID("##kara-mode-0");
             frame();
             settle(25);
+        }
+        if (auto* tl_w = ImGui::FindWindowByName("##lite-timeline")) {
+            ctx->NavNextActivateId = tl_w->GetID("##kara-player-drop");
+            frame();
+            settle(4);
+            capture("28_replay_player_menu_open");
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            settle(4);
         }
 
         if (auto* tab_w = ImGui::FindWindowByName("##kara-bar-tab")) {

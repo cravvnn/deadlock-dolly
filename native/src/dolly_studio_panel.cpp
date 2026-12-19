@@ -1992,34 +1992,49 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     scene_key_text(SceneKey::StudioLayout, layout_key, sizeof(layout_key));
     scene_key_text(SceneKey::Settings, settings_key, sizeof(settings_key));
     push(Ico::Camera, "Camera", "Stage and shot, cinematography, free camera", 0, 0);
-    push(Ico::Look, "Look",
-         studio ? "Depth of field, particles, scene appearance, post-processing"
-                : "Depth of field, scene appearance, post-processing",
-         0, 3);
+    if (studio || !state.stage)
+        push(Ico::Look, "Look",
+             studio ? "Depth of field, particles, scene appearance, post-processing"
+                    : "Depth of field, scene appearance, post-processing",
+             0, 3);
     // Stage FX drawer (tab 8).
-    if (!studio)
+    if (!studio && state.stage)
         push(Ico::Plume, "FX", "Live FX filter, ambient particles, Stage FX", 0, int(kRailTabFx));
-    push(Ico::Weather, "Weather", "Wind, precipitation, ground and haze, sky, lens", 0,
-         studio ? 6 : int(kRailTabWeather));
+    if (studio || state.stage)
+        push(Ico::Weather, "Weather", "Wind, precipitation, ground and haze, sky, lens", 0,
+             studio ? 6 : int(kRailTabWeather));
+    if (!studio && state.stage)
+        push(Ico::Rig, "Rig", "Pose, clips, limb IK, cloth, and appearance", 0, int(kRailTabRig));
     push(Ico::Export, "Export", "Video, capture layers, stills, camera files", 0, 4);
-    push(Ico::Bone, "Bone camera",
-         state.stage ? "Ride a Stage hero's bone for a set duration"
-                     : "Ride a player's bone (Replay)",
-         0, 2);
+    if (studio || !state.stage)
+        push(Ico::Bone, "Bone camera",
+             state.stage ? "Ride a Stage hero's bone for a set duration"
+                         : "Ride a player's bone (Replay)",
+             0, 2);
     if (!state.stage) {
         push(Ico::Follow, "Follow", "Follow a player (Replay)", 0, 1);
         push(Ico::Campaths, "Campaths", "Saved camera keyframes (Replay)", 0, 5);
     }
-    push(Ico::Outliner, "Scene Outliner", "Show or hide the hierarchy", 1, 0, outliner_key);
-    push(Ico::Library, "Library", "Open or close the stock model shelf", 1, 1);
-    push(Ico::Dock, "Whisper Bar", "Tuck the timeline into a 40 px bar, or bring it back", 1, 2,
-         whisper_key);
-    push(Ico::Focus, "Anim focus", "Show only the selected object's timeline lanes, or all", 1, 3);
-    push(Ico::Drop, "Drop to surface", "Land the selected objects on what is below them", 1, 4,
-         drop_key);
+    if (studio || state.stage) {
+        push(Ico::Outliner, studio ? "Scene Outliner" : "Scene",
+             studio ? "Show or hide the hierarchy" : "Open or close the Scene drawer", 1, 0,
+             outliner_key);
+        push(Ico::Library, "Library", "Open or close the Asset browser", 1, 1);
+    }
+    push(Ico::Dock, studio ? "Whisper Bar" : "Collapse timeline",
+         studio ? "Tuck the timeline into a 40 px bar, or bring it back"
+                : "Collapse the timeline bar to its tabs, or expand it",
+         1, 2, whisper_key);
+    if (studio || state.stage) {
+        push(Ico::Focus, "Anim focus", "Show only the selected object's timeline lanes, or all", 1,
+             3);
+        push(Ico::Drop, "Drop to surface", "Land the selected objects on what is below them", 1, 4,
+             drop_key);
+    }
     push(Ico::Save, "Save shot", "Cameras, scene, rig poses and the Anim timeline", 1, 5,
          "Ctrl+S");
-    push(Ico::Deselect, "Clear selection", "Deselect and free the right edge", 1, 6);
+    if (studio || state.stage)
+        push(Ico::Deselect, "Clear selection", "Deselect and free the right edge", 1, 6);
     push(Ico::Settings, "Settings",
          "Gizmo size, constant screen-space gizmos, viewport preferences", 1, 8, settings_key);
     push(Ico::Monitor, pip_.open ? "Close camera preview" : "Camera preview",
@@ -2181,7 +2196,10 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
                     d.send(EditorAction::SceneSandboxPrewarm, 0);
                 }
             } else if (e.arg == 2) {
-                anim_whisper_ = !anim_whisper_;
+                if (studio)
+                    anim_whisper_ = !anim_whisper_;
+                else
+                    d.bar_collapsed = !d.bar_collapsed;
             } else if (e.arg == 3) {
                 anim_focus_selected_ = !anim_focus_selected_;
             } else if (e.arg == 4) {
@@ -2205,7 +2223,7 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             } else if (e.arg == 9) {
                 d.send(EditorAction::Stop);
             } else if (e.arg == 10) {
-                d.send(EditorAction::Console);
+                d.send(EditorAction::Console, state.owner == EditorOwner::Console ? 0.0 : 1.0);
             } else if (e.arg == 11) {
                 d.send(EditorAction::StopVideo);
             } else if (e.arg == 12) {

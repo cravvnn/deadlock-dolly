@@ -162,7 +162,7 @@ void dashed_rect(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float s) {
 // Stroke icons in Kara's rail-icon style (round caps and joins) on a 16 px
 // box; the six rail glyphs themselves come from dolly_rail_icons.
 enum class Ico {
-    Camera, Follow, Bone, Look, Export, Campaths, Weather,
+    Camera, Follow, Bone, Look, Export, Campaths, Weather, Rig,
     Close, Plus, ChevronUp, ChevronDown, Search, Eye, EyeOff,
     Prop, Light, Hero, Plume, Outliner, Play, Pause, Drop, Classic,
     Dock, Focus, Save, Library, Deselect, Settings, People, Copy, Jump, Leave,
@@ -185,6 +185,7 @@ void icon(ImDrawList* dl, Ico id, ImVec2 c, float s, ImU32 col, float box = 16.0
     case Ico::Look: rail(rail_icons::Rail::Look); break;
     case Ico::Export: rail(rail_icons::Rail::Export); break;
     case Ico::Campaths: rail(rail_icons::Rail::Campaths); break;
+    case Ico::Rig: rail(rail_icons::Rail::Rig); break;
     case Ico::Weather: {
         // Kara's Weather cloud (the rail's Scene glyph before it was stacked).
         const float w = s * box / 20.5f;

@@ -135,6 +135,11 @@ bool ArrowButton(const char* id, Dir dir, bool quiet = false,
                  bool disabled = false); // Overlay / Arrow button 34x34
 bool Dropdown(const char* id, int* current, const char* const* items, int count, float w = 0,
               bool disabled = false, ImTextureID leadingIcon = (ImTextureID)0);
+// Kara-styled ImGui popup menu (padded #0F1012 card, 1 px #29292D rim, radius 8, Inter Body).
+bool BeginPopupMenu(const char* id, ImGuiWindowFlags flags = 0);
+bool BeginPopupContextMenu(const char* id = nullptr,
+                           ImGuiPopupFlags popup_flags = ImGuiPopupFlags_MouseButtonRight);
+void EndPopupMenu();
 // Kara joined stepper [ value v | < > ] inside one 34 px #0E0E0E + #29292D box.
 // Returns 1 if dropdown changed, -1 if Prev clicked, +2 if Next clicked, 0 otherwise.
 int JoinedStepper(const char* id, int* current, const char* const* items, int count, float w = 0,

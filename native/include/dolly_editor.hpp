@@ -1905,7 +1905,7 @@ struct EditorSnapshot {
     int confetti_preset = 0;        // dolly/particles.py order
     double confetti_intensity = 1.0;
     bool follow_available = false, follow_active = false, follow_pending = false,
-         replay_show_hud = false;
+         replay_show_hud = false, follow_custom_offsets = false, follow_hero_chase = false;
     double follow_distance = 135, follow_shoulder = 34, follow_height = 0;
     bool attach_available = false, attach_selected = false, attach_hide = true;
     bool attach_auto_clearance = false, attach_lock_vertical_aim = false;

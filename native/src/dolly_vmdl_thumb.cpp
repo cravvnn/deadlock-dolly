@@ -2983,19 +2983,15 @@ bool run_vertex_jobs(std::vector<VertexDecodeJob>& jobs) noexcept {
 
 void fill_background(std::vector<std::uint8_t>& color, std::uint32_t width,
                      std::uint32_t height) noexcept {
-    const std::uint8_t top[3] = {21, 23, 27};
-    const std::uint8_t bottom[3] = {15, 16, 18};
+    // Match Kara's single clean Asset Browser tile fill (#17171A) edge-to-edge
+    // so thumbnails never show a dark box inside the card.
+    const std::uint8_t flat[3] = {23, 23, 26};
     for (std::uint32_t y = 0; y < height; ++y) {
-        const float t = static_cast<float>(y) / static_cast<float>(height - 1);
-        for (int channel = 0; channel < 3; ++channel) {
-            const std::uint8_t value = static_cast<std::uint8_t>(
-                static_cast<float>(top[channel])
-                + (static_cast<float>(bottom[channel]) - top[channel]) * t);
-            std::uint8_t* row = color.data() + static_cast<std::size_t>(y) * width * 3;
-            for (std::uint32_t x = 0; x < width; ++x) {
-                row[static_cast<std::size_t>(x) * 3 + static_cast<std::size_t>(channel)] =
-                    value;
-            }
+        std::uint8_t* row = color.data() + static_cast<std::size_t>(y) * width * 3;
+        for (std::uint32_t x = 0; x < width; ++x) {
+            row[static_cast<std::size_t>(x) * 3 + 0] = flat[0];
+            row[static_cast<std::size_t>(x) * 3 + 1] = flat[1];
+            row[static_cast<std::size_t>(x) * 3 + 2] = flat[2];
         }
     }
 }
@@ -3908,9 +3904,6 @@ bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
         return false;
     }
 
-    const float corner_radius = std::min(
-        10.0f, std::min(static_cast<float>(width), static_cast<float>(height))
-                   * 0.25f);
     for (std::uint32_t y = 0; y < height; ++y) {
         for (std::uint32_t x = 0; x < width; ++x) {
             std::uint32_t total[3] = {0, 0, 0};
@@ -3924,27 +3917,13 @@ bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
                     }
                 }
             }
-            const float center_x = std::clamp(
-                static_cast<float>(x) + 0.5f, corner_radius,
-                static_cast<float>(width) - corner_radius);
-            const float center_y = std::clamp(
-                static_cast<float>(y) + 0.5f, corner_radius,
-                static_cast<float>(height) - corner_radius);
-            const float distance_corner =
-                std::sqrt((static_cast<float>(x) + 0.5f - center_x)
-                              * (static_cast<float>(x) + 0.5f - center_x)
-                          + (static_cast<float>(y) + 0.5f - center_y)
-                                * (static_cast<float>(y) + 0.5f - center_y));
-            const float alpha =
-                std::clamp(corner_radius + 0.5f - distance_corner, 0.0f, 1.0f);
             const std::size_t output =
                 (static_cast<std::size_t>(y) * width + x) * 4;
             const std::uint32_t samples = scale * scale;
             out_rgba[output] = static_cast<std::uint8_t>(total[0] / samples);
             out_rgba[output + 1] = static_cast<std::uint8_t>(total[1] / samples);
             out_rgba[output + 2] = static_cast<std::uint8_t>(total[2] / samples);
-            out_rgba[output + 3] =
-                static_cast<std::uint8_t>(alpha * 255.0f + 0.5f);
+            out_rgba[output + 3] = 255;
         }
     }
     return true;
