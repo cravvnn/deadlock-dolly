@@ -1174,6 +1174,17 @@ struct RailDesignState {
     // and Stage per-ring wave recede delay (40ms * 0.84^ring).
     float open_delay[kTabs]{};
     float close_delay[kTabs]{};
+    // Kara rail.js topOpen() on the Replay top rail, room first and then the drawer:
+    // 0 idle, 1 waiting for the drawer it replaces to go up (inWait), 2 room made and
+    // waiting OUT_SEEN, 3 shown (slides down), 4 slid up with its room kept for inWait.
+    unsigned char top_phase[kTabs]{};
+    bool top_room[kTabs]{};       // the slot is as wide as its drawer
+    bool top_handover[kTabs]{};   // its room goes to the drawer that replaces it
+    bool top_was_selected[kTabs]{};
+    float pill_out[kTabs]{};      // 0 = the pill shows, 1 = gone under its open drawer
+    // The Camera viewport (PiP) opening on the 'fade' token (scale 0.97 -> 1).
+    Spring pip_fade;
+    bool pip_shown = false;
     float stage_recede_delay[kTabs]{};
     bool stage_recede_want[kTabs]{};
     // Stage vertical group lift springs (left/right edge) + vertical drag offset.
