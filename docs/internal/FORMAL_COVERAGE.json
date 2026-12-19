@@ -8470,7 +8470,7 @@
     },
     {
       "path": "dolly/ui/question_dialog.py",
-      "sha256": "79d1085d8cd99bd82dc635397e9f0931b1ac861806dcc3399374f29baf94dfcc",
+      "sha256": "6bd04e465f3e3207b4f55b8d034b9efcb1a9fdb96dc4fe9c36175300f497e55b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -8825,7 +8825,7 @@
     },
     {
       "path": "dolly/ui/text_dialog.py",
-      "sha256": "fe27ad7f446d37373a9392cdb58acbe795ff06171e08234d3526f4aceda56fcb",
+      "sha256": "ad82048203b724634b8a66890995231f4682005988eccb6cdf3ab881baa527b6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
