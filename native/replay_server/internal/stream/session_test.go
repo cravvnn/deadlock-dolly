@@ -311,9 +311,10 @@ func TestLiveSession(t *testing.T) {
 		t.Fatal("backward seek record")
 	}
 	c.same(0)
-	envs = c.claim(32)
-	if envs[31].ReplayTick != 2032 {
-		t.Fatalf("after backward seek at %d", envs[31].ReplayTick)
+	// Post-seek flush drains deferred destroys at 2000 before forward playback begins.
+	envs = c.claim(33)
+	if envs[0].Flags != ipc.RecordIdle || envs[0].ReplayTick != 2000 || envs[32].ReplayTick != 2032 {
+		t.Fatalf("after backward seek: first %+v, last %+v", envs[0], envs[len(envs)-1])
 	}
 	c.same(0)
 

@@ -13130,7 +13130,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/live.go",
-      "sha256": "34cb60e6a6e9e4097aba31c62d04055f81be7f29c718cc4fc3a0832be58b4354",
+      "sha256": "a4f11c584afac1f6eb4e9872ff4c132547d8b07ddb7425e4cf728e16f603f54e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13152,7 +13152,7 @@
     },
     {
       "path": "native/replay_server/internal/microdemo/microdemo.go",
-      "sha256": "3ed40bd497ea9068d535854d926ffed4792a9aa3a21ee9777dd7c4202af15f47",
+      "sha256": "be5fb053e587f7a9e9875107b5d27631a3c63a1d17f4750f59c9e6b745ec6db9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13602,7 +13602,7 @@
     },
     {
       "path": "native/replay_server/internal/stream/scrub_test.go",
-      "sha256": "8b4cbaa32a1e80c3107e1921bb951d7b46bd0b8b3ff09dcc4472198845942c52",
+      "sha256": "0cebd8c77f70ad770f7d9cb7ec8d1ad71e4d541f5ffea92e59f1cb847c082fbc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13618,7 +13618,7 @@
     },
     {
       "path": "native/replay_server/internal/stream/session.go",
-      "sha256": "09cd01f4b32af86d5ac0fce9d9f24d906605bdd17117b94b8d3155e0113a8527",
+      "sha256": "2cbd974a59d707a5cb36657905780b0fd33b7704187ade74eb3fa6132c6bfe54",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13641,7 +13641,7 @@
     },
     {
       "path": "native/replay_server/internal/stream/session_test.go",
-      "sha256": "fcc683cee035a11cf73d224e0c62cb8e7b5295da36824603bafd8a0241a89a1b",
+      "sha256": "411b9d83eef12c7045cd762ec65fe6b148c9bd7d79b5f645c946b66ed9edee8d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "child-job contract open",
@@ -13893,7 +13893,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "3b2443504787c6966cc72eb223e25490a01b6e8420635281c9ba99e2c3405521",
+      "sha256": "998af4c26f181ad1c8f7507387b060e13cb4ad0bb18ea993721576ee7428e789",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -20384,7 +20384,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "3b2443504787c6966cc72eb223e25490a01b6e8420635281c9ba99e2c3405521"
+      "owner_utf8_lf_sha256": "998af4c26f181ad1c8f7507387b060e13cb4ad0bb18ea993721576ee7428e789"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -20432,7 +20432,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "3b2443504787c6966cc72eb223e25490a01b6e8420635281c9ba99e2c3405521"
+      "owner_utf8_lf_sha256": "998af4c26f181ad1c8f7507387b060e13cb4ad0bb18ea993721576ee7428e789"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -26876,13 +26876,13 @@
       "path": "native/replay_server/internal/microdemo/live.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "34cb60e6a6e9e4097aba31c62d04055f81be7f29c718cc4fc3a0832be58b4354"
+      "sha256": "a4f11c584afac1f6eb4e9872ff4c132547d8b07ddb7425e4cf728e16f603f54e"
     },
     {
       "path": "native/replay_server/internal/microdemo/microdemo.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3ed40bd497ea9068d535854d926ffed4792a9aa3a21ee9777dd7c4202af15f47"
+      "sha256": "be5fb053e587f7a9e9875107b5d27631a3c63a1d17f4750f59c9e6b745ec6db9"
     },
     {
       "path": "native/replay_server/internal/microdemo/microdemo_test.go",
@@ -27020,19 +27020,19 @@
       "path": "native/replay_server/internal/stream/scrub_test.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8b4cbaa32a1e80c3107e1921bb951d7b46bd0b8b3ff09dcc4472198845942c52"
+      "sha256": "0cebd8c77f70ad770f7d9cb7ec8d1ad71e4d541f5ffea92e59f1cb847c082fbc"
     },
     {
       "path": "native/replay_server/internal/stream/session.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "09cd01f4b32af86d5ac0fce9d9f24d906605bdd17117b94b8d3155e0113a8527"
+      "sha256": "2cbd974a59d707a5cb36657905780b0fd33b7704187ade74eb3fa6132c6bfe54"
     },
     {
       "path": "native/replay_server/internal/stream/session_test.go",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "fcc683cee035a11cf73d224e0c62cb8e7b5295da36824603bafd8a0241a89a1b"
+      "sha256": "411b9d83eef12c7045cd762ec65fe6b148c9bd7d79b5f645c946b66ed9edee8d"
     },
     {
       "path": "native/replay_server/internal/tables/tables.go",
@@ -27256,7 +27256,7 @@
       "path": "native/src/bridge_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3b2443504787c6966cc72eb223e25490a01b6e8420635281c9ba99e2c3405521"
+      "sha256": "998af4c26f181ad1c8f7507387b060e13cb4ad0bb18ea993721576ee7428e789"
     },
     {
       "path": "native/src/dolly_anim_keys.hpp",

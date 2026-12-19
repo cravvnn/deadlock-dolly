@@ -7,11 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paralin/s2replay/protocol"
+
 	"dolly/replay_server/internal/demofile"
 	"dolly/replay_server/internal/entity"
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/ipc"
 	"dolly/replay_server/internal/microdemo"
+	"dolly/replay_server/internal/particles"
 	"dolly/replay_server/internal/testdemo"
 )
 
@@ -169,7 +172,8 @@ func TestRandomScrubKeepsClientConsistent(t *testing.T) {
 			} else {
 				hide = 0
 			}
-			do(ipc.Request{Op: ipc.OpSetFilter, HideMask: u32(uint32(hide))})
+			seq++
+			c.skipFlush(c.do(ipc.Request{Op: ipc.OpSetFilter, Seq: seq, HideMask: u32(uint32(hide))}))
 			// The client sees the new filter from its record on.
 			read = max(read, 1)
 		}
@@ -365,13 +369,30 @@ func TestFlushBeforePlaybackRecreates(t *testing.T) {
 		cl := newClient(t, 640, 100, func(o *microdemo.LiveOptions) { o.NoFlush = noFlush })
 		cl.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(x)})
 		cl.claim(6)
+		seekBefore := cl.flushes
 		cl.skipFlush(cl.do(ipc.Request{Op: ipc.OpSeek, Seq: 2, ReplayTick: u32(c - 6)}))
 		cl.claim(3)
+		if !noFlush && cl.flushes <= seekBefore {
+			t.Fatalf("backward seek did not drain deferred destroys at the seek boundary: flushes %d -> %d", seekBefore, cl.flushes)
+		}
 		before := cl.flushes
+		serverBefore := cl.server
 		cl.do(ipc.Request{Op: ipc.OpPlay, Seq: 3, Rate: 1})
-		cl.claim(120)
-		if !noFlush && cl.flushes == before {
-			t.Fatal("playback re-created the entity without a flush record")
+		envs := cl.claim(120)
+		if !noFlush {
+			// Every deferred destroy was drained at the backward seek, so forward playback
+			// across entity creation must never emit a mid-playback +5 s flush jump.
+			if cl.flushes != before {
+				t.Fatalf("playback emitted %d mid-playback flush(es) after backward seek", cl.flushes-before)
+			}
+			if cl.server != serverBefore+uint32(len(envs)) {
+				t.Fatalf("playback server ticks jumped: %d -> %d across %d records", serverBefore, cl.server, len(envs))
+			}
+			for _, e := range envs {
+				if e.Flags&ipc.RecordIdle != 0 {
+					t.Fatalf("playback emitted idle/flush record %+v", e)
+				}
+			}
 		}
 		return cl
 	}
@@ -379,4 +400,92 @@ func TestFlushBeforePlaybackRecreates(t *testing.T) {
 		t.Fatal("without flushing, no re-created entity was destroyed")
 	}
 	run(false).same(0)
+}
+
+// TestIdleResumePreservesParticlesAndBackwardSeekNeverFlushesMidPlayback models rewinding
+// to a shot's start tick while paused (settling through idle keepalives), then pressing
+// Play / Record. Resuming from Idle must resync timestamps in place without tearing down
+// live particles or stopping sounds, and forward playback must emit zero mid-playback
+// +5 s flush jumps (which expire ragdolls and freeze players/FX).
+func TestIdleResumePreservesParticlesAndBackwardSeekNeverFlushesMidPlayback(t *testing.T) {
+	cl := newClient(t, 640, 100)
+	// Play through a combat window first, then rewind to its start tick (paused).
+	cl.do(ipc.Request{Op: ipc.OpSeek, Seq: 1, ReplayTick: u32(30260)})
+	cl.claim(6)
+	cl.do(ipc.Request{Op: ipc.OpPlay, Seq: 2, Rate: 1})
+	cl.claim(30)
+	cl.do(ipc.Request{Op: ipc.OpPause, Seq: 3})
+	cl.claim(4)
+
+	seekBefore := cl.flushes
+	cl.skipFlush(cl.do(ipc.Request{Op: ipc.OpSeek, Seq: 4, ReplayTick: u32(30234)}))
+	// Settle paused like fast_replay.py (RecordSeek + PostSeekFlush + IdleResync + Idle).
+	cl.claim(4)
+	if cl.flushes <= seekBefore {
+		t.Fatalf("backward seek did not flush deferred destroys at seek boundary: %d -> %d", seekBefore, cl.flushes)
+	}
+	cl.same(0)
+
+	// Start playback from the paused idle state and inspect the very first playback tick.
+	flushesBefore := cl.flushes
+	serverBefore := cl.server
+	cl.do(ipc.Request{Op: ipc.OpPlay, Seq: 5, Rate: 1})
+	cl.pump()
+	env, frame, ok := cl.ring.Claim()
+	if !ok {
+		t.Fatal("first playback record not queued")
+	}
+	cmd, tick, off, err := ipc.ParseFrameHeader(frame)
+	if err != nil || cmd != demofile.Packet {
+		t.Fatalf("first playback frame header: cmd=%d err=%v", cmd, err)
+	}
+	if env.Flags&ipc.RecordIdle != 0 || env.ReplayTick != 30235 {
+		t.Fatalf("first playback envelope: %+v", env)
+	}
+	pkt := &protocol.CDemoPacket{}
+	if err := pkt.UnmarshalVT(frame[off:]); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := demofile.Messages(pkt.GetData(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destroys := 0
+	for _, m := range msgs {
+		if m.Kind == particles.Kind {
+			if typ, _ := particles.TypeIndex(m.Data); typ == particles.Destroy {
+				destroys++
+			}
+		}
+	}
+	// A jumpTo teardown would destroy every active particle in the match (tens to hundreds).
+	// In-place Idle->Play resync only forwards the single tick's own replay particle messages.
+	activeAtStart := len(cl.ix.Particles.Active(30234))
+	if activeAtStart > 10 && destroys >= activeAtStart/2 {
+		t.Fatalf("Idle -> Play tore down %d particles (active=%d); expected in-place resync with zero teardown",
+			destroys, activeAtStart)
+	}
+	cl.lastDemo = tick
+	rec := demofile.Record{Kind: cmd, Tick: tick, Payload: frame[off:]}
+	if err := cl.pl.Apply(&rec); err != nil {
+		t.Fatal(err)
+	}
+	cl.replay = env.ReplayTick
+	cl.records++
+
+	// Claim 63 more playback ticks (full 1-second shot) and verify zero mid-playback flushes
+	// and exact +1 server tick per replay tick.
+	rest := cl.claim(63)
+	if cl.flushes != flushesBefore {
+		t.Fatalf("playback emitted %d mid-playback flush(es)", cl.flushes-flushesBefore)
+	}
+	if cl.server != serverBefore+64 {
+		t.Fatalf("server tick jumped during playback: %d -> %d (want +64)", serverBefore, cl.server)
+	}
+	for _, e := range rest {
+		if e.Flags&ipc.RecordIdle != 0 {
+			t.Fatalf("unexpected idle/flush record during playback: %+v", e)
+		}
+	}
+	cl.same(0)
 }

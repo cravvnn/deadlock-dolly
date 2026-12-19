@@ -644,13 +644,23 @@ func (w *writer) tick(t, r uint32, src *source) error {
 }
 
 // tickRecords re-encodes recs, the source records of replay tick r, as output tick t.
+// When the time shift moved since the last entity frame (after Idle keepalives or a
+// flush), ActiveModifiers and all active entities' rebased times/pose ticks are resynced
+// in place without tearing down live particles or sounds.
 func (w *writer) tickRecords(t, r uint32, recs []demofile.Record) error {
 	sh := w.shift(t, r)
+	resync := sh.Ticks != w.held
 	w.pk.Reset()
 	for _, m := range w.pending {
 		w.add(particles.Kind, m)
 	}
 	w.pending = nil
+	if resync {
+		snap := w.tables.Snapshot()
+		if err := w.addTableUpdates(tables.Diff(w.client.Snapshot(), snap, w.modifiersOnMove(sh)), snap, sh); err != nil {
+			return err
+		}
+	}
 	var msgs []demofile.Message
 	var err error
 	for _, rec := range recs {
@@ -669,6 +679,21 @@ func (w *writer) tickRecords(t, r uint32, recs []demofile.Record) error {
 	}
 	if len(recs) == 0 {
 		w.addTick(t)
+	}
+	if sh.Ticks != w.held {
+		// This replay tick carried no PacketEntities; emit a delta resyncing rebased
+		// timestamps and pose recipe ticks in place.
+		ops, err := w.mergeTimeResync(nil, sh)
+		if err != nil {
+			return err
+		}
+		pe := w.synthesized(t, ops, sh, true, nil)
+		b, err := pe.MarshalVT()
+		if err != nil {
+			return err
+		}
+		w.add(index.MsgPacketEntities, b)
+		w.held = sh.Ticks
 	}
 	return w.packet(t)
 }
@@ -814,7 +839,10 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 	}
 	// Rebuild creates from the created entity against the client's baselines, writing
 	// baseline times shifted. An update that touches a pose recipe tick writes all four
-	// bytes shifted, read back from the updated entity.
+	// bytes shifted, read back from the updated entity. When the time shift moved since
+	// w.held (after Idle keepalives), mergeTimeResync updates every active entity's rebased
+	// times and pose recipe ticks in place without tearing down particles or sounds.
+	resync := sh.Ticks != w.held
 	view, resend, pose := w.view(w.state), w.baselineTimes(sh), w.poseShift(sh)
 	for i := range out {
 		switch out[i].Cmd {
@@ -823,13 +851,19 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 				return err
 			}
 		case entity.CmdUpdate:
-			if pose == nil {
+			if resync || pose == nil {
 				continue
 			}
 			if e := w.state.Ents[out[i].Index]; e != nil {
 				out[i].Changes = entity.RebasePose(out[i].Class, entity.FieldsGetter(e.Fields), out[i].Changes, pose, false)
 			}
 		}
+	}
+	if resync {
+		if out, err = w.mergeTimeResync(out, sh); err != nil {
+			return err
+		}
+		w.held = sh.Ticks
 	}
 	w.enc.Transform = w.rt.Transform(sh)
 	enc := w.enc.Encode(out, w.ix.Signon.Schema.ClassIDBits)
@@ -846,6 +880,70 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 	}
 	w.add(index.MsgPacketEntities, b)
 	return nil
+}
+
+// mergeTimeResync merges rebased timestamp and pose-recipe updates for every active visible
+// entity in w.state into out (which is in ascending entity-index order).
+func (w *writer) mergeTimeResync(out []entity.Op, sh rebase.Shift) ([]entity.Op, error) {
+	pose := w.poseShift(sh)
+	if pose == nil {
+		pose = func(u uint64) uint64 { return u }
+	}
+	resync, err := entity.Diff(w.state, w.state, entity.DiffOptions{
+		Keep:      w.keep,
+		Resend:    w.rt.Resend(),
+		Pose:      pose,
+		PoseForce: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(resync) == 0 {
+		return out, nil
+	}
+	merged := make([]entity.Op, 0, len(out)+len(resync))
+	i, j := 0, 0
+	for i < len(out) || j < len(resync) {
+		switch {
+		case j == len(resync) || i < len(out) && out[i].Index < resync[j].Index:
+			merged = append(merged, out[i])
+			i++
+		case i == len(out) || resync[j].Index < out[i].Index:
+			merged = append(merged, resync[j])
+			j++
+		default:
+			op := out[i]
+			if op.Cmd == entity.CmdUpdate {
+				op.Changes = mergeChanges(op.Changes, resync[j].Changes)
+			}
+			merged = append(merged, op)
+			i++
+			j++
+		}
+	}
+	return merged, nil
+}
+
+// mergeChanges unions two path-sorted change lists, preferring b on matching paths so forced
+// pose-recipe tick rewrites win over unshifted tick changes.
+func mergeChanges(a, b []entity.Change) []entity.Change {
+	out := make([]entity.Change, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		switch {
+		case j == len(b) || i < len(a) && a[i].Path.Less(b[j].Path):
+			out = append(out, a[i])
+			i++
+		case i == len(a) || b[j].Path.Less(a[i].Path):
+			out = append(out, b[j])
+			j++
+		default:
+			out = append(out, b[j])
+			i++
+			j++
+		}
+	}
+	return out
 }
 
 // NonTransmitted is one non_transmitted_entities entry: an entity index and its flag bit,

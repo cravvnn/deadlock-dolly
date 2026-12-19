@@ -306,6 +306,10 @@ class ReplayStreamEndToEnd(unittest.TestCase):
             record = game.take(1)[0]
             self.assertEqual(record['replay'], target)
             self.assertEqual(record['server'], reply['seek']['server_tick'])
+            if reply['seek'].get('post_flushed'):
+                post_flush = game.take(1)[0]
+                self.assertEqual(post_flush['replay'], target)
+                self.assertTrue(post_flush['flags'] & rs.RECORD_FLAGS['idle'])
             following = game.take(16)
             self.assertEqual([r['replay'] for r in following], list(range(target + 1, target + 17)))
         self.assertGreater(client.status()['discarded'], 0)

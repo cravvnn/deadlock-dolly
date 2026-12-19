@@ -889,7 +889,7 @@ CompatResolution gCompat;
 std::shared_ptr<const attach_runtime::HeroNodes> gHeroNodes;
 
 struct DemoState {
-    bool playing = false, paused = false, engine_paused = false, seeking = false;
+    bool playing = false, paused = false, engine_paused = false, seeking = false, idle_record = false;
     int tick = 0;
     double time = 0;
     double interval = 0;
@@ -1577,6 +1577,8 @@ static bool read_demo(DemoState& result, bool stream_view = true) noexcept {
         result.tick = static_cast<int>(stream.replay_tick);
         result.time = stream.replay_time;
         result.paused = result.paused || stream.paused;
+        result.idle_record =
+            stream.executed && (stream.record.flags & dolly::replay_stream::kRecordIdle) != 0;
         if (stream.replay_name[0])
             std::snprintf(result.name, sizeof(result.name), "%s", stream.replay_name);
         // The render fraction steps with the playback tick, so it pairs with the record
@@ -1908,7 +1910,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                   last_real = 0, largest_interval = 0;
     static int last_tick = 0;
     static std::uint64_t frames = 0;
-    static bool started = false, completed = false;
+    static bool started = false, completed = false, last_idle_record = false;
     static CameraPose manual_pose{}, displayed_pose{};
     static bool displayed_valid = false;
     // Lens pinning: the game's spectator view animates its FOV with the
@@ -2243,6 +2245,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         previous_mode = c.mode;
         last_game = demo.time;
         last_tick = demo.tick;
+        last_idle_record = demo.idle_record;
     }
     const bool confetti_enabled = (c.flags & kConfetti) != 0;
     const auto confetti_height = float((c.flags >> kConfettiHeightShift) & kConfettiHeightMask);
@@ -2777,6 +2780,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         real_anchor = now;
         last_game = demo.time;
         last_tick = demo.tick;
+        last_idle_record = demo.idle_record;
     } else if (!completed) {
         const speed_curve::Map* curve =
             command->shot && command->shot->has_speed && !(c.flags & kGamePov)
@@ -2814,13 +2818,29 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                            "Replay time jumped during native playback; camera released.");
                     return;
                 }
-                started = true;
-                phase = std::max(phase, play_base + demo.time - anchor);
+                if (!started && demo.idle_record) {
+                    // Still finishing the paused idle keepalive tail before the first live
+                    // replay tick arrives: hold phase at play_base so frame 1 never jumps.
+                    anchor = demo.time;
+                } else {
+                    if (!started && last_idle_record && demo.tick >= 0 && demo.interval > 0) {
+                        // First active tick after an idle keepalive: stream_view_time moves
+                        // from N.0 straight to (N+1)+fraction. Re-anchor at the start of tick
+                        // N+1 so phase advances smoothly by fraction*interval instead of
+                        // jumping a whole +1.0 tick (+15.6 ms) on frame 1.
+                        const double tick_start = double(demo.tick) * demo.interval;
+                        if (tick_start > anchor && tick_start <= demo.time + 1e-6)
+                            anchor = tick_start;
+                    }
+                    started = true;
+                    phase = std::max(phase, play_base + demo.time - anchor);
+                }
             } else if (!started) {
                 anchor = demo.time;
             }
             last_game = demo.time;
             last_tick = demo.tick;
+            last_idle_record = demo.idle_record;
         }
         if (phase >= command->path->duration()) {
             phase = command->path->duration();

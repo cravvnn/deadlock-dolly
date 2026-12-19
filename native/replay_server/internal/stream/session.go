@@ -387,9 +387,12 @@ type SeekResult struct {
 	// Full marks a non-delta entity frame; DeltaFrom is then the tick the client held.
 	Full bool `json:"full,omitempty"`
 	// Flushed marks a seek preceded by a flush record (see microdemo.Live.SeekFlush).
-	Flushed bool    `json:"flushed,omitempty"`
-	PlanMs  float64 `json:"plan_ms"`
-	Bytes   int     `json:"bytes"`
+	Flushed bool `json:"flushed,omitempty"`
+	// PostFlushed marks a backward seek followed by a post-seek flush record that drains
+	// deferred destroys at the seek boundary before playback resumes.
+	PostFlushed bool    `json:"post_flushed,omitempty"`
+	PlanMs      float64 `json:"plan_ms"`
+	Bytes       int     `json:"bytes"`
 }
 
 // seekLocked emits a seek record. A seek from a command first discards unread records; a
@@ -422,6 +425,7 @@ func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uin
 	} else if prep, err = s.live.PrepareSeek(tick); err != nil {
 		return nil, err
 	}
+	prevReplay := s.live.Replay()
 	// A seek that re-creates an entity the client deleted moments ago is preceded by a
 	// flush record, which lets the client's deferred destroys expire first.
 	fr, flushed, err := s.live.SeekFlush(prep)
@@ -442,17 +446,29 @@ func (s *Session) seekLocked(tick uint32, snap, full bool, seq uint32, flags uin
 	if err := s.write(r, flags); err != nil {
 		return nil, err
 	}
+	demoTick := s.hist[len(s.hist)-1].demoTick
+	// Drain deferred destroys produced by a backward seek right at the seek boundary
+	// (flushing target particles at the post-flush curtime) so forward playback never hits
+	// a mid-playback +5 s curtime flush jump that expires ragdolls and hitches players/FX.
+	postFlushed := false
+	if pf, ok, err := s.live.PostSeekFlush(prevReplay); err != nil {
+		return nil, err
+	} else if ok {
+		if err := s.write(pf, ipc.RecordIdle); err != nil {
+			return nil, err
+		}
+		postFlushed = true
+	}
 	if flags&ipc.RecordLoop == 0 {
 		// A command seek arms the loop by position; a loop jump stays armed.
 		s.loop.armed = r.ReplayTick < s.loop.out
 	}
-	demoTick := s.hist[len(s.hist)-1].demoTick
 	s.stats.seeks++
 	ms := float64(time.Since(t0).Microseconds()) / 1000
 	s.stats.lastSeekMs = ms
 	s.ring.ClearFlags(ipc.FlagAtEnd)
 	return &SeekResult{Seq: seq, ReplayTick: r.ReplayTick, ServerTick: r.ServerTick, DeltaFrom: from,
-		DemoTick: demoTick, Full: full, Flushed: flushed, PlanMs: ms, Bytes: len(r.Payload)}, nil
+		DemoTick: demoTick, Full: full, Flushed: flushed, PostFlushed: postFlushed, PlanMs: ms, Bytes: len(r.Payload)}, nil
 }
 
 // fresh applies Collab ordering: requests carrying a seq must be newer than the last one

@@ -89,9 +89,10 @@ type Live struct {
 	src        *source
 	t          uint32
 	replay     uint32
-	stub       *StubInfo
-	needSync   bool
-	attachSync bool
+	stub          *StubInfo
+	needSync      bool
+	attachSync    bool
+	postFlushSync bool
 	// deltaSync is LiveOptions.DeltaAttach.
 	deltaSync bool
 	noFlush   bool
@@ -100,7 +101,12 @@ type Live struct {
 	lineage, lineages uint64
 	// syncPrep is the prepared target of a sync that a flush record preceded.
 	syncPrep *PreparedSeek
-	flushes  uint64
+	// pendingRecs holds source records peeked for pendingRecsTick when a safety-net flush
+	// ran before consuming them, so the next Next() replays that exact tick instead of
+	// skipping it.
+	pendingRecs     []demofile.Record
+	pendingRecsTick uint32
+	flushes         uint64
 }
 
 // LiveSnapshot is the client-side state after one record, used to rewind the stream when
@@ -113,16 +119,17 @@ type LiveSnapshot struct {
 	parts      *particles.Client
 	sounds     *sounds.Client
 	snapHeld   *entity.SnapHeld
-	dormant    dormantSet
-	gone       goneSet
-	seekServer uint32
-	sought     bool
-	tmpl       *protocol.CSVCMsg_PacketEntities
-	clientHide index.Mask
-	pending    [][]byte
-	needSync   bool
-	attachSync bool
-	lineage    uint64
+	dormant       dormantSet
+	gone          goneSet
+	seekServer    uint32
+	sought        bool
+	tmpl          *protocol.CSVCMsg_PacketEntities
+	clientHide    index.Mask
+	pending       [][]byte
+	needSync      bool
+	attachSync    bool
+	postFlushSync bool
+	lineage       uint64
 }
 
 type capture struct{ recs []Record }
@@ -236,22 +243,37 @@ func (l *Live) writeStub() (demofile.Header, error) {
 	}
 	w.pending = plan.Messages()
 	for t := uint32(1); t <= w.opt.Ticks; t++ {
-		if err := w.idle(t, start); err != nil {
+		if err := w.idle(t, start, false); err != nil {
 			return demofile.Header{}, err
 		}
 	}
 	return w.finish(w.opt.Ticks)
 }
 
-// idle writes output tick t with no entity changes: net_Tick and an empty delta.
-func (w *writer) idle(t, r uint32) error {
+// idle writes output tick t with no entity changes (or, when resync is true after a
+// post-seek flush, an in-place resync of ActiveModifiers and entity rebased times/pose
+// ticks without tearing down live particles or sounds).
+func (w *writer) idle(t, r uint32, resync bool) error {
+	sh := w.shift(t, r)
 	w.pk.Reset()
 	for _, m := range w.pending {
 		w.add(particles.Kind, m)
 	}
 	w.pending = nil
 	w.addTick(t)
-	pe := w.synthesized(t, nil, w.shift(t, r), true, nil)
+	var ops []entity.Op
+	if resync && sh.Ticks != w.held {
+		snap := w.tables.Snapshot()
+		if err := w.addTableUpdates(tables.Diff(w.client.Snapshot(), snap, w.modifiersOnMove(sh)), snap, sh); err != nil {
+			return err
+		}
+		var err error
+		if ops, err = w.mergeTimeResync(nil, sh); err != nil {
+			return err
+		}
+		w.held = sh.Ticks
+	}
+	pe := w.synthesized(t, ops, sh, true, nil)
 	b, err := pe.MarshalVT()
 	if err != nil {
 		return err
@@ -293,6 +315,8 @@ func (l *Live) Attach(handed uint32) error {
 	// depend on which stub frame the client last applied before the buffer swap.
 	l.needSync = true
 	l.attachSync = true
+	l.pendingRecs = nil
+	l.pendingRecsTick = 0
 	l.src.close()
 	src, err := l.w.source(l.replay + 1)
 	if err != nil {
@@ -323,7 +347,8 @@ func (l *Live) Next() (Record, bool, error) {
 	w := l.w
 	next := w.emitted(l.t + 1)
 	w.prune(next)
-	if l.needSync {
+	fullSync := l.attachSync || w.clientHide != w.hide || w.fxPurge
+	if l.needSync && fullSync {
 		p := l.syncPrep
 		l.syncPrep = nil
 		if p == nil || p.tg == nil || p.to != l.replay+1 {
@@ -340,17 +365,32 @@ func (l *Live) Next() (Record, bool, error) {
 		r, err := l.SeekPrepared(p, false, l.attachSync && !l.deltaSync)
 		return r, err == nil, err
 	}
-	recs, err := l.src.records(l.replay + 1)
-	if err != nil {
-		return Record{}, false, fmt.Errorf("replay tick %d: %w", l.replay+1, err)
+	l.syncPrep = nil
+	var recs []demofile.Record
+	var err error
+	if l.pendingRecs != nil && l.pendingRecsTick == l.replay+1 {
+		recs = l.pendingRecs
+		l.pendingRecs = nil
+		l.pendingRecsTick = 0
+	} else {
+		l.pendingRecs = nil
+		l.pendingRecsTick = 0
+		recs, err = l.src.records(l.replay + 1)
+		if err != nil {
+			return Record{}, false, fmt.Errorf("replay tick %d: %w", l.replay+1, err)
+		}
 	}
 	if !l.noFlush && w.watching(next) && w.recreatesIn(recs) {
-		// The flush leaves needSync set: the next call re-sends this tick as a sync.
+		// Preserve recs so the next call resyncs and applies this exact tick in place.
+		l.pendingRecs = recs
+		l.pendingRecsTick = l.replay + 1
 		r, err := l.flush()
 		return r, err == nil, err
 	}
 	l.t++
 	l.replay++
+	l.needSync = false
+	l.postFlushSync = false
 	if err := w.tickRecords(l.t, l.replay, recs); err != nil {
 		return Record{}, false, fmt.Errorf("replay tick %d: %w", l.replay, err)
 	}
@@ -368,7 +408,7 @@ func (l *Live) flush() (Record, error) {
 		return Record{}, errors.New("live: no server ticks left for a flush")
 	}
 	l.t += jump
-	if err := w.idle(l.t, l.replay); err != nil {
+	if err := w.idle(l.t, l.replay, false); err != nil {
 		return Record{}, err
 	}
 	w.gone = nil
@@ -393,17 +433,37 @@ func (l *Live) SeekFlush(p *PreparedSeek) (Record, bool, error) {
 	return r, err == nil, err
 }
 
+// PostSeekFlush returns an idle flush record right after a backward seek that deleted
+// entities (l.replay < prevReplay && len(w.gone) > 0). Draining their deferred destroys
+// at the seek boundary (while also flushing w.pending particles at the post-flush curtime)
+// ensures forward playback from l.replay never fires a mid-playback +5 s curtime flush
+// jump that would expire client ragdolls and freeze/teardown player-tied FX.
+func (l *Live) PostSeekFlush(prevReplay uint32) (Record, bool, error) {
+	if l.noFlush || l.replay >= prevReplay || len(l.w.gone) == 0 {
+		return Record{}, false, nil
+	}
+	r, err := l.flush()
+	if err == nil {
+		l.postFlushSync = true
+	}
+	return r, err == nil, err
+}
+
 // Flushes returns the number of flush records produced.
 func (l *Live) Flushes() uint64 { return l.flushes }
 
 // Idle produces one keepalive tick at the current replay tick: net_Tick and an empty
 // entity delta (plus any pending post-seek particles), matching the stub's idle window so
-// CDemoPlayer's lookahead stays fed while entities hold still.
+// CDemoPlayer's lookahead stays fed while entities hold still. Right after PostSeekFlush,
+// the first Idle resyncs entity timestamps and ActiveModifiers in place so the paused
+// frame matches the post-flush curtime without tearing down live particles.
 func (l *Live) Idle() (Record, error) {
 	l.t++
-	if err := l.w.idle(l.t, l.replay); err != nil {
+	resync := l.postFlushSync
+	if err := l.w.idle(l.t, l.replay, resync); err != nil {
 		return Record{}, err
 	}
+	l.postFlushSync = false
 	l.needSync = true
 	return l.take()
 }
@@ -444,8 +504,11 @@ func (l *Live) SeekPrepared(p *PreparedSeek, snap, full bool) (Record, error) {
 	}
 	to := p.to
 	l.syncPrep = nil
+	l.pendingRecs = nil
+	l.pendingRecsTick = 0
 	l.needSync = false
 	l.attachSync = false
+	l.postFlushSync = false
 	l.src.close()
 	l.t++
 	err := l.w.jumpTo(l.t, p, snap, full)
@@ -486,9 +549,11 @@ func (l *Live) Snapshot() *LiveSnapshot {
 	w := l.w
 	return &LiveSnapshot{T: l.t, Replay: l.replay, lastServer: w.lastServer, held: w.held,
 		client: w.client.Snapshot(), parts: w.parts.Clone(), sounds: w.sounds.Clone(),
-		snapHeld: w.snapHeld.Clone(), dormant: w.dormant.clone(), gone: w.gone.clone(), seekServer: w.seekServer,
+		snapHeld: w.snapHeld.Clone(), dormant: w.dormant.clone(), gone: w.gone.clone(),
+		seekServer: w.seekServer,
 		sought: w.sought, tmpl: w.tmpl, clientHide: w.clientHide,
-		pending: slices.Clone(w.pending), needSync: l.needSync, attachSync: l.attachSync, lineage: l.lineage}
+		pending: slices.Clone(w.pending), needSync: l.needSync, attachSync: l.attachSync,
+		postFlushSync: l.postFlushSync, lineage: l.lineage}
 }
 
 // RewindBase is the replay state of a snapshot built ahead of a rewind.
@@ -550,9 +615,11 @@ func (l *Live) RewindFrom(s *LiveSnapshot, base *RewindBase) error {
 	w.gone = s.gone.clone()
 	w.seekServer, w.sought = s.seekServer, s.sought
 	l.syncPrep = nil
+	l.pendingRecs = nil
+	l.pendingRecsTick = 0
 	w.lastServer, w.held, w.tmpl, w.clientHide = s.lastServer, s.held, s.tmpl, s.clientHide
 	w.pending = slices.Clone(s.pending)
-	l.t, l.replay, l.needSync, l.attachSync, l.lineage = s.T, s.Replay, s.needSync, s.attachSync, s.lineage
+	l.t, l.replay, l.needSync, l.attachSync, l.postFlushSync, l.lineage = s.T, s.Replay, s.needSync, s.attachSync, s.postFlushSync, s.lineage
 	src, err := w.source(l.replay + 1)
 	if err != nil {
 		return err
