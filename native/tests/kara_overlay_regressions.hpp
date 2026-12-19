@@ -1,7 +1,31 @@
 #pragma once
 // Kara's Replay / Stage dual-layout overlay regressions, motion checks & WARP DX11
 // captures (docs/collab/KARA_OVERLAY_SPEC.md & docs/collab/KARA_MOTION_GUIDE.md).
+namespace dolly {
+bool parse_replay_readout_tick(const char* text, double rate, std::int64_t* out_tick);
+}
+// The Replay readout takes h:mm:ss, mm:ss or seconds at the replay's tick rate, and a plain
+// whole number as a tick (0.9.1); anything else is refused and seeks nowhere.
+static void replay_readout_parse_checks() {
+    auto tick_of = [](const char* text, double rate) -> long long {
+        std::int64_t tick = -1;
+        return dolly::parse_replay_readout_tick(text, rate, &tick) ? static_cast<long long>(tick) : -1;
+    };
+    require(tick_of("11:20", 64.0) == 43520 && tick_of("0:11:20", 64.0) == 43520 &&
+                tick_of("1:00:00", 64.0) == 230400 && tick_of(" 12:05.25 ", 64.0) == 46416,
+            "Replay readout: mm:ss / h:mm:ss did not become the tick at the replay's rate");
+    require(tick_of("680.5", 64.0) == 43552 && tick_of("680 s", 64.0) == 43520 &&
+                tick_of("0:10", 30.0) == 300,
+            "Replay readout: seconds did not become the tick at the replay's rate");
+    require(tick_of("43545", 64.0) == 43545 && tick_of("0", 64.0) == 0,
+            "Replay readout: a plain whole number is no longer a tick (0.9.1)");
+    for (const char* bad : {"", "  ", "abc", "1:60", "-5", "1.2.3", "1:2:3:4", "12:", ":30", "1.5:20",
+                            "11:20s", "5e3"})
+        require(tick_of(bad, 64.0) < 0, "Replay readout: a malformed time was accepted");
+    require(tick_of("11:20", 0.0) < 0, "Replay readout: a time was accepted without a tick rate");
+}
 static void kara_overlay_spec_regressions(const char* output) {
+    replay_readout_parse_checks();
     namespace ss = dolly::scene_sandbox;
     namespace sr = dolly::scene_sandbox_runtime;
     auto* previous = ImGui::GetCurrentContext();

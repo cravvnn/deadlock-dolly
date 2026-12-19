@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <cstdint>
 namespace dolly {
 namespace {
 void kara_ruler_step(double pps, bool replay_mode, double& major_sec, double& minor_sec) {
@@ -1060,6 +1062,92 @@ void draw_kara_shortcut_pic(ImDrawList* dl, ImVec2 c, float s, int icon_id) {
 }
 }  // namespace
 
+// The Replay readout's "type a time or tick" (Kara's #read). A time is h:mm:ss or mm:ss (the
+// fields after the first under 60, the last may have decimals) or seconds written with a decimal
+// point or an "s" ("680.5", "680 s"); it becomes the tick at `rate` ticks per second, the same
+// tick / rate the readout shows. A plain whole number is a tick, as in 0.9.1. Spaces around the
+// text are ignored; anything else (signs, letters, empty) is refused.
+bool parse_replay_readout_tick(const char* text, double rate, std::int64_t* out_tick) {
+    if (!text || !out_tick)
+        return false;
+    while (*text == ' ' || *text == '\t')
+        ++text;
+    std::size_t len = std::strlen(text);
+    while (len && (text[len - 1] == ' ' || text[len - 1] == '\t'))
+        --len;
+    if (!len || len >= 64)
+        return false;
+    char buf[64];
+    std::memcpy(buf, text, len);
+    buf[len] = '\0';
+    bool seconds_unit = false;
+    if (buf[len - 1] == 's' || buf[len - 1] == 'S') {
+        seconds_unit = true;
+        buf[--len] = '\0';
+        while (len && buf[len - 1] == ' ')
+            buf[--len] = '\0';
+        if (!len)
+            return false;
+    }
+    // Split into up to three ':' fields of digits (a '.' allowed only in the last one).
+    double fields[3]{};
+    int count = 0;
+    bool decimal = false;
+    const char* p = buf;
+    while (true) {
+        if (count == 3)
+            return false;
+        const char* start = p;
+        bool dot = false, digits = false;
+        while (*p && *p != ':') {
+            if (*p >= '0' && *p <= '9')
+                digits = true;
+            else if (*p == '.' && !dot)
+                dot = true;
+            else
+                return false;
+            ++p;
+        }
+        if (!digits)
+            return false;
+        char field[32];
+        const std::size_t flen = std::size_t(p - start);
+        if (flen >= sizeof(field))
+            return false;
+        std::memcpy(field, start, flen);
+        field[flen] = '\0';
+        fields[count++] = std::strtod(field, nullptr);
+        decimal |= dot;
+        if (!*p)
+            break;
+        if (dot)
+            return false; // a decimal point only in the last field
+        ++p;
+    }
+    if (count == 1 && !decimal && !seconds_unit) {
+        // 0.9.1: a whole tick.
+        if (!(fields[0] < 9.0e18))
+            return false;
+        *out_tick = static_cast<std::int64_t>(fields[0]);
+        return true;
+    }
+    if (count > 1 && seconds_unit)
+        return false;
+    for (int i = 1; i < count; ++i)
+        if (!(fields[i] < 60.0))
+            return false;
+    if (!std::isfinite(rate) || rate <= 0.0)
+        return false;
+    double seconds = 0.0;
+    for (int i = 0; i < count; ++i)
+        seconds = seconds * 60.0 + fields[i];
+    const double tick = std::round(seconds * rate);
+    if (!std::isfinite(tick) || tick < 0.0 || tick >= 9.0e18)
+        return false;
+    *out_tick = static_cast<std::int64_t>(tick);
+    return true;
+}
+
 // 190 px docked at 32 px lane height (scales dynamically with bar_lane_h 24..64);
 // 45 px when collapsed to the top #tab bar; 341 px in Curves; resizable in Anim.
 float OverlayPanel::docked_transport_height(const EditorSnapshot& state) const {
@@ -1785,9 +1873,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const bool active_now = ImGui::IsItemActive();
                     if (ImGui::IsItemDeactivatedAfterEdit() ||
                         (active_now && ImGui::IsKeyPressed(ImGuiKey_Enter))) {
-                        char* end = nullptr;
-                        auto tick = std::strtoll(lite_tick_draft_, &end, 10);
-                        if (end != lite_tick_draft_ && !*end &&
+                        // A time (11:20, 0:11:20, 680.5) at the replay's tick rate, else a tick.
+                        std::int64_t tick = 0;
+                        if (parse_replay_readout_tick(lite_tick_draft_, rate, &tick) &&
                             valid_lite_seek_tick(double(tick), have_info ? info.total_ticks : -1))
                             d.send(EditorAction::SeekReplayTick, double(tick));
                         lite_tick_editing_ = false;
