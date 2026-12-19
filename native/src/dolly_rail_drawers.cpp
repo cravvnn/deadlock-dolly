@@ -12736,10 +12736,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 else
                     std::snprintf(out, cap, "%lld:%02lld", total / 60, total % 60);
             };
+            // export.js Camera source: the row is the first of the checkbox group (18 px rows, 10
+            // apart), so it brings the 10 px gap to the next checkbox with it.
             auto loop_range_row = [&] {
                 if (!loop_region)
                     return;
-                k::VGap(10);
                 char line[112];
                 const bool ok = loop_ws->range_ok() && !loop_ws->read_only();
                 if (loop_ws->range_ok() || !loop_rate) {
@@ -12769,6 +12770,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                "linearly. Session only; the shot is not changed.");
                 k::Text(line, t::text_muted, k::Role::Small, 18, 0);
                 k::EndRow();
+                k::VGap(10);
             };
             auto pov_duration_row = [&](const char* id) {
                 if (loop_range_on) {
@@ -13168,12 +13170,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             d.send(EditorAction::SetVideoSource, src_i);
                         k::EndRow();
                     }
-                    loop_range_row();
+                    // export.js: the fields 15 apart (Source; the kept Replay duration), then 15
+                    // to the checkbox group, its rows 10 apart: Use In/Out range (kept), .jsx, .usda.
                     if (!s.stage && (pov || (s.camera_count == 1 && s.attach_selected))) {
-                        k::VGap(10);
+                        k::VGap(15);
                         pov_duration_row("##duration");
                     }
                     k::VGap(15);
+                    loop_range_row();
                     check("Export After Effects camera (.jsx)", s.video_ae_camera,
                           EditorAction::SetVideoAeCamera);
                     k::VGap(10);
