@@ -124,6 +124,7 @@ type LiveSnapshot struct {
 	seekServer    uint32
 	sought        bool
 	tmpl          *protocol.CSVCMsg_PacketEntities
+	sgSent        []bool
 	clientHide    index.Mask
 	pending       [][]byte
 	needSync      bool
@@ -551,7 +552,7 @@ func (l *Live) Snapshot() *LiveSnapshot {
 		client: w.client.Snapshot(), parts: w.parts.Clone(), sounds: w.sounds.Clone(),
 		snapHeld: w.snapHeld.Clone(), dormant: w.dormant.clone(), gone: w.gone.clone(),
 		seekServer: w.seekServer,
-		sought: w.sought, tmpl: w.tmpl, clientHide: w.clientHide,
+		sought: w.sought, tmpl: w.tmpl, sgSent: slices.Clone(w.sgSent), clientHide: w.clientHide,
 		pending: slices.Clone(w.pending), needSync: l.needSync, attachSync: l.attachSync,
 		postFlushSync: l.postFlushSync, lineage: l.lineage}
 }
@@ -618,6 +619,7 @@ func (l *Live) RewindFrom(s *LiveSnapshot, base *RewindBase) error {
 	l.pendingRecs = nil
 	l.pendingRecsTick = 0
 	w.lastServer, w.held, w.tmpl, w.clientHide = s.lastServer, s.held, s.tmpl, s.clientHide
+	w.sgSent = slices.Clone(s.sgSent)
 	w.pending = slices.Clone(s.pending)
 	l.t, l.replay, l.needSync, l.attachSync, l.postFlushSync, l.lineage = s.T, s.Replay, s.needSync, s.attachSync, s.postFlushSync, s.lineage
 	src, err := w.source(l.replay + 1)

@@ -5406,8 +5406,14 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             if (Button("Redo", ImVec2(100 * s, 0)))
                 editor_enqueue(EditorAction::RedoShot, 0, &history_request);
             EndDisabled();
-            BeginDisabled(!state.paused || state.playing || state.attach_preview ||
-                          !state.manual_active || state.horizontal_fov <= 0);
+            const bool follow_fov_legacy =
+                !state.stage && state.follow_active && !state.manual_active;
+            const bool fov_disabled_legacy =
+                state.attach_preview || state.horizontal_fov <= 0 ||
+                editor_recording_locks_cameras(editor_recording_status().state) ||
+                (follow_fov_legacy ? !state.ready
+                                   : (!state.paused || state.playing || !state.manual_active));
+            BeginDisabled(fov_disabled_legacy);
             TextDisabled("FOV");
             SameLine();
             SetNextItemWidth(100 * s);
@@ -5418,9 +5424,13 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             const bool fov_commit = IsItemDeactivatedAfterEdit();
             lite_fov_editing_ = IsItemActive();
             if (fov_commit) {
-                const double factor = lite_fov_factor(state.horizontal_fov, lite_fov_draft_);
-                if (std::isfinite(factor))
-                    editor_request_framing_factor(factor);
+                if (follow_fov_legacy) {
+                    editor_set_follow_fov_override(std::clamp(double(lite_fov_draft_), 10.0, 170.0));
+                } else {
+                    const double factor = lite_fov_factor(state.horizontal_fov, lite_fov_draft_);
+                    if (std::isfinite(factor))
+                        editor_request_framing_factor(factor);
+                }
             }
             EndDisabled();
             TextDisabled("Replay ticks, players and kills remain in Replay.");
@@ -5691,10 +5701,28 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
         k::BeginRow(30, 10);
         k::Label("FOV", 34);
         auto& n = d.number("##lite-fov", state.horizontal_fov);
-        auto e = f::DragField("##lite-fov", &n.value, .1, 90, 100,
-                              !can_select || !state.manual_active || state.horizontal_fov <= 0);
+        const bool follow_fov_menu = !state.stage && state.follow_active && !state.manual_active;
+        const bool fov_disabled_menu =
+            state.attach_preview || state.horizontal_fov <= 0 ||
+            editor_recording_locks_cameras(editor_recording_status().state) ||
+            (follow_fov_menu ? !state.ready : (!can_select || !state.manual_active));
+        auto e = f::DragField("##lite-fov", &n.value, .1,
+                              follow_fov_menu ? state.horizontal_fov : 90.0, 100,
+                              fov_disabled_menu);
+        const bool menu_rclick =
+            follow_fov_menu && !fov_disabled_menu && ImGui::IsItemHovered() &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Right);
         n.active = e.active;
-        if (e.released && can_select && state.manual_active && state.horizontal_fov > 0) {
+        if (follow_fov_menu && !fov_disabled_menu) {
+            if (menu_rclick) {
+                editor_set_follow_fov_override(0.0);
+                n.pending_until = 0.0;
+            } else if (e.changed || e.released) {
+                n.value = std::clamp(n.value, 10.0, 170.0);
+                if (editor_set_follow_fov_override(n.value))
+                    n.pending_until = ImGui::GetTime() + 0.5;
+            }
+        } else if (e.released && can_select && state.manual_active && state.horizontal_fov > 0) {
             auto factor = lite_fov_factor(state.horizontal_fov, n.value);
             if (std::isfinite(factor))
                 editor_request_framing_factor(factor);

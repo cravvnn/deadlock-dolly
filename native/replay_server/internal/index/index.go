@@ -340,6 +340,15 @@ func Build(path string, opt Options) (*Index, error) {
 		ix.Stats.BlobBytes += res.blobBytes
 		ix.Stats.ChunkBytes += res.chunkBytes
 	}
+	slices.SortStableFunc(ix.SpawnGroupMsgs, func(a, b SpawnGroupMsg) int {
+		if a.Tick < b.Tick {
+			return -1
+		}
+		if a.Tick > b.Tick {
+			return 1
+		}
+		return 0
+	})
 	firstSlot := int(ix.FirstTick / opt.Stride)
 	if firstSlot < len(ix.Keyframes) && ix.Keyframes[firstSlot] != nil {
 		for k := 0; k < firstSlot; k++ {
@@ -605,10 +614,18 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 		}
 		switch m.Kind {
 		case MsgSpawnGroupLoad:
+			tick := rec.Tick
+			if tick == demofile.SignonTick {
+				tick = 0
+			}
 			res.spawnGroupLoads++
-			res.spawnGroups = append(res.spawnGroups, SpawnGroupMsg{rec.Tick, m.Kind, append([]byte(nil), m.Data...)})
+			res.spawnGroups = append(res.spawnGroups, SpawnGroupMsg{tick, m.Kind, append([]byte(nil), m.Data...)})
 		case MsgSpawnGroupManifestUpdate, MsgSpawnGroupSetCreation:
-			res.spawnGroups = append(res.spawnGroups, SpawnGroupMsg{rec.Tick, m.Kind, append([]byte(nil), m.Data...)})
+			tick := rec.Tick
+			if tick == demofile.SignonTick {
+				tick = 0
+			}
+			res.spawnGroups = append(res.spawnGroups, SpawnGroupMsg{tick, m.Kind, append([]byte(nil), m.Data...)})
 		case MsgParticleManager:
 			res.particles = append(res.particles, particleMsg{rec.Tick, append([]byte(nil), m.Data...)})
 		case MsgPacketEntities, MsgUpdateStringTable, MsgCreateStringTable:

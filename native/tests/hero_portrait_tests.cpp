@@ -71,15 +71,22 @@ int main(int argc, char** argv) {
         };
         text("vtex_c");
         text("panorama/images/heroes");
-        text("bull_sm_psd");
-        auto entry = unsigned(tree.size());
-        tree.resize(tree.size() + 18);
-        put(tree, entry + 4, 4, 2);
-        put(tree, entry + 6, 3, 2);
-        put(tree, entry + 8, 2);
-        put(tree, entry + 12, unsigned(b.size() - 4));
-        put(tree, entry + 16, 0xffff, 2);
-        tree.insert(tree.end(), b.begin(), b.begin() + 4);
+        auto add_entry = [&](const char* stem) {
+            text(stem);
+            auto entry = unsigned(tree.size());
+            tree.resize(tree.size() + 18);
+            put(tree, entry + 4, 4, 2);
+            put(tree, entry + 6, 3, 2);
+            put(tree, entry + 8, 2);
+            put(tree, entry + 12, unsigned(b.size() - 4));
+            put(tree, entry + 16, 0xffff, 2);
+            tree.insert(tree.end(), b.begin(), b.begin() + 4);
+        };
+        add_entry("bull_sm_psd");
+        add_entry("chrono_sm_psd");
+        add_entry("lash_sm_psd");
+        add_entry("nurse_sm_psd");
+        add_entry("deadpack_sm_psd");
         tree.insert(tree.end(), 3, 0);
         Bytes directory(28);
         put(directory, 0, 0x55aa1234);
@@ -98,10 +105,14 @@ int main(int argc, char** argv) {
                 "Hero portrait key normalizes path, extension and case");
         const auto batch = dolly::load_hero_portraits(
             root / "pak01_dir.vpk",
-            {"models/heroes/atlas/atlas.vmdl", "models/heroes/abrams/abrams.vmdl", "unknown.vmdl"});
-        require(batch.size() == 2 && batch[0].second.bgra.size() == 16 &&
-                    batch[1].second.bgra.size() == 16,
-                "Batch portrait loader resolves aliases in one VPK pass");
+            {"models/heroes/atlas/atlas.vmdl", "models/heroes/abrams/abrams.vmdl",
+             "models/heroes_wip/chrono/chrono.vmdl", "paradox", "lash", "nurse", "deadpack",
+             "unknown.vmdl"});
+        require(batch.size() == 7 && batch[0].second.bgra.size() == 16 &&
+                    batch[1].second.bgra.size() == 16 && batch[2].second.bgra.size() == 16 &&
+                    batch[3].second.bgra.size() == 16 && batch[4].second.bgra.size() == 16 &&
+                    batch[5].second.bgra.size() == 16 && batch[6].second.bgra.size() == 16,
+                "Batch portrait loader resolves aliases (including Paradox, Lash, Nurse, Deadpack) in one VPK pass");
         require(dolly::load_hero_portrait(root / "pak01_dir.vpk", "unknown.vmdl").bgra.empty(),
                 "Missing hero never receives another hero's portrait");
         // Read fresh on a new picker: artwork updates cannot leave a process-lifetime stale cache.
@@ -131,7 +142,12 @@ int main(int argc, char** argv) {
                                     "priest",      "frank",
                                     "bookworm",    "doorman",
                                     "punkgoat",    "necro",
-                                    "familiar_wip"};
+                                    "familiar_wip","fencer",
+                                    "unicorn",     "werewolf",
+                                    "chessmaster", "ratking",
+                                    "artist",      "baba",
+                                    "fortuna",     "nurse",
+                                    "deadpack"};
             for (const auto model : models) {
                 auto real = dolly::load_hero_portrait(argv[1], model);
                 std::cout << model << ": " << real.width << "x" << real.height << '\n';

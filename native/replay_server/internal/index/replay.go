@@ -22,6 +22,7 @@ const (
 	MsgSpawnGroupLoad           = int32(protocol.NET_Messages_net_SpawnGroup_Load)
 	MsgSpawnGroupManifestUpdate = int32(protocol.NET_Messages_net_SpawnGroup_ManifestUpdate)
 	MsgSpawnGroupSetCreation    = int32(protocol.NET_Messages_net_SpawnGroup_SetCreationTick)
+	MsgSpawnGroupUnload         = int32(protocol.NET_Messages_net_SpawnGroup_Unload)
 	MsgServerInfo               = int32(protocol.SVC_Messages_svc_ServerInfo)
 	MsgClassInfo                = int32(protocol.SVC_Messages_svc_ClassInfo)
 	MsgCreateStringTable        = int32(protocol.SVC_Messages_svc_CreateStringTable)

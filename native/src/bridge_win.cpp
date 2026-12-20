@@ -34,6 +34,7 @@
 #include "dolly_replay_clock.hpp"
 #include "dolly_stage.hpp"
 #include "dolly_editor.hpp"
+#include "dolly_lite.hpp"
 #include "dolly_flight.hpp"
 #include "dolly_bone_picker.hpp"
 #include "dolly_overlay.hpp"
@@ -2157,10 +2158,15 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         // A camera-preview PiP view keeps the clocks the main view published.
         if (pip_view_now) {
         } else if (!gWeatherClockPublished && demo_ok && demo.playing && view_ok) {
+            const float effective_fov =
+                (std::isfinite(status.applied_fov) && status.applied_fov > 1.0 &&
+                 status.applied_fov < 179.0)
+                    ? float(status.applied_fov)
+                    : original_fov;
             const confetti::Camera game{{original_xyz[0], original_xyz[1], original_xyz[2]},
                                         {original_angles[0], original_angles[1],
                                          original_angles[2]},
-                                        original_fov};
+                                        effective_fov};
             publish_weather_clock(demo, game);
         } else if (!gWeatherClockPublished && stage_session) {
             // Stage Release / Fault / empty command: drop shot and replay clock
@@ -2178,15 +2184,37 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
         }
     };
+    // In Game Follow mode (stock hero rig / PlayerView), the game owns pose
+    // and movement offsets; apply an optional FOV override cleanly on view + 0x498
+    // before projection matrices are built.
+    const auto apply_follow_fov_override = [&]() noexcept -> float {
+        float effective_fov = original_fov;
+        if (!stage_session && view_ok && !(flags & 2) && width > 0 && height > 0 &&
+            demo_ok && demo.playing && !demo.seeking) {
+            const double ov = editor_follow_fov_override();
+            if (std::isfinite(ov) && ov > 1.0 && ov < 179.0) {
+                const float value = float(ov);
+                std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
+                status.applied_fov = ov;
+                effective_fov = value;
+            }
+        }
+        return effective_fov;
+    };
     // With the game's replay UI (F9) or Stage hero view in charge, the classic
     // particles follow its camera.
     const auto game_ui_particles = [&]() noexcept {
         if (editor_owner() != EditorOwner::GameUI || !last_particles.enabled || !view_ok ||
             (!stage_session && (!demo_ok || !demo.playing)))
             return false;
+        const float effective_fov =
+            (std::isfinite(status.applied_fov) && status.applied_fov > 1.0 &&
+             status.applied_fov < 179.0)
+                ? float(status.applied_fov)
+                : original_fov;
         confetti::Camera game{{original_xyz[0], original_xyz[1], original_xyz[2]},
                               {original_angles[0], original_angles[1], original_angles[2]},
-                              original_fov};
+                              effective_fov};
         const WeatherFrameClock particle_clock = weather_frame_clock(demo, stage_session, -1.0);
         confetti::on_frame(particle_clock.time, particle_clock.playing, particle_clock.seeking,
                            &game, true, last_particles.height, last_particles.despawn,
@@ -2194,6 +2222,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         return true;
     };
     if (!command) {
+        (void)apply_follow_fov_override();
         keep_particles = game_ui_particles();
         if (!keep_particles)
             confetti::disable();
@@ -2268,6 +2297,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         last_particles = {confetti_enabled, confetti_despawn, confetti_height,
                           confetti_intensity, confetti_preset};
     if (c.mode == std::uint32_t(Mode::Release)) {
+        (void)apply_follow_fov_override();
         keep_particles = game_ui_particles();
         finish(State::Stopped, 0, "Native camera released; the game owns the view.");
         return;
@@ -2866,9 +2896,10 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         }
     }
     if (c.flags & kGamePov) {
+        const float pov_fov = apply_follow_fov_override();
         confetti::Camera camera{{original_xyz[0], original_xyz[1], original_xyz[2]},
                                 {original_angles[0], original_angles[1], original_angles[2]},
-                                original_fov};
+                                pov_fov};
         publish_weather_clock(demo, camera, c.mode == std::uint32_t(Mode::Play) ? phase : -1.0,
                               stage_command);
         const WeatherFrameClock particles = weather_frame_clock(
@@ -2881,7 +2912,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             const video::CameraSample rendered{
                 {original_xyz[0], original_xyz[1], original_xyz[2]},
                 {original_angles[0], original_angles[1], original_angles[2]},
-                original_fov};
+                pov_fov};
             video::publish_path_replay_time(true, phase, completed, &rendered);
             player_capture::publish_replay_time(phase, completed);
         }

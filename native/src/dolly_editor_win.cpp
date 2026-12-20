@@ -155,6 +155,7 @@ std::unordered_map<std::string, std::shared_ptr<const HeroPortrait>> gHeroPortra
 std::uint32_t gReplayEventsTotalTicks = 0;
 std::atomic<double> gSpeed{400};
 std::atomic<double> gLiteFramingFactor{1.0};
+std::atomic<double> gFollowFovOverride{0.0};
 // Live Dolly Zoom (Vertigo, B-04): pending wheel-free factor (legacy API) and
 // the slider's absolute target zoom (0 = none).
 std::atomic<bool> gDollyZoomEnabled{false};
@@ -1744,6 +1745,28 @@ bool editor_request_framing_factor(double factor) noexcept {
         editor_recording_locks_cameras(editor_recording_status().state))
         return false;
     gLiteFramingFactor.store(factor);
+    return true;
+}
+double editor_follow_fov_override() noexcept {
+    if (!gConnected.load(std::memory_order_acquire))
+        return 0.0;
+    const auto follow = std::atomic_load(&gFollowConfig);
+    if (!follow || !(follow->flags & 2))
+        return 0.0;
+    const double fov = gFollowFovOverride.load(std::memory_order_acquire);
+    return (std::isfinite(fov) && fov >= 10.0 && fov <= 170.0) ? fov : 0.0;
+}
+bool editor_set_follow_fov_override(double fov_deg) noexcept {
+    if (fov_deg == 0.0) {
+        gFollowFovOverride.store(0.0, std::memory_order_release);
+        return true;
+    }
+    const auto state = editor_snapshot();
+    if (!std::isfinite(fov_deg) || !state.ready || state.stage || state.attach_preview ||
+        !state.follow_active || state.manual_active ||
+        editor_recording_locks_cameras(editor_recording_status().state))
+        return false;
+    gFollowFovOverride.store(std::clamp(fov_deg, 10.0, 170.0), std::memory_order_release);
     return true;
 }
 bool editor_camera_list(EditorCameraList& out) noexcept {
@@ -3478,6 +3501,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                                     std::abs(follow.shoulder) <= 150 &&
                                     std::isfinite(follow.height) && std::abs(follow.height) <= 150;
                          });
+        if (const auto follow_now = std::atomic_load(&gFollowConfig);
+            !follow_now || !(follow_now->flags & 2))
+            gFollowFovOverride.store(0.0, std::memory_order_release);
         accept_seqlocked(memory + kEditorFramingGridOffset, gFramingGridConfig,
                          [](const EditorFramingGridConfig& grid) {
                              const auto binding = packed_binding(grid.reserved);
@@ -4230,6 +4256,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     if (!connected) {
         gStageStepFps.store(0, std::memory_order_release);
         gDollyZoomEnabled.store(false, std::memory_order_release);
+        gFollowFovOverride.store(0.0, std::memory_order_release);
         clear_dolly_zoom_requests();
         std::atomic_store(&gDofConfig, std::shared_ptr<const EditorDofConfig>{});
         std::atomic_store(&gCitadelDofConfig, std::shared_ptr<const EditorCitadelDofConfig>{});

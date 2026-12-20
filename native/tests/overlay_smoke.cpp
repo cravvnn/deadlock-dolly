@@ -935,6 +935,20 @@ bool editor_request_framing_factor(double factor) noexcept {
         preview_framing_hook(factor);
     return std::isfinite(factor) && factor > 0;
 }
+double follow_fov_override_stub = 0.0;
+double editor_follow_fov_override() noexcept {
+    return follow_fov_override_stub;
+}
+bool editor_set_follow_fov_override(double fov_deg) noexcept {
+    if (fov_deg == 0.0) {
+        follow_fov_override_stub = 0.0;
+        return true;
+    }
+    if (!std::isfinite(fov_deg))
+        return false;
+    follow_fov_override_stub = std::clamp(fov_deg, 10.0, 170.0);
+    return true;
+}
 bool dolly_zoom_enabled_stub = false;
 double dolly_zoom_distance_stub = 300.0;
 double dolly_zoom_factor_stub = 1.0;

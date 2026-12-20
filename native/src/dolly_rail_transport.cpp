@@ -2756,16 +2756,41 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 k::Text("FOV", t::text_muted);
                 bx += 32.f;
                 auto& fov = d.number("##lite-fov", state.horizontal_fov);
-                f::Inert off(!state.paused || state.playing || state.attach_preview ||
-                             !state.manual_active || state.horizontal_fov <= 0);
+                const bool follow_fov = !stage && state.follow_active && !state.manual_active;
+                const bool fov_disabled =
+                    state.attach_preview || state.horizontal_fov <= 0 ||
+                    editor_recording_locks_cameras(editor_recording_status().state) ||
+                    (follow_fov ? !state.ready
+                                : (!state.paused || state.playing || !state.manual_active));
+                f::Inert off(fov_disabled);
                 k::At(bx, kBottomY);
-                auto e = f::DragField("##lite-fov", &fov.value, .1, 90, 68, false, 0.0, false,
-                                      "\xC2\xB0");
+                auto e = f::DragField("##lite-fov", &fov.value, .1,
+                                      follow_fov ? state.horizontal_fov : 90.0, 68, fov_disabled,
+                                      0.0, false, "\xC2\xB0");
+                const bool fov_hov = ImGui::IsItemHovered();
+                const bool fov_rclick =
+                    follow_fov && !fov_disabled && fov_hov &&
+                    ImGui::IsMouseClicked(ImGuiMouseButton_Right);
                 fov.active = e.active;
                 loop_rects_[kLoopFov] = ImVec4(fmin.x, fmin.y, ImGui::GetItemRectMax().x,
                                                ImGui::GetItemRectMax().y);
                 record_part(kPartFov, fmin, ImGui::GetItemRectMax());
-                if (e.released && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled)) {
+                if (follow_fov && !fov_disabled) {
+                    if (fov_rclick) {
+                        editor_set_follow_fov_override(0.0);
+                        fov.pending_until = 0.0;
+                    } else if (e.changed || e.released) {
+                        fov.value = std::clamp(fov.value, 10.0, 170.0);
+                        if (editor_set_follow_fov_override(fov.value))
+                            fov.pending_until = ImGui::GetTime() + 0.5;
+                    }
+                    if (fov_hov && !e.active) {
+                        k::ShowTooltip(
+                            editor_follow_fov_override() > 0.0
+                                ? "Drag or click to change Follow FOV \xC2\xB7 Right-click to reset."
+                                : "Drag or click to change Follow FOV.");
+                    }
+                } else if (e.released && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled)) {
                     const auto factor = lite_fov_factor(state.horizontal_fov, fov.value);
                     if (std::isfinite(factor))
                         editor_request_framing_factor(factor);

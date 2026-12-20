@@ -3203,6 +3203,41 @@ void editor_framing_checks() {
     editor_update_view(true, false, true, pose);
     require(!editor_request_framing_factor(.8), "Typed FOV accepted during playback");
     editor_update_view(true, true, true, pose);
+    // Game Follow FOV override: accepted only in Replay Follow mode (paused or playing),
+    // clamped to [10, 170], reset on 0, and cleared whenever Follow stops.
+    {
+        const auto saved_follow = std::atomic_load(&dolly::gFollowConfig);
+        require(!editor_set_follow_fov_override(105.0),
+                "Follow FOV override accepted while manual camera active");
+        auto follow = std::make_shared<EditorFollowConfig>();
+        std::memcpy(follow->magic, "DLYFOLL1", 8);
+        follow->abi = 1;
+        follow->flags = 3u;
+        std::atomic_store(&dolly::gFollowConfig,
+                          std::shared_ptr<const EditorFollowConfig>(follow));
+        editor_update_view(true, true, false, pose);
+        require(editor_set_follow_fov_override(105.0),
+                "Follow FOV override rejected in paused Follow mode");
+        close_to(editor_follow_fov_override(), 105.0, "Follow FOV override mismatch");
+        editor_update_view(true, false, false, pose);
+        require(editor_set_follow_fov_override(200.0),
+                "Follow FOV override rejected while playing in Follow mode");
+        close_to(editor_follow_fov_override(), 170.0, "Follow FOV override upper clamp failed");
+        require(editor_set_follow_fov_override(3.0), "Follow FOV override lower clamp rejected");
+        close_to(editor_follow_fov_override(), 10.0, "Follow FOV override lower clamp failed");
+        require(editor_set_follow_fov_override(0.0), "Follow FOV override clear rejected");
+        close_to(editor_follow_fov_override(), 0.0, "Follow FOV override did not clear on 0");
+        require(editor_set_follow_fov_override(96.0), "Follow FOV override re-arm failed");
+        auto inactive = std::make_shared<EditorFollowConfig>(*follow);
+        inactive->flags = 1u;
+        std::atomic_store(&dolly::gFollowConfig,
+                          std::shared_ptr<const EditorFollowConfig>(inactive));
+        close_to(editor_follow_fov_override(), 0.0,
+                 "Follow FOV override leaked after leaving Follow mode");
+        editor_set_follow_fov_override(0.0);
+        std::atomic_store(&dolly::gFollowConfig, saved_follow);
+        editor_update_view(true, true, true, pose);
+    }
     // Scene Builder viewport chords: G / R / S / X / Y / Z until DLYSCNK1
     // publishes; a published block rebinds (vk 0 clears) and a block with
     // unknown modifier bits never replaces the last good one.

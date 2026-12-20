@@ -1,3 +1,13 @@
+### Deadlock Dolly v0.9.6-beta
+
+**0.9.6-beta**
+
+- **Fast Replay Dynamic Mid-Match Spawn Group & Manifest Fix.** *Before:* in custom/local-server replays that load extra hero or item spawn groups after tick `0`, scrubbing forward on the timeline jumped to a higher `max_spawngroup_creationsequence` without delivering the skipped spawn-group messages, causing Deadlock to discard every subsequent entity packet (freezing all models) and display red `ERROR` props or missing animation graphs/particles. *After:* `DollyReplayServer` preloads unique dynamic resource spawn groups at stub opening and in `DEM_SpawnGroups`, delivers any remaining post-signon spawn-group loads or manifest updates ahead of `PacketEntities` on seeks, clamps future creation ticks, suppresses dynamic manifest unloads across backward seeks, and preserves sent-state tracking across stream rewinds.
+
+- **Complete 12-Player Replay List, Authoritative Steam Names & Hero Portraits.** *Before:* the in-game Replay player picker omitted 0-kill/0-death players (showing 11 of 12), showed fallback `"Player N"` labels for 0-kill players, and displayed a `"SWAN"` placeholder portrait for Paradox (along with missing or mismatched portraits for Lash, Nurse, and Deadpack). *After:* `DollyReplayIndex` joins `userinfo` string-table entries with `PostMatchDetails` to return all 12 real match participants with their real Steam names while filtering out spectators and SourceTV, and the native VPK portrait map resolves Paradox (`chrono_sm_psd`), Lash (`lash_sm_psd`), Nurse (`nurse_sm_psd`), and Deadpack (`deadpack_sm_psd`) cleanly across all 45 playable heroes.
+
+- **Live Bottom-Left FOV Control in Follow Mode.** *Before:* the bottom-left `FOV` readout stayed disabled while in Game Follow mode, preventing live field-of-view changes during Follow preview or Player POV capture. *After:* dragging, typing, or right-click resetting the bottom-left `FOV` field works live in Follow mode (paused or playing, clamped to `10°–170°`), overrides `view + 0x498` directly without locking stock hero movement offsets, carries cleanly into Player POV export and weather/particles, and resets automatically when leaving Follow mode.
+
 ### Deadlock Dolly v0.9.5-beta
 
 **0.9.5-beta**

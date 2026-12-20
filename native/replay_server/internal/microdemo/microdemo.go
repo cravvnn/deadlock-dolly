@@ -113,6 +113,12 @@ type writer struct {
 	pk               demofile.PacketWriter
 	// tmpl carries the header fields of the last source PacketEntities.
 	tmpl *protocol.CSVCMsg_PacketEntities
+	// sgSent mirrors which index.SpawnGroupMsgs entries the client has already received;
+	// sgProtected names dynamic spawn-group handles whose manifests must stay loaded across
+	// backward seeks; sgPreloadedLoads holds post-opening loads mirrored into DEM_SpawnGroups.
+	sgSent           []bool
+	sgProtected      map[uint32]bool
+	sgPreloadedLoads [][]byte
 	// held is the shift of the time values the client holds.
 	held int32
 	err  error
@@ -313,6 +319,9 @@ func (w *writer) initClient() {
 	w.sounds = sounds.NewClient(0)
 	w.snapHeld = &entity.SnapHeld{}
 	w.dormant = dormantSet{}
+	w.sgSent = nil
+	w.sgProtected = nil
+	w.sgPreloadedLoads = nil
 	w.client = tables.Restore(ix.Signon.Tables)
 	w.clientBase = &index.Baselines{Schema: ix.Signon.Schema, Tables: w.client}
 }
@@ -323,14 +332,10 @@ func (w *writer) opening(r uint32) error {
 	sh := w.shift(0, r)
 	w.pk.Reset()
 	// Some replays deliver net_SpawnGroup_Load (dl_midtown) on the opening packet instead
-	// of DEM_SpawnGroups in signon. Replay every spawn-group message at or before r so the
-	// client loads the playable world instead of waiting on the bootstrap "start" map.
-	for _, sg := range w.ix.SpawnGroupMsgs {
-		if sg.Tick > r {
-			break
-		}
-		w.add(sg.Kind, sg.Data)
-	}
+	// of DEM_SpawnGroups in signon, and custom/local lobbies can also load dynamic hero or
+	// item spawn groups mid-match. Emit every spawn-group message through r and preload
+	// dynamic resource spawn groups so seeks never hit a creation-sequence mismatch.
+	w.emitOpeningSpawnGroups(r)
 	w.addTick(0)
 	snap := w.tables.Snapshot()
 	if err := w.addTableUpdates(tables.Diff(w.client.Snapshot(), snap, w.modifiersOnMove(sh)), snap, sh); err != nil {
@@ -672,7 +677,7 @@ func (w *writer) tickRecords(t, r uint32, recs []demofile.Record) error {
 			return err
 		}
 		for _, m := range msgs {
-			if err := w.message(t, sh, m); err != nil {
+			if err := w.message(t, r, sh, m); err != nil {
 				return err
 			}
 		}
@@ -698,11 +703,15 @@ func (w *writer) tickRecords(t, r uint32, recs []demofile.Record) error {
 	return w.packet(t)
 }
 
-func (w *writer) message(t uint32, sh rebase.Shift, m demofile.Message) error {
+func (w *writer) message(t, r uint32, sh rebase.Shift, m demofile.Message) error {
 	if w.stripMsgs[m.Kind] {
 		return nil
 	}
 	switch m.Kind {
+	case index.MsgSpawnGroupLoad, index.MsgSpawnGroupManifestUpdate, index.MsgSpawnGroupSetCreation:
+		w.handleLiveSpawnGroup(t, r, m)
+	case index.MsgSpawnGroupUnload:
+		w.handleLiveSpawnGroupUnload(t, m)
 	case index.MsgTick:
 		tick := &protocol.CNETMsg_Tick{}
 		if err := tick.UnmarshalVT(m.Data); err != nil {
@@ -1047,6 +1056,7 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 	sh := w.shift(t, to)
 	w.pk.Reset()
 	w.addTick(t)
+	w.emitSpawnGroupsThrough(t, to)
 	plan, err := w.parts.PlanSeekFiltered(ix.Particles, to, 1/ix.Signon.Schema.TickInterval, w.fx)
 	if err != nil {
 		return err
@@ -1150,20 +1160,37 @@ func (w *writer) finish(last uint32) (demofile.Header, error) {
 		return h, err
 	}
 	var info *protocol.CDemoFileInfo
+	wroteSpawnGroups := false
 	for _, rec := range w.ix.Tail {
 		switch rec.Kind {
 		case demofile.SpawnGroups:
-			off, err := w.out.Write(rec.Kind, declared, rec.Payload)
+			payload, err := w.augmentDemoSpawnGroups(rec.Payload)
+			if err != nil {
+				return h, err
+			}
+			off, err := w.out.Write(rec.Kind, declared, payload)
 			if err != nil {
 				return h, err
 			}
 			h.SpawnGroupsOffset = uint32(off)
+			wroteSpawnGroups = true
 		case demofile.FileInfo:
 			info = &protocol.CDemoFileInfo{}
 			if err := info.UnmarshalVT(rec.Payload); err != nil {
 				return h, err
 			}
 		}
+	}
+	if !wroteSpawnGroups && len(w.sgPreloadedLoads) > 0 {
+		payload, err := w.augmentDemoSpawnGroups(nil)
+		if err != nil {
+			return h, err
+		}
+		off, err := w.out.Write(demofile.SpawnGroups, declared, payload)
+		if err != nil {
+			return h, err
+		}
+		h.SpawnGroupsOffset = uint32(off)
 	}
 	if info == nil {
 		info = &protocol.CDemoFileInfo{}

@@ -65,5 +65,7 @@ inline double stepped_camera_speed(double current, bool faster) noexcept {
 }
 bool editor_lite_replay_info(EditorLiteReplayInfo& out) noexcept;
 bool editor_request_framing_factor(double factor) noexcept;
+double editor_follow_fov_override() noexcept;
+bool editor_set_follow_fov_override(double fov_deg) noexcept;
 bool lite_mode_requested() noexcept;
 }
