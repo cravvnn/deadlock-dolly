@@ -7191,7 +7191,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             observed_actions.clear();
             snapshot.bone_picker = true;
             activate(paths, "Delete##cp-del");
-            activate(paths, "Clear all...##cp-clear");
+            activate(paths, "Clear all##cp-clear");
             require(observed_actions.empty(), "Campaths offers deletion during Bone Picker inspection");
             activate(paths, "Cancel Bone Picker");
             require(observed_actions.size() == 1 &&
@@ -7201,7 +7201,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             observed_actions.clear();
             snapshot.attach_preview = true;
             activate(paths, "Delete##cp-del");
-            activate(paths, "Clear all...##cp-clear");
+            activate(paths, "Clear all##cp-clear");
             require(observed_actions.empty(), "Attached preview permits camera deletion before detaching");
             const auto detach = activate(paths, "Detach preview");
             require(observed_actions.size() == 1 &&
@@ -7237,7 +7237,7 @@ static void rail_regressions(const char* output, bool motion = false) {
                         observed_actions[0].action == dolly::EditorAction::DeleteCamera,
                     "Campaths Delete remains unavailable after detaching");
             observed_actions.clear();
-            activate(paths, "Clear all...##cp-clear");
+            activate(paths, "Clear all##cp-clear");
             settle();
             require(observed_actions.empty(), "Campaths Clear All skipped confirmation after detaching");
             activate(paths, "Clear");

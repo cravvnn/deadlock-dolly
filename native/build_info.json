@@ -1,9 +1,9 @@
 {
   "abi": 4,
   "version": "0.9.3-beta",
-  "sha256": "726058931ddf762630f9f03c9dbb33d7b684324edb4f9f346f100a31faa3760e",
-  "game_audio_sha256": "f3e2bed39363afc91a1a41209220c7d7a21caa47393b48e5e8f9b88093274383",
-  "built_utc": "2026-12-19T20:04:57.126226+00:00",
+  "sha256": "fe513a04dce9052745bd80e5e178a0b40d53b0ef7a6dcd49ba2e4ab2de6c2ad0",
+  "game_audio_sha256": "f0b17e1a6d1756bbcc2679a2b6f7b306e860ae4719e0471fd756b93e7c27d820",
+  "built_utc": "2026-12-20T00:37:10.897251+00:00",
   "compiler": "Visual Studio 17 2022",
   "configuration": "Release",
   "runtime": "static",

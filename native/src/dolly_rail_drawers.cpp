@@ -12874,7 +12874,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 bank_release_pending_ = false;
             }
 
-            // Kara Stepper / Pages row (34 px): [ 1-4 of 4 | < > ] ... Clear all... | Undo | Redo
+            // Kara Stepper / Pages row (34 px): [ 1-4 of 4 | < > ] ... Clear all | Undo | Redo
             const unsigned first = list.first + begin;
             char range[48];
             if (list_ok && list.total)
@@ -12884,7 +12884,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 std::snprintf(range, sizeof(range), "0 cameras");
             const bool prev_off = !can || !first || camera_pending_first_ != ~0u;
             const bool next_off = !can || first + rows >= list.total || camera_pending_first_ != ~0u;
-            const float clear_w = std::ceil(k::TextWidth("Clear all...") + 28.0f);
+            const float clear_w = std::ceil(k::TextWidth("Clear all") + 28.0f);
             const float undo_w = 22.0f;
             k::BeginRow(34, 6);
             const int pres = k::JoinedTextStepper("##cp-pager", range, 148.0f,
@@ -12918,7 +12918,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             }
             k::Spring(clear_w + undo_w * 2.0f + 12.0f);
-            if (kara_icon_btn("Clear all...", "Clear all...##cp-clear", 1, clear_w, k::Btn::Quiet,
+            if (kara_icon_btn("Clear all", "Clear all##cp-clear", 1, clear_w, k::Btn::Quiet,
                               !can || !list.total)) {
                 d.clear = true;
                 d.confirm_revision = list.revision;

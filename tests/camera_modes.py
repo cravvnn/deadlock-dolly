@@ -52,7 +52,9 @@ def exercise_camera_modes(case, root):
     monitor = Mock()
     monitor.sample.side_effect = lambda: {name: {'value': value} for name, value in console.values.items()}
     target = Mock()
-    target.sample_target.return_value = {'handle': player['handle'], 'mode': 3}
+    # Deadlock's spec_target sets m_iObserverMode to 2 (OBS_MODE_IN_EYE) even
+    # when citadel_spectator_mode is 3 (PlayerView) on a paused replay.
+    target.sample_target.return_value = {'handle': player['handle'], 'mode': 2}
     target.sample_health_hud_context.return_value = {'handle': player['handle']}
     with patch('dolly.follow_capabilities.FollowCapabilityMonitor', return_value=monitor), \
          patch('dolly.follow_target.FollowTargetMonitor', return_value=target), \
@@ -101,7 +103,7 @@ def exercise_camera_modes(case, root):
         other = {**player, 'handle': 0x10003, 'entity_index': 3}
         console.tick = 1
         bridge.roster = [dict(other)]
-        target.sample_target.return_value = {'handle': other['handle'], 'mode': 3}
+        target.sample_target.return_value = {'handle': other['handle'], 'mode': 2}
         target.sample_health_hud_context.return_value = {'handle': other['handle']}
         switch_start = len(console.events)
         request = console.request
@@ -123,6 +125,7 @@ def exercise_camera_modes(case, root):
         case.assertTrue(console.paused)
         case.assertEqual(console.values['citadel_spectator_mode'], 3)
         case.assertEqual(console.values[ENABLED], 0)
+        case.assertEqual(console.values['citadel_camera_spectator_auto_target_view'], 1)
         events = console.events[switch_start:]
         case.assertIn('spec_target 3', events)
         case.assertLess(events.index('demo_resume'), events.index('demo_gototick 1 0 1'))

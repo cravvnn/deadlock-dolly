@@ -81,7 +81,7 @@ class FollowSettings:
         }
         validated = {name: validate_value(name, value) for name, value in checked.items()}
         if not self.custom_offsets:
-            return {ENABLED: 0.0}
+            return {FOLLOW_AIM: 1.0, ENABLED: 0.0}
         return validated
 
 
@@ -120,8 +120,9 @@ class FollowTransaction:
                 self.originals = snapshot
             try:
                 self._write_verified(ENABLED, 0.0)
+                self._write_verified(FOLLOW_AIM, 1.0)
                 for name, orig in self.originals.items():
-                    if name != ENABLED:
+                    if name not in (ENABLED, FOLLOW_AIM):
                         current = validate_value(name, self.read(name))
                         if struct.pack('<f', current) != struct.pack('<f', orig):
                             self._write_verified(name, orig)

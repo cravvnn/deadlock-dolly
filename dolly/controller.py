@@ -2597,14 +2597,29 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 monitor.sample_selection_context()
                 if _participant is not None:
                     self._check_participant_follow(_participant)
-                    self.toggle_game_ui(True, _preserve_participant=True)
+                    # Bottom-rail player selection and post-seek Follow resume stay
+                    # inside Dolly's panel owner: never hand input to game_ui or
+                    # flash the match HUD while switching targets.
+                    self._remember_game_ui_settings()
+                    if self._console_open:
+                        self.toggle_console(enabled=False)
+                    self._halt(native_action="release", _preserve_participant=True)
+                    self._invalidate_paused_camera()
+                    restoration_error = self._restore_playback_settings()
+                    if restoration_error:
+                        raise RuntimeError(restoration_error)
+                    self._restore_spectator_view()
                     self._stop_event.clear()  # The owned handoff stopped its old writer.
                     self._check_participant_follow(_participant)
+                    self._game_ui_visible = False
+                    configure = getattr(bridge, "configure_editor", None)
+                    if callable(configure):
+                        configure(owner="panel")
                 else:
                     self.toggle_game_ui(True)  # Restores any old rig before releasing the pose writer.
                     self._stop_event.clear()  # The owned handoff stopped its old writer.
                     self._check_paused_cancelled()
-                handed_to_game_ui = True
+                    handed_to_game_ui = True
                 # Programmatic hero selection must not flash the replay UI:
                 # release the pose writer, then hide the game HUD/cursor while
                 # keeping the stock camera context that Follow needs.
@@ -2715,17 +2730,22 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     camera = ReplayCameraMonitor.sample(monitor)
                     self._follow_selection_evidence = dict(selected=selected, console_mode=mode,
                                                           camera=camera, expected_handle=player['handle'])
-                    if (selected['handle'] == player['handle'] and mode in (2, 3) and mode == selected['mode']
-                            and camera.get('ready')):
+                    # citadel_spectator_mode (2=Hero Chase, 3=PlayerView) is a
+                    # separate enum from CPlayer_ObserverServices::m_iObserverMode:
+                    # spec_target sets m_iObserverMode to 2 (OBS_MODE_IN_EYE) even
+                    # when PlayerView (3) is active on a paused replay.
+                    if (selected['handle'] == player['handle'] and mode == target_mode
+                            and selected['mode'] in (2, 3) and camera.get('ready')):
                         self._game_hero_restore = ((self._session, self._demo, player['model_path'])
                                                    if player.get('model_path') else None)
                         break
                     if time.monotonic() >= deadline:
+                        LOG.warning('Follow selection timed out: %s', self._follow_selection_evidence)
                         raise RuntimeError('The game did not confirm the selected Follow hero camera.')
                     time.sleep(.05)
                 if _participant is not None:
                     current_player()
-                self.start_game_follow(settings)
+                self.start_game_follow(settings, _from_selection=_participant is not None)
                 try:
                     current_player()
                     if monitor.sample_target()['handle'] != player['handle']:
@@ -2755,7 +2775,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             LOG.warning("Could not show the replay UI after Follow selection failed: %s", exc)
             self._game_ui_visible = False
 
-    def start_game_follow(self, settings):
+    def start_game_follow(self, settings, *, _from_selection=False):
         """Preview the stock rig after F9 selects a hero; no native pose writer."""
         from .follow_camera import FollowSettings, FollowTransaction
         from .follow_capabilities import FollowCapabilityMonitor
@@ -2771,7 +2791,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 require_capability('follow')
             if self._recorder_active() or bridge is None or not bridge.status().get("paused"):
                 raise RuntimeError("Pause the selected replay and finish recording before Game Follow.")
-            if ((not self._game_ui_visible and not self._follow_active)
+            if ((not self._game_ui_visible and not self._follow_active and not _from_selection)
                     or self._native_active or self._native_manual):
                 raise RuntimeError("Press F9 and select a hero before starting Game Follow.")
             mode = read_cvar_value("citadel_spectator_mode", self._request("citadel_spectator_mode"))
