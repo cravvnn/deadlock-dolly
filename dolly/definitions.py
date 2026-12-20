@@ -157,6 +157,15 @@ class FogVolumeProfile:
 # live_verified stays False until an in-game spawn/update probe passes on build 6913.
 BUNDLED_FOG_VOLUME_PROFILES: tuple[FogVolumeProfile, ...] = (
     FogVolumeProfile(
+        build=6915,
+        client_sha256="aec678c43835313cc048d4079173c580f358b3ec5449745ec44c7a4a8d71c4a3",
+        scenesystem_sha256="b52a47c7a3184b7b614944390631bae4c8cbea468900472d07356cdbd837e769",
+        entity_class="env_volumetric_fog_volume",
+        client_class="C_EnvVolumetricFogVolume",
+        live_verified=False,
+        schema_fields=FOG_VOLUME_SCHEMA_FIELDS,
+    ),
+    FogVolumeProfile(
         build=6913,
         client_sha256="64f021e1dbead528f175ee20504493d6788c31566e536c9e2df93ef4942a940d",
         scenesystem_sha256="b52a47c7a3184b7b614944390631bae4c8cbea468900472d07356cdbd837e769",

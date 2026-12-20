@@ -25,6 +25,70 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 19 build 6915 review
+
+Build 6915 (VersionDate Dec 19 2026 19:37:55, SourceRevision 11359682) changes
+only `client.dll` (`aec678c4...`, `SizeOfImage` `0x447e000`), `engine2.dll`
+(`3047f41b...`, `SizeOfImage` `0x907000`), `server.dll` (`d111f9d4...`,
+`SizeOfImage` `0x49f4000`), and Steam depot manifests
+(`1422451: 5747585942312099412`, `1422452: 6624644101827509527`,
+`1422456: 1585402751034808190`). All other reviewed binaries (`tier0.dll`,
+`scenesystem.dll`, `soundsystem.dll`, `resourcesystem.dll`,
+`rendersystemdx11.dll`, `meshsystem.dll`, `filesystem_stdio.dll`), stock
+`gameinfo.gi` (`sha1 4035ec91...`), `cfg/video_defaults_0..3.txt`, and Stock
+Panorama UI (`pak01_dir.vpk`) are byte-identical to build 6913.
+
+The 6915 client was relocated directly against the retained 6913 image by
+aligned `.pdata` function mapping with masked whole-span verification: camera
+wrapper `0x1a43060`, matrix `0x1a3ca60`, producer `0x5f8190`, globals pointer
+`0x34cace0`, and the unique named `m_pObserverServices` record (`0x3427d00`;
+getters `0x82b450`/`0x82b470`, still `0xe98`) were verified. All client
+camera/preload/follow/attach/minimap contracts (minimap span `0x1ecfd30` with
+2 image-base-relative `.data` table displacements shifted `-0xfe0`, minimap
+initializer `0x1eb9e70` with 36 rebased self-relative switch-table RVAs) and
+Follow anchor spans (`PLAYER_PAWN_VTABLE` `0x27e72c0`) were relocated with
+masked verification, and every FollowTarget predicate was re-proven as its
+named vtable slot. Gameplay-effects filter (`0x33e4380`, `0x8b8e80`,
+`0x8c8225`, `0x5dde30`, `0x64595f`), confetti particle table (create
+`0xc499d0`), and Scene Builder light/shadow normalizers (`0x22FE8F0`,
+`0x65E7C0`, `0x65DFE0`) were relocated and verified.
+
+`engine2.dll` was relocated against the retained 6913 image (same image size
+`0x907000`). Primary vtables (`CEngineClient` `0x4e4820`, `CDemoPlayer`
+`0x4d9ed8`, `CDemoFile` `0x4da030`) kept their 6913 RVAs while
+`CNetworkClientService` moved (`0x521e18 -> 0x521dc8`); all twelve named slot
+accessors were re-proven by slot plus masked whole body, and `EngineLayout`
+retains `{0x5ba440, 0x4d9ed8, 0x4e4820, 0x2d450, 0x73190, 0x34c30, 0x28b30,
+0x34c70, 0x731e0}`. For `engine.replay_stream`,
+`CDiskDemoBuffer`/`CRealMemoryDemoBuffer` relocated to `0x5281f8`/`0x528278`
+(seven slots masked-equal), `read_header_fn` stayed `0x2c950` (whole-function
+1604-byte masked-equal; all 89 `+0x30` proof bytes identical), and
+`CDemoPlayer` slot 24 (`0x2c790`) keeps `+0x1ec/+0x1f0/+0x1f8/+0x1fc`. Both
+`CMovieRecorder` tables moved and swapped order (`0x4f8bf0`/`0x4f8c80`),
+`host_framerate` moved `-0x20` to `0x8b5fa8` (updated in
+`dolly_sound_capture_win.cpp` recorder lookup too), `recorder` (`0x5bb750`) and
+`float_accessor` (`0x3b8f0`) stayed unchanged, and framerate/frame/time getters
+shifted `+0x20` (`0xfdd80`/`0xfdd70`/`0xffb7c`).
+
+The 6915 `server.dll` grew to `0x49f4000`; its unique RTTI
+`CCitadelGameConfiguration` secondary vtable relocated to `0x2be8be0` with
+slots `0x9c3c44`/`0x9c3c50`/`0x9c8580` (`+0xb10`), and all three complete
+`.pdata` method bodies (`0x9c46c0` len 59, `0x9c4740` len 56, `0x9c8580` len
+298) verified masked-equal against 6913. The static-CRT cvar unlocker was
+rebuilt (`1424` pair/table checks, 3 CTest suites, predecessor-mutant
+rejection, PE export/import/Tier0 audit passed) retaining
+`DollySafeGetConVarData` slot-43 bounds checking.
+
+Offline-verified (`tools/generate_compatibility.py --verify-game-dir`,
+`tools/check_game_update.py`, unlocker CTests, native CTests, 212 Python
+contract/tooling/compat tests) and live-verified on build 6915 Stage Midtown
+(`unlocker_ready=True`, `r_citadel_snow=0.0`, native bridge frames advancing
+`3021 -> 3029`, `camera_core`/`camera_effects`/`follow_anchor`/`confetti`
+ready, Native Camera armed and released cleanly, Scene Sandbox
+`world_ready=True` with `last_error=0`, clean quit, exact `gameinfo.gi`
+restoration with zero new leftover overlays) and Fast Replay (`12`-hero
+roster, `Apply follow` + unpause, bottom player picker, and timeline scrub).
+
 ## December 11 build 6913 review
 
 Build 6913 (VersionDate Dec 11 2026 20:14:24, BuildID 27334807) changes only

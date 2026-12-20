@@ -25,7 +25,11 @@ inline constexpr MovieAudioLayout movie_audio_layout(bool season2, bool build686
                                                      bool build6864 = false, bool build6866 = false,
                                                      bool build6905 = false,
                                                      bool build6912 = false,
-                                                     bool build6913 = false) noexcept {
+                                                     bool build6913 = false,
+                                                     bool build6915 = false) noexcept {
+    // Build 6915: CMovieRecorder tables swapped order and relocated (0x4f8bf0/0x4f8c80),
+    // host_framerate shifted -0x20 (0x8b5fa8), recorder and float accessor kept their 6913 RVAs.
+    if (build6915) return {0x4f8bf0, 0x8b5fa8, 0x5bb750, 0x4f8c80, 0x3b8f0};
     // Build 6913: CMovieRecorder tables, host_framerate registration and recorder kept their 6912 RVAs;
     // the ConVar float accessor shifted by -0x10.
     if (build6913) return {0x4f8ca8, 0x8b5fc8, 0x5bb750, 0x4f8c50, 0x3b8f0};
@@ -39,11 +43,13 @@ inline constexpr MovieAudioLayout movie_audio_layout(bool season2, bool build686
     return season2 ? MovieAudioLayout{0x4f6950, 0x8b4f18, 0x5ba740, 0x4f6900, 0x3bb60}
                    : MovieAudioLayout{0x4f6890, 0x8b4dd8, 0x5ba5c0, 0x4f6920, 0x3bb60};
 }
-// The recorder's reviewed framerate accessor (movss xmm0,[rcx+0xf4]; ret) moved in builds 6866, 6905, 6912 and 6913.
+// The recorder's reviewed framerate accessor (movss xmm0,[rcx+0xf4]; ret) moved in builds 6866, 6905, 6912, 6913 and 6915.
 inline constexpr std::uintptr_t movie_framerate_getter_rva(bool build6866 = false,
                                                            bool build6905 = false,
                                                            bool build6912 = false,
-                                                           bool build6913 = false) noexcept {
+                                                           bool build6913 = false,
+                                                           bool build6915 = false) noexcept {
+    if (build6915) return 0xfdd80;
     if (build6913) return 0xfdd60;
     if (build6912) return 0xfdd70;
     if (build6905) return 0xfdfb0;
@@ -55,7 +61,9 @@ struct MovieReaderRvas { std::uintptr_t time, frame; };
 inline constexpr MovieReaderRvas movie_reader_rvas(bool build6866 = false,
                                                    bool build6905 = false,
                                                    bool build6912 = false,
-                                                   bool build6913 = false) noexcept {
+                                                   bool build6913 = false,
+                                                   bool build6915 = false) noexcept {
+    if (build6915) return MovieReaderRvas{0xffb7c, 0xfdd70};
     if (build6913) return MovieReaderRvas{0xffb5c, 0xfdd50};
     if (build6912) return MovieReaderRvas{0xffb6c, 0xfdd60};
     if (build6905) return MovieReaderRvas{0xffdac, 0xfdfa0};
@@ -65,7 +73,7 @@ bool movie_audio_install(void* engine_module, void* sound_module = nullptr,
                          bool exact_pcm_pair = false, bool season2 = false, bool build6861 = false,
                          bool build6864 = false, bool build6866 = false,
                          bool build6905 = false, bool build6912 = false,
-                         bool build6913 = false) noexcept;
+                         bool build6913 = false, bool build6915 = false) noexcept;
 bool movie_audio_available() noexcept;
 // The movie audio-stream clock is output-frame/fps, independent of replay
 // speed. PCM writes are chunked; these sample windows intentionally are not.
