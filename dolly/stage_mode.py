@@ -264,6 +264,7 @@ class StageModeMixin:
                 bridge.configure_editor(enabled=True, stage=True, owner="game_ui")
                 self.probe()
                 self._check_startup_cancelled(cancel_event)
+                self._apply_default_scene_appearance()
                 self._message("Opening the playable stage...", startup_stage="entering_editor")
                 self.toggle_console(False)
                 bridge.configure_editor(enabled=True, stage=True, owner="game_ui")

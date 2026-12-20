@@ -290,6 +290,7 @@ class NativeBridge(MediaTransport):
         self._editor_cinema_sequence = 0
         self._editor_shake_keys_sequence = 0
         self._editor_level_view_sequence = 0
+        self._editor_extra_keys_sequence = 0
         self._editor_debug_view_sequence = 0
         self._editor_scene_keys_sequence = 0
         self._editor_object_sequence = 0
@@ -1105,6 +1106,14 @@ class NativeBridge(MediaTransport):
             self._check_open()
             self._publish_block(wire.LEVEL_VIEW_OFFSET, "_editor_level_view_sequence",
                                 lambda odd: wire.pack_level_view(odd, binding, standard_aspect))
+
+    def configure_extra_keys(self, *, record_binding=None, clear_binding=None):
+        """Optional extra shortcut bindings (Record video, Clear all cameras)."""
+        from . import editor_wire as wire
+        with self._lock:
+            self._check_open()
+            self._publish_block(wire.EXTRA_KEYS_OFFSET, "_editor_extra_keys_sequence",
+                                lambda odd: wire.pack_extra_keys(odd, record_binding, clear_binding))
 
     def configure_scene_keys(self, bindings):
         """Optional Scene Builder viewport keys (Move / Rotate / Scale, X / Y / Z)."""

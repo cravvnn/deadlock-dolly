@@ -1410,6 +1410,23 @@ static_assert(kEditorCinemaOffset >= kEditorSceneKeysOffset + sizeof(EditorScene
               "Cinema config follows the Scene Builder keys");
 static_assert(kEditorCinemaOffset + sizeof(EditorCinemaConfig) <= 2 * 1024 * 1024 + 61440,
               "Cinema config fits the existing mapping");
+// Optional extra shortcut bindings (Record video, Clear all cameras) placed in
+// the unused tail after DLYATMX1 (2 MiB + 61008 + 28 = 61036) and before the
+// scene sandbox page (2 MiB + 61440). Each slot packs vk | (modifiers << 16).
+constexpr std::size_t kEditorExtraKeysOffset = 2 * 1024 * 1024 + 61040;
+constexpr std::uint32_t kEditorExtraKeysAbi = 1;
+struct EditorExtraKeysConfig {
+    char magic[8];
+    std::uint32_t sequence, abi;
+    std::uint32_t record_video;
+    std::uint32_t clear_camera_path;
+    std::uint32_t reserved[2];
+};
+static_assert(sizeof(EditorExtraKeysConfig) == 32, "Extra keys config layout");
+static_assert(kEditorExtraKeysOffset >= 2 * 1024 * 1024 + 61008 + 28,
+              "Extra keys config follows the atmosphere ext block");
+static_assert(kEditorExtraKeysOffset + sizeof(EditorExtraKeysConfig) <= 2 * 1024 * 1024 + 61440,
+              "Extra keys config fits before the scene sandbox page");
 // Object Picker config: its own 4 KiB page appended after the legacy tail
 // (2 MiB + 24576), so every existing offset is unchanged. This block owns the
 // wire layout and validation, exactly like the other editor blocks; the desktop

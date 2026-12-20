@@ -959,6 +959,15 @@ LEVEL_VIEW_ABI = 1
 LEVEL_VIEW_MAGIC = b"DLYLEVL1"
 LEVEL_VIEW = struct.Struct("<8s4Id")
 
+# Optional extra shortcut bindings (Record video, Clear all cameras) placed in
+# the unused tail after DLYATMX1 (2 MiB + 61008 + 28 = 61036) and before the
+# scene sandbox page (2 MiB + 61440). Each slot packs vk | (modifiers << 16).
+EXTRA_KEYS_OFFSET = 2 * 1024 * 1024 + 61040
+EXTRA_KEYS_ABI = 1
+EXTRA_KEYS_MAGIC = b"DLYXKEY1"
+EXTRA_KEYS = struct.Struct("<8s6I")
+assert EXTRA_KEYS_OFFSET + EXTRA_KEYS.size <= 2 * 1024 * 1024 + 61440
+
 # Experimental prop-persistence probe, appended after the object status block in
 # the object page. Offsets must match dolly_editor.hpp exactly.
 OBJECT_CONFIG_BYTES = 32 + 8 + 64 * 40          # EditorObjectConfig
@@ -1081,6 +1090,25 @@ def pack_level_view(sequence, binding=None, standard_aspect=None):
         raise ValueError("Level view framing must be between 0.5 and 4")
     return LEVEL_VIEW.pack(LEVEL_VIEW_MAGIC, _uint(sequence, "sequence"), LEVEL_VIEW_ABI,
                            int(binding is not None), reserved, aspect)
+
+
+def pack_extra_keys(sequence, record_binding=None, clear_binding=None):
+    """Extra camera/export shortcuts (Record video, Clear all cameras)."""
+    from .editor_actions import EditorBinding
+
+    def _pack_slot(binding, label):
+        if binding is None:
+            return 0
+        if not isinstance(binding, EditorBinding):
+            raise ValueError(f"{label} binding must be an EditorBinding or None")
+        return binding.vk | (binding.modifiers << 16)
+
+    return EXTRA_KEYS.pack(
+        EXTRA_KEYS_MAGIC, _uint(sequence, "sequence"), EXTRA_KEYS_ABI,
+        _pack_slot(record_binding, "Record video"),
+        _pack_slot(clear_binding, "Clear all cameras"),
+        0, 0,
+    )
 
 
 def pack_camera_list(sequence, project, revision, first=0, *, can_undo=False, can_redo=False):

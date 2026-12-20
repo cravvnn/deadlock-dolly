@@ -365,6 +365,9 @@ void scene_key_label(SceneKey key, char* out, std::size_t size) {
 void replay_key_label(ReplayKey key, char* out, std::size_t size) {
     binding_key_label(editor_replay_key(key), out, size);
 }
+void action_key_label(EditorAction action, char* out, std::size_t size) {
+    binding_key_label(editor_binding_snapshot(action), out, size);
+}
 void binding_key_label(EditorBinding binding, char* out, std::size_t size) {
     if (!size)
         return;
@@ -380,10 +383,13 @@ void binding_key_label(EditorBinding binding, char* out, std::size_t size) {
     else {
         const char* name = nullptr;
         switch (vk) {
+        case 0x04: name = "MidClick"; break;
         case 0x05: name = "Mouse4"; break;
         case 0x06: name = "Mouse5"; break;
         case 0x20: name = "Space"; break;
         case 0x09: name = "Tab"; break;
+        case 0x0D: name = "Enter"; break;
+        case 0x1B: name = "Esc"; break;
         case 0x08: name = "Bksp"; break;
         case 0x2D: name = "Ins"; break;
         case 0x2E: name = "Del"; break;

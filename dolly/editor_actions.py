@@ -67,8 +67,15 @@ REPLAY_LOOP_DEFAULTS = {
     "clear_loop_region": ("L", False, True, False),     # Alt+L
     "add_demo_marker": ("M", False, False, False),
 }
+# Extra camera/export actions outside the 26-entry ABI table; their chords ride
+# in the DLYXKEY1 block (editor_wire.EXTRA_KEYS_OFFSET).
+CAMERA_EXTRA_ACTIONS = ("record_video", "clear_camera_path")
+CAMERA_EXTRA_DEFAULTS = {
+    "record_video": ("F4", False, False, False),
+    "clear_camera_path": ("Backspace", True, True, False),  # Ctrl+Alt+Backspace
+}
 BINDABLE_EXTRA = (("framing_grid", "object_picker", "level_view") + SCENE_BUILDER_ACTIONS
-                  + REPLAY_LOOP_ACTIONS)
+                  + REPLAY_LOOP_ACTIONS + CAMERA_EXTRA_ACTIONS)
 BINDABLE_ORDER = ACTION_ORDER + BINDABLE_EXTRA
 # The Object Picker is a work-in-progress integration and must not be reachable
 # in a published build. While this is False the action stays in BINDABLE_ORDER
@@ -96,6 +103,9 @@ ACTION_LABELS.update(zip(SCENE_BUILDER_ACTIONS, (
 )))
 ACTION_LABELS.update(zip(REPLAY_LOOP_ACTIONS, (
     "Set loop In", "Set loop Out", "Toggle loop region", "Clear loop region", "Add bookmark",
+)))
+ACTION_LABELS.update(zip(CAMERA_EXTRA_ACTIONS, (
+    "Start / stop recording", "Clear all cameras",
 )))
 MOVEMENT_ACTIONS = frozenset(ACTION_ORDER[12:])
 MODIFIER_KEYS = {"Ctrl": 0x11, "Alt": 0x12, "Shift": 0x10}
@@ -179,6 +189,8 @@ def default_action_bindings(capture_binding: CaptureBinding = DEFAULT_BINDING) -
     for name, (key, ctrl, alt, shift) in SCENE_BUILDER_DEFAULTS.items():
         result[name] = EditorBinding(key, ctrl=ctrl, alt=alt, shift=shift)
     for name, (key, ctrl, alt, shift) in REPLAY_LOOP_DEFAULTS.items():
+        result[name] = EditorBinding(key, ctrl=ctrl, alt=alt, shift=shift)
+    for name, (key, ctrl, alt, shift) in CAMERA_EXTRA_DEFAULTS.items():
         result[name] = EditorBinding(key, ctrl=ctrl, alt=alt, shift=shift)
     return result
 

@@ -1807,8 +1807,9 @@ private:
 // Shared Scene Builder key helpers (implemented in dolly_sandbox_scene_ui.cpp).
 bool scene_chord_pressed(SceneKey key, bool loose);
 void scene_key_label(SceneKey key, char* out, std::size_t size);
-// The same for any binding ("[", "Shift+L") and the B-12 replay loop chords.
+// The same for any binding ("[", "Shift+L"), actions and B-12 replay loop chords.
 void binding_key_label(EditorBinding binding, char* out, std::size_t size);
+void action_key_label(EditorAction action, char* out, std::size_t size);
 bool replay_chord_pressed(ReplayKey key);
 void replay_key_label(ReplayKey key, char* out, std::size_t size);
 } // namespace dolly

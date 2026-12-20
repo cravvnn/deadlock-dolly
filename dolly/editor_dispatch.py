@@ -5176,11 +5176,19 @@ def _dispatch(app, event, bridge, *, publish):
         history = getattr(app, "shot_history", None)
         if history is None or event["pose"][0] != history.revision:
             raise ValueError("The camera list changed. Try again.")
+        cleared = len(app.project.keyframes)
+        if not cleared:
+            app.status_text.set("No cameras to clear.")
+            publish()
+            return True
         candidate = copy.deepcopy(app.project)
         candidate.keyframes = []
         candidate.validate()
         app._commit_project(candidate)
         app._native_camera_page = 0
+        app.status_text.set(
+            f"Cleared {cleared} {'camera' if cleared == 1 else 'cameras'}. Ctrl+Z to undo."
+        )
         publish()
     elif action == "reset_camera_path":
         if app.playing:
@@ -5847,7 +5855,7 @@ def _dispatch(app, event, bridge, *, publish):
                 else:
                     app.controller._request('demo_pause', timeout=2.0, allow_error=True)
                 app.controller._wait_paused_native_view(bridge, int(status.get('frame_count', 0)))
-            return app.controller.start_selected_game_follow(settings, player)
+            return app.controller.start_selected_game_follow(settings, player, _from_panel=True)
         _native_operation(app, 'Starting Game Follow', start_follow, bridge)
     elif action == "stop_game_follow":
         _native_operation(app, 'Restoring Game Follow settings', app.controller.stop_game_follow, bridge)

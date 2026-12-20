@@ -1030,6 +1030,19 @@ EditorBinding editor_binding_snapshot(EditorAction action) noexcept {
         binding.vk = 0x79; // F10
     } else if (action == EditorAction::GameUI) {
         binding.vk = 0x78; // F9
+    } else if (action == EditorAction::SeekBack) {
+        binding.vk = 0xBC; // Comma
+    } else if (action == EditorAction::SeekForward) {
+        binding.vk = 0xBE; // Period
+    } else if (action == EditorAction::PreviousView) {
+        binding.vk = 0x21; // PageUp
+    } else if (action == EditorAction::NextView) {
+        binding.vk = 0x22; // PageDown
+    } else if (action == EditorAction::StartVideo || action == EditorAction::StopVideo) {
+        binding.vk = 0x73; // F4
+    } else if (action == EditorAction::ClearCameraPath) {
+        binding.vk = 0x08; // Backspace
+        binding.modifiers = 3; // Ctrl+Alt
     }
     return binding;
 }

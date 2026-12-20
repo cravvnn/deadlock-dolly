@@ -732,6 +732,15 @@ def configure(app):
             publish_level(binding=level[1] if active else None,
                           standard_aspect=level[2] if active else None)
             app._native_level_bridge, app._native_level_cache = bridge, level
+    publish_extra_keys = getattr(bridge, "configure_extra_keys", None)
+    if callable(publish_extra_keys):
+        extra = (active, settings.action_bindings.get("record_video"),
+                 settings.action_bindings.get("clear_camera_path"))
+        if (getattr(app, "_native_extra_keys_bridge", None) is not bridge
+                or getattr(app, "_native_extra_keys_cache", None) != extra):
+            publish_extra_keys(record_binding=extra[1] if active else None,
+                               clear_binding=extra[2] if active else None)
+            app._native_extra_keys_bridge, app._native_extra_keys_cache = bridge, extra
     publish_scene_keys = getattr(bridge, "configure_scene_keys", None)
     if callable(publish_scene_keys):
         from .editor_actions import SCENE_BUILDER_ACTIONS

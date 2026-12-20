@@ -4326,8 +4326,8 @@ class DollyApp:
     def _build_keybinds(self):
         from .ui.controls_page import ControlsActions, ControlsPage
         groups = {
-            "Camera": ("capture", "replace", "play_path", "stop", "previous_view", "next_view",
-                       "flight", "level_view"),
+            "Camera": ("capture", "replace", "play_path", "record_video", "clear_camera_path",
+                       "stop", "previous_view", "next_view", "flight", "level_view"),
             # B-12 adds the loop region and bookmark shortcuts to the Replay group.
             "Replay": ("play_pause", "seek_back", "seek_forward") + REPLAY_LOOP_ACTIONS,
             "Interface": ("panel", "game_ui", "framing_grid", "object_picker", "reshade"),

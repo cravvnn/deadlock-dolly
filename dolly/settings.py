@@ -18,7 +18,7 @@ import tempfile
 
 from .bindings import CaptureBinding, DEFAULT_BINDING
 from .editor_actions import (
-    ACTION_LABELS, EditorBinding, bindings_from_dict, bindings_to_dict,
+    ACTION_LABELS, CAMERA_EXTRA_ACTIONS, EditorBinding, bindings_from_dict, bindings_to_dict,
     REPLAY_LOOP_ACTIONS, SCENE_BUILDER_ACTIONS, SCENE_STUDIO_ACTIONS, SCENE_TRANSFORM_ACTIONS,
     default_action_bindings, validate_action_bindings,
 )
@@ -619,9 +619,10 @@ def _decode_settings(data: bytes) -> AppSettings:
                     default_b = defaults[name]
                     if default_b is not None and (default_b.vk, default_b.modifiers) in saved_chords:
                         patched[name] = None
-            # The B-12 replay loop shortcuts: a saved chord that already uses one
-            # of their defaults keeps its action; the new shortcut loads unbound.
-            for name in REPLAY_LOOP_ACTIONS:
+            # Newly added replay loop and camera/export shortcuts: a saved chord
+            # that already uses one of their defaults keeps its action; the new
+            # shortcut loads unbound with a migration notice.
+            for name in REPLAY_LOOP_ACTIONS + CAMERA_EXTRA_ACTIONS:
                 if name not in patched:
                     default_b = defaults[name]
                     chord = (default_b.vk, default_b.modifiers)

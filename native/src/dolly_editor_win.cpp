@@ -60,6 +60,7 @@ std::shared_ptr<const EditorCitadelDofConfig> gCitadelDofConfig;
 std::shared_ptr<const EditorFollowConfig> gFollowConfig;
 std::shared_ptr<const EditorFramingGridConfig> gFramingGridConfig;
 std::shared_ptr<const EditorLevelViewConfig> gLevelViewConfig;
+std::shared_ptr<const EditorExtraKeysConfig> gExtraKeysConfig;
 std::shared_ptr<const EditorCinemaConfig> gCinemaConfig;
 std::shared_ptr<const cinema::ShakeKeysWire> gShakeKeysConfig;
 // One-shot live reset armed by the level-view key; consumed on the next
@@ -444,6 +445,20 @@ bool reserved_input_configured(unsigned vk) noexcept {
         if (b.vk && b.vk == vk && b.modifiers == modifiers())
             return true;
     }
+    if (auto extra = std::atomic_load(&gExtraKeysConfig)) {
+        const auto rec = packed_binding(extra->record_video);
+        const bool rec_owner =
+            owner != EditorOwner::Console && owner != EditorOwner::ReShade &&
+            !reshade_overlay_open() &&
+            (owner != EditorOwner::Panel || !gTextInput.load() || function_key(vk));
+        if (rec_owner && rec.vk && rec.vk == vk && rec.modifiers == modifiers())
+            return true;
+        if ((owner == EditorOwner::Panel || owner == EditorOwner::Flight) && !gTextInput.load()) {
+            const auto clr = packed_binding(extra->clear_camera_path);
+            if (clr.vk && clr.vk == vk && clr.modifiers == modifiers())
+                return true;
+        }
+    }
     for (unsigned i : {9u, 10u, 11u}) {
         if (i == 11u && !gGameMenu.load() && owner != EditorOwner::GameUI &&
             owner != EditorOwner::Disabled && owner != EditorOwner::Console)
@@ -766,6 +781,36 @@ void dispatch_key_press(unsigned vk) noexcept {
         if (level_binding.vk && binding_down(level_binding) && !gTextInput.load() &&
             !sandbox_busy && (owner == EditorOwner::Panel || owner == EditorOwner::Flight)) {
             editor_request_level_view();
+            return;
+        }
+    }
+    if (auto extra = std::atomic_load(&gExtraKeysConfig)) {
+        const auto rec_binding = packed_binding(extra->record_video);
+        const bool rec_text_ok =
+            owner != EditorOwner::Panel || (!gTextInput.load() && !sandbox_busy) ||
+            function_key(vk);
+        if (rec_binding.vk && binding_down(rec_binding) && owner != EditorOwner::Console &&
+            owner != EditorOwner::ReShade && !reshade_overlay_open() && rec_text_ok) {
+            const auto rec_state = editor_recording_status().state;
+            if (editor_recording_locks_cameras(rec_state)) {
+                editor_enqueue(EditorAction::StopVideo);
+                return;
+            }
+            if (owner == EditorOwner::Panel || owner == EditorOwner::Flight ||
+                owner == EditorOwner::GameUI) {
+                editor_enqueue(EditorAction::StartVideo);
+                return;
+            }
+        }
+        const auto clear_binding = packed_binding(extra->clear_camera_path);
+        if (clear_binding.vk && binding_down(clear_binding) && !gTextInput.load() &&
+            !sandbox_busy && (owner == EditorOwner::Panel || owner == EditorOwner::Flight)) {
+            EditorCameraList list{};
+            if (editor_camera_list(list)) {
+                CameraPose request{};
+                request[0] = double(list.revision);
+                editor_enqueue(EditorAction::ClearCameraPath, 0.0, &request);
+            }
             return;
         }
     }
@@ -1268,6 +1313,18 @@ EditorBinding editor_binding_snapshot(EditorAction action) noexcept {
     } else if (action == EditorAction::LevelView) {
         if (auto level = std::atomic_load(&gLevelViewConfig)) {
             result = packed_binding(level->reserved);
+        }
+    } else if (action == EditorAction::StartVideo || action == EditorAction::StopVideo) {
+        if (auto extra = std::atomic_load(&gExtraKeysConfig)) {
+            result = packed_binding(extra->record_video);
+        } else {
+            result = EditorBinding{VK_F4, 0};
+        }
+    } else if (action == EditorAction::ClearCameraPath) {
+        if (auto extra = std::atomic_load(&gExtraKeysConfig)) {
+            result = packed_binding(extra->clear_camera_path);
+        } else {
+            result = EditorBinding{VK_BACK, 3};
         }
     }
     return result;
@@ -1995,7 +2052,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::ClearCameraPath) {
         EditorCameraList list{};
         if (!state.ready || !state.paused || state.busy || state.playing || state.attach_preview ||
-            state.owner != EditorOwner::Panel || !pose_override || value != 0 ||
+            (state.owner != EditorOwner::Panel && state.owner != EditorOwner::Flight) ||
+            !pose_override || value != 0 ||
             !editor_camera_list(list) || list.total != state.camera_count || (*pose_override)[0] != list.revision)
             return false;
         for (double component : *pose_override) if (!std::isfinite(component)) return false;
@@ -3447,6 +3505,16 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                                      (level.standard_aspect >= .5 &&
                                       level.standard_aspect <= 4.0));
                          });
+        accept_seqlocked(memory + kEditorExtraKeysOffset, gExtraKeysConfig,
+                         [](const EditorExtraKeysConfig& extra) {
+                             const auto rec = packed_binding(extra.record_video);
+                             const auto clr = packed_binding(extra.clear_camera_path);
+                             return std::memcmp(extra.magic, "DLYXKEY1", 8) == 0 &&
+                                    extra.abi == kEditorExtraKeysAbi &&
+                                    rec.vk <= 0xff && rec.modifiers <= 7 &&
+                                    clr.vk <= 0xff && clr.modifiers <= 7 &&
+                                    extra.reserved[0] == 0 && extra.reserved[1] == 0;
+                         });
         EditorObjectConfig objects{};
         if (accept_seqlocked(memory + kEditorObjectOffset, gObjectConfig,
                              [](const EditorObjectConfig& value) {
@@ -4168,6 +4236,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         std::atomic_store(&gFollowConfig, std::shared_ptr<const EditorFollowConfig>{});
         std::atomic_store(&gFramingGridConfig, std::shared_ptr<const EditorFramingGridConfig>{});
         std::atomic_store(&gLevelViewConfig, std::shared_ptr<const EditorLevelViewConfig>{});
+        std::atomic_store(&gExtraKeysConfig, std::shared_ptr<const EditorExtraKeysConfig>{});
         std::atomic_store(&gCinemaConfig, std::shared_ptr<const EditorCinemaConfig>{});
         std::atomic_store(&gShakeKeysConfig, std::shared_ptr<const cinema::ShakeKeysWire>{});
         gLevelViewRequest.store(false, std::memory_order_release);

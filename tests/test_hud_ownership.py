@@ -347,6 +347,60 @@ class FollowHud(unittest.TestCase):
         self.assertEqual(console.values["citadel_hud_visible"], 0)
         c.toggle_game_ui.assert_not_called()
 
+    def test_follow_drawer_apply_keeps_panel_and_never_flashes_game_ui(self):
+        from dolly.follow_camera import BOUNDS, ENABLED, FOLLOW_AIM, PREFIX
+        c, console = controller()
+        console.values.update({PREFIX + name: float((low + high) / 2) for name, (low, high) in BOUNDS.items()})
+        console.values.update({ENABLED: 0.0, FOLLOW_AIM: 0.0, "citadel_spectator_mode": 0.0,
+                               PREFIX + "fov": 90.0, PREFIX + "ads_fov": 45.0,
+                               "citadel_hud_visible": 0.0, "citadel_hide_replay_hud": 1.0,
+                               "hud_free_cursor": 0.0})
+        for name in ("_require_quiet_session", "_require_demo", "_require_native_demo", "_seek_tick"):
+            setattr(c, name, Mock())
+        c._recorder_active = lambda: False
+        c._demo = "x.dem"
+        c._game_ui_visible = False
+        player = {"handle": (1 << 15) | 5, "entity_index": 5, "model": 7, "model_path": "heroes/x.vmdl"}
+        owners = []
+        bridge = Mock()
+        bridge.status.return_value = {"paused": True, "tick": 500}
+        bridge.editor_roster.return_value = {"players": [dict(player)]}
+        bridge.configure_editor.side_effect = lambda **kw: owners.append(kw.get("owner"))
+        c._native_bridge = lambda: bridge
+        c.toggle_game_ui = Mock(side_effect=AssertionError("Apply follow from panel must not open game_ui"))
+
+        class CapMonitor:
+            def __init__(self, *args):
+                pass
+            def sample(self):
+                return {name: {"value": value} for name, value in console.values.items()}
+            def close(self):
+                pass
+
+        class TargetMonitor:
+            def __init__(self, *args):
+                pass
+            def sample(self):
+                pass
+            def sample_selection_context(self):
+                pass
+            def sample_target(self, require_chase=True):
+                return {"handle": player["handle"], "mode": 2}
+            def close(self):
+                pass
+
+        with patch.object(dolly.follow_target, "FollowTargetMonitor", TargetMonitor), \
+                patch.object(dolly.follow_capabilities, "FollowCapabilityMonitor", CapMonitor), \
+                patch.object(dolly.replay_camera.ReplayCameraMonitor, "sample",
+                             staticmethod(lambda monitor: {"coherent": True, "ready": True})):
+            c.start_selected_game_follow(FollowSettings(), player, _from_panel=True)
+        self.assertTrue(c._follow_active)
+        self.assertFalse(c._game_ui_visible)
+        self.assertNotIn("game_ui", owners)
+        self.assertTrue(all(o == "panel" for o in owners))
+        self.assertFalse(any("citadel_hud_visible 1" in ev for ev in console.events))
+        c.toggle_game_ui.assert_not_called()
+
     def test_pawn_identity_rule(self):
         valid = dolly.follow_target.valid_pawn_identity
         self.assertTrue(valid((1 << 15) | 5, 5))

@@ -213,6 +213,8 @@ class BlockPublishTests(unittest.TestCase):
              lambda odd: editor_wire.pack_level_view(odd)),
             ("scene_keys", lambda b: b.configure_scene_keys(scene_keys), editor_wire.SCENE_KEYS_OFFSET,
              lambda odd: editor_wire.pack_scene_keys(odd, scene_keys)),
+            ("extra_keys", lambda b: b.configure_extra_keys(), editor_wire.EXTRA_KEYS_OFFSET,
+             lambda odd: editor_wire.pack_extra_keys(odd)),
             ("object_picker", lambda b: b.configure_object_picker([], active=True), object_wire.OBJECT_CONFIG_OFFSET,
              lambda odd: object_wire.pack_config(odd, [], active=True, distance=object_wire.DISTANCE_DEFAULT)),
             ("scene_sandbox", lambda b: b.configure_scene_sandbox([], active=True),

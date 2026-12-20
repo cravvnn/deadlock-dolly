@@ -138,3 +138,28 @@ class SceneAppearance(unittest.TestCase):
         self.assertEqual(self.console.values["sc_fade_distance_scale_override"], -1.0)
         self.assertEqual(self.console.values["r_size_cull_threshold"], 0.8)
         self.assertEqual(self.console.values["r_size_cull_threshold_fade"], 0.2)
+
+    def test_default_scene_appearance_enables_glow_healthbars_and_opacity_and_restores_cleanly(self):
+        self.console.values.update({
+            "citadel_boss_glow_disabled": 0,
+            "citadel_player_glow_disabled": 0,
+            "citadel_trooper_glow_disabled": 0,
+            "citadel_trooper_friendly_glow_disabled": 0,
+            "r_citadel_glow_health_bars": 1,
+            **dict.fromkeys(HEALTHBAR_SCALE_CVARS, 1.0),
+        })
+        self.c._apply_default_scene_appearance()
+        self.assertEqual(self.c.status()["scene_appearance_flags"], 7)
+        self.assertTrue(self.c._glow_disabled)
+        self.assertTrue(self.c._healthbars_hidden)
+        self.assertEqual(self.c._near_opacity_restore, self.opacity)
+        # Idempotent if called again.
+        self.c._apply_default_scene_appearance()
+        self.assertEqual(self.c.status()["scene_appearance_flags"], 7)
+        # Unchecking each toggle restores exact original values.
+        self.c.toggle_citadel_glow()
+        self.c.toggle_healthbars()
+        self.c.near_player_opacity_fix()
+        self.assertEqual(self.c.status()["scene_appearance_flags"], 0)
+        self.assertEqual({n: self.console.values[n] for n in self.opacity}, self.opacity)
+        self.assertTrue(all(self.console.values[n] == 1.0 for n in HEALTHBAR_SCALE_CVARS))

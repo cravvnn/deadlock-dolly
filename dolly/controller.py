@@ -1870,6 +1870,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._check_startup_cancelled(cancel_event)
         if self._classic_map_no_snow:
             self._apply_seasonal_snow_disabled(best_effort=True)
+        self._apply_default_scene_appearance()
         self._message("Opening the paused camera editor…", startup_stage="entering_editor")
         # -console preserves access but can leave the console
         # visible at startup. Close it explicitly before enabling
@@ -2536,7 +2537,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._participant_follow = None
             raise
 
-    def start_selected_game_follow(self, settings, player, *, _participant=None):
+    def start_selected_game_follow(self, settings, player, *, _participant=None, _from_panel=False):
         """Select a fresh roster pawn through the stock command, then verify it."""
         from .preload import PreloadError
         from .follow_target import FollowTargetMonitor, valid_pawn_identity
@@ -2595,22 +2596,26 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 current_player()
                 monitor.sample()
                 monitor.sample_selection_context()
-                if _participant is not None:
-                    self._check_participant_follow(_participant)
-                    # Bottom-rail player selection and post-seek Follow resume stay
-                    # inside Dolly's panel owner: never hand input to game_ui or
-                    # flash the match HUD while switching targets.
+                if _participant is not None or _from_panel:
+                    if _participant is not None:
+                        self._check_participant_follow(_participant)
+                    # Bottom-rail player selection, Follow-drawer Apply follow, and
+                    # post-seek Follow resume stay inside Dolly's panel owner: never
+                    # hand input to game_ui or flash the match HUD while switching.
                     self._remember_game_ui_settings()
                     if self._console_open:
                         self.toggle_console(enabled=False)
-                    self._halt(native_action="release", _preserve_participant=True)
+                    self._halt(native_action="release", _preserve_participant=_participant is not None)
                     self._invalidate_paused_camera()
                     restoration_error = self._restore_playback_settings()
                     if restoration_error:
                         raise RuntimeError(restoration_error)
                     self._restore_spectator_view()
                     self._stop_event.clear()  # The owned handoff stopped its old writer.
-                    self._check_participant_follow(_participant)
+                    if _participant is not None:
+                        self._check_participant_follow(_participant)
+                    else:
+                        self._check_paused_cancelled()
                     self._game_ui_visible = False
                     configure = getattr(bridge, "configure_editor", None)
                     if callable(configure):
@@ -2745,7 +2750,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     time.sleep(.05)
                 if _participant is not None:
                     current_player()
-                self.start_game_follow(settings, _from_selection=_participant is not None)
+                self.start_game_follow(settings, _from_selection=(_participant is not None or _from_panel))
                 try:
                     current_player()
                     if monitor.sample_target()['handle'] != player['handle']:
@@ -4777,6 +4782,24 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _restore_ae_lock(self):
         self._restore_cvar_journal(
             self._ae_lock_restore, "Auto-exposure restoration remains pending; retry the toggle.")
+
+    def _apply_default_scene_appearance(self):
+        """Enable the default Scene appearance polish on fresh session entry.
+
+        Best-effort so an unreviewed build missing one optional ConVar never
+        aborts startup; each helper snapshots and verifies its exact originals
+        so unchecking a box or disconnecting still restores them cleanly.
+        """
+        for active, toggle in (
+            (lambda: self._glow_disabled, self.toggle_citadel_glow),
+            (lambda: self._healthbars_hidden, self.toggle_healthbars),
+            (lambda: bool(self._near_opacity_restore), self.near_player_opacity_fix),
+        ):
+            if not active():
+                try:
+                    toggle()
+                except Exception:  # noqa: BLE001 - startup defaults never fail launch
+                    LOG.info("Default scene appearance toggle %s skipped", toggle.__name__, exc_info=True)
 
     def _reassert_session_look_cvars(self, *, include_heavy=False, best_effort=True):
         """Re-apply active session look and visual ConVars after a playdemo or map reload."""

@@ -100,7 +100,8 @@ bool anim_camera_flip_key_claimed() noexcept {
         if (plain_c(editor_binding_snapshot(EditorAction(index))))
             return true;
     for (EditorAction extra : {EditorAction::FramingGrid, EditorAction::ObjectPickerOpen,
-                               EditorAction::LevelView, EditorAction::ReShade})
+                               EditorAction::LevelView, EditorAction::ReShade,
+                               EditorAction::StartVideo, EditorAction::ClearCameraPath})
         if (plain_c(editor_binding_snapshot(extra)))
             return true;
     return editor_scene_key_matches(kKeyC, 0);

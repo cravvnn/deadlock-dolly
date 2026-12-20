@@ -9677,7 +9677,18 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                   k::Btn::Secondary, aim_held) &&
                         !measuring)
                         sandbox.drop_to_surface_req = true;
-                    k::ItemTooltip("Land on the floor or surface right below it (End or Shift+D).");
+                    {
+                        char drop_key[32]{}, drop_tip[128]{};
+                        scene_key_label(SceneKey::Drop, drop_key, sizeof(drop_key));
+                        if (drop_key[0])
+                            std::snprintf(drop_tip, sizeof(drop_tip),
+                                          "Land on the floor or surface right below it (End or %s).",
+                                          drop_key);
+                        else
+                            std::snprintf(drop_tip, sizeof(drop_tip),
+                                          "Land on the floor or surface right below it (End).");
+                        k::ItemTooltip(drop_tip);
+                    }
                 }
                 k::EndRow();
                 if (item->is_light) {
@@ -12188,9 +12199,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::ItemTooltip("Records the camera path you built (or the bone camera).");
                 if (k::Tab(pov_id, pov) && !pov)
                     d.send(EditorAction::SetVideoSource, 1);
-                k::ItemTooltip("Player POV (F9 / normal replay): records Deadlock's live F9 / "
-                               "hero view for Replay duration, with no camera path. Pick a hero "
-                               "with F9, then press Record POV.");
+                {
+                    char gui_key[32]{}, pov_tip[224]{};
+                    action_key_label(EditorAction::GameUI, gui_key, sizeof(gui_key));
+                    const char* gk = gui_key[0] ? gui_key : "Game UI";
+                    std::snprintf(pov_tip, sizeof(pov_tip),
+                                  "Player POV (%s / normal replay): records Deadlock's live %s / "
+                                  "hero view for Replay duration, with no camera path. Pick a hero "
+                                  "with Follow or %s, then press Record POV.",
+                                  gk, gk, gk);
+                    k::ItemTooltip(pov_tip);
+                }
                 k::EndRow();
             };
             // B-12 "Use In/Out range": the replay's loop region as the export
@@ -12323,6 +12342,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 button(record_label,
                        recording ? EditorAction::StopVideo : EditorAction::StartVideo, 0, 0,
                        finishing, k::Btn::Primary);
+                char rec_key[32]{}, rec_tip[112]{};
+                action_key_label(EditorAction::StartVideo, rec_key, sizeof(rec_key));
+                if (rec_key[0])
+                    std::snprintf(rec_tip, sizeof(rec_tip), "%s \xC2\xB7 %s",
+                                  recording ? "Finish recording" : "Start recording", rec_key);
+                else
+                    std::snprintf(rec_tip, sizeof(rec_tip), "%s",
+                                  recording ? "Finish recording" : "Start recording");
+                k::ItemTooltip(rec_tip);
             };
             auto fps_speed_row = [&] {
                 const char* fps[]{"30", "60", "120", "300", "600"};
@@ -12922,6 +12950,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                               !can || !list.total)) {
                 d.clear = true;
                 d.confirm_revision = list.revision;
+            }
+            {
+                char clr_key[32]{}, clr_tip[112]{};
+                action_key_label(EditorAction::ClearCameraPath, clr_key, sizeof(clr_key));
+                if (clr_key[0])
+                    std::snprintf(clr_tip, sizeof(clr_tip), "Clear all cameras \xC2\xB7 %s", clr_key);
+                else
+                    std::snprintf(clr_tip, sizeof(clr_tip), "Clear all cameras");
+                k::ItemTooltip(clr_tip);
             }
             // Compact 16px Undo / Redo buttons (campaths.js:156-159; Undo points left, Redo right).
             const float scale = k::Scale();

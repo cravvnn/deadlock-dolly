@@ -1347,8 +1347,18 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         k::ShowTooltip(tip_txt);
                     return clk && can_edit;
                 };
+                auto tip_with_key = [](char* buf, std::size_t n, const char* base,
+                                       const char* key) -> const char* {
+                    if (key && key[0])
+                        std::snprintf(buf, n, "%s \xC2\xB7 %s", base, key);
+                    else
+                        std::snprintf(buf, n, "%s", base);
+                    return buf;
+                };
+                char key_buf[32]{}, tip_buf[128]{};
+                replay_key_label(ReplayKey::AddMarker, key_buf, sizeof(key_buf));
                 if (seg_btn("##kara-add-mark", "Add mark", tx + 3.f, 84.f, false,
-                            "Add a mark here \xC2\xB7 M")) {
+                            tip_with_key(tip_buf, sizeof(tip_buf), "Add a mark here", key_buf))) {
                     CameraPose pose{};
                     d.send(EditorAction::SetDemoMarker, double(cursor_tick), &pose);
                 }
@@ -1359,7 +1369,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                                         screen(tx + 87.f, kTopY + 31.f).y);
                     ++loop_items_;
                 }
-                if (seg_btn("##kara-set-in", "In", tx + 89.f, 34.f, has_in, "Set In \xC2\xB7 ["))
+                replay_key_label(ReplayKey::LoopIn, key_buf, sizeof(key_buf));
+                if (seg_btn("##kara-set-in", "In", tx + 89.f, 34.f, has_in,
+                            tip_with_key(tip_buf, sizeof(tip_buf), "Set In", key_buf)))
                     d.send(EditorAction::SetLoopIn, double(cursor_tick));
                 if (ws_available) {
                     loop_rects_[kLoopInPill] = ImVec4(screen(tx + 89.f, kTopY + 3.f).x,
@@ -1368,7 +1380,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                                       screen(tx + 123.f, kTopY + 31.f).y);
                     ++loop_items_;
                 }
-                if (seg_btn("##kara-set-out", "Out", tx + 125.f, 40.f, has_out, "Set Out \xC2\xB7 ]"))
+                replay_key_label(ReplayKey::LoopOut, key_buf, sizeof(key_buf));
+                if (seg_btn("##kara-set-out", "Out", tx + 125.f, 40.f, has_out,
+                            tip_with_key(tip_buf, sizeof(tip_buf), "Set Out", key_buf)))
                     d.send(EditorAction::SetLoopOut, double(cursor_tick));
                 if (ws_available) {
                     loop_rects_[kLoopOutPill] = ImVec4(screen(tx + 125.f, kTopY + 3.f).x,
@@ -1417,13 +1431,25 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 dl->AddRect(t0, t1, t::U32(t::border_chip), 6.f * s, 0, s);
                 static const char* const kTrIds[6]{
                     "##tr-prev", "##tr-back", "##tr-play", "##tr-fwd", "##tr-next", "##tr-loop"};
-                static const char* const kTrTips[6]{
-                    "Previous mark / kill / fight (right-click for Jump menu)",
-                    "Back 5 ticks \xC2\xB7 Comma",
-                    "Play or pause \xC2\xB7 P",
-                    "Forward 5 ticks \xC2\xB7 Period",
-                    "Next mark / kill / fight (right-click for Jump menu)",
-                    "Loop In to Out \xC2\xB7 Shift+L"};
+                auto transport_tip = [](int bi, char* buf, std::size_t n) -> const char* {
+                    char key[32]{};
+                    auto fmt = [&](const char* base) -> const char* {
+                        if (key[0])
+                            std::snprintf(buf, n, "%s \xC2\xB7 %s", base, key);
+                        else
+                            std::snprintf(buf, n, "%s", base);
+                        return buf;
+                    };
+                    switch (bi) {
+                    case 0: return "Previous mark / kill / fight (right-click for Jump menu)";
+                    case 1: action_key_label(EditorAction::SeekBack, key, sizeof(key)); return fmt("Back 5 ticks");
+                    case 2: action_key_label(EditorAction::PlayPause, key, sizeof(key)); return fmt("Play or pause");
+                    case 3: action_key_label(EditorAction::SeekForward, key, sizeof(key)); return fmt("Forward 5 ticks");
+                    case 4: return "Next mark / kill / fight (right-click for Jump menu)";
+                    case 5: replay_key_label(ReplayKey::LoopToggle, key, sizeof(key)); return fmt("Loop In to Out");
+                    default: return "";
+                    }
+                };
                 for (int bi = 0; bi < 6; ++bi) {
                     const float bx = tx + 3.f + float(bi) * 30.f;
                     const ImVec2 b0 = screen(bx, kTopY + 3.f);
@@ -1464,7 +1490,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         }
                     }
                     if (hov) {
-                        k::ShowTooltip(kTrTips[bi]);
+                        char tr_tip[128]{};
+                        k::ShowTooltip(transport_tip(bi, tr_tip, sizeof(tr_tip)));
                         if ((bi == 0 || bi == 4) && ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
                             !d.rmb_hold_suppress_menu)
                             ImGui::OpenPopup("##kara-jump-menu");
@@ -2034,11 +2061,14 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     pose[1] = std::min(double(max_tick), std::max(t0 + 16.0, t1));
                     d.send(EditorAction::SetLoopRange, 0.0, &pose);
                 }
-                if (ImGui::MenuItem("Loop In to Out", "Shift+L", loop_on,
-                                    loop_complete && ws_editable))
+                char loop_toggle_key[32]{}, loop_clear_key[32]{};
+                replay_key_label(ReplayKey::LoopToggle, loop_toggle_key, sizeof(loop_toggle_key));
+                replay_key_label(ReplayKey::LoopClear, loop_clear_key, sizeof(loop_clear_key));
+                if (ImGui::MenuItem("Loop In to Out", loop_toggle_key[0] ? loop_toggle_key : nullptr,
+                                    loop_on, loop_complete && ws_editable))
                     d.send(EditorAction::ToggleLoopRegion, 2.0);
-                if (ImGui::MenuItem("Clear In and Out", "Alt+L", false,
-                                    (has_in || has_out) && ws_editable))
+                if (ImGui::MenuItem("Clear In and Out", loop_clear_key[0] ? loop_clear_key : nullptr,
+                                    false, (has_in || has_out) && ws_editable))
                     d.send(EditorAction::ClearLoopRegion, 0.0);
                 rail_kit::EndPopupMenu();
             }
@@ -3078,9 +3108,17 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                                          t::U32(cdis ? t::text_dim
                                                 : ahov ? t::text_primary
                                                        : t::text_muted));
-                    if (ahov)
-                        k::ShowTooltip(dir < 0 ? "Previous camera \xC2\xB7 Page Up"
-                                               : "Next camera \xC2\xB7 Page Down");
+                    if (ahov) {
+                        char cam_key[32]{}, cam_tip[96]{};
+                        action_key_label(dir < 0 ? EditorAction::PreviousView : EditorAction::NextView,
+                                         cam_key, sizeof(cam_key));
+                        const char* base = dir < 0 ? "Previous camera" : "Next camera";
+                        if (cam_key[0])
+                            std::snprintf(cam_tip, sizeof(cam_tip), "%s \xC2\xB7 %s", base, cam_key);
+                        else
+                            std::snprintf(cam_tip, sizeof(cam_tip), "%s", base);
+                        k::ShowTooltip(cam_tip);
+                    }
                     if (aclk && !cdis)
                         d.send(dir < 0 ? EditorAction::PreviousView : EditorAction::NextView);
                 }
@@ -3152,6 +3190,16 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                             cinematic_preparing_ = true;
                         }
                     }
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    char cine_key[32]{}, cine_tip[96]{};
+                    action_key_label(can_stop_play ? EditorAction::Stop : EditorAction::PlayPath,
+                                     cine_key, sizeof(cine_key));
+                    if (cine_key[0])
+                        std::snprintf(cine_tip, sizeof(cine_tip), "%s \xC2\xB7 %s", cine_lbl, cine_key);
+                    else
+                        std::snprintf(cine_tip, sizeof(cine_tip), "%s", cine_lbl);
+                    k::ShowTooltip(cine_tip);
                 }
                 record_part(kPartCine, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
                 rx -= 15.f;
@@ -3448,8 +3496,14 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 tx += w + 4.f;
                 return clicked;
             };
+        char search_key[32]{}, search_tip[96]{};
+        scene_key_label(SceneKey::Search, search_key, sizeof(search_key));
+        if (search_key[0])
+            std::snprintf(search_tip, sizeof(search_tip), "Quick search across Dolly (%s).", search_key);
+        else
+            std::snprintf(search_tip, sizeof(search_tip), "Quick search across Dolly.");
         if (show_search && draw_tab_tool("##tab-search", "Search", w_search, studio_palette_open_,
-                                         kPartSearch, 0, "Quick search across Dolly (K).")) {
+                                         kPartSearch, 0, search_tip)) {
             studio_palette_open_ = !studio_palette_open_;
             if (studio_palette_open_) {
                 studio_palette_focus_ = true;
@@ -4100,60 +4154,100 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             int pic;
             int part;
         };
-        static const KeyRow kRep0[]{{"Play / pause", "P", true, 0, kPartSpeed},
-                                    {"Step ticks", ", / .", true, 1, kPartReadout},
-                                    {"Previous / next camera", "PgUp / PgDn", true, 2, kPartCams},
-                                    {"Jump stops menu", "Right-click |< >|", false, 3, kPartReadout},
-                                    {"Scrub playhead", "Drag ruler", false, 4, kPartReadout},
-                                    {"Go to a camera", "Click chip", false, 5, kPartCams}};
+        auto fmt_single = [](char* dst, std::size_t n, const char* k) -> const char* {
+            std::snprintf(dst, n, "%s", (k && k[0]) ? k : "Unbound");
+            return dst;
+        };
+        auto fmt_pair = [](char* dst, std::size_t n, const char* a, const char* b) -> const char* {
+            std::snprintf(dst, n, "%s / %s", (a && a[0]) ? a : "Unbound",
+                          (b && b[0]) ? b : "Unbound");
+            return dst;
+        };
+        char kb_play[32]{}, kb_sb[32]{}, kb_sf[32]{}, kb_pv[32]{}, kb_nv[32]{};
+        char kb_in[32]{}, kb_out[32]{}, kb_mark[32]{}, kb_loop[32]{}, kb_lclr[32]{};
+        char kb_search[32]{}, kb_mv[32]{}, kb_rot[32]{}, kb_scl[32]{}, kb_whisp[32]{};
+        action_key_label(EditorAction::PlayPause, kb_play, sizeof(kb_play));
+        action_key_label(EditorAction::SeekBack, kb_sb, sizeof(kb_sb));
+        action_key_label(EditorAction::SeekForward, kb_sf, sizeof(kb_sf));
+        action_key_label(EditorAction::PreviousView, kb_pv, sizeof(kb_pv));
+        action_key_label(EditorAction::NextView, kb_nv, sizeof(kb_nv));
+        replay_key_label(ReplayKey::LoopIn, kb_in, sizeof(kb_in));
+        replay_key_label(ReplayKey::LoopOut, kb_out, sizeof(kb_out));
+        replay_key_label(ReplayKey::AddMarker, kb_mark, sizeof(kb_mark));
+        replay_key_label(ReplayKey::LoopToggle, kb_loop, sizeof(kb_loop));
+        replay_key_label(ReplayKey::LoopClear, kb_lclr, sizeof(kb_lclr));
+        scene_key_label(SceneKey::Search, kb_search, sizeof(kb_search));
+        scene_key_label(SceneKey::Move, kb_mv, sizeof(kb_mv));
+        scene_key_label(SceneKey::Rotate, kb_rot, sizeof(kb_rot));
+        scene_key_label(SceneKey::Scale, kb_scl, sizeof(kb_scl));
+        scene_key_label(SceneKey::Whisper, kb_whisp, sizeof(kb_whisp));
+        char row_play[32]{}, row_step[64]{}, row_cams[64]{}, row_io[64]{}, row_mark[32]{};
+        char row_loop[32]{}, row_lclr[32]{}, row_search[32]{}, row_xform[96]{};
+        fmt_single(row_play, sizeof(row_play), kb_play);
+        fmt_pair(row_step, sizeof(row_step), kb_sb, kb_sf);
+        fmt_pair(row_cams, sizeof(row_cams), kb_pv, kb_nv);
+        fmt_pair(row_io, sizeof(row_io), kb_in, kb_out);
+        fmt_single(row_mark, sizeof(row_mark), kb_mark);
+        fmt_single(row_loop, sizeof(row_loop), kb_loop);
+        fmt_single(row_lclr, sizeof(row_lclr), kb_lclr);
+        fmt_single(row_search, sizeof(row_search), kb_search);
+        std::snprintf(row_xform, sizeof(row_xform), "%s / %s / %s / %s",
+                      kb_mv[0] ? kb_mv : "-", kb_rot[0] ? kb_rot : "-",
+                      kb_scl[0] ? kb_scl : "-", kb_whisp[0] ? kb_whisp : "-");
+        const KeyRow kRep0[]{{"Play / pause", row_play, true, 0, kPartSpeed},
+                             {"Step ticks", row_step, true, 1, kPartReadout},
+                             {"Previous / next camera", row_cams, true, 2, kPartCams},
+                             {"Jump stops menu", "Right-click |< >|", false, 3, kPartReadout},
+                             {"Scrub playhead", "Drag ruler", false, 4, kPartReadout},
+                             {"Go to a camera", "Click chip", false, 5, kPartCams}};
         static const KeyRow kRep1[]{{"Zoom timeline", "Mouse wheel", false, 6, kPartPreview},
                                     {"Pan timeline", "Right-drag ruler", false, 6, kPartPreview},
                                     {"Fit entire range", "Double-click ruler", false, 6, kPartPreview},
                                     {"Resize lane height", "Drag side bar", false, 7, kPartSide},
                                     {"Move / dock bar", "Drag / dbl-click bg", false, 8, -1},
                                     {"See through overlay", "Hold RMB", false, 9, -1}};
-        static const KeyRow kRep2[]{{"Set In / Out", "[ / ]", true, 10, kPartEdit},
-                                    {"Add bookmark", "M", true, 11, kPartMarks},
-                                    {"Loop In to Out", "Shift+L", true, 12, kPartEdit},
-                                    {"Clear In and Out", "Alt+L", true, 13, kPartEdit},
-                                    {"Quick search", "K", true, 14, kPartSearch},
-                                    {"Hide / show timeline", "Click chevron", false, 15, -1}};
-        static const KeyRow kCur0[]{{"Play / pause", "Space", true, 0, kPartReadout},
-                                    {"Previous / next key", "PgUp / PgDn", true, 2, kPartCams},
-                                    {"Move key value", "Drag diamond", false, 16, -1},
-                                    {"Shape curve handle", "Drag circle", false, 17, kPartCurveEase},
-                                    {"Solo channel", "Click gutter row", false, 18, -1},
-                                    {"Expand to window", "Shift+`", true, 19, kPartCurveFit}};
+        const KeyRow kRep2[]{{"Set In / Out", row_io, true, 10, kPartEdit},
+                             {"Add bookmark", row_mark, true, 11, kPartMarks},
+                             {"Loop In to Out", row_loop, true, 12, kPartEdit},
+                             {"Clear In and Out", row_lclr, true, 13, kPartEdit},
+                             {"Quick search", row_search, true, 14, kPartSearch},
+                             {"Hide / show timeline", "Click chevron", false, 15, -1}};
+        const KeyRow kCur0[]{{"Play / pause", "Space", true, 0, kPartReadout},
+                             {"Previous / next key", row_cams, true, 2, kPartCams},
+                             {"Move key value", "Drag diamond", false, 16, -1},
+                             {"Shape curve handle", "Drag circle", false, 17, kPartCurveEase},
+                             {"Solo channel", "Click gutter row", false, 18, -1},
+                             {"Expand to window", "Shift+`", true, 19, kPartCurveFit}};
         static const KeyRow kCur1[]{{"Zoom timeline", "Mouse wheel", false, 6, kPartPreview},
                                     {"Pan graph", "Right-drag plot", false, 6, kPartPreview},
                                     {"Fit curves to view", "Click Fit", false, 19, kPartCurveFit},
                                     {"Normalize channels", "Click Normalize", false, 20, kPartCurveNorm},
                                     {"Delete speed key", "Del", true, 21, -1},
                                     {"Undo / redo edit", "Ctrl+Z / Y", true, 22, kPartCurveUndo}};
-        static const KeyRow kCur2[]{{"Linear / Easy / Step", "Bottom Ease seg", false, 18, kPartCurveEase},
-                                    {"Add speed key", "Click Add key", false, 27, -1},
-                                    {"Switch curve source", "Camera / Move / Face", false, 25, kPartCurveSource},
-                                    {"Toggle loop", "Shift+L", true, 12, -1},
-                                    {"Move / dock bar", "Drag / dbl-click bg", false, 8, -1},
-                                    {"See through overlay", "Hold RMB", false, 9, -1}};
+        const KeyRow kCur2[]{{"Linear / Easy / Step", "Bottom Ease seg", false, 18, kPartCurveEase},
+                             {"Add speed key", "Click Add key", false, 27, -1},
+                             {"Switch curve source", "Camera / Move / Face", false, 25, kPartCurveSource},
+                             {"Toggle loop", row_loop, true, 12, -1},
+                             {"Move / dock bar", "Drag / dbl-click bg", false, 8, -1},
+                             {"See through overlay", "Hold RMB", false, 9, -1}};
         static const KeyRow kAni0[]{{"Play / pause", "Space", true, 0, kPartReadout},
                                     {"Add or toggle key", "I", true, 16, kPartAnimRec},
                                     {"Clip tools", "V / B / Y / X / H", true, 23, kPartAnimTools},
                                     {"Delete selected", "Del", true, 21, -1},
                                     {"Split clip at blade", "Click with B", false, 23, kPartAnimTools},
                                     {"Cut / blend camera", "Right-click Cam lane", false, 25, kPartCams}};
-        static const KeyRow kAni1[]{{"Move / Rotate / Scale", "G / R / S / T", true, 24, kPartVTools},
-                                    {"Look through camera", "C", true, 25, kPartVNav},
-                                    {"Focus selected", "F", true, 19, kPartVNav},
-                                    {"Orbit / Pan viewport", "Drag / Shift+Drag", false, 28, kPartVBall},
-                                    {"Toggle Stage grid", "Grid button", false, 29, kPartVNav},
-                                    {"Lock track row", "Click row padlock", false, 26, -1}};
-        static const KeyRow kAni2[]{{"Zoom timeline", "Mouse wheel", false, 6, kPartPreview},
-                                    {"Pan timeline", "Right-drag or H", false, 6, kPartPreview},
-                                    {"Resize bar height", "Drag side bar", false, 7, kPartSide},
-                                    {"Loop range", "Shift+L", true, 12, -1},
-                                    {"Quick search", "K", true, 14, kPartSearch},
-                                    {"See through overlay", "Hold RMB", false, 9, -1}};
+        const KeyRow kAni1[]{{"Move / Rotate / Scale", row_xform, true, 24, kPartVTools},
+                             {"Look through camera", "C", true, 25, kPartVNav},
+                             {"Focus selected", "F", true, 19, kPartVNav},
+                             {"Orbit / Pan viewport", "Drag / Shift+Drag", false, 28, kPartVBall},
+                             {"Toggle Stage grid", "Grid button", false, 29, kPartVNav},
+                             {"Lock track row", "Click row padlock", false, 26, -1}};
+        const KeyRow kAni2[]{{"Zoom timeline", "Mouse wheel", false, 6, kPartPreview},
+                             {"Pan timeline", "Right-drag or H", false, 6, kPartPreview},
+                             {"Resize bar height", "Drag side bar", false, 7, kPartSide},
+                             {"Loop range", row_loop, true, 12, -1},
+                             {"Quick search", row_search, true, 14, kPartSearch},
+                             {"See through overlay", "Hold RMB", false, 9, -1}};
         const char* const kSecTitlesRep[3]{"Playback and cameras", "Navigate", "Marks and range"};
         const char* const kSecTitlesCur[3]{"Keys and handles", "View and zoom", "Curves and timing"};
         const char* const kSecTitlesAni[3]{"Playback and clips", "Stage viewport", "Timeline and tools"};

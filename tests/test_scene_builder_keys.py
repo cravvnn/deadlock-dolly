@@ -63,6 +63,40 @@ class SceneBuilderBindingTests(unittest.TestCase):
         bindings = validate_action_bindings({"scene_move": None, "scene_rotate": EditorBinding("G")})
         self.assertIsNone(bindings["scene_move"])
 
+    def test_record_and_clear_all_cameras_defaults_migration_and_wire(self):
+        defaults = default_action_bindings()
+        self.assertEqual(defaults["record_video"], EditorBinding("F4"))
+        self.assertEqual(defaults["clear_camera_path"],
+                         EditorBinding("Backspace", ctrl=True, alt=True))
+        self.assertEqual(ACTION_LABELS["record_video"], "Start / stop recording")
+        self.assertEqual(ACTION_LABELS["clear_camera_path"], "Clear all cameras")
+        # Wire block DLYXKEY1 packs vk | (modifiers << 16) and 0 when unbound.
+        packed = editor_wire.pack_extra_keys(
+            2, defaults["record_video"], defaults["clear_camera_path"]
+        )
+        magic, seq, abi, rec_slot, clr_slot, r0, r1 = editor_wire.EXTRA_KEYS.unpack(packed)
+        self.assertEqual((magic, seq, abi, r0, r1), (b"DLYXKEY1", 2, 1, 0, 0))
+        self.assertEqual((rec_slot & 0xFFFF, rec_slot >> 16), (0x73, 0))
+        self.assertEqual((clr_slot & 0xFFFF, clr_slot >> 16), (0x08, 3))
+        unbound = editor_wire.pack_extra_keys(4, None, None)
+        self.assertEqual(editor_wire.EXTRA_KEYS.unpack(unbound)[3:5], (0, 0))
+        # Migration from older settings.json preserves conflicting user binds.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            base = AppSettings()
+            save_settings(base, path)
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw["action_bindings"].pop("record_video")
+            raw["action_bindings"].pop("clear_camera_path")
+            raw["action_bindings"]["play_path"] = EditorBinding("F4").to_dict()
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            loaded = load_settings(path)
+            self.assertEqual(loaded.action_bindings["play_path"], EditorBinding("F4"))
+            self.assertIsNone(loaded.action_bindings["record_video"])
+            self.assertEqual(loaded.action_bindings["clear_camera_path"],
+                             EditorBinding("Backspace", ctrl=True, alt=True))
+            self.assertTrue(any("Start / stop recording" in w for w in loaded.migration_warnings))
+
     def test_reserved_and_invalid_keys_are_rejected(self):
         for key in ("Enter", "Escape", "MiddleMouse"):
             with self.assertRaises(ValueError):
