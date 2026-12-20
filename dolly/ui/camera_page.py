@@ -255,7 +255,7 @@ class CameraPage:
             anim_context=commands.anim_curve_context, on_anim_edit=commands.edit_anim_curve,
             on_ease_change=commands.change_camera_ease,
             on_speed_edit=commands.change_speed_curve,
-            modes=(("Interpolation", state.interpolation, ("smooth", "spline", "linear", "track"), commands.apply_options),
+            modes=(("Interpolation", state.interpolation, ("spline", "smooth", "linear", "track"), commands.apply_options),
                    ("Framing", state.lens_interpolation, ("smooth", "linear", "step"), commands.apply_options)),
             on_legend=lambda text: card.info.configure(text=text))
         # A slot of the workspace's own height (every graph at LANE_HEIGHT); the bento's spare

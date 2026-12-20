@@ -185,12 +185,13 @@ class TrackFile(unittest.TestCase):
     def test_saved_shots_keep_their_mode_and_new_shots_use_the_new_shot_default(self):
         from dolly.path import INTERPOLATIONS, NEW_SHOT_INTERPOLATION
         from dolly.ui.shot_commands import finish_capture
+        self.assertEqual(NEW_SHOT_INTERPOLATION, "spline")
         self.assertIn(NEW_SHOT_INTERPOLATION, INTERPOLATIONS)
         raw = _shot("spline", UNEVEN).to_dict()
         self.assertLess(raw["version"], TRACK_FORMAT_VERSION)
         del raw["interpolation"]
         self.assertEqual(Project.from_dict(raw).interpolation, "smooth")
-        candidate = _shot("spline", UNEVEN)
+        candidate = _shot("smooth", UNEVEN)
         finish_capture(candidate, "start", candidate.keyframes[0], 10)
         self.assertEqual(candidate.interpolation, NEW_SHOT_INTERPOLATION)
 

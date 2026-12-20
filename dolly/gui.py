@@ -5361,7 +5361,7 @@ class DollyApp:
             row=0, column=0, columnspan=2, sticky="w", pady=self._px((0, 15)))
         for index, (label, variable, values) in enumerate((("Start replay tick", self.start_tick, None), ("Ticks / second", self.tick_rate, None),
                                                          ("Pre-roll (s)", self.warmup_seconds, None),
-                                                         ("Position curve", self.interpolation, ("smooth", "spline", "linear", "track")),
+                                                         ("Position curve", self.interpolation, ("spline", "smooth", "linear", "track")),
                                                          ("Rotation", self.rotation, ("shortest", "unwrapped")))):
             cell = ttk.Frame(timing_card, style="Card.TFrame")
             cell.grid(row=1 + index // 2, column=index % 2, sticky="ew", padx=self._px((0, 20 if index % 2 == 0 else 0)), pady=self._px((0, 10)))
@@ -8719,7 +8719,7 @@ class DollyApp:
         from .editor_dispatch import anim_audio_stop
         anim_audio_stop(self)
         self.project = Project(name="Untitled shot", keyframes=[], tracks=[],
-                               interpolation=self.interpolation.get())
+                               interpolation=NEW_SHOT_INTERPOLATION)
         self.shot_history.reset(self.project)
         self._native_camera_page = 0
         self._scene_selected = -1

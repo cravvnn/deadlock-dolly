@@ -35,7 +35,7 @@ FORMAT_NAME = "deadlock-dolly"
 INTERPOLATIONS = ("linear", "smooth", "spline", "track")
 # Interpolation given to brand-new shots. Saved shots keep their own mode, and a
 # file without one still loads as "smooth".
-NEW_SHOT_INTERPOLATION = "smooth"
+NEW_SHOT_INTERPOLATION = "spline"
 FORMAT_VERSION = 2
 VECTOR_FORMAT_VERSION = 3
 CONFETTI_FORMAT_VERSION = 7

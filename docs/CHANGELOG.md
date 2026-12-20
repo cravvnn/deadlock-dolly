@@ -8,6 +8,8 @@
 
 - **Live Bottom-Left FOV Control in Follow Mode.** *Before:* the bottom-left `FOV` readout stayed disabled while in Game Follow mode, preventing live field-of-view changes during Follow preview or Player POV capture. *After:* dragging, typing, or right-click resetting the bottom-left `FOV` field works live in Follow mode (paused or playing, clamped to `10°–170°`), overrides `view + 0x498` directly without locking stock hero movement offsets, carries cleanly into Player POV export and weather/particles, and resets automatically when leaving Follow mode.
 
+- **Spline Default Camera Interpolation.** *Before:* brand-new shots and newly started camera paths defaulted to `smooth` interpolation. *After:* new shots, fresh resets, and Replay-to-Stage lifts default to `spline` (C² natural cubic spline) interpolation while saved shots keep their saved mode and legacy files without an explicit mode continue loading as `smooth`.
+
 ### Deadlock Dolly v0.9.5-beta
 
 **0.9.5-beta**

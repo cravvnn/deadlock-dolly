@@ -33,7 +33,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from . import anim_timeline, file_ops, rig_pose, stage_mode, vpk_models
 from .object_library import STOCK_PROP_ID
 from .object_model import NAME_MAX, PlacedObject, assign_uids, is_character_model
-from .path import Keyframe, MAX_OBJECTS, Project, STANDARD_ASPECT
+from .path import Keyframe, MAX_OBJECTS, NEW_SHOT_INTERPOLATION, Project, STANDARD_ASPECT
 
 REPLAY_MOMENT_METADATA_VERSION = 1
 DEFAULT_HOLD_DURATION_S = 5.0
@@ -1289,7 +1289,7 @@ def build_stage_project_from_moment(
         name=name,
         keyframes=keyframes,
         objects=objects,
-        interpolation="linear",
+        interpolation=NEW_SHOT_INTERPOLATION,
         start_tick=0,
         tick_rate=snapshot.tick_rate,
         standard_aspect=caspect,

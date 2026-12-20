@@ -3707,7 +3707,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "3ba9f560d1ac9e2952dec782703b82d1494265aea040d4ee62cd5ddbe4a67d46",
+      "sha256": "a880ef6c914ad97f7a21ab904aa81115725627304f892ebb4287a4e193bf4305",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -5078,7 +5078,7 @@
     },
     {
       "path": "dolly/path.py",
-      "sha256": "e7e91211c642e299a4ead93b0db63d15e8481c111182b1c67074c4aafdf74436",
+      "sha256": "5cee2cd4422468fe9bba8b6a04341a19e00a78a0da6346077fdd8c2d4871b314",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -6039,7 +6039,7 @@
     },
     {
       "path": "dolly/replay_to_stage.py",
-      "sha256": "b700c41ec5b7fdaacbaf47cd4b65596b5fce2300b9b1399d9b43cfe534496d92",
+      "sha256": "87d84f4f19a5d09bdae00781e07b9805edc7591f364487f358b00772786abe7f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -7561,7 +7561,7 @@
     },
     {
       "path": "dolly/ui/camera_page.py",
-      "sha256": "7ca1ecc70b87d005b8cec27f9c1192d0b9332f618e5de85fe4c6b5513e3a7a41",
+      "sha256": "17ebcfb4613f1a5d6483b35f585fab8031c8b7e412a53aaa1f7881e762fa20d1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -19664,7 +19664,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "3ba9f560d1ac9e2952dec782703b82d1494265aea040d4ee62cd5ddbe4a67d46"
+      "owner_utf8_lf_sha256": "a880ef6c914ad97f7a21ab904aa81115725627304f892ebb4287a4e193bf4305"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -19728,7 +19728,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "3ba9f560d1ac9e2952dec782703b82d1494265aea040d4ee62cd5ddbe4a67d46"
+      "owner_utf8_lf_sha256": "a880ef6c914ad97f7a21ab904aa81115725627304f892ebb4287a4e193bf4305"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -20068,7 +20068,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "3ba9f560d1ac9e2952dec782703b82d1494265aea040d4ee62cd5ddbe4a67d46"
+      "owner_utf8_lf_sha256": "a880ef6c914ad97f7a21ab904aa81115725627304f892ebb4287a4e193bf4305"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -20157,7 +20157,7 @@
       "instances": [
         "SaveCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "e7e91211c642e299a4ead93b0db63d15e8481c111182b1c67074c4aafdf74436"
+      "owner_utf8_lf_sha256": "5cee2cd4422468fe9bba8b6a04341a19e00a78a0da6346077fdd8c2d4871b314"
     },
     "dolly/SaveResult.tla": {
       "path": "dolly/settings.py",
@@ -22165,7 +22165,7 @@
       "path": "docs/RELEASE_NOTES_0.9.6-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a165d7bdbf29af522e4abb62509d8191434b625573ae5dd2e3d982b49c32fd20"
+      "sha256": "6dda3d014b19b759eda9457ec7c8beafc2b99e2efa15b980228579a458031411"
     },
     {
       "path": "docs/SCREENSHOTS.md",
@@ -24365,7 +24365,7 @@
       "path": "dolly/gui.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3ba9f560d1ac9e2952dec782703b82d1494265aea040d4ee62cd5ddbe4a67d46"
+      "sha256": "a880ef6c914ad97f7a21ab904aa81115725627304f892ebb4287a4e193bf4305"
     },
     {
       "path": "dolly/gui_layout.py",
@@ -24549,7 +24549,7 @@
       "path": "dolly/path.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e7e91211c642e299a4ead93b0db63d15e8481c111182b1c67074c4aafdf74436"
+      "sha256": "5cee2cd4422468fe9bba8b6a04341a19e00a78a0da6346077fdd8c2d4871b314"
     },
     {
       "path": "dolly/paused_flight.py",
@@ -25054,7 +25054,7 @@
       "path": "dolly/ui/camera_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7ca1ecc70b87d005b8cec27f9c1192d0b9332f618e5de85fe4c6b5513e3a7a41"
+      "sha256": "17ebcfb4613f1a5d6483b35f585fab8031c8b7e412a53aaa1f7881e762fa20d1"
     },
     {
       "path": "dolly/ui/canvas_controls.py",
