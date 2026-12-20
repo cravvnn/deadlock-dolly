@@ -280,25 +280,57 @@ void draw_anim_overlay_glyph(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 
 }
 
 void draw_anim_padlock(ImDrawList* dl, ImVec2 c, float s, bool locked, ImU32 col) {
-    // Exact Kara 16x16 padlock (index.html:1321): shackle M5.5 7.5V5.5A2.5 2.5 0 0 1 10.5 5.5 + rect 3.5..12.5 x 7.5..13.5
-    const float lw = std::max(1.05f, 1.15f * s);
+    // Kara's 16x16 padlock (index.html:1321, .lk): 1 px strokes on whole-pixel
+    // centres. Shackle M5.5 9V5.5A2.5 2.5 0 0 1 10.5 5.5V7.2 over the body
+    // rect 3.5,7.5 9x6 r1.5. Unlocked: the shackle sits 2 px higher (its right
+    // leg stops well above the body) and the body is an outline. Locked: the
+    // shackle drops into the body, which is solid with a 1.5 px keyhole cut
+    // (8, 9.75..11.25) in the gutter's own colour.
+    c = ImVec2(std::floor(c.x + .5f), std::floor(c.y + .5f));
+    const float lw = std::max(1.0f, s);
     auto pt = [&](float x, float y) { return ImVec2(c.x + (x - 8.f) * s, c.y + (y - 8.f) * s); };
-    const ImVec2 b0 = pt(3.5f, 7.5f), b1 = pt(12.5f, 13.5f);
-    if (locked) {
-        dl->AddRectFilled(b0, b1, col, 1.5f * s);
-        dl->AddLine(pt(8.0f, 9.75f), pt(8.0f, 11.4f), rail_theme::U32(28, 28, 32, 255), lw);
-    } else {
-        dl->AddRect(b0, b1, col, 1.5f * s, 0, lw);
-    }
+    const float lift = locked ? 0.0f : 2.0f;
     dl->PathClear();
     dl->PathLineTo(pt(5.5f, 7.5f));
-    dl->PathLineTo(pt(5.5f, 5.5f));
-    dl->PathArcTo(pt(8.0f, 5.5f), 2.5f * s, IM_PI, IM_PI * 2.0f, 12);
-    if (locked)
-        dl->PathLineTo(pt(10.5f, 7.5f));
-    else
-        dl->PathLineTo(pt(10.5f, 6.3f));
+    dl->PathLineTo(pt(5.5f, 5.5f - lift));
+    dl->PathArcTo(pt(8.0f, 5.5f - lift), 2.5f * s, IM_PI, IM_PI * 2.0f, 16);
+    dl->PathLineTo(pt(10.5f, locked ? 7.5f : 7.2f - lift));
     dl->PathStroke(col, ImDrawFlags_None, lw);
+    if (locked) {
+        // Fill plus the 1 px stroke's outer half, as the SVG draws it.
+        dl->AddRectFilled(pt(3.0f, 7.0f), pt(13.0f, 14.0f), col, 2.0f * s);
+        dl->AddRectFilled(pt(7.25f, 9.0f), pt(8.75f, 12.0f), t::U32(t::Rgb(0x0F1012)), .75f * s);
+    } else {
+        dl->AddRect(pt(3.5f, 7.5f), pt(12.5f, 13.5f), col, 1.5f * s, 0, lw);
+    }
+}
+
+// Kara's 16x16 eye and shut eye (index.html:660, svg('eye') / svg('shut')),
+// 1 px strokes, as the Customise rows draw them.
+void draw_anim_eye(ImDrawList* dl, ImVec2 c, float s, bool open, ImU32 col) {
+    c = ImVec2(std::floor(c.x + .5f), std::floor(c.y + .5f));
+    const float lw = std::max(1.0f, s);
+    auto pt = [&](float x, float y) { return ImVec2(c.x + (x - 8.f) * s, c.y + (y - 8.f) * s); };
+    dl->PathClear();
+    if (open) {
+        // M1.8 8C3.2 5.2 5.4 3.8 8 3.8S12.8 5.2 14.2 8C12.8 10.8 10.6 12.2 8 12.2S3.2 10.8 1.8 8Z
+        dl->PathLineTo(pt(1.8f, 8.0f));
+        dl->PathBezierCubicCurveTo(pt(3.2f, 5.2f), pt(5.4f, 3.8f), pt(8.0f, 3.8f), 10);
+        dl->PathBezierCubicCurveTo(pt(10.6f, 3.8f), pt(12.8f, 5.2f), pt(14.2f, 8.0f), 10);
+        dl->PathBezierCubicCurveTo(pt(12.8f, 10.8f), pt(10.6f, 12.2f), pt(8.0f, 12.2f), 10);
+        dl->PathBezierCubicCurveTo(pt(5.4f, 12.2f), pt(3.2f, 10.8f), pt(1.8f, 8.0f), 10);
+        dl->PathStroke(col, ImDrawFlags_Closed, lw);
+        dl->AddCircle(pt(8.0f, 8.0f), 2.0f * s, col, 16, lw);
+    } else {
+        // M2 6.5C3.4 8.8 5.5 10 8 10S12.6 8.8 14 6.5M4.2 8.9L3 10.6M8 10V12.2M11.8 8.9L13 10.6
+        dl->PathLineTo(pt(2.0f, 6.5f));
+        dl->PathBezierCubicCurveTo(pt(3.4f, 8.8f), pt(5.5f, 10.0f), pt(8.0f, 10.0f), 10);
+        dl->PathBezierCubicCurveTo(pt(10.5f, 10.0f), pt(12.6f, 8.8f), pt(14.0f, 6.5f), 10);
+        dl->PathStroke(col, ImDrawFlags_None, lw);
+        dl->AddLine(pt(4.2f, 8.9f), pt(3.0f, 10.6f), col, lw);
+        dl->AddLine(pt(8.0f, 10.0f), pt(8.0f, 12.2f), col, lw);
+        dl->AddLine(pt(11.8f, 8.9f), pt(13.0f, 10.6f), col, lw);
+    }
 }
 
 // Kara 16x16 1 px outline row icons (index.html:660):
@@ -543,6 +575,9 @@ std::atomic<std::uint32_t> gDockPlayheadSequence{0};
 constexpr float kLockX0 = 92, kLockX1 = 134;
 constexpr float kGuidesX0 = 0, kGuidesX1 = 0; // Guides lives in #top Overlays seg
 constexpr float kRowLockX0 = 139, kRowLockX1 = 156;
+// The object rows' eye (hide in the scene) sits one 22 px step left of the
+// padlock, where an audio row has its speaker.
+constexpr float kRowEyeX0 = 117, kRowEyeX1 = 134;
 constexpr const char* kGuidesOffTip =
     "Viewport guides hidden in Camera preview. Click to show camera path and scene gizmos.";
 constexpr const char* kGuidesOnTip =
@@ -3049,6 +3084,24 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             : nullptr;
     if (lock_btn_lane)
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    // The eye left of the padlock on an object's title row: the Scene
+    // drawer's own Visible flag for that character, prop or light.
+    auto lane_scene_index = [&](const Lane& lane) -> int {
+        if (!scene || !lane.first || lane.uid == 0)
+            return -1;
+        for (unsigned i = 0; i < scene_count; ++i)
+            if (scene->items[i].uid == lane.uid)
+                return int(i);
+        return -1;
+    };
+    const Lane* eye_btn_lane =
+        (hovered && !in_ruler && lane_hit && !lock_btn_lane && mouse_x >= kRowEyeX0 &&
+         mouse_x <= kRowEyeX1 && anim_.drag == DragNone && anim_.pan_button < 0 &&
+         lane_scene_index(*lane_hit) >= 0)
+            ? lane_hit
+            : nullptr;
+    if (eye_btn_lane)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     // Inline "+ FX" gutter pill removed per Kara #18 (add FX via Add v, FX drawer, or RMB).
     const bool fx_pill_hovered = false;
     // The + Cut pill in the Cuts lane's gutter.
@@ -3071,8 +3124,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                   mouse_y <= std::min(cut_pill_bottom, lanes_bottom);
     // Object / character header gutter hit (collapse chevron + thumb + name, excluding padlock).
     const std::uint32_t collapse_hover_uid =
-        (hovered && !in_ruler && !lock_btn_lane && lane_hit && lane_hit->first &&
-         lane_hit->uid != 0 && mouse_x >= 18.0f && mouse_x < kRowLockX0 - 2.0f &&
+        (hovered && !in_ruler && !lock_btn_lane && !eye_btn_lane && lane_hit &&
+         lane_hit->first && lane_hit->uid != 0 && mouse_x >= 18.0f &&
+         mouse_x < (lane_scene_index(*lane_hit) >= 0 ? kRowEyeX0 : kRowLockX0) - 2.0f &&
          anim_.drag == DragNone && anim_.pan_button < 0)
             ? lane_hit->uid
             : 0u;
@@ -3267,6 +3321,23 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 d.anim_row_locked.erase(it);
             else
                 d.anim_row_locked[lkey] = true;
+        } else if (eye_btn_lane) {
+            // Same word the Scene list's visibility toggle sends: the shown
+            // (keyed) visibility flipped, every other flag kept.
+            const int index = lane_scene_index(*eye_btn_lane);
+            if (index >= 0) {
+                const scene_sandbox::Item& placed = scene->items[unsigned(index)];
+                scene_sandbox::Item shown_buf{};
+                const scene_sandbox::Item& shown_item = *anim_shown_item(&placed, shown_buf);
+                const double wall = ImGui::GetTime();
+                std::uint32_t word = d.sandbox.effective_flags(shown_item, wall) &
+                                     scene_sandbox::kRowFlagMask & ~scene_sandbox::kRowRig;
+                word ^= scene_sandbox::kRowVisible;
+                CameraPose p{};
+                p[0] = double(word);
+                if (d.send(EditorAction::SceneSandboxSetFlags, double(index), &p))
+                    d.sandbox.set_pending_flags(placed.uid, word, wall);
+            }
         } else if (marker_hit >= 0 && transport) {
             // A marker pin: drag to retime it, a click jumps the playhead.
             anim_.drag = DragMarker;
@@ -7206,7 +7277,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
 
     // Lane bodies (keep anim_.rects[21] / anim_.guides_shown from #top Overlays).
     anim_.rects[22] = anim_.rects[23] = anim_.rects[24] = ImVec4();
-    anim_.rects[26] = anim_.rects[30] = ImVec4();
+    anim_.rects[26] = anim_.rects[30] = anim_.rects[32] = ImVec4();
     dl->PushClipRect(screen(17, kLanesY), screen(track_end, lanes_bottom), true);
     if (scene)
         d.sandbox.catalog_cache.update(std::string_view(scene->cache_dir.data()), ImGui::GetTime());
@@ -7220,25 +7291,17 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             d.bar_part_rects[kPartCams] = ImVec4(o.x + 20.f * s, o.y + top * s,
                                                  o.x + track_end * s, o.y + (top + lane.h) * s);
         const bool camera_row = lane.kind == LaneCamera || lane.kind == LaneCuts;
-        // Subtle horizontal section dividers centred symmetrically inside the
-        // 4 px group gap (and 2 px sub-lane gap) so stacked groups align evenly.
-        if (lane.first && !camera_row && top > kLanesY + 2.0f) {
-            const float th = std::max(1.0f, std::round(s));
-            const float sep_y = std::round(o.y + (top - 2.0f) * s);
-            dl->AddRectFilled(ImVec2(o.x + 17 * s, sep_y), ImVec2(o.x + track_end * s, sep_y + th),
-                              t::U32(ImVec4(t::border_default.x, t::border_default.y,
-                                            t::border_default.z, t::border_default.w * .65f)));
-        } else if (!lane.first && lane.uid != 0) {
-            const float th = std::max(1.0f, std::round(s));
-            const float sep_y = std::round(o.y + (top - 1.0f) * s);
-            dl->AddRectFilled(ImVec2(o.x + 28 * s, sep_y),
-                              ImVec2(o.x + (kTrackX - 6) * s, sep_y + th),
-                              t::U32(ImVec4(t::border_default.x, t::border_default.y,
-                                            t::border_default.z, t::border_default.w * .28f)));
+        // Kara .trk: one 1 px line under each row, across gutter + track, all
+        // starting at x 20. (The extra group / sub-lane lines drew a second line
+        // 2 px under the row line and started 3 px further left.)
+        {
+            // 1 px at 150 % like the ruler's own bottom edge (CSS floors borders).
+            const float th = std::max(1.0f, std::floor(s));
+            const float line_y = std::round(o.y + (top + lane.h) * s - th * .5f);
+            dl->AddRectFilled(ImVec2(std::round(o.x + 20.f * s), line_y),
+                              ImVec2(std::round(o.x + track_end * s), line_y + th),
+                              t::U32(t::border_default));
         }
-        // Kara clean horizontal 1 px row divider across gutter + track.
-        dl->AddLine(screen(20.f, top + lane.h), screen(track_end, top + lane.h),
-                    t::U32(t::border_default), s);
         const bool title = lane.first || camera_row;
         if (title && lane.kind == LaneCamera) {
             // Kara borderless [camera icon + Cam A] gutter label (index.html:606).
@@ -7331,10 +7394,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                             break;
                         }
                 }
-                float name_max = kRowLockX0 - 4.0f;
+                const float gutter_end = obj_item ? kRowEyeX0 : kRowLockX0;
+                float name_max = gutter_end - 4.0f;
                 if (lane.kind == LaneClip && has_mask) {
                     const float chip_w = 34.0f;
-                    const float chip_x = kRowLockX0 - 4.0f - chip_w;
+                    const float chip_x = gutter_end - 4.0f - chip_w;
                     const ImVec2 c0 = screen(chip_x, cy - 7.0f);
                     const ImVec2 c1 = screen(chip_x + chip_w, cy + 7.0f);
                     dl->AddRectFilled(c0, c1, t::U32(t::button_default), 3.0f * s);
@@ -7413,13 +7477,35 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const bool lhov = lock_btn_lane == &lane;
             const bool rhot = lane_hit == &lane;
             const ImVec2 lc = screen((kRowLockX0 + kRowLockX1) * 0.5f, top + lane.h * 0.5f);
-            const ImU32 lcol = t::U32(lhov     ? t::text_primary
-                                      : rlocked ? t::text_muted
-                                      : rhot    ? t::text_muted
-                                                : t::Rgb(0x6C6C73));
+            // Kara .lk: #6C6C73 at rest, #A6A6A6 on the row, white locked / hovered.
+            const ImU32 lcol = t::U32(lhov || rlocked ? t::text_primary
+                                      : rhot          ? t::text_muted
+                                                      : t::Rgb(0x6C6C73));
             draw_anim_padlock(dl, lc, s, rlocked, lcol);
             if (lhov)
                 k::ShowTooltip(rlocked ? "Unlock this row" : "Lock this row");
+        }
+        // The object's eye: bare like the padlock, open when it shows in the
+        // scene, shut (#6A6A70) when hidden.
+        if (const int eye_index = lane_scene_index(lane); eye_index >= 0) {
+            scene_sandbox::Item shown_buf{};
+            const scene_sandbox::Item& shown_item =
+                *anim_shown_item(&scene->items[unsigned(eye_index)], shown_buf);
+            const bool shown_now = (d.sandbox.effective_flags(shown_item, ImGui::GetTime()) &
+                                    scene_sandbox::kRowVisible) != 0;
+            const bool ehov = eye_btn_lane == &lane;
+            const bool rhot = lane_hit == &lane;
+            const ImVec2 ec = screen((kRowEyeX0 + kRowEyeX1) * 0.5f, top + lane.h * 0.5f);
+            const ImU32 ecol = t::U32(ehov       ? t::text_primary
+                                      : rhot     ? t::text_muted
+                                      : shown_now ? t::Rgb(0x6C6C73)
+                                                  : t::Rgb(0x6A6A70));
+            draw_anim_eye(dl, ec, s, shown_now, ecol);
+            if (ehov)
+                k::ShowTooltip(shown_now ? "Hide in the scene" : "Show in the scene");
+            if (anim_.rects[32].z <= anim_.rects[32].x)
+                anim_.rects[32] =
+                    ImVec4(ec.x - 8.0f * s, ec.y - 8.0f * s, ec.x + 8.0f * s, ec.y + 8.0f * s);
         }
     }
     dl->PopClipRect();

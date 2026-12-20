@@ -1184,7 +1184,7 @@ private:
     bool stage_ui_ = false;
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
-    static constexpr unsigned kAnimRects = 32;
+    static constexpr unsigned kAnimRects = 33; // [32]: the first object row's eye
     static constexpr int kAnimMarkerRects = 64;
     struct AnimDock {
         // 240 px: the 12 px marker strip above the ruler keeps the lanes' room.

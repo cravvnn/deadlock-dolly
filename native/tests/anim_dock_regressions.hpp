@@ -446,6 +446,49 @@ static void anim_dock_regressions(const char* output) {
                     "Anim dock: clicking (i) again did not close Kara's Shortcuts panel");
         }
 
+        // 2a. Kara 12-20: an object row's eye (left of its padlock) hides it in
+        //     the scene with the Scene drawer's own Visible flag.
+        {
+            move(ImVec2(-100, -100));
+            frame();
+            const ImVec4 eye = panel.anim_rect(32);
+            require(!empty(eye), "Anim dock: the object rows have no eye");
+            observed_actions.clear();
+            move(ImVec2((eye.x + eye.z) * .5f, (eye.y + eye.w) * .5f));
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            bool hid = false;
+            for (const auto& event : observed_actions)
+                if (event.action == dolly::EditorAction::SceneSandboxSetFlags) {
+                    hid = true;
+                    require(event.value == 0 || event.value == 1,
+                            "Anim dock: the eye hid something that is not an object row");
+                    require((unsigned(event.pose[0]) & ss::kRowVisible) == 0,
+                            "Anim dock: the eye did not hide the object");
+                    require((unsigned(event.pose[0]) & ss::kRowShadows) != 0,
+                            "Anim dock: the eye lost the object's shadows");
+                    require((unsigned(event.pose[0]) & ss::kRowRig) == 0,
+                            "Anim dock: the eye sent the derived Rig bit");
+                }
+            require(hid, "Anim dock: clicking the eye sent no Visible change");
+            // A second click brings it back (the pending flags now say hidden).
+            observed_actions.clear();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            bool back = false;
+            for (const auto& event : observed_actions)
+                if (event.action == dolly::EditorAction::SceneSandboxSetFlags)
+                    back = (unsigned(event.pose[0]) & ss::kRowVisible) != 0;
+            require(back, "Anim dock: a second click on the eye did not show the object again");
+            move(ImVec2(-100, -100));
+            settle(3);
+        }
+
         // 2b. Option A crossfades: two fused bands with an X, no trim handle
         //     at rest, handles only where the pointer is.
         const float lane_y = y_at(129.0f);  // Abrams' Clip lane centre

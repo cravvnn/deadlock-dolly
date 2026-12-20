@@ -1257,10 +1257,15 @@ int JoinedStepper(const char* idStr, int* current, const char* const* items, int
 
 namespace {
 void PushPopupMenuStyle(float s) {
+    // Kara .pop: 4 px around the rows, rows 28 px high with 8 px inside the
+    // hover fill. ImGui grows a menu row's fill by half the item spacing on each
+    // side, so: spacing.y = 28 - text height, spacing.x = 2 x 8, and the window
+    // padding = 4 + half the spacing.
+    const float text_h = fonts::PixelSize(Role::Body) * s;
+    const float row_gap = std::max(std::round(4.0f * s), std::round(28.0f * s - text_h));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-                        ImVec2(std::round(8.0f * s), std::round(6.0f * s)));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                        ImVec2(std::round(10.0f * s), std::round(5.0f * s)));
+                        ImVec2(std::round(12.0f * s), std::round(4.0f * s + row_gap * .5f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(std::round(16.0f * s), row_gap));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                         ImVec2(std::round(8.0f * s), std::round(4.0f * s)));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f * s);

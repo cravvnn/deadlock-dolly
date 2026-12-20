@@ -523,6 +523,7 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         if (have && !suspended) {
             Pill capture{Ico::Refresh, "Capture"};
             capture.filled = true;
+            capture.role = k::Role::BodyMedium; // a button: Inter, not Oracle
             const float pw = pill_width(capture) * s;
             const ImVec2 at(center.x - pw * .5f, center.y + 2.0f * s);
             pip_.controls[7] = ImVec4(at.x, at.y, at.x + pw, at.y + 26.0f * s);
@@ -531,6 +532,7 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
         } else if (!have && !suspended && !view_only) {
             Pill capture{Ico::Monitor, "Capture camera here"};
             capture.filled = true;
+            capture.role = k::Role::BodyMedium; // a button: Inter, not Oracle
             const float pw = pill_width(capture) * s;
             const ImVec2 at(center.x - pw * .5f, center.y + 2.0f * s);
             pip_.controls[7] = ImVec4(at.x, at.y, at.x + pw, at.y + 26.0f * s);

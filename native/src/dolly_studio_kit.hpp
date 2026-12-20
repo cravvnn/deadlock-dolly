@@ -422,11 +422,12 @@ struct Pill {
     const char* key = nullptr;
     bool on = false;
     bool filled = false; // button/default at rest (a standalone pill)
+    k::Role role = k::Role::Label; // button pills use Inter (Role::BodyMedium)
 };
 float pill_width(const Pill& p) {
     float w = 9.0f + 16.0f;
     if (p.label && p.label[0])
-        w += 6.0f + std::ceil(k::TextWidth(p.label, k::Role::Label));
+        w += 6.0f + std::ceil(k::TextWidth(p.label, p.role));
     if (p.count && p.count[0])
         w += 6.0f + badge_width(p.count);
     if (p.key && p.key[0])
@@ -462,8 +463,8 @@ bool pill(const char* id, const Pill& p, ImVec2 at, float s, const char* tip,
     x += 16.0f * s;
     if (p.label && p.label[0]) {
         x += 6.0f * s;
-        k::PaintText(dl, k::Role::Label, p.label, ImVec2(x, cy - 9.0f * s), 18, ink);
-        x += std::ceil(k::TextWidth(p.label, k::Role::Label)) * s;
+        k::PaintText(dl, p.role, p.label, ImVec2(x, cy - 9.0f * s), 18, ink);
+        x += std::ceil(k::TextWidth(p.label, p.role)) * s;
     }
     if (p.count && p.count[0]) {
         x += 6.0f * s;
