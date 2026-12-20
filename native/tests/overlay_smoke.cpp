@@ -2616,7 +2616,7 @@ int main(int argc, char** argv) {
             dolly::picker_publish(catalog);
             auto pose = snapshot.pose;
             snapshot.bone_picker = true;
-            auto render_picker = [&] {
+            auto sample_picker = [&] {
                 dolly::picker_camera(
                     catalog->sequence, 10, true, true, pose, 90, {},
                     [](void* p, dolly::PickerSample& out, const char*&) noexcept {
@@ -2624,6 +2624,9 @@ int main(int argc, char** argv) {
                         return true;
                     },
                     &sample);
+            };
+            auto render_picker = [&] {
+                sample_picker();
                 require(SUCCEEDED(chain->Present(0, 0)), "Picker Present failed");
             };
             render_picker();
@@ -2672,6 +2675,10 @@ int main(int argc, char** argv) {
                 require(matches, "Picker displayed stale or altered portrait pixels");
             };
             check_portrait(11);
+            // WARP Present + staging Map readback can exceed the 250 ms picker
+            // freshness window under parallel CI load; refresh the synthetic sample
+            // before querying the snapshot.
+            sample_picker();
             dolly::PickerFrame frame{};
             require(dolly::picker_snapshot(frame) && frame.ready, "Synthetic picker not ready");
             ImGui::SetCurrentContext(screenshot_context);
@@ -2715,6 +2722,7 @@ int main(int argc, char** argv) {
             view.pose = frame.view;
             require(dolly::project_visualization_point(view, point, screen),
                     "Hand visible after orbit");
+            sample_picker();
             require(dolly::picker_select(42, 0),
                     "Select different bone before checking rotated hand");
             mouse(false);
