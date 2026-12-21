@@ -386,7 +386,7 @@
     },
     {
       "path": "dolly/blender_export.py",
-      "sha256": "d819686e8350715070bc006a6ab1214a78f1dc4494eda40b44cb40a797f784d2",
+      "sha256": "1dd039245ad8ea4b933e7f5fe4afeba6f1c79b37e6b87c20460bdfaf8a30ab49",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "export pipeline",
@@ -406,7 +406,7 @@
     },
     {
       "path": "dolly/blender_hero_rig.py",
-      "sha256": "a0ca9e42ac3e23abb3b830ae61364ecfe16120ff50f84c4a5079b9de579d4cee",
+      "sha256": "3e7610953322f3fcf6ac1adfd88cc3482efa5967df527a96896f745f8360e736",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "export pipeline",
@@ -426,7 +426,7 @@
     },
     {
       "path": "dolly/blender_map_builder.py",
-      "sha256": "ab24fe9918dc6d61a026be0b7be122861372e5dcde69a33de66bb0719e573cf9",
+      "sha256": "f3c94002e3e5ca911ed0b03807399f71a2264c2c2f9bbf36f399a4e174432904",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "export pipeline",
@@ -446,7 +446,7 @@
     },
     {
       "path": "dolly/blender_scene_script.py",
-      "sha256": "422cec810a5ac41abca6abb2781e15685203def598a2af73c9e59b840d9a26fd",
+      "sha256": "215ec92b3cd61b11e0426db0b4e5b63b8bac3b5403c1e8ffdfac8778dd9b7be9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "export pipeline",

@@ -24,9 +24,6 @@ import math
 import re
 from typing import Any
 
-# ---------------------------------------------------------------------------
-# Bone classification patterns (100% clean-room Source 2 skeleton conventions)
-# ---------------------------------------------------------------------------
 
 _IGNORE_RE = re.compile(
     r"(^root_motion$|^attachworld$|^attachhand_|_iktarget$|_offset$|_twist\d*$|"
@@ -57,10 +54,6 @@ _FACE_RE = re.compile(
 
 _FINGER_NAMES = ("thumb", "index", "middle", "ring", "pinky")
 
-
-# ---------------------------------------------------------------------------
-# Procedural clean wireframe custom widget library (stored in hidden collection)
-# ---------------------------------------------------------------------------
 
 def _ensure_widget_collection(scene):
     import bpy
@@ -115,14 +108,11 @@ def _circle_verts(radius: float, segs: int = 24, plane: str = "XZ", y_off: float
 
 
 def _build_widgets(scene) -> dict[str, Any]:
-    """Create sleek, minimal wireframe custom bone shapes once per .blend file."""
     col = _ensure_widget_collection(scene)
     w: dict[str, Any] = {}
 
-    # 1. Master Root: double ring + crisp forward compass arrow (+Y along bone = world -Y forward)
     v_root, e_root = _circle_verts(1.0, 32, "XY", 0.0)
     n0 = len(v_root)
-    # Forward chevron pointing along +Y (bone axis)
     v_root.extend([
         (0.0, 1.38, 0.0), (-0.28, 1.05, 0.0), (0.28, 1.05, 0.0),
         (-1.12, 0.0, 0.0), (-0.95, 0.0, 0.0),
@@ -135,7 +125,6 @@ def _build_widgets(scene) -> dict[str, Any]:
     ])
     w["root"] = _make_wire_widget(col, "WGT_Dolly_Root", v_root, e_root)
 
-    # 2. COG: chamfered octagonal ring around hips with front pointer
     v_cog = []
     e_cog = []
     for i in range(8):
@@ -145,7 +134,6 @@ def _build_widgets(scene) -> dict[str, Any]:
         e_cog.append((i, (i + 1) % 8))
     w["cog"] = _make_wire_widget(col, "WGT_Dolly_COG", v_cog, e_cog)
 
-    # 3. Pelvis: sleek diamond saddle
     v_pel = [
         (0.0, 0.0, 0.85), (0.85, 0.0, 0.0), (0.0, 0.0, -0.85), (-0.85, 0.0, 0.0),
         (0.0, 0.25, 0.55), (0.55, 0.25, 0.0), (0.0, 0.25, -0.55), (-0.55, 0.25, 0.0),
@@ -153,22 +141,18 @@ def _build_widgets(scene) -> dict[str, Any]:
     e_pel = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
     w["pelvis"] = _make_wire_widget(col, "WGT_Dolly_Pelvis", v_pel, e_pel)
 
-    # 4. Circle (Spine, Chest, Neck, FK limbs, fingers)
     vc, ec = _circle_verts(0.65, 24, "XZ", 0.5)
     w["circle"] = _make_wire_widget(col, "WGT_Dolly_Circle", vc, ec)
 
-    # 4b. Ring at bone base (Head/Neck/Chest)
     vcb, ecb = _circle_verts(0.82, 24, "XZ", 0.15)
     w["ring_base"] = _make_wire_widget(col, "WGT_Dolly_RingBase", vcb, ecb)
 
-    # 5. Head halo + front visor tick
     vh, eh = _circle_verts(0.85, 24, "XZ", 0.65)
     nh = len(vh)
     vh.extend([(0.0, 0.65, -1.10), (-0.20, 0.65, -0.82), (0.20, 0.65, -0.82)])
     eh.extend([(nh + 1, nh), (nh, nh + 2)])
     w["head"] = _make_wire_widget(col, "WGT_Dolly_Head", vh, eh)
 
-    # 6. Clavicle shoulder arc
     v_cl = [
         (0.0, 0.15, 0.25), (0.0, 0.50, 0.42), (0.0, 0.90, 0.30),
         (0.0, 0.90, -0.15), (0.0, 0.50, -0.10), (0.0, 0.15, 0.0),
@@ -176,7 +160,6 @@ def _build_widgets(scene) -> dict[str, Any]:
     e_cl = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]
     w["clavicle"] = _make_wire_widget(col, "WGT_Dolly_Clavicle", v_cl, e_cl)
 
-    # 7. IK Hand Box (clean wireframe cube around wrist/hand)
     s = 0.58
     v_box = [
         (-s, 0.0, -s), (s, 0.0, -s), (s, 0.0, s), (-s, 0.0, s),
@@ -204,7 +187,6 @@ def _build_widgets(scene) -> dict[str, Any]:
     ]
     w["foot"] = _make_wire_widget(col, "WGT_Dolly_Foot", v_ft, e_ft)
 
-    # 9. Foot Roll Dial (curved rocker behind heel)
     v_fr = [
         (-0.55, 0.0, 0.0), (-0.35, 0.35, 0.20), (0.0, 0.50, 0.28),
         (0.35, 0.35, 0.20), (0.55, 0.0, 0.0),
@@ -213,7 +195,6 @@ def _build_widgets(scene) -> dict[str, Any]:
     e_fr = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 0)]
     w["foot_roll"] = _make_wire_widget(col, "WGT_Dolly_FootRoll", v_fr, e_fr)
 
-    # 10. Pole Target 3D Octahedron Diamond
     d = 0.65
     v_p = [(0, d, 0), (0, -d, 0), (d, 0, 0), (-d, 0, 0), (0, 0, d), (0, 0, -d)]
     e_p = [
@@ -223,7 +204,6 @@ def _build_widgets(scene) -> dict[str, Any]:
     ]
     w["pole"] = _make_wire_widget(col, "WGT_Dolly_Pole", v_p, e_p)
 
-    # 11. Eye Master Goggle Frame
     v_em = [
         (-1.25, 0.0, -0.45), (1.25, 0.0, -0.45), (1.40, 0.0, 0.0),
         (1.25, 0.0, 0.45), (-1.25, 0.0, 0.45), (-1.40, 0.0, 0.0),
@@ -231,14 +211,12 @@ def _build_widgets(scene) -> dict[str, Any]:
     e_em = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]
     w["eye_master"] = _make_wire_widget(col, "WGT_Dolly_EyeMaster", v_em, e_em)
 
-    # 12. Eye Sub-Target Reticle
     ve, ee = _circle_verts(0.45, 16, "XZ", 0.0)
     ne = len(ve)
     ve.extend([(-0.60, 0.0, 0.0), (-0.30, 0.0, 0.0), (0.30, 0.0, 0.0), (0.60, 0.0, 0.0)])
     ee.extend([(ne, ne + 1), (ne + 2, ne + 3)])
     w["eye_sub"] = _make_wire_widget(col, "WGT_Dolly_EyeSub", ve, ee)
 
-    # 13. Master Finger Curl Bar (sleek rounded paddle)
     v_fc = [
         (-0.22, 0.0, -0.10), (0.22, 0.0, -0.10), (0.22, 1.0, -0.10), (-0.22, 1.0, -0.10),
         (-0.22, 0.0, 0.10), (0.22, 0.0, 0.10), (0.22, 1.0, 0.10), (-0.22, 1.0, 0.10),
@@ -250,7 +228,6 @@ def _build_widgets(scene) -> dict[str, Any]:
     ]
     w["finger_curl"] = _make_wire_widget(col, "WGT_Dolly_FingerCurl", v_fc, e_fc)
 
-    # 14. Secondary Pin (Cloth / Hair / Wings / Tail)
     v_pin = [
         (0.0, 0.0, 0.0), (0.0, 0.72, 0.0),
         (0.18, 0.85, 0.0), (-0.18, 0.85, 0.0), (0.0, 0.85, 0.18), (0.0, 0.85, -0.18),
@@ -262,7 +239,6 @@ def _build_widgets(scene) -> dict[str, Any]:
     ]
     w["pin"] = _make_wire_widget(col, "WGT_Dolly_Pin", v_pin, e_pin)
 
-    # 15. Prop / Weapon Bracket
     sp = 0.75
     v_pr = [
         (-sp, 0.0, 0.0), (sp, 0.0, 0.0), (0.0, 0.0, -sp), (0.0, 0.0, sp),
@@ -275,10 +251,6 @@ def _build_widgets(scene) -> dict[str, Any]:
 
     return w
 
-
-# ---------------------------------------------------------------------------
-# Blender 5.3 Bone Collection & Color Helpers
-# ---------------------------------------------------------------------------
 
 _COLLECTION_DEFS = (
     ("Main", True),
@@ -298,11 +270,9 @@ _COLLECTION_DEFS = (
 
 
 def _setup_bone_collections(arm_data) -> dict[str, Any]:
-    """Create clean Blender 4.2+/5.3 Bone Collections on the armature."""
     cols: dict[str, Any] = {}
     if not hasattr(arm_data, "collections"):
         return cols
-    # Clear default unnamed collection after moving bones later
     for name, vis in _COLLECTION_DEFS:
         c = arm_data.collections.get(name)
         if c is None:
@@ -315,7 +285,6 @@ def _setup_bone_collections(arm_data) -> dict[str, Any]:
 def _assign_bone_collection(arm_data, bone, col_name: str, cols: dict[str, Any]) -> None:
     if not cols or col_name not in cols:
         return
-    # Remove from any existing collections first so every bone lives in exactly one clean layer
     for c in list(arm_data.collections):
         try:
             c.unassign(bone)
@@ -328,7 +297,6 @@ def _assign_bone_collection(arm_data, bone, col_name: str, cols: dict[str, Any])
 
 
 def _set_bone_palette(bone, pbone, palette: str) -> None:
-    """Apply Blender 4.2+/5.3 native Bone Color palette cleanly on both Bone and PoseBone."""
     for target in (bone, pbone):
         if target is not None and hasattr(target, "color") and target.color is not None:
             try:
@@ -338,7 +306,6 @@ def _set_bone_palette(bone, pbone, palette: str) -> None:
 
 
 def _add_prop_driver(target_struct, prop_path: str, arm_obj, prop_name: str, expr: str = "v") -> None:
-    """Attach a driver reading a custom property on the armature Object."""
     try:
         fc = target_struct.driver_add(prop_path)
         drv = fc.driver
@@ -366,10 +333,6 @@ def _init_arm_prop(arm_obj, name: str, default: float, mn: float = 0.0, mx: floa
     except Exception:
         pass
 
-
-# ---------------------------------------------------------------------------
-# Embedded Self-Registering Blender 5.3 N-Panel UI (`Dolly Rig`)
-# ---------------------------------------------------------------------------
 
 DOLLY_RIG_UI_SCRIPT = r'''"""Auto-registered clean-room Dolly Character Rig sidebar (N-Panel -> Dolly Rig)."""
 import json
@@ -845,7 +808,6 @@ if __name__ == "__main__":
 
 
 def embed_rig_ui_script(scene) -> None:
-    """Embed and register the clean-room ``Dolly Rig`` N-panel inside the .blend file."""
     import bpy
 
     name = "dolly_rig_ui.py"
@@ -861,10 +823,6 @@ def embed_rig_ui_script(scene) -> None:
     except Exception:
         pass
 
-
-# ---------------------------------------------------------------------------
-# Core Clean-Room Auto-Rigger
-# ---------------------------------------------------------------------------
 
 def _safe_vec(v, fallback):
     if v.length < 1e-5:
@@ -894,7 +852,6 @@ def _create_edit_bone(ebones, name: str, head, tail, *, parent=None, roll_vec=No
 
 
 def _create_bind_bone(ebones, deform_eb, parent_eb) -> str:
-    """Create a zero-drift ``MCH_BIND_<deform>`` bone with identical Edit-mode matrix to ``deform_eb``."""
     bname = f"MCH_BIND_{deform_eb.name}"
     if bname in ebones:
         eb = ebones[bname]
@@ -954,10 +911,6 @@ def build_hero_control_rig(
     hero_name: str = "Hero",
     has_baked_animation: bool = False,
 ) -> dict[str, Any]:
-    """Upgrade a Source 2 glTF hero armature into a clean, artist-friendly Blender 5.3 control rig.
-
-    Returns a summary dict with counts of generated controls, limbs, fingers, eyes, and chains.
-    """
     import bpy
     from mathutils import Vector
 
@@ -968,7 +921,6 @@ def build_hero_control_rig(
     if arm_obj.get("dolly_rig_version"):
         return {"rigged": True, "already_rigged": True}
 
-    # Ensure clean object selection & active armature for Edit Mode
     view_layer = bpy.context.view_layer
     prev_active = view_layer.objects.active
     prev_selected = list(bpy.context.selected_objects)
@@ -984,7 +936,6 @@ def build_hero_control_rig(
     widgets = _build_widgets(scene)
     cols = _setup_bone_collections(arm_data)
 
-    # Custom properties for smooth animation/rig switching & IK/FK
     _init_arm_prop(
         arm_obj,
         "dolly_rig_influence",
@@ -999,7 +950,6 @@ def build_hero_control_rig(
     arm_obj.show_in_front = True
     arm_data.display_type = "WIRE"
 
-    # Collect original Source 2 bone snapshot
     orig_names = [b.name for b in arm_data.bones]
     orig_set = set(orig_names)
     orig_lower = {b.name.casefold(): b.name for b in arm_data.bones}
@@ -1011,7 +961,6 @@ def build_hero_control_rig(
                 return hit
         return None
 
-    # Core bone discovery
     b_pelvis = _find("pelvis", "hips", "bip_pelvis")
     if b_pelvis is None:
         # Non-standard prop/turret armature without pelvis: just tidy collections & wire display
@@ -1033,21 +982,20 @@ def build_hero_control_rig(
     b_eye_l = _find("eye_0_L", "eye_L")
     b_eye_r = _find("eye_0_R", "eye_R")
 
-    # Tracking metadata & pending Pose-mode wiring
-    bind_pairs: list[tuple[str, str]] = []  # (deform_name, bind_bone_name)
+    bind_pairs: list[tuple[str, str]] = []
     ctrl_to_deform: list[dict[str, str]] = []
-    visual_specs: list[tuple[str, str, str, str | None, float, Any, bool]] = []  # (bone, col, palette, wgt_key, scale, scale_xyz, use_bone_size)
-    lock_specs: list[tuple[str, bool, bool, bool]] = []  # (bone, loc, rot, scale)
+    visual_specs: list[tuple[str, str, str, str | None, float, Any, bool]] = []
+    lock_specs: list[tuple[str, bool, bool, bool]] = []
     limb_meta: dict[str, Any] = {}
-    finger_curl_links: list[tuple[str, str, float]] = []  # (finger_ctrl, curl_ctrl, weight)
-    twist_specs: list[tuple[str, str, str, float]] = []  # (twist_deform, base_mch, child_mch, weight)
+    finger_curl_links: list[tuple[str, str, float]] = []
+    twist_specs: list[tuple[str, str, str, float]] = []
     driven_deforms: set[str] = set()
     eye_setup: dict[str, Any] = {}
     head_follow_bones: dict[str, str] = {}
-    arm_ik_space_bones: list[tuple[str, str, str, str]] = []  # (mch_parent, root_bone, chest_bone, prop_name)
+    arm_ik_space_bones: list[tuple[str, str, str, str]] = []
     foot_roll_specs: list[dict[str, str]] = []
     ik_limb_specs: list[dict[str, Any]] = []
-    fk_ik_blend_specs: list[tuple[str, str, str, str]] = []  # (mch, fk, ik, prop_name)
+    fk_ik_blend_specs: list[tuple[str, str, str, str]] = []
 
     def _register_visual(bname: str, col_name: str, palette: str, wgt_key: str | None = None, scale: float = 1.0, scale_xyz=None, use_bone_size: bool = False):
         visual_specs.append((bname, col_name, palette, wgt_key, scale, scale_xyz, use_bone_size))
@@ -1063,17 +1011,14 @@ def build_hero_control_rig(
         if ctrl_name_for_snap:
             ctrl_to_deform.append({"ctrl": ctrl_name_for_snap, "deform": deform_name})
 
-    # Enter EDIT MODE to build clean anatomical control & mechanism bones
     bpy.ops.object.mode_set(mode="EDIT")
     ebones = arm_data.edit_bones
 
-    # Measure character height for proportional widget sizing
     pelvis_h = ebones[b_pelvis].head.copy()
     head_h = ebones[b_head].head.copy() if b_head else (pelvis_h + Vector((0.0, 0.0, 0.85)))
     char_h = max(1.1, head_h.z + 0.25)
-    u = char_h / 2.35  # Normalized hero scale (~1.0 for Mina/Geist, ~1.25 for Abrams, ~0.9 for Ivy)
+    u = char_h / 2.35
 
-    # 1. Master Root & COG & Pelvis
     eb_root = _create_edit_bone(
         ebones, "CTRL_Root",
         Vector((0.0, 0.0, 0.0)),
@@ -1103,7 +1048,6 @@ def build_hero_control_rig(
     lock_specs.append(("CTRL_Pelvis", False, False, True))
     _bind_deform(ebones, b_pelvis, eb_pelvis, "CTRL_Pelvis")
 
-    # 2. Spine Chain -> Chest -> Neck -> Head
     prev_spine_eb = eb_cog
     spine_ctrl_ebs = []
     for idx, sp_name in enumerate(b_spines):
@@ -1172,7 +1116,6 @@ def build_hero_control_rig(
         lock_specs.append(("CTRL_Head", True, False, True))
         _bind_deform(ebones, b_head, eb_head, "CTRL_Head")
 
-    # 3. Eyes Look-At & Jaw
     if b_eye_l and b_eye_r and b_head:
         el_h = ebones[b_eye_l].head.copy()
         er_h = ebones[b_eye_r].head.copy()
@@ -1224,7 +1167,6 @@ def build_hero_control_rig(
         lock_specs.append(("CTRL_Jaw", True, False, True))
         _bind_deform(ebones, b_jaw, eb_jaw, "CTRL_Jaw")
 
-    # 4. Arms L/R (Clavicle + Full IK/FK + Exact Pole Target + Twist + Fingers)
     hand_mch_by_side: dict[str, Any] = {}
     lower_arm_mch_by_side: dict[str, Any] = {}
     upper_arm_mch_by_side: dict[str, Any] = {}
@@ -1259,7 +1201,6 @@ def build_hero_control_rig(
         p_a = ebones[b_up].head.copy()
         p_b = ebones[b_lo].head.copy()
         p_c = ebones[b_hd].head.copy()
-        # Estimate hand tip from middle/index finger base if available, else extend forearm vector
         b_mid0 = _find(f"finger_middle_0_{side}", f"finger_index_0_{side}")
         if b_mid0:
             hand_dir = _safe_vec(ebones[b_mid0].head - p_c, _safe_vec(p_c - p_b, Vector((sign, 0.0, -0.3))))
@@ -1279,15 +1220,14 @@ def build_hero_control_rig(
         # Align roll so +X points along bend_dir -> IK pole_angle = 0.0 is mathematically exact!
         # In Blender right-handed bone space (X, Y, Z), Z = X x Y, so align_roll(bend_dir.cross(by))
         # puts +Z along (bend_dir x by), making +X = Y x Z = +bend_dir (zero elbow pop at rest!).
-        def _roll_for_x_along(head_pt, tail_pt, x_target):
+        def _roll_for_x_along(head_pt, tail_pt, x_target, fallback=None):
             by = _safe_vec(tail_pt - head_pt, Vector((0.0, 0.0, -1.0)))
-            return _safe_vec(x_target.cross(by), Vector((0.0, 0.0, 1.0)))
+            return _safe_vec(x_target.cross(by), fallback or Vector((0.0, 0.0, 1.0)))
 
         r_up = _roll_for_x_along(p_a, p_b, bend_dir)
         r_lo = _roll_for_x_along(p_b, p_c, bend_dir)
         r_hd = _roll_for_x_along(p_c, p_d, bend_dir)
 
-        # FK Chain
         eb_fk_u = _create_edit_bone(ebones, f"CTRL_UpperArm_FK_{side}", p_a, p_b, parent=eb_clav, roll_vec=r_up)
         eb_fk_l = _create_edit_bone(ebones, f"CTRL_LowerArm_FK_{side}", p_b, p_c, parent=eb_fk_u, roll_vec=r_lo)
         eb_fk_h = _create_edit_bone(ebones, f"CTRL_Hand_FK_{side}", p_c, p_d, parent=eb_fk_l, roll_vec=r_hd)
@@ -1295,7 +1235,6 @@ def build_hero_control_rig(
             _register_visual(nm, "Arms FK", pal_side, "circle", sc, None, False)
             lock_specs.append((nm, True, False, True))
 
-        # IK Chain (MCH) + IK Hand Control + Pole Target
         eb_ik_u = _create_edit_bone(ebones, f"MCH_UpperArm_IK_{side}", p_a, p_b, parent=eb_clav, roll_vec=r_up)
         eb_ik_l = _create_edit_bone(ebones, f"MCH_LowerArm_IK_{side}", p_b, p_c, parent=eb_ik_u, roll_vec=r_lo)
         eb_ik_l.use_connect = True
@@ -1318,7 +1257,6 @@ def build_hero_control_rig(
         _register_visual(eb_pole.name, "Arms IK", "THEME03", "pole", 0.09 * u, None, False)
         lock_specs.append((eb_pole.name, False, True, True))
 
-        # Result Mechanism Chain (blends FK -> IK cleanly, drives MCH_BIND_* -> Source 2 deform bones!)
         eb_mch_u = _create_edit_bone(ebones, f"MCH_UpperArm_{side}", p_a, p_b, parent=eb_clav, roll_vec=r_up)
         eb_mch_l = _create_edit_bone(ebones, f"MCH_LowerArm_{side}", p_b, p_c, parent=eb_mch_u, roll_vec=r_lo)
         eb_mch_h = _create_edit_bone(ebones, f"MCH_Hand_{side}", p_c, p_d, parent=eb_mch_l, roll_vec=r_hd)
@@ -1353,21 +1291,17 @@ def build_hero_control_rig(
             "pole": eb_pole.name,
         }
 
-        # 4b. Fingers + Master Finger Curl Bar for this hand!
         finger_chains_found = 0
-        # Estimate inward curl axis from thumb vs pinky/index plane
         p_idx0 = ebones[_find(f"finger_index_0_{side}")].head.copy() if _find(f"finger_index_0_{side}") else None
         p_pnk0 = ebones[_find(f"finger_pinky_0_{side}")].head.copy() if _find(f"finger_pinky_0_{side}") else None
         if p_idx0 and p_pnk0:
             across_palm = _safe_vec(p_pnk0 - p_idx0, Vector((0.0, 1.0, 0.0)))
-            # Palm normal points inward toward body (-sign * X roughly)
             palm_normal = _safe_vec(hand_dir.cross(across_palm), Vector((-sign, 0.0, 0.0)))
             if palm_normal.dot(Vector((-sign, 0.0, 0.0))) < 0.0:
                 palm_normal = -palm_normal
         else:
             palm_normal = Vector((-sign, 0.0, 0.0))
 
-        # Place sleek Master Finger Curl bar hovering just off the back/side of the hand
         curl_pos = p_c + hand_dir * (hand_len * 0.55) - palm_normal * (0.09 * u)
         eb_curl = _create_edit_bone(
             ebones, f"CTRL_Fingers_Curl_{side}",
@@ -1415,7 +1349,6 @@ def build_hero_control_rig(
             ebones.remove(eb_curl)
             visual_specs[:] = [v for v in visual_specs if v[0] != f"CTRL_Fingers_Curl_{side}"]
 
-    # 5. Legs L/R (Full IK/FK + Exact Knee Pole + 3-Stage Foot Roll!)
     thigh_mch_by_side: dict[str, Any] = {}
     for side in ("L", "R"):
         pal_side = "THEME04" if side == "L" else "THEME01"
@@ -1445,15 +1378,11 @@ def build_hero_control_rig(
         bend_dir = bend.normalized()
         leg_len = (p_b - p_a).length + (p_c - p_b).length
 
-        def _roll_leg_x(head_pt, tail_pt, x_target):
-            by = _safe_vec(tail_pt - head_pt, Vector((0.0, 0.0, -1.0)))
-            return _safe_vec(x_target.cross(by), Vector((1.0, 0.0, 0.0)))
-
-        r_th = _roll_leg_x(p_a, p_b, bend_dir)
-        r_sh = _roll_leg_x(p_b, p_c, bend_dir)
+        leg_fb = Vector((1.0, 0.0, 0.0))
+        r_th = _roll_for_x_along(p_a, p_b, bend_dir, leg_fb)
+        r_sh = _roll_for_x_along(p_b, p_c, bend_dir, leg_fb)
         r_ft = Vector((0.0, 0.0, 1.0))
 
-        # FK Chain
         eb_fk_t = _create_edit_bone(ebones, f"CTRL_Thigh_FK_{side}", p_a, p_b, parent=eb_pelvis, roll_vec=r_th)
         eb_fk_s = _create_edit_bone(ebones, f"CTRL_Shin_FK_{side}", p_b, p_c, parent=eb_fk_t, roll_vec=r_sh)
         eb_fk_f = _create_edit_bone(ebones, f"CTRL_Foot_FK_{side}", p_c, p_ball, parent=eb_fk_s, roll_vec=r_ft)
@@ -1464,7 +1393,6 @@ def build_hero_control_rig(
             _register_visual(nm, "Legs FK", pal_side, "circle", sc, None, False)
             lock_specs.append((nm, True, False, True))
 
-        # IK Foot Master + 3-Stage Foot Roll Mechanism (Heel -> ToeTip -> Ball -> Ankle Target)
         foot_base = Vector((p_c.x, p_c.y, 0.0))
         foot_span = max(0.24 * u, (p_toe_tip - p_heel).length)
         eb_ik_foot = _create_edit_bone(
@@ -1519,7 +1447,6 @@ def build_hero_control_rig(
             "ball": eb_ball_piv.name,
         })
 
-        # IK Leg Chain + Knee Pole Target
         eb_ik_t = _create_edit_bone(ebones, f"MCH_Thigh_IK_{side}", p_a, p_b, parent=eb_pelvis, roll_vec=r_th)
         eb_ik_s = _create_edit_bone(ebones, f"MCH_Shin_IK_{side}", p_b, p_c, parent=eb_ik_t, roll_vec=r_sh)
         eb_ik_s.use_connect = True
@@ -1534,7 +1461,6 @@ def build_hero_control_rig(
         _register_visual(eb_pole.name, "Legs IK", "THEME03", "pole", 0.11 * u, None, False)
         lock_specs.append((eb_pole.name, False, True, True))
 
-        # Result Mechanism Chain
         eb_mch_t = _create_edit_bone(ebones, f"MCH_Thigh_{side}", p_a, p_b, parent=eb_pelvis, roll_vec=r_th)
         eb_mch_s = _create_edit_bone(ebones, f"MCH_Shin_{side}", p_b, p_c, parent=eb_mch_t, roll_vec=r_sh)
         eb_mch_f = _create_edit_bone(ebones, f"MCH_Foot_{side}", p_c, p_ball, parent=eb_mch_s, roll_vec=r_ft)
@@ -1575,7 +1501,6 @@ def build_hero_control_rig(
             "pole": eb_pole.name,
         }
 
-    # 6. Automatic Twist Bone Preservation (*_TWIST*)
     for oname in orig_names:
         if oname in driven_deforms or "_twist" not in oname.casefold():
             continue
@@ -1590,7 +1515,7 @@ def build_hero_control_rig(
             weight = 0.55 if "twist1" in low else 0.35
         elif "arm_upper" in low and side in upper_arm_mch_by_side:
             base_mch = upper_arm_mch_by_side[side]
-            weight = 0.0  # Follows upper arm cleanly without pinching shoulder
+            weight = 0.0
         elif "leg_upper" in low and side in thigh_mch_by_side:
             base_mch = thigh_mch_by_side[side]
             weight = 0.0
@@ -1611,14 +1536,11 @@ def build_hero_control_rig(
             if child_mch is not None and weight > 0.01:
                 twist_specs.append((mch_tw.name, base_mch.name, child_mch.name, weight))
 
-    # 7. Secondary Controls: Weapons/Props, Extra Face Bones, and Cloth/Hair/Wings/Tail FK Chains!
-    # Map each already-driven deform bone to its driver edit bone so secondary chains attach to the right parent.
     deform_to_driver: dict[str, Any] = {}
     for dname, bname in bind_pairs:
         if bname in ebones and ebones[bname].parent is not None:
             deform_to_driver[dname] = ebones[bname].parent
 
-    # Process remaining Source 2 bones in topological (parent-before-child) order
     def _depth(bname: str) -> int:
         d = 0
         cur = ebones.get(bname)
@@ -1639,15 +1561,12 @@ def build_hero_control_rig(
         if eb_orig is None:
             continue
         low = oname.casefold()
-        # Classify layer
         is_weapon = bool(_WEAPON_PROP_RE.search(low))
         is_face = bool(_FACE_RE.search(low)) and not is_weapon
         is_cloth = bool(_CLOTH_SECONDARY_RE.search(low)) and not is_weapon and not is_face
 
-        # Check if parent is head or already a face/weapon/cloth control
         par_orig_name = eb_orig.parent.name if eb_orig.parent is not None else None
         if not (is_weapon or is_face or is_cloth):
-            # Inherit category if child of a categorized secondary bone
             if par_orig_name and par_orig_name in deform_to_driver:
                 pdrv_name = deform_to_driver[par_orig_name].name
                 if pdrv_name.startswith("CTRL_Prop_"):
@@ -1659,7 +1578,6 @@ def build_hero_control_rig(
             if not (is_weapon or is_face or is_cloth):
                 continue
 
-        # Find nearest driven ancestor to parent our new control cleanly into the rig hierarchy
         par_driver = eb_root
         cur_p = eb_orig.parent
         while cur_p is not None:
@@ -1668,7 +1586,6 @@ def build_hero_control_rig(
                 break
             cur_p = cur_p.parent
 
-        # Determine clean tail pointing toward primary child (or short anatomical stub)
         kids = [c for c in eb_orig.children if c.name in orig_set and not _IGNORE_RE.search(c.name)]
         head_pt = eb_orig.head.copy()
         if kids:
@@ -1685,8 +1602,6 @@ def build_hero_control_rig(
                 tail_pt = head_pt + Vector((0.0, -fallback_len, 0.0))
 
         if is_weapon:
-            # Keep only primary weapon/prop root controls in visible Weapons & Props; tuck child sub-parts
-            # (e.g. book pages, gun barrels/triggers, purse straps) cleanly into Cloth & Hair.
             is_sub_prop = par_driver.name.startswith("CTRL_Prop_")
             cname = f"CTRL_Prop_{oname}"
             if is_sub_prop:
@@ -1712,11 +1627,9 @@ def build_hero_control_rig(
         _bind_deform(ebones, oname, eb_sec, cname)
         deform_to_driver[oname] = eb_sec
 
-    # Leave Edit Mode -> configure all Pose-mode constraints, drivers, collections, colors & custom shapes!
     bpy.ops.object.mode_set(mode="POSE")
     pbones = arm_obj.pose.bones
 
-    # Move ALL original Source 2 deform bones into hidden Deform (Source 2) collection
     for oname in orig_names:
         b = arm_data.bones.get(oname)
         if b is not None:
@@ -1739,185 +1652,116 @@ def build_hero_control_rig(
         if pb is not None:
             _lock_pose_bone(pb, loc=lk_l, rot=lk_r, scale=lk_s)
 
-    # Wire Head Follow (exact rest-matched location + blended rotation from MCH_Head_FollowTarget)
+    def _add_constraint(pb, kind: str, subtarget: str | None = None, **props):
+        c = pb.constraints.new(kind)
+        if subtarget is not None:
+            c.target = arm_obj
+            c.subtarget = subtarget
+        for k, v in props.items():
+            setattr(c, k, v)
+        return c
+
     if head_follow_bones:
         hp = pbones.get(head_follow_bones["mch"])
         if hp is not None:
-            c_loc = hp.constraints.new("COPY_LOCATION")
-            c_loc.target = arm_obj
-            c_loc.subtarget = head_follow_bones["target"]
-            c_rot = hp.constraints.new("COPY_ROTATION")
-            c_rot.target = arm_obj
-            c_rot.subtarget = head_follow_bones["target"]
+            _add_constraint(hp, "COPY_LOCATION", head_follow_bones["target"])
+            c_rot = _add_constraint(hp, "COPY_ROTATION", head_follow_bones["target"])
             _add_prop_driver(c_rot, "influence", arm_obj, "head_follow")
 
-    # Wire Eye Look-At constraints & Head-Follow parent
     if eye_setup:
         ep = pbones.get(eye_setup["parent_mch"])
         if ep is not None:
-            c_co = ep.constraints.new("COPY_TRANSFORMS")
-            c_co.target = arm_obj
-            c_co.subtarget = eye_setup["head_ctrl"]
-            # Use CHILD_OF-equivalent offset via Copy Location + Copy Rotation? Better: Child Of with exact inverse!
-            ep.constraints.remove(c_co)
-            c_ch = ep.constraints.new("CHILD_OF")
-            c_ch.target = arm_obj
-            c_ch.subtarget = eye_setup["head_ctrl"]
-            eb_head_mat = arm_data.bones[eye_setup["head_ctrl"]].matrix_local
-            c_ch.inverse_matrix = eb_head_mat.inverted()
+            c_ch = _add_constraint(
+                ep, "CHILD_OF", eye_setup["head_ctrl"],
+                inverse_matrix=arm_data.bones[eye_setup["head_ctrl"]].matrix_local.inverted(),
+            )
             _add_prop_driver(c_ch, "influence", arm_obj, "eye_follow_head")
         for mch_eye_n, sub_tgt_n in eye_setup.get("subs") or []:
             me = pbones.get(mch_eye_n)
             if me is None:
                 continue
-            c_dt = me.constraints.new("DAMPED_TRACK")
-            c_dt.target = arm_obj
-            c_dt.subtarget = sub_tgt_n
-            c_dt.track_axis = "TRACK_Y"
-            c_lim = me.constraints.new("LIMIT_ROTATION")
-            c_lim.owner_space = "LOCAL"
-            c_lim.use_limit_x = True
-            c_lim.min_x = math.radians(-28.0)
-            c_lim.max_x = math.radians(28.0)
-            c_lim.use_limit_z = True
-            c_lim.min_z = math.radians(-38.0)
-            c_lim.max_z = math.radians(38.0)
-            c_lim.use_limit_y = True
-            c_lim.min_y = 0.0
-            c_lim.max_y = 0.0
+            _add_constraint(me, "DAMPED_TRACK", sub_tgt_n, track_axis="TRACK_Y")
+            _add_constraint(
+                me, "LIMIT_ROTATION", owner_space="LOCAL",
+                use_limit_x=True, min_x=math.radians(-28.0), max_x=math.radians(28.0),
+                use_limit_z=True, min_z=math.radians(-38.0), max_z=math.radians(38.0),
+                use_limit_y=True, min_y=0.0, max_y=0.0,
+            )
 
-    # Wire IK Hand Space (World/Root vs Chest follow)
     for mch_sp, _root_b, chest_b, sp_prop in arm_ik_space_bones:
         pb_sp = pbones.get(mch_sp)
-        if pb_sp is None:
-            continue
-        c_ch = pb_sp.constraints.new("CHILD_OF")
-        c_ch.target = arm_obj
-        c_ch.subtarget = chest_b
-        c_ch.inverse_matrix = arm_data.bones[chest_b].matrix_local.inverted()
-        _add_prop_driver(c_ch, "influence", arm_obj, sp_prop)
+        if pb_sp is not None:
+            c_ch = _add_constraint(
+                pb_sp, "CHILD_OF", chest_b,
+                inverse_matrix=arm_data.bones[chest_b].matrix_local.inverted(),
+            )
+            _add_prop_driver(c_ch, "influence", arm_obj, sp_prop)
 
-    # Wire 3-Stage Foot Roll constraints (rotate CTRL_FootRoll on local X:
-    # -X = heel strike lifts toe, +X 0..40 deg = ball roll lifts heel, +X 40..90 deg = toe tip roll!)
     for fr in foot_roll_specs:
         c_name = fr["ctrl"]
-        # 1. Heel pivot (+Y = foot_fwd, +Z = up, +X = right): -X tilts forward toe UP around heel!
-        pb_h = pbones.get(fr["heel"])
-        if pb_h is not None:
-            cr = pb_h.constraints.new("COPY_ROTATION")
-            cr.target = arm_obj
-            cr.subtarget = c_name
-            cr.use_x, cr.use_y, cr.use_z = True, False, False
-            cr.invert_x = True
-            cr.target_space = "LOCAL"
-            cr.owner_space = "LOCAL"
-            lm = pb_h.constraints.new("LIMIT_ROTATION")
-            lm.owner_space = "LOCAL"
-            lm.use_limit_x = True
-            lm.min_x = 0.0
-            lm.max_x = math.radians(60.0)
-        # 2. Ball pivot (+Y = -foot_fwd pointing back toward ankle, +Z = up): +X lifts ankle/heel UP!
-        pb_b = pbones.get(fr["ball"])
-        if pb_b is not None:
-            cr = pb_b.constraints.new("COPY_ROTATION")
-            cr.target = arm_obj
-            cr.subtarget = c_name
-            cr.use_x, cr.use_y, cr.use_z = True, False, False
-            cr.target_space = "LOCAL"
-            cr.owner_space = "LOCAL"
-            lm = pb_b.constraints.new("LIMIT_ROTATION")
-            lm.owner_space = "LOCAL"
-            lm.use_limit_x = True
-            lm.min_x = 0.0
-            lm.max_x = math.radians(45.0)
-        # 3. Toe-tip pivot (+Y = foot_fwd, +Z = up): +X 40..90 deg lifts entire foot onto toe tip (-X)!
+        for key, invert_x, max_deg in (("heel", True, 60.0), ("ball", False, 45.0)):
+            pb_p = pbones.get(fr[key])
+            if pb_p is not None:
+                _add_constraint(
+                    pb_p, "COPY_ROTATION", c_name, use_x=True, use_y=False, use_z=False,
+                    invert_x=invert_x, target_space="LOCAL", owner_space="LOCAL",
+                )
+                _add_constraint(
+                    pb_p, "LIMIT_ROTATION", owner_space="LOCAL",
+                    use_limit_x=True, min_x=0.0, max_x=math.radians(max_deg),
+                )
         pb_t = pbones.get(fr["toetip"])
         if pb_t is not None:
-            tr = pb_t.constraints.new("TRANSFORM")
-            tr.target = arm_obj
-            tr.subtarget = c_name
-            tr.target_space = "LOCAL"
-            tr.owner_space = "LOCAL"
-            tr.map_from = "ROTATION"
-            tr.map_to = "ROTATION"
-            tr.from_min_x_rot = math.radians(40.0)
-            tr.from_max_x_rot = math.radians(90.0)
-            tr.to_min_x_rot = 0.0
-            tr.to_max_x_rot = math.radians(-50.0)
+            _add_constraint(
+                pb_t, "TRANSFORM", c_name, target_space="LOCAL", owner_space="LOCAL",
+                map_from="ROTATION", map_to="ROTATION",
+                from_min_x_rot=math.radians(40.0), from_max_x_rot=math.radians(90.0),
+                to_min_x_rot=0.0, to_max_x_rot=math.radians(-50.0),
+            )
 
-    # Wire IK Solvers on Arms & Legs
     for spec in ik_limb_specs:
         pb_ik = pbones.get(spec["ik_bone"])
-        if pb_ik is None:
-            continue
-        c_ik = pb_ik.constraints.new("IK")
-        c_ik.target = arm_obj
-        c_ik.subtarget = spec["ik_target"]
-        c_ik.pole_target = arm_obj
-        c_ik.pole_subtarget = spec["pole"]
-        c_ik.pole_angle = float(spec["pole_angle"])
-        c_ik.chain_count = int(spec["chain_count"])
+        if pb_ik is not None:
+            _add_constraint(
+                pb_ik, "IK", spec["ik_target"], pole_target=arm_obj,
+                pole_subtarget=spec["pole"], pole_angle=float(spec["pole_angle"]),
+                chain_count=int(spec["chain_count"]),
+            )
 
-    # Wire smooth FK -> IK blending on Result MCH chains
     for mch_n, fk_n, ik_n, ik_prop in fk_ik_blend_specs:
         pb_m = pbones.get(mch_n)
-        if pb_m is None:
-            continue
-        c_fk = pb_m.constraints.new("COPY_TRANSFORMS")
-        c_fk.name = "Dolly_FK"
-        c_fk.target = arm_obj
-        c_fk.subtarget = fk_n
-        c_fk.influence = 1.0
-        c_ik = pb_m.constraints.new("COPY_TRANSFORMS")
-        c_ik.name = "Dolly_IK"
-        c_ik.target = arm_obj
-        c_ik.subtarget = ik_n
-        _add_prop_driver(c_ik, "influence", arm_obj, ik_prop)
+        if pb_m is not None:
+            _add_constraint(pb_m, "COPY_TRANSFORMS", fk_n, name="Dolly_FK", influence=1.0)
+            c_ik = _add_constraint(pb_m, "COPY_TRANSFORMS", ik_n, name="Dolly_IK")
+            _add_prop_driver(c_ik, "influence", arm_obj, ik_prop)
 
-    # Wire Master Finger Curl (additive Local X rotation -> natural fist/grip, individual pose stays editable!)
     for f_ctrl, curl_ctrl, w_curl in finger_curl_links:
         pb_f = pbones.get(f_ctrl)
-        if pb_f is None:
-            continue
-        c_cr = pb_f.constraints.new("COPY_ROTATION")
-        c_cr.name = "Dolly_MasterCurl"
-        c_cr.target = arm_obj
-        c_cr.subtarget = curl_ctrl
-        c_cr.use_x, c_cr.use_y, c_cr.use_z = True, False, False
-        c_cr.mix_mode = "ADD"
-        c_cr.target_space = "LOCAL"
-        c_cr.owner_space = "LOCAL"
-        c_cr.influence = float(w_curl)
+        if pb_f is not None:
+            _add_constraint(
+                pb_f, "COPY_ROTATION", curl_ctrl, name="Dolly_MasterCurl",
+                use_x=True, use_y=False, use_z=False, mix_mode="ADD",
+                target_space="LOCAL", owner_space="LOCAL", influence=float(w_curl),
+            )
 
-    # Wire Twist Bone Damped Rotation Follow (local Y twist)
     for tw_mch, _base_mch, child_mch, tw_w in twist_specs:
         pb_tw = pbones.get(tw_mch)
-        if pb_tw is None:
-            continue
-        c_tw = pb_tw.constraints.new("COPY_ROTATION")
-        c_tw.name = "Dolly_Twist"
-        c_tw.target = arm_obj
-        c_tw.subtarget = child_mch
-        c_tw.use_x, c_tw.use_y, c_tw.use_z = False, True, False
-        c_tw.target_space = "LOCAL"
-        c_tw.owner_space = "LOCAL"
-        c_tw.influence = float(tw_w)
+        if pb_tw is not None:
+            _add_constraint(
+                pb_tw, "COPY_ROTATION", child_mch, name="Dolly_Twist",
+                use_x=False, use_y=True, use_z=False,
+                target_space="LOCAL", owner_space="LOCAL", influence=float(tw_w),
+            )
 
-    # Wire Zero-Drift Deform Binding (`COPY_TRANSFORMS` from exact-matrix `MCH_BIND_*`, driven by `dolly_rig_influence`)
     for dname, bname in bind_pairs:
         pb_d = pbones.get(dname)
-        if pb_d is None:
-            continue
-        c_ct = pb_d.constraints.new("COPY_TRANSFORMS")
-        c_ct.name = "Dolly_ControlRig"
-        c_ct.target = arm_obj
-        c_ct.subtarget = bname
-        c_ct.mix_mode = "REPLACE"
-        c_ct.target_space = "WORLD"
-        c_ct.owner_space = "WORLD"
-        _add_prop_driver(c_ct, "influence", arm_obj, "dolly_rig_influence")
+        if pb_d is not None:
+            c_ct = _add_constraint(
+                pb_d, "COPY_TRANSFORMS", bname, name="Dolly_ControlRig",
+                mix_mode="REPLACE", target_space="WORLD", owner_space="WORLD",
+            )
+            _add_prop_driver(c_ct, "influence", arm_obj, "dolly_rig_influence")
 
-    # Remove any leftover empty default unnamed glTF Bone Collection
     for c in list(arm_data.collections):
         if c.name not in cols and len(c.bones) == 0:
             try:
@@ -1925,7 +1769,6 @@ def build_hero_control_rig(
             except Exception:
                 pass
 
-    # Store clean JSON metadata for embedded N-panel UI & IK<->FK snapping
     meta = {
         "hero_name": hero_name,
         "limbs": limb_meta,
@@ -1938,7 +1781,6 @@ def build_hero_control_rig(
     arm_obj["dolly_rig_version"] = 1
     arm_obj["dolly_rig_meta"] = json.dumps(meta, separators=(",", ":"))
 
-    # Return to Object Mode & restore selection cleanly
     bpy.ops.object.mode_set(mode="OBJECT")
     arm_obj.select_set(False)
     for o in prev_selected:

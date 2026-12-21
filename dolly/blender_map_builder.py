@@ -23,7 +23,7 @@ Uses only Valve's installed Deadlock VPKs, official MIT ``Source2Viewer-CLI``
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import math
@@ -43,18 +43,17 @@ from . import seasonal_map, source2viewer
 SOURCE_METRES = 0.0254
 ENV_CACHE_VERSION = 6
 MAP_VARIANTS = ("current", "classic_no_snow")
-DEFAULT_VISIBLE_MARGIN_U = 600.0   # ~15.2 m
-DEFAULT_SHADOW_MARGIN_U = 2400.0   # ~61.0 m
+DEFAULT_VISIBLE_MARGIN_U = 600.0
+DEFAULT_SHADOW_MARGIN_U = 2400.0
 
 
 @dataclass(frozen=True)
 class MapLightEntity:
-    """One placed Source 2 map light from ``default_ents.vents``."""
 
     classname: str
     origin: tuple[float, float, float]
     angles: tuple[float, float, float]
-    color: tuple[float, float, float]  # linear RGB
+    color: tuple[float, float, float]
     brightness: float
     lumens: float
     range_u: float
@@ -70,7 +69,6 @@ class MapLightEntity:
 
 @dataclass(frozen=True)
 class MapFogVolumeEntity:
-    """One localized Source 2 ``env_volumetric_fog_volume`` from ``default_ents.vents``."""
 
     name: str
     origin: tuple[float, float, float]
@@ -80,23 +78,21 @@ class MapFogVolumeEntity:
     fog_strength: float = 0.1
     tint_color: tuple[float, float, float] = (1.0, 1.0, 1.0)
     override_tint: bool = False
-    shape: int = 0  # 0 = box, 1 = ellipsoid
+    shape: int = 0
     falloff_exponent: float = 1.0
 
 
 @dataclass(frozen=True)
 class MapGlowSpriteEntity:
-    """One environmental light-glow particle (``street_light_glow_01/02``) from ``default_ents.vents``."""
 
     effect: str
     origin: tuple[float, float, float]
-    tint_color: tuple[float, float, float]  # sRGB [0..1]
+    tint_color: tuple[float, float, float]
     is_beam: bool = False
 
 
 @dataclass(frozen=True)
 class MapProbeEntity:
-    """One baked Source 2 indoor radiance probe from ``env_cubemap_array.vtex_c``."""
 
     array_index: int
     origin: tuple[float, float, float]
@@ -110,7 +106,6 @@ class MapProbeEntity:
 
 @dataclass(frozen=True)
 class MapEnvironment:
-    """Extracted Source 2 sun, sky, fog, probes, and local map lights."""
 
     sun_angles: tuple[float, float, float] = (45.0, 135.0, 0.0)
     sun_direction_source: tuple[float, float, float] = (-0.5, 0.5, 0.707)
@@ -137,7 +132,6 @@ class MapEnvironment:
 
 @dataclass(frozen=True)
 class ExportedWorld:
-    """Cached clean-room glTF 2.0 world export + parsed entity lighting."""
 
     map_name: str
     variant: str
@@ -149,7 +143,6 @@ class ExportedWorld:
 
 @dataclass(frozen=True)
 class SlicedWorldGltf:
-    """Two lightweight glTF 2.0 sub-documents ready for fast Blender import."""
 
     ring1_gltf: Path | None
     ring2_gltf: Path | None
@@ -212,7 +205,6 @@ def _link_or_copy(src: Path, dst: Path) -> None:
 
 
 def _prepare_clean_gameinfo(game_path: Path, map_name: str, variant: str, staging_root: Path) -> tuple[Path, Path, Path]:
-    """Create an isolated 0-byte NTFS-hardlinked gameinfo & map VPK (supporting Classic no-snow)."""
     src_citadel = game_path / "game" / "citadel"
     src_core = game_path / "game" / "core"
 
@@ -291,7 +283,6 @@ def _parse_float(raw: str, default: float) -> float:
 
 
 def angles_to_sun_direction_source(pitch: float, yaw: float, roll: float = 0.0) -> tuple[float, float, float]:
-    """Unit vector pointing *toward* the sun in Source Z-up coordinates."""
     del roll
     pr = math.radians(float(pitch))
     yr = math.radians(float(yaw))
@@ -313,7 +304,6 @@ def _srgb_to_linear(channel: float) -> float:
 
 
 def _kelvin_to_linear_rgb(kelvin: float) -> tuple[float, float, float]:
-    """Convert Source 2 light color temperature (Kelvin) to linear RGB (Tanner Helland curve)."""
     temp = max(1000.0, float(kelvin)) / 100.0
     if temp <= 66.0:
         r = 1.0
@@ -332,7 +322,6 @@ def _parse_rgb_linear(raw: str, default: tuple[float, float, float]) -> tuple[fl
 
 
 def parse_default_ents(text: str) -> MapEnvironment:
-    """Parse Source2Viewer's decompiled ``default_ents.vents`` (``====N====`` format)."""
     sun_angles = (45.0, 135.0, 0.0)
     sun_color = (1.0, 0.94, 0.86)
     sun_brightness = 2.0
@@ -381,7 +370,6 @@ def parse_default_ents(text: str) -> MapEnvironment:
             sky_color = _parse_rgb(ent.get("skycolor", ""), sky_color)
             sky_intensity = max(0.15, min(5.0, _parse_float(ent.get("skyintensity", ""), sky_intensity)))
         elif cn == "env_sky":
-            # Prefer an enabled env_sky over a disabled one (matches Source 2 / cs2-rigs).
             if sky_has_enabled and is_disabled:
                 continue
             raw_sky = ent.get("skyname", "")
@@ -573,7 +561,6 @@ def _extract_world_cubemap_probes(
     *,
     progress: Callable[[str], None] | None = None,
 ) -> tuple[MapProbeEntity, ...]:
-    """Extract cached 2:1 equirectangular EXR indoor radiance probes from ``env_cubemap_array.vtex_c``."""
     if not probes:
         return ()
     cm_dir = world_cache / "cubemaps"
@@ -623,7 +610,6 @@ def _extract_world_lightmaps(
     *,
     progress: Callable[[str], None] | None = None,
 ) -> tuple[str, str]:
-    """Extract Source 2 baked SH2 DC irradiance (.exr) & directional luminance (.png) from the map VPK."""
     lm_dir = world_cache / "lightmaps"
     lm_dir.mkdir(parents=True, exist_ok=True)
     dc_hits = list(lm_dir.rglob("*directional_irradiance_sh2_dc*.exr"))
@@ -631,7 +617,6 @@ def _extract_world_lightmaps(
     if dc_hits:
         return str(dc_hits[0].resolve()), (str(lum_hits[0].resolve()) if lum_hits else "")
 
-    # Read world.vwrld_c DATA block to find exact lightmap resource paths.
     info = _run_s2v(
         [str(exe), "-i", str(target_vpk), "--vpk_filepath", f"maps/{slug}/world.vwrld_c", "-b", "DATA"],
         timeout=60,
@@ -697,7 +682,6 @@ def _extract_skybox_exr(
     if not pak01.is_file():
         return "", 0.0
 
-    # Read g_flBrightnessExposureBias from compiled sky .vmat_c DATA block.
     exposure_bias = 0.0
     try:
         info = _run_s2v([str(exe), "-i", str(pak01), "-f", norm, "--block", "DATA"], timeout=30)
@@ -739,14 +723,6 @@ def _extract_missing_vmat_textures(
     *,
     progress: Callable[[str], None] | None = None,
 ) -> int:
-    """Batch-extract secondary ``vmat.TextureParams`` ``.vtex_c`` files omitted by glTF export.
-
-    Source 2 Viewer's glTF exporter writes primary PBR textures, omitting multi-layer blend
-    reveal masks, world/UV overlays, tint masks, parallax window interiors/masks, and glass
-    masks. Extracting them once into ``<world_dir>/extra_textures/`` via multi-threaded
-    ``Source2Viewer-CLI`` makes them automatically discoverable by ``_build_vtex_png_index``
-    and ``_externalize_map_assets`` on every subsequent export.
-    """
     world_dir = world_gltf.parent
     extra_dir = world_dir / "extra_textures"
     marker = extra_dir / ".vmat_extra_v2.json"
@@ -897,32 +873,15 @@ def ensure_world_gltf(
                 probes_bound = _extract_world_cubemap_probes(
                     exe, target_vpk, slug, world_cache, env.probes, progress=progress
                 )
-                env = MapEnvironment(
-                    sun_angles=env.sun_angles,
-                    sun_direction_source=env.sun_direction_source,
-                    sun_color=env.sun_color,
-                    sun_brightness=env.sun_brightness,
-                    sky_color=env.sky_color,
-                    sky_intensity=env.sky_intensity,
-                    sky_name=env.sky_name,
+                env = replace(
+                    env,
                     skybox_exr=sky_exr,
-                    sky_tint=env.sky_tint,
-                    sky_yaw=env.sky_yaw,
-                    sky_brightness_scale=env.sky_brightness_scale,
                     sky_exposure_bias=sky_bias,
                     lightmap_dc_exr=lm_dc,
                     lightmap_lum_png=lm_lum,
-                    fog_color=env.fog_color,
-                    fog_start_u=env.fog_start_u,
-                    fog_end_u=env.fog_end_u,
-                    lights=env.lights,
                     probes=probes_bound,
-                    fog_volumes=env.fog_volumes,
-                    glow_sprites=env.glow_sprites,
                 )
-                env_payload = asdict(env)
-                env_payload["_env_cache_version"] = ENV_CACHE_VERSION
-                env_json.write_text(json.dumps(env_payload, indent=2), encoding="utf-8")
+                _write_env_cache(env_json, env)
                 if progress:
                     progress(f"Reusing cached {slug} ({variant}) world export (refreshed lighting)...")
                 _extract_missing_vmat_textures(exe, gp, target_vpk, world_gltf, progress=progress)
@@ -1026,34 +985,16 @@ def ensure_world_gltf(
                     or lm_dc != env.lightmap_dc_exr
                     or lm_lum != env.lightmap_lum_png
                 ):
-                    env = MapEnvironment(
-                        sun_angles=env.sun_angles,
-                        sun_direction_source=env.sun_direction_source,
-                        sun_color=env.sun_color,
-                        sun_brightness=env.sun_brightness,
-                        sky_color=env.sky_color,
-                        sky_intensity=env.sky_intensity,
-                        sky_name=env.sky_name,
+                    env = replace(
+                        env,
                         skybox_exr=sky_exr,
-                        sky_tint=env.sky_tint,
-                        sky_yaw=env.sky_yaw,
-                        sky_brightness_scale=env.sky_brightness_scale,
                         sky_exposure_bias=sky_bias,
                         lightmap_dc_exr=lm_dc,
                         lightmap_lum_png=lm_lum,
-                        fog_color=env.fog_color,
-                        fog_start_u=env.fog_start_u,
-                        fog_end_u=env.fog_end_u,
-                        lights=env.lights,
-                        probes=env.probes,
-                        fog_volumes=env.fog_volumes,
-                        glow_sprites=env.glow_sprites,
                     )
                     updated_env = True
             if updated_env:
-                env_payload = asdict(env)
-                env_payload["_env_cache_version"] = ENV_CACHE_VERSION
-                env_json.write_text(json.dumps(env_payload, indent=2), encoding="utf-8")
+                _write_env_cache(env_json, env)
             if progress:
                 progress(f"Reusing cached {slug} ({variant}) world export...")
             return ExportedWorld(slug, variant, world_gltf, world_gltf.parent, source_vpk, env)
@@ -1063,7 +1004,6 @@ def ensure_world_gltf(
     exe = Path(s2v_exe) if s2v_exe is not None else source2viewer.ensure_viewer(progress=progress)
     world_cache.mkdir(parents=True, exist_ok=True)
 
-    # 1. Export full world.vwrld_c -> world.gltf with all aggregate transforms & PBR materials.
     label = "Classic (no snow)" if variant == "classic_no_snow" else "Current"
     if progress:
         progress(f"Exporting {slug} ({label}) world geometry & textures (first time only)...")
@@ -1086,7 +1026,6 @@ def ensure_world_gltf(
         tail = ((res.stderr or "") + "\n" + (res.stdout or ""))[-1500:].strip()
         raise RuntimeError(f"Source2Viewer world export failed for {slug} (exit {res.returncode}): {tail}")
 
-    # Remove unused physics glTF so it doesn't waste space.
     for phys in world_gltf.parent.glob("world_physics.*"):
         phys.unlink(missing_ok=True)
 
@@ -1115,43 +1054,154 @@ def ensure_world_gltf(
         probes_bound = _extract_world_cubemap_probes(
             exe, target_vpk, slug, world_cache, env.probes, progress=progress
         )
-        env = MapEnvironment(
-            sun_angles=env.sun_angles,
-            sun_direction_source=env.sun_direction_source,
-            sun_color=env.sun_color,
-            sun_brightness=env.sun_brightness,
-            sky_color=env.sky_color,
-            sky_intensity=env.sky_intensity,
-            sky_name=env.sky_name,
+        env = replace(
+            env,
             skybox_exr=sky_exr,
-            sky_tint=env.sky_tint,
-            sky_yaw=env.sky_yaw,
-            sky_brightness_scale=env.sky_brightness_scale,
             sky_exposure_bias=sky_bias,
             lightmap_dc_exr=lm_dc,
             lightmap_lum_png=lm_lum,
-            fog_color=env.fog_color,
-            fog_start_u=env.fog_start_u,
-            fog_end_u=env.fog_end_u,
-            lights=env.lights,
             probes=probes_bound,
-            fog_volumes=env.fog_volumes,
-            glow_sprites=env.glow_sprites,
         )
 
     _extract_missing_vmat_textures(exe, gp, target_vpk, world_gltf, progress=progress)
-    env_payload = asdict(env)
-    env_payload["_env_cache_version"] = ENV_CACHE_VERSION
-    env_json.write_text(json.dumps(env_payload, indent=2), encoding="utf-8")
+    _write_env_cache(env_json, env)
     return ExportedWorld(slug, variant, world_gltf, world_gltf.parent, source_vpk, env)
 
 
-# ---------------------------------------------------------------------------
-# Clean-room glTF 2.0 real-AABB 3-ring shot slicer
-# ---------------------------------------------------------------------------
+def _write_env_cache(env_json: Path, env: MapEnvironment) -> None:
+    payload = asdict(env)
+    payload["_env_cache_version"] = ENV_CACHE_VERSION
+    env_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+_GLTF_TEX_KEYS = frozenset({
+    "baseColorTexture", "metallicRoughnessTexture", "normalTexture",
+    "occlusionTexture", "emissiveTexture",
+})
+
+
+def _remap_gltf_material_assets(
+    doc: dict[str, Any],
+    used_materials: set[int],
+    out_path: Path,
+    world_dir: Path,
+    map_texture_max_size: int,
+) -> tuple[dict[int, int], list[Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    materials_src = doc.get("materials") or []
+    textures_src = doc.get("textures") or []
+    images_src = doc.get("images") or []
+    samplers_src = doc.get("samplers") or []
+
+    used_textures: set[int] = set()
+
+    def _collect_tex(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in _GLTF_TEX_KEYS and isinstance(v, dict) and isinstance(v.get("index"), int):
+                    used_textures.add(v["index"])
+                elif isinstance(v, (dict, list)):
+                    _collect_tex(v)
+        elif isinstance(obj, list):
+            for x in obj:
+                _collect_tex(x)
+
+    for mid in used_materials:
+        _collect_tex(materials_src[mid])
+
+    used_images: set[int] = set()
+    used_samplers: set[int] = set()
+    for tid in used_textures:
+        t = textures_src[tid]
+        if "source" in t:
+            used_images.add(t["source"])
+        if "sampler" in t:
+            used_samplers.add(t["sampler"])
+
+    mat_remap = {old: new for new, old in enumerate(sorted(used_materials))}
+    tex_remap = {old: new for new, old in enumerate(sorted(used_textures))}
+    img_remap = {old: new for new, old in enumerate(sorted(used_images))}
+    smp_remap = {old: new for new, old in enumerate(sorted(used_samplers))}
+
+    def _remap_tex(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            res = {}
+            for k, v in obj.items():
+                if k in _GLTF_TEX_KEYS and isinstance(v, dict) and isinstance(v.get("index"), int):
+                    nv = dict(v)
+                    nv["index"] = tex_remap[v["index"]]
+                    res[k] = nv
+                else:
+                    res[k] = _remap_tex(v)
+            return res
+        if isinstance(obj, list):
+            return [_remap_tex(x) for x in obj]
+        return obj
+
+    new_materials = [_remap_tex(materials_src[old]) for old in sorted(used_materials)]
+    new_textures = []
+    for old in sorted(used_textures):
+        t = dict(textures_src[old])
+        if "source" in t:
+            t["source"] = img_remap[t["source"]]
+        if "sampler" in t:
+            t["sampler"] = smp_remap[t["sampler"]]
+        new_textures.append(t)
+
+    if map_texture_max_size > 0 and used_images:
+        to_resize: list[Path] = []
+        seen_paths: set[Path] = set()
+        for old in sorted(used_images):
+            uri = images_src[old].get("uri") or ""
+            if uri and not uri.startswith("data:"):
+                p = (world_dir / uri).resolve()
+                if p.is_file() and p not in seen_paths:
+                    seen_paths.add(p)
+                    to_resize.append(p)
+        vtex_by_stem: dict[str, Path] = {}
+        for p in world_dir.rglob("*.png"):
+            try:
+                rel_parts = p.relative_to(world_dir).parts
+            except ValueError:
+                rel_parts = p.parts
+            if (
+                not any(part.startswith("_texcache_") for part in rel_parts)
+                and not any(part.casefold() == "lightmaps" for part in rel_parts)
+            ):
+                vtex_by_stem.setdefault(p.stem.casefold(), p.resolve())
+        for mid in used_materials:
+            vmat = (materials_src[mid].get("extras") or {}).get("vmat")
+            if isinstance(vmat, dict):
+                tparams = vmat.get("TextureParams") or {}
+                if isinstance(tparams, dict):
+                    for vtex in tparams.values():
+                        if isinstance(vtex, str) and vtex and "default_" not in vtex.casefold():
+                            cand = vtex_by_stem.get(Path(vtex).stem.casefold())
+                            if cand is not None and cand.is_file() and cand not in seen_paths:
+                                seen_paths.add(cand)
+                                to_resize.append(cand)
+        if to_resize:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(lambda p: _downscale_cached_png(p, world_dir, map_texture_max_size), to_resize))
+
+    out_parent = out_path.parent.resolve()
+    new_images = []
+    for old in sorted(used_images):
+        im = dict(images_src[old])
+        uri = im.get("uri")
+        if uri and not uri.startswith("data:"):
+            target = (world_dir / uri).resolve()
+            if map_texture_max_size > 0:
+                target = _downscale_cached_png(target, world_dir, map_texture_max_size)
+            try:
+                im["uri"] = Path(os.path.relpath(target, out_parent)).as_posix()
+            except ValueError:
+                im["uri"] = target.as_uri()
+        new_images.append(im)
+    new_samplers = [dict(samplers_src[old]) for old in sorted(used_samplers)]
+    return mat_remap, new_materials, new_textures, new_images, new_samplers
+
 
 def _source_pos_to_gltf_yup(pos_u: Sequence[float]) -> np.ndarray:
-    """Convert Source world inches (sx, sy, sz) to glTF Y-up metres (sy, sz, sx)*0.0254."""
     return np.array(
         [float(pos_u[1]) * SOURCE_METRES, float(pos_u[2]) * SOURCE_METRES, float(pos_u[0]) * SOURCE_METRES],
         dtype=np.float64,
@@ -1177,7 +1227,6 @@ def _source_pyr_to_basis(pitch_deg: float, yaw_deg: float, roll_deg: float):
 
 def _node_local_matrix(node: dict[str, Any]) -> np.ndarray:
     if "matrix" in node:
-        # glTF matrices are column-major 16 floats.
         return np.asarray(node["matrix"], dtype=np.float64).reshape(4, 4).T
     mat = np.eye(4, dtype=np.float64)
     if "scale" in node:
@@ -1334,7 +1383,6 @@ def _cull_triangles_to_frustums(
     far_m: float = 125.0,
     actor_radius_m: float = 8.0,
 ) -> np.ndarray:
-    """Vectorized triangle-level swept frustum culler (drops everything behind the camera)."""
     tris = idx.reshape(-1, 3)
     if tris.shape[0] == 0 or not frustums:
         return tris
@@ -1350,7 +1398,6 @@ def _cull_triangles_to_frustums(
     for cpos, cfwd, cright, cup, hfov in frustums:
         rel = tri_center - cpos
         depth = rel @ cfwd
-        # Strictly cull triangles completely behind the camera or beyond far_m.
         in_z = (depth + tri_rad >= -behind_margin_m) & (depth - tri_rad <= far_m)
         if not np.any(in_z):
             continue
@@ -1375,7 +1422,6 @@ def _cull_triangles_to_frustums(
 
 
 def _downscale_cached_png(src: Path, world_dir: Path, max_size: int) -> Path:
-    """Resize an oversized map PNG once into ``world_dir/_texcache_<N>/`` using Pillow."""
     if max_size <= 0 or src.suffix.lower() not in {".png", ".jpg", ".jpeg", ".tga"} or not src.is_file():
         return src
     try:
@@ -1425,13 +1471,6 @@ def _write_rebatched_gltf(
     cull_actor_radius_m: float = 4.0,
     map_texture_max_size: int = 0,
 ) -> int:
-    """Clean-room NumPy spatial-cell glTF 2.0 rebatcher.
-
-    Merges kept map primitives into one editable mesh per ``(cell_size_m grid
-    cell, material)`` with world transforms baked into vertices, compacting out
-    all unused buffer data so Blender imports Midtown shots in ~15-30s instead
-    of creating 20,000+ separate Blender objects.
-    """
     nodes_src = doc.get("nodes") or []
     meshes_src = doc.get("meshes") or []
     buffers_src = doc.get("buffers") or []
@@ -1440,8 +1479,6 @@ def _write_rebatched_gltf(
         bpath = (world_dir / buf["uri"]).resolve()
         mmaps.append(np.memmap(bpath, dtype=np.uint8, mode="r"))
 
-    # Group geometry by (cell_x, cell_y, cell_z, mat_id), preserving ALL Source 2 vertex attributes:
-    # POSITION, NORMAL, TANGENT, TEXCOORD_0, TEXCOORD_1, TEXCOORD_2 (lightmap UV), COLOR_0.
     groups: dict[tuple[int, int, int, int | None], list[tuple]] = {}
     used_materials: set[int] = set()
 
@@ -1476,7 +1513,6 @@ def _write_rebatched_gltf(
             if flip_winding:
                 idx = idx.reshape(-1, 3)[:, ::-1].ravel()
 
-            # Compact shared aggregate buffers to ONLY the vertices referenced by this primitive!
             used, remapped_idx = np.unique(idx, return_inverse=True)
             pos_raw = _read_gltf_accessor(doc, mmaps, pos_idx)
             if pos_raw.shape[0] == 0 or used[-1] >= pos_raw.shape[0]:
@@ -1485,8 +1521,6 @@ def _write_rebatched_gltf(
             wpos = (pos @ lin.T + trans).astype(np.float32)
             idx = remapped_idx.astype(np.uint32, copy=False)
 
-            # Triangle-level frustum culling: slices giant map-spanning chunks cleanly
-            # at the camera frustum so ZERO behind-camera triangles enter the .blend!
             if cull_frustums:
                 kept_tris = _cull_triangles_to_frustums(
                     wpos,
@@ -1537,10 +1571,6 @@ def _write_rebatched_gltf(
 
             uv2: np.ndarray | None = None
             if not drop_materials:
-                # Verified Source 2 glTF lightmap UV mapping (99.99% in [0,1]):
-                # - environment_blend / parallax have 2 material UV sets -> TEXCOORD_2 is vLightmapUV
-                # - environment_layer / simple / pbr / generic have 1 material UV set -> TEXCOORD_1 is vLightmapUV
-                # Never read _TEXCOORD_4 (signed VEC4 blend/extra vertex data, not a lightmap UV).
                 mat_idx_tmp = prim.get("material")
                 sh_name = ""
                 if mat_idx_tmp is not None and mat_idx_tmp < len(doc.get("materials") or []):
@@ -1570,9 +1600,6 @@ def _write_rebatched_gltf(
                     col0 = np.concatenate([c_raw, np.ones((n_verts, 1), dtype=np.float32)], axis=1)
                 elif c_raw.shape[1] == 4:
                     col0 = c_raw.copy()
-                    # Source 2 zero-initializes unpainted vertices in COLOR_0 to (0, 0, 0, 0), meaning
-                    # "no vertex color tint -> default white (1, 1, 1, 1)". Restore them so glTF's
-                    # Mix Vertex Color never turns unpainted facades (Salt & Chalk) or park trees black!
                     unpainted = (
                         (col0[:, 0] < 0.004)
                         & (col0[:, 1] < 0.004)
@@ -1582,10 +1609,6 @@ def _write_rebatched_gltf(
                     if bool(unpainted.any()):
                         col0[unpainted] = (1.0, 1.0, 1.0, 1.0)
                 if col0 is not None:
-                    # Source 2 Viewer writes raw sRGB vertex color bytes (u8 / 255.0) directly into
-                    # float32 COLOR_0, whereas glTF 2.0 / Blender interpret COLOR_0 as linear RGB.
-                    # Decode sRGB -> linear on RGB so vertex-colored taxis, trucks, and props retain
-                    # exact Source 2 saturation and shadow depth instead of double-gamma washout.
                     rgb = np.clip(col0[:, :3], 0.0, 1.0)
                     col0[:, :3] = np.where(
                         rgb <= 0.04045,
@@ -1593,9 +1616,6 @@ def _write_rebatched_gltf(
                         np.power((rgb + 0.055) / 1.055, 2.4),
                     )
 
-            # Source 2 environment_blend.vfx stores layer blend weights (X=Layer2, Y=Layer3, Z=Overlay)
-            # in _TEXCOORD_4 (VEC4 float32), NEVER in COLOR_0 (which is vertex tint)! Export as COLOR_1
-            # so Blender imports COLOR_0 as Color (tint) and COLOR_1 as Color.001 (blend weights).
             blend_w: np.ndarray | None = None
             if not drop_materials and "_TEXCOORD_4" in attrs and "environment_blend" in sh_name:
                 bw_raw = _read_gltf_accessor(doc, mmaps, attrs["_TEXCOORD_4"])[used].astype(np.float32, copy=False)
@@ -1624,68 +1644,9 @@ def _write_rebatched_gltf(
         return 0
 
     materials_src = doc.get("materials") or []
-    textures_src = doc.get("textures") or []
-    images_src = doc.get("images") or []
-    samplers_src = doc.get("samplers") or []
-
-    used_textures: set[int] = set()
-
-    def _collect_tex(obj: Any) -> None:
-        if isinstance(obj, dict):
-            for k, v in obj.items():
-                if k in {
-                    "baseColorTexture", "metallicRoughnessTexture", "normalTexture",
-                    "occlusionTexture", "emissiveTexture",
-                } and isinstance(v, dict) and isinstance(v.get("index"), int):
-                    used_textures.add(v["index"])
-                elif isinstance(v, (dict, list)):
-                    _collect_tex(v)
-        elif isinstance(obj, list):
-            for x in obj:
-                _collect_tex(x)
-
-    for mid in used_materials:
-        _collect_tex(materials_src[mid])
-
-    used_images: set[int] = set()
-    used_samplers: set[int] = set()
-    for tid in used_textures:
-        t = textures_src[tid]
-        if "source" in t:
-            used_images.add(t["source"])
-        if "sampler" in t:
-            used_samplers.add(t["sampler"])
-
-    mat_remap = {old: new for new, old in enumerate(sorted(used_materials))}
-    tex_remap = {old: new for new, old in enumerate(sorted(used_textures))}
-    img_remap = {old: new for new, old in enumerate(sorted(used_images))}
-    smp_remap = {old: new for new, old in enumerate(sorted(used_samplers))}
-
-    def _remap_tex(obj: Any) -> Any:
-        if isinstance(obj, dict):
-            res = {}
-            for k, v in obj.items():
-                if k in {
-                    "baseColorTexture", "metallicRoughnessTexture", "normalTexture",
-                    "occlusionTexture", "emissiveTexture",
-                } and isinstance(v, dict) and isinstance(v.get("index"), int):
-                    nv = dict(v)
-                    nv["index"] = tex_remap[v["index"]]
-                    res[k] = nv
-                else:
-                    res[k] = _remap_tex(v)
-            return res
-        if isinstance(obj, list):
-            return [_remap_tex(x) for x in obj]
-        return obj
-
-    def _rel_uri(uri: str, *, downscale: bool = False) -> str:
-        if not uri or uri.startswith("data:"):
-            return uri
-        target = (world_dir / uri).resolve()
-        if downscale and map_texture_max_size > 0:
-            target = _downscale_cached_png(target, world_dir, map_texture_max_size)
-        return Path(os.path.relpath(target, out_path.parent.resolve())).as_posix()
+    mat_remap, new_materials, new_textures, new_images, new_samplers = _remap_gltf_material_assets(
+        doc, used_materials, out_path, world_dir, map_texture_max_size
+    )
 
     bin_path = out_path.with_suffix(".bin")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1766,8 +1727,6 @@ def _write_rebatched_gltf(
             if has_uv1:
                 prim_attrs["TEXCOORD_1"] = _append_array(np.concatenate(uv1_list, axis=0), 5126, "VEC2", 34962)
             if has_lm:
-                # Guarantee TEXCOORD_1 exists whenever TEXCOORD_2 (lightmap UV) is emitted
-                # so Blender always maps lightmap UVs onto uv_layers[2] deterministically.
                 if not has_uv1:
                     prim_attrs["TEXCOORD_1"] = _append_array(
                         np.zeros((all_pos.shape[0], 2), dtype=np.float32), 5126, "VEC2", 34962
@@ -1798,62 +1757,6 @@ def _write_rebatched_gltf(
             nodes_out.append({"name": name, "mesh": mesh_idx})
 
         total_bytes = bf.tell()
-
-    new_materials = [_remap_tex(materials_src[old]) for old in sorted(used_materials)]
-    new_textures = []
-    for old in sorted(used_textures):
-        t = dict(textures_src[old])
-        if "source" in t:
-            t["source"] = img_remap[t["source"]]
-        if "sampler" in t:
-            t["sampler"] = smp_remap[t["sampler"]]
-        new_textures.append(t)
-    # Pre-warm 1K texture cache in parallel for surviving images + vmat secondary blend/parallax textures.
-    if map_texture_max_size > 0 and used_images:
-        from concurrent.futures import ThreadPoolExecutor
-
-        to_resize: list[Path] = []
-        seen_paths: set[Path] = set()
-        for old in sorted(used_images):
-            uri = images_src[old].get("uri") or ""
-            if uri and not uri.startswith("data:"):
-                p = (world_dir / uri).resolve()
-                if p.is_file() and p not in seen_paths:
-                    seen_paths.add(p)
-                    to_resize.append(p)
-        vtex_by_stem: dict[str, Path] = {}
-        for p in world_dir.rglob("*.png"):
-            try:
-                rel_parts = p.relative_to(world_dir).parts
-            except ValueError:
-                rel_parts = p.parts
-            if (
-                not any(part.startswith("_texcache_") for part in rel_parts)
-                and not any(part.casefold() == "lightmaps" for part in rel_parts)
-            ):
-                vtex_by_stem.setdefault(p.stem.casefold(), p.resolve())
-        for mid in used_materials:
-            vmat = (materials_src[mid].get("extras") or {}).get("vmat")
-            if isinstance(vmat, dict):
-                tparams = vmat.get("TextureParams") or {}
-                if isinstance(tparams, dict):
-                    for vtex in tparams.values():
-                        if isinstance(vtex, str) and vtex and "default_" not in vtex.casefold():
-                            cand = vtex_by_stem.get(Path(vtex).stem.casefold())
-                            if cand is not None and cand.is_file() and cand not in seen_paths:
-                                seen_paths.add(cand)
-                                to_resize.append(cand)
-        if to_resize:
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                list(pool.map(lambda p: _downscale_cached_png(p, world_dir, map_texture_max_size), to_resize))
-
-    new_images = []
-    for old in sorted(used_images):
-        im = dict(images_src[old])
-        if "uri" in im:
-            im["uri"] = _rel_uri(im["uri"], downscale=True)
-        new_images.append(im)
-    new_samplers = [dict(samplers_src[old]) for old in sorted(used_samplers)]
 
     out_doc: dict[str, Any] = {
         "asset": dict(doc.get("asset") or {"version": "2.0"}),
@@ -1887,8 +1790,6 @@ def _write_subset_gltf(
     *,
     map_texture_max_size: int = 0,
 ) -> None:
-    """Write a valid glTF 2.0 subset containing ONLY ``keep_nodes`` and their dependencies."""
-    # Include ancestor nodes so world transforms remain exact.
     all_nodes: set[int] = set(keep_nodes)
     for nid in list(keep_nodes):
         cur = parent_map.get(nid)
@@ -1896,7 +1797,6 @@ def _write_subset_gltf(
             all_nodes.add(cur)
             cur = parent_map.get(cur)
 
-    # Also include skeleton joints if any kept node references a skin.
     nodes_src = doc.get("nodes") or []
     skins_src = doc.get("skins") or []
     used_skins: set[int] = set()
@@ -1914,7 +1814,6 @@ def _write_subset_gltf(
     sorted_nodes = sorted(all_nodes)
     node_remap = {old: new for new, old in enumerate(sorted_nodes)}
 
-    # Collect referenced meshes -> materials -> textures -> images -> samplers -> accessors -> bufferViews.
     used_meshes: set[int] = set()
     for nid in sorted_nodes:
         m = nodes_src[nid].get("mesh")
@@ -1940,38 +1839,9 @@ def _write_subset_gltf(
         if ibm is not None:
             used_accessors.add(ibm)
 
-    materials_src = doc.get("materials") or []
-    used_textures: set[int] = set()
-
-    def _collect_tex(obj: Any) -> None:
-        if isinstance(obj, dict):
-            if "index" in obj and isinstance(obj["index"], int) and ("texCoord" in obj or len(obj) <= 3):
-                # TextureInfo objects inside materials always carry integer 'index'.
-                pass
-            for k, v in obj.items():
-                if k in {
-                    "baseColorTexture", "metallicRoughnessTexture", "normalTexture",
-                    "occlusionTexture", "emissiveTexture",
-                } and isinstance(v, dict) and isinstance(v.get("index"), int):
-                    used_textures.add(v["index"])
-                elif isinstance(v, (dict, list)):
-                    _collect_tex(v)
-        elif isinstance(obj, list):
-            for item in obj:
-                _collect_tex(item)
-
-    for mat_id in used_materials:
-        _collect_tex(materials_src[mat_id])
-
-    textures_src = doc.get("textures") or []
-    used_images: set[int] = set()
-    used_samplers: set[int] = set()
-    for tid in used_textures:
-        tex = textures_src[tid]
-        if "source" in tex:
-            used_images.add(tex["source"])
-        if "sampler" in tex:
-            used_samplers.add(tex["sampler"])
+    mat_remap, new_materials, new_textures, new_images, new_samplers = _remap_gltf_material_assets(
+        doc, used_materials, out_path, world_dir, map_texture_max_size
+    )
 
     accessors_src = doc.get("accessors") or []
     used_bvs: set[int] = set()
@@ -1991,43 +1861,17 @@ def _write_subset_gltf(
         used_buffers.add(bvs_src[bvid]["buffer"])
 
     mesh_remap = {old: new for new, old in enumerate(sorted(used_meshes))}
-    mat_remap = {old: new for new, old in enumerate(sorted(used_materials))}
-    tex_remap = {old: new for new, old in enumerate(sorted(used_textures))}
-    img_remap = {old: new for new, old in enumerate(sorted(used_images))}
-    smp_remap = {old: new for new, old in enumerate(sorted(used_samplers))}
     acc_remap = {old: new for new, old in enumerate(sorted(used_accessors))}
     bv_remap = {old: new for new, old in enumerate(sorted(used_bvs))}
     buf_remap = {old: new for new, old in enumerate(sorted(used_buffers))}
     skin_remap = {old: new for new, old in enumerate(sorted(used_skins))}
 
-    def _remap_tex_refs(obj: Any) -> Any:
-        if isinstance(obj, dict):
-            out = {}
-            for k, v in obj.items():
-                if k in {
-                    "baseColorTexture", "metallicRoughnessTexture", "normalTexture",
-                    "occlusionTexture", "emissiveTexture",
-                } and isinstance(v, dict) and isinstance(v.get("index"), int):
-                    nv = dict(v)
-                    nv["index"] = tex_remap[v["index"]]
-                    out[k] = nv
-                else:
-                    out[k] = _remap_tex_refs(v)
-            return out
-        if isinstance(obj, list):
-            return [_remap_tex_refs(x) for x in obj]
-        return obj
-
-    # Rewrite relative URIs from out_path.parent -> world_dir (using absolute file paths or relpath).
-    def _rel_uri(uri: str, *, downscale: bool = False) -> str:
+    def _rel_uri(uri: str) -> str:
         if not uri or uri.startswith("data:"):
             return uri
         target = (world_dir / uri).resolve()
-        if downscale and map_texture_max_size > 0:
-            target = _downscale_cached_png(target, world_dir, map_texture_max_size)
         try:
-            rel = os.path.relpath(target, out_path.parent.resolve())
-            return Path(rel).as_posix()
+            return Path(os.path.relpath(target, out_path.parent.resolve())).as_posix()
         except ValueError:
             return target.as_uri()
 
@@ -2076,66 +1920,6 @@ def _write_subset_gltf(
             new_prims.append(np_)
         m["primitives"] = new_prims
         new_meshes.append(m)
-
-    new_materials = [_remap_tex_refs(materials_src[old]) for old in sorted(used_materials)]
-    new_textures = []
-    for old in sorted(used_textures):
-        t = dict(textures_src[old])
-        if "source" in t:
-            t["source"] = img_remap[t["source"]]
-        if "sampler" in t:
-            t["sampler"] = smp_remap[t["sampler"]]
-        new_textures.append(t)
-
-    images_src = doc.get("images") or []
-    # Pre-warm 1K texture cache in parallel for surviving images + vmat secondary blend/parallax textures.
-    if map_texture_max_size > 0 and used_images:
-        from concurrent.futures import ThreadPoolExecutor
-
-        to_resize: list[Path] = []
-        seen_paths: set[Path] = set()
-        for old in sorted(used_images):
-            uri = images_src[old].get("uri") or ""
-            if uri and not uri.startswith("data:"):
-                p = (world_dir / uri).resolve()
-                if p.is_file() and p not in seen_paths:
-                    seen_paths.add(p)
-                    to_resize.append(p)
-        vtex_by_stem: dict[str, Path] = {}
-        for p in world_dir.rglob("*.png"):
-            try:
-                rel_parts = p.relative_to(world_dir).parts
-            except ValueError:
-                rel_parts = p.parts
-            if (
-                not any(part.startswith("_texcache_") for part in rel_parts)
-                and not any(part.casefold() == "lightmaps" for part in rel_parts)
-            ):
-                vtex_by_stem.setdefault(p.stem.casefold(), p.resolve())
-        for mid in used_materials:
-            vmat = (materials_src[mid].get("extras") or {}).get("vmat")
-            if isinstance(vmat, dict):
-                tparams = vmat.get("TextureParams") or {}
-                if isinstance(tparams, dict):
-                    for vtex in tparams.values():
-                        if isinstance(vtex, str) and vtex and "default_" not in vtex.casefold():
-                            cand = vtex_by_stem.get(Path(vtex).stem.casefold())
-                            if cand is not None and cand.is_file() and cand not in seen_paths:
-                                seen_paths.add(cand)
-                                to_resize.append(cand)
-        if to_resize:
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                list(pool.map(lambda p: _downscale_cached_png(p, world_dir, map_texture_max_size), to_resize))
-
-    new_images = []
-    for old in sorted(used_images):
-        im = dict(images_src[old])
-        if "uri" in im:
-            im["uri"] = _rel_uri(im["uri"], downscale=True)
-        new_images.append(im)
-
-    samplers_src = doc.get("samplers") or []
-    new_samplers = [dict(samplers_src[old]) for old in sorted(used_samplers)]
 
     new_accessors = []
     for old in sorted(used_accessors):
@@ -2256,7 +2040,6 @@ def _ensure_world_snow_skyheight(
         sh_low = str(vmat.get("ShaderName") or "").casefold() if isinstance(vmat, dict) else ""
         ip = vmat.get("IntParams") if isinstance(vmat, dict) and isinstance(vmat.get("IntParams"), dict) else {}
         if "glass" in mname or "skylight" in mname:
-            # Horizontal glass skylights/atrium roofs still block falling snow; vertical windows do not.
             glass_mats.add(midx)
             continue
         if (
@@ -2311,14 +2094,11 @@ def _ensure_world_snow_skyheight(
             if pos_raw.shape[0] == 0 or used[-1] >= pos_raw.shape[0]:
                 continue
             wpos = (pos_raw[used].astype(np.float32, copy=False) @ lin.T + trans).astype(np.float32)
-            # Convert glTF Y-up (gx, gy, gz) -> Blender native Z-up (bx = gx, by = -gz, bz = gy).
             bpos = np.empty_like(wpos)
             bpos[:, 0] = wpos[:, 0]
             bpos[:, 1] = -wpos[:, 2]
             bpos[:, 2] = wpos[:, 1]
             tris = bpos[inv.reshape(-1, 3)]
-            # Keep solid roof/overhang triangles with real horizontal area and non-vertical slope
-            # (filters out thin overhead poles, sign brackets, and vertical window glass).
             e1 = tris[:, 1] - tris[:, 0]
             e2 = tris[:, 2] - tris[:, 0]
             cx_n = e1[:, 1] * e2[:, 2] - e1[:, 2] * e2[:, 1]
@@ -2345,8 +2125,6 @@ def _ensure_world_snow_skyheight(
     all_tris = np.concatenate(tri_chunks, axis=0)
     del tri_chunks
 
-    # Trim extreme distant skybox outliers using 0.2..99.8 percentiles padded slightly so playable city
-    # keeps full 1024x1024 resolution.
     flat_v = all_tris.reshape(-1, 3)
     x0 = float(np.percentile(flat_v[:, 0], 0.2)) - 8.0
     x1 = float(np.percentile(flat_v[:, 0], 99.8)) + 8.0
@@ -2381,7 +2159,6 @@ def _ensure_world_snow_skyheight(
     iy0 = np.clip(np.floor(ty.min(axis=1)).astype(np.int32), 0, res - 1)
     iy1 = np.clip(np.floor(ty.max(axis=1)).astype(np.int32), 0, res - 1)
 
-    # 1. Vectorized fast stamp for small triangles (<= 2x2 px) + all triangle vertices/centroids.
     small = ((ix1 - ix0) <= 1) & ((iy1 - iy0) <= 1)
     if np.any(small):
         cx = np.clip(np.floor(tx[small].mean(axis=1)).astype(np.int32), 0, res - 1)
@@ -2393,7 +2170,6 @@ def _ensure_world_snow_skyheight(
             vy = np.clip(np.floor(ty[small, vi]).astype(np.int32), 0, res - 1)
             np.maximum.at(zbuf, (vy, vx), tz[small, vi])
 
-    # 2. Exact barycentric rasterization for medium/large triangles (roofs, domes, bridges, awnings).
     large_idx = np.nonzero(~small)[0]
     for ti in large_idx:
         x_lo, x_hi = int(ix0[ti]), int(ix1[ti])
@@ -2416,7 +2192,6 @@ def _ensure_world_snow_skyheight(
             sub = zbuf[y_lo:y_hi + 1, x_lo:x_hi + 1]
             sub[inside] = np.maximum(sub[inside], zz[inside])
 
-    # 3x3 morphological opening removes 1-texel stray overhead fixtures/poles while preserving roofs.
     pad_e = np.pad(zbuf, 1, mode="edge")
     eroded = np.minimum.reduce([
         pad_e[dy_i : dy_i + res, dx_i : dx_i + res]
@@ -2431,7 +2206,6 @@ def _ensure_world_snow_skyheight(
     ])
 
     norm = np.clip((zbuf - z0) / dz, 0.0, 1.0)
-    # Flip vertically because PNG row 0 = top (Blender UV v = 1), whereas iy = 0 is y0 (v = 0).
     u16 = np.flipud(np.round(norm * 65535.0).astype(np.uint16))
     meta = {
         "version": 3,
@@ -2465,7 +2239,6 @@ def slice_world_gltf(
     shadow_margin_u: float = DEFAULT_SHADOW_MARGIN_U,
     map_texture_max_size: int = 0,
 ) -> SlicedWorldGltf:
-    """Slice ``world.gltf`` into Ring 1 (visible) & Ring 2 (shadow shell) using true mesh AABBs."""
     doc = json.loads(exported.world_gltf.read_text(encoding="utf-8"))
     nodes = doc.get("nodes") or []
     scenes = doc.get("scenes") or [{"nodes": []}]
@@ -2485,8 +2258,6 @@ def slice_world_gltf(
     for r in roots:
         _walk(r, ident)
 
-    # Bake & cache the 1024x1024 unculled roof sky-occlusion heightmap once per world cache so
-    # cathedral domes, bridges, awnings, and tunnels block winter snow accurately even when off-screen!
     try:
         _ensure_world_snow_skyheight(doc, world_mats, exported.world_dir, res=1024)
     except Exception:
@@ -2507,7 +2278,6 @@ def slice_world_gltf(
         _write_subset_gltf(doc, ring1_ids, parent_map, r1_path, exported.world_dir)
         return SlicedWorldGltf(r1_path, None, len(ring1_ids), 0, 0, exported.environment.lights[:64])
 
-    # Build frustums & actor points in glTF Y-up metres.
     aspect = float(width) / max(1.0, float(height))
     if len(cam_samples) > 24:
         step = (len(cam_samples) - 1) / 23.0
@@ -2556,7 +2326,6 @@ def slice_world_gltf(
         else:
             remaining.append((nid, lo, hi))
 
-    # Ring 1 bounding sphere for sun-shadow upstream corridor.
     if ring1:
         r1_lo = np.min([x[1] for x in ring1], axis=0)
         r1_hi = np.max([x[2] for x in ring1], axis=0)
@@ -2591,8 +2360,6 @@ def slice_world_gltf(
     if ring1_ids:
         r1_path = out_dir / "ring1_visible.gltf"
         strict_cull = map_mode in {"strict_frustum", "visible_only", "full_with_shell"}
-        # Always run triangle-level frustum culling on large/sliced maps so giant
-        # map-spanning chunks don't drag 500m of behind-camera geometry into RAM!
         if strict_cull and (len(ring1_ids) > 150 or map_mode == "strict_frustum"):
             _write_rebatched_gltf(
                 doc,
@@ -2646,14 +2413,11 @@ def slice_world_gltf(
         dmin = min((float(np.linalg.norm(lpos - p)) for p in ref_pts), default=1e9)
         is_dynamic = int(getattr(lgt, "directlight", 1)) in {2, 3}
         if is_dynamic:
-            # High-altitude stationary arena floodlights (e.g. z=213m over Amber/Sapphire Bases)
-            # reach slightly past nominal range_u; reject off-axis directional barns facing away.
             if dmin > (lrange_m + 68.0):
                 continue
             if lgt.classname == "light_barn" and dmin > 30.0:
                 p_rad = math.radians(float(lgt.angles[0]))
                 y_rad = math.radians(float(lgt.angles[1]))
-                # Source forward -> glTF Y-up: (sx, sy, sz) -> (-sy, sz, -sx)
                 cp = math.cos(p_rad)
                 fwd_src = (cp * math.cos(y_rad), cp * math.sin(y_rad), -math.sin(p_rad))
                 fwd_yup = np.array([-fwd_src[1], fwd_src[2], -fwd_src[0]], dtype=np.float64)
@@ -2672,8 +2436,6 @@ def slice_world_gltf(
     scored_lights.sort(key=lambda x: (x[0], x[1]))
     active_lights = tuple(l for _, _, l in scored_lights[:48])
 
-    # Rank baked radiance probes: prioritize tight probes whose 3D AABB actually CONTAINS a camera
-    # (highest indoor_level & smallest volume first), followed by nearest surrounding local probes.
     cam_src_pts = [tuple(float(v) for v in s["position"][:3]) for s in picked]
     scored_probes: list[tuple[int, int, float, float, MapProbeEntity]] = []
     seen_probe_idx: set[int] = set()
@@ -2695,8 +2457,6 @@ def slice_world_gltf(
     scored_probes.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
     active_probes = tuple(pr for _, _, _, _, pr in scored_probes[:4])
 
-    # Frustum-cull & distance-rank Source 2 localized env_volumetric_fog_volume boxes, fog=1/2
-    # volumetric lights, and environmental streetlamp glow sprites so shots stay fast & occluded.
     cam_fwds_yup: list[np.ndarray] = []
     for s in picked:
         p_r = math.radians(float(s.get("pitch", 0.0)))
@@ -2772,7 +2532,6 @@ def slice_world_gltf(
 
 
 def _parse_hidden_bodygroup_mesh_indices(txt: str) -> set[int]:
-    """Parse ``m_nDefaultMeshGroupMask`` and ``m_refMeshGroupMasks`` from a ``.vmdl_c`` DATA dump."""
     m_def = re.search(r"m_nDefaultMeshGroupMask\s*=\s*(\d+)", txt)
     m_arr = re.search(r"m_refMeshGroupMasks\s*=\s*\[([^\]]*)\]", txt, re.S)
     if not m_def or not m_arr:
@@ -2785,7 +2544,6 @@ def _parse_hidden_bodygroup_mesh_indices(txt: str) -> set[int]:
 
 
 def _extract_hidden_bodygroup_mesh_indices(exe: Path, pak01: Path, compiled: str) -> set[int]:
-    """Return mesh indices disabled by default in a Source 2 ``.vmdl_c`` (e.g. ability-only bodygroups)."""
     try:
         res = _run_s2v(
             [str(exe), "-i", str(pak01), "--vpk_filepath", compiled, "-b", "DATA"],
@@ -2799,7 +2557,6 @@ def _extract_hidden_bodygroup_mesh_indices(exe: Path, pak01: Path, compiled: str
 
 
 def _strip_s2v_glb_artifacts(glb_path: Path, hidden_mesh_indices: set[int] | None = None) -> None:
-    """Strip Source2Viewer auto-emissiveFactor / KHR_materials_unlit and tag hidden default bodygroups."""
     data = glb_path.read_bytes()
     if len(data) < 20 or data[:4] != b"glTF":
         return
@@ -2856,7 +2613,6 @@ def _strip_s2v_glb_artifacts(glb_path: Path, hidden_mesh_indices: set[int] | Non
 
 
 def _glb_needs_rig_reexport(glb_path: Path) -> bool:
-    """Return True for older cached hero/NPC GLBs exported before skeleton skinning was enabled."""
     try:
         data = glb_path.read_bytes()
         if len(data) < 20 or data[:4] != b"glTF":

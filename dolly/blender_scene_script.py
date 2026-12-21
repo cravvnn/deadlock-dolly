@@ -127,6 +127,20 @@ def _register_scene_prop(
         pass
 
 
+def _attach_driver(target_struct, prop_path: str, var_type: str, **tgt_props) -> None:
+    try:
+        drv = target_struct.driver_add(prop_path).driver
+        drv.type = "AVERAGE"
+        var = drv.variables.new()
+        var.name = "v"
+        var.type = var_type
+        tgt = var.targets[0]
+        for k, v in tgt_props.items():
+            setattr(tgt, k, v)
+    except Exception:
+        pass
+
+
 def _drive_from_scene_prop(
     target_struct,
     prop_path: str,
@@ -137,21 +151,8 @@ def _drive_from_scene_prop(
     max_val: float,
     description: str,
 ) -> None:
-    """Attach a zero-script Blender single-property driver from ``scene[scene_prop]``."""
     _register_scene_prop(scene, scene_prop, default_val, min_val, max_val, description)
-    try:
-        fc = target_struct.driver_add(prop_path)
-        drv = fc.driver
-        drv.type = "AVERAGE"
-        var = drv.variables.new()
-        var.name = "v"
-        var.type = "SINGLE_PROP"
-        tgt = var.targets[0]
-        tgt.id_type = "SCENE"
-        tgt.id = scene
-        tgt.data_path = f'["{scene_prop}"]'
-    except Exception:
-        pass
+    _attach_driver(target_struct, prop_path, "SINGLE_PROP", id_type="SCENE", id=scene, data_path=f'["{scene_prop}"]')
 
 
 def _configure_render_engine(scene, engine_choice: str, width: int, height: int, fps: float) -> str:
@@ -168,8 +169,6 @@ def _configure_render_engine(scene, engine_choice: str, width: int, height: int,
     else:
         scene.render.engine = "CYCLES"
 
-    # Always configure BOTH Cycles (GPU + Viewport Denoise) and EEVEE 5.3 so switching
-    # engines inside the exported .blend works cleanly with one click!
     if hasattr(scene, "cycles"):
         scene.cycles.samples = 128
         scene.cycles.preview_samples = 64
@@ -323,10 +322,8 @@ def _create_hable_filmic_compositor_group():
                     n.inputs[1].default_value = b
         return n.outputs["Vector"]
 
-    # Clamp negative scene radiance to >= 0 before rational polynomial.
     x_pos = _v("MAXIMUM", inp.outputs["Image"], (0.0, 0.0, 0.0), (-580, 40))
 
-    # Effective linear pre-exposure = Exposure * 0.8992 (basepostprocess_deadlock ExposureBias).
     exp_mul = nodes.new("ShaderNodeMath")
     exp_mul.operation = "MULTIPLY"
     exp_mul.inputs[1].default_value = 0.8992
@@ -336,16 +333,13 @@ def _create_hable_filmic_compositor_group():
     xe = _v("SCALE", x_pos, exp_mul.outputs[0], (-400, 40))
     ax = _v("SCALE", xe, 0.3538, (-220, 120))
 
-    # Numerator: xe * (A*xe + C*B)  with C*B = 0.2528 * 0.3258 = 0.08236224
     ax_cb = _v("ADD", ax, (0.08236224, 0.08236224, 0.08236224), (-40, 200))
     num = _v("MULTIPLY", xe, ax_cb, (140, 200))
 
-    # Denominator: xe * (A*xe + B) + D*F  with B = 0.3258, D*F = 0.6966 * 0.7819 = 0.54467154
     ax_b = _v("ADD", ax, (0.3258, 0.3258, 0.3258), (-40, -20))
     xe_axb = _v("MULTIPLY", xe, ax_b, (140, -20))
     den = _v("ADD", xe_axb, (0.54467154, 0.54467154, 0.54467154), (300, -20))
 
-    # Ratio * WhiteScale(1.253515), clamped to [0, 1].
     ratio = _v("DIVIDE", num, den, (440, 100))
     scaled = _v("SCALE", ratio, 1.253515, (560, 100))
     clamped_hi = _v("MINIMUM", scaled, (1.0, 1.0, 1.0), (560, -80))
@@ -397,7 +391,6 @@ def _setup_deadlock_compositor(scene, env: dict) -> bool:
             sky_col = env.get("sky_color", [0.06, 0.14, 0.28])
             is_winter = "winter" in str(env.get("sky_name") or "").casefold()
             if is_winter:
-                # Deep sapphire winter atmospheric haze matching env_cubemap_fog on dl_midtown_winter_01.
                 fog_rgb = (0.045, 0.085, 0.195, 1.0)
             else:
                 fog_rgb = (
@@ -406,7 +399,6 @@ def _setup_deadlock_compositor(scene, env: dict) -> bool:
                     max(0.02, min(0.65, float(sky_col[2]) * 0.48 + 0.06)),
                     1.0,
                 )
-            # Gate Mist with (Mist < 0.995) so background sky pixels (Mist == 1.0) keep 100% pure skybox!
             sky_gate = nodes.new("ShaderNodeMath")
             sky_gate.operation = "LESS_THAN"
             sky_gate.inputs[1].default_value = 0.995
@@ -447,10 +439,6 @@ def _setup_deadlock_compositor(scene, env: dict) -> bool:
             links.new(rl.outputs["Image"], fog_mix.inputs[6])
             fog_src = fog_mix.outputs[2]
 
-        # 2. Exact Source 2 post-processing order (basepostprocess_deadlock.vpost_c):
-        #    Exposure(mix(1, 2.90, use_deadlock_tonemap)) -> Dual-Stage Additive HDR Bloom
-        #    (Core + Wide Atmospheric Veil matching m_flBlurWeight=[0, 0.07, 0.18, 0.30, 0.45])
-        #    -> 7-parameter Hable Filmic Tonemap (with Exposure=1.0 internally).
         exp_src = fog_src
         try:
             exp_val_n = nodes.new("ShaderNodeValue")
@@ -493,8 +481,6 @@ def _setup_deadlock_compositor(scene, env: dict) -> bool:
             links.new(fog_src, exp_sc.inputs[0])
             links.new(eff_exp.outputs["Result"], exp_sc.inputs[3])
 
-            # Artist-editable linear White Balance (Temperature warm/cool + Tint green/magenta)
-            # applied in linear scene-referred space BEFORE Bloom and Hable Filmic (identical in EEVEE & Cycles).
             wb_temp = nodes.new("ShaderNodeValue")
             wb_temp.label = "White Balance Temp"
             wb_temp.outputs[0].default_value = 0.05
@@ -588,7 +574,6 @@ def _setup_deadlock_compositor(scene, env: dict) -> bool:
                 1.5,
                 "Deadlock Bloom glow intensity on emissive signs, windows, and abilities",
             )
-            # Stage 1: Tight/mid neon & lamp core bloom (Threshold=1.55 stays cleanly above snow & lit floors).
             glare = nodes.new("CompositorNodeGlare")
             glare.label = "Deadlock Bloom Core"
             glare.location = (380, 0)
@@ -608,7 +593,6 @@ def _setup_deadlock_compositor(scene, env: dict) -> bool:
                 glare.inputs["Size"].default_value = 0.54
             links.new(exp_src, glare.inputs["Image"])
 
-            # Stage 2: Wide atmospheric sign & lamp veil (mirrors m_flBlurWeight[3..4] = 75% on HDR emissives).
             veil_str = nodes.new("ShaderNodeMath")
             veil_str.operation = "MULTIPLY"
             veil_str.inputs[1].default_value = 0.80
@@ -744,7 +728,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
     sun_dir_src = env.get("sun_direction_source", [-0.5, 0.5, 0.707])
     sun_dir_native = Vector(_source_vec_to_native(sun_dir_src)).normalized()
 
-    # Physical sky scale from Source 2 env_sky brightnessscale * 2^g_flBrightnessExposureBias.
     sky_phys_scale = max(0.15, min(6.0, sky_bright_scale * (2.0 ** max(-6.0, min(6.0, sky_exp_bias)))))
     sky_tint_lin = (
         max(0.0, min(2.0, float(sky_tint[0]))),
@@ -799,9 +782,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
         except Exception:
             skybox_loaded = False
 
-    # Detect if the camera starts inside an enclosed indoor env_combined_light_probe_volume:
-    # if so, drive Diffuse & Glossy World IBL from that indoor probe's warm EXR instead of leaking
-    # bright outdoor blue winter sky through ceilings and walls (while keeping bg_cam on skybox!).
     active_indoor_probe = None
     cam_samples = (cam_spec or {}).get("samples") or []
     if cam_samples and len(cam_samples) <= 2:
@@ -885,8 +865,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
 
     lpath = nt.nodes.new("ShaderNodeLightPath")
     lpath.location = (180, 360)
-    # Keep Cycles World diffuse IBL to primary bounce only (Diffuse Depth < 1) so Cycles never
-    # double-bounces sky indirect GI on top of Source 2 sh2_dc lightmaps inside open cathedrals.
     sky_bg_zero = nt.nodes.new("ShaderNodeBackground")
     sky_bg_zero.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
     sky_bg_zero.inputs["Strength"].default_value = 0.0
@@ -913,8 +891,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
     nt.links.new(bg_cam.outputs["Background"], mix_world.inputs[2])
     nt.links.new(mix_world.outputs["Shader"], out.inputs["Surface"])
     if hasattr(world, "cycles_visibility") and hasattr(world.cycles_visibility, "volume_scatter"):
-        # Keep localized env_volumetric_fog_volume boxes driven by Source 2 fog=1/2 VolLights
-        # instead of letting the outdoor HDRI skybox over-scatter inside Cycles alley/indoor fog.
         world.cycles_visibility.volume_scatter = False
 
     sky_ibl_default = float(bg_ibl.inputs["Strength"].default_value)
@@ -951,10 +927,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
         "Deadlock visible skybox backdrop brightness",
     )
 
-    # Primary Sun light matching light_environment.
-    # Winter Midtown authors brightness=0.0 / castshadows=0 (overcast sky IBL + baked SH2),
-    # so we use a gentle, wide 45-deg overhead sky key (energy 0.45) that grounds heroes/props
-    # with subtle contact shadows without blowing out un-lightmapped alley props or casting harsh streaks.
     sun_data = bpy.data.lights.new("DollyMap | Sun", type="SUN")
     sun_col = env.get("sun_color", [1.0, 0.94, 0.86])
     sun_data.color = (float(sun_col[0]), float(sun_col[1]), float(sun_col[2]))
@@ -988,7 +960,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
     sun_obj = bpy.data.objects.new("DollyMap | Sun", sun_data)
     sun_obj.rotation_mode = "QUATERNION"
     if is_overcast:
-        # Steep overhead overcast angle grounds heroes/vehicles softly without casting building walls.
         overcast_dir = Vector((0.12, -0.15, 0.98)).normalized()
         sun_obj.rotation_quaternion = (-overcast_dir).to_track_quat("-Z", "Y")
     else:
@@ -1005,15 +976,12 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
         cn = str(lspec.get("classname", "light_omni2")).lower()
         raw_dl = lspec.get("directlight")
         if raw_dl is not None and int(raw_dl) == 0:
-            # Source 2 directlight=0 lights are bounce-only / direct-disabled (already in sh2_dc).
             continue
         directlight = int(raw_dl) if raw_dl is not None else 1
         is_dynamic = directlight in {2, 3}
         size_m = lspec.get("size_m") or [0.25, 0.25]
         sx = max(0.05, float(size_m[0]) if len(size_m) >= 1 else 0.25)
         sy = max(0.05, float(size_m[1]) if len(size_m) >= 2 else sx)
-        # Large collimated Source 2 light_barn arena floodlights (e.g. 27m East Park / 41m Base lights)
-        # map to Blender AREA lights with tight spread instead of narrow point-source cones.
         is_large_barn = (cn == "light_barn") and (max(sx, sy) >= 4.0)
         is_spot = (cn in {"light_spot", "light_barn"}) and not is_large_barn
         is_rect = (cn in {"light_rect", "light_ortho"}) or is_large_barn
@@ -1023,9 +991,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
         col = lspec.get("color", [1.0, 0.95, 0.9])
         ldata.color = (float(col[0]), float(col[1]), float(col[2]))
 
-        # Physically calibrated Blender watts from Source 2 lumens:
-        # - directlight=1 (Baked): already in sh2_dc; keep capped at 32..850 W for props & specular glints.
-        # - directlight=2/3 (Dynamic/Stationary): direct light is NOT in sh2_dc; preserve true arena energy!
         lumens = float(lspec.get("lumens", 0.0) or 0.0)
         bright = float(lspec.get("brightness", 1.0) or 1.0)
         if is_dynamic:
@@ -1034,8 +999,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
         else:
             watts = (lumens * 42.0 / 683.0) if lumens > 10.0 else (bright * 85.0)
             ldata.energy = max(32.0, min(850.0, watts))
-            # Baked streetlamps/shop lights are diffuse-capped because their diffuse GI lives in sh2_dc,
-            # while a modest 1.40x specular factor keeps crisp glints on vehicles and metals.
             if hasattr(ldata, "specular_factor"):
                 ldata.specular_factor = 1.40
         if kind == "SPOT":
@@ -1066,8 +1029,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
         if range_u > 32.0 and hasattr(ldata, "use_custom_distance"):
             ldata.use_custom_distance = True
             if is_dynamic:
-                # Source 2 light_barn range_u is measured from the barndoor frustum front, so give
-                # stationary arena floodlights a 1.35x cutoff reach without flooding adjacent lanes.
                 ldata.cutoff_distance = max(12.0, min(320.0, range_u * SOURCE_METRES * 1.35))
             else:
                 ldata.cutoff_distance = max(4.0, min(80.0, range_u * SOURCE_METRES))
@@ -1113,16 +1074,10 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
         except Exception:
             pass
         if hasattr(ldata, "volume_factor"):
-            # Volumetric scattering is driven exclusively by dedicated fog=1/2 volumetric lights
-            # so non-fog diffuse/arena lights never wash out localized env_volumetric_fog_volume boxes.
             ldata.volume_factor = 0.0
         if hasattr(ldata, "shadow_maximum_resolution"):
-            # Prevent huge 40m arena floodlights from requesting 1mm shadow texels and overflowing
-            # EEVEE 5.3's 4096-page virtual shadow map pool.
             ldata.shadow_maximum_resolution = 0.16 if is_large_barn else 0.08
         if hasattr(ldata, "use_shadow"):
-            # Cap EEVEE shadow-casting lights cleanly (<=4 dynamic + <=2 baked) so virtual shadow
-            # map tiles stay well inside the 4096-page budget with zero dropped contact shadows.
             wants_sh = bool(lspec.get("cast_shadows", True))
             if wants_sh and is_dynamic and dyn_shadow_count < 4:
                 ldata.use_shadow = True
@@ -1146,8 +1101,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
         map_lights_col.objects.link(lobj)
         built += 1
 
-    # Attach optional baked indoor HDRI probe Worlds (use_fake_user=True) so animators can switch
-    # between the map's outdoor skybox and local indoor radiance probes in one click.
     for pidx, pr in enumerate(env.get("active_probes") or []):
         exr_p = str(pr.get("exr_path") or "")
         if not exr_p or not Path(exr_p).is_file():
@@ -1183,7 +1136,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
             pnt.links.new(p_env.outputs["Color"], p_bg.inputs["Color"])
             pnt.links.new(p_bg.outputs["Background"], p_out.inputs["Surface"])
 
-            # Also place a local EEVEE sphere reflection probe inside the map for localized metallic reflections.
             if pidx < 3 and hasattr(bpy.data, "lightprobes"):
                 origin = pr.get("origin") or [0.0, 0.0, 0.0]
                 bmin = pr.get("box_mins") or [-256.0, -256.0, -256.0]
@@ -1212,7 +1164,6 @@ def _setup_world_and_map_lights(scene, env: dict, map_lights_col, cam_spec: dict
 
 
 def _create_atmosphere_controls_group(scene):
-    """Shared unlocked controls for Source 2 volumetric fog volumes and streetlamp light glows."""
     import bpy
 
     name = "Dolly | Atmosphere Controls"
@@ -1262,7 +1213,6 @@ def _create_atmosphere_controls_group(scene):
 
 
 def _create_volumetric_fog_volume_group(atmo_ctrl):
-    """Clean-room reusable ``Dolly | Volumetric Fog Volume`` shader with smooth Object-space edge fade."""
     import bpy
 
     name = "Dolly | Volumetric Fog Volume"
@@ -1294,7 +1244,6 @@ def _create_volumetric_fog_volume_group(atmo_ctrl):
     tc = nt.nodes.new("ShaderNodeTexCoord")
     tc.location = (-920, 260)
 
-    # Box distance: Chebyshev max(|x|, |y|, |z|) in unit-cube Object space [-1..1].
     vabs = nt.nodes.new("ShaderNodeVectorMath")
     vabs.operation = "ABSOLUTE"
     vabs.location = (-700, 320)
@@ -1313,7 +1262,6 @@ def _create_volumetric_fog_volume_group(atmo_ctrl):
     nt.links.new(m_xy.outputs[0], box_d.inputs[0])
     nt.links.new(sep.outputs["Z"], box_d.inputs[1])
 
-    # Ellipsoid distance: Euclidean length in unit-sphere Object space.
     ell_d = nt.nodes.new("ShaderNodeVectorMath")
     ell_d.operation = "LENGTH"
     ell_d.location = (-520, 140)
@@ -1359,7 +1307,6 @@ def _create_volumetric_fog_volume_group(atmo_ctrl):
 
 
 def _create_light_glow_sprite_group(atmo_ctrl):
-    """Clean-room reusable ``Dolly | Light Glow Sprite`` pure-additive shader for lamp halos & beams."""
     import bpy
 
     name = "Dolly | Light Glow Sprite"
@@ -1393,7 +1340,6 @@ def _create_light_glow_sprite_group(atmo_ctrl):
     sep.location = (-880, 260)
     nt.links.new(tc.outputs["UV"], sep.inputs[0])
 
-    # Centered UV coords in [-1..1]
     ux = nt.nodes.new("ShaderNodeMath")
     ux.operation = "MULTIPLY_ADD"
     ux.inputs[1].default_value = 2.0
@@ -1424,7 +1370,6 @@ def _create_light_glow_sprite_group(atmo_ctrl):
     nt.links.new(ux2.outputs[0], q2.inputs[0])
     nt.links.new(uy2.outputs[0], q2.inputs[1])
 
-    # Radial halo profile (street_light_glow_02)
     rad_neg = nt.nodes.new("ShaderNodeMath")
     rad_neg.operation = "MULTIPLY"
     rad_neg.inputs[1].default_value = -5.2
@@ -1435,7 +1380,6 @@ def _create_light_glow_sprite_group(atmo_ctrl):
     rad_exp.location = (20, 320)
     nt.links.new(rad_neg.outputs[0], rad_exp.inputs[0])
 
-    # Downward streetlamp cone + bulb core profile (street_light_glow_01)
     dy = nt.nodes.new("ShaderNodeMath")
     dy.operation = "SUBTRACT"
     dy.inputs[1].default_value = 0.80
@@ -1505,7 +1449,6 @@ def _create_light_glow_sprite_group(atmo_ctrl):
     nt.links.new(rad_exp.outputs[0], shape_mix.inputs["A"])
     nt.links.new(b_tot.outputs[0], shape_mix.inputs["B"])
 
-    # Soft UV-border mask guarantees quad edges are 100% invisible.
     qmask = nt.nodes.new("ShaderNodeMapRange")
     qmask.interpolation_type = "SMOOTHSTEP"
     qmask.clamp = True
@@ -1550,8 +1493,6 @@ def _create_light_glow_sprite_group(atmo_ctrl):
 
 
 def _setup_volumetric_atmosphere(scene, env: dict, cam_obj, map_col) -> dict:
-    """Spawn BVH-occluded Source 2 ``env_volumetric_fog_volume`` boxes, ``fog=1/2`` volumetric lights,
-    and camera-facing depth-occluded ``street_light_glow_01/02`` additive halos/beams."""
     import bmesh
     import bpy
     from mathutils import Euler, Vector
@@ -1566,8 +1507,6 @@ def _setup_volumetric_atmosphere(scene, env: dict, cam_obj, map_col) -> dict:
     fog_grp = _create_volumetric_fog_volume_group(atmo_ctrl)
     glow_grp = _create_light_glow_sprite_group(atmo_ctrl)
 
-    # Sample camera positions across the shot for conservative BVH occlusion checks so we never
-    # spawn hidden behind-wall fog volumes or glow sprites on static or moving cameras.
     cam_pts: list[Vector] = []
     if cam_obj is not None:
         f_start, f_end = int(scene.frame_start), int(scene.frame_end)
@@ -1617,7 +1556,6 @@ def _setup_volumetric_atmosphere(scene, env: dict, cam_obj, map_col) -> dict:
             max(0.5, 0.5 * abs(float(bmax[0]) - float(bmin[0])) * SOURCE_METRES),
             max(0.5, 0.5 * abs(float(bmax[2]) - float(bmin[2])) * SOURCE_METRES),
         ))
-        # Conservative occlusion test: keep volume if camera is inside it OR center/face probes are visible.
         probes_v = (
             c_nat,
             c_nat + Vector((half_nat.x * 0.65, 0.0, 0.0)),
@@ -1654,8 +1592,6 @@ def _setup_volumetric_atmosphere(scene, env: dict, cam_obj, map_col) -> dict:
             obj.visible_volume_scatter = True
 
         fstr = max(0.001, float(fv.get("fog_strength", 0.1) or 0.1))
-        # Optical depth tau = density * span: keep local doorway/archway boxes (<=16m) vivid while
-        # scaling giant 100m-250m arena/sky godray volumes inversely by span so they stay airy.
         max_half_m = max(half_nat.x, half_nat.y, half_nat.z)
         span_scale = min(1.0, 16.0 / max(16.0, max_half_m))
         dens = max(0.0055, min(0.028, 0.022 * (fstr ** 0.50))) * (span_scale ** 0.80)
@@ -1700,7 +1636,6 @@ def _setup_volumetric_atmosphere(scene, env: dict, cam_obj, map_col) -> dict:
             if hasattr(ld, "volume_factor"):
                 ld.volume_factor = 1.0
             if hasattr(ld, "shadow_soft_size"):
-                # Non-zero radius eliminates 1/r^2 volumetric point-singularity fireflies in Cycles.
                 ld.shadow_soft_size = 0.65
             if hasattr(ld, "use_shadow"):
                 ld.use_shadow = False
@@ -1712,8 +1647,6 @@ def _setup_volumetric_atmosphere(scene, env: dict, cam_obj, map_col) -> dict:
                 ld.use_custom_distance = True
                 ld.cutoff_distance = min(55.0, rng_m * 1.25)
             lo = bpy.data.objects.new(f"VolLight | {cn}_{idx}", ld)
-            # Cycles uses Object ray visibility (not Light.diffuse_factor) so isolate VolLight
-            # strictly to Volume Scatter rays for 1:1 EEVEE <-> Cycles parity.
             lo.visible_camera = False
             lo.visible_diffuse = False
             lo.visible_glossy = False
@@ -1736,7 +1669,6 @@ def _setup_volumetric_atmosphere(scene, env: dict, cam_obj, map_col) -> dict:
             org = gs.get("origin") or [0.0, 0.0, 0.0]
             p_nat = Vector(_source_pos_to_native_m(org))
             is_beam = bool(gs.get("is_beam", False))
-            # Occlusion check against map walls/buildings (test bulb origin and lower beam midpoint).
             if not _point_visible(p_nat, margin_m=1.5) and not (
                 is_beam and _point_visible(p_nat + Vector((0.0, 0.0, -2.0)), margin_m=1.5)
             ):
@@ -1773,7 +1705,6 @@ def _setup_volumetric_atmosphere(scene, env: dict, cam_obj, map_col) -> dict:
             mat.use_nodes = True
             if hasattr(mat, "surface_render_method"):
                 try:
-                    # BLENDED is required in EEVEE 4.2-5.3 for smooth additive Transparent+Emission sprites.
                     mat.surface_render_method = "BLENDED"
                 except Exception:
                     pass
@@ -1810,11 +1741,9 @@ def _srgb_to_linear(c: float) -> float:
 
 
 def _build_vtex_png_index(world_dir: Path | None, map_texture_max_size: int = 0) -> dict[str, Path]:
-    """Index all extracted map PNGs under ``world_dir`` by stem, preferring 1K cache copies."""
     if world_dir is None or not world_dir.is_dir():
         return {}
     index: dict[str, Path] = {}
-    # Load base PNGs (e.g. world_dir/maps/dl_midtown/*.png) first, checking only paths relative to world_dir.
     for p in world_dir.rglob("*.png"):
         try:
             rel_parts = p.relative_to(world_dir).parts
@@ -1825,7 +1754,6 @@ def _build_vtex_png_index(world_dir: Path | None, map_texture_max_size: int = 0)
             and not any(part.casefold() == "lightmaps" for part in rel_parts)
         ):
             index.setdefault(p.stem.casefold(), p)
-    # Override with pre-resized 1K cache PNGs when available.
     if map_texture_max_size > 0:
         cache_dir = world_dir / f"_texcache_{map_texture_max_size}"
         if cache_dir.is_dir():
@@ -1863,7 +1791,6 @@ def _upgrade_source2_materials(
     world_dir: Path | None = None,
     map_texture_max_size: int = 0,
 ) -> dict:
-    """Clean-room Source 2 -> Cycles/EEVEE material upgrade using glTF extras.vmat."""
     import bpy
 
     visited = set()
@@ -1871,9 +1798,6 @@ def _upgrade_source2_materials(
     vtex_index = _build_vtex_png_index(world_dir, map_texture_max_size)
     stats = {"blend_wired": 0, "parallax_wired": 0, "overlay_wired": 0, "tint_wired": 0}
 
-    # Pre-scan all meshes so we know the EXACT COLOR_1 blend-weight attribute name for each material.
-    # Source 2 environment_blend.vfx stores blend weights in _TEXCOORD_4 (exported as COLOR_1),
-    # NEVER in COLOR_0 (which is vertex tint = white [1,1,1] on most building walls!).
     mat_blend_attr: dict[int, str] = {}
     for obj in objects:
         if obj.type != "MESH" or not obj.data:
@@ -1927,9 +1851,6 @@ def _upgrade_source2_materials(
             is_overlay = ("overlay" in shader_name) or ("decal" in shader_name) or ("_overlay" in mat_low)
             is_translucent = bool(int_params.get("F_TRANSLUCENT"))
             has_vmat = bool(shader_name or int_params or float_params or vec_params or tex_params)
-            # In Source 2 Midtown, genuinely transparent glass explicitly sets F_TRANSLUCENT or F_GLASS.
-            # Non-translucent "glass" materials (vehicle windshields, newspaper boxes, emissive lamp globes,
-            # flat opaque window panes) stay 100% opaque with glossy clearcoat reflections.
             is_glass = (
                 is_translucent or bool(int_params.get("F_GLASS"))
                 if has_vmat
@@ -1952,8 +1873,6 @@ def _upgrade_source2_materials(
                     if src_node.type == "TEX_IMAGE":
                         base_tex = src_node
 
-            # Collect all image nodes feeding Base Color or Emission Color so albedo filenames like
-            # wood_rough_01_color or metal_trim_color are NEVER wrongly forced to Non-Color!
             color_tex_ptrs: set[int] = set()
             if bsdf is not None:
                 for col_sock_name in ("Base Color", "Emission Color"):
@@ -1997,8 +1916,6 @@ def _upgrade_source2_materials(
             if bsdf is not None:
                 bc = bsdf.inputs.get("Base Color")
 
-                # 0b. Source 2 F_LAYER{N}_BIPLANAR world-space Box projection (prevents UV striping on
-                #     curved brick archways & tunnels like brick_wall_indus_03e_blend!).
                 _biplanar_coords: dict[int, object] = {}
 
                 def _apply_biplanar_if_enabled(tex_node, layer_idx: int) -> None:
@@ -2013,7 +1930,6 @@ def _upgrade_source2_materials(
                         sc_vec = vec_params.get(f"g_vTexCoordScale{layer_idx}")
                         sx = float(sc_vec[0]) if isinstance(sc_vec, (list, tuple)) and len(sc_vec) >= 1 and abs(float(sc_vec[0])) > 1e-4 else 1.0
                         sy = float(sc_vec[1]) if isinstance(sc_vec, (list, tuple)) and len(sc_vec) >= 2 and abs(float(sc_vec[1])) > 1e-4 else sx
-                        # Source 2 standard architectural biplanar tile = 128 Hammer units = 3.2512 metres.
                         inv_tile = 1.0 / (128.0 * SOURCE_METRES)
                         mul_bp = nt.nodes.new("ShaderNodeVectorMath")
                         mul_bp.operation = "MULTIPLY"
@@ -2031,9 +1947,6 @@ def _upgrade_source2_materials(
                         if n_l1.type == "TEX_IMAGE" and n_l1.image is not None and not n_l1.inputs["Vector"].is_linked:
                             _apply_biplanar_if_enabled(n_l1, 1)
 
-                # 1. Clean-room environment_blend.vfx (Layer 1 + Layer 2 + Layer 3) using verified
-                #    COLOR_1 blend weights (Source 2 _TEXCOORD_4), NEVER COLOR_0 (vertex tint)!
-                #    Missing COLOR_1 evaluates to (0,0,0) in Blender, keeping 100% Layer 1 + instance tint.
                 blend_attr_name = mat_blend_attr.get(mat.as_pointer())
                 if is_blend and bc is not None and base_socket is not None and world_dir is not None and blend_attr_name:
                     c1_path = str(tex_params.get("g_tColor1") or "")
@@ -2053,7 +1966,6 @@ def _upgrade_source2_materials(
                         return sep_vc_node
 
                     def _apply_layer_grade(col_sock, layer_idx: int, y_off: int):
-                        """Apply Source 2 layer-specific ACSB (sat/val) + g_vColorTintN (linear)."""
                         out_s = col_sock
                         acsb_n = vec_params.get(f"g_vAlbedoContrastSaturationBrightness{layer_idx}")
                         if isinstance(acsb_n, (list, tuple)) and len(acsb_n) >= 3:
@@ -2083,7 +1995,6 @@ def _upgrade_source2_materials(
                         return out_s
 
                     def _blend_factor_with_reveal(vcol_chan_sock, reveal_key: str, y_off: int):
-                        """Modulate clamped COLOR_1 blend weight by Source 2 g_tRevealMask height map."""
                         cl_node = nt.nodes.new("ShaderNodeClamp")
                         cl_node.location = (-360, y_off)
                         nt.links.new(vcol_chan_sock, cl_node.inputs["Value"])
@@ -2102,8 +2013,6 @@ def _upgrade_source2_materials(
                                 r_tex.image = r_img
                                 r_tex.location = (-560, y_off + 140)
                                 _apply_biplanar_if_enabled(r_tex, 2 if reveal_key.endswith("2") else 3)
-                                # lo = (1 - reveal) * 0.65, hi = lo + 0.35 -> MapRange(vcol, lo, hi, 0, 1, clamp=True)
-                                # Guarantees vcol==0 -> 0 and vcol==1 -> 1 while snapping transitions to mortar/cobble edges.
                                 lo_ma = nt.nodes.new("ShaderNodeMath")
                                 lo_ma.operation = "MULTIPLY_ADD"
                                 lo_ma.inputs[1].default_value = -0.65
@@ -2157,7 +2066,6 @@ def _upgrade_source2_materials(
                         except Exception:
                             pass
 
-                    # Blend Layer 2 normal map into BSDF Normal when distinct from Layer 1 normal.
                     if fac2_sock is not None:
                         n1_stem = Path(str(tex_params.get("g_tNormalRoughness1") or "")).stem.casefold()
                         n2_path = str(tex_params.get("g_tNormalRoughness2") or "")
@@ -2222,7 +2130,6 @@ def _upgrade_source2_materials(
                         except Exception:
                             pass
 
-                    # 1b. Source 2 F_UV_OVERLAY (g_tColorOverlay masked by COLOR_1.Blue / UV1, 253 mats).
                     if bool(int_params.get("F_UV_OVERLAY")) and bc is not None and base_socket is not None:
                         uv_ov_png = _find_vtex_png(
                             world_dir, str(tex_params.get("g_tColorOverlay") or ""), map_texture_max_size, vtex_index
@@ -2259,7 +2166,6 @@ def _upgrade_source2_materials(
                             except Exception:
                                 pass
 
-                # 1c. Source 2 F_WORLD_OVERLAY (world-space box-projected grime/weathering, 822 mats).
                 if (
                     bool(int_params.get("F_WORLD_OVERLAY"))
                     and bc is not None
@@ -2303,9 +2209,6 @@ def _upgrade_source2_materials(
                         except Exception:
                             pass
 
-                # 2. Clean-room 3-layer environment_parallax_layered.vfx interior windows:
-                #    Layer 3 (back) -> Layer 2 (mid via g_tMask2) -> Layer 1 (frosted glass via g_tMask).
-                #    Emissive mask lives in g_tColor2.Alpha & g_tColor3.Alpha (0.0 on _unlit, >0 on lit!).
                 if is_parallax and bc is not None:
                     is_window_off = ("_off" in mat_low) or ("backdrop" in mat_low)
                     c2_png = _find_vtex_png(
@@ -2324,7 +2227,6 @@ def _upgrade_source2_materials(
                     def _make_tint_em(tex_node, level: float, tint_vec, y_loc: int):
                         if level <= 0.005:
                             return None
-                        # Emission = tex.Color * tex.Alpha * linear(tint) * level
                         tr, tg, tb = 1.0, 1.0, 1.0
                         if isinstance(tint_vec, (list, tuple)) and len(tint_vec) >= 3:
                             tr, tg, tb = float(tint_vec[0]), float(tint_vec[1]), float(tint_vec[2])
@@ -2370,7 +2272,6 @@ def _upgrade_source2_materials(
 
                     em_lvl2 = float(float_params.get("g_flEmissiveLevel2") or 0.0)
                     em_lvl3 = float(float_params.get("g_flEmissiveLevel3") or 0.0)
-                    # Honor authored zero self-illum masks (e.g. glass_shop_01_unlit has TextureSelfIllumMask2=[0,0,0,0]).
                     m2_const = vec_params.get("TextureSelfIllumMask2")
                     if isinstance(m2_const, (list, tuple)) and len(m2_const) >= 3 and max(float(v) for v in m2_const[:3]) < 0.01:
                         em_lvl2 = 0.0
@@ -2380,7 +2281,6 @@ def _upgrade_source2_materials(
                     l2_em = _make_tint_em(l2_tex, em_lvl2, vec_params.get("g_vEmissiveTint2"), -160) if l2_tex else None
                     l3_em = _make_tint_em(l3_tex, em_lvl3, vec_params.get("g_vEmissiveTint3"), -400) if l3_tex else None
 
-                    # Composite Layer 2 over Layer 3 via g_tMask2 (fallback 0.5 if mask2 absent).
                     m2_sock = None
                     if mask2_png is not None and l2_tex is not None and l3_tex is not None:
                         try:
@@ -2465,7 +2365,6 @@ def _upgrade_source2_materials(
                             em_str.default_value = 0.0
                         else:
                             bloom_amt = float(float_params.get("g_flOverrideBloomAmount1") or 1.0)
-                            # Calibrated parallax interior brightness (avoids both +28 dL blowout and -26 dL dim windows).
                             em_boost = max(0.65, min(1.35, 0.72 + (0.08 * bloom_amt if bool(int_params.get("F_OVERRIDE_BLOOM_AMOUNT")) else 0.0)))
                             if m1_sock is not None:
                                 inv_m1 = nt.nodes.new("ShaderNodeMath")
@@ -2495,7 +2394,6 @@ def _upgrade_source2_materials(
                             rough.default_value = 0.06
                     stats["parallax_wired"] += 1
 
-                # 3. Source 2 Albedo Contrast/Saturation/Brightness (dark wet asphalt, stone values).
                 if bc is not None and base_socket is not None and not is_parallax:
                     acsb = vec_params.get("g_vAlbedoContrastSaturationBrightness1")
                     if isinstance(acsb, (list, tuple)) and len(acsb) >= 3:
@@ -2510,7 +2408,6 @@ def _upgrade_source2_materials(
                             nt.links.new(hsv.outputs["Color"], bc)
                             base_socket = hsv.outputs["Color"]
 
-                # 4. Source 2 g_tAmbientOcclusion multiply on pbr.vfx props when present.
                 if bc is not None and base_socket is not None and world_dir is not None and not is_parallax:
                     ao_png = _find_vtex_png(
                         world_dir, str(tex_params.get("g_tAmbientOcclusion") or ""), map_texture_max_size, vtex_index
@@ -2537,7 +2434,6 @@ def _upgrade_source2_materials(
                         except Exception:
                             pass
 
-                # 5. Apply non-white Source 2 g_vColorTint / g_vColorTint1 (masked by g_tTintMask when present!).
                 if bc is not None and base_socket is not None and not is_parallax:
                     tint = vec_params.get("g_vColorTint1") or vec_params.get("g_vColorTint")
                     if isinstance(tint, (list, tuple)) and len(tint) >= 3:
@@ -2588,10 +2484,6 @@ def _upgrade_source2_materials(
                             base_socket = mul.outputs[2]
                             stats["tint_wired"] += 1
 
-                # 6. Source 2 g_vLayerRoughnessContrastBrightness1, g_vLayerMetalnessContrastBrightness1,
-                #    environment_simple.vfx PBR defaults, and F_CLEAR_COAT:
-                #    preserve crisp gloss on bare metals, vehicles, brass, gold, chrome (Min=0.05, full rb)
-                #    while keeping masonry/tarmac/wood (Min=0.24) and painted dielectric metal (Min=0.22) satin.
                 is_matte_ground = any(
                     tok in mat_low
                     for tok in (
@@ -2627,9 +2519,6 @@ def _upgrade_source2_materials(
                             rough.default_value = max(r_min, min(0.96, r_val))
                         stats["roughness_tuned"] = stats.get("roughness_tuned", 0) + 1
 
-                # 6a. Source 2 environment_simple.vfx omits roughnessFactor/ORM in glTF so Blender imports
-                #     1.0 flat chalk (and 0.0 Metallic on simple_metal_a despite PhysicsSurfaceProperties=metal).
-                #     Restore authentic metallic/enamel/satin roughness defaults for simple_metal & painted props.
                 met_in = bsdf.inputs.get("Metallic")
                 coat_w = bsdf.inputs.get("Coat Weight")
                 coat_r = bsdf.inputs.get("Coat Roughness")
@@ -2654,7 +2543,6 @@ def _upgrade_source2_materials(
                     elif rough is not None and not rough.is_linked and float(rough.default_value) >= 0.95:
                         rough.default_value = 0.72 if "wood" in mat_low else 0.55
 
-                # 6b. Source 2 g_vLayerMetalnessContrastBrightness1 on non-ground metallic props (e.g. vechicle_bus_metal).
                 mcb = vec_params.get("g_vLayerMetalnessContrastBrightness1")
                 if (
                     met_in is not None
@@ -2680,8 +2568,6 @@ def _upgrade_source2_materials(
                             met_in.default_value = max(0.0, min(1.0, m_val))
                         stats["metalness_tuned"] = stats.get("metalness_tuned", 0) + 1
 
-                # 6c. Source 2 F_CLEAR_COAT (e.g. classic_car_02_remodel) + opaque glossy glass
-                #     (vehicle windshields, newspaper boxes, emissive lamp globes).
                 if bool(int_params.get("F_CLEAR_COAT")) and not is_parallax:
                     cc_vec = vec_params.get("TextureClearCoatRoughness1") or vec_params.get("TextureClearCoatRoughness")
                     cc_rough = (
@@ -2718,13 +2604,6 @@ def _upgrade_source2_materials(
                     if coat_ior is not None:
                         coat_ior.default_value = 1.50
 
-                # 7. Exact Source 2 pbr.vfx F_SELF_ILLUM reconstruction:
-                #      Emission = SelfIllumMask * mix(1, BaseColor, g_flSelfIllumAlbedoFactor1)
-                #                 * SelfIllumTint * g_flSelfIllumScale1
-                #    - When F_SELF_ILLUM == 1, default_mask is the authored 1.0 white full-surface mask
-                #      used by Midtown neon signs (broadway_sign_generic_01) & streetlamps
-                #      (broadway_lamp_illum_01, street_lamp_illum_01) unless TextureSelfIllumMask1 == 0!
-                #    - When F_SELF_ILLUM == 0, default_mask / default_selfillum are suppressed cleanly.
                 em_str = bsdf.inputs.get("Emission Strength")
                 em_col = bsdf.inputs.get("Emission Color")
                 if not is_parallax and em_str is not None and em_col is not None:
@@ -2761,7 +2640,6 @@ def _upgrade_source2_materials(
                                     bloom_boost = min(3.6, 0.85 + 0.40 * b_amt)
                             em_str.default_value = max(0.0, min(12.0, scale * bloom_boost))
                             em_sock = em_col.links[0].from_socket if em_col.is_linked else None
-                            # Multiply by Base Color according to g_flSelfIllumAlbedoFactor1 (colored neon signs!).
                             raw_alb_f = float_params.get("g_flSelfIllumAlbedoFactor1")
                             if raw_alb_f is None:
                                 raw_alb_f = float_params.get("g_flSelfIllumAlbedoFactor")
@@ -2786,10 +2664,8 @@ def _upgrade_source2_materials(
                                     nt.links.new(alb_src, alb_mul.inputs[7])
                                     em_sock = alb_mul.outputs[2]
                                 else:
-                                    # Solid white default_mask (or unlinked) -> emission color IS Base Color!
                                     em_sock = alb_src
                             elif em_sock is None:
-                                # Solid unlinked self-illum with alb_f == 0: keep solid Emission Color default.
                                 pass
 
                             si_tint = vec_params.get("g_vSelfIllumTint1") or vec_params.get("g_vSelfIllumTint")
@@ -2816,8 +2692,6 @@ def _upgrade_source2_materials(
                             if em_sock is not None:
                                 nt.links.new(em_sock, em_col)
                     else:
-                        # Handle Source 2 environment_blend / environment_layer g_fLayerSelfIllumScale1
-                        # (Sapphire Base glowing blue obelisk glyphs, Broadway signs, Exchange Clock, mushrooms).
                         layer_si1 = float(float_params.get("g_fLayerSelfIllumScale1") or 0.0)
                         ov_si_scale = float(float_params.get("g_flSelfIllumScale") or 0.0)
                         if layer_si1 > 0.08 and world_dir is not None and not is_overlay:
@@ -2834,7 +2708,6 @@ def _upgrade_source2_materials(
                                         p1_img.colorspace_settings.name = "Non-Color"
                                     except TypeError:
                                         pass
-                                    # In Source 2 g_tPacked1, RGBA packs SelfIllum in Alpha (R=G=B=1); single-channel PNGs use Color.
                                     img_ptr = p1_img.as_pointer()
                                     use_alpha_ch = packed_alpha_cache.get(img_ptr)
                                     if use_alpha_ch is None:
@@ -2852,10 +2725,6 @@ def _upgrade_source2_materials(
                                     if use_alpha_ch:
                                         mask_sock = p1_tex.outputs["Alpha"]
                                     else:
-                                        # Single-channel red-packed masks (e.g. trade_booth_screen_mask_png:
-                                        # R=mask, G=0, B=0, A=1) lose 79% luminance if Color is implicitly
-                                        # converted to RGB luma; SeparateColor.Red works for both red-only
-                                        # and grayscale masks!
                                         sep_p1 = nt.nodes.new("ShaderNodeSeparateColor")
                                         sep_p1.location = (-280, -360)
                                         nt.links.new(p1_tex.outputs["Color"], sep_p1.inputs["Color"])
@@ -2886,14 +2755,11 @@ def _upgrade_source2_materials(
                                     if use_alpha_ch:
                                         em_str.default_value = max(0.35, min(6.5, layer_si1))
                                     else:
-                                        # Single-channel red-packed emissive screens (e.g. trade_booth_screen)
-                                        # scale slightly higher in Source 2's HDR bloom curve than unboosted 1.0x.
                                         em_str.default_value = max(0.35, min(6.5, layer_si1 * 1.85))
                                 except Exception:
                                     em_str.default_value = 0.0
                             else:
                                 em_str.default_value = 0.0
-                        # Handle citadel_overlay.vfx g_tSelfIllumTintMask (344 signage overlays) when active.
                         elif is_overlay and ov_si_scale > 0.05 and not const_mask_zero and base_socket is not None:
                             sitm_png = _find_vtex_png(
                                 world_dir, str(tex_params.get("g_tSelfIllumTintMask") or ""), map_texture_max_size, vtex_index
@@ -2946,7 +2812,6 @@ def _upgrade_source2_materials(
                                 em_str.default_value = 0.0
                         elif is_default_mask or (not em_col.is_linked) or float(em_str.default_value) <= 0.01:
                             em_str.default_value = 0.0
-                        # Else: genuine non-placeholder emissive texture with em_str > 0.01 is preserved as authored.
 
                 # 7a. Source 2 cosmic_veil.vfx (Deadlock translucent one-way doorway veils: park archways,
                 #     Secret Shop underpass, Amber & Sapphire Base portals). Without this, Blender imports
@@ -3010,7 +2875,6 @@ def _upgrade_source2_materials(
                         decal_mats.add(mat.as_pointer())
                         continue
 
-                # 7b. Source 2 F_UNLIT / F_ADDITIVE_BLEND (flames, energy beams, hero glass shells, void interiors).
                 if (bool(int_params.get("F_UNLIT")) or bool(int_params.get("F_ADDITIVE_BLEND"))) and not is_parallax:
                     out_n = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
                     if out_n is not None:
@@ -3030,7 +2894,6 @@ def _upgrade_source2_materials(
                         if unlit_scale_raw is not None:
                             add_scale = max(0.0, min(10.0, float(unlit_scale_raw) * op_scale))
                         elif is_add_b:
-                            # Additive hero glass/glow shells (e.g. Dynamo glass dome, Infernus ember aura).
                             add_scale = max(0.0, min(6.0, op_scale * (1.25 if is_si_add else 0.42)))
                         else:
                             add_scale = 1.0
@@ -3078,7 +2941,6 @@ def _upgrade_source2_materials(
                             elif bc is not None:
                                 em_u.inputs["Color"].default_value = tuple(bc.default_value)
 
-                            # Honor Source 2 grazing Fresnel power (g_flAlphaAnglePower1 < 0) & texture alpha!
                             str_sock = None
                             if is_add_b and angle_pow < -0.05:
                                 geom_a = nt.nodes.new("ShaderNodeNewGeometry")
@@ -3151,7 +3013,6 @@ def _upgrade_source2_materials(
                         else:
                             nt.links.new(em_u.outputs["Emission"], out_n.inputs["Surface"])
 
-                # Avoid wet-plastic sheen on unlinked matte concrete/brick (unless tuned by Source 2 RCB).
                 if (
                     rough is not None
                     and not rough.is_linked
@@ -3167,7 +3028,6 @@ def _upgrade_source2_materials(
                 def _find_color_tex_node():
                     if base_tex is not None:
                         return base_tex
-                    # First walk upstream through Mix / HueSat wrappers on Base Color to locate the true g_tColor node.
                     if bc is not None and bc.is_linked:
                         stack = [bc.links[0].from_node]
                         seen_n = set()
@@ -3262,8 +3122,6 @@ def _upgrade_source2_materials(
                     a_ref = max(0.05, min(0.95, float(float_params.get("g_flAlphaTestReference1") or 0.5)))
                     if alpha_in is not None and cut_tex is not None:
                         if a_boost >= 5.0:
-                            # Source 2 foliage alpha-to-coverage boost (e.g. park_tree_leaves_01 boost=20)
-                            # so sparse leaf cards stay lush rather than vanishing into bare twigs.
                             boost_mr = nt.nodes.new("ShaderNodeMapRange")
                             boost_mr.clamp = True
                             boost_mr.inputs["From Min"].default_value = a_ref * 0.25
@@ -3313,10 +3171,6 @@ def _upgrade_source2_materials(
                     if rough is not None and not rough.is_linked:
                         rough.default_value = 0.06
 
-                # 9. Cycles-safe single-sided backface culling on Source 2 map walls: Cycles ignores
-                #    mat.use_backface_culling, so tight indoor cameras (e.g. Secret Shop underpass) would
-                #    otherwise hit back-facing wall triangles. Restricting transparency to Is Camera Ray *
-                #    Backfacing matches Source 2 & EEVEE while keeping shadows and diffuse GI 100% solid.
                 if (
                     world_dir is not None
                     and getattr(mat, "use_backface_culling", False)
@@ -3395,7 +3249,6 @@ def _import_map_ring(
 
 
 def _externalize_map_assets(world_dir: Path, output_blend: Path, map_slug: str, map_images: list) -> int:
-    """Unpack/copy ONLY kept map images into DollyMapAssets/<slug>/ beside the .blend."""
     import bpy
 
     assets_dir = output_blend.parent / "DollyMapAssets" / map_slug
@@ -3435,7 +3288,6 @@ def _externalize_map_assets(world_dir: Path, output_blend: Path, map_slug: str, 
                     pass
             img.filepath = "//" + dst.relative_to(output_blend.parent).as_posix()
         elif img.packed_file is not None:
-            # Unpack glTF-packed image directly to DollyMapAssets so .blend stays lean.
             safe_name = Path(img.name).name
             if not safe_name.lower().endswith((".png", ".exr", ".jpg", ".jpeg", ".tga")):
                 safe_name += ".png"
@@ -3513,7 +3365,6 @@ def _create_baked_light_control_group(
     default_gain: float = 1.15,
     default_snow: float = 0.0,
 ):
-    """Shared control node group driven by Scene Properties -> Custom Properties."""
     import bpy
 
     name = "Dolly | Baked Light Mix"
@@ -3593,17 +3444,10 @@ def _bake_snow_sky_heightmap(
     res: int = 256,
     world_dir: Path | None = None,
 ) -> dict | None:
-    """Load prebaked full-map 1024x1024 unculled roof sky-occlusion heightmap (or bake BVH fallback).
-
-    Every roof, cathedral vault, bridge deck, awning, and indoor ceiling blocks snow cleanly underneath
-    while open outdoor streets, sidewalks, curbs, and vehicle roofs receive winter snow.
-    """
     import bpy
     import tempfile
     from mathutils import Vector
 
-    # 1. Prefer the cached 1024x1024 unculled world roof heightmap baked by blender_map_builder so
-    #    off-screen cathedral ceilings (Sapphire & Amber Bases) and bridges block snow 100% accurately!
     if world_dir is not None:
         for cand_res in (1024, 512):
             h_png = world_dir / f"snow_skyheight_{cand_res}.png"
@@ -3668,7 +3512,6 @@ def _bake_snow_sky_heightmap(
     z0, z1 = min(zs) - 2.0, max(zs) + 2.0
     dz = max(1.0, z1 - z0)
 
-    # Focus the 256x256 heightmap tightly around active cameras (+/- 75m) for crisp awning/bridge edges.
     cam_xs, cam_ys = [], []
     for s in (cam_spec.get("samples") or []):
         p = _source_pos_to_native_m(s["position"])
@@ -3716,8 +3559,6 @@ def _bake_snow_sky_heightmap(
             obj.hide_viewport = False
         bpy.context.view_layer.update()
 
-    # Save to a temporary OpenEXR and reload as a file-backed image before pack(); Blender cannot
-    # pack GENERATED float_buffer images directly with default PNG format (they reload as all-zeros!).
     tmp_img = bpy.data.images.new("Dolly | Snow SkyHeight Tmp", width=res, height=res, alpha=False, float_buffer=True)
     tmp_img.pixels.foreach_set(pixels)
     img = tmp_img
@@ -3793,7 +3634,6 @@ def _create_winter_snow_group(ctrl_group, sky_height_info: dict | None):
     up_mr.location = (-520, 260)
     links.new(sep_n.outputs["Z"], up_mr.inputs["Value"])
 
-    # Soft macro snow drift modulation (g_flModulationScale = 517 u = 13.1 m -> scale 0.085).
     noise = nodes.new("ShaderNodeTexNoise")
     noise.inputs["Scale"].default_value = 0.085
     noise.inputs["Detail"].default_value = 5.0
@@ -3816,9 +3656,6 @@ def _create_winter_snow_group(ctrl_group, sky_height_info: dict | None):
     links.new(n_mr.outputs["Result"], sn_base.inputs[1])
     sn_vis_sock = sn_base.outputs[0]
 
-    # Top-down sky-occlusion test from baked Dolly | Snow SkyHeight (blocks roofs, awnings, bridges, indoors!).
-    # Uses Closest sampling + subtle 0.22m 2D organic noise jitter so tall roof cliffs NEVER bleed
-    # snowless holes across adjacent open sidewalks via bilinear height interpolation.
     if sky_height_info is not None and sky_height_info.get("image") is not None:
         jit_noise = nodes.new("ShaderNodeTexNoise")
         jit_noise.inputs["Scale"].default_value = 1.6
@@ -3947,10 +3784,6 @@ def _create_winter_snow_group(ctrl_group, sky_height_info: dict | None):
     snow_core.location = (200, 360)
     links.new(sn_fac.outputs[0], snow_core.inputs["Value"])
 
-    # Balanced crisp winter snow linear albedo calibrated directly against Midtown Broadway,
-    # West Lane, East Lane, and Amber Base snow:
-    #   Slush: [0.298039, 0.345098, 0.419608] sRGB -> (0.0723, 0.0976, 0.1470) linear
-    #   Snow:  calibrated crisp icy-blue winter snow -> (0.390, 0.480, 0.820) linear
     slush_col = nodes.new("ShaderNodeMix")
     slush_col.data_type = "RGBA"
     slush_col.inputs[7].default_value = (0.0723, 0.0976, 0.1470, 1.0)
@@ -3993,63 +3826,35 @@ def _create_winter_snow_group(ctrl_group, sky_height_info: dict | None):
     return group
 
 
-def _load_lightmap_exr(lightmap_dc_exr: str, max_size: int = 0):
-    """Load Source 2 baked irradiance EXR (native 8K half-float by default to avoid island bleed)."""
+def _load_cached_lightmap_image(
+    src_path: str,
+    max_size: int,
+    ext: str,
+    file_format: str,
+    colorspace: str,
+    *,
+    half_precision: bool = False,
+):
     import bpy
 
-    src = Path(lightmap_dc_exr)
-    if not src.is_file():
-        return None, (0, 0)
-    target = src
-    if max_size > 0:
-        cached = src.with_name(f"{src.stem}_{max_size}.exr")
-        if cached.is_file() and cached.stat().st_size > 0:
-            target = cached
-        else:
-            raw_img = bpy.data.images.load(str(src), check_existing=False)
-            w, h = int(raw_img.size[0]), int(raw_img.size[1])
-            if max(w, h) > max_size:
-                scale = float(max_size) / float(max(w, h))
-                nw = max(64, int(round(w * scale)))
-                nh = max(64, int(round(h * scale)))
-                raw_img.scale(nw, nh)
-                raw_img.file_format = "OPEN_EXR"
-                raw_img.filepath_raw = str(cached)
-                raw_img.save()
-                bpy.data.images.remove(raw_img)
-                if cached.is_file() and cached.stat().st_size > 0:
-                    target = cached
-            else:
-                if hasattr(raw_img, "use_half_precision"):
-                    raw_img.use_half_precision = True
-                try:
-                    raw_img.colorspace_settings.name = "Linear Rec.709"
-                except TypeError:
-                    pass
-                return raw_img, (w, h)
-
-    dc_img = bpy.data.images.load(str(target), check_existing=True)
-    if hasattr(dc_img, "use_half_precision"):
-        dc_img.use_half_precision = True
-    try:
-        dc_img.colorspace_settings.name = "Linear Rec.709"
-    except TypeError:
-        pass
-    return dc_img, (int(dc_img.size[0]), int(dc_img.size[1]))
-
-
-def _load_lightmap_lum_png(lightmap_lum_png: str, max_size: int = 0):
-    """Load Source 2 SH2 directional luminance PNG (native 8K by default for crisp normal relief)."""
-    import bpy
-
-    if not lightmap_lum_png:
+    if not src_path:
         return None
-    src = Path(lightmap_lum_png)
+    src = Path(src_path)
     if not src.is_file():
         return None
+
+    def _finish(img):
+        if half_precision and hasattr(img, "use_half_precision"):
+            img.use_half_precision = True
+        try:
+            img.colorspace_settings.name = colorspace
+        except TypeError:
+            pass
+        return img
+
     target = src
     if max_size > 0:
-        cached = src.with_name(f"{src.stem}_{max_size}.png")
+        cached = src.with_name(f"{src.stem}_{max_size}.{ext}")
         if cached.is_file() and cached.stat().st_size > 0:
             target = cached
         else:
@@ -4058,36 +3863,29 @@ def _load_lightmap_lum_png(lightmap_lum_png: str, max_size: int = 0):
             if max(w, h) > max_size:
                 scale = float(max_size) / float(max(w, h))
                 raw_img.scale(max(64, int(round(w * scale))), max(64, int(round(h * scale))))
-                raw_img.file_format = "PNG"
+                raw_img.file_format = file_format
                 raw_img.filepath_raw = str(cached)
                 raw_img.save()
                 bpy.data.images.remove(raw_img)
                 if cached.is_file() and cached.stat().st_size > 0:
                     target = cached
             else:
-                try:
-                    raw_img.colorspace_settings.name = "Non-Color"
-                except TypeError:
-                    pass
-                return raw_img
-    img = bpy.data.images.load(str(target), check_existing=True)
-    try:
-        img.colorspace_settings.name = "Non-Color"
-    except TypeError:
-        pass
-    return img
+                return _finish(raw_img)
+    return _finish(bpy.data.images.load(str(target), check_existing=True))
+
+
+def _load_lightmap_exr(lightmap_dc_exr: str, max_size: int = 0):
+    img = _load_cached_lightmap_image(
+        lightmap_dc_exr, max_size, "exr", "OPEN_EXR", "Linear Rec.709", half_precision=True
+    )
+    return (None, (0, 0)) if img is None else (img, (int(img.size[0]), int(img.size[1])))
+
+
+def _load_lightmap_lum_png(lightmap_lum_png: str, max_size: int = 0):
+    return _load_cached_lightmap_image(lightmap_lum_png, max_size, "png", "PNG", "Non-Color")
 
 
 def _create_source2_baked_sh2_group(ctrl_group, *, has_lum: bool = True):
-    """Clean-room reusable ``Dolly | Source 2 BakedSH2`` lightmap integrator node group.
-
-    Replaces ~30 loose math nodes per map material with a single clean node in the Shading tab:
-      - Evaluates Source 2 directional SH2 irradiance (DC + optional LUM normal dot)
-      - Keeps live Specular, Glossy, Coat, and mirror Metallic reflections intact
-      - Uses single linear ``(1 - Metallic)`` attenuation (plus wide-lobe rough-metal SH2 bounce)
-      - Auto-falls back to live BSDF on unbaked black texels (``max(DC.rgb) < 0.004``)
-      - Preserves existing ``F_SELF_ILLUM`` emission additively
-    """
     import bpy
 
     name = "Dolly | Source 2 BakedSH2" if has_lum else "Dolly | Source 2 BakedSH2 (DC)"
@@ -4122,7 +3920,6 @@ def _create_source2_baked_sh2_group(ctrl_group, *, has_lum: bool = True):
     ctrl.node_tree = ctrl_group
     ctrl.location = (-1040, -520)
 
-    # Resolve Normal (fallback to Geometry.Normal when caller leaves Normal unlinked 0-vector).
     geom = nt.nodes.new("ShaderNodeNewGeometry")
     geom.location = (-1040, -180)
     n_len = nt.nodes.new("ShaderNodeVectorMath")
@@ -4210,7 +4007,6 @@ def _create_source2_baked_sh2_group(ctrl_group, *, has_lum: bool = True):
     nt.links.new(inp.outputs["SH2 DC"], irrad.inputs[0])
     nt.links.new(irrad_scale_sock, irrad.inputs[3])
 
-    # Diffuse + brushed-metal wide-lobe SH2 weight: max(1 - Metallic, Metallic * Roughness^2 * 0.65).
     one_m = nt.nodes.new("ShaderNodeMath")
     one_m.operation = "SUBTRACT"
     one_m.inputs[0].default_value = 1.0
@@ -4257,7 +4053,6 @@ def _create_source2_baked_sh2_group(ctrl_group, *, has_lum: bool = True):
     nt.links.new(inp.outputs["Albedo"], albedo_mul.inputs[6])
     nt.links.new(irrad_d.outputs["Vector"], albedo_mul.inputs[7])
 
-    # Auto-fallback for unbaked black texels in sh2_dc (max(DC.rgb) < 0.004 -> live BSDF).
     sep_dc = nt.nodes.new("ShaderNodeSeparateColor")
     sep_dc.location = (-860, 220)
     nt.links.new(inp.outputs["SH2 DC"], sep_dc.inputs["Color"])
@@ -4294,9 +4089,6 @@ def _create_source2_baked_sh2_group(ctrl_group, *, has_lum: bool = True):
     nt.links.new(eff_mix_0.outputs[0], eff_mix.inputs[0])
     nt.links.new(one_m.outputs[0], eff_mix.inputs[1])
 
-    # Low-DC pixels (e.g. East Lane Park snow where direct illumination comes from stationary
-    # directlight=3 floodlights instead of sh2_dc) keep stronger live diffuse (0.48) while
-    # richly baked areas (DC >= 0.28) keep 0.20 live diffuse so baked lightmaps never double-light.
     dc_atten = nt.nodes.new("ShaderNodeMapRange")
     dc_atten.clamp = True
     dc_atten.inputs["From Min"].default_value = 0.04
@@ -4334,8 +4126,6 @@ def _create_source2_baked_sh2_group(ctrl_group, *, has_lum: bool = True):
     nt.links.new(albedo_mul.outputs[2], baked_em_raw.inputs[0])
     nt.links.new(eff_mix_0.outputs[0], baked_em_raw.inputs[3])
 
-    # Gate baked lightmap emission to camera & glossy rays plus subtle 0.25x 1st-bounce diffuse
-    # so Cycles un-lightmapped props/heroes still pick up snow/wall bounce without multi-bounce GI blowout.
     lp_sh2 = nt.nodes.new("ShaderNodeLightPath")
     lp_sh2.location = (760, -720)
     lp_d1 = nt.nodes.new("ShaderNodeMath")
@@ -4390,13 +4180,6 @@ def _create_source2_baked_sh2_group(ctrl_group, *, has_lum: bool = True):
 
 
 def _snap_floating_overlays_to_walls(scene, map_col) -> int:
-    """Snap Source 2 ``citadel_overlay.vfx`` graffiti/decals that float 0.015-0.52m off walls flush.
-
-    Source 2's world export places some wall graffiti overlays ~0.394m in front of their wall/booth
-    meshes (relying on runtime depth-buffer projection). Raycasting each vertex along its reversed
-    normal against non-overlay map meshes snaps floating graffiti flush at 4mm (zero floating, zero
-    z-fighting) without disturbing decals already flush (<15mm) or freestanding signs (>52cm).
-    """
     import bpy
     from mathutils import Vector
 
@@ -4484,14 +4267,6 @@ def _verify_indoor_probe_sky_occlusion(
     *,
     world_dir: Path | None = None,
 ) -> bool:
-    """Confirm an indoor probe shot truly has a solid roof overhead (not an outdoor park under trees).
-
-    Outdoor courtyards like East Lane Park sit inside compact light-probe volumes beneath tree canopies;
-    if upward sky rays (ignoring foliage/wires/overlays) hit open sky, restore the bright outdoor skybox
-    HDRI on World Diffuse & Glossy IBL so outdoor snow & foliage match in-game brightness.
-    Consults the cached 1024x1024 unculled roof sky-heightmap first so frustum-culled cathedral vaults
-    (e.g. Sapphire Base Approach) stay strictly indoor.
-    """
     import bpy
     from mathutils import Vector
 
@@ -4499,7 +4274,6 @@ def _verify_indoor_probe_sky_occlusion(
         return is_indoor_shot
 
     cam_pos = scene.camera.matrix_world.translation
-    # 1. Check the unculled full-map roof heightmap first (handles frustum-culled cathedral roofs!).
     if world_dir is not None:
         for cand_res in (1024, 512):
             h_png = world_dir / f"snow_skyheight_{cand_res}.png"
@@ -4575,7 +4349,6 @@ def _verify_indoor_probe_sky_occlusion(
     if not zenith_open or open_sky_hits < 5:
         return True
 
-    # Outdoor courtyard falsely tagged as indoor probe: restore World Diffuse/Glossy IBL to skybox!
     world = scene.world
     if world is not None and world.use_nodes and world.node_tree:
         nt = world.node_tree
@@ -4596,13 +4369,6 @@ def _verify_indoor_probe_sky_occlusion(
 
 
 def _create_local_light_probe_group(ctrl_group):
-    """Clean-room reusable ``Dolly | Local Light Probe`` group for un-lightmapped map props & decals.
-
-    Mirrors Source 2's ``env_combined_light_probe_volume`` bounce on dynamic/static props that lack
-    UV2 lightmaps (Curiosity Shop stalls, Secret Shop, wall graffiti, park shrubs, water towers):
-    driven by the same ``dolly_baked_light_mix`` and ``dolly_baked_light_gain`` sliders, preserving
-    metallic reflections and existing ``F_SELF_ILLUM`` emission additively.
-    """
     import bpy
 
     name = "Dolly | Local Light Probe"
@@ -4642,8 +4408,6 @@ def _create_local_light_probe_group(ctrl_group):
     one_m.location = (-420, -140)
     nt.links.new(inp.outputs["Metallic"], one_m.inputs[1])
 
-    # Brushed/weathered metals (Roughness >= 0.35) pick up wide-lobe local street bounce
-    # (Metallic * Roughness^2 * 0.55) while mirror chrome stays crisp specular reflection.
     r_sq = nt.nodes.new("ShaderNodeMath")
     r_sq.operation = "MULTIPLY"
     r_sq.location = (-620, -480)
@@ -4669,7 +4433,6 @@ def _create_local_light_probe_group(ctrl_group):
     nt.links.new(one_m.outputs[0], sh2_w.inputs[0])
     nt.links.new(rm_s.outputs[0], sh2_w.inputs[1])
 
-    # Probe irradiance = Probe_DC * Y00(0.282095) * Baked_Gain * 1.50 * sh2_w * Baked_Mix.
     g_mul = nt.nodes.new("ShaderNodeMath")
     g_mul.operation = "MULTIPLY"
     g_mul.inputs[1].default_value = 0.2820948 * 1.50
@@ -4728,7 +4491,6 @@ def _create_local_light_probe_group(ctrl_group):
     nt.links.new(orig_em.outputs["Vector"], em_sum.inputs[1])
     nt.links.new(em_sum.outputs["Vector"], out.inputs["Emission Color"])
 
-    # Attenuate live dielectric diffuse slightly (1 - 0.55 * mix * (1 - Metallic)) to avoid double-lighting.
     m_mix = nt.nodes.new("ShaderNodeMath")
     m_mix.operation = "MULTIPLY"
     m_mix.location = (-40, 140)
@@ -4773,8 +4535,6 @@ def _apply_local_sh2_probes_to_unlightmapped(
     *,
     default_snow: float = 0.0,
 ) -> int:
-    """Transfer local Source 2 SH2 lightmap irradiance onto un-lightmapped map props & wall overlays,
-    and softly blend sky-exposed outdoor ground sigils/road-paint under winter snow."""
     import bpy
     from mathutils import Vector
     import numpy as np
@@ -4802,7 +4562,6 @@ def _apply_local_sh2_probes_to_unlightmapped(
     if not unlm_objs:
         return 0
 
-    # Temporarily hide un-lightmapped objects so probe rays hit lightmapped BakedSH2 walls/floors cleanly!
     prev_hidden = [o.hide_viewport for o in unlm_objs]
     for o in unlm_objs:
         o.hide_viewport = True
@@ -4825,7 +4584,6 @@ def _apply_local_sh2_probes_to_unlightmapped(
             inv_mats[ptr] = inv_m
         lp = inv_m @ hit_loc
         uv_layer = me_h.uv_layers[2].data
-        # Inverse-distance weighted UV2 interpolation across polygon corners (fast & works on tris/quads).
         u_sum, v_sum, w_sum = 0.0, 0.0, 0.0
         for li in poly.loop_indices:
             vi = me_h.loops[li].vertex_index
@@ -4875,7 +4633,6 @@ def _apply_local_sh2_probes_to_unlightmapped(
                     wn.normalize()
                     nz_sum += float(wn.z)
                     nz_cnt += 1
-                    # First probe directly behind surface (ideal for wall graffiti & floor overlays!).
                     ok, loc, _hn, fi, ho, _m = scene.ray_cast(dg, wc + wn * 0.04, -wn, distance=10.0)
                     if ok:
                         s_rgb = _sample_hit_dc(ho, fi, loc)
@@ -4930,8 +4687,6 @@ def _apply_local_sh2_probes_to_unlightmapped(
                 if not is_ground_overlay and not has_probe:
                     continue
 
-                # Reuse one shared probed material per base material and read spatial Probe DC per object
-                # via ShaderNodeAttribute(OBJECT, "dolly_probe_dc") — avoids 1,500+ shader clones & RAM spikes!
                 cache_key = (mat.as_pointer(), bool(is_ground_overlay), bool(has_probe))
                 cached_pmat = probed_mat_cache.get(cache_key)
                 if cached_pmat is not None:
@@ -4948,9 +4703,6 @@ def _apply_local_sh2_probes_to_unlightmapped(
                     continue
 
                 slot_wired = False
-                # 1. Sky-exposed outdoor ground overlays (sigil_circle_02, sigil_markings_04, road paint):
-                #    gently fade Alpha under winter snow so the BakedSH2 snow floor underneath shines
-                #    cleanly through (while Classic no-snow mode reveals 100% of the markings!).
                 if is_ground_overlay:
                     alpha_u = bsdf.inputs.get("Alpha")
                     if alpha_u is not None:
@@ -5117,8 +4869,6 @@ def _apply_source2_baked_lightmaps(
             alpha_in = bsdf_src.inputs.get("Alpha")
             has_alpha = alpha_in is not None and (alpha_in.is_linked or float(alpha_in.default_value) < 0.99)
             is_alpha_tested = bool(ip_lm.get("F_ALPHA_TEST"))
-            # Allow alpha-tested foliage/garlands (e.g. hideout_winter_fir_leaves) that have UV2 lightmaps,
-            # while still skipping translucent/blended surfaces!
             if has_alpha and not is_alpha_tested:
                 continue
             is_foliage_mat = is_alpha_tested or any(
@@ -5195,7 +4945,6 @@ def _apply_source2_baked_lightmaps(
                 rough_snow_sock = r_in.links[0].from_socket if (r_in is not None and r_in.is_linked) else None
                 met_snow_sock = met_in.links[0].from_socket if (met_in is not None and met_in.is_linked) else None
 
-            # Single clean reusable Dolly | Source 2 BakedSH2 node (replaces ~30 loose math nodes!).
             sh2_node = nt.nodes.new("ShaderNodeGroup")
             sh2_node.name = "Dolly | Source 2 BakedSH2"
             sh2_node.label = "Dolly | Source 2 BakedSH2"
@@ -5247,9 +4996,6 @@ def _apply_source2_baked_lightmaps(
         if mesh_wired:
             applied_meshes += 1
 
-    # Also apply sky-occluded winter snow onto outdoor opaque un-lightmapped props (taxis, trucks, barriers).
-    # Skip alpha-blended decals/overlays (citadel_overlay.vfx like sigil_markings_04) so they blend cleanly
-    # over the baked-lightmap snow floor underneath instead of turning opaque sky-lit blue!
     if default_snow > 0.01:
         unlm_visited = set()
         skip_unlm = (
@@ -5310,8 +5056,6 @@ def _apply_source2_baked_lightmaps(
                         sn.inputs["Metallic"].default_value = float(met_in.default_value)
                     nt.links.new(sn.outputs["Metallic"], met_in)
 
-    # Transfer local Source 2 SH2 lightmap irradiance onto un-lightmapped props & wall overlays,
-    # and softly blend sky-exposed outdoor ground sigils/road-paint under winter snow!
     _apply_local_sh2_probes_to_unlightmapped(
         scene,
         map_col,
@@ -5325,7 +5069,6 @@ def _apply_source2_baked_lightmaps(
 
 
 def _create_hero_specular_gate_group():
-    """Clean-room Valve no_specular_at_full_roughness gate for Cycles Principled Specular IOR Level."""
     import bpy
 
     name = "Dolly | Hero Specular Gate"
@@ -5497,39 +5240,16 @@ def _create_hero_colored_ao_group():
         return n
 
     def _m(op, a, b=None, c=None, *, clamp=False, col: int = 0):
-        n = _put(nodes.new("ShaderNodeMath"), col)
-        n.operation = op
-        n.use_clamp = bool(clamp)
-        for idx_i, val in enumerate((a, b, c)):
-            if val is None:
-                continue
-            if hasattr(val, "node"):
-                links.new(val, n.inputs[idx_i])
-            else:
-                n.inputs[idx_i].default_value = float(val)
-        return n.outputs[0]
+        return _shader_math(nodes, links, lambda n: _put(n, col), op, a, b, c, clamp=clamp)
 
     def _v(op, a, b=None, *, col: int = 2):
-        n = _put(nodes.new("ShaderNodeVectorMath"), col)
-        n.operation = op
-        if hasattr(a, "node"):
-            links.new(a, n.inputs[0])
-        else:
-            n.inputs[0].default_value = a
-        if b is not None:
-            idx = 3 if op == "SCALE" else 1
-            if hasattr(b, "node"):
-                links.new(b, n.inputs[idx])
-            else:
-                n.inputs[idx].default_value = b
-        return n.outputs["Vector"]
+        return _shader_vmath(nodes, links, lambda n: _put(n, col), op, a, b, scalar_out=False)
 
     c = inp.outputs["Albedo"]
     a = _m("MINIMUM", 1.0, _m("MAXIMUM", 0.0, inp.outputs["Material AO"], col=0), col=1)
     a2 = _m("MULTIPLY", a, a, col=1)
     a3 = _m("MULTIPLY", a2, a, col=1)
 
-    # Multi-bounce colored AO: ((2.0404*c - 0.3324)*a^3 - (4.7951*c - 0.6417)*a^2 + (2.7552*c + 0.6903)*a)
     t1 = _v("SCALE", _v("SUBTRACT", _v("SCALE", c, 2.0404, col=2), (0.3324, 0.3324, 0.3324), col=3), a3, col=4)
     t2 = _v("SCALE", _v("SUBTRACT", _v("SCALE", c, 4.7951, col=2), (0.6417, 0.6417, 0.6417), col=3), a2, col=4)
     t3 = _v("SCALE", _v("ADD", _v("SCALE", c, 2.7552, col=2), (0.6903, 0.6903, 0.6903), col=3), a, col=4)
@@ -5589,7 +5309,6 @@ def _create_hero_npr_rim_group():
 
     geom = nodes.new("ShaderNodeNewGeometry")
     geom.location = (-820, 260)
-    # Fall back cleanly to Geometry Normal if caller leaves Normal unlinked (0,0,0).
     n_len = nodes.new("ShaderNodeVectorMath")
     n_len.operation = "LENGTH"
     n_len.location = (-820, 40)
@@ -5616,8 +5335,6 @@ def _create_hero_npr_rim_group():
     links.new(n_norm.outputs["Vector"], dot.inputs[0])
     links.new(geom.outputs["Incoming"], dot.inputs[1])
 
-    # True grazing Fresnel: pow(saturate(1 - max(0, dot(N, V))), Falloff) so the soft white rim
-    # surrounds the entire character silhouette cleanly (0 at center, soft luminous halo at edges).
     ndotv = nodes.new("ShaderNodeMath")
     ndotv.operation = "MAXIMUM"
     ndotv.inputs[1].default_value = 0.0
@@ -5657,7 +5374,6 @@ def _create_hero_npr_rim_group():
     links.new(sep.outputs["Z"], up_map.inputs["Value"])
     links.new(inp.outputs["Wrap"], up_map.inputs["To Min"])
 
-    # Soft crevice gating: suppresses false glow inside deep armpit/collar crevices while preserving silhouette edges.
     ao_gate = nodes.new("ShaderNodeMath")
     ao_gate.operation = "MULTIPLY_ADD"
     ao_gate.inputs[1].default_value = 0.75
@@ -5687,7 +5403,6 @@ def _create_hero_npr_rim_group():
     rim_gain.location = (880, 120)
     links.new(fac, rim_gain.inputs[0])
 
-    # Blend 88% Rim Color (soft cool-white default) with 12% albedo so dark cloth/hair pops cleanly!
     tint = nodes.new("ShaderNodeMix")
     tint.data_type = "RGBA"
     tint.inputs[0].default_value = 0.88
@@ -5755,7 +5470,6 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
             sk.max_value = float(vmax)
         return sk
 
-    # 1. Rim Light drawer (open by default — front & center in the Shading tab!)
     _add_sock("Rim Color", "NodeSocketColor", (0.96, 0.96, 0.98, 1.0), p_rim)
     _add_sock("Rim Strength", "NodeSocketFloat", 0.22, p_rim, 0.0, 2.0)
     _add_sock("Rim Falloff", "NodeSocketFloat", 4.4, p_rim, 1.0, 6.0)
@@ -5770,7 +5484,6 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     _add_sock("Transmissive Color", "NodeSocketColor", (0.42, 0.16, 0.14, 1.0), p_npr)
     _add_sock("Transmissive Strength", "NodeSocketFloat", 0.0, p_npr, 0.0, 1.5)
 
-    # 3. Surface Inputs drawer (collapsed by default so texture sockets stay tidy!)
     _add_sock("Base Color", "NodeSocketColor", (0.8, 0.8, 0.8, 1.0), p_surf)
     _add_sock("Normal", "NodeSocketVector", (0.0, 0.0, 0.0), p_surf)
     _add_sock("Roughness", "NodeSocketFloat", 0.5, p_surf, 0.0, 1.0)
@@ -5789,7 +5502,6 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     out = nodes.new("NodeGroupOutput")
     out.location = (2200, 0)
 
-    # Clean labeled frames + automatic non-overlapping column layout inside the group.
     def _mk_frame(label: str, color: tuple[float, float, float]):
         fr = nodes.new("NodeFrame")
         fr.label = label
@@ -5819,36 +5531,13 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
         return n
 
     def _m(op, a, b=None, c=None, *, clamp=False):
-        n = _place(nodes.new("ShaderNodeMath"))
-        n.operation = op
-        n.use_clamp = bool(clamp)
-        for idx_i, val in enumerate((a, b, c)):
-            if val is None:
-                continue
-            if hasattr(val, "node"):
-                links.new(val, n.inputs[idx_i])
-            else:
-                n.inputs[idx_i].default_value = float(val)
-        return n.outputs[0]
+        return _shader_math(nodes, links, _place, op, a, b, c, clamp=clamp)
 
     def _v(op, a, b=None):
-        n = _place(nodes.new("ShaderNodeVectorMath"))
-        n.operation = op
-        if hasattr(a, "node"):
-            links.new(a, n.inputs[0])
-        else:
-            n.inputs[0].default_value = a
-        if b is not None:
-            idx = 3 if op == "SCALE" else 1
-            if hasattr(b, "node"):
-                links.new(b, n.inputs[idx])
-            else:
-                n.inputs[idx].default_value = b
-        return n.outputs["Value" if op in {"DOT_PRODUCT", "LENGTH"} else "Vector"]
+        return _shader_vmath(nodes, links, _place, op, a, b)
 
     _set_sec(fr_in, -1760.0, 820.0)
     geom = _place(nodes.new("ShaderNodeNewGeometry"))
-    # Resolve Normal (fallback cleanly to Geometry.Normal when unlinked 0-vector).
     has_n = _m("GREATER_THAN", _v("LENGTH", inp.outputs["Normal"]), 0.001)
     n_sel = _place(nodes.new("ShaderNodeMix"))
     n_sel.data_type = "VECTOR"
@@ -5857,7 +5546,6 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     links.new(inp.outputs["Normal"], n_sel.inputs["B"])
     n_unit = _v("NORMALIZE", n_sel.outputs["Result"])
 
-    # 1. Jimenez Multi-Bounce Colored AO on Albedo (kept full for shadows/crevices, softened on lit front!).
     cao = _place(nodes.new("ShaderNodeGroup"))
     cao.node_tree = colored_ao_group
     links.new(inp.outputs["Base Color"], cao.inputs["Albedo"])
@@ -5877,19 +5565,15 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     ao_c = _m("MINIMUM", 1.0, _m("MAXIMUM", 0.0, inp.outputs["Material AO"]))
     spec_gate = _m("ADD", _m("MULTIPLY", _m("SUBTRACT", rough, 0.9960784), -255.0), 1.0, clamp=True)
     diff_w = _m("SUBTRACT", 1.0, metal, clamp=True)
-    # Keep metallic conductors (e.g. Seven's weathered bronze pauldrons/gun, Dynamo's brushed chest)
-    # richly grounded instead of collapsing into bright dielectric clay at high roughness!
     metal_lobe_w = _m("MULTIPLY", metal, _m("MULTIPLY_ADD", rough, 0.22, 0.28))
     total_diff_w = _m("MAXIMUM", diff_w, metal_lobe_w, clamp=True)
 
-    # 2. Native Blender 5.3 Per-Light Evaluation (runs in EEVEE's native GPU light loop!).
     _set_sec(fr_lit, -760.0, 960.0)
     ev_d = _place(nodes.new("ShaderNodeLightEvaluation"))
     ev_d.mode = "DIFFUSE"
     links.new(geom.outputs["Position"], ev_d.inputs["Position"])
     links.new(n_unit, ev_d.inputs["Normal"])
 
-    # Pass Light Direction L itself as Normal to recover exact distance + spot-cone + area attenuation!
     ev_atten = _place(nodes.new("ShaderNodeLightEvaluation"))
     ev_atten.mode = "DIFFUSE"
     links.new(geom.outputs["Position"], ev_atten.inputs["Position"])
@@ -5906,7 +5590,6 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     links.new(geom.outputs["Position"], shd.inputs["Position"])
     links.new(inp.outputs["Shadow Softness"], shd.inputs["Softness"])
 
-    # Per-light crisp shadow visibility (smoothstep around 0.5 scaled by NPR Sharpness).
     sep_shd = _place(nodes.new("ShaderNodeSeparateColor"))
     links.new(shd.outputs["Color"], sep_shd.inputs["Color"])
     shd_luma = _m(
@@ -5935,7 +5618,6 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     links.new(_m("ADD", 0.06, term_hw), term_mr.inputs["From Max"])
     npr_form = term_mr.outputs["Result"]
 
-    # Base per-light radiance = LightInfo.Color * LightInfo.Power * ev_atten.Factor.
     light_rgb_pow = _v("SCALE", l_info.outputs["Color"], l_info.outputs["Power"])
     light_irrad = _v("SCALE", light_rgb_pow, ev_atten.outputs["Factor"])
 
@@ -5961,7 +5643,6 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     direct_trans_light = _v("SCALE", light_irrad, sss_w)
     trans_tint_col = _v("MULTIPLY", albedo_ao, inp.outputs["Transmissive Color"])
 
-    # 4. Per-Light GGX Specular + Crisp Stepped Per-Light Directional Rim Highlight!
     _set_sec(fr_spec, 160.0, -80.0)
     sep_c = _place(nodes.new("ShaderNodeSeparateColor"))
     links.new(albedo_ao, sep_c.inputs["Color"])
@@ -6051,7 +5732,6 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     links.new(sh_tinted, hemi_col.inputs[6])
     links.new(lit_tinted, hemi_col.inputs[7])
 
-    # Keep rich Jimenez Colored AO in shadows/crevices while using clean uncrushed albedo on lit faces!
     alb_lit_mix = _place(nodes.new("ShaderNodeMix"))
     alb_lit_mix.data_type = "RGBA"
     links.new(hemi_mr.outputs["Result"], alb_lit_mix.inputs[0])
@@ -6073,7 +5753,6 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     links.new(ao_c, sky_rim.inputs["Material AO"])
     sky_rim.inputs["Light Factor"].default_value = 0.92
 
-    # Ambient metallic IBL specular reflection for EEVEE 5.3 (keeps gold badges, helmets & brass crisp!).
     neg_inc = _v("SCALE", geom.outputs["Incoming"], -1.0)
     refl_v = _v("REFLECT", neg_inc, n_unit)
     refl_sep = _place(nodes.new("ShaderNodeSeparateXYZ"))
@@ -6162,35 +5841,12 @@ def _create_hero_npr_eevee_group(colored_ao_group, rim_group):
     out.location = (1200, 0)
 
     def _m(op, a, b=None, c=None, *, clamp=False):
-        n = nodes.new("ShaderNodeMath")
-        n.operation = op
-        n.use_clamp = bool(clamp)
-        for idx_i, val in enumerate((a, b, c)):
-            if val is None:
-                continue
-            if hasattr(val, "node"):
-                links.new(val, n.inputs[idx_i])
-            else:
-                n.inputs[idx_i].default_value = float(val)
-        return n.outputs[0]
+        return _shader_math(nodes, links, None, op, a, b, c, clamp=clamp)
 
     def _v(op, a, b=None):
-        n = nodes.new("ShaderNodeVectorMath")
-        n.operation = op
-        if hasattr(a, "node"):
-            links.new(a, n.inputs[0])
-        else:
-            n.inputs[0].default_value = a
-        if b is not None:
-            idx = 3 if op == "SCALE" else 1
-            if hasattr(b, "node"):
-                links.new(b, n.inputs[idx])
-            else:
-                n.inputs[idx].default_value = b
-        return n.outputs["Value" if op in {"DOT_PRODUCT", "LENGTH"} else "Vector"]
+        return _shader_vmath(nodes, links, None, op, a, b)
 
     geom = nodes.new("ShaderNodeNewGeometry")
-    # Resolve Normal (fallback to Geometry.Normal if unlinked 0-vector).
     has_n = _m("GREATER_THAN", _v("LENGTH", inp.outputs["Normal"]), 0.001)
     n_sel = nodes.new("ShaderNodeMix")
     n_sel.data_type = "VECTOR"
@@ -6199,7 +5855,6 @@ def _create_hero_npr_eevee_group(colored_ao_group, rim_group):
     links.new(inp.outputs["Normal"], n_sel.inputs["B"])
     n_unit = _v("NORMALIZE", n_sel.outputs["Result"])
 
-    # 1. Jimenez Multi-Bounce Colored AO on Albedo.
     cao = nodes.new("ShaderNodeGroup")
     cao.node_tree = colored_ao_group
     links.new(inp.outputs["Base Color"], cao.inputs["Albedo"])
@@ -6207,7 +5862,6 @@ def _create_hero_npr_eevee_group(colored_ao_group, rim_group):
     links.new(inp.outputs["AO Amount"], cao.inputs["AO Amount"])
     albedo_ao = cao.outputs["Color"]
 
-    # 2. Capture full real-time scene diffuse irradiance (map lights, shadows, sky HDRI, Fast GI).
     diff_bsdf = nodes.new("ShaderNodeBsdfDiffuse")
     diff_bsdf.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
     links.new(n_unit, diff_bsdf.inputs["Normal"])
@@ -6237,7 +5891,6 @@ def _create_hero_npr_eevee_group(colored_ao_group, rim_group):
     lit_lum = _m("ADD", _m("ADD", _m("MULTIPLY", lum_hero, 0.72), _m("MULTIPLY", shaped, 0.28)), _m("MULTIPLY", hdr_excess, 0.65))
     lit_irrad = _v("SCALE", light_hue, lit_lum)
 
-    # 4. Wrapped hemisphere bounce fill (bright cool-lavender sky top / soft snow-bounce bottom).
     sep_hn = nodes.new("ShaderNodeSeparateXYZ")
     links.new(n_unit, sep_hn.inputs[0])
     hemi_mr = nodes.new("ShaderNodeMapRange")
@@ -6276,7 +5929,6 @@ def _create_hero_npr_eevee_group(colored_ao_group, rim_group):
     links.new(albedo_ao, albedo_veil.inputs[6])
     diff_out = _v("SCALE", _v("MULTIPLY", albedo_veil.outputs[2], final_irrad), total_irrad_w)
 
-    # 6. Glossy / Metallic F0 capture with Specular AO & dark-leather specular floor (>= 0.35).
     sep_c = nodes.new("ShaderNodeSeparateColor")
     links.new(albedo_ao, sep_c.inputs["Color"])
     max_c = _m("MAXIMUM", _m("MAXIMUM", sep_c.outputs["Red"], sep_c.outputs["Green"]), sep_c.outputs["Blue"])
@@ -6315,7 +5967,6 @@ def _create_hero_npr_eevee_group(colored_ao_group, rim_group):
     links.new(ao_c, rim_n.inputs["Material AO"])
     links.new(rim_lf, rim_n.inputs["Light Factor"])
 
-    # 8. Self-illumination + total shaded emission + Alpha transparency support.
     em_out = _v("SCALE", inp.outputs["Emission Color"], inp.outputs["Emission Strength"])
     total_rgb = _v("ADD", _v("ADD", _v("ADD", diff_out, spec_out), rim_n.outputs["Rim Color"]), em_out)
 
@@ -6333,7 +5984,6 @@ def _create_hero_npr_eevee_group(colored_ao_group, rim_group):
 
 
 def _find_gltf_orm_ao_socket(nt):
-    """Locate the Red (Ambient Occlusion) output of glTF's packed _orm Separate Color node."""
     for node in nt.nodes:
         if node.type == "SEPARATE_COLOR":
             col_in = node.inputs.get("Color")
@@ -6393,8 +6043,6 @@ def _get_or_create_hero_outline_material(tint_srgb: tuple[float, float, float]):
     )
     em.inputs["Strength"].default_value = 1.0
     em.location = (40, -220)
-    # Visible ONLY to front-facing camera rays (works in BOTH EEVEE 5.3 and Cycles 5.3; Cycles ignores
-    # mat.use_backface_culling so without (1 - Backfacing) the Solidify shell covers the hero in black!).
     mix = nt.nodes.new("ShaderNodeMixShader")
     mix.location = (280, 0)
     nt.links.new(cam_front.outputs[0], mix.inputs["Fac"])
@@ -6509,7 +6157,6 @@ def _create_hero_npr_cycles_fill_group():
     links.new(sh_c.outputs["Vector"], key_mix.inputs[6])
     links.new(lit_c.outputs["Vector"], key_mix.inputs[7])
 
-    # Use AO Color in shadows and clean Base Color on lit front faces.
     alb_mix = nodes.new("ShaderNodeMix")
     alb_mix.data_type = "RGBA"
     alb_mix.location = (280, 40)
@@ -6557,8 +6204,6 @@ def _create_hero_npr_cycles_fill_group():
     links.new(fill_scaled.outputs["Vector"], total_em.inputs[0])
     links.new(inp.outputs["Rim Color"], total_em.inputs[1])
 
-    # Gate stylized NPR fill/rim emission to Camera + Glossy rays only so heroes keep their exact
-    # stylized look and reflections in Cycles without radiating fake diffuse light into their own cast shadow!
     lp_c = nodes.new("ShaderNodeLightPath")
     lp_c.location = (660, -340)
     vis_cg = nodes.new("ShaderNodeMath")
@@ -6587,15 +6232,44 @@ def _create_hero_npr_cycles_fill_group():
     return group
 
 
-def _sample_hero_sh2_env_tint(scene, map_col, pos_native, *, lightmap_dc_exr: str = "") -> tuple[float, float, float]:
-    """Sample local Source 2 Baked SH2 irradiance around a hero to drive warm/cool Environment Tint."""
+def _shader_math(nodes, links, place_fn, op, a, b=None, c=None, *, clamp=False):
+    n = nodes.new("ShaderNodeMath")
+    if place_fn is not None:
+        place_fn(n)
+    n.operation = op
+    n.use_clamp = bool(clamp)
+    for idx_i, val in enumerate((a, b, c)):
+        if val is None:
+            continue
+        if hasattr(val, "node"):
+            links.new(val, n.inputs[idx_i])
+        else:
+            n.inputs[idx_i].default_value = float(val)
+    return n.outputs[0]
+
+
+def _shader_vmath(nodes, links, place_fn, op, a, b=None, *, scalar_out: bool = True):
+    n = nodes.new("ShaderNodeVectorMath")
+    if place_fn is not None:
+        place_fn(n)
+    n.operation = op
+    if hasattr(a, "node"):
+        links.new(a, n.inputs[0])
+    else:
+        n.inputs[0].default_value = a
+    if b is not None:
+        idx = 3 if op == "SCALE" else 1
+        if hasattr(b, "node"):
+            links.new(b, n.inputs[idx])
+        else:
+            n.inputs[idx].default_value = b
+    return n.outputs["Value" if (scalar_out and op in {"DOT_PRODUCT", "LENGTH"}) else "Vector"]
+
+
+def _sample_sh2_dc_median(scene, probe_rays, *, lightmap_dc_exr: str = ""):
     import bpy
-    from mathutils import Vector
     import numpy as np
 
-    default_tint = (1.05, 0.96, 1.00)
-    if map_col is None or pos_native is None:
-        return default_tint
     dc_img = next(
         (img for img in bpy.data.images if "sh2_dc" in img.name.casefold() and img.size[0] > 0),
         None,
@@ -6608,7 +6282,7 @@ def _sample_hero_sh2_env_tint(scene, map_col, pos_native, *, lightmap_dc_exr: st
         except Exception:
             dc_img = None
     if dc_img is None or dc_img.size[0] <= 0:
-        return default_tint
+        return None
     try:
         w, h = int(dc_img.size[0]), int(dc_img.size[1])
         pix = np.empty(w * h * 4, dtype=np.float32)
@@ -6618,16 +6292,7 @@ def _sample_hero_sh2_env_tint(scene, map_col, pos_native, *, lightmap_dc_exr: st
             bpy.data.images.remove(dc_img)
             dc_img = None
         dg = bpy.context.evaluated_depsgraph_get()
-        origin = Vector((float(pos_native[0]), float(pos_native[1]), float(pos_native[2])))
         samples = []
-        probe_rays = [
-            (origin + Vector((dx, dy, 1.6)), Vector((0.0, 0.0, -1.0)), 8.0)
-            for dx, dy in ((0.0, 2.0), (0.0, -2.0), (2.0, 0.0), (-2.0, 0.0), (1.5, 1.5), (-1.5, -1.5))
-        ]
-        # Also sample surrounding walls at chest height so indoor rooms & neon alleys bleed color cleanly!
-        chest = origin + Vector((0.0, 0.0, 1.25))
-        for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
-            probe_rays.append((chest, Vector((dx, dy, 0.0)), 6.0))
         for pt, direction, dist in probe_rays:
             ok, _loc, _nrm, fi, ho, _m = scene.ray_cast(dg, pt, direction, distance=dist)
             if ok and ho is not None and ho.type == "MESH" and ho.data and len(ho.data.uv_layers) >= 3:
@@ -6641,23 +6306,40 @@ def _sample_hero_sh2_env_tint(scene, map_col, pos_native, *, lightmap_dc_exr: st
                 rgb = pix[int(v * (h - 1)), int(u * (w - 1))]
                 if float(rgb.max()) > 0.01:
                     samples.append(rgb)
-        if not samples:
-            return default_tint
-        med = np.median(np.stack(samples, axis=0), axis=0)
-        lum = max(0.01, float(0.2126 * med[0] + 0.7152 * med[1] + 0.0722 * med[2]))
-        norm = med / lum
-        return (
-            round(max(0.75, min(1.30, float(norm[0]) * 0.55 + 1.04 * 0.45)), 4),
-            round(max(0.75, min(1.30, float(norm[1]) * 0.55 + 0.99 * 0.45)), 4),
-            round(max(0.75, min(1.30, float(norm[2]) * 0.55 + 0.95 * 0.45)), 4),
-        )
+        return np.median(np.stack(samples, axis=0), axis=0) if samples else None
     except Exception:
         if loaded_temp and dc_img is not None:
             try:
                 bpy.data.images.remove(dc_img)
             except Exception:
                 pass
+        return None
+
+
+def _sample_hero_sh2_env_tint(scene, map_col, pos_native, *, lightmap_dc_exr: str = "") -> tuple[float, float, float]:
+    from mathutils import Vector
+
+    default_tint = (1.05, 0.96, 1.00)
+    if map_col is None or pos_native is None:
         return default_tint
+    origin = Vector((float(pos_native[0]), float(pos_native[1]), float(pos_native[2])))
+    probe_rays = [
+        (origin + Vector((dx, dy, 1.6)), Vector((0.0, 0.0, -1.0)), 8.0)
+        for dx, dy in ((0.0, 2.0), (0.0, -2.0), (2.0, 0.0), (-2.0, 0.0), (1.5, 1.5), (-1.5, -1.5))
+    ]
+    chest = origin + Vector((0.0, 0.0, 1.25))
+    for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+        probe_rays.append((chest, Vector((dx, dy, 0.0)), 6.0))
+    med = _sample_sh2_dc_median(scene, probe_rays, lightmap_dc_exr=lightmap_dc_exr)
+    if med is None:
+        return default_tint
+    lum = max(0.01, float(0.2126 * med[0] + 0.7152 * med[1] + 0.0722 * med[2]))
+    norm = med / lum
+    return (
+        round(max(0.75, min(1.30, float(norm[0]) * 0.55 + 1.04 * 0.45)), 4),
+        round(max(0.75, min(1.30, float(norm[1]) * 0.55 + 0.99 * 0.45)), 4),
+        round(max(0.75, min(1.30, float(norm[2]) * 0.55 + 0.95 * 0.45)), 4),
+    )
 
 
 def _apply_hero_npr_shader(
@@ -6708,9 +6390,6 @@ def _apply_hero_npr_shader(
     outlined_meshes = 0
     mat_outline_info: dict[int, tuple[bool, tuple[float, float, float]]] = {}
 
-    # Fix Source2Viewer glTF COLOR_0 gamma mismatch on hero F_VERTEX_COLOR meshes:
-    # Source 2 stores sRGB bytes in COLOR_0 (e.g. Geist fur shawl 0.231, Pocket hair 0.16),
-    # which Blender's glTF importer treats as linear (making them ~5.4x too bright).
     for obj in objects:
         if obj.type != "MESH" or not obj.data or obj.data.get("_dolly_vc_linearized"):
             continue
@@ -6744,7 +6423,6 @@ def _apply_hero_npr_shader(
                 continue
             live_sh = out_node.inputs["Surface"].links[0].from_socket
 
-            # Extract hero Material AO, Rim Light Mask/Tint, Transmissive tint, Highlight tint, and Outline tint.
             ao_socket = _find_gltf_orm_ao_socket(nt)
             ao_amount = 0.60
             trans_tint_lin = (0.42, 0.16, 0.14, 1.0)
@@ -6759,8 +6437,6 @@ def _apply_hero_npr_shader(
             if isinstance(vmat_h, dict) or hasattr(vmat_h, "to_dict"):
                 vd_h = vmat_h.to_dict() if hasattr(vmat_h, "to_dict") else dict(vmat_h)
                 ip_h = vd_h.get("IntParams") if isinstance(vd_h.get("IntParams"), dict) else {}
-                # Preserve pure additive translucent glass/flame shells (e.g. Dynamo glass dome, Infernus
-                # ember auras) and pure unlit voids (e.g. Dynamo cosmic void) directly as authored!
                 if bool(ip_h.get("F_ADDITIVE_BLEND")) or bool(ip_h.get("F_UNLIT")):
                     mat_outline_info[mat.as_pointer()] = (True, outline_tint_srgb)
                     continue
@@ -6834,7 +6510,6 @@ def _apply_hero_npr_shader(
             em_col_in = bsdf.inputs.get("Emission Color")
             em_str_in = bsdf.inputs.get("Emission Strength")
 
-            # Organize existing texture/source nodes cleanly into a left-column frame.
             fr_tex = nt.nodes.new("NodeFrame")
             fr_tex.label = "1. Source 2 Textures"
             fr_tex.use_custom_color = True
@@ -6863,7 +6538,6 @@ def _apply_hero_npr_shader(
                 n_ut.location = (-740, 440 - idx_u * 210)
                 n_ut.parent = fr_tex
 
-            # Shared per-hero Rim & NPR Master control card (gold highlight, top-center).
             rim_ctrl = nt.nodes.new("ShaderNodeGroup")
             rim_ctrl.name = "Hero Rim Controls"
             rim_ctrl.label = f"{rim_ctrl_group.name} (Tab to Edit Whole Hero)"
@@ -6874,7 +6548,6 @@ def _apply_hero_npr_shader(
             rim_ctrl.location = (-260, 440)
             rim_ctrl.parent = fr_eevee
 
-            # Resolve per-material rim strength & tint (honors TextureRimLightMask1 & g_vNPRRimLightTint1).
             rim_strength_socket = rim_ctrl.outputs["Rim Strength"]
             if rim_mask <= 0.001:
                 rim_strength_socket = None
@@ -6949,7 +6622,6 @@ def _apply_hero_npr_shader(
             if "Transmissive Strength" in npr.inputs:
                 npr.inputs["Transmissive Strength"].default_value = 0.22 if has_trans_col else 0.0
 
-            # Link unlocked per-hero Rim Controls -> NPR shader (unplug any socket for per-material override!).
             for ctrl_sock in (
                 "Rim Falloff",
                 "Rim Wrap",
@@ -6972,7 +6644,6 @@ def _apply_hero_npr_shader(
             nt.links.new(npr.outputs["Shader"], out_eevee.inputs["Surface"])
             wired_eevee += 1
 
-            # 3. CYCLES target (neatly tucked underneath in gray frame, matching EEVEE 5.3 1:1!).
             bsdf.location = (120, -240)
             bsdf.parent = fr_cyc
 
@@ -6992,7 +6663,6 @@ def _apply_hero_npr_shader(
                 nt.links.new(cao_cyc.outputs["Color"], bc)
                 cycles_bc_socket = cao_cyc.outputs["Color"]
 
-            # Apply Valve's no_specular_at_full_roughness gate cleanly via reusable group node.
             spec_ior_in = bsdf.inputs.get("Specular IOR Level")
             if spec_ior_in is not None and not spec_ior_in.is_linked:
                 if rough_socket is not None:
@@ -7117,7 +6787,6 @@ def _apply_hero_npr_shader(
 
 
 def _strip_gltf_bone_helpers(raw_imported: list) -> list:
-    """Remove Blender's glTF importer default bone-shape Icosphere helpers (``glTF_not_exported``)."""
     import bpy
 
     cleaned = []
@@ -7145,7 +6814,6 @@ def _strip_gltf_bone_helpers(raw_imported: list) -> list:
 
 
 def _import_hero_rig_module():
-    """Import sibling ``blender_hero_rig`` whether run via package import or ``blender --python``."""
     try:
         from . import blender_hero_rig  # type: ignore[no-redef]
         return blender_hero_rig
@@ -7171,7 +6839,6 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
         root.empty_display_size = 0.4
         heroes_col.objects.link(root)
 
-        # Compute hero world transform first so we can sample local Source 2 SH2 irradiance around the hero!
         root.rotation_mode = "QUATERNION"
         root_keys = hero.get("root_keyframes") or []
         if root_keys:
@@ -7231,7 +6898,6 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
                 if obj.type == "MESH":
                     if not obj.hide_render:
                         obj.visible_shadow = True
-                    # Tidy raw VPK paths in the Outliner (e.g. "models\...\atlas_detective.vmdl_c.body_standard" -> "Abrams | body_standard")
                     if ".vmdl_c." in obj.name:
                         short_m = obj.name.split(".vmdl_c.", 1)[1]
                         obj.name = f"{name} | {short_m}"
@@ -7316,37 +6982,14 @@ def _build_stage_props(props: list[dict], props_col) -> int:
 
 
 def _drive_from_light_prop(target_struct, prop_path: str, light_data, data_path: str) -> None:
-    """Attach a zero-script Blender single-property driver from a Light datablock property."""
-    try:
-        fc = target_struct.driver_add(prop_path)
-        drv = fc.driver
-        drv.type = "AVERAGE"
-        var = drv.variables.new()
-        var.name = "v"
-        var.type = "SINGLE_PROP"
-        tgt = var.targets[0]
-        tgt.id_type = "LIGHT"
-        tgt.id = light_data
-        tgt.data_path = data_path
-    except Exception:
-        pass
+    _attach_driver(target_struct, prop_path, "SINGLE_PROP", id_type="LIGHT", id=light_data, data_path=data_path)
 
 
 def _drive_from_obj_transform(target_struct, prop_path: str, obj, transform_type: str) -> None:
-    """Attach a zero-script Blender world-space transform driver from an Object."""
-    try:
-        fc = target_struct.driver_add(prop_path)
-        drv = fc.driver
-        drv.type = "AVERAGE"
-        var = drv.variables.new()
-        var.name = "v"
-        var.type = "TRANSFORMS"
-        tgt = var.targets[0]
-        tgt.id = obj
-        tgt.transform_type = transform_type
-        tgt.transform_space = "WORLD_SPACE"
-    except Exception:
-        pass
+    _attach_driver(
+        target_struct, prop_path, "TRANSFORMS",
+        id=obj, transform_type=transform_type, transform_space="WORLD_SPACE",
+    )
 
 
 def _sample_actors_floor_sh2_dc(
@@ -7356,66 +6999,18 @@ def _sample_actors_floor_sh2_dc(
     *,
     lightmap_dc_exr: str = "",
 ) -> tuple[float, float, float] | None:
-    """Sample median Source 2 ``sh2_dc`` irradiance directly on the map floor under spawned actors."""
-    import bpy
     from mathutils import Vector
-    import numpy as np
 
     if map_col is None or not actor_bases_native:
         return None
-    dc_img = next(
-        (img for img in bpy.data.images if "sh2_dc" in img.name.casefold() and img.size[0] > 0),
-        None,
-    )
-    loaded_temp = False
-    if dc_img is None and lightmap_dc_exr and Path(lightmap_dc_exr).is_file():
-        try:
-            dc_img = bpy.data.images.load(str(lightmap_dc_exr), check_existing=False)
-            loaded_temp = True
-        except Exception:
-            dc_img = None
-    if dc_img is None or dc_img.size[0] <= 0:
-        return None
-    try:
-        w, h = int(dc_img.size[0]), int(dc_img.size[1])
-        pix = np.empty(w * h * 4, dtype=np.float32)
-        dc_img.pixels.foreach_get(pix)
-        pix = pix.reshape(h, w, 4)[:, :, :3]
-        if loaded_temp:
-            bpy.data.images.remove(dc_img)
-            dc_img = None
-
-        dg = bpy.context.evaluated_depsgraph_get()
-        samples = []
-        offsets = ((0.0, 0.0), (0.8, 0.0), (-0.8, 0.0), (0.0, 0.8), (0.0, -0.8))
-        for base in actor_bases_native[:12]:
-            orig = Vector((float(base[0]), float(base[1]), float(base[2])))
-            for dx, dy in offsets:
-                ok, _loc, _nrm, fi, ho, _m = scene.ray_cast(
-                    dg, orig + Vector((dx, dy, 1.4)), Vector((0.0, 0.0, -1.0)), distance=6.0
-                )
-                if ok and ho is not None and ho.type == "MESH" and ho.data and len(ho.data.uv_layers) >= 3:
-                    poly = ho.data.polygons[fi]
-                    uvl = ho.data.uv_layers[2].data
-                    uvs = [uvl[li].uv for li in poly.loop_indices]
-                    if not uvs:
-                        continue
-                    u = max(0.0, min(1.0, sum(float(uv[0]) for uv in uvs) / len(uvs)))
-                    v = max(0.0, min(1.0, sum(float(uv[1]) for uv in uvs) / len(uvs)))
-                    rgb = pix[int(v * (h - 1)), int(u * (w - 1))]
-                    if float(rgb.max()) > 0.01:
-                        samples.append(rgb)
-        if not samples:
-            return None
-        med = np.median(np.stack(samples, axis=0), axis=0)
-        return (float(med[0]), float(med[1]), float(med[2]))
-    except Exception:
-        if loaded_temp and dc_img is not None:
-            try:
-                bpy.data.images.remove(dc_img)
-            except Exception:
-                pass
-        return None
+    offsets = ((0.0, 0.0), (0.8, 0.0), (-0.8, 0.0), (0.0, 0.8), (0.0, -0.8))
+    probe_rays = [
+        (Vector((float(base[0]) + dx, float(base[1]) + dy, float(base[2]) + 1.4)), Vector((0.0, 0.0, -1.0)), 6.0)
+        for base in actor_bases_native[:12]
+        for dx, dy in offsets
+    ]
+    med = _sample_sh2_dc_median(scene, probe_rays, lightmap_dc_exr=lightmap_dc_exr)
+    return None if med is None else (float(med[0]), float(med[1]), float(med[2]))
 
 
 def _create_actor_shadow_subtractor_group(
@@ -7425,13 +7020,6 @@ def _create_actor_shadow_subtractor_group(
     spot_deg: float,
     spot_blend: float,
 ):
-    """Build reusable ``Dolly | Actor Shadow Subtractor`` group for baked map surfaces.
-
-    Subtracts the exact unshadowed analytical diffuse irradiance of ``Dolly | Actor Shadow Light``
-    from ``Baked Emission`` (clamped at 0). Unshadowed pixels cancel to zero net change, while
-    pixels blocked by ``DollyHeroes`` or ``DollyProps`` cast soft, silhouette-exact live shadows in
-    both EEVEE 5.3 and Cycles 5.3 without brightening dark rooms or double-shadowing static map roofs.
-    """
     import bpy
 
     name = "Dolly | Actor Shadow Subtractor"
@@ -7459,7 +7047,6 @@ def _create_actor_shadow_subtractor_group(
     geom = nt.nodes.new("ShaderNodeNewGeometry")
     geom.location = (-1180, -320)
 
-    # Zero-script drivers keep world position, power, and color synced whenever the artist edits the light.
     spos = nt.nodes.new("ShaderNodeCombineXYZ")
     spos.label = "Actor Shadow Light Pos"
     spos.location = (-940, -180)
@@ -7486,7 +7073,6 @@ def _create_actor_shadow_subtractor_group(
     _drive_from_light_prop(scol.inputs["Green"], "default_value", spot_data, "color[1]")
     _drive_from_light_prop(scol.inputs["Blue"], "default_value", spot_data, "color[2]")
 
-    # V = spot_pos - P; d2 = max(1.0, dot(V, V)); L = normalize(V)
     v_node = nt.nodes.new("ShaderNodeVectorMath")
     v_node.operation = "SUBTRACT"
     v_node.location = (-720, -240)
@@ -7510,7 +7096,6 @@ def _create_actor_shadow_subtractor_group(
     l_node.location = (-520, -140)
     nt.links.new(v_node.outputs["Vector"], l_node.inputs[0])
 
-    # Analytical Blender SPOT cone falloff: smoothstep(cos_outer, cos_inner, dot(L, ldir))
     cos_outer = math.cos(math.radians(spot_deg) * 0.5)
     cos_inner = cos_outer + spot_blend * (1.0 - cos_outer)
     cos_a = nt.nodes.new("ShaderNodeVectorMath")
@@ -7531,7 +7116,6 @@ def _create_actor_shadow_subtractor_group(
     att.location = (-140, -120)
     nt.links.new(cos_a.outputs["Value"], att.inputs["Value"])
 
-    # ndotl = max(0, dot(N, L))
     ndotl = nt.nodes.new("ShaderNodeVectorMath")
     ndotl.operation = "DOT_PRODUCT"
     ndotl.location = (-340, 60)
@@ -7551,7 +7135,6 @@ def _create_actor_shadow_subtractor_group(
     one_m.location = (-140, 220)
     nt.links.new(inp.outputs["Metallic"], one_m.inputs[1])
 
-    # Diffuse Principled reflectance coeff: 0.96 / (4 * pi^2) * power / d2
     coeff = nt.nodes.new("ShaderNodeMath")
     coeff.operation = "MULTIPLY"
     coeff.inputs[1].default_value = 0.96 / (4.0 * math.pi * math.pi)
@@ -7656,7 +7239,6 @@ def _setup_actor_shadow_casting(
     if not baked_groups:
         return {"actor_shadow_light": False, "actor_shadow_casters": len(caster_meshes)}
 
-    # Sample bounding box union across start/mid/end frames so moving heroes/props stay inside the cone.
     f_start = int(scene.frame_start)
     f_end = int(scene.frame_end)
     sample_frames = sorted({f_start, (f_start + f_end) // 2, f_end}) if f_end > f_start else [f_start]
@@ -7686,7 +7268,6 @@ def _setup_actor_shadow_casting(
     radius_xy = max(1.8, math.hypot(cmax.x - cmin.x, cmax.y - cmin.y) * 0.5)
     height_span = max(2.0, cmax.z - cmin.z)
 
-    # Choose shadow direction: real sun direction on sunny maps; steep overcast overhead on winter/cloudy maps.
     raw_sun_bright = float(env.get("sun_brightness", 0.0) or 0.0)
     ldir = Vector((0.08, -0.06, 0.995)).normalized()
     if raw_sun_bright > 0.05 and not is_indoor_shot:
@@ -7700,8 +7281,6 @@ def _setup_actor_shadow_casting(
                     sv.normalize()
                 ldir = sv
 
-    # Auto-calibrate irradiance & color from the actual floor SH2_DC under the spawned actors so
-    # delta_L stays strictly below Baked Emission on every RGB channel (zero unshadowed bright halo!).
     baked_gain = float(scene.get("dolly_baked_light_gain", 1.0))
     baked_mix = float(scene.get("dolly_baked_light_mix", 0.88))
     floor_dc = _sample_actors_floor_sh2_dc(scene, map_col, actor_bases, lightmap_dc_exr=lightmap_dc_exr)
@@ -7719,7 +7298,6 @@ def _setup_actor_shadow_casting(
         e_floor = 0.65 if is_indoor_shot else 0.95
         lcolor = (1.0, 0.90, 0.78) if is_indoor_shot else (0.76, 0.80, 1.0)
 
-    # Create non-duplicated DollyShadowCasters container linking DollyHeroes & DollyProps.
     casters_col = bpy.data.collections.get("DollyShadowCasters")
     if casters_col is None:
         casters_col = bpy.data.collections.new("DollyShadowCasters")
@@ -7783,7 +7361,6 @@ def _setup_actor_shadow_casting(
             baked_em_sock = em_sock
             target_em_input = em_in
 
-        # Resolve surface normal (use Normal input if non-zero, otherwise Geometry.Normal).
         geom = next((n for n in nt.nodes if n.type == "NEW_GEOMETRY"), None)
         if geom is None:
             geom = nt.nodes.new("ShaderNodeNewGeometry")
@@ -7867,7 +7444,6 @@ def _occlusion_cull_map(
     near_keep_m: float = 20.0,
     far_m: float = 260.0,
 ) -> dict:
-    """C++ BVH raycast occlusion culler with lightweight untextured off-screen sun-blocker capture."""
     import bmesh
     import bpy
     from mathutils import Vector
@@ -7878,8 +7454,6 @@ def _occlusion_cull_map(
     if not map_objs or cam_obj is None:
         return {"occlusion_culled": False}
 
-    # Temporarily hide coplanar decals/overlays/glass/cosmic_veil/foliage from blocking visibility rays so
-    # surfaces and alleys directly behind windows, doorway veils, vines, and fences stay visible.
     temp_hidden = []
     for o in map_objs:
         if o.material_slots and all(
@@ -7927,7 +7501,6 @@ def _occlusion_cull_map(
         up = (cmat.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
         fwd = (cmat.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized()
 
-        # Primary view + camera wiggle probes on first/last frame for safe Blender editing headroom.
         probes: list[tuple[Vector, int, int, bool]] = [(Vector((0.0, 0.0, 0.0)), 160, 90, True)]
         if fi == 0 or fi == len(sample_frames) - 1:
             probes.extend([
@@ -7954,7 +7527,6 @@ def _occlusion_cull_map(
                             int(math.floor(loc.y * inv_vox)),
                             int(math.floor(loc.z * inv_vox)),
                         ))
-                        # Cast a sparse sun-shadow ray every 3rd pixel to catch off-screen shadow casters.
                         if trace_sun and sun_dir is not None and (x % 3 == 0) and (y % 3 == 0):
                             s_orig = loc + nrm * 0.12
                             s_ok, s_loc, _sn, _sf, s_obj, _sm = scene.ray_cast(
@@ -8019,8 +7591,6 @@ def _occlusion_cull_map(
         mesh.vertices.foreach_get("co", vco)
         vco = vco.reshape(nv_m, 3)
 
-        # Keep a polygon if its centroid OR ANY of its vertices is within near_keep_m
-        # or inside a dilated visible voxel (eliminates giant-triangle street cutouts!).
         vert_keep = np.zeros(nv_m, dtype=bool)
         for pt in keep_centers:
             vdiff = vco - pt
@@ -8041,7 +7611,6 @@ def _occlusion_cull_map(
         mesh.loops.foreach_get("vertex_index", lverts)
 
         keep = np.zeros(n, dtype=bool)
-        # Fast vectorized vertex check for triangles (99.9%+ of glTF rebatched faces).
         is_tri = (ltotal == 3)
         if np.any(is_tri):
             ls_tri = lstart[is_tri]
@@ -8066,7 +7635,6 @@ def _occlusion_cull_map(
             hit_mask = (pos < dilated_keys.size) & (dilated_keys[pos_clamped] == keys)
             keep[rem_idx[hit_mask]] = True
 
-        # Capture off-screen sun-shadow blocker faces into a single lightweight untextured mesh.
         dead_idx = np.flatnonzero(~keep)
         if dead_idx.size > 0 and shadow_keys.size > 0 and shell_col is not None:
             svox = np.floor(centers[dead_idx] * inv_shd).astype(np.int64)
@@ -8113,18 +7681,14 @@ def _occlusion_cull_map(
         shd_obj = bpy.data.objects.new("DollyShadowShell | SunBlockers", shd_mesh)
         shd_obj.visible_camera = False
         shd_obj.visible_shadow = True
-        # Keep glossy off so voxel-sliced sun blockers never mirror in EEVEE screen-space reflections.
         shd_obj.visible_glossy = False
         shd_obj.visible_diffuse = True
         shd_obj.visible_transmission = False
-        # Keep hide_viewport=False so off-screen skyscraper shadows render in BOTH live Viewport
-        # and F12 Render; BOUNDS + hide_select keeps it out of the way in Solid view!
         shd_obj.hide_viewport = False
         shd_obj.hide_select = True
         shd_obj.display_type = "BOUNDS"
         shell_col.objects.link(shd_obj)
 
-    # Purge orphaned meshes, materials, and map images from deleted occluded chunks!
     try:
         bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
     except Exception:
@@ -8190,7 +7754,6 @@ def assemble_scene(manifest_path: Path) -> dict:
         map_texture_max_size=map_tex_max_size,
     )
 
-    # C++ BVH raycast occlusion culling (drops hidden interiors & behind-wall geometry before saving!).
     env_cfg = manifest.get("environment") or {}
     occ_stats = {}
     if manifest.get("occlusion_cull") and ring1_meshes > 0:
@@ -8205,14 +7768,11 @@ def assemble_scene(manifest_path: Path) -> dict:
         ring1_meshes = sum(1 for o in map_col.all_objects if o.type == "MESH")
         ring2_meshes = sum(1 for o in shell_col.all_objects if o.type == "MESH")
 
-    # Confirm indoor probe shots actually have a roof overhead (prevents outdoor parks like East Lane
-    # from using dark indoor cubemap IBL when standing under trees).
     if ring1_meshes > 0:
         is_indoor_shot = _verify_indoor_probe_sky_occlusion(
             scene, map_col, is_indoor_shot, world_dir=world_dir_path
         )
 
-    # Snap floating Source 2 citadel_overlay.vfx graffiti/decals flush onto solid walls behind them.
     overlays_snapped = _snap_floating_overlays_to_walls(scene, map_col) if ring1_meshes > 0 else 0
 
     # Wire verified Source 2 directional SH2 baked lightmaps (DC + LUM normal modulation)
@@ -8236,11 +7796,8 @@ def assemble_scene(manifest_path: Path) -> dict:
         world_dir=world_dir_path,
     )
 
-    # Spawn BVH-occluded Source 2 volumetric fog volumes, fog=1/2 volumetric lights, and
-    # depth-occluded streetlamp glow sprites AFTER occlusion culling & lightmap wiring.
     atmo_stats = _setup_volumetric_atmosphere(scene, env_cfg, scene.camera, map_col) if ring1_meshes > 0 else {}
 
-    # Externalize ONLY surviving map images into DollyMapAssets/ before importing packed hero/prop assets!
     map_images = list(bpy.data.images)
     copied_assets = 0
     if world_dir_path is not None and map_images and (ring1_meshes or ring2_meshes):
@@ -8271,7 +7828,6 @@ def assemble_scene(manifest_path: Path) -> dict:
     scene.frame_set(scene.frame_start)
     bpy.ops.wm.save_as_mainfile(filepath=str(output_blend), compress=True, relative_remap=False)
 
-    # Verify external //DollyMapAssets/ images resolve cleanly AFTER saving the .blend base dir.
     for img in bpy.data.images:
         if img.packed_file is None and img.size[0] == 0 and img.filepath:
             try:
@@ -8305,7 +7861,6 @@ def assemble_scene(manifest_path: Path) -> dict:
         **r1_shader_stats,
     }
 
-    # Optional preview render(s) for automated visual verification.
     preview_render = manifest.get("preview_render_path")
     if preview_render:
         scene.render.filepath = str(preview_render)

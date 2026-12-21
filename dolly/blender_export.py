@@ -45,15 +45,14 @@ _VERSION_RE = re.compile(r"Blender\s+(\d+)\.(\d+)(?:\.(\d+))?")
 
 @dataclass(frozen=True)
 class BlenderExportOptions:
-    """User-configurable options for Stage / Replay -> Blender export."""
 
-    render_engine: str = "eevee"             # "eevee" (Blender 5.3 NPR) | "cycles"
-    map_mode: str = "strict_frustum"         # "strict_frustum" | "full_with_shell" | "visible_only" | "full_unsliced" | "none"
-    map_variant: str = "current"             # "current" | "classic_no_snow"
+    render_engine: str = "eevee"
+    map_mode: str = "strict_frustum"
+    map_variant: str = "current"
     visible_margin_u: float = DEFAULT_VISIBLE_MARGIN_U
     shadow_margin_u: float = DEFAULT_SHADOW_MARGIN_U
-    lightmap_max_size: int = 0               # 0 = native 8K half-float EXR (zero atlas bleed on narrow ribs!)
-    map_texture_max_size: int = 1024         # Cap map PNGs to 1K for fast Blender viewport/RAM (0 = full)
+    lightmap_max_size: int = 0
+    map_texture_max_size: int = 1024
     fps: float = 60.0
     width: int = 1920
     height: int = 1080
@@ -67,7 +66,6 @@ class BlenderExportOptions:
 
 @dataclass(frozen=True)
 class BlenderExportResult:
-    """Structured report returned after a successful ``.blend`` export."""
 
     output_blend: Path
     blender_version: tuple[int, int, int]
@@ -112,7 +110,6 @@ def probe_blender_version(executable: str | Path) -> tuple[int, int, int] | None
 
 
 def find_blender(preferred: str | Path | None = None) -> tuple[Path, tuple[int, int, int]]:
-    """Locate the newest installed Blender >= 5.3 executable (supports user & system installs)."""
     candidates: list[Path] = []
     if preferred:
         p = Path(preferred)
@@ -156,7 +153,6 @@ def find_blender(preferred: str | Path | None = None) -> tuple[Path, tuple[int, 
         if ver is None:
             continue
         if ver >= MIN_BLENDER_VERSION:
-            # Explicit preferred / DOLLY_BLENDER wins immediately; otherwise pick highest version.
             if preferred and order == 0:
                 return cand, ver
             valid.append((ver, -order, cand))
@@ -260,11 +256,7 @@ def _extract_bone_keyframes(
             "scale": [float(v) for v in scl[:3]],
         })
 
-    for pk in obj_track.get("pose_keys") or []:
-        t = float(pk.get("time", 0.0))
-        frame = int(round(t * fps))
-        pose = pk.get("pose") or {}
-        bones = pose.get("bones") or {}
+    def _append_bone_pose(bones: dict[str, Any], frame: int) -> None:
         for bone_name, bval in bones.items():
             if not isinstance(bval, dict):
                 continue
@@ -281,25 +273,16 @@ def _extract_bone_keyframes(
             if "quat_wxyz" in entry or "pos_u" in entry:
                 bone_keys.setdefault(str(bone_name), []).append(entry)
 
+    for pk in obj_track.get("pose_keys") or []:
+        t = float(pk.get("time", 0.0))
+        pose = pk.get("pose") or {}
+        _append_bone_pose(pose.get("bones") or {}, int(round(t * fps)))
+
     if not bone_keys:
         static_pose = getattr(obj, "rig_pose", None) or {}
         bones = static_pose.get("bones") if isinstance(static_pose, dict) else None
         if isinstance(bones, dict):
-            for bone_name, bval in bones.items():
-                if not isinstance(bval, dict):
-                    continue
-                entry = {"frame": 0}
-                if "quat" in bval and len(bval["quat"]) == 4:
-                    q = bval["quat"]
-                    entry["quat_wxyz"] = [float(q[0]), float(q[1]), float(q[2]), float(q[3])]
-                elif "angles" in bval and len(bval["angles"]) >= 3:
-                    a = bval["angles"]
-                    entry["quat_wxyz"] = _euler_pyr_to_quat_wxyz(a[0], a[1], a[2])
-                if "pos" in bval and len(bval["pos"]) >= 3:
-                    p = bval["pos"]
-                    entry["pos_u"] = [float(p[0]), float(p[1]), float(p[2])]
-                if "quat_wxyz" in entry or "pos_u" in entry:
-                    bone_keys.setdefault(str(bone_name), []).append(entry)
+            _append_bone_pose(bones, 0)
 
     return root_keys, bone_keys
 
@@ -313,7 +296,6 @@ def export_project_to_blender(
     cancel_event: threading.Event | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> BlenderExportResult:
-    """Export a Stage (or lifted Replay) ``Project`` into a clean-room ``.blend`` scene."""
     opts = options or BlenderExportOptions()
     if opts.render_engine not in RENDER_ENGINES:
         raise ValueError(f"Unsupported render engine: {opts.render_engine!r}")
@@ -420,7 +402,6 @@ def export_project_to_blender(
             world_dir = str(exported.world_dir)
             if progress:
                 progress(f"Slicing {map_slug} glTF by real mesh AABBs (3-ring frustum + shadow shell)...")
-            # Keep the temporary sliced glTFs on the same drive/folder as world.bin & textures.
             slice_tmp_cm = tempfile.TemporaryDirectory(dir=exported.world_dir, prefix=".dolly-slice-")
             sliced = slice_world_gltf(
                 exported,
@@ -568,7 +549,6 @@ def export_replay_to_blender(
     cancel_event: threading.Event | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> BlenderExportResult:
-    """One-click Replay -> Blender export: lifts animated hero bones + camera + 3-ring map."""
     opts = options or BlenderExportOptions()
     if progress:
         progress("Capturing animated hero bone strips from live replay...")
