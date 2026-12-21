@@ -31,7 +31,7 @@ from .camera_feel import FEEL_INFO, CameraFeel
 from .kit_controls import boil_while
 from .kit_page import KitPage
 from .scale import px
-from .scene_page import CLUSTER_GAP   # the Scene page's spacing inside a cluster of tabs
+from .scene_page import CLUSTER_GAP
 
 TITLE = "Controls"
 SUBTITLE = "Click a shortcut and press its replacement. Changes are saved across launches."
@@ -42,14 +42,11 @@ EMPTY_TEXT = "No matching controls."
 UNBOUND = "Unbound"
 KEYCAP = "Kit.Keycap.TButton"
 KEYCAP_EMPTY = "Kit.KeycapEmpty.TButton"
-# Keycaps are 88 design px, with Figma's widest default label (Backspace, Inter Medium 63 px, [design reference])
-# 12.5 px in from each side; a card whose widest label needs more gives all its keycaps that label + 24.
 KEYCAP_WIDTH = 88
 KEYCAP_PAD = 24
 QUIET_WIDTHS = {"Clear": 30, "Reset": 33}
 MOVEMENT = "Movement"
-LOOK_ACTIONS = ("look_", "roll_")   # the Movement card's Look & Roll rows, listed under the Move rows
-# Between the search field and Reset all shortcuts, design px.
+LOOK_ACTIONS = ("look_", "roll_")
 TOOLBAR_GAP = 10
 
 TAB_REPLAY = "replay"
@@ -62,13 +59,12 @@ TAB_HINTS = {
 TAB_STYLE = "Kit.Tab.TButton"
 TAB_SELECTED_STYLE = "Kit.Tab.Selected.TButton"
 TAB_HINT_GAP = 14
-TAB_PAD = 20            # design px of room each side of a tab's label
+TAB_PAD = 20
 TAB_MIN_WIDTH = 90
 SCENE_BUILDER_GROUP = "Object Transforms"
 SCENE_STUDIO_GROUP = "Scene Studio"
 SCENE_BUILDER_GROUPS = (SCENE_BUILDER_GROUP, SCENE_STUDIO_GROUP)
 REFERENCE_GROUP = "Viewport & Timeline"
-# Fixed gestures of the Scene viewport and the Anim timeline: shown, never rebound here.
 REFERENCE_ROWS = (
     ("Orbit camera", "Middle-drag"),
     ("Pan camera", "Shift + Middle-drag"),
@@ -80,12 +76,10 @@ REFERENCE_ROWS = (
     ("Delete selected object or key", "Delete / Backspace"),
     ("Save shot / scene", "Ctrl + S"),
 )
-# A reference tag: the keycap's plate with muted text, never focused and never a command.
 REFERENCE_TAG = "Reference.Kit.Keycap.TButton"
 
 
 def tab_of(action: str) -> str:
-    """The Controls tab that lists ``action``'s shortcut."""
     return TAB_SCENE_BUILDER if action in SCENE_BUILDER_ACTIONS else TAB_REPLAY
 
 
@@ -100,11 +94,6 @@ class ControlsActions:
 
 
 class _EmptyState:
-    """The "No matching controls." line on the backdrop, shown only while no shortcut matches.
-
-    A band of its own, where the first shortcut card would start; the cards still shown
-    (Camera Feel, Camera Movement) start 15 px below it.
-    """
 
     def __init__(self, page):
         self.band = page.band(height=16, top=15)
@@ -139,8 +128,8 @@ class ControlsPage:
         self._filter_to_top = False
         self._listening = None
         self._stop_pulse = None
-        self._keycaps = {}         # action -> (its card, its row cell): a card's keycaps share one width
-        self._sections = []        # (the Move or the Look & Roll rows of Movement, their actions)
+        self._keycaps = {}
+        self._sections = []
         page.bind("<Destroy>", self._destroyed, add="+")
         self.toolbar = toolbar = page.band()
         self.search = tk.StringVar(parent)
@@ -148,7 +137,6 @@ class ControlsPage:
         self.search_entry = self.search_field.entry
         toolbar.push()
         self.reset_all_button = toolbar.button("Reset all shortcuts", commands.reset_all)
-        # Comment #3 and UPDATE 13: the field fills the column up to Reset all, which ends on the column's edge.
         self.search_field.winfo_reqwidth = self._search_width
         feedback_line = page.band(height=16, top=10)
         self.feedback_text = feedback_line.text(textvariable=feedback, info=FEEDBACK_INFO)
@@ -156,16 +144,12 @@ class ControlsPage:
         self.empty_label = _EmptyState(page)
         self._tab = TAB_REPLAY
         self._build_tabs()
-        # Scene Builder shortcuts always sit on their own cards, whatever group the caller gave them.
         self.records = tuple(
             (action, label,
              (group if group in SCENE_BUILDER_GROUPS
               else (SCENE_STUDIO_GROUP if action in SCENE_STUDIO_ACTIONS else SCENE_BUILDER_GROUP))
              if tab_of(action) == TAB_SCENE_BUILDER else group)
             for action, label, group in self.records)
-        # Cards top to bottom (= Tab order): the Replay shortcut groups in the records' order, Movement
-        # (comment #1: Look & Roll below the Move rows, one list), the Scene Builder cards, then
-        # Camera Feel and Camera Movement (Replay's).
         names = list(dict.fromkeys(group for _action, _label, group in self.records))
         grouped = {name: [record for record in self.records if record[2] == name] for name in names}
         self.groups = dict.fromkeys(names)
@@ -180,7 +164,6 @@ class ControlsPage:
             look = [record for record in grouped[MOVEMENT] if record[0].startswith(LOOK_ACTIONS)]
             move = [record for record in grouped[MOVEMENT] if record not in look]
             for records in (move, look):
-                # A search hides either list on its own; the rows stay 10 apart across both.
                 section = card.section()
                 for record in records:
                     self._binding_row(section, card, record)
@@ -206,11 +189,9 @@ class ControlsPage:
         # The search field sits on no card, so the page's focus script cannot find it to
         # scroll it into view (a Tab that wraps around to it): it reveals the toolbar instead.
         self.search_entry.configure(takefocus=page.register(self._search_takes_focus))
-        self._filter()   # only the active tab's cards from the start
+        self._filter()
 
-    # -- tabs ------------------------------------------------------------------------------------
     def _build_tabs(self) -> None:
-        """``Replay | Scene Builder`` (the Scene page's segmented tabs), then the active tab's dim hint."""
         page = self.page
         self.tab_card = page.add_card(None)
         row = self.tab_row = self.tab_card.row(height=30)
@@ -229,11 +210,9 @@ class ControlsPage:
 
     @property
     def active_tab(self) -> str:
-        """``"replay"`` or ``"scene_builder"``."""
         return self._tab
 
     def select_tab(self, name: str) -> None:
-        """Show ``name``'s cards (``"replay"`` or ``"scene_builder"``); a search still spans both tabs."""
         if name not in TAB_LABELS:
             raise ValueError(f"Unknown Controls tab: {name!r}")
         if name != self._tab:
@@ -248,14 +227,12 @@ class ControlsPage:
         self._filter()
 
     def _build_reference(self) -> None:
-        """Viewport & Timeline: per fixed gesture its label and a muted keycap-like tag (never rebound)."""
         page = self.page
         style = ttk.Style(page)
         muted = ui_theme.TOKENS["muted"]
         style.configure(REFERENCE_TAG, foreground=muted)
         style.map(REFERENCE_TAG, foreground=[("disabled", muted)])
         font = style.lookup(KEYCAP, "font") or (ui_theme.FONT_FAMILY, ui_theme.FONT_SIZES["body"])
-        # One width for the card's tags, its widest text + the keycap padding, like the keycaps.
         widest = max(int(page.tk.call("font", "measure", font, keys)) for _label, keys in REFERENCE_ROWS)
         width = max(KEYCAP_WIDTH, math.ceil(widest / page.scale) + KEYCAP_PAD)
         card = self.reference_card = page.add_card(REFERENCE_GROUP)
@@ -292,15 +269,12 @@ class ControlsPage:
         keycap = row.widget(ttk.Button(row.host, text=UNBOUND, style=KEYCAP_EMPTY,
                                        command=lambda name=action: commands.change_binding(name)),
                             width=KEYCAP_WIDTH)
-        # Its row cell: the kit sets a cell's width only when the row is built, and a card's
-        # keycaps follow its widest label (_fit_keycaps).
         self._keycaps[action] = (card, next(cell for cell in row.core.cells if cell.obj is keycap))
         row.gap(10)
         row.clear_button = row.button("Clear", lambda name=action: commands.clear_binding(name), kind="quiet")
         row.gap(14)
         row.reset_button = row.button("Reset", lambda name=action: commands.reset_binding(name), kind="quiet")
         for button in (row.clear_button, row.reset_button):
-            # At least the frame's (Inter) widths, so the keycaps line up with it under any face.
             width = QUIET_WIDTHS[button.cget("text")]
             if button.winfo_reqwidth() < px(self.page.scale, width):
                 button.configure(width=width)
@@ -311,7 +285,6 @@ class ControlsPage:
         return KEYCAP if self._bindings.get(action) is not None or action == self._listening else KEYCAP_EMPTY
 
     def _fit_keycaps(self) -> None:
-        """Give every keycap of a card that card's widest label + 26, at least 88 (controls.md h3)."""
         page = self.page
         font = ttk.Style(page).lookup(KEYCAP, "font") or (ui_theme.FONT_FAMILY, ui_theme.FONT_SIZES["body"])
         widest = {}
@@ -325,7 +298,7 @@ class ControlsPage:
                 cell.width = width
                 changed.add(card)
         for card in changed:
-            card._changed()   # measure the card again at the next layout
+            card._changed()
 
     def refresh(self, bindings: Mapping[str, object]):
         self._bindings = dict(bindings)
@@ -337,7 +310,6 @@ class ControlsPage:
         self._filter()
 
     def _filter(self, *_args):
-        """No search: the active tab's cards. A search: the matches from the shortcut cards of both tabs."""
         query = self.search.get().strip().casefold()
         if query != self._filter_query:
             self._filter_query = query
@@ -361,7 +333,6 @@ class ControlsPage:
         self.reference_card.set_visible(reference)
         for section, actions in self._sections:
             section.set_visible(any(self.rows[action].visible for action in actions))
-        # A search's results span both tabs: the tabs come back when it clears.
         self.tab_card.set_visible(not query)
         replay = bool(query) or tab == TAB_REPLAY
         self.feel_card.set_visible(replay)
@@ -378,18 +349,10 @@ class ControlsPage:
         except tk.TclError:
             return
         if self._filter_to_top:
-            # A new search starts with its first result in view (the page has laid the
-            # filter out by now: its layout was queued first). Updating existing shortcut
-            # labels keeps the user's scroll position.
             self._filter_to_top = False
             self.page.scroll_to(0)
 
     def set_listening(self, action):
-        """Show ``action``'s keycap Listening while its Change-shortcut dialog is open (None: none).
-
-        Listening is the kit keycap's 1 px accent edge, on and off with the boil clock
-        (the ttk ``alternate`` state), steady with motion off; nothing pulses at rest.
-        """
         if action == self._listening:
             return
         previous, self._listening = self._listening, None
@@ -421,7 +384,6 @@ class ControlsPage:
             self._stop_pulse = None
 
     def reveal_action(self, action):
-        """Clear the search, open ``action``'s tab, scroll its keycap into view and give it the keyboard."""
         self.search.set("")
         self.select_tab(tab_of(action))
         self.page.update_idletasks()

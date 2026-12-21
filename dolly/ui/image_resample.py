@@ -30,12 +30,6 @@ _ARGB = 0x26200A
 
 
 def scale_centered(path, width: int, height: int, full_height: int):
-    """Return packed RGBA for a proportional, horizontally centered cover image.
-
-    ``full_height`` is the artwork's intended drawn height. When it exceeds
-    ``height`` only the top is shown, preserving the short-window foot crop.
-    Returns None on unsupported platforms or graphics/decoding errors.
-    """
     if sys.platform != "win32" or min(width, height, full_height) <= 0:
         return None
     if width > 16384 or height > 16384 or width * height > 16_000_000:
@@ -99,7 +93,6 @@ def scale_centered(path, width: int, height: int, full_height: int):
         if lock(dst, ctypes.byref(rect), 1, _ARGB, ctypes.byref(data)):
             return None
         locked = True
-        # GDI+ exposes straight-alpha BGRA rows; Tk's PNG helper takes RGBA.
         if not data.scan0 or abs(data.stride) < width * 4:
             return None
         bgra = b"".join(ctypes.string_at(data.scan0 + y * data.stride, width * 4) for y in range(height))

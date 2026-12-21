@@ -53,9 +53,9 @@ from .stage_page import refresh_retained_surfaces
 
 LOG = logging.getLogger(__name__)
 ENV = "DOLLY_UI_CUSTOM_CHROME"
-EDGE = 5                  # design px: resize zone inside each window edge
-CORNER = 14               # corner zones are longer, so diagonal resizing is easy to hit
-BORDER_TOKEN = "card_edge"   # Windows 11 draws a 1 px outline round the window in this colour
+EDGE = 5
+CORNER = 14
+BORDER_TOKEN = "card_edge"
 
 _GWL_STYLE, _GWL_EXSTYLE, _GWLP_WNDPROC = -16, -20, -4
 _WS_POPUP = 0x80000000
@@ -73,10 +73,7 @@ _ABE_LEFT, _ABE_TOP, _ABE_RIGHT, _ABE_BOTTOM = 0, 1, 2, 3
 _HT = {"caption": 2, "w": 10, "e": 11, "n": 12, "nw": 13, "ne": 14, "s": 15, "sw": 16, "se": 17}
 _CURSORS = {"w": "size_we", "e": "size_we", "n": "size_ns", "s": "size_ns",
             "nw": "size_nw_se", "se": "size_nw_se", "ne": "size_ne_sw", "sw": "size_ne_sw"}
-_BUTTONS_HELD = 0x100 | 0x200 | 0x400   # Button1Mask | Button2Mask | Button3Mask in an event's state
-# Alt+F, Alt+E (the title bar's menus) and Alt or F10 alone: without a menu bar Windows would
-# beep, or enter an invisible menu mode that swallows the next key. Alt+Space still opens the
-# window menu.
+_BUTTONS_HELD = 0x100 | 0x200 | 0x400
 _SWALLOWED_MENU_KEYS = frozenset((0, ord("f"), ord("F"), ord("e"), ord("E")))
 
 
@@ -86,12 +83,6 @@ def _colorref(color: str) -> int:
 
 
 def window_tag(top) -> str:
-    """A bind tag that only the toplevel ``top`` itself carries (first in its bind tags).
-
-    A binding on the toplevel's own path tag also runs for every child widget's event (each
-    child carries that tag), so ``<Configure>``, ``<Map>`` or ``<Activate>`` there runs Python
-    for every widget in the window. A binding on this tag runs for the window's own events only.
-    """
     tag = "DollyWindow" + str(top)
     tags = top.bindtags()
     if tag not in tags:
@@ -100,13 +91,6 @@ def window_tag(top) -> str:
 
 
 def maximized_rect(work, screen, autohide) -> tuple[int, int, int, int]:
-    """(x, y, width, height) a maximized frameless window covers on one monitor.
-
-    ``work`` and ``screen``: that monitor's work area and whole rect as (left, top, right,
-    bottom); ``autohide(edge)``: whether an auto-hidden taskbar sits on that edge of *this*
-    monitor (0 left, 1 top, 2 right, 3 bottom). Such a taskbar only slides out if the window
-    leaves it a pixel to sense the pointer, so only that edge gives up one pixel.
-    """
     left, top, right, bottom = work
     screen_left, screen_top, screen_right, screen_bottom = screen
     if left == screen_left and autohide(_ABE_LEFT):
@@ -121,7 +105,6 @@ def maximized_rect(work, screen, autohide) -> tuple[int, int, int, int]:
 
 
 class _Win32:
-    """The handful of user32/dwmapi calls the chrome needs, with 64-bit-safe signatures."""
 
     def __init__(self):
         import ctypes
@@ -183,19 +166,13 @@ class _Win32:
         return self.wintypes.HWND(value)
 
     def maximized_area(self, hwnd, rect=None):
-        """(x, y, width, height) a maximized window should cover: the work area of its monitor.
-
-        ``rect``: the proposed (x, y, width, height) when the window is moving (Win+Shift+arrow,
-        maximizing onto another monitor): the monitor is the one that rect is on, not the one the
-        window is leaving. None: the window's current monitor.
-        """
         info = self.MONITORINFO()
         info.cbSize = self.ctypes.sizeof(info)
         if rect is not None:
             x, y, width, height = rect
             monitor = self.user32.MonitorFromRect(self.wintypes.RECT(x, y, x + width, y + height), 2)
         else:
-            monitor = self.user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+            monitor = self.user32.MonitorFromWindow(hwnd, 2)
         if not monitor or not self.user32.GetMonitorInfoW(monitor, self.ctypes.addressof(info)):
             return None
         work, screen = info.rcWork, info.rcMonitor
@@ -204,7 +181,6 @@ class _Win32:
                               lambda edge: self.autohide_bar(edge, screen))
 
     def autohide_bar(self, edge: int, screen) -> bool:
-        """Whether an auto-hidden taskbar sits on ``edge`` of the monitor whose rect is ``screen``."""
         bar = self.APPBARDATA()
         bar.cbSize = self.ctypes.sizeof(bar)
         bar.uEdge = edge
@@ -222,41 +198,30 @@ class _Win32:
         return point.x, point.y
 
     def window_proc(self, function):
-        """A WNDPROC callback for ``function`` and its address."""
         proc = self.WNDPROC(function)
         return proc, self.ctypes.cast(proc, self.ctypes.c_void_p).value
 
 
 class WindowChrome:
-    """Frameless-but-native handling of one Tk root.
-
-    ``prepare()`` before the window first maps, ``finish()`` on its first ``<Map>``. ``api``
-    replaces the Win32 calls (tests). ``frameless``: Tk sizes the window without a frame (the
-    client area is the whole window); ``active``: the native styles are back and the window
-    procedure is hooked, so moves, resizes and caption commands go through Windows.
-    """
 
     def __init__(self, root, *, api=None):
         self.root = root
         self.api = api
         self.hwnd = None
         self.frameless = False
-        self.sizing = False          # True while Windows runs its move/size loop (a flag only)
+        self.sizing = False
         self.native_border = False
-        self.skipped = None          # why prepare() left the native frame, if it did
-        self._proc = None            # keep the callback alive for as long as the window exists
+        self.skipped = None
+        self._proc = None
         self._old_proc = None
         self._refresh_job = None
         self._min_size: tuple[int, int] | None = None
         self._last_size: tuple[int, int] | None = None
         self._surface_bindings: list[tuple[str, str, str]] = []
-        # :func:`release` finds it here when the app fails or stops before it could clean up.
         root._dolly_window_chrome = self
 
-    # -- setup ---------------------------------------------------------------------------------
 
     def skip_reason(self) -> str | None:
-        """Why this window keeps its native frame, or None when the custom chrome may go on."""
         if os.environ.get(ENV, "1").strip() == "0":
             return "disabled"
         if sys.platform != "win32" and self.api is None:
@@ -264,17 +229,16 @@ class WindowChrome:
         root = self.root
         try:
             if root.tk.getboolean(root.tk.call("wm", "attributes", root._w, "-toolwindow")):
-                return "quiet"              # a hidden test or capture window: never restyled
+                return "quiet"
             if str(root.wm_state()) == "withdrawn":
-                return "withdrawn"          # tests and the hidden bundle self-test
+                return "withdrawn"
             if root.winfo_ismapped() or int(root.wm_frame(), 16) != root.winfo_id():
-                return "mapped"             # override-redirect now would re-create the window
+                return "mapped"
         except (tk.TclError, ValueError):
             return "unavailable"
         return None
 
     def prepare(self) -> bool:
-        """Call before the window first maps. False (nothing changed) when it keeps its frame."""
         self.skipped = self.skip_reason()
         if self.skipped is not None:
             return False
@@ -286,7 +250,7 @@ class WindowChrome:
                 return False
         try:
             self.root.overrideredirect(True)
-            self.root.attributes("-alpha", 0.0)   # unseen until the frame styles are back
+            self.root.attributes("-alpha", 0.0)
         except tk.TclError:
             self.skipped = "unavailable"
             self._release()
@@ -308,14 +272,8 @@ class WindowChrome:
         hidden = done = False
         try:
             hwnd = api.hwnd(int(root.wm_frame(), 16))
-            # Hidden while restyled: the taskbar only notices the new style when the window shows
-            # again. Through Tk, never ShowWindow from here: Tk delivers the toplevel's <Unmap> and
-            # <Map> while the window hides and shows, and Python bindings (the boil clock's) run
-            # then. Inside a ctypes call (the GIL released, outside Tcl) that aborts Python;
-            # inside Tk's own command it is an ordinary event.
             root.withdraw()
             hidden = True
-            # Tk rewrites the extended style when alpha changes, so finish with alpha before restyling.
             root.attributes("-alpha", 1.0)
             style = user32.GetWindowLongPtrW(hwnd, _GWL_STYLE)
             style = (style & ~_WS_POPUP) | _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_THICKFRAME | _WS_MAXIMIZEBOX
@@ -330,12 +288,9 @@ class WindowChrome:
             user32.SetWindowLongPtrW(hwnd, _GWL_EXSTYLE, ex_style)
             user32.SetWindowLongPtrW(hwnd, _GWLP_WNDPROC, address)
             self.hwnd = hwnd
-            # NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED (hidden: Tk reports nothing)
             user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
-            api.set_dwm(hwnd, 20, 1)          # dark system menu and shadow
-            api.set_dwm(hwnd, 33, 2)          # Windows 11: rounded corners
-            # Windows 11: a 1 px outline round the window (Windows 10 has none; the bars' own
-            # lines still separate it from the desktop). The minimize/maximize animations stay on.
+            api.set_dwm(hwnd, 20, 1)
+            api.set_dwm(hwnd, 33, 2)
             self.native_border = api.set_dwm(hwnd, 34, _colorref(ui_theme.TOKENS[BORDER_TOKEN]))
             root.deiconify()
             hidden = False
@@ -343,16 +298,11 @@ class WindowChrome:
         except Exception:  # noqa: BLE001 - whatever failed, the window gets its native frame back (below)
             LOG.exception("Dolly's own window frame failed; the window keeps the Windows frame")
         finally:
-            # Also on an error nobody foresaw (even KeyboardInterrupt): never leave Dolly running
-            # withdrawn, transparent or half hooked, with no window and no taskbar button.
             if not done:
                 self.fall_back(show=hidden)
         if not done:
             return False
         try:
-            # Tk maps an override-redirect window with SW_SHOWNA (behind the
-            # active Explorer/folder window and inactive); raise and activate it
-            # explicitly so Dolly opens in front and responds on the first click.
             root.lift()
             root.focus_force()
         except tk.TclError:
@@ -371,11 +321,9 @@ class WindowChrome:
         return True
 
     def set_min_size(self, width: int, height: int) -> None:
-        """Enforce a comfortable minimum track size in Win32 WM_GETMINMAXINFO too."""
         self._min_size = (max(320, int(width)), max(240, int(height)))
 
     def _watch_surface_refresh(self) -> None:
-        """Repaint retained WS_EX_LAYERED child sheets whenever the window restores, activates, or tiles."""
         if self._surface_bindings:
             return
         try:
@@ -411,11 +359,6 @@ class WindowChrome:
         refresh_retained_surfaces(self.root)
 
     def fall_back(self, *, show: bool = False) -> None:
-        """Give the window the native Windows frame back, opaque (``show``: also deiconify it).
-
-        For a failed :meth:`finish`, and for an app that failed to build after :meth:`prepare`
-        (:func:`release`).
-        """
         self._undo()
         try:
             self.root.attributes("-alpha", 1.0)
@@ -428,11 +371,6 @@ class WindowChrome:
                 pass
 
     def detach(self) -> None:
-        """Hand the window its own window procedure back (Win32 only, never Tk).
-
-        After this Windows never calls into Python for the window again: for when Python stops
-        running the window (the app has closed, failed, or the interpreter is shutting down).
-        """
         hwnd, self.hwnd = self.hwnd, None
         if hwnd is not None and self._old_proc:
             try:
@@ -441,11 +379,6 @@ class WindowChrome:
                 pass
 
     def restyle(self) -> bool:
-        """Put the native styles back after Tk rewrote them in place (see the module rules).
-
-        False when there is nothing to restyle, or when Tk re-created the wrapper window (its new
-        HWND has neither the styles nor the window procedure; this cannot repair that).
-        """
         if not self.active:
             return False
         user32 = self.api.user32
@@ -456,12 +389,6 @@ class WindowChrome:
             style = (style & ~_WS_POPUP) | _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_THICKFRAME | _WS_MAXIMIZEBOX
             old_ex = user32.GetWindowLongPtrW(self.hwnd, _GWL_EXSTYLE)
             ex_style = (old_ex & ~(_WS_EX_TOOLWINDOW | _WS_EX_LAYERED)) | _WS_EX_APPWINDOW
-            # Explorer drops the taskbar button if Tk strips WS_EX_APPWINDOW
-            # while the window is visible; cycling through Tk's withdraw/deiconify
-            # restores it safely without calling Win32 ShowWindow from ctypes.
-            # Guard against IsIconic(): on an override-redirect window wm_state()
-            # stays 'normal' while minimized, and withdrawing/deiconifying a
-            # minimized window leaves it stuck hiding on click.
             is_iconic = getattr(user32, "IsIconic", None)
             iconic = bool(is_iconic(self.hwnd)) if callable(is_iconic) else False
             lost_taskbar = bool(old_ex & _WS_EX_TOOLWINDOW) or not bool(old_ex & _WS_EX_APPWINDOW)
@@ -489,7 +416,6 @@ class WindowChrome:
         return True
 
     def _undo(self) -> None:
-        """Fall back to the normal Windows frame."""
         self.detach()
         self._release()
 
@@ -506,10 +432,8 @@ class WindowChrome:
         api = self.api
         try:
             if msg == _WM_NCCALCSIZE:
-                return 0   # no frame: the client area is the whole window (as Tk already assumes)
+                return 0
             if msg == _WM_GETMINMAXINFO and self._min_size is not None:
-                # Enforce the comfortable minimum size even under Windows Snap/Tiling
-                # and manual edge-drag, clamped to the current monitor's work area.
                 mmi = api.MINMAXINFO.from_address(lparam)
                 min_w, min_h = self._min_size
                 area = api.maximized_area(hwnd)
@@ -522,40 +446,29 @@ class WindowChrome:
             if msg in (_WM_ENTERSIZEMOVE, _WM_EXITSIZEMOVE):
                 self.sizing = msg == _WM_ENTERSIZEMOVE
             if msg == _WM_SYSCOMMAND and (wparam & 0xFFF0) == _SC_KEYMENU and lparam in _SWALLOWED_MENU_KEYS:
-                return 0   # Tk's own Alt+F / Alt+E bindings open the title bar's menus
+                return 0
             if msg == _WM_WINDOWPOSCHANGING:
                 pos = api.WINDOWPOS.from_address(lparam)
                 if not (pos.flags & _SWP_NOSIZE):
-                    # Never let Windows bit-copy stale client pixels across a resize (or a
-                    # simultaneous move+resize like tab-switch height fitting), which otherwise
-                    # smears Sidebar/Stage over the custom TitleBar and leaves it half-clipped.
                     pos.flags |= _SWP_NOCOPYBITS
                     if api.user32.IsZoomed(hwnd):
-                        # A maximized framed window hangs over the screen edges by its (here invisible)
-                        # frame; keep it on the work area instead, so the bars are not cut off. The
-                        # monitor is the one the window is going to (Win+Shift+arrow, maximizing onto
-                        # another monitor); only a resize in place keeps the one it is on.
                         moving = not (pos.flags & _SWP_NOMOVE)
                         area = api.maximized_area(hwnd, (pos.x, pos.y, pos.cx, pos.cy) if moving else None)
                         if area:
                             pos.x, pos.y, pos.cx, pos.cy = area
                             pos.flags &= ~_SWP_NOMOVE
             if msg == _WM_NCDESTROY:
-                # The window's last message: give it its own procedure back first, so Windows never
-                # calls this callback again (or calls it into a Python that is shutting down).
                 self.detach()
         except Exception:  # noqa: BLE001 - never let a Python error break the window's messages
             pass
         return api.user32.CallWindowProcW(self._old_proc, hwnd, msg, wparam, lparam)
 
-    # -- actions -------------------------------------------------------------------------------
 
     @property
     def active(self) -> bool:
         return self.hwnd is not None
 
     def zoomed(self) -> bool:
-        """Whether the window is maximized."""
         if self.active:
             try:
                 return bool(self.api.user32.IsZoomed(self.hwnd))
@@ -567,18 +480,12 @@ class WindowChrome:
             return False
 
     def _native(self, hit: str) -> None:
-        """Hand the current mouse press to Windows as a press on the frame (move or resize loop).
-
-        Posted, not sent: Windows' drag loop must start from Tk's own event loop. Started from
-        inside a Tk event handler, any Tk callback during the drag would abort Python.
-        """
         api = self.api
         x, y = api.cursor()
         api.user32.ReleaseCapture()
         api.user32.PostMessageW(self.hwnd, _WM_NCLBUTTONDOWN, _HT[hit], (x & 0xFFFF) | ((y & 0xFFFF) << 16))
 
     def start_move(self) -> bool:
-        """Start Windows' move loop for the press under way (snap, drag-from-maximized). False off Windows."""
         if not self.active:
             return False
         self._native("caption")
@@ -591,7 +498,6 @@ class WindowChrome:
         return True
 
     def minimized(self) -> bool:
-        """Whether the frameless window is minimized (``root.state()`` stays 'normal' on override-redirect)."""
         if self.active and self.hwnd:
             try:
                 return bool(self.api.user32.IsIconic(self.hwnd))
@@ -622,12 +528,6 @@ class WindowChrome:
             pass
 
     def restore(self) -> None:
-        """Bring the window back from the taskbar, activated as a click on its taskbar button
-        does, and maximized again if it was maximized.
-
-        (``root.deiconify()`` would show the frameless window without activating it or giving it
-        the keyboard focus: Tk still treats it as override-redirect.)
-        """
         if self.active:
             self.api.user32.PostMessageW(self.hwnd, _WM_SYSCOMMAND, _SC_RESTORE, 0)
             self._schedule_surface_refresh()
@@ -638,13 +538,6 @@ class WindowChrome:
             pass
 
     def ensure_restored(self, timeout_s: float = 0.25) -> bool:
-        """Restore only when actually minimized, waiting briefly for Windows to finish.
-
-        Calling ``SC_RESTORE`` unconditionally on a maximized window unmaximizes
-        it, and opening a native Win32 modal file dialog immediately after an
-        asynchronous ``PostMessageW(SC_RESTORE)`` disables the owner HWND before
-        Windows finishes restoring it, leaving layered child sheets blank.
-        """
         if not self.active:
             return True
         if not self.minimized():
@@ -674,13 +567,6 @@ class WindowChrome:
 
 
 def release(root) -> None:
-    """Dolly has stopped running ``root``: it closed, failed to start, or was interrupted.
-
-    The window procedure is handed back, so Windows never calls into a Python that is shutting
-    down. A window that is still there (the app failed to build after
-    :meth:`WindowChrome.prepare`, perhaps before :meth:`WindowChrome.finish` showed it) gets its
-    native frame back, opaque and shown, instead of staying invisible behind the error message.
-    """
     chrome = getattr(root, "_dolly_window_chrome", None)
     if not isinstance(chrome, WindowChrome):
         return
@@ -694,15 +580,6 @@ def release(root) -> None:
 
 
 class EdgeResizer:
-    """Resize zones along the inside of the window edges (the frameless window has no others).
-
-    Every widget of the window gets a bind tag in front of its own (those built later when they
-    first map), so a press in a zone starts Windows' resize loop and stops there, before the
-    widget under the pointer sees it; the release Tk sends once that loop ends is swallowed too.
-    Only while the chrome is active and the window is not maximized, and never while a mouse
-    button is held: a drag that reaches or leaves the window edge (a slider, a scrollbar, a curve
-    handle) stays the widget's.
-    """
 
     TAG = "DollyWindowEdge"
 
@@ -711,15 +588,13 @@ class EdgeResizer:
         self.chrome = chrome
         self.cursors: dict = {}
         self.scale = ui_scale(root)
-        self._box = None                 # the window's (root x, root y, width, height), until it changes
-        self._swallow_release = False    # a press started Windows' resize loop: its release is not the widget's
+        self._box = None
+        self._swallow_release = False
         root.bind_class(self.TAG, "<Motion>", self._on_motion)
         root.bind_class(self.TAG, "<Leave>", self._on_leave)
         root.bind_class(self.TAG, "<ButtonPress-1>", self._on_press)
         root.bind_class(self.TAG, "<ButtonRelease-1>", self._on_release)
         root.bind_class(window_tag(root), "<Configure>", self._forget_box, add="+")
-        # Widgets built later (the update notice, rebuilt rows) join when they first map. Plain Tcl
-        # on the toplevel's tag, which every child's <Map> passes: no Python per event.
         tag, path = self.TAG, str(root)
         root.bind("<Map>", "+if {[winfo exists %W] && [winfo toplevel %W] eq {" + path + "}"
                   " && [lsearch -exact [bindtags %W] " + tag + "] < 0} {bindtags %W [linsert [bindtags %W] 0 " + tag + "]}")
@@ -744,7 +619,6 @@ class EdgeResizer:
         return box
 
     def edge(self, x: int, y: int) -> str | None:
-        """The zone at window-relative (x, y), or None (also for a point outside the window)."""
         if not self.chrome.active:
             return None
         _x0, _y0, w, h = self._window_box()
@@ -780,20 +654,20 @@ class EdgeResizer:
 
     def _on_motion(self, event):
         if event.state & _BUTTONS_HELD:
-            return None   # a drag under way: the widget's own <B1-Motion>, never a resize cursor
+            return None
         widget, edge = event.widget, self._event_edge(event)
         try:
             if edge:
                 if widget not in self.cursors:
                     drop = getattr(widget, "drop_hover", None)
                     if drop is not None:
-                        drop()   # e.g. a title bar button: no hover look under a resize cursor
+                        drop()
                     self.cursors[widget] = widget.cget("cursor")
                 widget.configure(cursor=_CURSORS[edge])
                 return "break"   # the widget's own hover handling must not replace the resize cursor
             if widget in self.cursors:
                 widget.configure(cursor=self.cursors.pop(widget))
-        except (tk.TclError, AttributeError):   # a widget gone, or one only Tcl knows (a path string)
+        except (tk.TclError, AttributeError):
             self.cursors.pop(widget, None)
         return None
 

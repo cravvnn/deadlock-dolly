@@ -29,14 +29,12 @@ class LayerPipeline:
         self.active_take = None
 
     def is_active(self) -> bool:
-        """Return whether a layered export still has passes or finalization pending."""
         return (self.base_capture is not None or bool(self.queue)
                 or self.pending_capture is not None
                 or self.pending_combine is not None
                 or self.active_take is not None)
 
     def completed(self, status):
-        """Record a finished take; return whether color yielded to layer takes."""
         taken = self.active_take
         if taken is not None:
             self.active_take = None
@@ -69,8 +67,6 @@ class LayerPipeline:
             self.advance_pending = True
 
         def dispatch(label, function, callback):
-            # Preserve intent only after a known rejection. A raised publish
-            # can be ambiguous; the caller must confirm no admission occurred.
             try:
                 accepted = submit(label, function, callback)
             except BaseException:
@@ -104,9 +100,7 @@ class LayerPipeline:
             dispatch('Restoring scene layers', restore, restored or (lambda _: None))
 
 
-
 def recover_export_failure(stop_recording, stop_camera, restore_scene):
-    """Run on the worker before publishing its error; retain completed files."""
     errors = []
     for label, restore in (('recording', stop_recording),
                            ('camera control', stop_camera),

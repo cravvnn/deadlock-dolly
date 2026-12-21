@@ -31,6 +31,11 @@ from ..replays import DEFAULT_REPLAY_SORT, REPLAY_SORTS
 from . import art
 from .action_proxy import ActionProxy, ProgressProxy
 from .kit_controls import KitButton
+from .kit_fields import (
+    elide_at_rest as _elide_at_rest,
+    hide_idle_scrollbar as _hide_idle_scrollbar,
+    placeholder as _field_placeholder,
+)
 from .scale import hairline, px
 from .stage_page import TREE_CELL_INSET, InfoIcon, StagePage, bleed_left, form_row
 
@@ -56,16 +61,12 @@ CLASSIC_MAP_LABEL = "Classic map (no snow)"
 CLASSIC_MAP_INFO = ("Removes Deadlock's seasonal snow and restores the dusk skybox (0 MB). "
                     "Full map also downloads the pre-winter Midtown and Hideout maps (~1.5 GB), "
                     "cached in Dolly and leaving your Deadlock install untouched.")
-# (id, switch label, START sticker title)
 MODES = (("replay", "Replay", "Open replay in Dolly"), ("stage", "Stage", "Open stage in Dolly"))
-# The live maps verified on the current game build: (id, label, description).
 STAGE_MAPS = (("dl_hideout", "Hideout", "Live Hideout - opens right after startup"),
               ("dl_midtown", "Midtown", "Live Midtown street map - ~4 s load, NPCs off"))
 NATIVE_DRIVER = "Native (experimental)"
-MODE_BUTTON_WIDTH = 64   # design px per switch segment
+MODE_BUTTON_WIDTH = 64
 DRIVERS = ("Native (experimental)", "Console (legacy)")
-# The Replay Library table's rows: the design's three, never fewer than one when the
-# window is short (the page gives it whatever room is left; UPDATE 17.5).
 TABLE_ROWS = 3
 TABLE_MIN_ROWS = 1
 
@@ -82,12 +83,9 @@ class LibraryState:
     replay_search: tk.Variable
     replay_sort: tk.Variable
     startup_progress: tk.Variable
-    # "replay" or "stage", and the Stage map id; the page makes its own when absent.
     session_mode: tk.Variable | None = None
     stage_map: tk.Variable | None = None
-    # "Skip game mods (vanilla assets)"; the page makes its own when absent.
     skip_game_mods: tk.Variable | None = None
-    # Temporary seasonal winter snow bypass + optional pre-winter map mount.
     classic_map_no_snow: tk.Variable | None = None
 
 
@@ -114,7 +112,6 @@ class LibraryActions:
     save_classic_map_no_snow: Callable[..., object] | None = None
     open_seasonal_map_dialog: Callable[..., object] | None = None
     open_fast_replay_panel: Callable[..., object] | None = None
-    # B-12: open one of the selected replay's recent shots (path) from its strip.
     open_recent_shot: Callable[..., object] | None = None
     fetch_match_replay: Callable[..., object] | None = None
 
@@ -128,7 +125,6 @@ class LibraryPage:
         s = page.scale
         gap = px(s, 10)
         button_width = _button_width(page, s)
-        # The shell draws these: START and CANCEL stickers, the footer progress line.
         self.play_replay_button = ActionProxy("Open replay in Dolly", commands.start_editing_session,
                                               label="START")
         self.cancel_startup_button = ActionProxy("Cancel startup", commands.cancel_startup,
@@ -147,8 +143,6 @@ class LibraryPage:
         self.home_camera_driver_combo = ttk.Combobox(row, textvariable=state.camera_driver, values=DRIVERS,
                                                      state="readonly", style="Stage.Card.TCombobox")
         self.home_camera_driver_combo.grid(row=0, column=1, sticky="ew", padx=(gap, 0))
-        # Vanilla assets: on Launch Setup (beside the driver, so the card keeps
-        # its height), where Replay and Stage both reach it.
         self.skip_game_mods = (state.skip_game_mods if state.skip_game_mods is not None
                                else tk.BooleanVar(page, value=False))
         skip = ttk.Frame(row, style="Card.TFrame")
@@ -158,7 +152,6 @@ class LibraryPage:
             command=commands.save_skip_game_mods or (lambda: None))
         self.skip_game_mods_toggle.grid(row=0, column=0)
         InfoIcon(skip, SKIP_MODS_INFO, page=page).grid(row=0, column=1, padx=(px(s, 5), 0))
-        # Stage mode with the Console driver: a quiet line under the driver row.
         self.stage_driver_note = ttk.Label(launch.body, text=STAGE_DRIVER_NOTE, style="Stage.CardMuted.TLabel")
         self._note_pady = (px(s, 10), 0)
         self.session_mode = state.session_mode if state.session_mode is not None else tk.StringVar(page)
@@ -207,8 +200,6 @@ class LibraryPage:
         state.demo_path.trace_add("write", update_name)
         update_name()
 
-        # The table's last row keeps 10 px under its text, so the card closes 10 px
-        # below the table (20 px below the text, as in the design).
         library = self.library_card = page.add_card("Replay Library", info=LIBRARY_INFO, bottom=10)
         # Match-ID replay fetcher action: placed on the Replay Library title bar
         # (same zero-vertical-height pattern as Launch Setup's "Full map" pill)
@@ -234,7 +225,6 @@ class LibraryPage:
             state.replay_sort.set(DEFAULT_REPLAY_SORT)
         sort_group = ttk.Frame(toolbar, style="Card.TFrame")
         sort_group.grid(row=0, column=1, sticky="e", padx=(gap, gap))
-        # Three restrained, descending horizontal strokes match the app's line icons.
         icon_size = px(s, 12)
         strokes = tuple(((1.5*s, y*s), (end*s, y*s)) for y, end in ((3, 10.5), (6, 8), (9, 5.5)))
         self.sort_icon = art.stroke_rgba(page, icon_size, icon_size, strokes, max(1, 1.2*s),
@@ -249,12 +239,8 @@ class LibraryPage:
             row=0, column=2)
         KitButton(toolbar, text="Refresh", command=commands.refresh_replays, width=button_width).grid(
             row=0, column=3, padx=(gap, 0))
-        # Headings and rows start on the content edge (the table bleeds left by
-        # Tk's cell indent); the last column takes that extra width.
         holder = ttk.Frame(library.body, style="Card.TFrame", height=1)
         holder.pack(fill="x", pady=(px(s, 20), 0))
-        # The fourth column badges replays that have a workspace (B-12):
-        # "Loop · 3 markers · 2 shots", read from the workspace index.
         table, self.replay_tree = commands.tree(holder, ("name", "size", "modified", "workspace"),
                                                 ("Replay", "Size", "Modified", "Workspace"),
                                                 (px(s, 199), px(s, 85), px(s, 137),
@@ -268,9 +254,6 @@ class LibraryPage:
         self.replay_tree.bind("<<TreeviewSelect>>", commands.select_replay)
         self.replay_tree.bind("<Double-1>", lambda _e: commands.use_selected_replay())
         _hide_idle_scrollbar(table, self.replay_tree)
-        # The selected replay's workspace: its summary, then up to three recent
-        # shots (missing files skipped) and a "+N" menu of the rest. Hidden when
-        # the selection has no workspace.
         self._open_recent_shot = commands.open_recent_shot
         self.workspace_strip = ttk.Frame(library.body, style="Card.TFrame", height=px(s, 28))
         self.workspace_summary = tk.StringVar(page)
@@ -298,15 +281,11 @@ class LibraryPage:
         self._show_mode()
         self.refresh_seasonal_map()
         page.watch_focus()
-        # The page never scrolls: the table gives up rows when the window is short.
         self._table_resized = False
         page.fit(self._fit_table)
 
-    # -- Selected replay workspace (B-12) ---------------------------------------------------
 
     def show_workspace(self, summary: str, shots=()):
-        """Show the selected replay's workspace strip (hidden when ``summary`` is
-        empty and there are no shots)."""
         for chip in self._workspace_chips:
             chip.destroy()
         self._workspace_chips = []
@@ -344,18 +323,15 @@ class LibraryPage:
         if callable(self._open_recent_shot):
             self._open_recent_shot(path)
 
-    # -- Replay | Stage -------------------------------------------------------------------
 
     @property
     def mode(self) -> str:
-        """The mode shown: ``"replay"`` or ``"stage"``."""
         return "stage" if self.session_mode.get() == "stage" else "replay"
 
     def set_mode(self, mode: str) -> None:
         self.session_mode.set("stage" if mode == "stage" else "replay")
 
     def start_title(self) -> str:
-        """The START sticker's accessible title for the mode shown."""
         return next(title for key, _label, title in MODES if key == self.mode)
 
     def set_mode_enabled(self, enabled: bool) -> None:
@@ -370,7 +346,6 @@ class LibraryPage:
         self.seasonal_map_button.configure(state="normal" if enabled else "disabled")
 
     def refresh_seasonal_map(self, *, cache_ready: bool | None = None) -> None:
-        """Update the quiet status state & 1-click button beside Classic map (no snow)."""
         if cache_ready is not None:
             self._seasonal_cache_ready = bool(cache_ready)
         active = bool(self.classic_map_no_snow.get())
@@ -390,7 +365,6 @@ class LibraryPage:
     def _show_mode(self):
         stage = self.mode == "stage"
         self.mode_switch.show(self.mode)
-        # Hide before showing, so the page is never laid out taller than either mode.
         for card in ((self.selected_card, self.library_card) if stage else (self.stage_card,)):
             if card.visible:
                 card.set_visible(False)
@@ -437,14 +411,9 @@ class LibraryPage:
             try:
                 variable.trace_remove("write", token)
             except tk.TclError:
-                pass  # the interpreter is going away with the window
+                pass
 
     def _fit_table(self, spare) -> bool:
-        """The page's fit: as many of the design's rows as the cards have room for, at least one.
-
-        ``spare`` is what the cards have left above Replay's gap to the footer links
-        (negative: how far they run past it). Returns True when the row count changed.
-        """
         tree = self.replay_tree
         rows = int(tree.cget("height"))
         wanted = max(TABLE_MIN_ROWS, min(TABLE_ROWS, rows + math.floor(spare / _row_pitch(tree))))
@@ -453,8 +422,6 @@ class LibraryPage:
             self._table_resized = True
             return True
         if self._table_resized:
-            # The page asks again once the table has its new height: keep the chosen
-            # replay among the rows still shown.
             self._table_resized = False
             selected = tree.selection()
             if selected:
@@ -463,11 +430,6 @@ class LibraryPage:
 
     @staticmethod
     def _search(toolbar, variable, s):
-        """The search field: a magnifier and a "Search" placeholder drawn over a plain entry.
-
-        Neither writes the variable, so filtering only ever sees what was typed.
-        Returns the entry and the placeholder label.
-        """
         frame = ttk.Frame(toolbar, style="Card.TFrame", width=px(s, 262))
         frame.grid(row=0, column=0, sticky="w")
         entry = ttk.Entry(frame, textvariable=variable, style="Search.Card.TEntry")
@@ -481,42 +443,12 @@ class LibraryPage:
         icon.create_oval(.5, .5, ring + .5, ring + .5, outline=t["dim"], width=line)
         icon.create_line(ring * .85, ring * .85, size, size, fill=t["dim"], width=line, capstyle="round")
         icon.place(in_=entry, x=px(s, 13), rely=.5, anchor="w")
-        placeholder = ttk.Label(frame, text="Search", style="Placeholder.TLabel", cursor="xterm")
-        focused = [False]
-        def sync(*_):
-            try:
-                if variable.get() or focused[0]:
-                    placeholder.place_forget()
-                else:
-                    placeholder.place(in_=entry, x=px(s, 26), rely=.5, anchor="w")
-            except tk.TclError:
-                pass  # being destroyed
-        def focus(value):
-            focused[0] = value
-            sync()
-        entry.bind("<FocusIn>", lambda _e: focus(True), add="+")
-        entry.bind("<FocusOut>", lambda _e: focus(False), add="+")
-        for widget in (icon, placeholder):
-            widget.bind("<Button-1>", lambda _e: (entry.focus_set(), "break")[1])
-        token = variable.trace_add("write", sync)
-        def untrace(_event):
-            try:
-                variable.trace_remove("write", token)
-            except tk.TclError:
-                pass  # the interpreter is going away with the window
-        entry.bind("<Destroy>", untrace, add="+")
-        sync()
+        placeholder = _field_placeholder(entry, variable, "Search", x=26)
+        icon.bind("<Button-1>", lambda _e: (entry.focus_set(), "break")[1])
         return entry, placeholder
 
 
 class ModeSwitch:
-    """``Replay | Stage``: two kit buttons over the right end of a card's title line.
-
-    The chosen segment is a secondary (plate) button, the other a quiet label; each
-    segment keeps both faces and shows one, so nothing moves when the mode changes.
-    It is placed in the card's plate, centred on the 18 px title line, so it takes
-    no height from the card. ``buttons[mode]`` is the visible face (tests, QA).
-    """
 
     def __init__(self, card, variable):
         page = card.page
@@ -537,7 +469,6 @@ class ModeSwitch:
             self._faces[key] = faces
         self.buttons = {key: faces[0] for key, faces in self._faces.items()}
         self.enabled = True
-        # Centred on the title line, flush with the content's right edge.
         self.frame.place(in_=card.frame, relx=1, x=0, y=px(s, 18) // 2, anchor="e")
         self.frame.lift()
 
@@ -561,7 +492,6 @@ class ModeSwitch:
 
 
 def _path_tooltip(widget, text):
-    """A plain hover tip naming a recent shot's full path."""
     tip = {"window": None}
 
     def show(_event):
@@ -584,14 +514,6 @@ def _path_tooltip(widget, text):
 
 
 def _button_width(widget, s) -> int:
-    """Design px for Browse and Refresh: the width of the 8-character card buttons they replaced.
-
-    Those were 8 widths of "0" plus 11 px a side (70 px at 100 %, Figma's 69.5 on [design reference]).
-    Tk counts the "0"s in whole pixels, so at 150 % they came to 104 px rather than 105;
-    keeping that width keeps the fields beside them where they were. Counted in Segoe UI,
-    the face they had (as :func:`.scale.chars` does for it): Inter's wider "0" would make
-    them 86 px.
-    """
     family, points = ui_theme.FONT_FALLBACK, ui_theme.FONT_SIZES["body"]
     zero = int(widget.tk.call("font", "measure", (family, points), "0"))
     count = 8
@@ -603,101 +525,14 @@ def _button_width(widget, s) -> int:
 
 
 def _row_pitch(tree) -> int:
-    """The px one more row adds to ``tree``: its style's row height, measured when the style has none."""
     try:
         pitch = int(float(ttk.Style(tree).lookup(str(tree.cget("style")) or "Treeview", "rowheight") or 0))
     except (ValueError, tk.TclError):
         pitch = 0
     if pitch <= 0:
-        # Tk's own default row height (no Dolly theme): the requested height is
-        # updated as soon as the row count is set.
         rows = int(tree.cget("height"))
         before = tree.winfo_reqheight()
         tree.configure(height=rows + 1)
         pitch = tree.winfo_reqheight() - before
         tree.configure(height=rows)
     return max(1, pitch)
-
-
-def _elide_at_rest(entry, variable):
-    """Show ``entry``'s value cut with "…" where it overflows, while nobody edits it.
-
-    The design draws a long path elided; a Tk entry only clips it mid-letter. A
-    label in the entry's font covers its text line while the entry lacks focus;
-    focusing it (Tab, or a click, which lands on the clicked character) hands the
-    full value back to the entry. Returns the cover label.
-    """
-    style = ttk.Style(entry)
-    name = str(entry.cget("style")) or "TEntry"
-    pad = [entry.tk.getint(value) for value in entry.tk.splitlist(style.lookup(name, "padding"))] or [0]
-    left, top, right = pad[0], pad[1 % len(pad)], pad[2] if len(pad) > 2 else pad[0]
-    # Measured in the face the cover draws (the value face, like the entry's own TkTextFont).
-    font = style.lookup("FieldValue.TLabel", "font") or style.lookup(name, "font") or "TkDefaultFont"
-    line = int(entry.tk.call("font", "metrics", font, "-linespace"))
-    def measure(text):
-        return int(entry.tk.call("font", "measure", font, text))
-    cover = ttk.Label(entry, style="FieldValue.TLabel", cursor="xterm")
-    focused = [False]
-
-    def elide(text, width):
-        low, high = 0, len(text)
-        while low < high:
-            middle = (low + high + 1) // 2
-            if measure(text[:middle] + "…") <= width:
-                low = middle
-            else:
-                high = middle - 1
-        return text[:low].rstrip() + "…"
-
-    def refresh(*_):
-        try:
-            width = entry.winfo_width() - left - right
-            text = variable.get()
-            if focused[0] or width <= 1 or measure(text) <= width:
-                cover.place_forget()
-                return
-            entry.xview_moveto(0)   # the entry shows the same start when it takes over
-            cover.configure(text=elide(text, width))
-            cover.place(x=left, y=top, width=width, height=line)
-        except tk.TclError:
-            pass  # being destroyed
-
-    def focus(value):
-        focused[0] = value
-        refresh()
-
-    def click(event):
-        entry.focus_set()
-        entry.icursor(entry.index(f"@{event.x + left}"))
-        return "break"
-    entry.bind("<FocusIn>", lambda _e: focus(True), add="+")
-    entry.bind("<FocusOut>", lambda _e: focus(False), add="+")
-    entry.bind("<Configure>", refresh, add="+")
-    cover.bind("<Button-1>", click)
-    token = variable.trace_add("write", refresh)
-    def untrace(event):
-        if event.widget is entry:
-            try:
-                variable.trace_remove("write", token)
-            except tk.TclError:
-                pass  # the interpreter is going away with the window
-    entry.bind("<Destroy>", untrace, add="+")
-    return cover
-
-
-def _hide_idle_scrollbar(table, tree):
-    """Show the table's own scrollbar only while its rows overflow (if it has one)."""
-    bar = next((child for child in table.winfo_children() if isinstance(child, ttk.Scrollbar)), None)
-    if bar is None:
-        return
-    shown = [True]
-    def scrolled(first, last):
-        bar.set(first, last)
-        needed = float(first) > 0 or float(last) < 1
-        if needed != shown[0]:
-            shown[0] = needed
-            if needed:
-                bar.grid()
-            else:
-                bar.grid_remove()
-    tree.configure(yscrollcommand=scrolled)

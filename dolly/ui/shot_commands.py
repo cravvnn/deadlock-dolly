@@ -40,8 +40,6 @@ def delete_camera(project, index, *, rebase: bool = True):
         key=lambda key: key.time)
     multicam = bool(candidate.camera_cuts) or len(candidate.cameras) > 1
     if rebase and index == 0 and candidate.keyframes and not multicam:
-        # Shift by whole ticks; any sub-tick remainder stays on the new first
-        # camera so no camera moves off its replay tick.
         ticks = round(candidate.keyframes[0].time * candidate.tick_rate)
         if ticks / candidate.tick_rate - candidate.keyframes[0].time > 1e-9:
             ticks -= 1
@@ -60,13 +58,11 @@ def delete_camera(project, index, *, rebase: bool = True):
 
 
 def _rebase_track(track, offset, boundary_value):
-    """Shift a track, retaining its evaluated value at the new shot start."""
     kept = []
     boundary = None
     for key in sorted(track.keys, key=lambda key: key.time):
         time = key.time - offset
         if time <= 0:
-            # Earlier keys collapse to the original evaluator's cut value.
             boundary = key
         else:
             kept.append(TrackKey(time, key.value))
@@ -75,16 +71,10 @@ def _rebase_track(track, offset, boundary_value):
     track.keys = kept
 
 
-# Stage + Anim: a capture within this many seconds of an existing camera
-# updates that camera in place instead of adding a twin beside it.
 ANIM_CAPTURE_TOLERANCE = 0.02
 
 
 def anim_capture_plan(keyframes, playhead, tolerance=ANIM_CAPTURE_TOLERANCE):
-    """Where a Stage + Anim capture at ``playhead`` lands: ``("replace",
-    index, time)`` for the nearest camera within ``tolerance`` (its time is
-    kept), else ``("append", None, playhead)`` (or ``"start"`` with no camera
-    yet); the key is then inserted sorted by time."""
     if (isinstance(playhead, bool) or not isinstance(playhead, (int, float))
             or not math.isfinite(playhead)):
         raise ValueError("The Anim playhead is unavailable. Move the playhead and capture again.")
@@ -106,16 +96,12 @@ def finish_capture(candidate, action, key, tick, selected=None):
             candidate.start_tick = int(tick)
         candidate.interpolation = NEW_SHOT_INTERPOLATION
     elif action == "replace":
-        # Recapturing the view changes its pose, not the user's saved movement
-        # intent. New cameras still start with automatic handles.
         key.tangents = copy.deepcopy(candidate.keyframes[selected].tangents)
         replaced = candidate.keyframes[selected]
         key.ease = replaced.ease
         key.ease_bezier = replaced.ease_bezier
         key.source_blend = replaced.source_blend
         if replaced.source == "attach" and key.source != "attach":
-            # A captured view is a free pose. The camera stays on its target
-            # with the same point and offsets; only the saved pose is new.
             key.source, key.attach = "attach", copy.deepcopy(replaced.attach)
         candidate.keyframes[selected] = key
     else:
@@ -155,7 +141,6 @@ def selection_index(selected):
 def move_history(redo, *, ready, sync, move, restore, empty):
     if not ready():
         return
-    # Synchronize valid option edits before moving; no-op edits preserve Redo.
     sync()
     state = move(redo)
     if state is None:

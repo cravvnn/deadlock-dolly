@@ -36,24 +36,20 @@ from .kit_fields import number_width
 from .scale import px, ui_scale
 
 SPEEDS = ("0.05", "0.1", "0.25", "0.5", "1", "2", "4")
-# The dropdown shows a speed as "1x" (Figma [design reference]); the app's speed variable keeps the bare number.
 SPEED_SUFFIX = "x"
 RATES = ("30", "60", "120")
 SMOOTHING = ("Off", "Light", "Balanced", "Strong")
 SMOOTHING_NOTE = "Light 80 ms / Balanced 160 ms / Strong 280 ms"
-# The flat field and dropdown styles: the kit's, without their corner stamps (the card draws the plate).
 FIELD_STYLES = {"Playback.TEntry": "Kit.TEntry", "Playback.TCombobox": "Kit.TCombobox"}
 ART_TAG = "card_art"
 
 
 def speed_label(value) -> str:
-    """``"1"`` -> ``"1x"``, what the speed dropdown shows (empty stays empty, a suffix is not doubled)."""
     text = str(value).strip()
     return text + SPEED_SUFFIX if text and not text.lower().endswith(SPEED_SUFFIX) else text
 
 
 def speed_value(text) -> str:
-    """``"1x"`` -> ``"1"``, what the app's speed variable holds (text without the suffix is kept)."""
     text = str(text).strip()
     return text[:-1].rstrip() if text.lower().endswith(SPEED_SUFFIX) else text
 
@@ -72,8 +68,8 @@ class PlaybackState:
 
 @dataclass(frozen=True)
 class PlaybackActions:
-    slide: Callable[..., object]           # slide(value): the slider moved by the user
-    set_dragging: Callable[..., object]    # set_dragging(flag): the slider is held (the poll leaves the time alone)
+    slide: Callable[..., object]
+    set_dragging: Callable[..., object]
     play: Callable[..., object]
     pause: Callable[..., object]
     stop: Callable[..., object]
@@ -84,12 +80,6 @@ class PlaybackActions:
 
 
 def install_styles(widget) -> None:
-    """``Playback.TEntry`` and ``Playback.TCombobox``: the kit field and dropdown without corner stamps.
-
-    The ttk widget fills the plate between its rounded ends (the card canvas draws those
-    over the art), so its text keeps the kit's 13 px inset from the plate's edge.
-    Idempotent per interpreter, theme and scale, like :func:`.kit_styles.install`.
-    """
     kit_styles.install(widget)
     root = widget._root()
     style = ttk.Style(root)
@@ -118,10 +108,7 @@ def install_styles(widget) -> None:
         style.map(name, **maps)
 
 
-# -- the art behind the content --------------------------------------------------------------------
-
 def show_art(canvas, image, x, y) -> None:
-    """Show ``image`` (the card's picture) at canvas (``x``, ``y``) under everything on ``canvas``; None hides it."""
     items = canvas.find_withtag(ART_TAG)
     if image is None and not items:
         return
@@ -139,7 +126,6 @@ def show_art(canvas, image, x, y) -> None:
 
 
 class _CardSlider(KitSlider):
-    """The kit slider over the card's art: its track ends blend into what lies under them (RGBA corners)."""
 
     def _paint_faces(self):
         t = ui_theme.TOKENS
@@ -156,7 +142,6 @@ class _CardSlider(KitSlider):
 
 
 class _Plated:
-    """A ttk field whose plate the card draws: a state change repaints the plate's ends."""
 
     plate = None
 
@@ -184,17 +169,11 @@ class _PlatedCombobox(_Plated, ttk.Combobox):
 
 
 class FieldPlate:
-    """A kit field or dropdown on the card: the rounded plate on the canvas, the flat ttk widget inside it.
-
-    The plate's two rounded ends (``field``, or ``field_disabled`` while the widget is
-    disabled; RGBA corners over the art) are canvas items; the widget is placed between
-    them over the whole height. A :class:`.kit_controls.RowLayout` cell (``custom``).
-    """
 
     def __init__(self, canvas, widget, *, width):
         self.canvas, self.widget = canvas, widget
         self.scale = s = ui_scale(canvas)
-        self.width = int(width)                 # px, the whole plate
+        self.width = int(width)
         self.radius = max(1, round(4 * s))
         self.box = None
         self._colour = None
@@ -256,7 +235,6 @@ class FieldPlate:
 
 
 def _check_faces(root, scale):
-    """The kit checkbox box ([design reference]), off and on, RGBA (it sits on the card's art); cached on the root."""
     faces = getattr(root, "_dolly_playback_checks", None)
     if faces is None:
         faces = root._dolly_playback_checks = {}
@@ -264,7 +242,7 @@ def _check_faces(root, scale):
         from ..gui_theme import rounded_image
         t = ui_theme.TOKENS
         size, radius = round(12 * scale), round(4 * scale)
-        tick = ((3 * scale, 6 * scale), (5 * scale, 8 * scale), (9 * scale, 4 * scale))   # M0 2 L2 4 L6 0 at (+3, +4)
+        tick = ((3 * scale, 6 * scale), (5 * scale, 8 * scale), (9 * scale, 4 * scale))
         off = rounded_image(root, t["field"], t["edge"], radius, size=size, line=scale)
         on = rounded_image(root, t["accent"], t["accent"], radius, size=size, line=scale)
         mark = art.stroke_rgba(root, size, size, (tick,), scale, t["text"])
@@ -274,12 +252,6 @@ def _check_faces(root, scale):
 
 
 class CardCheck(tk.Canvas):
-    """A kit checkbox drawn over the card's art (a small canvas: the box, 5 px, the label in ``text``).
-
-    Click or Space toggles ``variable`` and runs ``command``; it takes focus and draws no
-    focus state (N4). ``invoke()``, ``cget("text")`` and ``instate`` as on a ttk checkbutton.
-    ``resized`` is called when its width changes (the fonts were reconfigured).
-    """
 
     def __init__(self, parent, *, text, variable, command=None, resized=None):
         s = ui_scale(parent)
@@ -353,11 +325,6 @@ class CardCheck(tk.Canvas):
 
 
 class CardToggle(tk.Canvas):
-    """The "Playback options" row over the card's art: the kit chevron (RGBA) and the ``muted`` title.
-
-    Hover ramps it to ``text``; it takes focus (nothing drawn) and Return/space/a click flip
-    the disclosure.
-    """
 
     def __init__(self, parent, title, command):
         s = ui_scale(parent)
@@ -368,7 +335,6 @@ class CardToggle(tk.Canvas):
         self.row = _ChevronRow(self, title, scale=s, surface=None)
         self.row.place(0, px(s, 18) // 2)
         self.configure(width=self.row.width())
-        # The fonts may be reconfigured after the card was built: keep hugging the title.
         unlisten = fonts.on_change(self, lambda: self.configure(width=self.row.width())
                                    if self.winfo_exists() else None)
         self.bind("<Destroy>", lambda e: unlisten() if e.widget is self else None, add="+")
@@ -384,11 +350,6 @@ class CardToggle(tk.Canvas):
 
 
 class _Rows:
-    """Rows of the card that the poll shows and hides (``pack``-compatible for the app's code).
-
-    ``winfo_manager()`` is ``"pack"`` while shown (and, for the disclosure's body, while
-    the disclosure is open), ``""`` otherwise, like the packed frames it replaces.
-    """
 
     def __init__(self, card, children=(), *, disclosure=None):
         self.card = card
@@ -424,7 +385,6 @@ class _Rows:
 
 
 class CardDisclosure:
-    """"Playback options": ``toggle`` (a :class:`CardToggle`) shows ``body`` 15 px below it (``widgets.Disclosure`` API)."""
 
     def __init__(self, card, title):
         self.card = card
@@ -445,7 +405,7 @@ class CardDisclosure:
         if not value:
             focus = str(self.toggle.tk.call("focus"))
             if any(focus == str(widget) or focus.startswith(str(widget) + ".") for widget in self.card._option_widgets()):
-                self.toggle.focus_set()   # never leave the keyboard inside hidden rows
+                self.toggle.focus_set()
         self.card.layout()
 
 
@@ -454,29 +414,25 @@ class PlaybackCard:
         t = ui_theme.TOKENS
         install_styles(parent)
         s = self.scale = ui_scale(parent)
-        self._art = None                 # (image, x, y): the card picture and the body's place in the card
+        self._art = None
         self._job = None
         self._size = None
-        # A frame that paints nothing; its one child fills it (the host draws the plate and the title).
         frame = self.timeline_frame = tk.Frame(parent, background="", borderwidth=0, highlightthickness=0,
                                                takefocus=0)
         body = self.timeline_body = tk.Canvas(frame, background=t["panel"], highlightthickness=0, borderwidth=0,
                                               takefocus=0, width=1, height=1)
         body.pack(fill="both", expand=True)
-        frame.card_backdrop = self.card_backdrop      # the host card hands over its picture (kit_page)
+        frame.card_backdrop = self.card_backdrop
 
-        # Shot time: the kit slider fills the row, then the time field and its unit.
         self.slider = _CardSlider(body, from_=0, to=10, variable=state.shot_time, command=commands.slide)
         # The app's dragging flag: the status poll must not move the playhead under the pointer.
         self.slider.bind("<ButtonPress-1>", lambda _event: commands.set_dragging(True), add="+")
         self.slider.bind("<ButtonRelease-1>", lambda _event: commands.set_dragging(False), add="+")
         self.time_entry = _PlatedEntry(body, textvariable=state.time_text, width=1, style="Playback.TEntry")
-        # The kit field (min 34 px, as drawn) wide enough for a time like "123.456".
         self.time_field = FieldPlate(body, self.time_entry, width=number_width(self.time_entry, "000.000", 34))
         self.unit = KitLabel(body, "s")
         self.unit.on_change = self.layout
 
-        # Controls: three canvas buttons (one focus group), the speed on the right.
         row = self.controls_row = RowLayout(body, scale=s, height=30, surface=t["panel"], plate="rgba",
                                             changed=self.layout)
         self.play_button = row.button("Play shot", commands.play)
@@ -487,8 +443,6 @@ class PlaybackCard:
         row.push()
         row.label("Playback speed")
         row.gap(10)
-        # Editable: a typed speed applies on Return (the app parses a number). It reads "1x" (Figma
-        # [design reference]) through ``speed_text``; ``state.speed`` keeps the bare number both ways.
         self._speed_var = state.speed
         self.speed_text = tk.StringVar(body, value=speed_label(state.speed.get()))
         self._speed_traces = (state.speed.trace_add("write", self._speed_from_app),
@@ -496,12 +450,10 @@ class PlaybackCard:
         self.speed_combo = _PlatedCombobox(body, textvariable=self.speed_text,
                                            values=tuple(speed_label(value) for value in SPEEDS), width=1,
                                            style="Playback.TCombobox")
-        # Hugs its value like Figma's dropdown (55 px for "1x").
         self.speed_field = row.custom(FieldPlate(body, self.speed_combo, width=self._speed_width()))
         self.speed_combo.bind("<<ComboboxSelected>>", lambda _event: commands.apply_playback_speed())
         self.speed_combo.bind("<Return>", lambda _event: commands.apply_playback_speed())
 
-        # Playback options: 15 px below the controls, its rows 15 below it and 10 apart.
         disclosure = self.playback_disclosure = CardDisclosure(self, "Playback options")
         self.checks = []
         for title, variable, command in (("Hide HUD", state.hide_hud, None),
@@ -521,7 +473,6 @@ class PlaybackCard:
                                           style="Playback.TCombobox")
         self.rate_field = row.custom(FieldPlate(body, self.rate_combo, width=_dropdown_width(body, "120", 55)))
         self.options_strip = _Rows(self, [self.preview_frame_button, self.seek_button, self.rate_combo])
-        # Console driver only: the app's poll packs and unpacks this row.
         row = self.smoothing_layout = RowLayout(body, scale=s, height=30, surface=t["panel"], plate="rgba",
                                                 changed=self.layout)
         row.label("Console smoothing")
@@ -540,7 +491,6 @@ class PlaybackCard:
                   add="+")
         self.layout_now()
 
-    # -- the speed dropdown ("1x" over the bare number) ------------------------------------------
     def _speed_from_app(self, *_args) -> None:
         value = self._speed_var.get()
         if speed_value(self.speed_text.get()) != str(value).strip():
@@ -568,19 +518,13 @@ class PlaybackCard:
                 pass
 
     def buttons(self):
-        """The five canvas buttons in reading order (tests, QA)."""
         return [self.play_button, self.pause_button, self.stop_button, self.preview_frame_button, self.seek_button]
 
     def _option_widgets(self):
         return [*self.checks, self.rate_combo, self.smoothing_combo,
                 *(group.proxy for group in (*self.options_row.groups, *self.smoothing_layout.groups))]
 
-    # -- the host's picture ---------------------------------------------------------------------
     def card_backdrop(self, image, x=0, y=0) -> None:
-        """The card's background picture and where this body sits in the card (px); None: plain ``panel``.
-
-        Called by the host card whenever the card's size or the body's place in it changes.
-        """
         art_ = (image, int(x), int(y)) if image is not None else None
         if art_ == self._art:
             return
@@ -599,9 +543,7 @@ class PlaybackCard:
             if placed:
                 show_art(canvas, image, -ox - int(placed["x"]), -oy - int(placed["y"]))
 
-    # -- layout ---------------------------------------------------------------------------------
     def layout(self, *_args) -> None:
-        """Lay the rows out at idle (coalesced)."""
         if self._job is None:
             try:
                 self._job = self.timeline_body.after_idle(self.layout_now)
@@ -638,9 +580,8 @@ class PlaybackCard:
         body, s = self.timeline_body, self.scale
         width = body.winfo_width()
         if width <= 1:
-            width = px(s, 888)               # not laid out yet: the design card's content width
+            width = px(s, 888)
         row_h, gap = px(s, 30), px(s, 10)
-        # Shot time: slider · 10 · field · 5 · "s" (the unit ends the row).
         unit_w = self.unit.natural_width()
         field_x = width - unit_w - px(s, 5) - self.time_field.width
         slider_h = px(s, 12)
@@ -681,11 +622,9 @@ class PlaybackCard:
 
 
 def _dropdown_width(widget, widest, design_px) -> int:
-    """A kit dropdown's width in px: ``design_px``, or wider so ``widest`` fits beside the chevron."""
     s = ui_scale(widget)
-    font = (ui_theme.FONT_VALUE, ui_theme.FONT_SIZES["body"])   # the value face ("1x": Inter Medium in Figma)
+    font = (ui_theme.FONT_VALUE, ui_theme.FONT_SIZES["body"])
     measured = int(widget.tk.call("font", "measure", font, widest))
-    # 13 px in, 8 px to the 8 px chevron, 13 px out (Dropdown [design reference]).
     return px(s, max(design_px, math.ceil((measured + px(s, 42)) / s)))
 
 

@@ -43,7 +43,7 @@ from .scale import px
 TITLE = "Look"
 SUBTITLE = "Animate camera variables over the shot, set fixed values and add particles."
 LOOK_COLUMNS = ColumnSpec(main=613, side=297, gap=20, main_min=520, side_min=297)
-BENTO_GAP = 20              # the bento's gutters, between columns and between rows
+BENTO_GAP = 20
 RANGE_INFO = "Range DOF: near blurry · near crisp · far crisp · far blurry. Enter four numbers separated by spaces."
 FIXED_INFO = ("Fixed values… opens a separate dialog on Look. These values are applied for the shot; "
               "a track with the same name overrides the fixed value while the shot runs.")
@@ -52,13 +52,9 @@ DEBUG_VIEW_INFO = ("Live rendering overlay for inspecting the replay; stays acti
                    "them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.")
 CURVES = ("step", "linear", "smooth")
 HEIGHT_UNIT = "units (100–1500)"
-# The DOF captions change with the value; their column fits the widest one, so the
-# sliders never move (look.md F7).
 CAPTION_WIDTH = 135
 SENSOR_WIDEST = "Sensor size · 3.00"
 FOCUS_WIDEST = "Focus distance · 10000 in"
-# Both tables show two rows and scroll inside (PLAN-5 Q12): the kit table's 26 px
-# heading and 36 px rows (Library.Treeview), so the card never waits for the table.
 TABLE_ROWS = 2
 TABLE_HEADING = 26
 TABLE_ROW = 36
@@ -111,14 +107,12 @@ class LookPage:
         s = page.scale
         page.CARD_GAP = BENTO_GAP
         main, side = page.columns()
-        # Citadel DOF lives here now; the app's helpers read and write these (today's defaults).
         self.citadel_enabled = tk.BooleanVar(page, False)
         self.citadel_sensor = tk.DoubleVar(page, 1.0)
         self.citadel_sensor_text = tk.StringVar(page, "Sensor size · 1.00")
         self.citadel_focus_internal = tk.DoubleVar(page, 0.0)
         self.citadel_focus_text = tk.StringVar(page, "Focus distance · 200 in")
 
-        # The table's last row keeps 10 px under its text, so the card closes 10 px below it.
         tracks = self.tracks_card = main.add_card("Animated Tracks", bottom=10)
         row = tracks.row()
         self.range_dof_button = row.button("+ Range DOF", commands.range_dof_preset)
@@ -132,7 +126,6 @@ class LookPage:
         self.track_tree.bind("<<TreeviewSelect>>", commands.select_track)
 
         editor = self.editor_card = main.add_card("Track Editor")
-        # The two buttons share the title line, so the card is as tall as the two beside it.
         row = editor.trailing
         self.create_track_button = row.button("Create track", commands.create_track)
         row.gap(10)
@@ -158,7 +151,6 @@ class LookPage:
                                                                           ("Shot seconds", "Value"), (120, 451))
         self.value_tree.bind("<<TreeviewSelect>>", commands.select_value)
         self.value_tree.bind("<Delete>", lambda _event: commands.delete_value())
-        # 15 below the table's last text: its row keeps 10 px under it.
         row = editor.row(top=5)
         row.label("Time")
         row.gap(10)
@@ -185,7 +177,6 @@ class LookPage:
             ttk.Combobox(row.host, textvariable=state.particles_preset, values=tuple(state.particle_labels),
                          state="readonly", style="Kit.TCombobox"), width="fill")
         self.particles_combo.bind("<<ComboboxSelected>>", lambda _event: commands.particles_changed(), add="+")
-        # Numeric fields fit their widest valid value (look.md F6); a typed value applies on Return or leaving.
         numbers = []
         for label, variable, widest, design, unit in (
                 ("Intensity", state.particles_intensity, "0.25", 32, state.intensity_unit),
@@ -242,8 +233,6 @@ class LookPage:
         page.bento([((tracks,), (particles,)), ((editor,), (dof, fixed, debug))],
                    grow={tracks: self.track_block, editor: self.value_block})
 
-        # Shot Playback (the app's timeline_frame) is pinned here while Look shows, with its
-        # background art; made last so it is last in Tab order too.
         self.playback_host = page.host_card("Shot Playback", where="dock", art=art.playback_art)
         page.watch_focus()
 
@@ -264,13 +253,12 @@ class LookPage:
         for column in columns:
             widget.column(column, anchor="w", stretch=column == columns[-1])
             widget.heading(column, anchor="w")
-        # The table sits on a card canvas, where the theme's restyler finds no card frame.
         bar = next((child for child in table.winfo_children() if isinstance(child, ttk.Scrollbar)), None)
         if bar is not None:
             try:
                 ttk.Style(bar).layout("Card.Vertical.TScrollbar")
                 bar.configure(style="Card.Vertical.TScrollbar")
             except tk.TclError:
-                pass   # a standalone page without the shell theme
+                pass
         kit_fields.hide_idle_scrollbar(table, widget)
         return table, widget, block

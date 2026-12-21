@@ -41,8 +41,6 @@ CORNERS = ("nw", "ne", "sw", "se")
 TONES = ("muted", "dim", "text")
 _SERIAL = itertools.count()
 
-# Kit Button [design reference] per kind: (rest, hover, pressed) of the ramped colour, and the label colour
-# of a plate kind (a quiet button ramps its label instead).
 FACES = {
     "secondary": (("button", "button_hover", "button_active"), "text"),
     "primary": (("accent", "accent_hover", "accent_active"), "accent_ink"),
@@ -51,7 +49,6 @@ FACES = {
 
 
 def page_of(widget):
-    """The :class:`~dolly.ui.kit_page.KitPage` that shows ``widget`` (through adopted frames), or None."""
     while widget is not None:
         if getattr(widget, "_is_kit_page", False):
             return widget
@@ -63,7 +60,6 @@ def page_of(widget):
 
 
 def surface_of(widget) -> str:
-    """The colour ``widget`` paints (a tk background, or its ttk style's), ``panel`` if unknown."""
     try:
         if isinstance(widget, ttk.Widget):
             name = str(widget.cget("style")) or widget.winfo_class()
@@ -92,7 +88,6 @@ def _unregister(canvas, control) -> None:
 
 
 def buttons(widget) -> list:
-    """Every :class:`CanvasButton` and :class:`KitButton` at or below ``widget``, in creation order."""
     found, pending = [], [widget]
     while pending:
         current = pending.pop()
@@ -109,8 +104,6 @@ def buttons(widget) -> list:
 
 
 class _Looks:
-    """What was last sent to Tk per canvas item: Tk repaints an item for every coords or
-    itemconfigure, even one that changes nothing."""
 
     __slots__ = ("canvas", "sent")
 
@@ -134,8 +127,6 @@ class _Looks:
         if changed:
             self.canvas.itemconfigure(item, **changed)
 
-
-# -- text ------------------------------------------------------------------------------------
 
 class KitLabel:
     """A text item on a canvas with a Label-like ``configure``/``cget``.
@@ -169,7 +160,6 @@ class KitLabel:
         self._unfont = fonts.on_change(canvas, self._font_changed)
         self._render()
 
-    # sizes
     def measure(self, text) -> int:
         width = self._widths.get(text)
         if width is None:
@@ -182,11 +172,9 @@ class KitLabel:
         return int(self._font.metrics("linespace"))
 
     def natural_width(self) -> int:
-        """The one-line width of the whole text (what a hugging cell gives it)."""
         return max((self.measure(line) for line in self._text.split("\n")), default=0)
 
     def size(self) -> tuple[int, int]:
-        """The rendered text's (width, height) in px."""
         return max((self.measure(line) for line in self._lines), default=0), len(self._lines) * self.linespace()
 
     def last_line_width(self) -> int:
@@ -204,7 +192,6 @@ class KitLabel:
             self._clip = width
             self._render()
 
-    # drawing
     def place(self, x, y, *, anchor="nw") -> None:
         self.looks.coords(self.item, x, y)
         self.looks.config(self.item, anchor=anchor, state="normal")
@@ -275,7 +262,6 @@ class KitLabel:
         except tk.TclError:
             pass
 
-    # Label-like API
     def configure(self, cnf=None, **options):
         if cnf:
             options.update(cnf)
@@ -333,17 +319,7 @@ class KitLabel:
             pass
 
 
-# -- buttons ---------------------------------------------------------------------------------
-
 class CanvasButton(CanvasControl):
-    """A kit button drawn on a canvas (Button [design reference]; N21): ``secondary``, ``primary`` or ``quiet``.
-
-    30 design px tall; it hugs its label (+ 13 px each side; quiet: the label alone) or
-    takes ``width`` design px with the label centred. ``plate``: ``"opaque"`` (corners
-    precomposed over the canvas's surface, for card canvases and strips), ``"rgba"``
-    (transparent outside) or ``"binary"`` (binary alpha; over the backdrop, PR5). The
-    owner positions it with :meth:`place`; until then it is hidden.
-    """
 
     def __init__(self, canvas, *, text, command=None, kind="secondary", scale=None, plate="opaque", width=None,
                  state="normal", surface=None, height=30, font_role="body"):
@@ -355,8 +331,8 @@ class CanvasButton(CanvasControl):
         super().__init__(canvas, command=command, scale=scale)
         self.master = canvas
         self.kind, self.plate = kind, plate
-        self.group = None             # the FocusGroup that reaches it from the keyboard
-        self.on_resize = None         # the owner lays out again when the hug width changes
+        self.group = None
+        self.on_resize = None
         self._serial = next(_SERIAL)
         self._text = str(text)
         self._width = None if width is None else int(width)
@@ -367,7 +343,7 @@ class CanvasButton(CanvasControl):
         self._height = px(scale, height)
         self._pad_x = px(scale, 10 if height < 28 else 13)
         self._dip_px = max(1, px(scale, 1))
-        self._box = None              # (x0, y0, x1, y1) as placed
+        self._box = None
         self._dipped = False
         self._hooks = {"<ButtonPress-1>": [], "<ButtonRelease-1>": []}
         self._leave_job = None
@@ -379,7 +355,6 @@ class CanvasButton(CanvasControl):
         self._label_colour = t[label] if label else None
         tags = (self.tag,)
         if kind == "quiet":
-            # The pointer's hit area: the button's box in the surface colour (nothing shows).
             self._fills = (canvas.create_rectangle(0, 0, 0, 0, fill=self._surface, width=0, state="hidden",
                                                    tags=tags),)
             self._corners = ()
@@ -396,16 +371,13 @@ class CanvasButton(CanvasControl):
         self._connect()
         self._draw()
 
-    # -- faces ------------------------------------------------------------------------------
     def _faces(self, colour):
-        """The four corners in ``colour`` (cached; the ramp pre-warms its steps)."""
         surface = self._surface if self.plate == "opaque" else None
         root = self.canvas.winfo_toplevel()
         return tuple(art.corner_face(root, self._radius, colour, which, surface=surface,
                                      binary=self.plate == "binary") for which in CORNERS)
 
     def _paint(self, colour):
-        """The ramp's colour: the plate (fills and pre-warmed corner faces), or a quiet label."""
         if self._destroyed:
             return
         if self.kind == "quiet":
@@ -427,7 +399,6 @@ class CanvasButton(CanvasControl):
             self.looks.config(item, state=state)
         t = ui_theme.TOKENS
         if not self.enabled():
-            # Disabled: no motion, the kit's Disabled face at once (fill field, label dim).
             if self.ramp.active:
                 self.ramp.animator.stop(self.ramp)
             self.ramp.value = 0.0
@@ -445,11 +416,9 @@ class CanvasButton(CanvasControl):
         if not self.ramp.active:
             self._paint(self.ramp.colour_at(self.ramp.value))
 
-    # -- layout -----------------------------------------------------------------------------
     def winfo_reqwidth(self) -> int:
         if self._width is not None:
             return px(self.scale, self._width)
-        # Its label's width as Figma's hug frame counts it (Inter's own widths, not GDI's hinted ones).
         label = fonts.hug_width(self.canvas, self._font_role, self._text)
         return label if self.kind == "quiet" else label + 2 * self._pad_x
 
@@ -459,7 +428,6 @@ class CanvasButton(CanvasControl):
         return self._height
 
     def place(self, x, y, width=None) -> None:
-        """Lay the button out with its top-left corner at canvas (``x``, ``y``)."""
         width = self.winfo_reqwidth() if width is None else int(width)
         box = (int(x), int(y), int(x) + width, int(y) + self._height)
         if box != self._box:
@@ -490,9 +458,7 @@ class CanvasButton(CanvasControl):
     def hide(self) -> None:
         self.set_visible(False)
 
-    # -- pointer ----------------------------------------------------------------------------
     def _drop(self):
-        """Forget hover and press (hidden or disabled under the pointer)."""
         self._cancel_leave()
         if self._hover:
             self._set_cursor(False)
@@ -524,7 +490,6 @@ class CanvasButton(CanvasControl):
         self.ramp.enter()
 
     def _on_leave(self, _event=None):
-        # Moving between the button's own items leaves one and enters the next: settle at idle.
         if self._leave_job is None and self._hover:
             try:
                 self._leave_job = self.canvas.after_idle(self._settle)
@@ -583,9 +548,8 @@ class CanvasButton(CanvasControl):
         return x0 <= x < x1 and y0 <= y < y1 + self._dip_px
 
     def set_focus(self, focused: bool) -> None:
-        self._focused = bool(focused)   # nothing is drawn on focus (N4)
+        self._focused = bool(focused)
 
-    # -- the ttk.Button surface (N21) -------------------------------------------------------
     def bind(self, sequence, func=None, add=None):
         if sequence not in self._hooks:
             raise tk.TclError(f"a canvas button only takes {', '.join(self._hooks)} bindings")
@@ -629,7 +593,6 @@ class CanvasButton(CanvasControl):
         return ["command", "state", "text", "width"]
 
     def state(self, spec=None):
-        """ttk-style: the current flags, or set ``disabled``/``!disabled`` and return the previous ones."""
         current = ("disabled",) if self._state == "disabled" else ()
         if spec is None:
             return current
@@ -672,7 +635,6 @@ class CanvasButton(CanvasControl):
 
     focus = focus_set
 
-    # geometry from the box and the canvas (a withdrawn window answers too)
     def winfo_ismapped(self) -> bool:
         try:
             return bool(self._shown and self._box is not None and not self._destroyed
@@ -713,7 +675,6 @@ class CanvasButton(CanvasControl):
         return "KitCanvasButton"
 
     def box(self):
-        """(x0, y0, x1, y1) on its canvas as laid out, or None before."""
         return self._box
 
     def destroy(self) -> None:
@@ -727,15 +688,6 @@ class CanvasButton(CanvasControl):
 
 
 class KitButton(tk.Canvas):
-    """A :class:`CanvasButton` as a widget of its own (one canvas) for places without a card canvas.
-
-    Replay's Browse/Refresh and the curve lane's Rotation Reset (``kind="quiet"``).
-    It is ``px(30)`` tall and as wide as the button (``width`` design px or its hug
-    width); grid/pack/place and ``winfo_*`` are native. It takes focus (nothing drawn)
-    and Space/Return invoke it. ``configure``/``cget`` of ``text``, ``state``,
-    ``command`` and ``width`` (design px, 0 = hug) go to the button, everything else to
-    the canvas.
-    """
 
     _BUTTON_OPTIONS = ("text", "state", "command", "width")
 
@@ -806,8 +758,6 @@ class KitButton(tk.Canvas):
     def instate(self, spec, callback=None, *args, **kw):
         return self.button.instate(spec, callback, *args, **kw)
 
-
-# -- info icons and bubbles ------------------------------------------------------------------
 
 class CanvasInfoIcon(CanvasControl):
     """The kit Info icon ([design reference]) drawn on a canvas: ``dim``, ``accent`` under the pointer.
@@ -981,20 +931,9 @@ class CanvasInfoIcon(CanvasControl):
         super().destroy()
 
 
-# -- keyboard --------------------------------------------------------------------------------
-
 class FocusGroup(CanvasFocus):
-    """Keyboard access to a run of canvas controls: a 1 x 1 frame *placed* on their canvas.
-
-    The same Tab/Shift-Tab/Return/space logic as :class:`.canvas_controls.CanvasFocus`,
-    but the stand-in is placed (never a canvas window item, PERF-NOTES R11) and nothing
-    is drawn for focus (N4). ``parent`` hosts the stand-in when it is not the controls'
-    canvas (band controls: the page's sheet, in a gap outside its region). Escape closes
-    an open info bubble.
-    """
 
     def __init__(self, page, controls=(), *, canvas, parent=None):
-        # Not CanvasFocus.__init__: that one makes the stand-in a canvas window item.
         self.page = page
         self.canvas = canvas
         self.controls = []
@@ -1040,13 +979,12 @@ class FocusGroup(CanvasFocus):
         return next((control for control in self.controls if control.focusable()), None)
 
     def focus(self, control) -> None:
-        """Give the keyboard to ``control`` (one of this group's)."""
         if control not in self.controls:
             return
         self._wanted = control
         self.index = self.controls.index(control)
         self._show(self.index)
-        self.proxy.focus_set()   # its <FocusIn> keeps this control (Tab order would pick the first)
+        self.proxy.focus_set()
 
     def _focus_in(self, _event=None):
         wanted, self._wanted = self._wanted, None
@@ -1062,8 +1000,6 @@ class FocusGroup(CanvasFocus):
             control._hide_bubble()
         return "break"
 
-
-# -- rows --------------------------------------------------------------------------------------
 
 class _Cell:
     __slots__ = ("kind", "obj", "width", "height", "info", "wrap", "placed", "seen")
@@ -1104,13 +1040,12 @@ class RowLayout:
         self.groups: list[FocusGroup] = []
         self._run = None
         self.row_height = px(scale, height)
-        self.extent = None   # (x0, y0, x1, y1) of the last layout
+        self.extent = None
 
     def _notify(self, *_args):
         if self.changed is not None:
             self.changed()
 
-    # building
     def label(self, text="", *, textvariable=None, width=None, tone="muted", info=None, wrap=False):
         label = self.label_factory(self.canvas, text, textvariable=textvariable, tone=tone)
         label.on_change = self._notify
@@ -1160,7 +1095,6 @@ class RowLayout:
         self._notify()
 
     def custom(self, obj):
-        """A cell that lays itself out: ``winfo_reqwidth()``, ``winfo_reqheight()``, ``place(x, y, w)``, ``hide()``."""
         self.cells.append(_Cell("custom", obj))
         self._run = None
         self._notify()
@@ -1197,7 +1131,6 @@ class RowLayout:
     def widgets(self):
         return [cell.obj for cell in self.cells if cell.kind == "widget"]
 
-    # layout
     def _label_width(self, cell):
         label = cell.obj
         info = (px(self.scale, 5) + cell.info.winfo_reqwidth()) if cell.info is not None else 0
@@ -1206,7 +1139,6 @@ class RowLayout:
         return label.natural_width() + info
 
     def layout(self, x0, y, width, *, proxy=None) -> int:
-        """Place every cell from canvas (``x0``, ``y``) across ``width`` px; returns the row's height."""
         s, cells = self.scale, self.cells
         widths, fills, pushes = [0] * len(cells), [], []
         for index, cell in enumerate(cells):
@@ -1234,7 +1166,7 @@ class RowLayout:
             part = rest // len(shared)
             widths[index] = part + (rest - part * len(shared) if order == len(shared) - 1 else 0)
         height = self.row_height
-        for index, cell in enumerate(cells):   # wrapped labels may make the row taller
+        for index, cell in enumerate(cells):
             if cell.kind == "label" and cell.wrap:
                 info = (px(s, 5) + cell.info.winfo_reqwidth()) if cell.info is not None else 0
                 cell.obj.set_wrap(max(1, widths[index] - info if cell.info is not None else widths[index]))
@@ -1384,18 +1316,7 @@ class KitStrip(tk.Canvas):
             tk.Canvas.configure(self, height=height)
 
 
-# -- the search field ----------------------------------------------------------------------------
-
 class SearchField:
-    """The kit search field (Controls' toolbar): its middle on the page's sheet, its ends in the strips.
-
-    The middle (from the sheet's left edge to its width less two card radii, 30 px)
-    is a small canvas in ``field`` holding a ``Kit.Flat.TEntry``; the magnifier
-    (opaque over ``field``) and the placeholder sit over the entry, as on Replay. The
-    rounded ends (radius 4, ``field``) are drawn into the page's plate strips. The
-    placeholder shows while the variable is empty and the entry lacks focus; it never
-    writes the variable. Without window regions the middle is a canvas window of its own.
-    """
 
     RADIUS = 4
 
@@ -1404,7 +1325,7 @@ class SearchField:
         self.scale = s = page.scale if scale is None else scale
         self.width = width
         self.visible = True
-        self.rect = None              # page-canvas px of the whole field, ends included
+        self.rect = None
         t = ui_theme.TOKENS
         sheet = page.sheet
         parent = sheet if sheet is not None else page.canvas
@@ -1428,7 +1349,6 @@ class SearchField:
         self._placed = None
 
     def winfo_reqwidth(self) -> int:
-        """``width`` design px, or the page's main column (comment #3: as wide as the column below)."""
         if self.width is not None:
             return px(self.scale, self.width)
         return self.page.main_width or px(self.scale, 613)
@@ -1437,7 +1357,6 @@ class SearchField:
         return px(self.scale, 30)
 
     def place(self, x, y, width) -> None:
-        """Lay the field out at page (``x``, ``y``), ``width`` px wide (its rounded ends included)."""
         s, page = self.scale, self.page
         r = px(s, page.CARD_RADIUS)
         self.rect = (x, y, x + width, y + px(s, 30))
@@ -1446,7 +1365,7 @@ class SearchField:
             return
         self._placed = place
         if self.window is None:
-            self.canvas.place(x=x, y=y, width=place[2], height=px(s, 30))   # on the sheet, which starts r in
+            self.canvas.place(x=x, y=y, width=place[2], height=px(s, 30))
         else:
             page.canvas.coords(self.window, x + r, y)
             page.canvas.itemconfigure(self.window, width=place[2], height=px(s, 30), state="normal")
@@ -1461,30 +1380,16 @@ class SearchField:
                 self.page.canvas.itemconfigure(self.window, state="hidden")
 
     def middle(self):
-        """The sheet rect of the middle (sheet px), or None while hidden."""
         if self.rect is None or self._placed is None:
             return None
         x, y, w = self._placed
         return (x, y, x + w, y + px(self.scale, 30))
 
 
-# -- slider --------------------------------------------------------------------------------------
-
 _SLIDER_CLASS = "DollyKitSlider"
 
 
 class KitSlider(tk.Canvas):
-    """The kit Slider ([design reference]): a 4 px track (radius 2), an ``accent`` fill and a 12 px white thumb.
-
-    Any width, 12 design px tall; the thumb centre sits at ``x0 + 6 + f·(w − 12)``.
-    Items are made once and moved (the thumb never animates). Click jumps, drag
-    follows; Left/Down −1 %, Right/Up +1 % (Shift ±0.1 %), Prior/Next ±10 %, Home/End.
-    ``command(str(value))`` runs on every user change (like ``ttk.Scale``), never on
-    :meth:`set` or a variable write. ``format="compact"`` writes ``f"{v:.2f}"`` without
-    trailing zeros. Its own bindings live on the class tag ``DollyKitSlider``, so a
-    caller's ``bind("<ButtonPress-1>"/"<ButtonRelease-1>", …)`` never replaces them. It
-    has no wheel binding: the page scrolls over it.
-    """
 
     def __init__(self, parent, *, from_=0.0, to=1.0, variable=None, command=None, format=None, takefocus=1,
                  **options):
@@ -1522,7 +1427,6 @@ class KitSlider(tk.Canvas):
         self._paint_faces()
         self._redraw()
 
-    # value
     def fraction(self) -> float:
         span = self._to - self._from
         return 0.0 if span == 0 else max(0.0, min(1.0, (self._value - self._from) / span))
@@ -1531,7 +1435,6 @@ class KitSlider(tk.Canvas):
         return self._value
 
     def set(self, value) -> None:
-        """Set the value from code: the thumb moves and the variable follows; no command."""
         self._change(value, user=False)
 
     def _clamped(self, value):
@@ -1578,7 +1481,6 @@ class KitSlider(tk.Canvas):
         self._value = self._clamped(value)
         self._redraw()
 
-    # drawing
     def _paint_faces(self):
         t = ui_theme.TOKENS
         track, fill, thumb = ((t["edge_disabled"], t["accent_disabled"], t["text_disabled"]) if self._disabled
@@ -1611,7 +1513,6 @@ class KitSlider(tk.Canvas):
         looks.coords(self._fill[2], 0, y1 - r)
         looks.coords(self._thumb, x, d // 2)
 
-    # input (class bindings)
     def _value_at(self, x) -> float:
         width = self.winfo_width()
         d = self._thumb_d
@@ -1648,7 +1549,6 @@ class KitSlider(tk.Canvas):
         self._change(value, user=True)
         return "break"
 
-    # ttk.Scale-like options and state
     def configure(self, cnf=None, **options):
         if isinstance(cnf, str):
             return self.cget(cnf)
@@ -1727,7 +1627,6 @@ class KitSlider(tk.Canvas):
 
 
 def _slider_bindings(widget):
-    """The KitSlider class bindings, once per interpreter."""
     root = widget._root()
     if getattr(root, "_dolly_kit_slider_bound", False):
         return
@@ -1747,10 +1646,7 @@ def _slider_bindings(widget):
         root.bind_class(_SLIDER_CLASS, f"<Shift-KeyPress-{key}>", handler("_key"))
 
 
-# -- disclosure ------------------------------------------------------------------------------------
-
 class _ChevronRow:
-    """A disclosure row drawn on a canvas: the kit chevron and a ``muted`` label, ``text`` under the pointer."""
 
     def __init__(self, canvas, title, *, scale, surface):
         self.canvas, self.scale, self.surface = canvas, scale, surface
@@ -1792,13 +1688,6 @@ class _ChevronRow:
 
 
 class CardDisclosure(tk.Frame):
-    """An in-card disclosure for frame-hosted content (Playback options); API of ``widgets.Disclosure``.
-
-    ``toggle`` is a canvas (h 18): the kit chevron (opaque over ``panel``) and the
-    title, ``muted``, ``text`` under the pointer through a ramp. It takes focus (nothing
-    drawn); Return/space and a click flip it. ``body`` (a ``tk.Frame`` in ``panel``) is
-    packed 15 px below the row while open.
-    """
 
     def __init__(self, parent, title):
         t = ui_theme.TOKENS
@@ -1835,8 +1724,6 @@ class CardDisclosure(tk.Frame):
             self.body.pack_forget()
 
 
-# -- boil ------------------------------------------------------------------------------------------
-
 class _BoilMember:
     __slots__ = ("widget", "advance")
 
@@ -1863,7 +1750,6 @@ def boil_while(widget, advance):
 
 
 def finish_motion(*controls) -> None:
-    """End the colour ramps of ``controls`` now (a page that hides; tests)."""
     for control in controls:
         ramp = getattr(control, "ramp", None)
         if ramp is not None and ramp.active:

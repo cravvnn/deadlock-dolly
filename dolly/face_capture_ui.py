@@ -44,7 +44,6 @@ _METER_CHANNELS: tuple[tuple[str, str, str, int, int], ...] = (
 
 
 class StatusPill(tk.Canvas):
-    """Compact Kara status pill with an antialiased rounded plate and coloured dot."""
 
     TONES: dict[str, tuple[str, str]] = {
         "idle": ("status_ready", "muted"),
@@ -107,7 +106,6 @@ class StatusPill(tk.Canvas):
 
 
 class FaceActivityMeters(tk.Canvas):
-    """Two-column Kara channel meter canvas with rounded tracks and bipolar centre ticks."""
 
     ROW = 22
 
@@ -213,7 +211,6 @@ class FaceActivityMeters(tk.Canvas):
 
 
 class AudioWaveformPreview(tk.Canvas):
-    """Kara waveform strip: a rounded ``field`` plate, a ``track`` centreline and ``accent`` peak bars."""
 
     HEIGHT = 42
 
@@ -313,7 +310,6 @@ class AudioWaveformPreview(tk.Canvas):
 
 
 class FaceCaptureWindow:
-    """Non-modal Kara tool window for iPhone Live Link / Webcam capture and audio lip-sync."""
 
     def __init__(self, app):
         self.app = app
@@ -329,12 +325,11 @@ class FaceCaptureWindow:
         self._last_applied_packet = -1
         self._last_diag_update = 0.0
         self._poll_job: str | None = None
-        self._hero_choices: list[tuple[int, int, str]] = []  # (index, uid, label)
+        self._hero_choices: list[tuple[int, int, str]] = []
         self._readouts: list[tk.StringVar] = []
         self._installing_addon = False
         self._source_mode = "iphone"
         self._lan_ips = fc.local_lan_ipv4_addresses()
-        # Audio File source.
         self._audio_path: Path | None = None
         self._audio_pcm: tuple[list[float], int] | None = None
         self._audio_result: al.AudioLipSyncResult | None = None
@@ -367,7 +362,6 @@ class FaceCaptureWindow:
         primary_ip = self._lan_ips[0]
         extra = f" (+{len(self._lan_ips) - 1})" if len(self._lan_ips) > 1 else ""
 
-        # Keep every Tk variable anchored on self.
         self._port_var = tk.StringVar(self.win, str(fc.DEFAULT_OSC_PORT))
         self._ip_var = tk.StringVar(self.win, primary_ip + extra)
         self._diag_var = tk.StringVar(
@@ -419,7 +413,6 @@ class FaceCaptureWindow:
         s = self._scale
         panel = T["panel"]
 
-        # Footer first so it can never be clipped when scrolling kicks in.
         self._actions = ttk.Frame(self.win, padding=dp((24, 0, 24, 20)))
         self._actions.pack(side="bottom", fill="x")
         self._rec_btn = ttk.Button(
@@ -456,7 +449,6 @@ class FaceCaptureWindow:
         page.pack(fill="both", expand=True)
         page.pack_propagate(False)
 
-        # Card 1 — Target and Source
         info_c1 = "Pick the hero to drive, then where the face data comes from."
         if len(self._lan_ips) > 1:
             info_c1 += "\n\nDetected PC LAN IPs: " + ", ".join(self._lan_ips)
@@ -508,7 +500,6 @@ class FaceCaptureWindow:
             width=100,
         )
 
-        # Source settings sections live ABOVE the action row.
         ip = self._iphone = c1.section(top=12)
         row = ip.row()
         row.label("UDP port", width=_LABEL_W)
@@ -741,7 +732,6 @@ class FaceCaptureWindow:
             )
         )
 
-        # Card 2 — Tuning and Routing
         c2 = page.add_card("Tuning and Routing")
         row = c2.row(height=24)
         row.label("Drive", width=_LABEL_W)
@@ -819,7 +809,6 @@ class FaceCaptureWindow:
                 width=44,
             )
 
-        # Card 3 — Live Activity
         c3 = page.add_card("Live Activity")
         c3.trailing.widget(
             tk.Label(
@@ -1254,8 +1243,6 @@ class FaceCaptureWindow:
                 )
             self._publish_app_state()
             return
-        # Key the first frame at its wall-clock delay after the record start,
-        # so the take lines up with the timeline it played against.
         lead = float(samples[0][0]) - self._record_t0
         start = self._record_start_playhead + (lead if 0.0 <= lead <= 2.0 else 0.0)
         base_pose = objects[idx].rig_pose
@@ -1283,7 +1270,6 @@ class FaceCaptureWindow:
         else:
             self._publish_app_state()
 
-    # ------------------------------------------------------------------ Audio File source
 
     def _playhead(self) -> float:
         try:
@@ -1316,7 +1302,6 @@ class FaceCaptureWindow:
         return text or None
 
     def _timeline_audio(self) -> tuple[Path, float] | None:
-        """The Anim timeline's audio ``(path, offset_s)`` when a readable file is loaded."""
         audio = getattr(getattr(self.app, "project", None), "anim_audio", None)
         if not audio:
             return None
@@ -1504,14 +1489,12 @@ class FaceCaptureWindow:
         )
 
     def _load_audio(self, path) -> None:
-        """Decode and analyze ``path`` on a worker thread; the UI updates when it lands."""
         p = Path(path)
         self._stop_audio_preview()
         with self._audio_lock:
             self._audio_load_token += 1
             token = self._audio_load_token
             self._audio_pending = None
-        # Clear any previous clip so preview/write cannot fire on stale audio while decoding.
         self._audio_path = None
         self._audio_pcm = None
         self._audio_result = None
@@ -1532,7 +1515,6 @@ class FaceCaptureWindow:
                     raise al.AudioLipSyncError(f"“{p.name}” contains no audio samples.")
                 result = self._analyze_pcm(pcm, key, audio_path=p)
             except Exception as exc:
-                # Tk is only touched on the UI thread: _poll picks this up.
                 with self._audio_lock:
                     if token == self._audio_load_token:
                         self._audio_pending = (token, p, None, None, None, str(exc))
@@ -1590,7 +1572,6 @@ class FaceCaptureWindow:
         self._sync_running_controls()
 
     def _current_audio_result(self) -> al.AudioLipSyncResult | None:
-        """The analyzed take, re-analyzed when Gain, Smoothing or blinks changed."""
         if self._audio_pcm is None:
             return self._audio_result
         key = self._audio_settings_key()
@@ -1866,7 +1847,7 @@ class FaceCaptureWindow:
                 now = time.monotonic()
                 fresh = stats.packets_received > 0 and (now - stats.last_packet_time) <= 1.0
                 if self._countdown_job is not None:
-                    pass  # the countdown owns the pill
+                    pass
                 elif self._recording:
                     self._pill.set("rec", "Recording")
                 elif fresh:
@@ -1882,7 +1863,6 @@ class FaceCaptureWindow:
                     else:
                         self._pill.set("wait", f"Webcam #{src.camera_index} · waiting")
 
-                # Update diagnostic line at most twice a second.
                 if isinstance(src, fc.LiveLinkFaceReceiver) and (now - self._last_diag_update) >= 0.5:
                     self._last_diag_update = now
                     if stats.packets_received > 0:

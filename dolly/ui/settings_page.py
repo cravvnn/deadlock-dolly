@@ -29,8 +29,8 @@ TITLE = "Settings"
 SUBTITLE = "Set the game and replay paths, replay graphics profiles, ReShade and update checks."
 UPDATES_INFO = "Nothing downloads or installs until you choose Update now."
 UPDATE_STATUS = "Checks published Latest releases; experimental pre-releases are ignored."
-LABEL_WIDTH = 125      # the form's label column; the Browse buttons are as wide
-INDENT = 135           # button rows start under the fields
+LABEL_WIDTH = 125
+INDENT = 135
 
 SENSITIVITY_MIN = 0.005
 SENSITIVITY_MAX = 2.0
@@ -110,9 +110,7 @@ class SettingsActions:
 
 class SettingsPage:
     def __init__(self, parent, state: SettingsState, commands: SettingsActions, *, root, on_error):
-        # Not at import: the profiles module reaches the game's files (page modules stay light).
         from ..graphics_profiles_ui import PROFILES_INFO, GraphicsProfiles
-        # One column like Replay's; cards are stacked (and Tab reads them) in build order.
         page = KitPage(parent)
         page.pack(fill="both", expand=True)
         self.settings_page = page
@@ -154,7 +152,6 @@ class SettingsPage:
             self.ui_scale_restart_button = None
         display.text(textvariable=self.ui_scale_status, top=15)
 
-        # Always open (it was a closed disclosure); one button per row, as the frame draws it.
         tools = self.tools_card = page.add_card("Troubleshooting & Recovery")
         trouble_buttons = [
             ("Startup controls...", commands.open_advanced_startup),
@@ -200,7 +197,6 @@ class SettingsPage:
             shade, "Runtime DLL", state.reshade_runtime_path, "Browse runtime...", commands.browse_reshade)
         self.reshade_path_entry.bind(
             "<Return>", lambda _event: commands.select_reshade_runtime(state.reshade_runtime_path.get()), add="+")
-        # Disable only while ReShade loads or is ready; the app's poll owns the three states from here.
         buttons = self._buttons(shade, (("Enable ReShade", commands.configure_reshade),
                                         ("Disable for this session", commands.disable_reshade, "disabled"),
                                         ("Forget runtime", commands.forget_reshade)), indent=INDENT)
@@ -231,7 +227,6 @@ class SettingsPage:
 
     @staticmethod
     def _path_row(card, label, variable, button, command):
-        """Label column, a filling path field (elided at rest) and a fixed-width Browse button."""
         row = card.row()
         row.label(label, width=LABEL_WIDTH)
         row.gap(10)
@@ -242,7 +237,6 @@ class SettingsPage:
 
     @staticmethod
     def _buttons(card, specs, *, indent=0):
-        """One row of hugging buttons 10 apart: (text, command[, state]) each."""
         row = card.row()
         if indent:
             row.gap(indent)
@@ -255,7 +249,6 @@ class SettingsPage:
 
 
 class CameraFeel:
-    """Camera look preferences, owned by the Controls page."""
     def __init__(self, body, mouse_sensitivity, save_sensitivity):
         self.mouse_sensitivity = mouse_sensitivity
         self.save_sensitivity = save_sensitivity

@@ -26,13 +26,11 @@ ELLIPSIS = "…"
 
 
 def mix(color: str, other: str, amount: float) -> str:
-    """``amount`` of ``color`` over ``other`` (0..1), as ``#rrggbb``."""
     a, b = ui_theme.rgb(color), ui_theme.rgb(other)
     return "#%02x%02x%02x" % tuple(int(y + (x - y) * amount + .5) for x, y in zip(a, b))
 
 
 def font_object(widget, font) -> tkfont.Font:
-    """A Font for measuring ``font`` (a Font, a named font or a font description)."""
     if isinstance(font, tkfont.Font):
         return font
     if isinstance(font, str) and font in tkfont.names(widget):
@@ -41,12 +39,6 @@ def font_object(widget, font) -> tkfont.Font:
 
 
 class CanvasControl:
-    """Shared state, hover, press and focus handling for one control on a host canvas.
-
-    Each control owns a unique tag; ``<Enter>``/``<Leave>``/press/release are bound on it. A
-    release counts only inside the control's bbox, so dragging off cancels. Disabled clears
-    hover and press; hidden controls are neither hovered, focused nor invoked.
-    """
 
     cursor = "hand2"
     _SEQUENCES = ("<Enter>", "<Leave>", "<ButtonPress-1>", "<ButtonRelease-1>")
@@ -64,14 +56,12 @@ class CanvasControl:
         self._unsubscribe = None
 
     def _connect(self):
-        """Bind the pointer on the control's tag and follow its action (once items exist)."""
         handlers = (self._on_enter, self._on_leave, self._on_press, self._on_release)
         for sequence, handler in zip(self._SEQUENCES, handlers):
             self.canvas.tag_bind(self.tag, sequence, handler)
         if self.action is not None:
             self._unsubscribe = self.action.subscribe(self._action_changed)
 
-    # -- state ---------------------------------------------------------------------------
 
     def enabled(self) -> bool:
         if self.action is not None:
@@ -100,7 +90,6 @@ class CanvasControl:
             return False
 
     def bbox(self):
-        """The control's hit box in canvas coordinates, or None while it is hidden."""
         try:
             return self.canvas.bbox(self.tag) or None
         except tk.TclError:
@@ -114,12 +103,10 @@ class CanvasControl:
         self._draw()
 
     def _drop_pointer(self):
-        """Forget hover and press (the control was disabled or hidden under the pointer)."""
         if self._hover:
             self._set_cursor(False)
         self._hover = self._pressed = False
 
-    # -- pointer -------------------------------------------------------------------------
 
     def _on_enter(self, _event=None):
         self._set_hover(True)
@@ -165,7 +152,6 @@ class CanvasControl:
         x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
         return box[0] <= x <= box[2] and box[1] <= y <= box[3]
 
-    # -- Tk-button-like API --------------------------------------------------------------
 
     def invoke(self):
         if not self._interactive():
@@ -263,7 +249,7 @@ class CanvasLink(CanvasControl):
         self.ring = canvas.create_rectangle(0, 0, 0, 0, outline="", width=hairline(scale), state="hidden")
         t = ui_theme.TOKENS
         self._ramp = ColorRamp(canvas, self._paint_label, t["muted"], t["text"])
-        self._ringed = None       # keyboard focus as last drawn (None: nothing drawn yet)
+        self._ringed = None
         if textvariable is not None:
             self._trace = textvariable.trace_add("write", self._variable_changed)
         self._connect()
@@ -276,7 +262,6 @@ class CanvasLink(CanvasControl):
         return super().visible() and (self.action is None or self.enabled())
 
     def width(self) -> int:
-        # Spaced like Figma's quiet buttons: the footer links are 108 / 53 / 107 (Inter's own widths).
         role = fonts.ROLES.get(str(self._font))
         return fonts.hug_width(self.canvas, role, self._text) if role else self._measure.measure(self._text)
 
@@ -321,7 +306,7 @@ class CanvasLink(CanvasControl):
         if not self.enabled():
             self._ramp.jump(t["dim"])
         elif not shown or self._focused != self._ringed or self._ramp.colour == t["dim"]:
-            self._ramp.jump(t["text"] if lit else t["muted"])   # keyboard, state, visibility: at once
+            self._ramp.jump(t["text"] if lit else t["muted"])
         elif lit:
             self._ramp.enter()
         else:
@@ -344,7 +329,7 @@ class CanvasLink(CanvasControl):
                 pass
             self._trace = None
         if not self._destroyed:
-            self._ramp.finish()   # no frame after the items are gone
+            self._ramp.finish()
         super().destroy()
 
     def _delete_items(self):
@@ -352,12 +337,6 @@ class CanvasLink(CanvasControl):
 
 
 class CanvasText:
-    """A canvas text item with a Label-like ``configure(text=, foreground=, wraplength=)``.
-
-    With ``max_lines`` (and a ``wraplength``) longer text is cut at the last character that
-    still fits and ends with an ellipsis; :meth:`elided` and :meth:`full_text` let the owner
-    show the whole message in a bubble.
-    """
 
     def __init__(self, canvas, *, text="", font, fill, anchor="w", wraplength=0, max_lines=0):
         self.canvas = canvas
@@ -370,8 +349,6 @@ class CanvasText:
         self._elided = False
         self.item = canvas.create_text(0, 0, text="", font=font, fill=fill, anchor=anchor, width=self._wrap)
         self._render()
-        # A named font reconfigured in place (the private display font arriving) changes
-        # where the text has to be cut.
         fonts.on_change(canvas, self._font_changed)
 
     def _font_changed(self):
@@ -408,7 +385,7 @@ class CanvasText:
         if self._max_lines <= 0 or self._wrap <= 0 or self._lines() <= self._max_lines:
             return
         low, high = 0, len(self._text)
-        while low < high:  # the longest prefix that still fits with the ellipsis
+        while low < high:
             middle = (low + high + 1) // 2
             c.itemconfigure(self.item, text=self._text[:middle].rstrip() + ELLIPSIS)
             if self._lines() <= self._max_lines:
@@ -466,11 +443,6 @@ class CanvasText:
 
 
 class CanvasDot:
-    """The status dot: an anti-aliased RGBA image (transparent around, so the background shows).
-
-    ``configure(state=...)`` picks ``ready``, ``busy`` or ``error``. A busy dot blinks on the
-    boil clock between ``status_busy`` and half of it over the backdrop; otherwise it is steady.
-    """
 
     COLORS = {"ready": "status_ready", "busy": "status_busy", "error": "status_error"}
 
@@ -481,7 +453,7 @@ class CanvasDot:
         self._state = "ready"
         self._blink = False
         self._image = None
-        self._images = {}             # colour -> image: a blinking dot only swaps two
+        self._images = {}
         self._destroyed = False
         self.item = canvas.create_image(0, 0, anchor="center", state="disabled")
         self._draw()
@@ -550,10 +522,6 @@ class CanvasDot:
 
 
 class CanvasProgress:
-    """The startup progress line: an accent segment that steps across its slot in six held
-    positions on the boil clock (posterized, never tweened). It follows a
-    :class:`~dolly.ui.action_proxy.ProgressProxy` and is hidden while that is stopped.
-    With motion off it rests on the third position."""
 
     STEPS = 6
     STILL_STEP = 2
@@ -602,7 +570,6 @@ class CanvasProgress:
         self._draw()
 
     def positions(self) -> list[int]:
-        """Left edge of the segment at each step."""
         x0, x1, _y = self._box
         span = max(0, x1 - self._segment - x0)
         return [int(x0 + span * index / (self.STEPS - 1) + .5) for index in range(self.STEPS)]
@@ -644,8 +611,6 @@ class CanvasProgress:
 
 
 def _track_tab_direction(top) -> None:
-    """Remember whether the last Tab in this window went forwards or backwards (one binding
-    pair per toplevel), so a proxy reached with Shift+Tab starts at its last control."""
     if getattr(top, "_dolly_tab_tracked", False):
         return
     top._dolly_tab_tracked = True
@@ -655,14 +620,6 @@ def _track_tab_direction(top) -> None:
 
 
 class CanvasFocus:
-    """Keyboard focus for the controls drawn on one canvas.
-
-    Focus sits on a 1 px stand-in frame on the canvas, not on the canvas: a canvas holding
-    widgets also hears their focus changes, which would light a ring while the user types.
-    Tab/Shift+Tab move between the focusable controls and then on to the next widget;
-    Return/space invoke the focused one. Created after the canvas's other widgets, the
-    stand-in comes after them in Tab order.
-    """
 
     def __init__(self, canvas, controls=()):
         self.canvas = canvas
@@ -681,7 +638,6 @@ class CanvasFocus:
         _track_tab_direction(self._top)
 
     def place(self, x, y) -> None:
-        """Move the 1 px stand-in (keep it where no control is drawn)."""
         self.canvas.coords(self.window, x, y)
 
     def set_controls(self, controls) -> None:
@@ -718,7 +674,7 @@ class CanvasFocus:
         order = range(len(self.controls) - 1, -1, -1) if backward else range(len(self.controls))
         self.index = next((i for i in order if self.controls[i].focusable()), None)
         self._show(self.index)
-        if self.index is None:  # nothing to focus here: pass focus on in the same direction
+        if self.index is None:
             target = self.proxy.tk_focusPrev() if backward else self.proxy.tk_focusNext()
             if target is not None and target is not self.proxy:
                 target.focus_set()
@@ -734,7 +690,7 @@ class CanvasFocus:
             i += step
         self.index = None
         self._show(None)
-        return None  # past the last control: Tk moves on to the next widget
+        return None
 
     def _activate(self, _event=None):
         control = self.focused()

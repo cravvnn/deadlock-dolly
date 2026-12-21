@@ -48,25 +48,20 @@ LOG = logging.getLogger(__name__)
 
 NAMES = {"wordmark": "DollyWordmark", "page_title": "DollyPageTitle", "card_title": "DollyCardTitle",
          "sticker": "DollySticker", "body": "DollyBody", "small": "DollySmall", "icon": "DollyIcon"}
-ROLES = {name: key for key, name in NAMES.items()}   # named font -> its key (for hug_width)
+ROLES = {name: key for key, name in NAMES.items()}
 
-# Dolly's shipped UI faces: Inter 4's static files (rsms/inter release, extras/ttf).
-# Windows lists a static weight that is not regular or bold as its own family.
 BUNDLED_FACES = (
     {"family": "Inter", "name": "Inter-Regular.ttf"},
     {"family": "Inter Medium", "name": "Inter-Medium.ttf"},
     {"family": "Inter SemiBold", "name": "Inter-SemiBold.ttf"},
-    {"family": "Inter", "name": "Inter-Bold.ttf", "weight": "bold"},   # "Inter" at weight bold
+    {"family": "Inter", "name": "Inter-Bold.ttf", "weight": "bold"},
 )
 _BUNDLED_LIMIT = 4 * 1024 * 1024
-_BUNDLED = {}  # folder -> per-face results; the files are registered once per process.
-_ADVANCES = {}  # face file -> (units per em, {code point: advance}, .notdef advance) or None; read once.
-# Tk's own fonts, used by every widget that names no font (entries, menus, plain Tk labels).
+_BUNDLED = {}
+_ADVANCES = {}
 STANDARD_FONTS = ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkTooltipFont", "TkCaptionFont",
                   "TkSmallCaptionFont", "TkIconFont")
 
-# Exact installed-game identities, not redistributed font payloads. A changed
-# game font needs a new audit before it is accepted.
 FONT_SOURCES = (
     {"family": "VALVE Oracle Medium", "name": "valveoracle-medium.ttf",
      "bytes": 155484, "sha256": "93ab96ee6775596bb196797fbe4bd2f86c7cf0264c11230be63d51cd9e223c34"},
@@ -78,13 +73,12 @@ FONT_SOURCES = (
 _DISPLAY_FAMILIES = {spec["family"]: spec["family"].replace("VALVE", "DOLLY", 1) for spec in FONT_SOURCES}
 FR_PRIVATE = 0x10
 _FONT_LIMIT = 1024 * 1024
-_REGISTERED = {}  # SHA-256 -> path; private registrations last until the process exits.
+_REGISTERED = {}
 _REGISTER_LOCK = threading.Lock()
 _GDI32 = None
 
 
 class _FontState:
-    """Per-root named fonts and what they resolved to."""
 
     def __init__(self, scale):
         self.scale = scale
@@ -95,18 +89,14 @@ class _FontState:
         self.status = "fallback"
         self.requests = {}
         self.detail = {}
-        self.bundled = []       # load_bundled()'s results
-        self.ui = {}            # the text faces resolved for the ttk styles and Tk's standard fonts
-        self.standard = {}      # Tk standard font -> its family before Dolly changed it
-        self.design = {}        # key -> (family, design px, weight) as resolved
-        self.hugs = {}          # hug_width()'s answers
+        self.bundled = []
+        self.ui = {}
+        self.standard = {}
+        self.design = {}
+        self.hugs = {}
 
 
 def install(root, scale: float) -> None:
-    """Create (or re-resolve) this root's named display fonts; safe to call again.
-
-    The shipped Inter faces are registered first, so they resolve with everything else.
-    """
     root = _root_of(root)
     state = getattr(root, "_dolly_fonts", None)
     if state is None:
@@ -124,12 +114,6 @@ def install(root, scale: float) -> None:
 
 
 def load_bundled(directory=None) -> list:
-    """Register Dolly's shipped UI faces privately for this process, once; never raises.
-
-    Returns one JSON-safe entry per face of :data:`BUNDLED_FACES`: ``registered`` (or
-    ``already_registered``), ``missing`` (no file: that face falls back) or
-    ``unavailable`` with the error. Non-Windows systems touch no files.
-    """
     folder = Path(directory) if directory is not None else bundled_dir()
     key = str(folder)
     if key in _BUNDLED:
@@ -156,35 +140,18 @@ def load_bundled(directory=None) -> list:
 
 
 def bundled_dir() -> Path:
-    """Where the shipped UI faces live: ``assets/fonts/inter`` (beside ``assets/ui``)."""
     return resource_root(Path(__file__).resolve().parents[2]) / "assets" / "fonts" / "inter"
 
 
 def font(widget, key: str) -> tkfont.Font:
-    """The named font for ``key``, installing the set on first use."""
     return _ensure(widget).fonts[key]
 
 
 def family_available(root, key: str) -> str:
-    """The family ``key`` resolved to, or ``""`` when Tk lists none of its candidates.
-
-    The named font then carries the last candidate, which Tk substitutes.
-    """
     return _ensure(root).resolved[key]
 
 
 def hug_width(widget, key: str, text: str) -> int:
-    """Px that a box hugging one line of ``text`` in the ``key`` role gives it, as Figma sizes it.
-
-    Figma's auto-width text box is the face's own advance widths at the design size, rounded
-    up to a whole design px, and a hugging button adds its paddings to that. GDI's widths at
-    the drawn size round every glyph to a whole pixel and drift by up to 3 px on a label
-    (Inter 12 "Open output folder": 105, Figma 108; "Stop / restore": 77, Figma 78). So the
-    shipped Inter faces are counted from their own font file (Stop / restore: 78, its button
-    13 + 78 + 13 = 104 as in Figma [design reference]). Any other face (the Segoe UI fallback) is measured
-    as drawn, as before. Text that must fit where it is drawn (fields, elision) keeps measuring
-    the font.
-    """
     state = _ensure(widget)
     family, size, weight = state.design[key]
     cache = (family, size, weight, state.scale, text)
@@ -196,7 +163,7 @@ def hug_width(widget, key: str, text: str) -> int:
         else:
             upm, table, missing = face
             units = sum(table.get(ord(character), missing) for character in text)
-            width = px(state.scale, -(-units * size // upm))   # whole design px, rounded up
+            width = px(state.scale, -(-units * size // upm))
         if len(state.hugs) > 512:
             state.hugs.clear()
         state.hugs[cache] = width
@@ -204,7 +171,6 @@ def hug_width(widget, key: str, text: str) -> int:
 
 
 def descent_shortfall(widget, key: str) -> int:
-    """Extra pixels below the reported descent that the resolved face really needs."""
     state = _ensure(widget)
     options = state.options[key]
     em = ui_theme.TRUE_DESCENT_EM.get(options["family"])
@@ -216,14 +182,6 @@ def descent_shortfall(widget, key: str) -> int:
 
 
 def request_private_fonts(root, game_path: str) -> str:
-    """Use the VALVE faces from ``game_path`` when possible; never raises.
-
-    Returns ``"system"`` (Windows already lists all three faces), ``"ready"``
-    (all three available after private registration), ``"partial"`` or
-    ``"fallback"``. An empty path, ``DOLLY_UI_FONTS=fallback`` and non-Windows
-    systems touch no files. The named fonts are re-resolved in place and
-    :func:`on_change` listeners are told when anything changed.
-    """
     try:
         root = _root_of(root)
         state = _ensure(root)
@@ -241,7 +199,7 @@ def request_private_fonts(root, game_path: str) -> str:
         if _apply(root, state, families):
             _notify(state)
         return state.status
-    except Exception as exc:  # A missing face is an ordinary fallback, never a UI failure.
+    except Exception as exc:
         LOG.info("Display fonts unavailable: %s", exc)
         try:
             _ensure(root).status = "fallback"
@@ -251,7 +209,6 @@ def request_private_fonts(root, game_path: str) -> str:
 
 
 def on_change(root, callback: Callable[[], None]) -> Callable[[], None]:
-    """Call ``callback()`` after this root's named fonts are reconfigured; returns a remover."""
     state = _ensure(root)
     state.listeners.append(callback)
 
@@ -262,11 +219,6 @@ def on_change(root, callback: Callable[[], None]) -> Callable[[], None]:
 
 
 def status(root) -> dict:
-    """JSON-safe summary: overall status, resolved families and per-font loading details.
-
-    ``status`` is about the VALVE faces; ``ui`` names the text faces in use and
-    ``bundled`` says how each shipped Inter file loaded.
-    """
     state = _ensure(root)
     return {"status": state.status, "scale": state.scale, "families": dict(state.resolved),
             "fonts": [dict(face) for face in state.detail.get("fonts", ())],
@@ -274,8 +226,6 @@ def status(root) -> dict:
             "cache_dir": state.detail.get("cache_dir"),
             "ui": dict(state.ui), "bundled": [dict(face) for face in state.bundled]}
 
-
-# Resolution ----------------------------------------------------------------
 
 def _root_of(widget):
     root = widget
@@ -298,7 +248,6 @@ def _forced_fallback():
 
 
 def _choose(candidates, families, forced):
-    """First listed candidate (skipping the VALVE and Inter faces when forced), else the last one."""
     private = {spec["family"] for spec in FONT_SOURCES + BUNDLED_FACES}
     for family, size, style in candidates:
         if forced and family in private:
@@ -315,7 +264,6 @@ def _logical_families(families):
 
 
 def _apply(root, state, families):
-    """Configure every named font; True when an existing font changed."""
     forced = _forced_fallback()
     changed = False
     for key, candidates in ui_theme.DISPLAY_FONTS.items():
@@ -336,13 +284,6 @@ def _apply(root, state, families):
 
 
 def _resolve_ui_faces(root, state, families, forced):
-    """Set the ttk styles' text faces and point Tk's standard fonts at them (sizes kept).
-
-    ``ui_theme.FONT_FAMILY`` is Inter (Regular) and ``ui_theme.FONT_VALUE`` Inter Medium
-    once Tk lists them, else both the Segoe UI fallback; ``TkTextFont`` (entries,
-    dropdowns, lists) takes the value face, the other standard fonts the text face.
-    A fallback puts back each standard font's own family.
-    """
     listed = not forced and ui_theme.UI_FACE in families
     family = ui_theme.UI_FACE if listed else ui_theme.FONT_FALLBACK
     value = ui_theme.UI_FACE_VALUE if listed and ui_theme.UI_FACE_VALUE in families else family
@@ -356,11 +297,10 @@ def _resolve_ui_faces(root, state, families, forced):
             if standard.cget("family") != wanted:
                 standard.configure(family=wanted)
         except tk.TclError:
-            pass  # A Tk without this standard font keeps its default.
+            pass
 
 
 def _face_file(family, weight):
-    """The shipped file of ``family`` at ``weight``, or None (a face Dolly does not ship)."""
     for spec in BUNDLED_FACES:
         if spec["family"] == family and spec.get("weight", "normal") == weight:
             return bundled_dir() / spec["name"]
@@ -368,11 +308,6 @@ def _face_file(family, weight):
 
 
 def _advances(path):
-    """(units per em, {code point: advance}, .notdef advance) of a shipped face, or None; read once.
-
-    The face's Unicode cmap (format 12) and hmtx: the unhinted widths Figma lays text out
-    with. A missing or unreadable file gives None (the caller measures the drawn font).
-    """
     if path is None:
         return None
     key = str(path)
@@ -430,7 +365,7 @@ def _notify(state):
         try:
             callback()
         except tk.TclError:
-            pass  # A listener's widgets may already be gone.
+            pass
 
 
 def _availability(wanted, families):
@@ -440,8 +375,6 @@ def _availability(wanted, families):
         return "ready" if registered else "system"
     return "partial" if available else "fallback"
 
-
-# Private loading -------------------------------------------------------------
 
 def _read_bounded(path, limit):
     if path.is_symlink() or not path.is_file():
@@ -456,7 +389,6 @@ def _read_bounded(path, limit):
 
 
 def _verify_font(data, spec):
-    """Check the pinned identity before examining a bounded TrueType table directory."""
     if len(data) != spec["bytes"] or len(data) > _FONT_LIMIT:
         raise ValueError("Font size does not match the audited game file")
     if hashlib.sha256(data).hexdigest() != spec["sha256"]:
@@ -465,7 +397,6 @@ def _verify_font(data, spec):
 
 
 def _check_tables(data, need="a TrueType font is required"):
-    """A bounded look at a TrueType table directory: unique tags inside the file, a name table."""
     if len(data) < 12 or data[:4] != b"\x00\x01\x00\x00":
         raise ValueError("Unsupported font format; " + need)
     count = struct.unpack_from(">H", data, 4)[0]
@@ -491,7 +422,6 @@ def _cached_font(cache, spec):
 
 
 def _atomic_write(path, data, limit):
-    """Stage, verify and replace inside the private cache directory."""
     if len(data) > limit:
         raise ValueError("Font cache write exceeds its size limit")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -524,12 +454,6 @@ def _checksum(data):
 
 
 def _display_metrics(data):
-    """Give Tk the font's real descender depth without changing any glyphs.
-
-    The audited VALVE faces' Windows descent is shallower than their outlines.
-    Canvas text is clipped to that line box, so widget padding alone cannot fix it.
-    Vertical metrics, private face names and TrueType checksums change locally.
-    """
     _check_tables(data)
     tables = {}
     for position in range(12, 12 + 16 * struct.unpack_from(">H", data, 4)[0], 16):
@@ -572,7 +496,6 @@ def _display_metrics(data):
 
 
 def _display_font(path, spec):
-    """Verified local derivative; retain the original cache and game files exactly."""
     if spec["family"] not in ui_theme.TRUE_DESCENT_EM:
         return path
     data = _read_bounded(path, min(spec["bytes"], _FONT_LIMIT))
@@ -605,7 +528,6 @@ def _register_private(path, digest):
             _GDI32 = ctypes.WinDLL("gdi32", use_last_error=True)
             _GDI32.AddFontResourceExW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p)
             _GDI32.AddFontResourceExW.restype = ctypes.c_int
-        # FR_NOT_ENUM would hide the faces from Tk. No registry entry or global install.
         if _GDI32.AddFontResourceExW(str(path), FR_PRIVATE, None) <= 0:
             raise OSError("Windows could not register the private game font")
         _REGISTERED[digest] = str(path)
@@ -613,12 +535,6 @@ def _register_private(path, digest):
 
 
 def _load_private(game_path, *, families=None, cache_dir=None):
-    """Verify, cache and privately register the audited faces; returns JSON-safe details.
-
-    Cached copies are authorized by the compiled pins alone, so they are used
-    even when the install no longer validates. Only ``families`` are loaded
-    when given.
-    """
     result = {"fonts": [], "errors": [], "cache_dir": None}
     installed = source_dir = None
     try:
@@ -626,7 +542,7 @@ def _load_private(game_path, *, families=None, cache_dir=None):
         paths = validate_game(game_path)
         installed = paths.root.resolve()
         source_dir = paths.citadel_dir / "panorama" / "fonts"
-    except Exception as exc:  # LaunchError and filesystem errors alike mean "no source".
+    except Exception as exc:
         result["errors"].append(str(exc)[:240])
     cache = None
     try:

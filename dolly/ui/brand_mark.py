@@ -12,7 +12,7 @@ import tkinter as tk
 
 from .scale import bucket
 
-SIZE = 22   # design px: about the wordmark's cap height plus its descender room
+SIZE = 22
 
 PNGS = {
     "1": (
@@ -64,5 +64,4 @@ PNGS = {
 
 
 def photo(master, scale: float) -> tk.PhotoImage:
-    """The light mark pre-scaled for ``scale``'s art bucket (decoded by Tk)."""
     return tk.PhotoImage(master=master, data=PNGS.get(bucket(scale), PNGS["1"]))

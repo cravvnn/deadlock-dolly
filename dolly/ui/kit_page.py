@@ -62,7 +62,6 @@ from .widgets import WHEEL_PIXELS_PER_NOTCH, WHEEL_UNIT_PIXELS, safe_unbind
 
 @dataclass(frozen=True)
 class ColumnSpec:
-    """A two-column page's widths in design px (PLAN-5 3.0.2)."""
     main: int = 613
     side: int = 297
     gap: int = 20
@@ -71,14 +70,6 @@ class ColumnSpec:
 
 
 def column_layout(spec: ColumnSpec, content: int, scale: float) -> tuple[bool, int, int, int]:
-    """``(two_columns, main px, side x px, block px)`` for ``content`` px of width (PLAN-5 3.0.2).
-
-    At the design width (``main + gap + side``) the columns keep their exact Figma
-    proportions. Below that, the side column shrinks first (to ``side_min``), then
-    the main column; below ``main_min`` the page becomes one column. Above the
-    design width (widened or maximized windows) both columns expand smoothly to
-    fill the window without dead voids, capping side width so inspectors stay crisp.
-    """
     c = content / scale
     need = spec.main + spec.gap + spec.side
     full = c >= need - 1e-6
@@ -100,40 +91,10 @@ def column_layout(spec: ColumnSpec, content: int, scale: float) -> tuple[bool, i
     return False, one, 0, one
 
 
-_user32 = None
-
-
-def _discard_expose(widget) -> None:
-    """Tell Windows the canvas is fully painted right after Tk repainted it for a scroll.
-
-    (The technique of ``stage_page._discard_expose``, kept private there: a scroll
-    repaints the whole canvas and moves the sheet during that repaint; the move marks
-    the strip it uncovers dirty and Windows would ask for a second near-full repaint.)
-    """
-    global _user32
-    if sys.platform != "win32":
-        return
-    try:
-        if _user32 is None:
-            import ctypes
-            from ctypes import wintypes
-            user32 = ctypes.WinDLL("user32")
-            user32.ValidateRect.argtypes = (wintypes.HWND, ctypes.c_void_p)
-            user32.ValidateRect.restype = wintypes.BOOL
-            _user32 = user32
-        _user32.ValidateRect(widget.winfo_id(), None)
-    except (AttributeError, OSError, ValueError, tk.TclError):
-        pass
+from .stage_page import _discard_expose  # noqa: E402
 
 
 class KitBand:
-    """A row drawn on the backdrop across the block (Controls' toolbar and feedback line).
-
-    Its labels and buttons are items on the scrolling canvas (they scroll with the
-    cards); buttons use binary-alpha corners (PR5). :meth:`search` adds the kit
-    :class:`.kit_controls.SearchField`, whose middle sits on the sheet. Its focus
-    stand-ins sit on the sheet just below the row, outside the sheet's region.
-    """
 
     def __init__(self, page, *, height=30, top=None):
         self.page = page
@@ -186,14 +147,13 @@ class KitBand:
         page = self.page
         proxy = (0, y + self.core.row_height) if page.sheet is not None else (0, 0)
         height = self.core.layout(0, y, width, proxy=proxy)
-        if page.sheet is None:   # under the canvas: there for focus, never seen
+        if page.sheet is None:
             for group in self.core.groups:
                 tk.Misc.lower(group.proxy, page.canvas)
         return height
 
 
 class _AdoptedBlock(_Element):
-    """The content of a flow host card: the adopted frame, placed ``in_`` the card's canvas."""
 
     def __init__(self, host):
         super().__init__(host.card, None)
@@ -248,9 +208,9 @@ class KitHostCard:
         self._seen = None
         self._placed = None
         self._dock = None
-        self._art_images = {}           # where -> the image(s) shown (canvas items need them alive)
-        self._backdrop = None           # what the adopted frame was last handed
-        self._flow_art = None           # the art item on the card's canvas (flow)
+        self._art_images = {}
+        self._backdrop = None
+        self._flow_art = None
         if where == "dock":
             t, dock = ui_theme.TOKENS, page.dock
             self._dock = {"strips": [dock.create_image(0, 0, anchor="nw", state="hidden") for _ in range(2)],
@@ -262,7 +222,6 @@ class KitHostCard:
                                                     font=fonts.font(page, title_font)),
                           "images": None, "key": None, "rect": None}
 
-    # -- adoption -------------------------------------------------------------------------------
     def adopt(self, frame) -> None:
         previous = getattr(frame, "_kit_host", None)
         if previous is self and self.adopted is frame:
@@ -320,7 +279,7 @@ class KitHostCard:
         self._show_flow_art(None)
         self.card.visible = False
         self.card._hide_plate()
-        if self._dock is not None:   # at once, also on a page that is being hidden
+        if self._dock is not None:
             self.page._layout_dock(None, self.page.content_width)
         self.page.layout()
 
@@ -339,7 +298,6 @@ class KitHostCard:
             self.adopted.place(in_=in_, x=x, y=y, width=width)
             tk.Misc.lift(self.adopted)
 
-    # -- the dock -------------------------------------------------------------------------------
     def card_height(self) -> int:
         s, card = self.page.scale, self.card
         frame = self.adopted.winfo_reqheight() if self.adopted is not None else 0
@@ -378,7 +336,6 @@ class KitHostCard:
             dock.coords(d["edges"][0], r, top, block - r, top + line)
             dock.coords(d["edges"][1], r, top + height - line, block - r, top + height)
             dock.coords(d["title"], inset, top + inset + px(s, page.TITLE_LINE) // 2)
-            # The card's art fills the plate middle inside its edge lines (the rounded ends keep the plate).
             middle = self._art_image(block, height, box=(r, line, block - r, height - line))
             self._art_images["dock"] = middle
             dock.coords(d["art"], r, top + line)
@@ -391,7 +348,6 @@ class KitHostCard:
             self._hand_backdrop(self.adopted, self._art_image(block, height), inset,
                                 inset + px(s, page.TITLE_LINE) + px(s, self.card.title_gap))
 
-    # -- the card's art -------------------------------------------------------------------------
     def _art_image(self, width, height, box=None):
         if self.art is None:
             return None
@@ -401,7 +357,6 @@ class KitHostCard:
             return None
 
     def _hand_backdrop(self, frame, image, x=0, y=0) -> None:
-        """Give the adopted frame the card's picture and its place in the card (None: none)."""
         hook = getattr(frame, "card_backdrop", None)
         if hook is None:
             return
@@ -412,7 +367,6 @@ class KitHostCard:
             hook(image, x, y)
 
     def _show_flow_art(self, image) -> None:
-        """The card's art as the bottom item of its canvas on the sheet (flow); None hides it."""
         host = self.card.host
         if image is None:
             if self._flow_art is not None:
@@ -422,12 +376,10 @@ class KitHostCard:
         if self._flow_art is None:
             self._flow_art = host.create_image(0, 0, anchor="nw")
             host.tag_lower(self._flow_art)
-        # The card's canvas starts a radius in from the plate's left edge.
         host.coords(self._flow_art, -px(self.page.scale, self.page.CARD_RADIUS), 0)
         host.itemconfigure(self._flow_art, image=image, state="normal")
 
     def _flow_laid_out(self) -> None:
-        """After the page placed this card in the scroll area (flow): its art and the frame's share of it."""
         if self.art is None or self.card.rect is None or self.adopted is None:
             return
         x0, y0, x1, y1 = self.card.rect
@@ -439,7 +391,6 @@ class KitHostCard:
 
 
 class KitPage(ttk.Frame):
-    """One page of kit cards in one scroll region (PLAN-5 2.5); see the module notes."""
 
     CARD_GAP = 15
     CARD_PAD = 20
@@ -452,9 +403,6 @@ class KitPage(ttk.Frame):
     GUTTER = 18
     MIN_VIEWPORT = 160
     DOCK_TOP_GAP = 15
-    # Between the scroll viewport (or the docked card) and the footer's link row, design / compact
-    # (the shell's Stage.mode): Replay's gap under its last card in the 1200 x 810 design window
-    # (USER-ADDITIONS UPDATE 9; stage_page.END_GAP), in whole px rounded down (end_gap()).
     END_GAP = END_GAP
     DOCK_BOTTOM_GAP = END_GAP
 
@@ -473,10 +421,10 @@ class KitPage(ttk.Frame):
         self.cards: list[KitCard] = []
         self.bands: list[KitBand] = []
         self.hosts: list[KitHostCard] = []
-        self._plate_rects = []       # page px of the visible plates (cards, search fields, flow hosts)
-        self._plates = []            # the same with their strip style
-        self._widgets = {}           # placed input widget -> its element (inputs; composites once)
-        self._auto_heights = {}      # KitBlock -> requested height at its last layout
+        self._plate_rects = []
+        self._plates = []
+        self._widgets = {}
+        self._auto_heights = {}
         self._viewport = (1, 1)
         self._view = (0.0, 1.0)
         self._bar = None
@@ -488,16 +436,12 @@ class KitPage(ttk.Frame):
         self._dirty = False
         self._dock_packed = False
         self._foot_packed = False
-        self._bento = None           # (rows, grow): KitPage.bento
+        self._bento = None
         self.dock = None
         if pinned:
             self.dock = tk.Canvas(self, background=t["bg"], highlightthickness=0, borderwidth=0, takefocus=0,
                                   height=1)
-        # The gap between the scroll viewport and the footer's links (a docked card brings its own).
         self.foot = tk.Canvas(self, background=t["bg"], highlightthickness=0, borderwidth=0, takefocus=0, height=1)
-        # The canvas that scrolls is only as wide as the cards and the rail: Tk
-        # redraws all of it on every scroll step. The backdrop right of it is a
-        # canvas that never scrolls (and, pinned, the dock below it).
         self.canvas = tk.Canvas(self, background=t["bg"], highlightthickness=0, borderwidth=0, takefocus=0,
                                 yscrollincrement=WHEEL_UNIT_PIXELS)
         self.canvas.pack(side="left", fill="y")
@@ -506,9 +450,6 @@ class KitPage(ttk.Frame):
         self.side.pack(side="left", fill="both", expand=True)
         self.scrollbar = CanvasRail(self.canvas, self._yview)
         self.canvas.configure(yscrollcommand=self._scrolled)
-        # Every card sits on one sheet: a window spanning the content, shaped to the
-        # plates (the canvas shows, and takes the pointer, in the gaps), keeping its
-        # surface. Without window regions every card is a canvas window of its own.
         self.sheet = tk.Frame(self.canvas, background=t["panel"], borderwidth=0, highlightthickness=0, takefocus=0)
         self.retained = False
         self._sheet_item = None
@@ -518,7 +459,6 @@ class KitPage(ttk.Frame):
         else:
             self.sheet.destroy()
             self.sheet = None
-        # Wheel notches ease (motion on); the rail, keys, reveal and code scroll at once.
         self.scroller = WheelScroller(self.canvas, self._scroll_units, unit_pixels=WHEEL_UNIT_PIXELS)
         self._update = IdleUpdate(self.canvas, self._layout)
         self.canvas.bind("<Configure>", self._resized, add="+")
@@ -538,7 +478,6 @@ class KitPage(ttk.Frame):
                 self.backdrop.attach(self.dock, self._dock_areas)
         self.fade = ScrollFade(self) if fade else None
 
-    # -- building -------------------------------------------------------------------------------
     def band(self, *, height: int = 30, top: int | None = None) -> KitBand:
         band = KitBand(self, height=height, top=top)
         self.bands.append(band)
@@ -551,7 +490,6 @@ class KitPage(ttk.Frame):
         return KitColumn(self, "main"), KitColumn(self, "side")
 
     def add_card(self, title, *, info=None, title_gap=15, bottom=None, edge="card_edge") -> KitCard:
-        """A full-width card (below the columns)."""
         return self._add_card(title, info=info, title_gap=title_gap, bottom=bottom, edge=edge, column=None)
 
     def _add_card(self, title, *, info=None, title_gap=15, bottom=None, edge="card_edge", column=None) -> KitCard:
@@ -568,16 +506,6 @@ class KitPage(ttk.Frame):
         return host
 
     def bento(self, rows, *, grow=None) -> None:
-        """Lay the two columns out as rows whose cards share their top and bottom edges (UPDATE 8).
-
-        ``rows``: ``((main cards, side cards), ...)`` top to bottom; each side stacks its
-        cards ``CARD_GAP`` apart and a row is as tall as its taller side. The shorter side
-        grows to match: ``grow`` maps a card to the :class:`KitBlock` that takes the extra
-        (a table: more of it shows), else the side's last card takes it above its bottom
-        inset. Rows follow each other ``CARD_GAP`` apart. Pass ``rows=None`` for natural
-        two-column stacking with no extra card padding. One column (a narrow window)
-        stacks the cards as usual, at their own heights.
-        """
         if rows is None:
             self._natural_heights()
             self._bento = None
@@ -587,12 +515,6 @@ class KitPage(ttk.Frame):
         self.layout()
 
     def watch_focus(self) -> None:
-        """Let Tab reach every control of the page, scrolled into view first (takefocus scripts).
-
-        Disabled, hidden and off-page controls are skipped. Call it once the cards are
-        built. (Not a ``<FocusIn>`` binding: that also fires when the window is only
-        re-activated, and would yank the page back to the last field.)
-        """
         script = self._focus_script()
         roots = [self.sheet] if self.sheet is not None else [card.holder for card in self.all_cards()]
         roots += [child for child in self.winfo_children() if getattr(child, "_kit_group", None) is not None]
@@ -618,12 +540,10 @@ class KitPage(ttk.Frame):
     def all_cards(self):
         return self.cards + [host.card for host in self.hosts]
 
-    # -- registry -------------------------------------------------------------------------------
     def _register_widget(self, widget, element) -> None:
         self._widgets[widget] = element
 
     def _owner(self, widget):
-        """(registered widget, element) for ``widget`` or its nearest registered ancestor, or (None, None)."""
         current = widget
         while current is not None:
             element = self._widgets.get(current)
@@ -647,9 +567,7 @@ class KitPage(ttk.Frame):
         except tk.TclError:
             return ""
 
-    # -- layout ---------------------------------------------------------------------------------
     def layout(self, *_args) -> None:
-        """Lay the page out at idle (coalesced); a page hidden in a shown window waits for <Map>."""
         if self._deferred():
             self._dirty = True
             return
@@ -667,7 +585,6 @@ class KitPage(ttk.Frame):
             return False
 
     def _mapped(self, event):
-        # A page shown again lays out what changed while it was hidden before its first paint.
         if event.widget is self:
             if self._dirty:
                 self.layout_now()
@@ -675,7 +592,6 @@ class KitPage(ttk.Frame):
                 self.after_idle(lambda s=self.sheet: refresh_retained_surface(s))
 
     def end_gap(self) -> int:
-        """px between the viewport (or the docked card) and the footer's link row (``END_GAP``)."""
         return end_gap(self.scale, self._compact())
 
     def _compact(self) -> bool:
@@ -694,7 +610,7 @@ class KitPage(ttk.Frame):
         if available <= 1:
             spec = self.spec or ColumnSpec()
             design = spec.main + spec.gap + spec.side if self.spec is not None else spec.main
-            available = px(s, design) + gutter   # not laid out yet
+            available = px(s, design) + gutter
         content = max(px(s, 160), available - gutter)
         if self.spec is not None:
             two, main, side_x, block = column_layout(self.spec, content, s)
@@ -709,8 +625,7 @@ class KitPage(ttk.Frame):
         self.main_width = main if two else block
         width = block + gutter
         if int(canvas.cget("width")) != width:
-            canvas.configure(width=width)   # the column; the side canvas takes the rest
-        # The dock first: it decides whether the docked card scrolls (it never depends on the content).
+            canvas.configure(width=width)
         docked = next((h for h in self.hosts if h.where == "dock" and h.adopted is not None), None)
         dock_height = 0
         if docked is not None:
@@ -772,13 +687,12 @@ class KitPage(ttk.Frame):
         self._plate_rects = [(x0, y0, x1, y1) for x0, y0, x1, y1, _style in plates]
         self._update_strips(plates)
         self._update_sheet(block, y, plates)
-        # The viewport already ends END_GAP above the links (the foot or the dock): no end margin.
         height = canvas.winfo_height()
         overflow = height > 1 and y > height
         region = (0, 0, width, y)
         if region != self._scrollregion:
             self._scrollregion = region
-            canvas.configure(scrollregion=region)   # (a configure repaints the whole canvas)
+            canvas.configure(scrollregion=region)
         bar = (block + px(s, self.RAIL_GAP), height) if overflow else None
         if bar != self._bar:
             if bar is None:
@@ -786,7 +700,7 @@ class KitPage(ttk.Frame):
             else:
                 self.scrollbar.place(*bar)
             self._bar = bar
-        if not overflow and height > 1:   # a withdrawn window has no viewport to fit
+        if not overflow and height > 1:
             self.scroller.stop()
             if canvas.yview() != (0.0, 1.0) or canvas.canvasy(0):
                 canvas.yview_moveto(0)
@@ -801,7 +715,6 @@ class KitPage(ttk.Frame):
             self.fade.update()
 
     def _natural_heights(self) -> None:
-        """Cards at their own heights (a bento page in one column, or before its rows are matched)."""
         if self._bento is None:
             return
         rows, grow = self._bento
@@ -817,12 +730,6 @@ class KitPage(ttk.Frame):
             card._dirty = True
 
     def _bento_rows(self, top, main, side_x, block, plates, *, viewport_h: int = 0) -> int:
-        """Place the bento rows from ``top``: each side of a row ends on the row's bottom (see :meth:`bento`).
-
-        When a single-row bento page has a growable block (such as Scene's Asset
-        browser) and the window is taller than the row's natural height, expand
-        the row to fill ``viewport_h`` so maximizing Dolly shows more items on screen.
-        """
         s = self.scale
         gap = px(s, self.CARD_GAP)
         rows, grow = self._bento
@@ -844,7 +751,6 @@ class KitPage(ttk.Frame):
                 row_height = max(row_height, viewport_h - top)
             for (cards, x, width), height in zip(sides, natural):
                 if cards and height < row_height:
-                    # The spare height goes to a card that can show more (its table), else the last card.
                     card = next((card for card in cards if card in grow), cards[-1])
                     self._set_extra(card, grow, row_height - height)
                     card.measure(width)
@@ -854,13 +760,12 @@ class KitPage(ttk.Frame):
                     plates.append((*card.rect, "pinned" if card.edge == "card_edge_pinned" else None))
             y += row_height + gap
         bento = {card for main_cards, side_cards in rows for card in (*main_cards, *side_cards)}
-        for card in self.cards:   # cards outside the rows are not shown in this layout
+        for card in self.cards:
             if card.column in ("main", "side") and card not in bento:
                 card._hide_plate()
         return y - gap if y > top else top
 
     def _layout_foot(self, docked) -> None:
-        """The static backdrop strip between the viewport and the footer's links (unless the dock is there)."""
         wanted = docked is None or docked.mode != "dock"
         if wanted:
             height = self.end_gap()
@@ -874,7 +779,6 @@ class KitPage(ttk.Frame):
             self._foot_packed = False
 
     def _stack(self, cards, x, width, top, plates):
-        """Stack the visible ``cards`` from ``top`` at ``x``; returns the bottom (``top`` if none)."""
         y, first = top, True
         for card in cards:
             if not card.visible:
@@ -915,13 +819,6 @@ class KitPage(ttk.Frame):
         return None
 
     def _update_strips(self, plates):
-        """The plates' rounded ends: one column image per distinct edge x, made when the plates move.
-
-        Each is ``radius`` px wide and spans the content: every plate's two corners on
-        that side (anti-aliased, transparent outside) and its side edge and fill between
-        them, transparent between plates. Full-width cards share the outer columns'
-        images, so a two-column page draws at most four, a one-column page two.
-        """
         s, t, canvas = self.scale, ui_theme.TOKENS, self.canvas
         r, line = px(s, self.CARD_RADIUS), hairline(s)
         groups = {}
@@ -947,10 +844,9 @@ class KitPage(ttk.Frame):
             images.append(image)
         for item in self._strip_items[len(groups):]:
             canvas.itemconfigure(item, state="hidden", image="")
-        self._strip_images = images   # the canvas items need the images alive
+        self._strip_images = images
 
     def _update_sheet(self, block, height, plates):
-        """Size the sheet to the content and shape it to the visible plate middles (when they moved)."""
         if self.sheet is None:
             return
         r = px(self.scale, self.CARD_RADIUS)
@@ -967,9 +863,7 @@ class KitPage(ttk.Frame):
         canvas.itemconfigure(self._sheet_item, width=max(1, block - 2 * r), height=max(1, height), state="normal")
         set_window_region(self.sheet, rects)
 
-    # -- areas ----------------------------------------------------------------------------------
     def open_areas(self):
-        """Where the backdrop shows on the scrolling canvas: the viewport minus the plates (viewport px)."""
         width, height = self._viewport
         top = self.canvas.canvasy(0)
         plates = [(x0, y0 - top, x1, y1 - top) for x0, y0, x1, y1 in self._plate_rects
@@ -988,7 +882,7 @@ class KitPage(ttk.Frame):
             if x < width:
                 gaps.append((x, width))
             if previous is not None and previous[0] == gaps:
-                previous[1] = b                     # the same columns as the band above: one taller area
+                previous[1] = b
                 continue
             if previous is not None:
                 areas.extend((x0, previous[2], x1, previous[1]) for x0, x1 in previous[0])
@@ -1007,24 +901,15 @@ class KitPage(ttk.Frame):
         areas = [(0, 0, width, y0), (0, y1, width, height), (x1, y0, width, y1)]
         return [a for a in areas if a[2] > a[0] and a[3] > a[1]]
 
-    # -- scrolling --------------------------------------------------------------------------------
-    #
-    # Tk repaints the whole visible canvas for every scroll. The backdrop is fixed to
-    # the window, so its items move by the same amount the other way; doing that in the
-    # same breath as the scroll keeps it to one repaint per step.
 
     def _scrolled(self, first, last):
         view = (float(first), float(last))
         if view != self._view:
-            # Tk calls this at the end of the whole-canvas repaint a scroll causes.
             self._view = view
             if self.canvas.winfo_ismapped():
                 _discard_expose(self.canvas)
         self.scrollbar.set(first, last)
-        # The page's own scrolls already moved rail and backdrop; this catches the
-        # rest (a scrollregion that shrank under the view, a test's yview_moveto).
         self._follow_view()
-        # A table off-screen gets no layout when its rows grow.
         if any(block.widget.winfo_reqheight() != height for block, height in self._auto_heights.items()):
             self.layout()
 
@@ -1036,13 +921,11 @@ class KitPage(ttk.Frame):
             self.fade.update()
 
     def _yview(self, *args):
-        """The rail's command: scroll at once, then keep the backdrop in place."""
         self.scroller.stop()
         self.canvas.yview(*args)
         self._follow_view()
 
     def _scroll_units(self, units):
-        """One immediate scroll by ``units`` (the wheel's path); returns the units really moved."""
         canvas = self.canvas
         before = canvas.canvasy(0)
         canvas.yview_scroll(units, "units")
@@ -1073,8 +956,6 @@ class KitPage(ttk.Frame):
             return False
 
     def _owns(self, widget) -> bool:
-        """True when the page's wheel may scroll for ``widget`` (it is on this page,
-        adopted by it, or is a content-stage margin ancestor around this mapped page)."""
         target = widget
         while target is not None and target is not self:
             if self._owns_wheel(target):
@@ -1085,7 +966,6 @@ class KitPage(ttk.Frame):
             target = getattr(target, "master", None)
         if target is self:
             return True
-        # Scroll when hovering in the content stage's left/top/right margins around the active page.
         try:
             if not self.winfo_ismapped():
                 return False
@@ -1108,8 +988,6 @@ class KitPage(ttk.Frame):
         return None
 
     def scroll_page_wheel(self, event) -> None:
-        # Replay's distances: subpixel input kept, 60 design px per notch; the scroller
-        # travels them eased, or at once with motion off.
         notch = WHEEL_PIXELS_PER_NOTCH * self.scale
         if getattr(event, "delta", 0):
             pixels = -event.delta / 120 * notch
@@ -1117,12 +995,11 @@ class KitPage(ttk.Frame):
             pixels = -notch if getattr(event, "num", 0) == 4 else notch
         first, last = self.canvas.yview()
         if (pixels < 0 and first <= 0.0) or (pixels > 0 and last >= 1.0):
-            self.scroller.stop()   # outward at an edge: no debt for the way back
+            self.scroller.stop()
             return
         self.scroller.add(pixels)
 
     def scroll_to(self, y) -> None:
-        """Scroll at once so page y ``y`` is at the top (clamped to the content)."""
         self.scroller.stop()
         total = self._scrollregion[3] if self._scrollregion else self.content_height
         viewport = self.canvas.winfo_height()
@@ -1130,7 +1007,6 @@ class KitPage(ttk.Frame):
             self.canvas.yview_moveto(max(0, min(y, total - viewport)) / total)
         self._follow_view()
 
-    # -- reveal -----------------------------------------------------------------------------------
     def _open_disclosures(self, element) -> None:
         while element is not None and not isinstance(element, KitCard):
             if isinstance(element, KitSection) and element.disclosure is not None and not element.disclosure.opened:
@@ -1138,11 +1014,6 @@ class KitPage(ttk.Frame):
             element = getattr(element, "owner", None)
 
     def reveal(self, target) -> None:
-        """Scroll so ``target`` is fully in view (a widget, row, card, text or canvas control); immediate.
-
-        A closed disclosure holding it opens first. On the sheet every card and input is
-        placed, so it has its size even in a withdrawn window.
-        """
         widget_owner = None
         if isinstance(target, _Element):
             self._open_disclosures(target)
@@ -1194,7 +1065,6 @@ class KitPage(ttk.Frame):
         return next((card for card in self.all_cards() if card.host is canvas), None)
 
     def rect_of(self, target):
-        """``target``'s rect in page-canvas px (as laid out), or None (tests, QA, reveal)."""
         if isinstance(target, KitCard):
             return target.rect
         if isinstance(target, KitHostCard):
@@ -1245,7 +1115,7 @@ class KitPage(ttk.Frame):
                     if host.page is not self:
                         return None
                     if host.mode == "dock":
-                        return None    # the dock never scrolls
+                        return None
                     placed, card = host._placed, host.card
                     if placed is None or card.rect is None:
                         return None
@@ -1284,7 +1154,6 @@ class KitPage(ttk.Frame):
         h = h if h is not None else widget.winfo_reqheight()
         return (ox + x, oy + y, ox + x + w, oy + y + h)
 
-    # -- focus ------------------------------------------------------------------------------------
     def _shown_widget(self, widget) -> bool:
         registered, element = self._owner(widget)
         if element is not None:
@@ -1300,7 +1169,6 @@ class KitPage(ttk.Frame):
         return True
 
     def _focus_ok(self, path):
-        """Takefocus script: skip disabled, hidden and off-page controls; reveal the rest."""
         try:
             widget = self.nametowidget(path)
         except KeyError:
@@ -1327,15 +1195,7 @@ class KitPage(ttk.Frame):
             return 0
         return 1
 
-    # -- info bubbles -----------------------------------------------------------------------------
     def open_bubble(self, anchor, text):
-        """Show ``text`` in a kit Info bubble ``px(6)`` below ``anchor`` (a widget, or (canvas, bbox)).
-
-        Its left edge sits ``px(6)`` left of the anchor, clamped to the viewport; it opens
-        upwards when there is no room below, when it would enter a fade band, or when it
-        would cover an adopted frame (it cannot stack above it). A window item on the
-        page canvas, lifted above the sheet.
-        """
         canvas, s = self.canvas, self.scale
         if isinstance(anchor, tuple):
             host, box = anchor
@@ -1345,7 +1205,7 @@ class KitPage(ttk.Frame):
         else:
             rect = self.rect_of(anchor)
             widget, offset = anchor, None
-        if rect is None:   # not on the scrolling content (the dock): from the screen
+        if rect is None:
             try:
                 if not widget.winfo_ismapped():
                     return None
@@ -1387,7 +1247,7 @@ class KitPage(ttk.Frame):
         if below + h > top + viewport_h - band or self._covers_adopted((x, below, x + w, below + h)):
             y = above
         item = canvas.create_window(x, y, window=tip, anchor="nw", tags=("bubble",))
-        tk.Misc.lift(tip)   # the window above the sheet (Canvas.lift would raise an item)
+        tk.Misc.lift(tip)
         return tip, item
 
     def _covers_adopted(self, rect) -> bool:
@@ -1407,15 +1267,7 @@ class KitPage(ttk.Frame):
             except tk.TclError:
                 pass
 
-    # -- accounting -------------------------------------------------------------------------------
     def window_counts(self) -> dict:
-        """Window items and placed widgets (PR2/PR3; tests and QA).
-
-        ``page``: window items on the scrolling canvas (1 = the sheet, + open bubbles);
-        ``moving``: windows a scroll frame moves (the sheet, or the card windows without
-        it, + a frame adopted in flow); ``inputs``: real widgets placed on card canvases
-        (a composite once); ``proxies``: focus stand-ins.
-        """
         canvas = self.canvas
         windows = [item for item in canvas.find_all() if canvas.type(item) == "window"]
         shown = [item for item in windows if canvas.itemcget(item, "state") != "hidden"
@@ -1429,7 +1281,6 @@ class KitPage(ttk.Frame):
             pending.extend(widget.winfo_children())
         return {"page": len(windows), "moving": moving, "inputs": len(self._widgets), "proxies": proxies}
 
-    # -- lifetime ---------------------------------------------------------------------------------
     def _unmapped(self, event):
         if event.widget is not self:
             return
@@ -1453,7 +1304,6 @@ class KitPage(ttk.Frame):
 
 
 class _Boxed:
-    """A canvas box as a reveal/rect target (a bubble's anchor)."""
 
     def __init__(self, canvas, box):
         self.canvas, self._box = canvas, box

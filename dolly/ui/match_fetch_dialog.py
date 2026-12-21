@@ -22,11 +22,6 @@ def open_match_fetch_dialog(
     replay_folder: str | None = None,
     on_fetched=None,
 ) -> replay_fetch.ReplayFetchResult | None:
-    """Open the Kara-styled Match-ID replay fetcher modal.
-
-    Returns the :class:`dolly.replay_fetch.ReplayFetchResult` on success, or
-    ``None`` when cancelled or closed.
-    """
     tokens = ui_theme.TOKENS
     dialog = tk.Toplevel(parent)
     style_title_bar(dialog)

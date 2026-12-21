@@ -23,7 +23,6 @@ _KEYS_BY_VK = {EditorBinding(key).vk: key for key in EDITOR_KEY_CHOICES
 
 
 def binding_snapshot(settings: AppSettings) -> tuple:
-    """A detached identity of controls, excluding unrelated preferences."""
     return tuple((name, settings.action_bindings[name]) for name in BINDABLE_ORDER) + (
         ("reshade", settings.reshade_binding),)
 
@@ -37,7 +36,6 @@ def _check_action(action: str) -> None:
 
 def binding_settings(settings: AppSettings, action: str, binding: EditorBinding | None,
                      *, expected_snapshot: tuple | None = None) -> AppSettings:
-    """Validate one replacement/clear without moving any other shortcut."""
     _check_action(action)
     if expected_snapshot is not None and binding_snapshot(settings) != expected_snapshot:
         raise ValueError("Controls changed while this window was open. Record the shortcut again.")
@@ -55,29 +53,18 @@ def modifiers_from_event(event, *, platform: str | None = None) -> int:
     state = getattr(event, "state", 0)
     if not isinstance(state, int):
         return 0
-    # Windows Tk's Mod1 is NumLock, not Alt. The Windows port uses ALT_MASK
-    # (AnyModifier << 2); X11 normally maps Alt to Mod1 instead.
     platform = sys.platform if platform is None else platform
     alt_mask = 0x20000 if platform == "win32" else 0x8
     return int(bool(state & 0x4)) | (int(bool(state & alt_mask)) << 1) | (int(bool(state & 0x1)) << 2)
 
 
 def key_from_event(event, *, platform: str | None = None) -> str | None:
-    """Translate supported keys; wheel/primary clicks cannot become binds.
-
-    Windows Tk 8.6 does not consistently deliver XBUTTON events. The separate
-    window-scoped observer handles side buttons there. X11 buttons 4/5 are
-    scrolling, whereas 8/9 conventionally identify the side buttons.
-    """
     platform = sys.platform if platform is None else platform
     number = getattr(event, "num", None)
     if isinstance(number, int):
         return {2: "MiddleMouse", **({8: "Mouse4", 9: "Mouse5"} if platform != "win32" else {})}.get(number)
     code = getattr(event, "keycode", None)
     if platform == "win32" and type(code) is int:
-        # Native input observes these VKs too. Using the physical event code
-        # preserves non-US layouts and shifted OEM punctuation without
-        # guessing which key produced its printed character.
         return {0x76: "F7", 0x5B: "Win_L", 0x5C: "Win_R"}.get(code, _KEYS_BY_VK.get(code))
     key = str(getattr(event, "keysym", ""))
     aliases = {
@@ -96,11 +83,6 @@ def key_from_event(event, *, platform: str | None = None) -> str | None:
 
 
 class BindingCapture:
-    """One listening -> review -> explicit-save interaction.
-
-    Modifier-only movement binds settle on release. Releasing a modifier used
-    in a chord never creates a second candidate, including after a conflict.
-    """
 
     def __init__(self, settings: AppSettings, action: str):
         _check_action(action)
@@ -187,12 +169,10 @@ class BindingCapture:
         return self._capture(key, 0)
 
     def focus_lost(self) -> None:
-        """A modifier begun before switching away cannot settle on return."""
         self._pending_modifier = None
         self._modifier_used = True
 
     def bind_escape(self, modifiers: int = 0) -> bool:
-        """Explicit route because pressing Escape itself always cancels."""
         if not self.listening or self.cancelled:
             return False
         if self._blocked_modifiers:
@@ -224,7 +204,7 @@ class _WindowsSideMouseAPI:
     def focused(self, dialog_hwnd: int) -> bool:
         if not self.user32.IsWindow(dialog_hwnd):
             return False
-        dialog_root = self.user32.GetAncestor(dialog_hwnd, 2)  # GA_ROOT; Tk wrapper HWND
+        dialog_root = self.user32.GetAncestor(dialog_hwnd, 2)
         foreground = self.user32.GetForegroundWindow()
         return bool(dialog_root and foreground and self.user32.GetAncestor(foreground, 2) == dialog_root)
 
@@ -233,12 +213,6 @@ class _WindowsSideMouseAPI:
 
 
 class SideMouseCapture:
-    """Tk-thread side-button observer active only for the dialog HWND.
-
-    It observes state without registering, consuming or synthesizing input.
-    Every open/refocus requires release before a button can be recorded.
-    Destroying/stopping the dialog cancels the scheduled callback.
-    """
 
     def __init__(self, dialog, callback, *, api=None, interval_ms: int = 15):
         self.dialog = dialog
@@ -268,11 +242,6 @@ class SideMouseCapture:
             self.stop()
 
     def keyboard_blocked(self) -> bool:
-        """Guard a Win key already held before the recorder opened.
-
-        Called only from this dialog's key handler, without observing input
-        while another window owns focus. Non-Windows Tk uses key events.
-        """
         if self.api is None:
             return False
         if not self.dialog.winfo_exists() or not self.api.focused(int(self.dialog.winfo_id())):
@@ -315,7 +284,6 @@ class SideMouseCapture:
                         self._armed[vk] = True
                     elif self._armed[vk]:
                         self._armed[vk] = False
-                        # Repeat the ownership check at the callback boundary.
                         if self.running and self.api.focused(int(self.dialog.winfo_id())):
                             self.callback(key, modifiers)
                     if not self.running:

@@ -25,12 +25,12 @@ from .scale import hairline, px, ui_scale
 TITLE = "Replay Controls"
 INACTIVE = "Open a replay in Native mode to use live replay controls."
 
-CARD_RADIUS = 8       # design px: the kit's card corner
-FIELD_RADIUS = 6      # design px: recessed list / notes plates
-CARD_PAD = 18         # design px inside a card
-OUTER_PAD = 20        # design px around the window content
-CARD_GAP = 12         # design px between cards
-CONTENT_WIDTH = 452   # design px: the cards' minimum outer width
+CARD_RADIUS = 8
+FIELD_RADIUS = 6
+CARD_PAD = 18
+OUTER_PAD = 20
+CARD_GAP = 12
+CONTENT_WIDTH = 452
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,6 @@ class FastReplayActions:
 
 
 def filter_mask(values) -> int:
-    """The server hide mask for ``{key: bool}`` filter choices."""
     return sum(mask for key, mask, _label in FILTERS if values.get(key))
 
 
@@ -62,7 +61,6 @@ def parse_tick(text, label) -> int:
 
 
 def _grouped(value) -> str:
-    """``112181`` -> ``"112,181"``; anything not a whole number is shown as is."""
     try:
         return f"{int(value):,}"
     except (TypeError, ValueError):
@@ -70,13 +68,6 @@ def _grouped(value) -> str:
 
 
 class _Plate(tk.Canvas):
-    """A rounded plate (``fill`` with an optional 1 px ``outline``) drawn on a canvas over ``surface``.
-
-    ``body`` is a ``tk.Frame`` in ``fill`` held ``pad`` px inside the plate; the plate
-    follows the canvas size and :meth:`fit` sizes the canvas to the body's request.
-    The anti-aliased corners are :func:`art.corner_rgba` stamps; straight edges and
-    the fill are native canvas rectangles, so nothing is ever tiled or stretched.
-    """
 
     def __init__(self, parent, *, fill, outline=None, surface, radius, pad):
         super().__init__(parent, background=surface, highlightthickness=0, borderwidth=0, takefocus=0,
@@ -133,10 +124,9 @@ class FastReplayPanel:
         window.configure(bg=bg)
         style_title_bar(window)
         try:
-            kit_styles.install(window.winfo_toplevel())   # the Kit.* styles, inside DollyApp or standalone
+            kit_styles.install(window.winfo_toplevel())
         except tk.TclError:
             pass
-        # Closing from the title bar flushes unsaved notes first.
         window.protocol("WM_DELETE_WINDOW", self._on_close)
         s = self.scale = ui_scale(window)
         dp = lambda value: px(s, value)  # noqa: E731
@@ -156,7 +146,6 @@ class FastReplayPanel:
         content.pack(fill="both", expand=True, padx=dp(OUTER_PAD), pady=dp(OUTER_PAD))
         content.columnconfigure(0, weight=1)
 
-        # Header: the page title, and beneath it a status dot + the live status line.
         label(content, TITLE, tone="text", font=title_font, surface=bg).grid(row=0, column=0, sticky="w")
         status_row = tk.Frame(content, background=bg, borderwidth=0, highlightthickness=0)
         status_row.grid(row=1, column=0, sticky="ew", pady=(dp(6), dp(16)))
@@ -170,7 +159,6 @@ class FastReplayPanel:
         self._status_label = label(status_row, textvariable=self.status, surface=bg, justify="left", anchor="w")
         self._status_label.pack(side="left", fill="x", expand=True)
 
-        # Card 1: Playback & filters.
         self._playback_card = _Plate(content, fill=panel, outline=t["card_edge"], surface=bg,
                                      radius=dp(CARD_RADIUS), pad=dp(CARD_PAD))
         self._playback_card.grid(row=2, column=0, sticky="ew")
@@ -205,12 +193,9 @@ class FastReplayPanel:
             check.pack(side="left", padx=(dp(4), dp(18)))
             self.filters[key] = variable
             self._controls.append(check)
-        # Transport and entity filters require the live stream; workspace controls
-        # stay available whenever the replay workspace is loaded.
         self._stream_control_count = len(self._controls)
 
         self.loop_enabled = tk.BooleanVar(window, value=False)
-        # Empty while a loop point is unset.
         self.loop_in = tk.StringVar(window, value="")
         self.loop_out = tk.StringVar(window, value="")
         loop = tk.Frame(card, background=panel)
@@ -230,13 +215,9 @@ class FastReplayPanel:
             button.pack(side="left", padx=(dp(6), dp(16) if which == "in" else 0))
             self._controls += [entry, button]
             loop_entries.append(entry)
-        # Only a focused In / Out entry holds off the status sync.
         self._loop_entries = tuple(loop_entries)
-        # The last loop In / Out the status reported: a disabled loop syncs
-        # only a changed value, so a freshly Set mark survives the refresh.
         self._synced_loop: tuple = (None, None)
 
-        # Card 2: the per-demo workspace sidecar, tick bookmarks & notes (B-12).
         self._workspace_card = _Plate(content, fill=panel, outline=t["card_edge"], surface=bg,
                                       radius=dp(CARD_RADIUS), pad=dp(CARD_PAD))
         self._workspace_card.grid(row=3, column=0, sticky="ew", pady=(dp(CARD_GAP), 0))
@@ -302,7 +283,6 @@ class FastReplayPanel:
         self.refresh({"active": False})
 
     def _fit(self):
-        """Size both cards to one width (the wider request, at least ``CONTENT_WIDTH``)."""
         for plate in (self._marker_plate, self._notes_plate):
             plate.fit()
         self.window.update_idletasks()
@@ -404,7 +384,6 @@ class FastReplayPanel:
             self._run("Replay notes", self.actions.save_notes, text)
 
     def _clear_workspace(self):
-        """Drop the previous replay's bookmarks and notes from the window."""
         self._markers = []
         self._last_notes = ""
         self._synced_loop = (None, None)
@@ -424,7 +403,6 @@ class FastReplayPanel:
         self.destroy()
 
     def refresh(self, status: dict) -> None:
-        """Show the controller's ``fast_replay_status()``."""
         active = bool(status.get("active"))
         if active:
             tick, total = status.get("tick"), status.get("total_ticks")
@@ -451,7 +429,6 @@ class FastReplayPanel:
         if active != self._active or editable != self._editable:
             if not editable:
                 if self._editable:
-                    # Flush unsaved notes while the replay still accepts them.
                     self._save_notes()
                 self._clear_workspace()
             self._active, self._editable = active, editable

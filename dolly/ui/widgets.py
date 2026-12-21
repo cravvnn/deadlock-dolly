@@ -6,7 +6,6 @@ from tkinter import ttk
 
 from .scale import scaler
 
-# Spacing is in design px (100 %); builders convert it with the window's display scale.
 GAP = 14
 
 
@@ -15,11 +14,6 @@ WHEEL_UNIT_PIXELS = 1
 
 
 def safe_unbind(widget, sequence, funcid, tag=None) -> None:
-    """Remove only ``funcid`` from ``sequence`` on ``widget`` (or its bind ``tag``), keeping the others.
-
-    Older tkinter's ``unbind`` with a funcid drops every handler of the sequence,
-    and ``unbind_class`` takes no funcid.
-    """
     try:
         target = widget._w if tag is None else tag
         script = str(widget.tk.call("bind", target, sequence))

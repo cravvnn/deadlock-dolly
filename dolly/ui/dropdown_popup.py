@@ -16,7 +16,6 @@ def _rounded(canvas, x0, y0, x1, y1, radius, **kwargs):
 
 
 class Popup:
-    """Transient list with scaled rows and the same selected value as a ttk Combobox."""
     def __init__(self, combo):
         self.combo = combo
         self.root = combo._root()
@@ -162,7 +161,6 @@ class Popup:
 
 
 def install(root):
-    """Replace the Tk list only; on unsupported states fall back to Tk's native popup."""
     root=root._root()
     if getattr(root,'_dolly_dropdown_installed',False): return
     root.tk.call('auto_load','ttk::combobox::Post')

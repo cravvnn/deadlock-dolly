@@ -37,16 +37,14 @@ from .ui.scale import hairline, px, ui_scale
 
 T = ui_theme.TOKENS
 
-# Bus accent tokens harmonized with native/src/dolly_anim_panel.cpp (kFaceGold & native teal).
 BUS_MUSIC = "#2f5cb7"
 BUS_VOICE = "#d7c27f"
 BUS_SFX = "#74a89e"
 
-TROUGH_BG = T["field_disabled"]  # #131416 (matches native bg_field at 55% over panel)
-GRID_LINE = T["panel_alt"]       # #17171a
+TROUGH_BG = T["field_disabled"]
+GRID_LINE = T["panel_alt"]
 SELECTION_INK = "#dce1ea"
 
-# Pre-mixed Music waveform colours (native Anim drawer cobalt/slate palette over trough).
 WAVE_PLAYED_ENV = "#2d54ad"
 WAVE_PLAYED_RMS = "#6e90d2"
 WAVE_PLAYED_RIM = "#9ab1e8"
@@ -72,11 +70,7 @@ DUCK_CHOICES: tuple[tuple[str, float], ...] = (
 )
 
 
-# --------------------------------------------------------------------------- small canvas helpers
-
-
 def _elide_text(font_obj, text: str, max_px: int) -> str:
-    """Binary-search elision using exact font metrics (never character-count guessing)."""
     if not text or max_px <= 8:
         return ""
     if font_obj.measure(text) <= max_px:
@@ -98,7 +92,6 @@ def _elide_text(font_obj, text: str, max_px: int) -> str:
 def _draw_rounded_rect(canvas: tk.Canvas, top, x0: float, y0: float, x1: float, y1: float,
                        radius: int, fill: str, *, outline: str | None = None,
                        surface: str = T["panel"]) -> None:
-    """Draw an antialiased rounded rectangle using Dolly's cached ``art.corner_face``."""
     ix0, iy0, ix1, iy1 = int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1))
     w, h = ix1 - ix0, iy1 - iy0
     if w <= 2 or h <= 2:
@@ -145,7 +138,6 @@ def _plus_icon(top, size: int, color: str, surface: str) -> tk.PhotoImage:
 
 
 def _synthetic_speech_peaks(seed_text: str, count: int = 36) -> list[float]:
-    """Subtle deterministic speech cadence contour while real peaks decode lazily."""
     h = 2166136261
     for ch in seed_text:
         h = ((h ^ ord(ch)) * 16777619) & 0xFFFFFFFF
@@ -159,7 +151,6 @@ def _synthetic_speech_peaks(seed_text: str, count: int = 36) -> list[float]:
 
 
 def _speaker_short_name(clip_name: str) -> tuple[str, str]:
-    """Split ``'Abrams (02): Match Start'`` into ``('Abrams', '02')`` for clean clip labels."""
     text = str(clip_name or "").strip()
     if not text:
         return "Clip", ""
@@ -170,11 +161,7 @@ def _speaker_short_name(clip_name: str) -> tuple[str, str]:
     return head, ""
 
 
-# --------------------------------------------------------------------------- Kara Search Field
-
-
 class KaraSegmentSwitch(tk.Canvas):
-    """Kara ModeSwitch-style segmented category bar: active segment gets a ``button`` plate."""
 
     def __init__(self, parent, segments: tuple[tuple[str, int], ...], initial: str, *, on_change=None):
         s = self.s = ui_scale(parent)
@@ -252,7 +239,6 @@ class KaraSegmentSwitch(tk.Canvas):
 
 
 class KaraSearchField(tk.Canvas):
-    """Recessed Kara search pill (radius 4, magnifier icon, placeholder, zero outer border)."""
 
     def __init__(self, parent, textvariable: tk.StringVar, *, placeholder: str = "Search lines", width: int = 260):
         s = self.s = ui_scale(parent)
@@ -306,11 +292,7 @@ class KaraSearchField(tk.Canvas):
             self._ph_label.place_forget()
 
 
-# --------------------------------------------------------------------------- Virtualized Sound List Canvas
-
-
 class SoundListCanvas(tk.Canvas):
-    """Virtualized Kara result list on ``panel`` (no raw ttk.Treeview chrome or clam arrows)."""
 
     def __init__(self, parent, *, on_select=None, on_play=None, on_add=None, on_drag_start=None):
         s = self.s = ui_scale(parent)
@@ -323,7 +305,7 @@ class SoundListCanvas(tk.Canvas):
         self._items: list = []
         self._selected = -1
         self._hover = -1
-        self._hover_btn = ""   # "", "play", "add"
+        self._hover_btn = ""
         self._scroll_y = 0.0
         self._thumb_drag: tuple[float, float] | None = None
         self._press_xy: tuple[int, int] | None = None
@@ -413,7 +395,6 @@ class SoundListCanvas(tk.Canvas):
     def _on_press(self, event) -> None:
         self._press_xy = (event.x, event.y)
         self._dragging = False
-        # Check scrollbar thumb hit
         w = self.winfo_width()
         if self._max_scroll() > 0 and event.x >= w - px(self.s, 10):
             self._thumb_drag = (float(event.y), self._scroll_y)
@@ -488,7 +469,6 @@ class SoundListCanvas(tk.Canvas):
             selected = (idx == self._selected)
             hovered = (idx == self._hover)
 
-            # Subtle Library-style 1 px card_edge divider above non-highlighted rows
             if idx > 0 and not selected and not hovered and (idx - 1) != self._selected:
                 self.create_line(px(s, 6), y0, rx1 - px(s, 6), y0, fill=T["card_edge"], width=1)
 
@@ -500,7 +480,6 @@ class SoundListCanvas(tk.Canvas):
 
             right_reserve = px(s, 58)
             if hovered:
-                # Two 22x22 antialiased coverage icons: Play and Add-to-Track
                 bsz = px(s, 22)
                 by0 = y0 + (rh - bsz) // 2
                 ax0 = rx1 - px(s, 6) - bsz
@@ -548,11 +527,7 @@ class SoundListCanvas(tk.Canvas):
             _draw_rounded_rect(self, top, tx0, ty0, tx0 + tw, ty0 + thumb_h, px(s, 2), col, surface=T["panel"])
 
 
-# --------------------------------------------------------------------------- Voice-Note Conversation Script Canvas
-
-
 class ConversationScriptCanvas(tk.Canvas):
-    """Audio voice-note bubble view for multi-hero conversation chains (never a filename table)."""
 
     def __init__(self, parent, *, on_play_turn=None, on_add_turn=None, on_drag_turn=None):
         s = self.s = ui_scale(parent)
@@ -689,7 +664,6 @@ class ConversationScriptCanvas(tk.Canvas):
             if idx > 0:
                 y += px(s, 14 if turn.hero_key != prev_speaker else 8)
 
-            # Speaker badge row once per speaker run
             if turn.hero_key != prev_speaker:
                 disc_col = T["accent_disabled"] if is_b else T["button"]
                 initial = (turn.hero_name[:1] or "?").upper()
@@ -718,7 +692,6 @@ class ConversationScriptCanvas(tk.Canvas):
                 y += disc_d + px(s, 5)
             prev_speaker = turn.hero_key
 
-            # Voice-note bubble
             peaks_info = self._peaks_by_path.get(turn.path)
             if peaks_info is not None:
                 peaks, dur = peaks_info
@@ -738,7 +711,6 @@ class ConversationScriptCanvas(tk.Canvas):
             _draw_rounded_rect(self, top, bx0, by0, bx1, by1, px(s, 6), fill, outline=outline, surface=T["panel"])
             self._bubble_hits.append((bx0, by0, bx1, by1, idx))
 
-            # Play / Pause glyph inside bubble left
             ico_sz = px(s, 16)
             ico_x = bx0 + px(s, 10)
             ico_y = by0 + (bubble_h - ico_sz) // 2
@@ -746,13 +718,11 @@ class ConversationScriptCanvas(tk.Canvas):
             ico = _pause_icon(top, ico_sz, ico_col, fill) if playing else _play_icon(top, ico_sz, ico_col, fill)
             self.create_image(ico_x, ico_y, anchor="nw", image=ico)
 
-            # Duration label on bubble right
             dur_lbl = f"{dur:.1f} s"
             dur_x = bx1 - px(s, 10)
             self.create_text(dur_x, by0 + bubble_h // 2, text=dur_lbl, anchor="e",
                              font=dur_font, fill=T["muted"])
 
-            # Mini waveform bars (2 px wide, 3 px pitch, +/-10 px)
             wx0 = ico_x + ico_sz + px(s, 8)
             wx1 = dur_x - px(s, 34)
             mid_y = by0 + bubble_h / 2.0
@@ -772,7 +742,6 @@ class ConversationScriptCanvas(tk.Canvas):
                         col = mix(T["accent_hover"] if is_b else T["muted"], fill, 0.62 if peaks_info else 0.36)
                     self.create_rectangle(cx, mid_y - amp, cx + bw_bar, mid_y + amp, width=0, fill=col)
 
-            # Hover "+" affordance outside the bubble's inner edge
             if hovered:
                 psz = px(s, 22)
                 py0 = by0 + (bubble_h - psz) // 2
@@ -795,20 +764,7 @@ class ConversationScriptCanvas(tk.Canvas):
             _draw_rounded_rect(self, top, tx0, ty0, tx0 + tw, ty0 + thumb_h, px(s, 2), T["track"], surface=T["panel"])
 
 
-# --------------------------------------------------------------------------- Full-Width Stage Audio Lanes Canvas
-
-
 class MultiBusTrackCanvas(tk.Canvas):
-    """Full-width 3-bus Kara audio timeline matching ``native/src/dolly_anim_panel.cpp``.
-
-    Lanes (fixed native design px):
-      * 18 px Ruler + 2 px gap
-      * 36 px Music (native cobalt/slate played-vs-ahead waveform; auto-duck
-        rendered directly as a smooth gain-reduction bite inside the waveform)
-      * 2 px gap + 30 px Voice (low-chroma ``kFaceGold`` pills)
-      * 2 px gap + 24 px SFX (low-chroma teal pills)
-      * 4 px gap + 13 px zoom / scroll bar
-    """
 
     RULER_H = 18
     MUSIC_H = 36
@@ -845,7 +801,7 @@ class MultiBusTrackCanvas(tk.Canvas):
         self._drag_clip: dict | None = None
         self._scrubbing = False
         self._bar_drag: tuple[float, float] | None = None
-        self._ghost_drop: tuple[str, float, float] | None = None  # (bus, start_s, dur_s)
+        self._ghost_drop: tuple[str, float, float] | None = None
 
         super().__init__(
             parent, background=T["panel"], highlightthickness=0, borderwidth=0,
@@ -943,18 +899,15 @@ class MultiBusTrackCanvas(tk.Canvas):
 
     def _on_press(self, event) -> None:
         self.focus_set()
-        # 1. Per-bus M mute toggle in gutter
         for x0, y0, x1, y1, bus in self._mute_hits:
             if x0 <= event.x <= x1 and y0 <= event.y <= y1:
                 if callable(self._on_toggle_bus_mute):
                     self._on_toggle_bus_mute(bus)
                 return
-        # 2. Bottom zoom/scroll bar
         bx0, by0, bx1, by1 = self._bar_rect
         if bx0 <= event.x <= bx1 and by0 <= event.y <= by1:
             self._bar_drag = (float(event.x), self._view_start)
             return
-        # 3. Ruler scrub
         tl_x0, tl_x1 = self._tl_bounds()
         if event.y <= px(self.s, self.RULER_H + 4) and tl_x0 <= event.x <= tl_x1:
             self._scrubbing = True
@@ -963,7 +916,6 @@ class MultiBusTrackCanvas(tk.Canvas):
             if callable(self._on_scrub):
                 self._on_scrub(self._playhead_s)
             return
-        # 4. Clip hit (select + arm direct horizontal/vertical drag)
         for x0, y0, x1, y1, cid, bus in reversed(self._clip_hits):
             if x0 <= event.x <= x1 and y0 <= event.y <= y1:
                 self._selected_id = cid
@@ -979,7 +931,6 @@ class MultiBusTrackCanvas(tk.Canvas):
                 if callable(self._on_select):
                     self._on_select(cid)
                 return
-        # Empty area deselects
         if self._selected_id is not None:
             self._selected_id = None
             self._draw()
@@ -1010,7 +961,6 @@ class MultiBusTrackCanvas(tk.Canvas):
             if self._track:
                 cand = aa.snap_time(self._track, cand)
             dc["start"] = round(cand, 2)
-            # Allow vertical drag between Voice and SFX lanes for non-primary clips
             if dc["id"] != 0:
                 for b in ("voice", "sfx"):
                     y0, y1 = self._lane_ys.get(b, (0, 0))
@@ -1081,7 +1031,6 @@ class MultiBusTrackCanvas(tk.Canvas):
             ("sfx", "SFX", BUS_SFX, px(s, self.SFX_H)),
         )
 
-        # Gather clips (applying live drag preview if active)
         clips_by_bus: dict[str, list[dict]] = {"music": [], "voice": [], "sfx": []}
         if self._track:
             for clip in aa.all_clips(self._track, include_muted=True):
@@ -1098,7 +1047,6 @@ class MultiBusTrackCanvas(tk.Canvas):
             for c in clips_by_bus["voice"] if not c.get("muted")
         ]
 
-        # 1. Ruler ticks & labels (clean, no outer box)
         step = 1.0 if self._view_span <= 10.0 else (2.0 if self._view_span <= 24.0 else 5.0)
         t_tick = math.ceil(self._view_start / step) * step
         grid_xs: list[float] = []
@@ -1113,7 +1061,6 @@ class MultiBusTrackCanvas(tk.Canvas):
                 self.create_text(gx + dx, ruler_h - px(s, 9), text=lbl, anchor=anc, font=ruler_font, fill=T["dim"])
             t_tick += step
 
-        # 2. Three stacked lanes (Music -> Voice -> SFX)
         y = ruler_h + gap
         gutter_x1 = px(s, self.GUTTER_W)
         for bus, label, bus_color, lh in lane_specs:
@@ -1122,7 +1069,6 @@ class MultiBusTrackCanvas(tk.Canvas):
             bus_clips = clips_by_bus[bus]
             bus_muted = bool(bus_clips) and all(c.get("muted") for c in bus_clips)
 
-            # Gutter: 6 px dot + small muted bus name + 18x18 M toggle
             dot_d = px(s, 6)
             mid_y = ly0 + lh // 2
             lbl_y = (ly0 + px(s, 11)) if (bus == "music" and auto_duck) else mid_y
@@ -1142,7 +1088,6 @@ class MultiBusTrackCanvas(tk.Canvas):
             self.create_text(mx0 + msz // 2, my0 + msz // 2, text="M", font=m_font, fill=m_fg)
             self._mute_hits.append((mx0, my0, mx0 + msz, my0 + msz, bus))
 
-            # Trough (bg_field at 55%, radius 3, subtle gridlines inside only)
             _draw_rounded_rect(self, top, tl_x0, ly0, tl_x1, ly1, px(s, 3), TROUGH_BG, surface=T["panel"])
             for gx in grid_xs:
                 if tl_x0 + 3 < gx < tl_x1 - 3:
@@ -1153,7 +1098,6 @@ class MultiBusTrackCanvas(tk.Canvas):
             else:
                 self._draw_clip_lane(top, tl_x0, tl_x1, ly0, ly1, bus, bus_color, bus_clips, small)
 
-            # Drag-drop ghost pill preview
             if self._ghost_drop and self._ghost_drop[0] == bus:
                 _, gs, gd = self._ghost_drop
                 gx0 = max(tl_x0 + 1, self._t_to_x(gs))
@@ -1163,7 +1107,6 @@ class MultiBusTrackCanvas(tk.Canvas):
 
             y = ly1 + gap
 
-        # 3. Bottom 13 px zoom / scroll bar
         by0 = y + px(s, self.BAR_GAP - self.LANE_GAP)
         by1 = by0 + px(s, self.BAR_H)
         self._bar_rect = (tl_x0, by0, tl_x1, by1)
@@ -1175,7 +1118,6 @@ class MultiBusTrackCanvas(tk.Canvas):
         _draw_rounded_rect(self, top, tx0 + 2, by0 + 2, tx1 - 2, by1 - 2, px(s, 2),
                            T["button_hover"] if self._bar_drag else T["button"], surface=TROUGH_BG)
 
-        # 4. Native-style playhead line & shield cap
         ph_x = self._t_to_x(self._playhead_s)
         if tl_x0 <= ph_x <= tl_x1:
             lanes_bottom = y - gap
@@ -1203,7 +1145,6 @@ class MultiBusTrackCanvas(tk.Canvas):
                              font=small, fill=T["dim"])
             return
 
-        # Centre axis line matching native drawer
         self.create_line(tl_x0 + 2, mid_y, tl_x1 - 2, mid_y, fill=WAVE_AXIS, width=1)
         max_half = (ly1 - ly0) * 0.43
 
@@ -1236,7 +1177,6 @@ class MultiBusTrackCanvas(tk.Canvas):
                 duck_h = max(1.0, pk * gain * max_half)
                 core_h = max(1.0, rms * gain * max_half)
 
-                # Shaded un-ducked ghost silhouette behind the ducked waveform
                 if gain < 0.96 and not muted:
                     self.create_line(x, mid_y - raw_h, x, mid_y + raw_h, fill=WAVE_DUCK_GHOST, width=step_px)
 
@@ -1287,7 +1227,6 @@ class MultiBusTrackCanvas(tk.Canvas):
                 outline = mix(bus_color, TROUGH_BG, 0.42)
             _draw_rounded_rect(self, top, cx0, cy0, cx1, cy1, px(s, 4), fill, outline=outline, surface=TROUGH_BG)
 
-            # Clean speaker-only label elided by exact font width (hidden below 56 px)
             label_end_x = cx0 + px(s, 5)
             if cw >= px(s, 56):
                 speaker, turn_num = _speaker_short_name(clip.get("name", ""))
@@ -1304,7 +1243,6 @@ class MultiBusTrackCanvas(tk.Canvas):
                                          anchor="w", font=small, fill=mix(ink, fill, 0.55))
                         label_end_x += px(s, 5) + small.measure(turn_num)
 
-            # Subtle inner waveform bars cleanly to the right of the label (never colliding with text)
             if not muted and cx1 - label_end_x >= px(s, 22):
                 peaks = _synthetic_speech_peaks(clip.get("name", str(cid)), 28)
                 pitch = max(2, px(s, 3))
@@ -1323,11 +1261,7 @@ class MultiBusTrackCanvas(tk.Canvas):
             self._clip_hits.append((cx0, cy0, cx1, cy1, cid, bus))
 
 
-# --------------------------------------------------------------------------- Main Window
-
-
 class SoundBrowserWindow:
-    """Kara-styled desktop Voice & Sound Studio window (single-column, 1120 px content)."""
 
     def __init__(self, app, *, vpk_path=None, cache_dir=None, ffmpeg_path=None, auto_load: bool = True):
         self.app = app
@@ -1412,7 +1346,6 @@ class SoundBrowserWindow:
         self._grad_ref = None
         self._backdrop.bind("<Configure>", self._redraw_backdrop, add="+")
 
-        # Footer first (FaceCapture pattern: single quiet status line + Close)
         self._message_var = tk.StringVar(win, value="Select a conversation or drag lines onto Stage Audio.")
         footer = tk.Frame(win, background=T["bg"])
         footer.pack(side="bottom", fill="x", padx=px(s, 24), pady=(px(s, 6), px(s, 16)))
@@ -1420,7 +1353,6 @@ class SoundBrowserWindow:
         tk.Label(footer, textvariable=self._message_var, background=T["bg"], foreground=T["muted"],
                  font=fonts.font(win, "body"), anchor="w").pack(side="left")
 
-        # Header (FaceCapture pattern: page_title left, compact StatusPill right)
         hdr = tk.Frame(win, background=T["stage_top"])
         hdr.pack(side="top", fill="x", padx=px(s, 24), pady=(px(s, 18), px(s, 12)))
         tk.Label(hdr, text="Voice & Sound", background=T["stage_top"], foreground=T["text"],
@@ -1429,7 +1361,6 @@ class SoundBrowserWindow:
         self._pill.pack(side="right")
         self._pill.set("wait", "Indexing…")
 
-        # Body: single column KitPage filling the full 1120 px content area (in-game dock width)
         body = tk.Frame(win, background=T["bg"])
         body.pack(side="top", fill="both", expand=True, padx=px(s, 24))
         page = self._page = KitPage(
@@ -1439,7 +1370,6 @@ class SoundBrowserWindow:
         )
         page.pack(fill="both", expand=True)
 
-        # ============================================================== Card 1: Sound Browser
         c_browser = page.add_card("Sound Browser")
         self._hero_var = tk.StringVar(win, value="All heroes")
         self._query_var = tk.StringVar(win, value="")
@@ -1448,7 +1378,6 @@ class SoundBrowserWindow:
         self._script_title_var = tk.StringVar(win, value="Select a conversation")
         self._script_turns_var = tk.StringVar(win, value="")
 
-        # Toolbar row (30 px): segmented category switch + Hero dropdown + Search field
         trow = c_browser.row()
         self._cat_switch = KaraSegmentSwitch(
             trow.host, BROWSER_CATEGORIES, self._active_category, on_change=self._set_category,
@@ -1467,14 +1396,12 @@ class SoundBrowserWindow:
         trow.widget(self._search_field, width=260)
         self._query_var.trace_add("write", lambda *_a: self._refresh_results())
 
-        # Two borderless panes inside one container directly on panel (#0f1012)
         split_host = tk.Frame(c_browser.host, background=T["panel"])
         split_host.columnconfigure(0, minsize=px(s, 400), weight=0)
         split_host.columnconfigure(1, minsize=px(s, 24), weight=0)
         split_host.columnconfigure(2, weight=1)
         split_host.rowconfigure(0, weight=1)
 
-        # Left pane: virtualized SoundListCanvas + bottom count
         left_pane = tk.Frame(split_host, background=T["panel"])
         left_pane.grid(row=0, column=0, sticky="nsew")
         self._list_canvas = SoundListCanvas(
@@ -1488,12 +1415,10 @@ class SoundBrowserWindow:
         tk.Label(left_pane, textvariable=self._count_var, background=T["panel"], foreground=T["dim"],
                  font=fonts.font(win, "small"), anchor="w").pack(fill="x", pady=(px(s, 6), 0))
 
-        # Subtle 1 px vertical divider centred in the 24 px gap
         div_col = tk.Frame(split_host, background=T["panel"], width=px(s, 24))
         div_col.grid(row=0, column=1, sticky="ns")
         tk.Frame(div_col, background=T["card_edge"], width=1).place(relx=0.5, rely=0.0, relheight=1.0)
 
-        # Right pane: header + voice-note script canvas (or single-sound detail)
         right_pane = tk.Frame(split_host, background=T["panel"])
         right_pane.grid(row=0, column=2, sticky="nsew")
 
@@ -1519,7 +1444,6 @@ class SoundBrowserWindow:
         ttk.Entry(self._gap_frame, textvariable=self._convo_gap_var, style="Kit.TEntry",
                   width=5).pack(side="left")
 
-        # Conversation bubble canvas
         self._script_canvas = ConversationScriptCanvas(
             right_pane,
             on_play_turn=self._audition_turn_idx,
@@ -1528,7 +1452,6 @@ class SoundBrowserWindow:
         )
         self._script_canvas.pack(fill="both", expand=True)
 
-        # Single-sound preview pane (swapped in when a standalone line/ability/weapon is selected)
         self._single_frame = tk.Frame(right_pane, background=T["panel"])
         self._single_badge_var = tk.StringVar(win, value="")
         tk.Label(self._single_frame, textvariable=self._single_badge_var, background=T["panel"],
@@ -1543,7 +1466,6 @@ class SoundBrowserWindow:
 
         c_browser.block(split_host, top=14, height=264)
 
-        # ============================================================== Card 2: Stage Audio (Full Width)
         c_audio = page.add_card("Stage Audio")
 
         self._auto_duck_var = tk.BooleanVar(win, value=False)
@@ -1551,7 +1473,6 @@ class SoundBrowserWindow:
         self._export_stems_var = tk.BooleanVar(win, value=False)
         self._include_export_var = tk.BooleanVar(win, value=True)
 
-        # Compact mix controls placed right on the Stage Audio card title line (zero third card!)
         hdr_controls = tk.Frame(c_audio.host, background=T["panel"])
         ttk.Checkbutton(hdr_controls, text="Duck music", variable=self._auto_duck_var,
                         command=self._commit_mix_flags, style="Kit.TCheckbutton").pack(side="left")
@@ -1640,7 +1561,6 @@ class SoundBrowserWindow:
         y = px(s, 15)
         self._audio_hdr_controls.place(x=x, y=y, width=req_w, height=req_h)
 
-    # ------------------------------------------------------------------ catalog & browser
 
     def _set_category(self, category: str) -> None:
         if category == self._active_category:
@@ -1775,7 +1695,6 @@ class SoundBrowserWindow:
         self._on_list_selected(idx)
         self._drop_active_selection()
 
-    # ------------------------------------------------------------------ audition & drops
 
     def _stop_audition(self) -> None:
         self._chain_play_stop.set()
@@ -1941,7 +1860,6 @@ class SoundBrowserWindow:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    # ------------------------------------------------------------------ drag-to-lane
 
     def _start_item_drag(self, payload, event) -> None:
         self._drag_payload = payload
@@ -1970,7 +1888,6 @@ class SoundBrowserWindow:
             elif isinstance(payload, vs.SoundRow):
                 self._drop_row(payload, at_time=t, force_bus=lane)
 
-    # ------------------------------------------------------------------ Stage Audio state & direct edits
 
     def _commit_track(self, new_track: dict | None, note: str) -> None:
         validated = aa.validate(new_track)
@@ -2165,7 +2082,6 @@ class SoundBrowserWindow:
 
 
 def open_sound_browser_window(app) -> SoundBrowserWindow:
-    """Open or focus the Kara-styled Voice & Sound Studio window."""
     existing = getattr(app, "_sound_browser_window", None)
     if existing is not None and not getattr(existing, "_closed", True):
         try:

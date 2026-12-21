@@ -54,6 +54,5 @@ class _TextDialog(simpledialog.Dialog):
 
 
 def askstring(title, prompt, *, initialvalue=None, parent=None):
-    """Return the entered string, or ``None`` on Cancel, Escape, or close."""
     with restoring_grab(parent):
         return _TextDialog(parent, title, prompt, initialvalue).result

@@ -11,12 +11,6 @@ from .scale import display_scale, px
 
 
 def ask_reconstructed_helper(parent, *, size_mb: float) -> bool:
-    """Ask once before the automatic reconstructed-audio helper download.
-
-    This replaces the native Tk message box so the prompt uses Dolly's card
-    palette, typography (Inter, or the Segoe UI fallback) and teal primary
-    action instead of system dialog colours.
-    """
     tokens = ui_theme.TOKENS
     dialog = tk.Toplevel(parent)
     style_title_bar(dialog)

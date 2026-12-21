@@ -43,24 +43,14 @@ from .scale import hairline, px, ui_scale
 from .tween import ColorRamp, WheelScroller
 from .widgets import WHEEL_PIXELS_PER_NOTCH, WHEEL_UNIT_PIXELS, safe_unbind
 
-# Segoe Fluent Icons / Segoe MDL2 Assets glyphs: Info, ChevronRight, ChevronDown.
 INFO_GLYPH, CLOSED_GLYPH, OPEN_GLYPH = "\ue946", "\ue76c", "\ue70d"
 ICON_FAMILIES = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 BUBBLE_DELAY_MS = 150
 BUBBLE_WIDTH = 300
 BUBBLE_RADIUS = 7
 REVEAL_MARGIN = 14
-TITLE_LINE = 18   # card title line height in the design (VALVE Oracle SemiBold 15 / 18)
-# Tk 8.6 draws Treeview cell text this many px inside its column, at any scale
-# (not configurable); table headings use the same indent.
+TITLE_LINE = 18
 TREE_CELL_INSET = 4
-# Between a scrolling page's viewport and the bottom of the page area, design / compact (the
-# shell's Stage.mode; USER-ADDITIONS UPDATE 9). Measured from the shell's rows: in the 1200 x 810
-# design window this page's last card ends 29 design px above the footer's link row (page area 591
-# tall, cards 562; the 36 px link row begins where the page area ends, chrome.PAGE_BOTTOM 112 =
-# LINKS_Y 94 + 18). The compact rows start that link row 7 px below the page area (PAGE_BOTTOM 98,
-# LINKS_Y 73 + 18 = 91), so the same 29 px above the links is 22 above the page area there.
-# Every scrolling page keeps it.
 END_GAP = (29, 22)
 # A page that fits its cards (StagePage.fit) lets them end up to this many design px into
 # END_GAP: whole-pixel rounding makes Replay's cards a few px taller than the design at some
@@ -70,18 +60,15 @@ FIT_ROUNDING = 3
 
 
 def end_gap(scale: float, compact: bool = False) -> int:
-    """``END_GAP`` in whole px, rounded down: never more than Replay's own gap at the design window."""
     return int(END_GAP[1 if compact else 0] * scale + 1e-9)
 
 
 def _icon_font(widget):
-    """The icon font, and whether Tk really found Segoe's icon glyphs for it."""
     icon = fonts.font(widget, "icon")
     return icon, icon.actual("family") in ICON_FAMILIES
 
 
 def _focus_path(widget):
-    # focus_get() raises for Tcl-only windows such as an open combobox list.
     return str(widget.tk.call("focus"))
 
 
@@ -89,13 +76,6 @@ _user32 = None
 
 
 def _discard_expose(widget) -> None:
-    """Tell Windows that ``widget``'s own window is fully painted (its children keep theirs).
-
-    Only right after Tk repainted all of it. A scroll repaints the whole canvas
-    and moves the card windows during that repaint; each move marks the strip
-    it uncovers as dirty, and Windows reports their bounding box as one Expose,
-    which Tk answers with a second near-full repaint of what it just drew.
-    """
     global _user32
     if sys.platform != "win32":
         return
@@ -113,8 +93,8 @@ def _discard_expose(widget) -> None:
 
 
 _GWL_EXSTYLE, _WS_EX_LAYERED, _LWA_ALPHA = -20, 0x00080000, 0x2
-_RDW_REFRESH = 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400  # INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW|FRAME
-_layering = None   # user32 once loaded; False where layered child windows are unavailable
+_RDW_REFRESH = 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400
+_layering = None
 _RETAINED_WIDGETS: "weakref.WeakSet[tk.Misc]" = weakref.WeakSet()
 
 
@@ -203,8 +183,6 @@ def refresh_retained_surface(widget) -> bool:
         style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
         if not style & _WS_EX_LAYERED:
             return False
-        # Nudge alpha 254 -> 255 so DWM cannot short-circuit a 255 -> 255 call
-        # after discarding a layered child window's redirection surface.
         user32.SetLayeredWindowAttributes(hwnd, 0, 254, _LWA_ALPHA)
         user32.SetLayeredWindowAttributes(hwnd, 0, 255, _LWA_ALPHA)
         user32.RedrawWindow(hwnd, None, None, _RDW_REFRESH)
@@ -214,7 +192,6 @@ def refresh_retained_surface(widget) -> bool:
 
 
 def refresh_retained_surfaces(top=None) -> int:
-    """Refresh every mapped retained child surface belonging to ``top`` (or all)."""
     refreshed = 0
     for widget in list(_RETAINED_WIDGETS):
         try:
@@ -231,15 +208,10 @@ def refresh_retained_surfaces(top=None) -> int:
     return refreshed
 
 
-_regions = None   # (user32, gdi32) once loaded; False off Windows
+_regions = None
 
 
 def set_window_region(widget, rects) -> bool:
-    """Shape ``widget``'s window to the union of ``rects`` ((x0, y0, x1, y1), window px); True when done.
-
-    Outside the region the window is not there at all: its parent shows (and gets
-    the pointer) in the gaps. Windows only; elsewhere returns False.
-    """
     global _regions
     try:
         if _regions is None:
@@ -265,10 +237,10 @@ def set_window_region(widget, rects) -> bool:
             return False
         for x0, y0, x1, y1 in rects:
             part = gdi32.CreateRectRgn(int(x0), int(y0), int(x1), int(y1))
-            gdi32.CombineRgn(region, region, part, 2)   # RGN_OR
+            gdi32.CombineRgn(region, region, part, 2)
             gdi32.DeleteObject(part)
         if user32.SetWindowRgn(hwnd, region, True):
-            return True   # the system owns the region now
+            return True
         gdi32.DeleteObject(region)
         return False
     except (AttributeError, OSError, ValueError, tk.TclError):
@@ -276,13 +248,6 @@ def set_window_region(widget, rects) -> bool:
 
 
 def _lay_out_unshown(canvas, item, frame):
-    """Size the canvas window ``item`` (``frame``) although the canvas never draws.
-
-    A canvas lays its windows out while it redraws, and a withdrawn window never
-    redraws (the hidden bundle self-test reveals controls in one). A geometry
-    request still places a window that lies in view: move the card to the view's
-    corner, grow it by a pixel and back so it makes one, then put it back.
-    """
     x, y = canvas.coords(item)
     canvas.coords(item, canvas.canvasx(0), canvas.canvasy(0))
     frame.configure(padding=(0, 0, 0, 1))
@@ -293,12 +258,6 @@ def _lay_out_unshown(canvas, item, frame):
 
 
 class CardPlate:
-    """One card: a rounded plate on the page canvas, its content in a window inset in it.
-
-    ``body`` takes the content. The title row (display-font title and an optional
-    info icon) sits above it, ``title_gap`` design px apart. ``bottom`` overrides
-    the padding under the content (design px) when the content brings its own.
-    """
 
     def __init__(self, page, title, *, info=None, title_gap=15, bottom=None, disclosure=None):
         self.page = page
@@ -309,13 +268,6 @@ class CardPlate:
         self.bottom_inset = page.inset if bottom is None else px(s, bottom) + hairline(s)
         fill, edge = ui_theme.TOKENS["panel"], ui_theme.TOKENS["card_edge"]
         line = hairline(s)
-        # The plate between its rounded ends is a plain frame in the plate colour,
-        # its 1 px top and bottom edges two thin frames, and the card frame inset in
-        # it. The ends (anti-aliased corners, transparent outside, and the side
-        # edges between them) are the page's two column images, shared by every
-        # card (StagePage._update_strips). The frame sits on the page's sheet, the
-        # one window that holds every card (StagePage.sheet); without a sheet (no
-        # window regions) it is a canvas window of its own.
         sheet = page.sheet
         self.holder = tk.Frame(canvas if sheet is None else sheet, background=fill, borderwidth=0,
                                highlightthickness=0, takefocus=0)
@@ -352,23 +304,18 @@ class CardPlate:
         self.frame.bind("<Configure>", self._configured, add="+")
 
     def _configured(self, event):
-        # Only a new size can change the layout: a relayout per wheel step cost a
-        # second whole-canvas repaint.
         size = (event.width, event.height)
         if size != self._size:
             self._size = size
             self.page.layout()
 
     def _fit_title(self):
-        # Keep the design's 18 px title line: a display face (and its descender
-        # room) taller than that takes the excess out of the gap below, so the
-        # content starts where the design puts it whichever face loaded.
         try:
             s = self.page.scale
             extra = max(0, self.title_label.winfo_reqheight() - px(s, TITLE_LINE))
             self.title_row.grid_configure(pady=(0, max(0, px(s, self._title_gap) - extra)))
         except tk.TclError:
-            pass  # the card is being destroyed
+            pass
 
     def set_visible(self, visible: bool):
         self.visible = bool(visible)
@@ -383,17 +330,15 @@ class CardPlate:
         return self.frame.winfo_reqheight() + self.page.inset + self.bottom_inset
 
     def place(self, y, width):
-        """Lay the plate out from ``y`` (canvas px), ``width`` wide; returns its bottom."""
         canvas, inset, r = self.page.canvas, self.page.inset, self._radius
         x0, y0, x1, y1 = 0, y, width, y + self.height()
         self.top, self.bottom = y0, y1
-        # Tk repaints an item's area for every coords call, even one that moves nothing.
         if self._placed == (y0, y1, width):
             return y1
         if self._placed is None or self._placed[2] != width:
             self.frame.place_configure(width=width - 2 * inset)
         self._placed = (y0, y1, width)
-        if self.window is None:   # on the sheet, which spans the canvas from y 0 at x r
+        if self.window is None:
             self.holder.place(x=0, y=y0, width=x1 - x0 - 2 * r, height=y1 - y0)
         else:
             canvas.coords(self.window, x0 + r, y0)
@@ -402,13 +347,6 @@ class CardPlate:
 
 
 class StageDisclosure:
-    """A quiet link row on the page canvas; opening it shows a card built in advance.
-
-    The row is canvas text over the backdrop (chevron and title, ``muted``, white
-    on hover or keyboard focus; the pointer's change is a short colour ramp, focus
-    shows at once). A one-pixel frame takes keyboard focus for it: Return or Space
-    opens and closes the card.
-    """
 
     def __init__(self, page, title):
         self.page = page
@@ -432,10 +370,6 @@ class StageDisclosure:
         canvas.tag_bind(self.tag, "<Enter>", self._entered, add="+")
         canvas.tag_bind(self.tag, "<Leave>", self._left, add="+")
         canvas.tag_bind(self.tag, "<Button-1>", lambda _e: self.flip(), add="+")
-        # The proxy, not the canvas, takes focus: a canvas also hears the focus
-        # events of the card fields it hosts. Created before the card, so Tab
-        # reaches the row first and then the card's controls. On the page's sheet
-        # it sits in the gap, outside the sheet's region: there, but never seen.
         self.proxy = tk.Frame(canvas if page.sheet is None else page.sheet, width=1, height=1,
                               background=t["bg"], highlightthickness=0, borderwidth=0, takefocus=1)
         self._proxy_item = None if page.sheet is not None else canvas.create_window(0, 0, anchor="nw",
@@ -457,7 +391,7 @@ class StageDisclosure:
         canvas.itemconfigure(self._chevron, text=self._glyphs[1 if self.opened else 0])
         focus, card = _focus_path(self.proxy), str(self.card.frame)
         if not self.opened and (focus == card or focus.startswith(card + ".")):
-            self.proxy.focus_set()  # never leave the keyboard inside a hidden card
+            self.proxy.focus_set()
         self.card.set_visible(self.opened)
 
     def _entered(self, _event=None):
@@ -469,8 +403,6 @@ class StageDisclosure:
         self._paint()
 
     def _left(self, _event=None):
-        # Moving from the chevron to the title leaves one item and enters the
-        # other in the same pick; settle at idle so the row does not flicker.
         def settle():
             self._leave_job = None
             self._hover = False
@@ -498,12 +430,10 @@ class StageDisclosure:
             self._ramp.leave()
 
     def place(self, y, width):
-        """Lay the row (and the card, when open) out from ``y``; returns the bottom."""
         canvas, s = self.page.canvas, self.page.scale
         middle = y + px(s, 9)
         canvas.coords(self._chevron, px(s, 4), middle)
         canvas.coords(self._label, px(s, 14), middle)
-        # Off the text, so the pointer never leaves the row over the proxy.
         if self._proxy_item is None:
             r = px(s, self.page.CARD_RADIUS)
             self.proxy.place(x=width - 2 * r - 1, y=y)
@@ -517,7 +447,6 @@ class StageDisclosure:
         return self.card.place(self.bottom + px(s, self.page.CARD_GAP), width)
 
     def extent(self):
-        """How tall :meth:`place` makes the row and, when open, its card."""
         s = self.page.scale
         return px(s, 18) + (px(s, self.page.CARD_GAP) + self.card.height() if self.opened else 0)
 
@@ -604,7 +533,7 @@ class CanvasRail:
     themselves are exactly the ttk faces; hiding the rail shows rest at once.
     """
 
-    REPEAT_DELAY_MS, REPEAT_INTERVAL_MS = 300, 100   # ttk::Repeatedly
+    REPEAT_DELAY_MS, REPEAT_INTERVAL_MS = 300, 100
 
     def __init__(self, canvas, command, *, surface="bg"):
         self.canvas = canvas
@@ -614,11 +543,11 @@ class CanvasRail:
         t = ui_theme.TOKENS
         self.thickness, self.minimum, self.radius = round(10 * s), round(16 * s), max(1, round(4 * s))
         self.first, self.last = 0.0, 1.0
-        self._place = None          # (x, height) while shown
-        self._looks = {}            # item -> last coords sent
+        self._place = None
+        self._looks = {}
         self._face = None
         self._hover = self._pressed = False
-        self._drag = None           # (pointer y, first) while dragging the thumb
+        self._drag = None
         self._repeat = None
         self._leave_job = None
         self.tag = "rail%d" % id(self)
@@ -644,7 +573,6 @@ class CanvasRail:
         canvas.tag_bind(self.tag, "<ButtonRelease-2>", self._release, add="+")
 
     def _caps(self, canvas, colour, surface):
-        """The thumb's two rounded ends in ``colour``: the end rows of the ttk thumb image."""
         from .. import gui_theme
         root, r, w = canvas.winfo_toplevel(), self.radius, self.thickness
         height = max(64, self.minimum)
@@ -661,7 +589,6 @@ class CanvasRail:
             caps = cache[key] = (tuple(caps), colour)
         return caps
 
-    # -- the ttk.Scrollbar surface the page uses ----------------------------------------------
 
     def winfo_reqwidth(self) -> int:
         return self.thickness
@@ -696,14 +623,11 @@ class CanvasRail:
                 self.canvas.itemconfigure(item, state="hidden")
 
     def follow(self):
-        """Keep the rail in the viewport after the canvas scrolled (before it redraws)."""
         self.first, self.last = map(float, self.canvas.yview())
         self._draw()
 
-    # -- drawing ---------------------------------------------------------------------------
 
     def thumb(self):
-        """The thumb's (top, height) in viewport px, as ttk lays it out."""
         height = self._place[1] if self._place else 0
         size = height - self.minimum
         top = int(size * self.first)
@@ -722,18 +646,15 @@ class CanvasRail:
         self._coords(self._ends[1], x, y0 + top + length - r)
 
     def _coords(self, item, *xy):
-        # Tk redraws an item's area for every coords call, even one that moves nothing.
         if self._looks.get(item) != xy:
             self._looks[item] = xy
             self.canvas.coords(item, *xy)
 
     def _set_face(self, face):
-        """Show ``face`` ("rest", "hover" or "pressed") at once."""
         self._face = face
         self._ramp.jump(self._faces[face][1])
 
     def _restyle(self):
-        """Ramp to the face the pointer asks for."""
         face = "pressed" if self._pressed else "hover" if self._hover else "rest"
         if face == self._face:
             return
@@ -748,7 +669,6 @@ class CanvasRail:
             self._ramp.leave()
 
     def _paint_face(self, colour):
-        """The thumb in ``colour``: its middle exactly, its ends the nearest caps built so far."""
         (top, bottom), _colour = self._ramp.image(colour)
         canvas = self.canvas
         if top is not self._caps_shown:
@@ -757,10 +677,8 @@ class CanvasRail:
             canvas.itemconfigure(self._ends[1], image=bottom)
         canvas.itemconfigure(self._middle, fill=colour)
 
-    # -- pointer (ttk's scrollbar bindings and element tracking) -------------------------------
 
     def _span(self):
-        # ttk maps the trough minus the minimum thumb onto 0..1 ("fraction", "delta").
         return (self._place[1] if self._place else 0) - self.minimum
 
     def _on_thumb(self, event):
@@ -780,7 +698,6 @@ class CanvasRail:
             self._restyle()
 
     def _left(self, _event):
-        # Moving between the rail's own items leaves one and enters the next.
         def settle():
             self._leave_job = None
             if self._hover and not self._pressed:
@@ -788,7 +705,7 @@ class CanvasRail:
                 try:
                     self._restyle()
                 except tk.TclError:
-                    pass   # the page is going away
+                    pass
         if self._leave_job is None:
             self._leave_job = self.canvas.after_idle(settle)
 
@@ -847,28 +764,21 @@ class CanvasRail:
 
 
 class StagePage(ttk.Frame):
-    """One vertical scroll region of cards on a canvas; the backdrop shows around them."""
 
     CARD_MAX = 613
     CARD_PAD = 20
     CARD_GAP = 15
     CARD_RADIUS = 6
     TITLE_GAP = 15
-    # A disclosure row sits closer under the cards: with the design's cards it
-    # then still ends above the footer links of the 810 px design window.
     DISCLOSURE_GAP = 10
     END_GAP = END_GAP          # under the viewport while the cards overflow (UPDATE 9)
 
     def __init__(self, parent):
         super().__init__(parent)
         self.scale = s = ui_scale(self)
-        # Content starts inside the card's 1 px edge (Figma: 20 + 1).
         self.inset = px(s, self.CARD_PAD) + hairline(s)
         self.card_width = px(s, self.CARD_MAX)
         self.content_height = 0
-        # The canvas that scrolls is only as wide as the card column and its rail:
-        # Tk redraws all of it on every scroll step. The backdrop right of it is a
-        # second canvas that never scrolls.
         self.canvas = tk.Canvas(self, background=ui_theme.TOKENS["bg"], highlightthickness=0,
                                 borderwidth=0, takefocus=0, yscrollincrement=WHEEL_UNIT_PIXELS)
         self.canvas.pack(side="left", fill="y")
@@ -879,30 +789,21 @@ class StagePage(ttk.Frame):
         self.foot = tk.Canvas(self, background=ui_theme.TOKENS["bg"], highlightthickness=0, borderwidth=0,
                               takefocus=0, height=1)
         self._foot_packed = False
-        # The rail is drawn on the canvas, in the redraw every scroll makes anyway
-        # (a ttk.Scrollbar redrew whole on every step).
         self.scrollbar = CanvasRail(self.canvas, self._yview)
-        self._bar_place = None    # (x, height) while the rail is shown
-        self._view = (0.0, 1.0)   # the view Tk last reported
+        self._bar_place = None
+        self._view = (0.0, 1.0)
         self.canvas.configure(yscrollcommand=self._scrolled)
-        self._entries = []        # cards and disclosures, top to bottom
-        self._plates = {}         # card frame -> CardPlate
-        self._holders = {}        # card window (the frame's holder) -> CardPlate
+        self._entries = []
+        self._plates = {}
+        self._holders = {}
         self._disclosures = []
-        self._heights = {}        # card frame -> requested height at the last layout
-        self._fit = None          # fit(): what gives the cards room instead of scrolling
+        self._heights = {}
+        self._fit = None
         self._fitting = False
-        # The plates' rounded ends: one image per side for every card at once.
         self._strips = tuple(self.canvas.create_image(0, 0, anchor="nw", state="hidden",
                                                       tags=("card_plate", "plate_strip")) for _ in range(2))
         self._strip_images = (None, None)
         self._strip_key = None
-        # Every card sits on one sheet: a window spanning the content, shaped to
-        # the cards (the canvas shows, and takes the pointer, in the gaps). A scroll
-        # then moves one window, not one per card, and the sheet never leaves the
-        # view, so no card has to be painted whole again when it scrolls back in
-        # (a retained surface is dropped while its window is unmapped). Without
-        # window regions every card is a canvas window of its own.
         self.sheet = tk.Frame(self.canvas, background=ui_theme.TOKENS["panel"], borderwidth=0,
                               highlightthickness=0, takefocus=0)
         self.retained = False
@@ -914,7 +815,6 @@ class StagePage(ttk.Frame):
         else:
             self.sheet.destroy()
             self.sheet = None
-        # Wheel notches ease (motion on); the rail, keys, reveal and code scroll at once.
         self.scroller = WheelScroller(self.canvas, self._scroll_units, unit_pixels=WHEEL_UNIT_PIXELS)
         self._update = IdleUpdate(self.canvas, self._layout)
         self.canvas.bind("<Configure>", self._resized, add="+")
@@ -931,7 +831,6 @@ class StagePage(ttk.Frame):
             self.backdrop.attach(self.side)
             self.backdrop.attach(self.foot)
 
-    # -- building ------------------------------------------------------------------------
 
     def add_card(self, title: str, *, info: str | None = None, title_gap: int = TITLE_GAP,
                  bottom: int | None = None) -> CardPlate:
@@ -943,7 +842,6 @@ class StagePage(ttk.Frame):
         return plate
 
     def add_disclosure(self, title: str) -> StageDisclosure:
-        """A link row below the cards so far, and its hidden card (built now, shown on open)."""
         disclosure = StageDisclosure(self, title)
         self._entries.append(disclosure)
         self._disclosures.append(disclosure)
@@ -953,29 +851,10 @@ class StagePage(ttk.Frame):
         return disclosure
 
     def fit(self, flex):
-        """Keep every card on the page instead of scrolling (USER-ADDITIONS UPDATE 17.5).
-
-        Each layout tells ``flex(spare)`` how many px the cards have left above
-        ``END_GAP`` (less ``FIT_ROUNDING``; negative: how many too many); it gives its
-        growable content that much more or less room and returns True when it changed
-        a size. The page then lets the new size reach the cards and asks again with
-        the new sizes until ``flex`` returns False, so the cards are never stacked on a
-        stale height (and ``flex`` sees its content laid out at its new size). The page
-        still scrolls when ``flex`` has nothing left to give.
-        """
         self._fit = flex
         self.layout()
 
     def watch_focus(self):
-        """Let Tab reach every control on the page, scrolled into view first.
-
-        Tk skips windows it cannot see when tabbing, and a card scrolled out of
-        the canvas is unmapped. Each focusable control asks ``_focus_ok`` instead
-        (a takefocus script), which scrolls it into view and says yes. Call it
-        once the cards are built. (Not a ``<FocusIn>`` binding: that also fires
-        when the window is merely re-activated, and would yank the page back to
-        the last field after the user scrolled away.)
-        """
         script = self.register(self._focus_ok)
         pending = [plate.frame for plate in self._plates.values()]
         pending += [disclosure.proxy for disclosure in self._disclosures]
@@ -985,15 +864,13 @@ class StagePage(ttk.Frame):
             if str(widget.cget("takefocus")) in ("ttk::takefocus", "1"):
                 widget.configure(takefocus=script)
 
-    # -- layout --------------------------------------------------------------------------
 
     def layout(self):
-        """Lay the cards out at idle (coalesced)."""
         self._update.schedule()
 
     def _layout(self):
         if self._fitting:
-            return   # called from the fit's own update: the pass that runs the fit lays the page out
+            return
         if self._fit is not None:
             self._fit_cards()
         canvas, s = self.canvas, self.scale
@@ -1001,7 +878,7 @@ class StagePage(ttk.Frame):
         reserve = self.scrollbar.winfo_reqwidth() + px(s, 8)
         available = self.winfo_width()
         if available <= 1:
-            available = px(s, self.CARD_MAX) + reserve  # not laid out yet
+            available = px(s, self.CARD_MAX) + reserve
         usable = max(px(s, 160), available - reserve)
         usable_design = usable / s
         # Keep the exact 613 design px Replay column at the default 1200x810 window,
@@ -1010,7 +887,7 @@ class StagePage(ttk.Frame):
         self.card_width = card = max(px(s, 160), min(usable, px(s, card_max)))
         width = card + reserve
         if canvas.winfo_reqwidth() != width:
-            canvas.configure(width=width)   # the column; the side canvas takes the rest
+            canvas.configure(width=width)
         y = 0
         for entry in self._entries:
             if isinstance(entry, CardPlate) and not entry.visible:
@@ -1024,7 +901,7 @@ class StagePage(ttk.Frame):
         self.content_height = y
         self._layout_foot(y)
         if tuple(map(float, canvas.tk.splitlist(canvas.cget("scrollregion")))) != (0, 0, width, y):
-            canvas.configure(scrollregion=(0, 0, width, y))   # (a configure repaints the whole canvas)
+            canvas.configure(scrollregion=(0, 0, width, y))
         shown = height > 1 and y > height
         bar = (card + px(s, 8), height) if shown else None
         if bar != self._bar_place:
@@ -1033,7 +910,7 @@ class StagePage(ttk.Frame):
             else:
                 self.scrollbar.place(*bar)
             self._bar_place = bar
-        if not shown and height > 1:  # a withdrawn window has no viewport to fit
+        if not shown and height > 1:
             self.scroller.stop()
             canvas.yview_moveto(0)
         if self.backdrop is not None:
@@ -1042,7 +919,6 @@ class StagePage(ttk.Frame):
                 self.backdrop.sync(self.foot, redraw=True)
 
     def _stack_height(self):
-        """How tall the cards stack (canvas px), as :meth:`_layout` places them."""
         s, y = self.scale, 0
         for entry in self._entries:
             if isinstance(entry, CardPlate) and not entry.visible:
@@ -1058,18 +934,14 @@ class StagePage(ttk.Frame):
         return room if self._fit is None else room + px(self.scale, FIT_ROUNDING)
 
     def _fit_cards(self):
-        """Give the fit's content the room the page has above the gap to the footer's links."""
         page = self.winfo_height()
         if page <= 1 or self._fitting:
-            return   # not laid out yet (no room to fit), or already fitting
+            return
         self._fitting = True
         try:
-            # One change settles it; the next call, on the new sizes, confirms it.
             for _ in range(3):
                 if not self._fit(self._room(page) - self._stack_height()):
                     break
-                # The new size travels up to the card frames through the geometry
-                # managers at idle; let it arrive before the cards are measured again.
                 self.update_idletasks()
         finally:
             self._fitting = False
@@ -1084,7 +956,6 @@ class StagePage(ttk.Frame):
         return False
 
     def _layout_foot(self, content) -> None:
-        """Keep the gap to the footer's links under the viewport while the cards do not fit above it."""
         gap = end_gap(self.scale, self._compact())
         page = self.winfo_height()
         wanted = page > 1 and content > self._room(page)
@@ -1099,13 +970,6 @@ class StagePage(ttk.Frame):
             self._foot_packed = False
 
     def _update_strips(self, width):
-        """Give the visible plates their rounded ends: two column images, made when the cards move.
-
-        Each is ``radius`` px wide and spans the content: every card's two corners
-        on that side (anti-aliased, transparent outside) and its side edge and fill
-        between them, transparent between cards. Two blended images per scroll step
-        instead of one per plate row or corner.
-        """
         s, t, canvas = self.scale, ui_theme.TOKENS, self.canvas
         radius, line = px(s, self.CARD_RADIUS), hairline(s)
         spans = tuple(sorted((p.top, p.bottom) for p in self._plates.values() if p.visible))
@@ -1124,10 +988,9 @@ class StagePage(ttk.Frame):
         for item, image, x in zip(self._strips, images, (0, width - radius)):
             canvas.coords(item, x, 0)
             canvas.itemconfigure(item, image=image, state="normal")
-        self._strip_images = images   # the canvas items need the images alive
+        self._strip_images = images
 
     def _update_sheet(self, width, height):
-        """Size the sheet to the content and shape it to the visible cards (when they moved)."""
         if self.sheet is None:
             return
         r = px(self.scale, self.CARD_RADIUS)
@@ -1145,7 +1008,6 @@ class StagePage(ttk.Frame):
         set_window_region(self.sheet, [(0, top, width - 2 * r, bottom) for top, bottom in spans])
 
     def open_areas(self):
-        """Where the backdrop shows: the viewport minus the visible cards (viewport px)."""
         canvas = self.canvas
         width, height, top = canvas.winfo_width(), canvas.winfo_height(), canvas.canvasy(0)
         column = min(width, self.card_width)
@@ -1165,26 +1027,14 @@ class StagePage(ttk.Frame):
     def _scrolled(self, first, last):
         view = (float(first), float(last))
         if view != self._view:
-            # Tk calls this at the end of the whole-canvas repaint a scroll causes:
-            # what the card moves left for Windows to repaint is already drawn.
             self._view = view
             if self.canvas.winfo_ismapped():
                 _discard_expose(self.canvas)
         self.scrollbar.set(first, last)
-        # Tk reports a scroll only after it has repainted the canvas for it; the
-        # page's own scrolls have already moved the backdrop (see _follow_view),
-        # this catches the rest (a scrollregion that shrank under the view).
         self._follow_view()
-        # A card off-screen gets no <Configure> when its content grows.
         if any(frame.winfo_reqheight() != height for frame, height in self._heights.items()):
             self.layout()
 
-    # -- scrolling -----------------------------------------------------------------------
-    #
-    # Tk repaints the whole visible canvas for every scroll. The backdrop is fixed
-    # to the window, so its items move by the same amount the other way; doing that
-    # in the same breath as the scroll keeps it to one repaint per step (moving
-    # them from the scroll report would schedule a second whole-canvas repaint).
 
     def _follow_view(self):
         self.scrollbar.follow()
@@ -1192,13 +1042,11 @@ class StagePage(ttk.Frame):
             self.backdrop.sync(self.canvas)
 
     def _yview(self, *args):
-        """The rail's command: scroll at once, then keep the backdrop in place."""
         self.scroller.stop()
         self.canvas.yview(*args)
         self._follow_view()
 
     def _scroll_units(self, units):
-        """One immediate scroll by ``units`` (the wheel's path); returns the units really moved."""
         canvas = self.canvas
         before = canvas.canvasy(0)
         canvas.yview_scroll(units, "units")
@@ -1224,7 +1072,6 @@ class StagePage(ttk.Frame):
     def _wheel(self, event):
         target = event.widget
         while target is not None and target is not self:
-            # A nested page or a control with its own wheel semantics owns the event.
             if isinstance(target, (StagePage, ttk.Treeview, tk.Text, tk.Listbox,
                                    ttk.Combobox, tk.Spinbox, ttk.Spinbox, tk.Scrollbar, ttk.Scrollbar)):
                 return
@@ -1247,8 +1094,6 @@ class StagePage(ttk.Frame):
             return "break"
 
     def scroll_page_wheel(self, event):
-        # Same distances as the earlier scroll page: subpixel input kept, 60 design px per notch;
-        # the scroller travels them eased, or at once with motion off.
         notch = WHEEL_PIXELS_PER_NOTCH * self.scale
         if event.delta:
             pixels = -event.delta / 120 * notch
@@ -1256,7 +1101,7 @@ class StagePage(ttk.Frame):
             pixels = -notch if getattr(event, "num", 0) == 4 else notch
         first, last = self.canvas.yview()
         if (pixels < 0 and first <= 0.0) or (pixels > 0 and last >= 1.0):
-            self.scroller.stop()   # outward at an edge: no debt for the way back
+            self.scroller.stop()
             return
         self.scroller.add(pixels)
 
@@ -1274,7 +1119,6 @@ class StagePage(ttk.Frame):
         return self._holders.get(widget)
 
     def reveal(self, widget):
-        """Scroll so ``widget`` is fully in view; a closed disclosure opens first."""
         disclosure = next((d for d in self._disclosures if d.proxy is widget), None)
         plate = None if disclosure is not None else self._plate_of(widget)
         if disclosure is None and plate is None:
@@ -1288,8 +1132,6 @@ class StagePage(ttk.Frame):
             top, bottom = disclosure.top, disclosure.bottom
         else:
             if plate.window is not None and not plate.holder.winfo_ismapped():
-                # Tk sizes a card window's controls only once the card is in view.
-                # (On the sheet, the cards are placed and sized whether shown or not.)
                 self._scroll_to(plate.top)
                 self.update_idletasks()
                 if not plate.holder.winfo_ismapped():
@@ -1308,7 +1150,6 @@ class StagePage(ttk.Frame):
         self.update_idletasks()
 
     def _focus_ok(self, path):
-        """Takefocus script: skip disabled and hidden controls, reveal the rest."""
         try:
             widget = self.nametowidget(path)
         except KeyError:
@@ -1326,10 +1167,8 @@ class StagePage(ttk.Frame):
         self.reveal(widget)
         return 1
 
-    # -- info bubbles --------------------------------------------------------------------
 
     def open_bubble(self, widget, text):
-        """Show ``text`` in a bubble ``px(6)`` below ``widget`` (above when there is no room)."""
         canvas, s = self.canvas, self.scale
         try:
             if not widget.winfo_ismapped():
@@ -1360,10 +1199,10 @@ class StagePage(ttk.Frame):
         oy = top + widget.winfo_rooty() - canvas.winfo_rooty()
         x = max(left, min(ox - px(s, 6), left + canvas.winfo_width() - w - 1))
         y = oy + widget.winfo_height() + px(s, 6)
-        if y + h > top + canvas.winfo_height():  # no room below: open upwards
+        if y + h > top + canvas.winfo_height():
             y = oy - h - px(s, 6)
         item = canvas.create_window(x, y, window=tip, anchor="nw", tags=("bubble",))
-        tk.Misc.lift(tip)  # the window above the cards (Canvas.lift would raise an item)
+        tk.Misc.lift(tip)
         return tip, item
 
     def close_bubble(self, handle):
@@ -1387,12 +1226,6 @@ class StagePage(ttk.Frame):
 
 
 def bleed_left(holder, widget, pixels: int) -> None:
-    """Show ``widget`` across ``holder``, starting ``pixels`` left of it (clipped there).
-
-    A table's cell text sits :data:`TREE_CELL_INSET` px inside its columns; bleeding
-    the table that far left puts the text on the card's content edge, in line with
-    the controls above it. ``holder`` keeps the widget's requested height.
-    """
     widget.place(in_=holder, x=-pixels, y=0, relwidth=1, width=pixels)
     def follow(event):
         if event.widget is widget and int(holder.cget("height")) != event.height:
@@ -1401,7 +1234,6 @@ def bleed_left(holder, widget, pixels: int) -> None:
 
 
 def form_row(parent, label: str, *, pady=0) -> tuple[ttk.Frame, ttk.Label]:
-    """A card row: a muted label hugging its text, then the field column (column 1)."""
     row = ttk.Frame(parent, style="Card.TFrame")
     row.pack(fill="x", pady=pady)
     row.columnconfigure(1, weight=1)

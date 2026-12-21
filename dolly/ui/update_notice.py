@@ -36,60 +36,53 @@ from .stage_page import CanvasRail
 from .widgets import WHEEL_PIXELS_PER_NOTCH
 
 FADE_MS = 220           # the banner and the reminder fade in (~200-250 ms, ease-out)
-NOTES_MS = 180          # the highlights open and close
+NOTES_MS = 180
 
 
 def _notes_ease(t):
-    """Smoothly start and stop the pane without overshooting its target."""
     t = max(0.0, min(1.0, t))
     return t * t * (3.0 - 2.0 * t)
 
-# Update banner [design reference], design px. 70 tall with a one-line detail: padding 16 (+ the 1 px edge),
-# 20 on the right; badge, text block and buttons centred in the height.
 BANNER_HEIGHT = 70
 CARD_RADIUS = 6
-INSET = 17              # badge left: 16 padding + the edge
-RIGHT_INSET = 21        # buttons' right end: 20 padding + the edge
+INSET = 17
+RIGHT_INSET = 21
 BADGE = 36
 BADGE_RADIUS = 4
-ICON_INSET = 9          # "Icon / Update", 18 px, centred in the badge
+ICON_INSET = 9
 ICON_BOX = 18
-# Its vector ([design reference]): 12 x 13 at (3, 2.5) in the box, stroked 1.6 with round caps and joins.
 ICON_LINES = (((6, 0), (6, 9)), ((2, 5.5), (6, 9.5), (10, 5.5)), ((0, 13), (12, 13)))
 ICON_ORIGIN = (3, 2.5)
 ICON_STROKE = 1.6
-TEXT_X = 67             # badge + 14
-TEXT_GAP = 14           # text column to the buttons
-TEXT_MARGIN = 31        # banner height minus the text block (70 - 39): the block stays centred
+TEXT_X = 67
+TEXT_GAP = 14
+TEXT_MARGIN = 31
 TITLE_SIZE, TITLE_LINE, TITLE_GAP, DETAIL_LINE = 14, 18, 5, 16
 BUTTON_GAP = 10
 BUTTON_HEIGHT = 30
-# Release highlights [design reference]: the pane sits 20 px in from the card's sides and bottom.
-PANE_X = 21             # 20 + the card's edge
+PANE_X = 21
 PANE_BOTTOM = 21
-PANE_PAD = 17           # 16 padding + the pane's 1 px edge
+PANE_PAD = 17
 HEADER = 30
 HEADER_GAP = 16
 EYEBROW = "RELEASE HIGHLIGHTS"
-EYEBROW_SIZE, EYEBROW_TRACKING = 11, .06       # Inter SemiBold 11, 6 % letter spacing
+EYEBROW_SIZE, EYEBROW_TRACKING = 11, .06
 COLUMN_GAP = 16
 CARD_GAP = 10
-NOTE_PAD = 17           # 16 padding + the note card's edge
-NOTE_GAP = 12           # between a note's title, Before and After rows
-LINE = 18               # note titles and rows: 12 / 18
+NOTE_PAD = 17
+NOTE_GAP = 12
+LINE = 18
 TAG_SIZE, TAG_LINE, TAG_PAD_Y, TAG_PAD_X, TAG_RADIUS, TAG_GAP = 10, 14, 2, 6, 3, 10
-# Before / After rows: (label, tag fill, ink of the tag text and of the row's text).
 TAGS = (("Before:", "edge", "muted"), ("After:", "accent", "text"))
 FALLBACK = "Short notes aren't available for this release. You can still read the full release notes."
-REMINDER_PAD = 13       # the reminder hugs its label like a kit button
+REMINDER_PAD = 13
 
 _GWL_EXSTYLE, _WS_EX_LAYERED, _LWA_ALPHA = -20, 0x00080000, 0x2
-_RDW_REPAINT = 0x0001 | 0x0004 | 0x0080        # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN
-_user32 = None          # user32 once loaded; False where layered child windows are unavailable
+_RDW_REPAINT = 0x0001 | 0x0004 | 0x0080
+_user32 = None
 
 
 def _wrap(font, text, width) -> list[str]:
-    """``text`` in lines no wider than ``width`` px, broken at spaces (an overlong word is cut)."""
     lines = []
     for paragraph in str(text).split("\n"):
         line = ""
@@ -110,7 +103,6 @@ def _wrap(font, text, width) -> list[str]:
 
 
 def _fit(font, word, width) -> int:
-    """How many leading characters of ``word`` fit in ``width`` px (at least one)."""
     low, high = 1, len(word)
     while low < high:
         middle = (low + high + 1) // 2
@@ -122,42 +114,13 @@ def _fit(font, word, width) -> int:
 
 
 def _top(font, line_px) -> int:
-    """Where a Figma line box ``line_px`` tall puts the top of ``font``'s glyph box (Tk's nw anchor)."""
     return (line_px - int(font.metrics("linespace"))) // 2
 
 
-def _layering():
-    global _user32
-    if _user32 is None:
-        _user32 = False
-        if sys.platform == "win32" and sys.getwindowsversion()[:2] >= (6, 2):
-            try:
-                import ctypes
-                from ctypes import wintypes
-                user32 = ctypes.WinDLL("user32")
-                user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
-                user32.GetWindowLongW.restype = ctypes.c_long
-                user32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_long)
-                user32.SetWindowLongW.restype = ctypes.c_long
-                user32.SetLayeredWindowAttributes.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_ubyte,
-                                                              wintypes.DWORD)
-                user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
-                user32.RedrawWindow.argtypes = (wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint)
-                user32.RedrawWindow.restype = wintypes.BOOL
-                _user32 = user32
-            except (AttributeError, OSError):
-                _user32 = False
-    return _user32
+from .stage_page import _user32_layering as _layering  # noqa: E402
 
 
 class _Fade:
-    """Real alpha for one child window while it fades in: a layered child window (Windows 8 and later).
-
-    :meth:`begin` makes the window layered and invisible before it maps, :meth:`alpha` sets its
-    opacity (0..1) and :meth:`end` makes it opaque and a plain window again. Where Windows refuses a
-    layered child window, or with ``DOLLY_UI_LAYERED=0``, :meth:`begin` returns False and the window
-    simply shows.
-    """
 
     def __init__(self, widget):
         self.widget = widget
@@ -197,7 +160,6 @@ class _Fade:
                 pass
 
     def end(self) -> None:
-        """Opaque, and a plain child window again (Windows frees the layer and repaints it)."""
         hwnd, self.hwnd = self.hwnd, None
         if hwnd is None:
             return
@@ -211,13 +173,6 @@ class _Fade:
 
 
 class _Faces:
-    """The notice's text faces in px at the display scale, following the faces Dolly resolved.
-
-    The title takes the card titles' face (VALVE Oracle SemiBold when the game's fonts are
-    available, else Inter SemiBold) at 14 px; note titles Inter Medium 12, the eyebrow Inter
-    SemiBold 11, tags Inter 10 and every other text the body face (Inter 12). Without Inter they
-    fall back like the rest of Dolly.
-    """
 
     def __init__(self, widget, scale):
         self.widget, self.scale = widget, scale
@@ -238,7 +193,6 @@ class _Faces:
         self.tag.configure(family=ui_theme.FONT_FAMILY, size=-px(s, TAG_SIZE))
 
     def _semibold(self):
-        """Inter SemiBold, or the card titles' system fallback (as ``fonts`` would choose it)."""
         families = set(tkfont.families(self.widget))
         forced = os.environ.get("DOLLY_UI_FONTS", "").strip().lower() == "fallback"
         candidates = [spec for spec in ui_theme.DISPLAY_FONTS["card_title"] if not spec[0].startswith("VALVE")]
@@ -252,7 +206,6 @@ class _Faces:
 
 
 class _Lines:
-    """Text drawn one canvas item per line, on Figma's line height (Tk spaces lines by the font's)."""
 
     def __init__(self, canvas, font, fill, *, tags=()):
         self.canvas, self.font, self.fill, self.tags = canvas, font, fill, tags
@@ -260,7 +213,6 @@ class _Lines:
         self.lines = []
 
     def draw(self, lines, x, y, line_px) -> int:
-        """Show ``lines`` from (``x``, ``y``), ``line_px`` apart; the height they take."""
         self.lines = list(lines)
         c, top = self.canvas, _top(self.font, line_px)
         while len(self.items) < len(self.lines):
@@ -286,13 +238,6 @@ class _Lines:
 
 
 class _Plate:
-    """A rounded rectangle as canvas items: fill, an optional 1 px edge and anti-aliased corners.
-
-    ``surface`` precomposes the corners over that colour (a plate on a card or on the pane);
-    without it they are transparent outside (over the backdrop). ``top=False``/``bottom=False``
-    leave that side square and open: the fill and the side edges run on to it (the card goes on
-    in the next canvas).
-    """
 
     CORNERS = ("nw", "ne", "sw", "se")
 
@@ -306,11 +251,10 @@ class _Plate:
         def rectangle(colour):
             return canvas.create_rectangle(0, 0, 0, 0, fill=colour, width=0, state="hidden", tags=tags)
         self.fills = [rectangle(fill), rectangle(fill)]
-        self.edges = [rectangle(edge) for _ in range(4)] if edge else []      # top, bottom, left, right
+        self.edges = [rectangle(edge) for _ in range(4)] if edge else []
         self.corners = [canvas.create_image(0, 0, anchor="nw", state="hidden", tags=tags) for _ in self.CORNERS]
 
     def faces(self, fill=None):
-        """The four corner images in ``fill`` (cached by :mod:`.art`)."""
         fill = self.fill if fill is None else fill
         return tuple(art.corner_face(self.root, self.radius, fill, which, outline=self.edge, surface=self.surface)
                      for which in self.CORNERS)
@@ -337,7 +281,6 @@ class _Plate:
         self.box = (x0, y0, x1, y1)
 
     def paint(self, fill, faces=None) -> None:
-        """Another fill (a hover ramp); ``faces`` are the corners already built for it."""
         self.fill = fill
         for item in self.fills:
             self.canvas.itemconfigure(item, fill=fill)
@@ -345,7 +288,6 @@ class _Plate:
             self.canvas.itemconfigure(item, image=image)
 
     def raise_end(self) -> None:
-        """Bottom edge and corners over everything drawn later (the card's end cuts the pane)."""
         for item in ((self.edges[1],) if self.edges else ()) + tuple(self.corners[2:]):
             self.canvas.tag_raise(item)
 
@@ -356,12 +298,6 @@ class _Plate:
 
 
 class _Reminder(tk.Canvas):
-    """The "Update available · <version>" button ([design reference]): a kit secondary button, accent edge.
-
-    30 design px tall, hugging its label + 13 px each side; its fill eases to the kit's hover and
-    pressed colours and it dips a pixel while pressed. It takes focus (nothing is drawn for it);
-    Space and Return click it. Its corners show the backdrop.
-    """
 
     def __init__(self, master, *, command, scale):
         t = ui_theme.TOKENS
@@ -494,7 +430,7 @@ class UpdateNotice:
 
     FADE_MS = FADE_MS
     NOTES_MS = NOTES_MS
-    MAX_NOTES_HEIGHT = 480      # design px: Figma's pane with four notes is 478 below the banner
+    MAX_NOTES_HEIGHT = 480
 
     def __init__(self, parent, *, update, notes, full_notes, later, reopen, height_limit=None):
         self.parent = parent
@@ -506,16 +442,16 @@ class UpdateNotice:
         self.title_text = ""
         self.detail_text = ""
         self.error = False
-        self.note_layout = []           # per note: (column, box, title lines, rows) as last drawn
+        self.note_layout = []
         self._notes_release = None
         self._notes_content = None
-        self._notes_height = 0          # the highlights' height now (px), eased
-        self._notes_target = 0          # the height they head for
-        self._content_height = 0        # the note cards (or the fallback line), px
-        self._view = (0, 0, 0, 0)       # notes viewport: x, y, width, height for the target
-        self._built_width = None        # viewport width the cards were drawn for
-        self._laid_width = None         # banner width of the last layout
-        self._shown = False             # the banner is up
+        self._notes_height = 0
+        self._notes_target = 0
+        self._content_height = 0
+        self._view = (0, 0, 0, 0)
+        self._built_width = None
+        self._laid_width = None
+        self._shown = False
         self._reminder_shown = False
         self._destroyed_flag = False
         stage = getattr(parent, "master", None)
@@ -524,7 +460,6 @@ class UpdateNotice:
         self.frame.columnconfigure(0, weight=1)
         self.faces = _Faces(self.frame, s)
 
-        # -- the banner: card top, badge and glyph, title and detail, the three kit buttons
         self.banner = tk.Canvas(self.frame, background=t["bg"], highlightthickness=0, borderwidth=0, takefocus=0,
                                 width=1, height=self._dp(BANNER_HEIGHT))
         self.banner.grid(row=0, column=0, sticky="ew")
@@ -547,7 +482,6 @@ class UpdateNotice:
         for button in (self.later_button, self.notes_button, self.update_button):
             button.on_resize = self._layout_now
 
-        # -- the highlights: the card going on, the pane, its header and the scrolling notes
         self.notes_clip = tk.Canvas(self.frame, background=t["bg"], highlightthickness=0, borderwidth=0,
                                     takefocus=0, width=1, height=1)
         self._body = _Plate(self.notes_clip, fill=t["panel"], radius=self._dp(CARD_RADIUS), edge=t["accent"],
@@ -570,7 +504,6 @@ class UpdateNotice:
         for widget in (self.notes_view, self.notes_clip):
             widget.bind("<MouseWheel>", self._wheel, add="+")
 
-        # -- the reminder, the fades and the backdrop under the rounded corners
         self.reminder = _Reminder(self._stage if self._stage is not None else parent, command=reopen, scale=s)
         self._banner_fade = _Fade(self.frame)
         self._reminder_fade = _Fade(self.reminder)
@@ -584,14 +517,11 @@ class UpdateNotice:
         self.frame.bind("<Destroy>", self._destroyed, add="+")
         self._unfont = fonts.on_change(self.frame, self._fonts_changed)
 
-    # -- helpers ---------------------------------------------------------------------------------
 
     def _dp(self, value):
-        """Design pixels at the notice's display scale."""
         return px(self.scale, value)
 
     def _glyph(self):
-        """The download glyph ([design reference]) in its 18 px box, white, opaque over the badge."""
         s = self.scale
         size = self._dp(ICON_BOX)
         ox, oy = ICON_ORIGIN
@@ -610,7 +540,6 @@ class UpdateNotice:
                 self._backdrop.sync(canvas)
 
     def _width(self) -> int:
-        """The banner's width, or the page column's before it is laid out (the stage gives it)."""
         try:
             width = self.banner.winfo_width()
             if width > 1:
@@ -622,8 +551,6 @@ class UpdateNotice:
             width = self.parent.winfo_width()
             if width > 1:
                 return width
-            # Tk does not assign a placed widget its geometry until its toplevel maps.
-            # Use the explicit place width while preparing a hidden preview or test.
             if self.parent.winfo_manager() == "place":
                 placed_width = self.parent.place_info().get("width", "")
                 if placed_width:
@@ -647,7 +574,6 @@ class UpdateNotice:
         except tk.TclError:
             return False
 
-    # -- layout -----------------------------------------------------------------------------------
 
     def _banner_configured(self, event):
         if event.width != self._laid_width:
@@ -672,15 +598,13 @@ class UpdateNotice:
         rebuilt = self._ensure_notes(width)
         self._layout_notes(width)
         if rebuilt and self.notes_open:
-            self.fit_height()           # rewrapped cards: the open highlights take their new height
+            self.fit_height()
 
     def _view_width(self, width) -> int:
-        """The notes viewport's width in a card ``width`` px wide (854 at 930)."""
         dp = self._dp
         return max(dp(120), width - 2 * dp(PANE_X) - 2 * dp(PANE_PAD))
 
     def _ensure_notes(self, width) -> bool:
-        """Draw the cards for this width unless they are drawn already; True when they were drawn now."""
         view_w = self._view_width(width)
         if view_w == self._built_width:
             return False
@@ -699,9 +623,6 @@ class UpdateNotice:
         title = _wrap(self.faces.title, self.title_text, text_w)
         detail = _wrap(self.faces.body, self.detail_text, text_w)
         text_h = len(title) * dp(TITLE_LINE) + dp(TITLE_GAP) + len(detail) * dp(DETAIL_LINE)
-        # Round the complete design height once. Rounding each line, gap and
-        # margin separately made the nominal 70 px banner 106 px at 150%,
-        # one pixel taller than the intended 105 px.
         design_height = (len(title) * TITLE_LINE + TITLE_GAP + len(detail) * DETAIL_LINE + TEXT_MARGIN)
         height = max(dp(BANNER_HEIGHT), dp(design_height))
         if int(c.cget("height")) != height:
@@ -743,7 +664,6 @@ class UpdateNotice:
         self._apply_height(self._notes_height)
 
     def _draw_eyebrow(self, x, y):
-        """RELEASE HIGHLIGHTS one item per letter: Tk text has no letter spacing (Figma: 6 %)."""
         c, font = self.notes_clip, self.faces.eyebrow
         tracking = EYEBROW_TRACKING * EYEBROW_SIZE * self.scale
         for index, item in enumerate(self._eyebrow):
@@ -751,7 +671,6 @@ class UpdateNotice:
             c.itemconfigure(item, state="normal")
 
     def _build_notes(self, view_w):
-        """Draw every note card (or the fallback line) for a viewport ``view_w`` px wide."""
         c, dp, t, faces = self.notes_view, self._dp, ui_theme.TOKENS, self.faces
         c.delete("note")
         self.note_layout = []
@@ -769,7 +688,6 @@ class UpdateNotice:
         self._content_height = max(ys) - dp(CARD_GAP)
 
     def _note_card(self, x, y, width, column, title, before, after) -> int:
-        """One note ([design reference]): title, then a Before and an After row with their tags; its height."""
         c, dp, t, faces = self.notes_view, self._dp, ui_theme.TOKENS, self.faces
         tags = ("note",)
         pad, inner = dp(NOTE_PAD), width - 2 * dp(NOTE_PAD)
@@ -799,7 +717,6 @@ class UpdateNotice:
         self.note_layout.append((column, (x, y, x + width, y + height), tuple(title_lines), tuple(drawn)))
         return height
 
-    # -- the highlights' height ---------------------------------------------------------------------
 
     def _target_height(self) -> int:
         requested = self._chrome() + self._content_height
@@ -810,7 +727,6 @@ class UpdateNotice:
         return min(limit, max(1, requested))
 
     def _apply_height(self, value) -> None:
-        """The highlights ``value`` px tall: the card's end follows, the notes stop above it."""
         height = max(0, int(round(value)))
         self._notes_height = height
         if self._destroyed_flag or not self._clip_shown():
@@ -833,8 +749,6 @@ class UpdateNotice:
             animator = tween.Animator.of(self.frame)
         except tk.TclError:
             return
-        # Start at the displayed height, without jumping ahead a frame on the
-        # click. This also keeps reversals continuous.
         animator.run(self._notes_key, self.NOTES_MS, self._apply_height, start=float(self._notes_height),
                      end=float(target), ease=_notes_ease, done=self._notes_settled, lead_frame=False)
 
@@ -850,7 +764,7 @@ class UpdateNotice:
         self.notes_view.place_forget()
         if self._clip_shown():
             self.notes_clip.grid_remove()
-            self._layout_now()          # the banner's bottom corners round again
+            self._layout_now()
 
     def _stop_notes(self) -> None:
         try:
@@ -859,7 +773,6 @@ class UpdateNotice:
             pass
 
     def fit_height(self):
-        """Keep the open highlights within their room after a window resize."""
         if not self.notes_open or self._destroyed_flag:
             return
         target = self._target_height()
@@ -897,7 +810,6 @@ class UpdateNotice:
         self.notes_button.configure(text="What's changed")
         self._remove_clip()
 
-    # -- the notes' scrolling -------------------------------------------------------------------------
 
     def _scroll_units(self, units) -> int:
         c = self.notes_view
@@ -927,7 +839,6 @@ class UpdateNotice:
             self.scroller.add(pixels)
         return "break"
 
-    # -- content ------------------------------------------------------------------------------------
 
     def set_notes(self, notes, *, release):
         content = tuple((item["title"], item["before"], item["after"]) for item in notes)
@@ -950,10 +861,8 @@ class UpdateNotice:
             self._layout_now()
             self._animate_to(target)
 
-    # -- showing and hiding ----------------------------------------------------------------------------
 
     def _fade_in(self, fade, show) -> None:
-        """``show()`` the window, fading it in when motion runs and Windows layers it."""
         fading = not self._destroyed_flag and tween.smooth(self.parent) and fade.begin()
         show()
         if not fading:
@@ -995,7 +904,6 @@ class UpdateNotice:
             self._place_reminder(False)
 
     def show(self, version, detail, *, busy=False, error=False):
-        """The banner for ``version``: ``detail`` (red when ``error``); ``busy``: Downloading..."""
         self.title_text = f"Dolly {version} is available"
         self.detail_text = str(detail)
         self.error = bool(error)
@@ -1008,14 +916,11 @@ class UpdateNotice:
         self._shown = True
 
         def appear():
-            # Row 0, over the host's empty keeper frame (made first, so it stays underneath): the
-            # host is then exactly as tall as the card and the card starts at the host's top.
             self.frame.grid(row=0, column=0, sticky="ew")
             self._layout_now()
         self._fade_in(self._banner_fade, appear)
 
     def collapse(self, version):
-        """After Later: the reminder in the header instead of the banner."""
         self.close_notes()
         self._hide_banner()
         self.reminder.configure(text=f"Update available · {version}")

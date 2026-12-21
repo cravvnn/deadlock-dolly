@@ -113,19 +113,11 @@ TRACK = _T["track"]
 WARN_BG = _T["warn_bg"]
 LOG = logging.getLogger("dolly")
 ASPECT_PRESETS = {"16:9": 16 / 9, "16:10": 16 / 10, "21:9": 21 / 9, "4:3": 4 / 3}
-# Header game-status tones: resting states read dim, trouble reads as an error.
 _QUIET_SESSION = {"Game not connected", "Game not launched", "Game closed"}
-# Serializes preference commits between settings workers and the GUI thread.
 _SETTINGS_COMMIT = threading.Lock()
-# Finish/Discard attempts at an unconfirmed endmovie before Dolly stops retrying
-# on its own. The movie audio owner is still kept: the engine may be recording.
 MOVIE_STOP_ATTEMPTS = 3
-# Automatic tries at restoring a failed or discarded take's game settings.
 TAKE_RESTORE_ATTEMPTS = 3
-# Automatic tries at clearing a closed game's session state.
 GAME_EXIT_CLEANUP_ATTEMPTS = 3
-# The close's own worker steps. Only their failures finish a requested close;
-# other work that fails while the save question is open reports as usual.
 CLOSE_STEPS = ("Stopping before closing", "Closing replay connection")
 MOVIE_STOP_HELD = (
     "Deadlock did not confirm that the movie audio recording stopped after {attempts} tries, "
@@ -134,7 +126,6 @@ MOVIE_STOP_HELD = (
 
 
 def _note_movie_stop_failure(app, audio) -> int:
-    """Count unconfirmed stops for this one movie audio owner."""
     previous = getattr(app, "_movie_stop_failures", None)
     attempts = previous[1] + 1 if previous is not None and previous[0] is audio else 1
     app._movie_stop_failures = (audio, attempts)
@@ -142,15 +133,10 @@ def _note_movie_stop_failure(app, audio) -> int:
 
 
 def recording_progress_text(app, status):
-    """'Recording · 1,810 / 15,720 frames · about 21 min left', or None.
-
-    Players capture-only takes keep their own waiting/scratch wording.
-    """
     tracker = getattr(app, "_take_progress", None)
     if tracker is None:
         return None
     line = tracker.update(status)
-    # A free-camera take has no known length; it keeps the usual status.
     if (line is None or tracker.total is None or status.get("capture_waiting")
             or getattr(getattr(app, "video_export", None), "_capture_only", False) is True):
         return None
@@ -159,13 +145,6 @@ def recording_progress_text(app, status):
 
 
 def follow_progress_in_footer(app, progress):
-    """The action bar's status line follows the take, like the Recording card.
-
-    It replaces only routine text (empty, the controller's latest status such
-    as "Playing native camera path...", or its own earlier progress), so a
-    message written there during the take stays; when the take stops
-    recording, the line hands over to the card's text (finalizing, saved...).
-    """
     status_text = getattr(app, "status_text", None)
     if status_text is None:
         return
@@ -183,7 +162,6 @@ def follow_progress_in_footer(app, progress):
 
 
 def stage_status_active(status) -> bool:
-    """True while ``status`` (controller.status()) describes a live stage."""
     return bool(status and status.get("stage_map") and status.get("game_running") is not False)
 
 
@@ -191,26 +169,15 @@ STAGE_GAME_AUDIO_HINT = "Stage mode uses Reference SFX (.wav) instead of live ga
 
 
 def stage_sfx_only(stage, app) -> bool:
-    """A Stage take with Export reference SFX ticked writes one working WAV
-    (``<stem>_sfx_ref.wav`` plus its cue list) and no live game-audio capture,
-    which a live stage would only fill with silence."""
     ticked = getattr(app, "video_sfx_ref", None)
     return bool(stage) and ticked is not None and bool(ticked.get())
 
 
 def stage_take_speed(fixed_step, speed, stage):
-    """The speed a take's shot plays at: Export speed for a fixed-step take,
-    and on a live stage also for a real-time take (the stage camera and its
-    animation follow the shot clock); a real-time replay take records 1x."""
     return float(speed) if fixed_step or stage else 1.0
 
 
 def export_shutter(app, fps, speed, *, pov=False):
-    """The motion-blur choice a take uses: ``(samples, angle, min_speed)``.
-
-    Off (1) without Fixed-step, with the Players layer or for a frozen replay
-    take; otherwise the desktop choice lowered to the largest preset whose
-    engine rate fits (a speed curve's slowest speed counts)."""
     from . import shutter
     requested = shutter.parse_samples(getattr(app, "video_shutter_samples", None).get()
                                       if getattr(app, "video_shutter_samples", None) is not None else 1)
@@ -228,7 +195,6 @@ def export_shutter(app, fps, speed, *, pov=False):
 
 
 def take_estimate_text(app):
-    """Size of the next take from the current Export settings, or None."""
     try:
         keys = app.project.keyframes
         stage = bool(getattr(app, "_stage_export", False))
@@ -238,7 +204,7 @@ def take_estimate_text(app):
         if not stage:
             from .editor_publication import demo_range_plan
             range_plan = demo_range_plan(app)
-        window = None  # a speed-curve camera path's shot window
+        window = None
         if range_plan.get("on") and range_plan.get("ok"):
             duration = float(range_plan["seconds"])
             if "t0" in range_plan:
@@ -252,7 +218,6 @@ def take_estimate_text(app):
             return None
         fixed = bool(app.video_fixed_step.get())
         speed = float(app.video_export_speed.get())
-        # A live stage plays a real-time take at Export speed too.
         scaled = fixed or stage
         out_duration = None
         if window is not None and getattr(app.project, "speed_keys", None):
@@ -277,7 +242,6 @@ def take_estimate_text(app):
 
 
 def movie_stop_held(app) -> bool:
-    """True once the retained movie audio owner used up its automatic retries."""
     failures = getattr(app, "_movie_stop_failures", None)
     audio = getattr(app, "clip_audio", None)
     return (audio is not None and failures is not None and failures[0] is audio
@@ -285,11 +249,6 @@ def movie_stop_held(app) -> bool:
 
 
 def _offer_fixed_step(app, title, exc) -> bool:
-    """Ask once whether to retake a real-time take that lost frames as fixed-step.
-
-    The poll and the finish operation both report the failed take; the first
-    report asks and the second is only logged. True means it was handled here.
-    """
     text = str(exc)
     offer = getattr(app, "_lost_frames_offer", None)
     if offer not in ("ready", "asked") or not text.startswith(LOST_FRAMES_ERROR):
@@ -308,21 +267,13 @@ def _offer_fixed_step(app, title, exc) -> bool:
         def record_again():
             if app.video_export.status().get("state") not in ACTIVE_STATES:
                 app._start_video_recording()
-        # The failed take's settings are restored first.
         app._when_idle(record_again)
     return True
 
 
 def _settle_recording(app, doing, proceed) -> bool:
-    """Ask what to do with a take in progress before closing or disconnecting.
-
-    False means there is nothing to ask and the caller carries on. Otherwise
-    the take is finished or discarded first and ``proceed`` runs once that is
-    done; it does not run when the user cancels or the take could not be ended.
-    """
     def recording():
         exporter, controller = getattr(app, "video_export", None), getattr(app, "controller", None)
-        # A closed game has nothing left to finish; its take fails on its own.
         return (exporter is not None and exporter.status().get("state") in ACTIVE_STATES
                 and (controller is None or controller.status().get("game_running") is not False))
     if not recording():
@@ -332,13 +283,11 @@ def _settle_recording(app, doing, proceed) -> bool:
                                   "Finish", "Discard", parent=app.root)
     if choice is None:
         return True
-    # The window keeps polling behind the question, so the take can have ended.
     if app.busy:
         app.status_text.set("Please wait for the current operation to finish.")
         return True
     if not recording():
         return False
-    # The remaining layer passes are skipped either way.
     app._layer_queue = []
 
     def ended(status):
@@ -356,14 +305,11 @@ def _session_tone(text):
     return "muted"
 
 
-
-# Scene page sliders: the WeatherSettings field and the decimals it keeps (as the drawer shows them).
 WEATHER_SLIDERS = {"intensity": 2, "build_up": 0, "gusts": 2, "wind_direction": 0, "wind_speed": 0,
                    "flake_size": 2, "density": 2, "coating": 2, "height_ceiling": 0,
                    "lens_amount": 2, "lens_size": 2, "lens_slide": 2, "lens_trails": 2,
                    "lens_refraction": 2, "lens_softness": 2, "lens_motion_reaction": 2,
                    "wet_ground": 2}
-# Scene page Sky and fog sliders (fog_alpha is shown in percent and kept to 0.01).
 ATMOSPHERE_SLIDERS = {"fog_alpha": 2, "fog_start": 0, "fog_end": 0, "sky_yaw": 0, "sky_exposure": 2}
 
 
@@ -372,7 +318,6 @@ def _hex_colour(colour) -> str:
 
 
 def _number(value: object) -> str:
-    """Human-friendly round-trip formatting for editable numeric cells."""
     try:
         return f"{float(value):.9g}"
     except (ValueError, TypeError):
@@ -380,7 +325,6 @@ def _number(value: object) -> str:
 
 
 def _replay_modified(modified_ns) -> str:
-    """The replay list's Modified text; blank for a time Windows cannot show."""
     try:
         return datetime.fromtimestamp(modified_ns / 1e9).strftime("%Y-%m-%d, %H:%M")
     except (OSError, OverflowError, ValueError):
@@ -389,7 +333,6 @@ def _replay_modified(modified_ns) -> str:
 
 @contextmanager
 def _history_group(app, key=None):
-    """Merge the history steps made inside into ``key``'s undo step (None: their own)."""
     previous_group = getattr(app, "_history_edit_group", None)
     app._history_edit_group = key
     try:
@@ -413,18 +356,11 @@ def _finite(value: str, label: str) -> float:
     return number
 
 
-# The controller's message before any launch, and its Stage mode counterpart.
 IDLE_REPLAY_HINT = "Launch the hideout, connect and initialize the unlocker before loading your replay."
 IDLE_STAGE_HINT = "Choose a map and press START to open a live stage in Deadlock."
 
 
 def _set_var(variable, value):
-    """Assign a Tk variable only when it changes.
-
-    The status poll runs several times a second; re-setting identical strings
-    makes Tk redraw labels and comboboxes for no visible change, which is the
-    main source of idle stutter in dropdowns, sliders and scrolling.
-    """
     try:
         current = variable.get()
     except (AttributeError, tk.TclError):
@@ -435,7 +371,6 @@ def _set_var(variable, value):
 
 
 def _set_widget_state(widget, state):
-    """Apply a widget state only when it differs, for the same reason."""
     try:
         current = str(widget.cget("state"))
     except (AttributeError, tk.TclError):
@@ -443,11 +378,6 @@ def _set_widget_state(widget, state):
         return
     if current != state:
         widget.configure(state=state)
-
-
-def _binding_event_key(event):
-    from .ui.binding_capture import key_from_event
-    return key_from_event(event)
 
 
 # Bound pending UI events so a chatty failure loop cannot grow memory without
@@ -473,7 +403,6 @@ def _startup_scan():
 
 
 def _layer_frame_count(layer_dir, folder, black) -> int:
-    """Frames in a matte pass from its shot metadata, or 0 when unknown."""
     for sidecar in (Path(str(black) + ".shot.json"), layer_dir / "shot.json", folder / "shot.json"):
         try:
             if not sidecar.is_file() or sidecar.stat().st_size > 64 * 1024 * 1024:
@@ -613,10 +542,6 @@ class DollyApp:
 
     def __init__(self, root: tk.Tk):
         self.root = root
-        # USER-ADDITIONS UPDATE 20: Dolly's own title bar replaces the Windows caption. Tk has to
-        # know the window is frameless before its Windows frame exists, so this comes before
-        # anything that creates it: setting the window icon does (hidden test windows keep their
-        # native frame).
         self.window_chrome = window_chrome.WindowChrome(self.root)
         self.window_chrome.prepare()
         apply_window_icon(root)
@@ -663,9 +588,7 @@ class DollyApp:
         self.confetti_despawn_on_ground = tk.BooleanVar(value=False)
         self.particles_preset = tk.StringVar(value=PARTICLE_LABELS[PARTICLE_DEFAULT])
         self.particles_intensity = tk.StringVar(value=_number(PARTICLE_INTENSITY_DEFAULT))
-        # Session-only rendering debug view on Look (never persisted in shots or settings).
         self.debug_view = tk.StringVar(value=debug_view_label(DEBUG_VIEW_DEFAULT))
-        # Scene page: the shot's weather (Project.weather), shown and edited as plain values.
         self.weather_preset = tk.StringVar(value=weather_model.WEATHER_LABELS[weather_model.WEATHER_DEFAULT])
         self.weather_values = {name: tk.DoubleVar(value=getattr(weather_model.WEATHER_OFF, name))
                                for name in WEATHER_SLIDERS}
@@ -675,12 +598,10 @@ class DollyApp:
         self.weather_quality = tk.StringVar(
             value=weather_model.WEATHER_QUALITY_LABELS[weather_model.WEATHER_QUALITY_DEFAULT])
         self.weather_lens_rain = tk.BooleanVar(value=weather_model.WEATHER_OFF.lens_rain)
-        # Scene page: Sky and fog (fog opacity shown in percent).
         self.atmosphere_values = {name: tk.DoubleVar(value=0.0) for name in ATMOSPHERE_SLIDERS}
         self.fog_color_text = tk.StringVar(value="")
         self.sky_choice = tk.StringVar(value=skybox.SKY_LABELS[skybox.SKY_OFF])
         self.sky_status = tk.StringVar(value="")
-        # Scene page: Objects and lights (stock VPK props plus Dolly's five lights).
         self.scene_mode = tk.StringVar(value="weather")
         self.scene_object_search = tk.StringVar()
         self.scene_object_category = tk.StringVar(value="All")
@@ -709,7 +630,6 @@ class DollyApp:
         self._vpk_catalog_state = None
         self._vpk_catalog_error = ""
         self._vpk_thumbs_warmed = False
-        # Stage FX: vpk_particles.idx is (re)built once per session, off Tk.
         self._vpk_particles_started = False
         self.selected_text = tk.StringVar(value="No camera selected")
         self.path_summary = tk.StringVar(value="0 cameras · 0.00 s")
@@ -740,18 +660,15 @@ class DollyApp:
         self.skip_game_mods = tk.BooleanVar(value=self.app_settings.skip_game_mods)
         self.classic_map_no_snow = tk.BooleanVar(value=self.app_settings.classic_map_no_snow)
         self._fast_replay_panel = None
-        # Stub demos a crashed session left in game/citadel/dolly_stream_cache.
         clean = getattr(self.controller, "clean_fast_replay_cache", None)
         if self.app_settings.game_path and callable(clean):
             clean(self.app_settings.game_path)
-        # Retain the legacy variable for internal callers; every desktop page is available.
         self.full_editor = tk.BooleanVar(value=True)
         self.video_path = tk.StringVar(value=str(default_video_path(self.project.name,
             Path(self.app_settings.export_folder) if self.app_settings.export_folder else None)))
         self.video_source = tk.StringVar(value="Camera path")
         self.video_pov_duration = tk.StringVar(value="10")
         self._pov_project = None
-        # "Use In/Out range" (B-12), mirrored with the controller's session flag.
         self.export_loop_range = tk.BooleanVar(value=False)
         self._take_range = None
         self._fx_adopted_key = None
@@ -764,13 +681,10 @@ class DollyApp:
         self._player_encode_cancel = None
         self._player_encode_progress = 0
         self.video_fixed_step = tk.BooleanVar(value=True)
-        # Sub-frame motion blur (B-18); dropdown labels, see dolly.shutter.
         self.video_shutter_samples = tk.StringVar(value="Off")
         self.video_shutter_angle = tk.StringVar(value="180°")
         self.video_depth = tk.BooleanVar(value=False)
         self.video_depth_exr = tk.BooleanVar(value=False)
-        # The EXR sequence requires the depth master; follow the variable so
-        # the gate also covers in-game depth changes (editor events).
         self.video_depth.trace_add("write", self._sync_depth_controls)
         self.video_layer_world = tk.BooleanVar(value=False)
         self.video_clean_world_plate = tk.BooleanVar(value=False)
@@ -782,14 +696,12 @@ class DollyApp:
         _active_ffmpeg = _saved_ffmpeg or default_ffmpeg_path()
         self.ffmpeg_path = tk.StringVar(value=str(_active_ffmpeg) if _active_ffmpeg else "")
         self.video_status_text = tk.StringVar(value="Launch a replay to record video.")
-        # Measured capture speed of this session's finished takes (the estimate's time).
         self._take_rates = capture_estimate.RateMemory()
         self._take_progress = capture_estimate.TakeProgress(self._take_rates)
         self.video_game_audio = tk.BooleanVar(value=False)
         self.video_reconstructed_audio = tk.BooleanVar(value=False)
         self.video_ae_camera = tk.BooleanVar(value=False)
         self.video_usd_camera = tk.BooleanVar(value=False)
-        # Stage takes with clips or FX: a reference SFX track beside the video.
         self.video_sfx_ref = tk.BooleanVar(value=True)
         self.video_sfx_ref.trace_add("write", self._sync_sfx_ref_controls)
         self._output_template_presets = file_ops.OUTPUT_TEMPLATE_PRESETS
@@ -803,17 +715,12 @@ class DollyApp:
         self._take_play_speed = 1.0
         self._take_stage_speed = None
         self._stage_export = False
-        # Layered takes capture exactly the authored path, so they finish
-        # themselves when the shot completes instead of waiting for a manual
-        # Finish press (post-shot frames carry no replay time anyway).
         self._auto_finish_layered = False
         self._base_capture = None
         self._layer_queue = []
         self._active_layer_take = None
         self._pending_combine = None
         self._pipeline_advance = False
-        # Set once the active take's shot has actually started playing, so a
-        # stale "shot finished" message cannot finish a fresh take early.
         self._take_playing_seen = False
         self.reshade_runtime_path = tk.StringVar(value=getattr(self.app_settings, "reshade_runtime_path", ""))
         self.reshade_status_text = tk.StringVar(value="Choose the ReShade runtime to enable its in-game menu.")
@@ -841,11 +748,8 @@ class DollyApp:
         self.startup_cancel = None
         self._session_origin = None
         self.native_editor_active = False
-        # Live schema offsets for the attach camera; queried once per session
-        # after startup and republished by editor_session.configure.
         self.attach_fields = None
         self.preview_attach = False
-        # Object Picker mode: a session-only toggle entered by its bindable key.
         self.object_picker_open = False
         self.object_picker_selected = -1
         self.replay_entries = []
@@ -864,19 +768,13 @@ class DollyApp:
         self._last_controller_message = ""
         self._style()
         self._build_menu()
-        # The Figma frame: a 1200 x 810 design px page area (1800 x 1215 screen pixels at
-        # 150 %) between the 26 px title bar and the 29 px link bar (Frame 79, [design reference]).
         self.root.geometry(self._main_size(1200, 810, centered=True))
         self._apply_main_minsize()
         self._build_window()
         self._refresh_project()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        # The title bar's menus open from the keyboard as the native menu bar's did.
         for key, name in (("f", "File"), ("F", "File"), ("e", "Edit"), ("E", "Edit")):
             self.root.bind(f"<Alt-KeyPress-{key}>", lambda _event, name=name: self.title_bar.open_menu(name))
-        # The custom frame takes over once the window has mapped (the page builders may
-        # already have mapped it, unseen: it stays transparent until then). Bound on the
-        # window's own tag (not on every child's <Map>), and unbound once it has run.
         self._window_chrome_map = None
         if self.root.winfo_ismapped():
             self._finish_window_chrome()
@@ -895,27 +793,20 @@ class DollyApp:
         self._submit("Looking for Deadlock", _startup_scan, self._startup_scanned)
 
     def _px(self, value):
-        """Design pixels (a number or a padding tuple) at this window's display scale."""
-        # Bare test objects (DollyApp.__new__) draw at 100 %.
         return even_px(getattr(self, "ui_scale", 1.0), value)
 
     def _chars(self, count):
-        """A ttk ``width`` of ``count`` characters, kept at its 100 % size in design px."""
         return chars(self.root, count) if getattr(self, "ui_scale", 1.0) != 1.0 else count
 
     def _window_dimensions(self, width, height):
-        """A dialog's design-px client size in screen pixels, clamped so its framed window fits the work area."""
         left, top, right, bottom = chrome.work_area(self.root)
         frame_width, frame_height = chrome.frame_size(menu=False)
-        # Tk reports the primary display size even when the owner is on a
-        # larger monitor. Do not let that smaller size cap the chosen work area.
         screen_width = max(self.root.winfo_screenwidth(), right - left)
         screen_height = max(self.root.winfo_screenheight(), bottom - top)
         return (min(self._px(width), right - left - frame_width, screen_width - self._px(40)),
                 min(self._px(height), bottom - top - frame_height, screen_height - self._px(80)))
 
     def _window_size(self, width, height, *, centered=False):
-        """Tk geometry for a dialog's design-px client size; ``centered`` also centres it on the work area."""
         width, height = self._window_dimensions(width, height)
         if not centered:
             return f"{width}x{height}"
@@ -926,26 +817,16 @@ class DollyApp:
         return f"{width}x{height}+{x}+{y}"
 
     def _frameless(self):
-        """Whether Dolly draws the main window's whole frame (its own title bar, no Windows caption)."""
         window = getattr(self, "window_chrome", None)
         return bool(window is not None and window.frameless)
 
     def _frame_size(self):
-        """Width and height the main window's frame adds round its client area (none when frameless)."""
         return (0, 0) if self._frameless() else chrome.frame_size(menu=False)
 
     def _bars_px(self):
-        """Screen px of the title bar and the link bar (USER-ADDITIONS UPDATE 20)."""
         return window_bars.bars_px(getattr(self, "ui_scale", 1.0))
 
     def _main_dimensions(self, width, height):
-        """The main window's client size for a ``width`` x ``height`` design-px page area.
-
-        The client is the stage plus the title and link bars (USER-ADDITIONS UPDATE 20), so
-        every page keeps the area it had under the native caption. Clamped so the window with
-        its frame fits the monitor's work area; a framed window also keeps clear of the screen
-        edges, as before (the frameless one fits its work area exactly).
-        """
         left, top, right, bottom = chrome.work_area(self.root)
         frame_width, frame_height = self._frame_size()
         width = min(self._px(width), right - left - frame_width)
@@ -974,7 +855,6 @@ class DollyApp:
             window.set_min_size(min_w, min_h)
 
     def _main_size(self, width, height, *, centered=False):
-        """Tk geometry of the main window for a design-px page area; ``centered`` centres it on the work area."""
         width, height = self._main_dimensions(width, height)
         if not centered:
             return f"{width}x{height}"
@@ -985,16 +865,10 @@ class DollyApp:
         return f"{width}x{height}+{x}+{y}"
 
     def _caption_buttons_shown(self):
-        """Whether the title bar draws minimize/maximize/close: not beside a native caption.
-
-        Hidden test and capture windows (and the hidden bundle self-test) keep a native frame
-        nobody sees; they draw the buttons too, so they look like the real window.
-        """
         window = getattr(self, "window_chrome", None)
         return window is None or window.frameless or window.skipped in ("quiet", "withdrawn")
 
     def _finish_window_chrome(self, event=None):
-        """On the first map: the custom frame takes over, or the window keeps its native one."""
         if event is not None and event.widget is not self.root:
             return
         if getattr(self, "_window_chrome_done", False):
@@ -1009,9 +883,6 @@ class DollyApp:
                 self._edge_resizer = window_chrome.EdgeResizer(self.root, window)
                 self._edge_resizer.attach()
                 return
-            # The native frame is back: its caption has the buttons, and it takes its own space.
-            # The window was sized and centred for no frame (it may fill the work area exactly):
-            # size it again so the framed window fits the work area.
             self.title_bar.set_caption_buttons(False)
             self._apply_main_minsize()
             self.root.geometry(self._main_size(1200, 810, centered=True))
@@ -1020,14 +891,10 @@ class DollyApp:
     def _style(self):
         from . import gui_theme
         gui_theme.initialize(self.root)
-        # Valve's display faces load privately from the user's own game install
-        # when it has them; the named fonts update in place, so a later game
-        # path (discovery, Browse) can still upgrade them.
         fonts.request_private_fonts(self.root, self.game_path.get())
         fonts.on_change(self.root, lambda: gui_theme.apply_display_fonts(self.root))
 
     def _request_display_fonts(self):
-        """Look for the display faces in a newly chosen game folder, once per burst of edits."""
         if getattr(self, "_font_request_job", None) is not None:
             return
 
@@ -1037,13 +904,6 @@ class DollyApp:
         self._font_request_job = self.root.after_idle(request)
 
     def _build_menu(self):
-        """The File and Edit menus, opened from the title bar (USER-ADDITIONS UPDATE 20).
-
-        Commands that open native modal dialogs (file pickers, prompts) are
-        deferred via ``after_idle`` so ``TitleBar.open_menu`` finishes
-        ``menu.tk_popup`` and releases its menu grab before Win32 enters a
-        modal COM dialog loop.
-        """
         def defer(fn):
             return lambda fn=fn: self.root.after_idle(fn)
 
@@ -1067,9 +927,6 @@ class DollyApp:
         self.edit_menu.add_command(label="Redo shot edit", accelerator="Ctrl+Y", command=self.redo_shot)
 
     def _build_window(self):
-        # The title bar on top and the link bar at the bottom span the window (UPDATE 20); between
-        # them the sidebar column sits beside the stage canvas. Pages stay in the hidden-tab
-        # notebook placed on the stage, so notebook.select() still switches them.
         self.root.columnconfigure(1, weight=1)
         self.root.rowconfigure(0, minsize=px(self.ui_scale, window_bars.TOP_HEIGHT))
         self.root.rowconfigure(1, weight=1)
@@ -1082,8 +939,6 @@ class DollyApp:
         self.title_bar.grid(row=0, column=0, columnspan=2, sticky="ew")
         self.link_bar = window_bars.LinkBar(self.root, scale=self.ui_scale)
         self.link_bar.grid(row=2, column=0, columnspan=2, sticky="ew")
-        # One posterized clock per window moves the backdrop, stickers, busy dot
-        # and progress line together; the backdrop registers first.
         self.boil = BoilClock.of(self.root)
         assets = art.load(self.root)
         self.backdrop = Backdrop(self.root, scale=self.ui_scale, assets=assets)
@@ -1097,8 +952,6 @@ class DollyApp:
         workspace = self.stage.workspace
         style = ttk.Style(self.root)
         style.layout("Navigation.TNotebook.Tab", [])
-        # No client element either: clam's draws a fixed 2 px border, which
-        # would frame the Replay page's backdrop in the window colour.
         style.layout("Navigation.TNotebook", [])
         self.notebook = ttk.Notebook(workspace, style="Navigation.TNotebook")
         self.notebook.grid(row=0, column=0, sticky="nsew")
@@ -1111,7 +964,6 @@ class DollyApp:
         self.export_tab = ttk.Frame(self.notebook)
         self.tools_tab = ttk.Frame(self.notebook)
         self.replays_tab = self.setup_tab
-        # Shot Playback host cards by notebook tab (the docks of Camera and Look).
         self._playback_hosts = {}
         self.navigation = {}
         for title, icon, tab in (("Home", "home", self.setup_tab), ("Camera", "camera", self.camera_tab),
@@ -1135,7 +987,6 @@ class DollyApp:
         self._build_export()
         self._build_tools()
         self._apply_editor_mode()
-        # Shot Playback is built after the notebook so it stacks above every page.
         gui_layout.build_playback(self, workspace)
         self._build_shell()
         self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
@@ -1166,10 +1017,9 @@ class DollyApp:
         self._early_log = []
         self.log_dialog.withdraw()
         if not self._frameless():
-            chrome.style_title_bar(self.root)   # the native caption stays: recolour it
+            chrome.style_title_bar(self.root)
 
     def _build_shell(self):
-        """Header, footer links, status line and stickers on the stage (Figma [design reference], [design reference])."""
         self.stop_action = ActionProxy("Stop / restore",
                                        lambda: self._session_operation("Stopping", self.controller.stop),
                                        label="STOP/RESTORE")
@@ -1177,17 +1027,13 @@ class DollyApp:
         self.stage.register_page(str(self.setup_tab), title=replay_page.TITLE, subtitle=replay_page.SUBTITLE,
                                  primary=self.play_replay_button)
         self._show_session_header()
-        # START stays Replay's; the other pages take their header copy from their modules.
         from .ui import studio_tools_page
         for tab, page in ((self.camera_tab, camera_page), (self.cvar_tab, look_page),
                           (self.scene_tab, scene_page), (self.export_tab, export_page),
                           (self.tools_tab, studio_tools_page),
                           (self.controls_tab, controls_page), (self.settings_tab, settings_page)):
             self.stage.register_page(str(tab), title=page.TITLE, subtitle=page.SUBTITLE)
-        # The kit pages' rail sits in a gutter right of the page column (PLAN-5 N8).
         self.stage.set_rail_gutter(KitPage.GUTTER)
-        # CANCEL follows cancel_startup_button exactly: the poll enables it while
-        # a startup can still be cancelled, and pressing it disables it again.
         self.stage.set_cancel(self.cancel_startup_button)
         self._log_link_text = tk.StringVar(value="Show log")
         self.show_log.trace_add("write", lambda *_args: self._log_link_text.set(
@@ -1204,7 +1050,6 @@ class DollyApp:
         self.game_path.trace_add("write", lambda *_args: self._refresh_seasonal_map_status())
 
     def _footer_status(self):
-        """(text, dot state): startup progress while starting, otherwise the status message."""
         starting = getattr(self, "startup_cancel", None) is not None
         text = self.startup_progress.get() if starting else self.status_text.get()
         if starting or getattr(self, "busy", False):
@@ -1214,7 +1059,6 @@ class DollyApp:
         return text, "ready"
 
     def _shell_context(self):
-        """Header right, second line: the current work, if any (the shot name is the window title)."""
         return self.busy_text.get()
 
     def _toggle_log_link(self):
@@ -1247,19 +1091,6 @@ class DollyApp:
         self._guard("Open output folder", open_folder)
 
     def _select_page(self, tab):
-        """Switch to ``tab`` with Shot Playback already in that page's host card.
-
-        Camera and Look pin the shared playback frame in their docks and show in a
-        window tall enough for their cards. Adopting the frame and sizing the window
-        before the switch lets the page lay out once at its final size;
-        ``<<NotebookTabChanged>>`` (still the fallback) would lay it out twice. The page
-        already shown keeps the window as it is.
-
-        Never send ``WM_SETREDRAW`` to the top-level HWND here: Win32 clears
-        ``WS_VISIBLE`` on ``WM_SETREDRAW(FALSE)``, which discards ``WS_EX_LAYERED``
-        child card surfaces and causes Tk to mark the window ``withdrawn`` during
-        ``root.geometry`` / ``update_idletasks``.
-        """
         if str(tab) == self.notebook.select():
             self._host_timeline(tab)
             return
@@ -1303,78 +1134,16 @@ class DollyApp:
             self._switching_tab = False
 
     def _tall_page(self, tab):
-        """The kit page of ``tab`` when it is Camera, Look or Scene (shown in a taller window), else None."""
         for name, page in (("camera_tab", "camera_page"), ("cvar_tab", "look_page"), ("scene_tab", "scene_page")):
             if hasattr(self, name) and str(tab) == str(getattr(self, name)):
                 return getattr(self, page, None)
         return None
 
-    def _height_page(self, tab):
-        """The page whose cards set ``tab``'s window height: Camera takes Look's, Look its own.
-
-        USER-ADDITIONS UPDATE 19: Camera opens as tall as Look (Look shows every card), and
-        Camera's bento scrolls inside that height.
-        """
-        # Scene opens as tall as Look too, so switching between the three never resizes the window.
-        if any(hasattr(self, name) and str(tab) == str(getattr(self, name)) for name in ("camera_tab", "scene_tab")):
-            return getattr(self, "look_page", None) or self._tall_page(tab)
-        return self._tall_page(tab)
-
-    def _page_height(self, tab):
-        """Client height (px) for Camera or Look: every card of Look with no page scroll; None elsewhere.
-
-        USER-ADDITIONS UPDATE 17.3 and 19. The shell's header rows, the cards of
-        :meth:`_height_page` as laid out now (adopting Shot Playback lays the page out,
-        :meth:`_host_timeline`), the pinned Shot Playback card (the same card on both pages)
-        with Replay's gap under it, and the footer rows; the stage uses its design rows from
-        ``chrome.DESIGN_HEIGHT`` up, its compact rows below. The client is that stage plus
-        the rows outside it: the title and link bars (USER-ADDITIONS UPDATE 20).
-        """
-        page, stage = self._height_page(tab), getattr(self, "stage", None)
-        if page is None or stage is None:
-            return None
-        s = self.ui_scale
-        host = getattr(self, "_playback_hosts", {}).get(str(tab))
-        # Unpinned (a very short window) the card is the last card of the content instead.
-        docked = 0
-        if host is not None and host.adopted is not None and host.mode == "dock":
-            docked = px(s, page.DOCK_TOP_GAP) + host.card_height()
-        notice = stage.notice_host.winfo_reqheight()
-
-        def height(row):
-            top = px(s, chrome.PAGE_TOP[row])
-            if notice > 1:
-                top = max(top, px(s, chrome.NOTICE_TOP[row]) + notice + px(s, chrome.NOTICE_GAP))
-            return top + page.content_height + docked + end_gap(s, row == 1) + px(s, chrome.PAGE_BOTTOM[row])
-        needed = height(0)
-        if needed < px(s, chrome.DESIGN_HEIGHT):
-            needed = height(1)
-        if stage.winfo_height() > 1:
-            needed += max(0, self.root.winfo_height() - stage.winfo_height())
-        else:
-            needed += self._bars_px()
-        return needed
-
-    def _laid_out_for_switch(self, page):
-        """Whether ``page`` (hidden) was laid out at the width it gets when shown.
-
-        Hidden notebook pages keep the width they last had; one never shown lays out at
-        its design width. A window resized on another page leaves it stale until shown.
-        """
-        width = self.notebook.winfo_width()
-        if page.winfo_width() > 1:
-            return page.winfo_width() == width
-        spec = page.spec
-        design = spec.main + spec.gap + spec.side if spec is not None else 613
-        return px(self.ui_scale, design) + px(self.ui_scale, page.GUTTER) == width
-
     def _fit_window_to_page(self, tab, *, shown=False):
-        """Keep one steady outer window height across all tabs; taller pages scroll smoothly inside."""
         self._fitted_tab = str(tab)
         self._grown_window = None
 
     def _schedule_refit(self, tab, passes=3):
-        """Fit the window to ``tab`` once it shows at its width (a few idle passes at most)."""
         self._refit_tab = (str(tab), passes)
         if getattr(self, "_refit_job", None) is None:
             self._refit_job = self.root.after_idle(self._refit)
@@ -1384,22 +1153,17 @@ class DollyApp:
         tab, passes = self._refit_tab
         try:
             if self.notebook.select() != tab:
-                return   # left before it ran
+                return
             page = self._tall_page(tab)
             if page.winfo_width() != self.notebook.winfo_width() and passes > 1:
                 self._schedule_refit(tab, passes - 1)
                 return
             page.layout_now()
         except tk.TclError:
-            return   # closed before it ran
+            return
         self._fit_window_to_page(tab, shown=True)
 
     def _host_timeline(self, tab):
-        """Hand ``timeline_frame`` to ``tab``'s Shot Playback card, or hide it (PLAN-5 N10).
-
-        One host at a time: the frame is released from the page that held it, and the
-        handover is one ``place`` and one ``place_forget`` (nothing is created).
-        """
         frame = getattr(self, "timeline_frame", None)
         if frame is None:
             return
@@ -1654,7 +1418,6 @@ class DollyApp:
         self._publish_native_editor_state()
 
     def _export_loop_range_changed(self, _event=None):
-        """The desktop "Use In/Out range" check mirrors the controller's session flag."""
         variable = getattr(self, "export_loop_range", None)
         setter = getattr(self.controller, "set_export_loop_range", None)
         if variable is None or not callable(setter):
@@ -1668,7 +1431,6 @@ class DollyApp:
         self._publish_native_editor_state()
 
     def _sync_export_loop_range(self):
-        """Show, enable and label the "Use In/Out range" row from the open replay."""
         view = getattr(self, "export_view", None)
         row = getattr(view, "video_range_row", None)
         variable = getattr(self, "export_loop_range", None)
@@ -1716,7 +1478,6 @@ class DollyApp:
             combo.state(["disabled"] if plan.get("on") and plan.get("ok") else ["!disabled"])
 
     def _pov_duration_changed(self, _event=None):
-        """Desktop Replay seconds: the in-game Export drawer follows at once."""
         self._publish_native_editor_state()
 
     def _publish_native_editor_state(self):
@@ -1818,7 +1579,6 @@ class DollyApp:
             _set_var(variable, text)
 
     def _blender_auto_path(self):
-        """In-game exports have no file dialog: save beside the video output, never overwrite."""
         chosen = self.video_path.get().strip()
         folder = Path(chosen).expanduser().parent if chosen else None
         if folder is None or not folder.is_dir():
@@ -1835,7 +1595,6 @@ class DollyApp:
         raise ValueError("Too many .blend files with this name; choose another output name.")
 
     def _ask_blender_export_options(self):
-        """Kara-styled modal dialog for choosing Blender (.blend) export options."""
         from . import blender_export, seasonal_map
 
         try:
@@ -1997,7 +1756,6 @@ class DollyApp:
         return result_holder.get("options")
 
     def _export_blender(self, destination=None):
-        """Export the current Stage or Replay shot directly to an editable Blender (.blend) scene."""
         from . import blender_export
 
         if self.busy:
@@ -2071,7 +1829,6 @@ class DollyApp:
         self._submit("Exporting Blender scene", _work, complete)
 
     def _export_camera(self, video, status=None):
-        """Freeze UI intent, then validate and write optional exports on the worker."""
         from . import camera_export
         jobs = []
         for attribute, export, suffix, label, extra in (
@@ -2118,8 +1875,6 @@ class DollyApp:
         self._submit("Exporting recorded camera", export_recorded_camera, exported)
 
     def _sync_game_audio_hint(self):
-        """The audio row's info bubble says why Include game audio is off for
-        a Stage take that writes Reference SFX (Replay keeps the plain note)."""
         info = getattr(self, "video_audio_info", None)
         if info is None:
             return
@@ -2130,8 +1885,6 @@ class DollyApp:
             info.configure(text=text)
 
     def _stage_sfx_take(self, stage, speed, project):
-        """What the reference SFX of a Stage take needs, frozen at record
-        start (None when the option is off or the shot has no clips or FX)."""
         from . import stage_sfx
         ticked = getattr(self, "video_sfx_ref", None)
         timeline = getattr(self.project, "anim_timeline", None)
@@ -2146,13 +1899,10 @@ class DollyApp:
         return {"timeline": copy.deepcopy(timeline), "objects": objects, "speed": float(speed),
                 "duration_s": float(getattr(project, "duration", 0.0) or 0.0), "game": game,
                 "ffmpeg": ffmpeg or "auto",
-                # A speed curve retimes the cues; the take's map rebuilds from these.
                 "speed_keys": [{"time_s": k.time_s, "speed": k.speed, "ease": k.ease}
                                for k in getattr(project, "speed_keys", None) or ()]}
 
     def _export_stage_sfx(self, video):
-        """Write the reference SFX of the finished Stage take on a tracked worker.
-        Never fails the export: every problem is a log line."""
         take, self._sfx_ref_take = getattr(self, "_sfx_ref_take", None), None
         if take is None or video is None:
             return
@@ -2170,8 +1920,6 @@ class DollyApp:
         threads[:] = [t for t in threads if t.is_alive()]
 
         def export_reference():
-            # Its own thread: the recorded-camera export may hold the worker,
-            # and a reference track must never block or fail the take.
             from . import stage_sfx, vpk_models
             try:
                 try:
@@ -2202,7 +1950,7 @@ class DollyApp:
                     self._enqueue_log("Reference SFX cue sheet saved to " + str(result.cues))
                 for problem in result.problems[:5]:
                     self._enqueue_log("Reference SFX: " + problem)
-            except Exception as exc:  # a reference track never fails the export
+            except Exception as exc:
                 LOG.exception("Reference SFX failed")
                 self._enqueue_log(f"Reference SFX was not written: {exc}")
 
@@ -2211,7 +1959,6 @@ class DollyApp:
         worker.start()
 
     def _remember_export_folder(self, _event=None):
-        """Persist explicit destination edits, never generated per-layer paths."""
         settings = getattr(self, "app_settings", None)
         if settings is None:
             return
@@ -2263,7 +2010,6 @@ class DollyApp:
         return saved
 
     def _prewarm_auto_encoder(self):
-        """Start Auto's test encode now so Record never waits for it on Tk."""
         if CODEC_LABEL_TO_KEY.get(self.video_codec.get(), DEFAULT_CODEC_KEY) != "auto":
             return
         ffmpeg = resolve_ffmpeg(self.ffmpeg_path.get().strip() or None)
@@ -2307,8 +2053,6 @@ class DollyApp:
         self._guard("Save update preference", save)
 
     def start_discord_presence(self):
-        # Real desktop entry only. Bundle self-tests and constructed test UIs
-        # must never publish activity to a maintainer's Discord account.
         if self._discord_presence is None and not self.closed:
             try:
                 from .discord_presence import RichPresence
@@ -2340,11 +2084,9 @@ class DollyApp:
             save_replay_sort(sort_id)
             self._saved_replay_sort = sort_id
         except Exception as exc:
-            # Sorting still works for this session; only remembering it failed.
             LOG.warning("Could not save the replay sort: %s", exc)
 
     def _session_mode_changed(self):
-        """Remember Replay | Stage and the map; the header names what START opens."""
         from dolly.settings import normalize_session_mode, normalize_stage_map, save_session_mode
         chosen = (normalize_session_mode(self.session_mode.get()), normalize_stage_map(self.stage_map.get()))
         self._show_session_header()
@@ -2354,7 +2096,6 @@ class DollyApp:
             save_session_mode(*chosen)
             self._saved_session_mode = chosen
         except Exception as exc:
-            # The mode still applies for this session; only remembering it failed.
             LOG.warning("Could not save the session mode: %s", exc)
 
     def _show_session_header(self):
@@ -2368,7 +2109,6 @@ class DollyApp:
                             primary=self.play_replay_button)
 
     def _save_discord_preference(self):
-        # Sharing controls remain available during playback and exports.
         try:
             self._commit_settings(discord_presence=self.discord_presence.get())
         except Exception as exc:
@@ -2509,100 +2249,6 @@ class DollyApp:
         if ready:
             self.status_text.set("Pre-winter Midtown & Hideout maps saved locally and ready for every launch.")
 
-    def _fetch_match_replay_inline(self, raw_match_id=None):
-        """Fetch a replay by Match ID directly from the inline Replay Home bar."""
-        import threading
-        from . import replay_fetch, ui_theme
-        page = getattr(self, "library_page", None)
-        if page is None:
-            return self._open_match_fetch_dialog()
-        cancel_event = getattr(self, "_match_fetch_cancel", None)
-        if getattr(self, "_match_fetch_busy", False):
-            if cancel_event is not None:
-                cancel_event.set()
-            return
-        raw = (raw_match_id if raw_match_id is not None else page.match_id_var.get()).strip()
-        tokens = ui_theme.TOKENS
-
-        def set_status(text, *, warn=False):
-            if not text:
-                page.match_fetch_status_var.set("")
-                page.match_fetch_status_label.pack_forget()
-                return
-            page.match_fetch_status_label.configure(
-                foreground=tokens["warn"] if warn else tokens["muted"])
-            page.match_fetch_status_var.set(text)
-            if not page.match_fetch_status_label.winfo_manager():
-                page.match_fetch_status_label.pack(fill="x", pady=(8, 0))
-
-        try:
-            match_id = replay_fetch.parse_match_id(raw)
-        except replay_fetch.InvalidMatchIdError as exc:
-            set_status(str(exc), warn=True)
-            return
-
-        self._match_fetch_busy = True
-        cancel_event = threading.Event()
-        self._match_fetch_cancel = cancel_event
-        page.match_id_entry.configure(state="disabled")
-        page.fetch_match_button.configure(text="Cancel", style="TButton")
-        set_status(f"Resolving match {match_id}...")
-        game = self.game_path.get().strip() if hasattr(self, "game_path") else ""
-        folder = self.replay_folder.get().strip() if hasattr(self, "replay_folder") else ""
-        search_dirs = [folder] if folder else []
-
-        def finish_ui():
-            self._match_fetch_busy = False
-            page.match_id_entry.configure(state="normal")
-            page.fetch_match_button.configure(text="Fetch", style="Primary.TButton")
-
-        def on_progress(downloaded, total):
-            def update():
-                if not self._match_fetch_busy:
-                    return
-                mb = downloaded / (1024 * 1024)
-                if total and total > 0:
-                    tot_mb = total / (1024 * 1024)
-                    set_status(f"Downloading match {match_id}... {mb:.1f} / {tot_mb:.1f} MB")
-                else:
-                    set_status(f"Downloading match {match_id}... {mb:.1f} MB")
-            self.root.after(0, update)
-
-        def worker():
-            try:
-                result = replay_fetch.fetch_match_replay(
-                    match_id,
-                    search_dirs=search_dirs,
-                    game_path=game or None,
-                    destination_dir=folder or None,
-                    cancel_check=cancel_event.is_set,
-                    progress_callback=on_progress,
-                )
-            except replay_fetch.ReplayFetchCancelledError:
-                self.root.after(0, lambda: (finish_ui(), set_status("")))
-                return
-            except Exception as exc:  # noqa: BLE001
-                msg = str(exc)
-                self.root.after(0, lambda: (finish_ui(), set_status(msg, warn=True)))
-                return
-
-            def on_done():
-                finish_ui()
-                self.demo_path.set(str(result.path))
-                if not folder:
-                    self.replay_folder.set(str(result.path.parent))
-                self._refresh_replays()
-                summary = (
-                    f"Found local replay for match {result.match_id}."
-                    if result.from_cache
-                    else f"Fetched {result.path.name}."
-                )
-                set_status(summary)
-                self.status_text.set(f"{summary} Press START to begin.")
-            self.root.after(0, on_done)
-
-        threading.Thread(target=worker, daemon=True, name="dolly-match-fetch-inline").start()
-
     def _open_match_fetch_dialog(self):
         from .ui.match_fetch_dialog import open_match_fetch_dialog
         game = self.game_path.get().strip() if hasattr(self, "game_path") else ""
@@ -2628,7 +2274,6 @@ class DollyApp:
         )
 
     def _open_fast_replay_panel(self):
-        """Live replay controls: entity filters, loop region, stepping."""
         from .ui.fast_replay_panel import FastReplayActions, FastReplayPanel
         panel = getattr(self, "_fast_replay_panel", None)
         if panel is not None and panel.exists():
@@ -2678,7 +2323,6 @@ class DollyApp:
             LOG.debug("Fast Replay Engine status unavailable", exc_info=True)
 
     def _fast_scrub(self, shot_time):
-        """Dragging the shot timeline scrubs the streamed replay live."""
         controller = self.controller
         active = getattr(controller, "_fast_active", None)
         if getattr(self, "playing", False) or not callable(active) or not active():
@@ -2690,16 +2334,12 @@ class DollyApp:
             LOG.debug("Fast Replay Engine scrub skipped", exc_info=True)
 
     def _depth_toggled(self):
-        # A depth master is a paired, render-paced export: capture exactly one
-        # frame per Present so color and depth cannot diverge. Fixed-step is
-        # the default for it and can still be turned off for a real-time take.
         if self.video_depth.get():
             self.video_fixed_step.set(True)
         else:
             self.video_depth_exr.set(False)
 
     def _sync_sfx_ref_controls(self, *_args):
-        """Immediately update Include game audio state and hint when Reference SFX toggles."""
         check = getattr(self, "video_game_audio_check", None)
         if check is not None and getattr(self, "_stage_export", False):
             try:
@@ -2712,13 +2352,6 @@ class DollyApp:
         self._sync_game_audio_hint()
 
     def _sync_depth_controls(self, *_args):
-        """Gate the EXR sequence control on the depth master in both UIs.
-
-        A depth change can come from this window or from the in-game panel, so
-        the gate follows the variable instead of one control's click. While the
-        depth master is off the EXR control is greyed out (the in-game panel
-        greys it the same way), and an EXR tick never survives without depth.
-        """
         checkbox = getattr(self, "video_depth_exr_checkbox", None)
         if checkbox is not None:
             try:
@@ -2747,20 +2380,16 @@ class DollyApp:
         return resolve_ffmpeg(self.ffmpeg_path.get().strip() or None) is not None
 
     def _format_changed(self):
-        """Keep the encoder and the output extension valid for the container."""
         container = CONTAINER_LABEL_TO_KEY.get(self.video_format.get(), DEFAULT_CONTAINER)
         codec_key = CODEC_LABEL_TO_KEY.get(self.video_codec.get(), DEFAULT_CODEC_KEY)
         available = self._ffmpeg_available()
         if resolve_container(codec_key, container, ffmpeg_available=available) != container:
-            # Lossless is MKV-only; the built-in writer (and Auto without
-            # FFmpeg) is MP4-only. Show what will actually be written.
             self.video_codec.set(CODEC_BY_KEY[DEFAULT_CODEC_KEY][0])
             container = resolve_container(DEFAULT_CODEC_KEY, container, ffmpeg_available=available)
         self.video_format.set(dict(CONTAINER_CHOICES)[container])
         self._sync_video_extension()
 
     def _codec_changed(self):
-        """Show the container the chosen encoder actually needs."""
         codec_key = CODEC_LABEL_TO_KEY.get(self.video_codec.get(), DEFAULT_CODEC_KEY)
         container = resolve_container(codec_key,
                                       CONTAINER_LABEL_TO_KEY.get(self.video_format.get(), DEFAULT_CONTAINER),
@@ -2791,12 +2420,10 @@ class DollyApp:
             controller = getattr(self, "controller", None)
             status_fn = getattr(controller, "status", None)
             stage = stage_status_active(status_fn() if callable(status_fn) else None)
-            # A live stage records its camera path; Player POV reads a replay.
             pov = (not stage and hasattr(self, "video_source")
                    and self.video_source.get() == "Player POV")
             self._pov_project = None
             bone_project = None
-            # "Use In/Out range" (B-12): the take records the replay loop region once.
             from .editor_publication import demo_range_plan
             range_plan = {} if stage else demo_range_plan(self)
             use_range = bool(range_plan.get("on"))
@@ -2808,7 +2435,6 @@ class DollyApp:
                 bone_project = timed_attachment(
                     self.project, range_plan["seconds"] if use_range else self.video_pov_duration.get())
                 if use_range:
-                    # The bone take starts with the replay sought to In.
                     bone_project.start_tick = int(range_plan["start_tick"])
             if pov:
                 duration = (float(range_plan["seconds"]) if use_range
@@ -2837,12 +2463,8 @@ class DollyApp:
             resolved = resolve_container(codec_key, container,
                                          ffmpeg_available=self._ffmpeg_available())
             if resolved != container:
-                # The lossless codec is MKV-only and the built-in writer is
-                # MP4-only; show the container actually used.
                 container = resolved
                 self.video_format.set(dict(CONTAINER_CHOICES)[resolved])
-            # Correct a hand-typed extension instead of failing after the user
-            # prepared a shot.
             if self.video_path.get().strip():
                 wanted = "." + container
                 chosen = Path(self.video_path.get().strip())
@@ -2858,8 +2480,6 @@ class DollyApp:
             shutter_samples, shutter_angle, shutter_min_speed = export_shutter(
                 self, int(self.video_fps.get()), float(self.video_export_speed.get()), pov=pov)
             chosen_output = Path(self.video_path.get().strip())
-            # When an allowlisted output template introduced subfolders inside the
-            # user's existing export folder, create them safely before validation.
             template_root = self._output_template_root().resolve()
             if not chosen_output.parent.exists():
                 try:
@@ -2907,29 +2527,20 @@ class DollyApp:
         except (ValueError, KeyError, OSError, RuntimeError) as exc:
             self._error("Record video", exc)
             return
-        # A Stage take with Reference SFX writes that one working WAV: the
-        # live stage's game-audio capture would only add a silent second file.
         game_audio = bool(self.video_game_audio.get()) and not stage_sfx_only(stage, self)
         reconstructed = self.video_reconstructed_audio.get()
-        # Asked before this take's state is set up: a declined download must
-        # not leave a queued layer run that never starts.
         if reconstructed and find_viewer() is None:
             if not ask_reconstructed_helper(self.root, size_mb=HELP_SIZE_MB):
                 self.status_text.set(
                     "Reconstructed audio helper download cancelled; the video was not started.")
                 return
         self._remember_export_folder()
-        # The generated endpoint belongs to this take, not the authored shot.
-        # Keep the single attached view editable for another chosen duration.
         self._bone_take_project = copy.deepcopy(bone_project)
         project = self._pov_project or bone_project or (
             self.project.playable_copy() if self.project.is_playable_shot() else None)
         frozen = False if pov else self.frozen.get()
         if frozen and project is not None:
             self._warn_frozen_tracks()
-        # Export speed applies to fixed-step takes, and on a live stage also to
-        # a real-time take (its shot plays at that speed); a real-time replay
-        # take records at 1x.
         speed = stage_take_speed(options.fixed_step, options.speed, stage)
         self._take_play_speed = speed
         self._take_stage_speed = speed if stage and not options.fixed_step else None
@@ -2940,12 +2551,10 @@ class DollyApp:
                         and project is not None else project.duration if project is not None else None)
         take_out = None
         if project is not None and not pov and getattr(project, "speed_keys", None):
-            # A speed curve: the take's output length through the curve.
             window = ((take_range["t0"], take_range["t1"]) if path_range
                       else (0.0, project.duration))
             take_out = speed_curve.window_seconds(
                 project, *window, options.speed if options.fixed_step or stage else 1.0)
-        # A frozen replay take records sharp (VideoExport skips motion blur there).
         shutter_plan = options.shutter_plan if not frozen else shutter_module.OFF
         if tracker is not None:
             tracker.begin(
@@ -2962,19 +2571,8 @@ class DollyApp:
             setattr(self, attribute, camera_take if ticked is not None and ticked.get() else None)
         self._sfx_ref_take = self._stage_sfx_take(stage, speed, camera_project)
         self._pending_auto_play = project is not None
-        # Every take that plays an authored project ends with that shot: the path
-        # clamps at its last camera, so nothing further can be captured for it.
-        # Finishing here writes the manifest and sidecars instead of leaving the
-        # recorder open. A plain colour take used to stay open until someone
-        # pressed Finish recording, and because a finished shot stops producing
-        # frames, the status line froze and looked complete while the video was
-        # still unfinalized -- closing either app then left an unusable file.
-        # Free-camera recordings author no project and stay manual.
         self._auto_finish_layered = project is not None
         self._base_capture = options if options.layers else None
-        # Players need a real alpha channel: their layer is recorded by the
-        # native ownership capture (players plus their equipment, no NPCs).
-        # Every other layer records a black and white pass and combines them.
         queue = []
         for name in options.layers:
             if name == "players":
@@ -2986,7 +2584,6 @@ class DollyApp:
         self._layer_queue = queue
         self._active_layer_take = None
         self._publish_post_fx_hold()
-        # Layered runs are always fixed-step, so the offer never restarts half a run.
         self._lost_frames_offer = None if options.fixed_step else "ready"
         self._take_playing_seen = False
         self._take_audit_seen = set()
@@ -2994,8 +2591,6 @@ class DollyApp:
         controller = getattr(self, "controller", None)
         game_pid = getattr(controller, "game_pid", None)
         if callable(game_pid):
-            # Bring the game into view for recording. Capture also works if Windows
-            # refuses this request or desktop controls take focus during setup.
             focus_window(game_pid())
         game_executable = self.game_path.get() if game_audio or reconstructed else None
         take_start_time = (float(take_range["t0"])
@@ -3059,8 +2654,6 @@ class DollyApp:
                         folder = audio.finish(status)
                         if folder:
                             status = {**status, "reconstructed_folder": str(folder)}
-                        # Bundled game audio is muxed in; mix the shot's
-                        # opted-in Anim audio track on top of it.
                         mux_bundled = getattr(self.video_export, "mux_bundled_anim_audio", None)
                         if callable(mux_bundled):
                             status = mux_bundled(status, getattr(audio, "video", None))
@@ -3070,14 +2663,10 @@ class DollyApp:
                     except Exception:
                         exited = False
                     if exited and isinstance(exc, Exception):
-                        # The game took its audio recording with it; there is
-                        # nothing left to confirm or retry.
                         if cancel or status.get("state") != "completed":
                             LOG.warning("Audio capture ended with the game: %s", exc)
                             return status
                         raise
-                    # Until the game confirms endmovie it keeps writing the
-                    # movie WAV. Keep the owner so Finish or Discard retries.
                     movie = getattr(audio, "movie", None)
                     if (getattr(movie, "started", False) is True
                             and getattr(movie, "finished", True) is False):
@@ -3088,9 +2677,6 @@ class DollyApp:
                     raise
             return status
         if self.controller.status().get("playing"):
-            # An early Finish ends this take, including its queued passes.
-            # Do not silently export longer layer takes than the color video.
-            # The base capture stays, so the run still ends with its scene restore.
             self._layer_queue = []
         done = self._video_operation_done
         if then is not None:
@@ -3101,12 +2687,8 @@ class DollyApp:
                             finish, done)
 
     def _next_take_directory(self):
-        """The folder that receives new takes, never the inside of a take."""
         base = getattr(self, "_base_capture", None)
         if base is not None:
-            # A layered run's side takes and alpha combines live inside the
-            # base take folder. Suggest the next take beside that folder
-            # instead of nesting every later take one level deeper.
             return base.path.parent
         output = self.video_export.output_path
         if output is None:
@@ -3122,8 +2704,6 @@ class DollyApp:
         self.video_status_text.set(format_video_status(status))
         self.status_text.set(self.video_status_text.get())
         if "layer" not in status:
-            # A layer step's result is not the recorder's state; recording it
-            # made the next poll treat the last finished take as a new one.
             self._last_video_state = state
         if state == "completed" and self.video_export.output_path:
             if status.get("reconstructed_folder"):
@@ -3145,13 +2725,8 @@ class DollyApp:
             if isinstance(audit, dict):
                 self._report_take_audit(audit.get("findings", ()))
             if self.layer_pipeline.completed(status):
-                # The color take of a layered run just landed. Say so, because
-                # the selected pass takes start immediately afterwards.
                 self.status_text.set("Color take saved. Recording the selected passes…")
             elif not self.layer_pipeline.is_active():
-                # Single-pass take finished: finalize or clean up the internal
-                # timing sidecar and optional project copy. Layered runs defer
-                # this until _finalize_layered_take runs after export_audit.
                 self._finalize_pending_take_sidecar()
         elif state in ("failed", "cancelled"):
             self._take_sidecar_policy = None
@@ -3162,12 +2737,8 @@ class DollyApp:
                 self._submit("Restoring scene layers", self._restore_scene_state,
                              lambda _: None)
         if self._pending_auto_play:
-            # Starting only acknowledges the request; render resources and the
-            # encoder may still be initializing. Play needs responsive views.
             if state == "recording":
                 self._pending_auto_play = False
-                # The take's shot is playing once its start returns. Do not
-                # wait for a poll to see it: a short shot can end first.
                 def started(_result=None):
                     self._take_playing_seen = True
                 if getattr(self, "_pov_project", None) is not None:
@@ -3239,11 +2810,6 @@ class DollyApp:
                     self.controller._require_demo(require_tick=False)
                     return action()
                 return restore
-            # Players Stop validates the pinned session/replay through native
-            # readback before its file request. A netcon prerequisite here can
-            # prevent the request that lets a busy renderer drain in the first
-            # place. The recorder still requires console identity after the ack,
-            # before releasing its reservation or restoring runtime settings.
             if getattr(self.video_export, "_capture_only", False) is not True:
                 stop_recording = guarded(stop_recording)
             stop_camera, restore_scene = (guarded(action) for action in (stop_camera, restore_scene))
@@ -3255,12 +2821,10 @@ class DollyApp:
         return errors
 
     def _abort_failed_export(self, reason):
-        """Worker recovery for a camera-thread failure after capture started."""
         errors = []
         audio = self.clip_audio
         if audio is not None:
             try:
-                # Cancelling movie/source audio can write to the game too.
                 self.controller._require_demo(require_tick=False)
                 audio.cancel()
             except Exception as exc:
@@ -3271,8 +2835,6 @@ class DollyApp:
         try:
             errors.extend(self._recover_export_failure(cancel=True))
         except Exception as exc:
-            # Reporting recovery failures must preserve the triggering camera
-            # error, including an unexpected failure to inspect its journals.
             LOG.exception("Could not complete failed-export recovery")
             errors.append("recovery: " + str(exc))
         pending = (" Recovery still needs attention: " + " ".join(errors)) if errors else ""
@@ -3326,12 +2888,6 @@ class DollyApp:
         )
 
     def _report_take_audit(self, findings, *, final=False):
-        """Log new take-validation findings once, and one pass line per run.
-
-        The validator is diagnostic only: findings never change an export's
-        result and duplicate lines are suppressed between the color folder
-        check and the final layered check.
-        """
         findings = [str(item) for item in findings]
         seen = getattr(self, "_take_audit_seen", set())
         for finding in findings:
@@ -3344,7 +2900,6 @@ class DollyApp:
             self._take_audit_reported = True
 
     def _audit_finished_layers(self, base):
-        """Validate the finished layered take folder; never fatal."""
         try:
             from dolly.export_audit import audit_take
             report = audit_take(base.path.with_suffix(""), speed=self._audit_speed(base))
@@ -3354,33 +2909,24 @@ class DollyApp:
         self._report_take_audit(report.get("findings", ()), final=True)
 
     def _start_next_layer_take(self):
-        """Worker step: hide the layer's classes and start its next pass."""
         layer, pass_name = self._layer_queue.pop(0)
         if pass_name == "capture":
             return self._start_player_capture(layer)
         base = self._base_capture
         folder = base.path.with_suffix("")
-        # Every generated take keeps the color take's container. The lossless
-        # codec requires .mkv, and a hard-coded .mp4 used to abort the layered
-        # export with "The output filename must end in .mkv."
         suffix = base.path.suffix
         white = pass_name == "white"
         def configure_layer():
-            # Preparation calls Stop/restore, so apply filtering afterwards.
             applied = self.controller.apply_layer_mode(layer)
             LOG.info("Layer take %s (%s pass) hidden classes: %s", layer, pass_name,
                      ", ".join(applied.get("hidden", ())))
             if layer in ("players", "effects"):
                 self.controller.begin_matte_layer()
         if white:
-            # The black pass created the layer folder; this pass writes the
-            # white matte beside it and skips frames like every layer take.
             target = folder / layer / (layer + "_white" + suffix)
             options = self._pass_options(base, target, white_clear=True, shot_only=True,
                                          plate=layer + "_white" if layer == "effects" else layer)
         else:
-            # The layer selection gives the take its own subfolder; the native
-            # recorder captures the filtered color into it.
             target = folder / (layer + suffix)
             layer_plate = "effects_black" if layer == "effects" else ("world" if layer == "sky" else layer)
             clean_world = bool((layer == "world" and base.clean_world_plate) or layer == "sky")
@@ -3389,7 +2935,6 @@ class DollyApp:
         return self._start_pass(layer, pass_name, options, configure_layer)
 
     def _motion_blur_limit_text(self):
-        """The Motion blur row's muted line when the engine cap lowers the choice."""
         from . import shutter
         try:
             fps = int(self.video_fps.get())
@@ -3404,8 +2949,6 @@ class DollyApp:
             return ""
 
     def _audit_speed(self, base):
-        """The constant take speed the audit checks a motion-blur step rate
-        against; None for other takes (a speed curve, POV or a frozen take)."""
         if not getattr(base, "shutter_plan", None) or not base.shutter_plan.active:
             return None
         project = getattr(self, "project", None)
@@ -3418,7 +2961,6 @@ class DollyApp:
     @staticmethod
     def _pass_options(base, target, *, layers=(), white_clear=False, shot_only=False,
                       plate="color", clean_world_plate=False):
-        """A layer run's extra pass, recorded like the color take ``base``."""
         return VideoOptions(target, fps=base.fps, bitrate=base.bitrate, codec=base.codec,
                             quality=base.quality, preset=base.preset, ffmpeg_path=base.ffmpeg_path,
                             fixed_step=True, speed=base.speed, layers=layers,
@@ -3450,14 +2992,11 @@ class DollyApp:
 
     @staticmethod
     def _players_engine_speed(base, project) -> float:
-        """The export speed whose fixed-step clock the Players layer must
-        sustain: a speed curve's slowest effective speed, else Export speed."""
         speed_map = (speed_curve.project_map(project, base.speed)
                      if project is not None and getattr(project, "speed_keys", None) else None)
         return speed_map.min_speed if speed_map is not None else base.speed
 
     def _player_layer_frames(self, base, *, project=None):
-        """Preflight estimate; actual capture uses the completed color take's count."""
         project = project or getattr(self, "_pov_project", None) or self.project
         player_layer.validate_engine_rate(base.fps, self._players_engine_speed(base, project))
         if project is None or not project.is_playable_shot():
@@ -3481,14 +3020,6 @@ class DollyApp:
         return frames
 
     def _start_player_capture(self, layer):
-        """Worker step: arm the native players-only capture, then record its take.
-
-        Unlike the other layers this hides no scene classes: the native capture
-        selects the exact draws owned by player pawns (and their equipment), so
-        NPCs stay out while the world stays in for occlusion. Every class must
-        be visible though: a previous layer take (for example the world layer)
-        hides the skinned objects, and the capture would then seal no frames.
-        """
         base = self._base_capture
         player_layer.validate_engine_rate(
             base.fps, self._players_engine_speed(base, getattr(self, "_pov_project", None)
@@ -3523,21 +3054,16 @@ class DollyApp:
         LOG.info("Players layer capture armed: %d frames, owner offset %d, back link %d, parent offset %s",
                  frames, owner_offset, back_offset, parent_offset)
         folder = base.path.with_suffix("")
-        # Match the color take's container: lossless FFV1 takes (stills) need .mkv.
         target = folder / layer / (layer + base.path.suffix)
         target.parent.mkdir(parents=True, exist_ok=True)
         options = self._pass_options(base, target, shot_only=True, plate="players")
         return self._start_pass(layer, "capture", options, arm_capture, capture_only=True)
 
     def _finish_player_capture(self, layer):
-        """Worker step: wait for the capture, then write the alpha layer master."""
         if getattr(self, "_still_run", None) is not None:
             return screenshot_ui.finish_player_capture(self, layer)
         base = self._base_capture
         if base is None:
-            # A cancel, discard or competing stop tore the layered run down after
-            # this step was queued. There is nothing left to finalize; raising
-            # here would only stack a confusing error on top of the real cause.
             LOG.warning("Players layer finalize skipped: the layered run was already torn down")
             return {"state": "cancelled", "layer": layer, "reason": "run_torn_down"}
         deployment = self.controller.deployment_directory()
@@ -3554,9 +3080,6 @@ class DollyApp:
         layer_dir = base.path.with_suffix("") / layer
         status = player_layer.wait_for_capture(deployment, timeout=180.0, request_id=request_id)
         if not status.startswith("complete"):
-            # Do not leave an empty Players folder behind when the capture
-            # aborts before producing a frame. The color take and diagnostics
-            # remain available for a retry.
             try:
                 if layer_dir.is_dir() and not any(layer_dir.iterdir()):
                     layer_dir.rmdir()
@@ -3604,19 +3127,12 @@ class DollyApp:
         return {"state": "completed", "layer": layer, "master": str(master)}
 
     def _combine_layer(self, layer):
-        """Build the RGBA layer master from its black and white passes.
-
-        alpha = 1 - (white - black); the black pass is the premultiplied color.
-        Works for opaque character pixels and additive particles alike.
-        """
         base = self._base_capture
         try:
             self.controller.end_matte_layer()
         except (RuntimeError, ValueError, OSError):
             LOG.warning("Matte post-processing could not be restored")
         if base is None:
-            # The layered run was torn down before this queued combine ran; the
-            # matte state is restored above and there is nothing left to build.
             LOG.warning("Layer alpha combine skipped: the layered run was already torn down")
             return {"state": "cancelled", "layer": layer, "reason": "run_torn_down"}
         folder = base.path.with_suffix("")
@@ -3676,7 +3192,7 @@ class DollyApp:
             if os.environ.get("DOLLY_KEEP_MATTE") == "1":
                 break
             if path == master:
-                continue  # A MOV take's black pass had the master's name and was replaced by it.
+                continue
             try:
                 if path.is_file():
                     path.unlink()
@@ -3701,10 +3217,6 @@ class DollyApp:
              or capture_error)
                 and not self.busy and not getattr(self, "_pending_auto_play", False)
                 and not recovery_pending):
-            # Camera and Players telemetry can fail outside the operation
-            # worker. Request capture stop and restore the scene before
-            # accepting another camera operation.
-            # Clear queued passes now so the failure cannot advance the run.
             self._clear_layer_pipeline()
             self._playback_failure_recovery_pending = True
             previous_generation = getattr(self, "_playback_failure_recovery_generation", None)
@@ -3718,12 +3230,7 @@ class DollyApp:
         if (getattr(self, "_pending_auto_play", False) and state == "recording"
                 and not self.busy):
             self._video_operation_done(status)
-        # After MOVIE_STOP_ATTEMPTS unconfirmed endmovie replies the poll stops
-        # retrying; the final message was shown once and Finish stays enabled.
         movie_held = movie_stop_held(self)
-        # Every failed automatic finish or restore ends in an error dialog, so
-        # the tries are bounded. A changed connection (the user reconnected) is
-        # a new chance.
         situation = (state, bool(controller_status.get("connected")),
                      bool(controller_status.get("game_running")))
         tries = getattr(self, "_take_restore_tries", None)
@@ -3731,11 +3238,10 @@ class DollyApp:
         if state != previous:
             if state == "completed":
                 if self.busy:
-                    return  # Final camera export needs the operation worker.
+                    return
                 if (self.clip_audio is not None
                         or getattr(self.video_export, "finish_pending", False) is True):
                     if not movie_held:
-                        # Out of tries, Finish recording stays for a manual one.
                         if (tried < TAKE_RESTORE_ATTEMPTS
                                 and self._stop_video_recording() is not False):
                             self._take_restore_tries = (situation, tried + 1)
@@ -3744,28 +3250,19 @@ class DollyApp:
                     self._video_operation_done(status)
             elif state in ("failed", "cancelled") and not movie_held:
                 if self.clip_audio is not None:
-                    # Its audio capture is stopped on the worker; a busy poll
-                    # (the game just exited) waits instead of dropping it. A
-                    # take can also be discarded by a failed shot start.
                     if not self.busy:
                         self._stop_video_recording(cancel=True)
                     return
                 if state == "failed":
                     message = format_video_status(status)
                     self._log(message)
-                    # A take can fail after playback started, when no worker is
-                    # waiting for it. Surface the reason instead of only the log.
                     error = RuntimeError(status.get("error") or message)
                     if not _offer_fixed_step(self, "Recording", error):
                         self._error("Recording", error)
             self._last_video_state = state
         active = state in ACTIVE_STATES
         if active or state == previous == "completed":
-            # A new take, or this one finished: later tries start from zero.
             self._take_restore_tries = None
-        # A take that failed on its own (the recorder stopped, the game exited,
-        # a rejected start) is still reserved until the worker lets it go;
-        # without that no later recording can start.
         unreleased = (getattr(self.video_export, "finish_pending", False) is True
                       and getattr(self.video_export, "_capture_only", False) is not True)
         if (state in ("failed", "cancelled") and not self.busy
@@ -3788,11 +3285,6 @@ class DollyApp:
                 and not self.busy and not self.playing
                 and (controller_status.get("shot_finished")
                      or "Native shot finished" in controller_message)):
-            # A layered take ends with its authored path. Finishing here writes
-            # the manifest, preview and shot sidecar instead of leaving the
-            # recorder open until the game closes. The finish is a state, not
-            # only the status line: the paused camera can start and replace
-            # that line before this poll runs while Dolly is idle.
             self._auto_finish_layered = False
             self._stop_video_recording()
         progress = recording_progress_text(self, status)
@@ -3813,7 +3305,6 @@ class DollyApp:
         can_stop = state in ("starting", "recording") and not self.busy
         _set_widget_state(self.video_stop_button,
                           "normal" if can_stop or (movie_held and not self.busy) else "disabled")
-        # While Players frames are still encoding the same button cancels that instead.
         processing = getattr(self, '_player_encode_cancel', None) is not None
         cancel_text = "Cancel processing" if processing else "Discard recording"
         if str(self.video_cancel_button.cget("text")) != cancel_text:
@@ -3823,7 +3314,6 @@ class DollyApp:
             token = getattr(self, "_blender_cancel", None)
             exporting = token is not None and self.busy
             if token is not None and not self.busy:
-                # Failed or cancelled exports end through the error path; drop the token.
                 self._blender_cancel = None
                 if token.is_set():
                     self._blender_status("Blender export cancelled; no .blend was written.")
@@ -3877,21 +3367,14 @@ class DollyApp:
             _set_widget_state(tpl_combo, "disabled" if active or self.busy else "readonly")
         sfx_check = getattr(self, "video_sfx_ref_check", None)
         if sfx_check is not None:
-            # Reference SFX reads the Stage Anim timeline: Stage takes only.
             _set_widget_state(sfx_check, check_state if self._stage_export else "disabled")
-        # Stage + Reference SFX: one working WAV, so live game audio is off
-        # (Replay keeps its Include game audio choice untouched).
         game_check = getattr(self, "video_game_audio_check", None)
         if game_check is not None and stage_sfx_only(self._stage_export, self):
             _set_widget_state(game_check, "disabled")
-        DollyApp._sync_game_audio_hint(self)  # fake apps in tests lack the bound method
+        DollyApp._sync_game_audio_hint(self)
         if self._stage_export:
-            # Reconstructed audio rebuilds a replay's voices: a live stage has none.
             _set_var(self.video_reconstructed_audio, False)
             _set_widget_state(self.video_reconstructed_audio_check, "disabled")
-            # A live stage records its camera path: Player POV and its replay
-            # duration read a replay's players and ticks. Blender scene export
-            # plus After Effects and USD camera files stay available.
             source = getattr(self, "video_source", None)
             if source is not None and source.get() != "Camera path":
                 source.set("Camera path")
@@ -3961,8 +3444,6 @@ class DollyApp:
                 _set_var(self.reshade_status_text, "ReShade disabled. Choose a runtime DLL to enable its in-game menu.")
         _set_widget_state(self.reshade_disable_button,
                           "normal" if ready and state in (1, 2) and not self.busy and not video_active else "disabled")
-        # A selected runtime is opt-in and remembered across launches. Make one
-        # attempt per bridge; a bad DLL must never create a retry/modal loop.
         if (ready and not self.busy and not self.playing and not video_active
                 and self.app_settings.reshade_runtime_path
                 and getattr(self, "_auto_reshade_bridge", None) is not bridge):
@@ -3975,12 +3456,6 @@ class DollyApp:
             self._select_reshade_runtime(path)
 
     def _select_reshade_runtime(self, selected):
-        """Remember a chosen runtime immediately and explain the next step.
-
-        Browsing used to fill only the entry: the path was never saved, the
-        status text never changed, and a user could reasonably conclude the DLL
-        was rejected. Persisting here also lets the next session auto-enable it.
-        """
         from dolly.reshade_setup import runtime_issue
         from dolly.runtime import application_root
         text = str(selected).strip()
@@ -4010,12 +3485,6 @@ class DollyApp:
             self._select_reshade_library(path)
 
     def _select_reshade_library(self, selected):
-        """Point ReShade at a chosen FX library folder.
-
-        The folder is merged into Dolly's private ReShade configuration, so it
-        survives updates and applies the next time the runtime loads. This is
-        the fix ReShade's menu asks for when it cannot find effect files.
-        """
         from dolly.reshade_setup import library_issue
         issue = library_issue(selected)
         if issue:
@@ -4117,7 +3586,6 @@ class DollyApp:
         self.advanced_startup_dialog.lift()
 
     def _check_game_build(self):
-        """Hash the installed modules and report Native camera compatibility."""
         from dolly import compatibility
         from dolly.launcher import LaunchError, game_pins, validate_game
         path = self.game_path.get().strip()
@@ -4222,14 +3690,13 @@ class DollyApp:
             self.replay_summary.set("Choose the folder containing your .dem replays.")
             return
         if self.busy:
-            # Read the chosen folder once the current operation finishes.
             if not getattr(self, "_replay_refresh_waiting", False):
                 self._replay_refresh_waiting = True
                 self.root.after(250, self._retry_replay_refresh)
             return
         def finished(entries):
             if self.replay_folder.get().strip() != folder:
-                self._refresh_replays()  # The folder changed during the read.
+                self._refresh_replays()
                 return
             self.replay_entries = entries
             self._filter_replays()
@@ -4252,7 +3719,6 @@ class DollyApp:
                 continue
             size = f"{entry.size_bytes / (1024 * 1024):.1f} MB"
             modified = _replay_modified(entry.modified_ns)
-            # One index lookup per row: no replay file is opened here.
             badge = demo_workspace.lookup_badge(entry.name, entry.size_bytes) or ""
             self.replay_tree.insert("", "end", iid=str(index), values=(entry.name, size, modified, badge))
             if str(entry.path) == selected_path:
@@ -4271,8 +3737,6 @@ class DollyApp:
             self._show_replay_workspace(selection[0])
 
     def _show_replay_workspace(self, iid):
-        """Selecting a replay reads its real workspace on the worker (the key needs
-        the .dem fingerprint), repairs a stale index entry and fills the strip."""
         view = getattr(self, "library_view", None)
         try:
             entry = self.replay_entries[int(iid)]
@@ -4300,12 +3764,9 @@ class DollyApp:
                 pass
 
         if self.busy or self._submit("Reading replay workspace", read, shown) is False:
-            # The queue is busy: show the index's badge without the shots.
             view.show_workspace(demo_workspace.lookup_badge(entry.name, entry.size_bytes) or "", ())
 
     def _open_recent_demo_shot(self, path):
-        """A recent-shot chip: choose its replay, then open the shot (with the
-        usual unsaved-changes prompt)."""
         if not self._allow_discard():
             return
         self._use_selected_replay()
@@ -4328,11 +3789,9 @@ class DollyApp:
         groups = {
             "Camera": ("capture", "replace", "play_path", "record_video", "clear_camera_path",
                        "stop", "previous_view", "next_view", "flight", "level_view"),
-            # B-12 adds the loop region and bookmark shortcuts to the Replay group.
             "Replay": ("play_pause", "seek_back", "seek_forward") + REPLAY_LOOP_ACTIONS,
             "Interface": ("panel", "game_ui", "framing_grid", "object_picker", "reshade"),
             "Movement": ACTION_ORDER[12:],
-            # The Scene Builder tab's rebindable viewport transforms and Studio controls.
             "Object Transforms": SCENE_TRANSFORM_ACTIONS,
             "Scene Studio": SCENE_STUDIO_ACTIONS,
         }
@@ -4382,14 +3841,13 @@ class DollyApp:
         self._save_editor_binding(action, default)
 
     def _show_listening(self, action):
-        """The Controls keycap of ``action`` in its Listening face (None: no keycap listens)."""
         view = getattr(self, "controls_view", None)
         if view is None:
             return
         try:
             view.set_listening(action)
         except tk.TclError:
-            pass   # the page is closing with the window
+            pass
 
     def _record_binding(self, action="capture"):
         from .ui.binding_capture import BindingCapture, SideMouseCapture, key_from_event, modifiers_from_event
@@ -4407,12 +3865,10 @@ class DollyApp:
         chrome.style_title_bar(dialog)
         dialog.title("Change shortcut")
         dialog.configure(bg=BG)
-        # The shortcut's keycap on Controls shows Listening while this dialog is open.
         self._show_listening(action)
         dialog.bind("<Destroy>", lambda event: self._show_listening(None)
                     if event.widget is dialog and self.binding_dialog in (None, dialog) else None, add="+")
         width, height = self._window_dimensions(480, 358)
-        # Centred on the editor, kept with its frame inside the monitor's work area.
         left, top, right, bottom = chrome.work_area(self.root)
         frame_width, frame_height = chrome.frame_size(menu=False)
         x = max(left, min(self.root.winfo_rootx() + (self.root.winfo_width()-width)//2,
@@ -4556,8 +4012,6 @@ class DollyApp:
                 else:
                     capture.press(key, modifiers_from_event(event))
             refresh()
-            # Primary clicks operate Cancel/Save; keyboard events belong only
-            # to the recorder, before ttk or the application's Ctrl+S handlers.
             return None if mouse and key is None else "break"
         for sequence in ("<KeyPress>", "<KeyRelease>", "<ButtonPress>"):
             dialog.bind_class(capture_tag, sequence, record)
@@ -4667,7 +4121,6 @@ class DollyApp:
                 text = value.get().strip()
                 parse_launch_options(text)
                 candidate = replace(self.app_settings, launch_options=text)
-                # Start uses these only once they are saved.
                 if self._persist_preferences(candidate, "Launch options saved for the next session.",
                                              lambda: self.launch_options.set(text)):
                     dialog.destroy()
@@ -4685,7 +4138,6 @@ class DollyApp:
             return os.path.normcase(text)
 
     def _project_work_summary(self):
-        """Short labels describing authored work currently open in ``self.project``."""
         project = getattr(self, "project", None)
         if project is None:
             return []
@@ -4708,8 +4160,6 @@ class DollyApp:
         return parts
 
     def _confirm_session_carryover(self, target_mode, target_ref):
-        """Prompt before carrying an existing scene across Stage/Replay or into a
-        different .dem replay. Returns True to proceed with launch, False to cancel."""
         items = self._project_work_summary()
         if not items:
             return True
@@ -4786,21 +4236,18 @@ class DollyApp:
             if self.controller.status().get("startup_stage") == "waiting_game_screen":
                 return self._resume_startup()
             if self.controller.status().get("game_running"):
-                # Before anything below resets the running session's editor setup.
                 raise ValueError("Close the existing Dolly game session before launching again.")
             game, demo = self.game_path.get().strip(), self.demo_path.get().strip()
             if not game or not demo:
                 raise ValueError("Choose your Deadlock executable and a .dem replay first.")
             from .lite_mode import launch_options_for_mode
-            # Discard the retired UI flag from older preferences. Our rebuilt
-            # helper uses the same editor for every normal native launch.
             options = launch_options_for_mode(self.launch_options.get().strip(), False)
             parse_launch_options(options)
             from .graphics_profiles_ui import launch_options as graphics_launch_options
             graphics_options = graphics_launch_options(self)
             owned = dict(game_path=game, demo_path=demo,
                          replay_folder=self.replay_folder.get().strip(), launch_options=self.launch_options.get().strip())
-            replace(self.app_settings, **owned)  # Validate before launching.
+            replace(self.app_settings, **owned)
             if getattr(self, "busy", False) is True or isinstance(getattr(self, "_bone_picker_context", None), dict):
                 raise ValueError("Finish the current operation before launching a new session.")
             demo_ref = self._normalize_demo_ref(demo)
@@ -4846,7 +4293,6 @@ class DollyApp:
         self._guard("Start replay editor", operation)
 
     def _start_stage_session(self):
-        """START in Stage mode: the same worker, cancel and progress as Replay, no replay."""
         def operation():
             if self.controller.status().get("game_running"):
                 raise ValueError("Close the existing Dolly game session before launching again.")
@@ -4864,7 +4310,7 @@ class DollyApp:
             from .graphics_profiles_ui import launch_options as graphics_launch_options
             graphics_options = graphics_launch_options(self)
             owned = dict(game_path=game, launch_options=self.launch_options.get().strip())
-            replace(self.app_settings, **owned)  # Validate before launching.
+            replace(self.app_settings, **owned)
             if getattr(self, "busy", False) is True or isinstance(getattr(self, "_bone_picker_context", None), dict):
                 raise ValueError("Finish the current operation before launching a new session.")
             if not self._confirm_session_carryover("stage", stage_map):
@@ -4899,8 +4345,6 @@ class DollyApp:
     def _editing_started(self, result):
         self.startup_cancel = None
         self.startup_bar.stop()
-        # Keep the driver the user selected; the live indicator reports which
-        # backend the running session actually uses.
         if isinstance(result, dict) and result.get("stage_map"):
             self._session_origin = ("stage", str(result["stage_map"]))
             from .stage_mode import STAGE_READY_MESSAGE
@@ -4926,7 +4370,6 @@ class DollyApp:
             self._select_page(self.camera_tab)
 
     def _query_attach_fields(self):
-        """Worker: read the attach schema offsets once; failure only disables attach."""
         try:
             return attach_camera.query_field_offsets(self.controller)
         except Exception as exc:
@@ -4938,8 +4381,6 @@ class DollyApp:
         if fields:
             LOG.info("Attach camera schema fields ready: %s", fields)
         editor_session.configure(self)
-        # Keep the configured in-game capture shortcut (Mouse5 by default) active
-        # without requiring a manual Home/Stage checkbox toggle in Console mode.
         if (not getattr(self, "native_editor_active", False)
                 and self.app_settings.action_bindings.get("capture") is not None
                 and (self.capture_hotkey is None or not self.capture_hotkey.running)):
@@ -4952,7 +4393,6 @@ class DollyApp:
             self.cancel_startup_button.configure(state="disabled")
 
     def _disable_external_input(self):
-        """Prevent legacy polling from competing with native editor input."""
         self.capture_generation += 1
         self.hotkey_enabled.set(False)
         if self.capture_hotkey is not None:
@@ -4960,13 +4400,6 @@ class DollyApp:
             self.capture_hotkey = None
 
     def _tree(self, parent, columns, labels, widths=None, height=6):
-        """Only data lists scroll; editor panels retain their available width.
-
-        The holder is a plain panel frame (a ttk frame repaints its whole area on
-        every expose, PLAN-5 PR4). On a kit card no ttk ``Card.`` frame sits above
-        the rail for the theme's surface matching to find, so the rail names its
-        card style itself.
-        """
         frame = tk.Frame(parent, background=PANEL, borderwidth=0, highlightthickness=0, takefocus=0)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
@@ -4982,11 +4415,6 @@ class DollyApp:
         return frame, tree
 
     def _attach_point_picker(self):
-        """"Bone Picker..." chosen as the attach point: keep the key's own point, open the picker.
-
-        The Camera page calls this from its ``attach_point`` trace; the dropdown goes back
-        to the selected camera's current point (or Eyes) while the picker runs.
-        """
         index = self._selection_index(self.camera_tree)
         point = "Eyes"
         if index is not None and 0 <= index < len(self.project.keyframes):
@@ -4996,8 +4424,6 @@ class DollyApp:
         self.attach_point.set(point)
         self.root.after_idle(self._open_bone_picker)
 
-    # Citadel DOF (the game's own depth of field) authors the same shot values
-    # as the Effects tracks and applies them through the existing preview.
     def _citadel_playhead(self):
         try:
             value = float(self.shot_time.get())
@@ -5125,27 +4551,21 @@ class DollyApp:
             return disconnect()
 
     def _when_idle(self, action):
-        """Run ``action`` on the window's thread once no operation is running."""
         def check():
             if self.closed or getattr(self, "_closing", False):
-                return  # A close in progress drops queued work such as Record again.
+                return
             if self.busy:
                 self.root.after(100, check)
             else:
                 action()
-        # Never right away: the caller may be about to start its own operation.
         self.root.after(100, check)
 
     def _restore_completed(self, _result=None):
         status = self.controller.status()
         pending = bool(status.get("health_panel_restore_pending"))
         if pending and status.get("connected"):
-            # Surface the held panel for every camera backend. The saved setting
-            # is only restored once a valid hero view exists, so tell the user how
-            # to finish it instead of leaving the panel silently hidden.
             self._show_restore_guidance()
         elif pending:
-            # Keep it visible even after the game connection is gone.
             self.status_text.set(
                 "The game health panel is still hidden. Reconnect to Deadlock and use Stop / restore to finish.")
         else:
@@ -5212,7 +4632,6 @@ class DollyApp:
         return self._submit("Opening replay controls", open_controls, focused)
 
     def _open_camera_rigs(self):
-        """Kara-styled desktop dialog for authoring and compiling physical camera rigs."""
         from . import branding, camera_rigs, editor_dispatch
         if self.camera_rigs_dialog is not None and self.camera_rigs_dialog.winfo_exists():
             self.camera_rigs_dialog.lift()
@@ -5390,7 +4809,6 @@ class DollyApp:
         self.status_text.set(self.capture_hint.get())
 
     def _build_fixed_dialog(self):
-        """The Fixed camera values window (opened from Look's "Fixed values…")."""
         self.fixed_dialog = tk.Toplevel(self.root)
         chrome.style_title_bar(self.fixed_dialog)
         self.fixed_dialog.title("Fixed camera values")
@@ -5452,7 +4870,6 @@ class DollyApp:
         self._guard("Particles", operation)
 
     def _refresh_weather(self):
-        """Show the shot's weather on the Scene page (after a load, undo or an edit in game)."""
         if not hasattr(self, "weather_preset"):
             return
         settings = self.project.weather
@@ -5477,17 +4894,10 @@ class DollyApp:
     def _ensure_pose_library_index(self):
         if getattr(self, "_pose_library_indexed", False):
             return
-        # The Rig drawer's Pose Library lists poses.idx: write it once per
-        # session so the built-in and saved poses are there from the first open.
         from . import pose_library
         self._pose_library_indexed = pose_library.ensure_index() is not None
 
     def _ensure_particle_catalog(self, vpk=None):
-        """Write vpk_particles.idx for the Browse FX popup once per VPK path.
-
-        Runs on a worker thread: the directory walk takes a moment and a
-        missing or changing VPK must never block the Stage or the editor.
-        """
         from . import vpk_models, vpk_particles
         try:
             path = vpk or vpk_models.resolve_vpk(self.game_path.get())
@@ -5525,9 +4935,7 @@ class DollyApp:
 
         threading.Thread(target=build, name="dolly-fx-catalog", daemon=True).start()
 
-    # -- Scene: objects and lights ---------------------------------------------------------------
     def _ensure_vpk_catalog(self):
-        """The stock model catalog for `game_path`, refreshing when mods or Vanilla mode change."""
         from . import vpk_models, vpk_thumbnails
         path = vpk_models.resolve_vpk(self.game_path.get())
         if path is None:
@@ -5605,7 +5013,6 @@ class DollyApp:
         self._refresh_scene_catalog()
 
     def _scene_spawn_point(self):
-        """A world point in front of the last saved camera, at its eye height."""
         keyframes = getattr(self.project, "keyframes", None) or ()
         if not keyframes:
             return [0.0, 0.0, 0.0], 0.0
@@ -5615,7 +5022,6 @@ class DollyApp:
                  key.y + math.sin(radians) * 240.0, key.z], key.yaw)
 
     def _scene_after_change(self, message=None, *, merge_key=None):
-        # A removed object takes its timeline tracks with it (same Undo step).
         from .editor_dispatch import _anim_prune
         _anim_prune(self)
         previous = getattr(self, "_history_edit_group", None)
@@ -5630,7 +5036,6 @@ class DollyApp:
             self.status_text.set(message)
 
     def _push_scene_sandbox(self):
-        """Publish the placed list immediately (the poll also does this)."""
         from . import vpk_models
         if hasattr(self, "_ensure_pose_library_index"):
             self._ensure_pose_library_index()
@@ -5664,7 +5069,7 @@ class DollyApp:
         view.refresh_objects(objects, self._scene_selected)
         workspace = getattr(self, "camera_curve_workspace", None)
         if workspace is not None:
-            workspace.anim_changed()  # the Curves card's Move / Face graphs follow
+            workspace.anim_changed()
 
     def _scene_select_object(self, index):
         objects = list(getattr(self.project, "objects", None) or [])
@@ -5789,17 +5194,15 @@ class DollyApp:
         self._guard("Changing favorite", operation)
 
     def _scene_favorites_changed(self, row, _favorite=False):
-        """A favorite toggled from the in-game drawer: follow it on this page."""
         if getattr(self, "scene_view", None) is None:
             return
         self._refresh_scene_catalog(select=getattr(row, "id", None))
         self._push_scene_sandbox()
 
     def _scene_camera_pose(self):
-        """x, y, z, pitch, yaw, roll of the paused camera, else the last camera."""
         try:
             status = self.controller.status()
-        except Exception:  # a stopped session still allows the saved-camera fallback
+        except Exception:
             status = {}
         if isinstance(status, dict) and status.get("paused_camera"):
             pose = status.get("applied_pose")
@@ -5872,8 +5275,6 @@ class DollyApp:
         return value
 
     def _scene_key_object(self, field=None):
-        """The Scene tab's \u25c6: toggle the selected object's move key (a light's
-        look, softness included) at the Anim playhead, matching the native drawer."""
         from .editor_dispatch import _anim_of, _anim_playhead, _scene_anim_key
         def operation():
             if self._scene_selected < 0 or self._scene_selected >= len(self.project.objects):
@@ -5971,7 +5372,6 @@ class DollyApp:
                            self._scene_number("color_g", "Green", 0.0, 1.0),
                            self._scene_number("color_b", "Blue", 0.0, 1.0)])
             elif field == "intensity":
-                # A plume or fog volume's intensity is its density (0..4).
                 value = self._scene_number("intensity", "Intensity", 0.0, 100.0)
                 if item.is_plume or item.is_fog_volume:
                     from .object_model import PLUME_DENSITY_MAX
@@ -5994,13 +5394,11 @@ class DollyApp:
                     inner = self._scene_number("inner_cone", "Inner cone", 0.0, 89.0)
                     outer = self._scene_number("outer_cone", "Outer cone", 1.0, 89.5)
                     if item.is_plume:
-                        # A plume has one cone (89.5 spreads every way).
                         from .object_model import PLUME_CONE_MIN
                         inner, outer = 0.0, max(outer, PLUME_CONE_MIN)
                 candidate = picks.set_properties(candidate, index,
                                                  inner_cone=inner, outer_cone=outer)
             elif field == "softness":
-                # A light's softness, plume's jet speed, or fog volume's edge falloff.
                 if not (item.is_light or item.is_plume or item.is_fog_volume):
                     return
                 percent = self._scene_number("softness", "Softness", 0.0, 100.0)
@@ -6050,9 +5448,6 @@ class DollyApp:
             return ""
 
     def _hero_tracks_window(self):
-        """The open replay's hero track store, the shot's replay time window (s) and the
-        replay itself: what the game fills while it plays that replay and draws tracks for.
-        No replay: an empty path."""
         replay = self.demo_path.get().strip() if hasattr(self, "demo_path") else ""
         project = self.project
         start = project.start_tick / project.tick_rate
@@ -6062,7 +5457,6 @@ class DollyApp:
         return (str(weather_model.hero_track_store(replay)), start, end, replay)
 
     def _show_trails_status(self):
-        """The Scene page's tracks line: how much of the shot the replay's store has seen."""
         view = getattr(self, "scene_view", None)
         if view is None:
             return
@@ -6099,8 +5493,6 @@ class DollyApp:
             view.trails_status.set(text)
 
     def _warn_frozen_tracks(self):
-        """A frozen take records one replay moment without playing the shot, so its tracks are
-        those already kept for the replay. Say so when the shot has not been played through."""
         settings = self.project.weather
         store, start, end, _replay = self._hero_tracks_window()
         if not store or not settings.enabled or not settings.tracks_shown:
@@ -6113,17 +5505,15 @@ class DollyApp:
                       "shows only the tracks walked so far. Play the shot once for all of them.")
 
     def _tick_tracks_status(self):
-        """Refresh the tracks line while Dolly runs (the game fills the store as it plays)."""
         if getattr(self, "closed", False):
             return
         try:
             self._show_trails_status()
-        except Exception:  # a status line never stops the editor
+        except Exception:
             LOG.debug("Hero tracks status failed", exc_info=True)
         self.root.after(1500, self._tick_tracks_status)
 
     def _refresh_atmosphere(self):
-        """Show the shot's sky and fog on the Scene page (an embedder without them skips it)."""
         if not hasattr(self, "atmosphere_values"):
             return
         settings = self.project.weather
@@ -6142,7 +5532,6 @@ class DollyApp:
         self.sky_status.set(status)
 
     def _apply_atmosphere(self, settings, message, merge_key=None):
-        """One Undo step for a sky or fog change, sent to the game as the weather is."""
         settings.validate()
         current = self.project.weather
         if settings == current:
@@ -6161,7 +5550,6 @@ class DollyApp:
             self.status_text.set(message)
 
     def _atmosphere_changed(self):
-        """Apply the Sky and fog card's values to the shot."""
         def operation():
             current = self.project.weather
             values = {}
@@ -6203,11 +5591,9 @@ class DollyApp:
         self._guard("Fog colour", operation)
         self._refresh_atmosphere()
 
-    def _browse_custom_sky(self):
-        """Kara asked for Custom image: the desktop file picker, brought in
-        front of the game. Cancelling keeps the previous sky."""
-        self._sky_dialog_pending = False
-        if getattr(self, "_sky_dialog_open", False):
+    def _run_foreground_dialog(self, pending_attr, open_attr, action):
+        setattr(self, pending_attr, False)
+        if getattr(self, open_attr, False):
             return
         root = getattr(self, "root", None)
         wc = getattr(self, "window_chrome", None)
@@ -6230,9 +5616,9 @@ class DollyApp:
                     root.focus_force()
                 except (tk.TclError, AttributeError):
                     topmost = None
-            self._sky_browse()
+            action()
         finally:
-            self._sky_dialog_pending = False
+            setattr(self, pending_attr, False)
             if root is not None and topmost is not None:
                 try:
                     root.attributes("-topmost", topmost)
@@ -6241,43 +5627,11 @@ class DollyApp:
                 if wc is not None:
                     wc.restyle()
 
+    def _browse_custom_sky(self):
+        DollyApp._run_foreground_dialog(self, "_sky_dialog_pending", "_sky_dialog_open", self._sky_browse)
+
     def _browse_anim_audio(self):
-        """The Anim dock's M menu (or File) asked for Import audio: the desktop
-        file picker, brought in front of the game. Cancelling keeps the track."""
-        self._anim_audio_dialog_pending = False
-        if getattr(self, "_anim_audio_dialog_open", False):
-            return
-        root = getattr(self, "root", None)
-        wc = getattr(self, "window_chrome", None)
-        frameless = wc is not None and wc.active
-        topmost = None
-        try:
-            if root is not None:
-                try:
-                    if frameless:
-                        ensure = getattr(wc, "ensure_restored", None)
-                        if callable(ensure):
-                            ensure()
-                        elif wc.minimized():
-                            wc.restore()
-                    else:
-                        topmost = bool(root.attributes("-topmost"))
-                        root.deiconify()
-                        root.attributes("-topmost", True)
-                    root.lift()
-                    root.focus_force()
-                except (tk.TclError, AttributeError):
-                    topmost = None
-            self._anim_audio_browse()
-        finally:
-            self._anim_audio_dialog_pending = False
-            if root is not None and topmost is not None:
-                try:
-                    root.attributes("-topmost", topmost)
-                except (tk.TclError, AttributeError):
-                    pass
-                if wc is not None:
-                    wc.restyle()
+        DollyApp._run_foreground_dialog(self, "_anim_audio_dialog_pending", "_anim_audio_dialog_open", self._anim_audio_browse)
 
     def _anim_audio_browse(self):
         from . import anim_audio
@@ -6378,12 +5732,10 @@ class DollyApp:
         self._refresh_atmosphere()
 
     def _weather_changed(self):
-        """Apply the Scene page's values to the shot and send them to the game."""
         def operation():
             current = self.project.weather
             preset = weather_model.WEATHER_LABEL_TO_ID.get(self.weather_preset.get(), current.preset)
             if preset != current.preset:
-                # A new preset fills its own wind, gusts, coating and ceiling, as in game.
                 settings = current.with_preset(preset)
             else:
                 values = {}
@@ -6392,7 +5744,6 @@ class DollyApp:
                         number = float(self.weather_values[name].get())
                     except (tk.TclError, ValueError):
                         number = getattr(current, name)
-                    # A value the slider did not move keeps its full precision (it may come from the game).
                     if round(number, digits) != round(getattr(current, name), digits):
                         values[name] = round(number, digits)
                 quality = (weather_model.WEATHER_QUALITY_LABEL_TO_ID.get(
@@ -6412,7 +5763,6 @@ class DollyApp:
             label = weather_model.preset_label(settings.preset)
             self.status_text.set(f"Weather: {label}." if settings.enabled else "Weather off for this shot.")
         self._guard("Weather", operation)
-        # Refused (busy or playing) or not: the page shows what the shot holds.
         self._refresh_weather()
 
     def _show_fixed_values(self):
@@ -6423,10 +5773,6 @@ class DollyApp:
         layered = getattr(self, "_base_capture", None) is not None
         if not layered:
             return "error"
-        # Only run recording recovery when a capture actually engaged. A layered
-        # run can fail in its preflight (for example the Players disk-space
-        # check) before any recorder or replay work, and there is nothing to
-        # recover then; doing so only delays the error and can confuse state.
         exporter = getattr(self, "video_export", None)
         controller = getattr(self, "controller", None)
         engaged = ((exporter is not None and exporter.status().get("state") in ACTIVE_STATES)
@@ -6460,9 +5806,6 @@ class DollyApp:
         self.operations.enqueue_log(*parts)
 
     def _log(self, text):
-        # An idle callback can report a startup error before the activity-log
-        # window exists (for example when the window manager processes idle
-        # work while a Toplevel is being created). Preserve it until then.
         if not hasattr(self, "log_widget"):
             if not hasattr(self, "_early_log"):
                 self._early_log = []
@@ -6487,7 +5830,6 @@ class DollyApp:
                 self.root.after(self._poll_delay(), self._poll)
 
     def _poll_delay(self):
-        """Poll fast while live editing or a session is active."""
         if time.monotonic() < getattr(self, "_editor_active_until", 0.0):
             return 20
         session = getattr(self, "collab_session", None)
@@ -6500,8 +5842,6 @@ class DollyApp:
         return 250
 
     def _adopt_demo_fx_filter(self):
-        """An untitled, clean, keyless shot with the default FX filter adopts the
-        open replay's remembered filter (no dirty mark, no Undo step)."""
         controller = self.controller
         status_fn = getattr(controller, "demo_workspace_status", None)
         get_fx = getattr(controller, "demo_workspace_fx_filter", None)
@@ -6544,10 +5884,6 @@ class DollyApp:
                 self.busy = False
                 self.busy_text.set("")
                 if getattr(self, "_closing", False) and label in CLOSE_STEPS:
-                    # The user asked to close Dolly and a teardown step (such as
-                    # Stop) failed, often because the game was already closed
-                    # from its own window. Still run the file-level close and
-                    # exit rather than leaving the window open behind an error.
                     LOG.warning("Close-time failure; finishing the close anyway: %s", payload)
                     self._log(f"{label}: {payload}")
                     self._close_after_failure()
@@ -6654,7 +5990,6 @@ class DollyApp:
             if home_driver_combo is not None:
                 _set_widget_state(home_driver_combo, driver_state)
             if view is not None:
-                # Replay | Stage and the map follow the driver: fixed while a game runs.
                 view.set_mode_enabled(not running and not self.busy)
             on_stage = running and bool(status.get("stage_map"))
             native = status.get("camera_backend") == "native" if running else self.camera_driver.get() == "Native (experimental)"
@@ -6664,7 +5999,6 @@ class DollyApp:
                 self.smoothing_row.pack_forget()
                 self._smoothing_packed = False
             elif not native and not getattr(self, "_smoothing_packed", False):
-                # Back in its place in Playback options: 10 px below the row above it.
                 self.smoothing_row.pack(fill="x", pady=(self._px(10), 0))
                 self._smoothing_packed = True
             if hasattr(self, "camera_curve_workspace"):
@@ -6692,7 +6026,6 @@ class DollyApp:
             capture_available = available and connected and stage in ("replay_ready", "editing_ready")
             for button in self.capture_buttons:
                 _set_widget_state(button, "normal" if capture_available else "disabled")
-            # A stage has no replay timeline: Seek replay stays off while one runs.
             seek_button = getattr(self, "seek_button", None)
             if seek_button is not None:
                 _set_widget_state(seek_button, "disabled" if on_stage else "normal")
@@ -6709,7 +6042,7 @@ class DollyApp:
             message = str(status.get("message") or "")
             mode = getattr(self, "session_mode", None)
             if message == IDLE_REPLAY_HINT and mode is not None and mode.get() == "stage":
-                message = IDLE_STAGE_HINT   # nothing launched yet: name what START opens
+                message = IDLE_STAGE_HINT
             if message and message != self._last_controller_message:
                 self._last_controller_message = message
                 self.status_text.set(message)
@@ -6842,12 +6175,9 @@ class DollyApp:
                 self._restore_from_taskbar()
             if self.startup_cancel is not None:
                 if status.get('startup_stage') == 'failed':
-                    # A crash ends this startup; its error is not a user cancel.
                     self._startup_crash_cancel = self.startup_cancel
                 self.startup_cancel.set()
             self.root.after_idle(lambda: self._offer_session_graphics(session))
-        # Marked done only on success: a failed cleanup (the camera worker was
-        # still stopping) is resubmitted by a later poll, a bounded number of times.
         tries = getattr(self,'_game_exit_cleanup_tries',None)
         tried = tries[1] if tries is not None and tries[0] is session else 0
         if (not self.busy and getattr(self,'_game_exit_cleanup',None) is not session
@@ -6875,7 +6205,6 @@ class DollyApp:
         if not found:
             return
         if getattr(self, "_error_dialog_open", False):
-            # One dialog at a time (see _error); offer again once it is closed.
             self.root.after(1000, lambda: self._offer_session_graphics(session))
             return
         changed = "\n".join(f"{graphics_profiles.FIELD_LABELS[key]}: {value}"
@@ -6926,12 +6255,6 @@ class DollyApp:
         self.status_text.set(message)
 
     def _restore_from_taskbar(self):
-        """Bring the minimized window back, activated as a click on its taskbar button does.
-
-        USER-ADDITIONS UPDATE 20: Tk still treats Dolly's frameless window as override-redirect
-        and would show it without activating it, so Windows restores it
-        (:meth:`.window_chrome.WindowChrome.restore`); a window with the native frame deiconifies.
-        """
         window = getattr(self, "window_chrome", None)
         if window is not None and window.active:
             window.restore()
@@ -6939,7 +6262,6 @@ class DollyApp:
             self.root.deiconify()
 
     def _set_driver_indicator(self, backend, running):
-        """Show the camera driver actually in use, live once a session runs."""
         indicator = getattr(self, "driver_indicator", None)
         if indicator is None:
             return
@@ -6969,8 +6291,6 @@ class DollyApp:
         disabled behind them, forcing a hard close.
         """
         if isinstance(exc, StartupAcknowledgementRequired) and not self.closed:
-            # The user handles the stock game screen. This action must never
-            # substitute the explicit unverified replay load for normal checks.
             self.status_text.set(str(exc))
             self.startup_progress.set(str(exc))
             self._log(f"{title}: {exc}")
@@ -6991,18 +6311,7 @@ class DollyApp:
             self._load_replay()
 
     def _error(self, title, exc, *, offer_unverified_replay=False):
-        """Show one error dialog at a time; further errors are logged only.
-
-        Every error path funnels through here, so two modal dialogs can never
-        stack. The native dialog disables the owner window while it is open; if a
-        second dialog ran at the same time, the two enable/disable cycles could
-        interleave and leave the main window permanently disabled (which reads as
-        an unclickable, "not responding" Dolly). The dialog is also topmost, so
-        it stays visible over a fullscreen game. When one is already open, or
-        Dolly is closing, the message is only logged and shown in the status.
-        """
         text = str(exc) or type(exc).__name__
-        # Remembered first, so the footer status trace already sees an error.
         self._status_error_text = text[:240]
         self.status_text.set(text[:240])
         self._log(f"{title}: {text}")
@@ -7011,9 +6320,6 @@ class DollyApp:
         if getattr(self, "_error_dialog_open", False):
             return
         if getattr(self, "native_editor_active", False) is True and not offer_unverified_replay:
-            # The in-game editor is up: a modal dialog would open behind the
-            # fullscreen game and block Tk (and with it the in-game UI). The
-            # status line, which the game shows, carries the message instead.
             return
         self._error_dialog_open = True
         try:
@@ -7025,11 +6331,6 @@ class DollyApp:
             self._error_dialog_open = False
 
     def _background_dialog(self, show, title, message, *, retry=True):
-        """Show a dialog for a result that arrived in the background.
-
-        Same rule as _error: one dialog at a time, none after close. If another
-        is open the notice waits for it (``retry``) or is skipped, returning None.
-        """
         if self.closed:
             return None
         if getattr(self, "_error_dialog_open", False):
@@ -7063,12 +6364,9 @@ class DollyApp:
             self._log(f"Restored the game configuration from {len(recovery)} unfinished Dolly session(s).")
 
     def _ask_gameinfo_conflict(self, conflict):
-        """The user's explicit choice; Dolly never overwrites outside changes itself."""
         if self.closed:
             return
         if getattr(self, "_error_dialog_open", False):
-            # One dialog at a time (see _error). Nothing was changed; the same
-            # question comes back before the next launch.
             self.status_text.set("Deadlock's gameinfo.gi was changed outside Dolly. Dolly will ask what to do before the next launch.")
             self._log("Game configuration choice postponed: another dialog is open.")
             return
@@ -7120,7 +6418,6 @@ class DollyApp:
             self.replay_folder.set(str(Path(path).parent))
 
     def _repair_selected_replay(self):
-        """Offer an experimental repair as a new file; leave the source alone."""
         if self.busy:
             self.status_text.set("Please wait for the current operation to finish.")
             return
@@ -7253,14 +6550,10 @@ class DollyApp:
                                           current_time=current_time)
 
     def _anim_curve_context(self):
-        """What the Curves card's Move / Face graphs show: the anim timeline, the
-        placed objects and the Scene page's selected object."""
         objects = list(getattr(self.project, "objects", None) or [])
         return (getattr(self.project, "anim_timeline", None) or {}), objects,             int(getattr(self, "_scene_selected", -1))
 
     def _edit_anim_curve(self, name, index, pose):
-        """One Move / Face graph edit through the keyframe action the in-game
-        Curves dock sends (one Undo step); False when it was refused."""
         from .editor_dispatch import _scene_anim_key
         if name not in ("moves", "poses"):
             raise ValueError("Choose a Move or Face key")
@@ -7275,7 +6568,6 @@ class DollyApp:
         return bool(self._guard("Edit curve", operation))
 
     def _preview_camera_curve(self, project, gesture=None):
-        """Offer a temporary path guide without committing or moving the view."""
         from dolly import curve_preview
         curve_preview.offer_desktop(self, project, gesture)
 
@@ -7290,8 +6582,6 @@ class DollyApp:
         def operation():
             if not 0 <= index < len(self.project.keyframes):
                 raise ValueError("That camera is no longer present in this shot.")
-            # The framing graph changes framing only; replay timing is edited
-            # explicitly in the inspector, never incidentally by a graph drag.
             keys = copy.deepcopy(self.project.keyframes)
             key = keys[index]
             key.aspect_ratio = _finite(str(value), "Aspect ratio")
@@ -7301,7 +6591,6 @@ class DollyApp:
         self._refresh_curve()
 
     def _change_unified_curve(self, index, channel, value):
-        """Admission shared by the desktop lanes; keep ordinary edit/history paths."""
         from dolly.curve_workspace import LABELS, valid_value
         from dolly.path import channel_value
         if not self._shot_edit_ready():
@@ -7386,7 +6675,6 @@ class DollyApp:
                 raise ValueError("Unknown speed curve edit.")
             if candidate is project:
                 return added if added is not None else False
-            # Keep the selected camera selected: the edit is the shot's clock, not a camera.
             selected = self._selection_index(self.camera_tree)
             select_time = project.keyframes[selected].time if selected is not None else None
             with _history_group(self):
@@ -7565,7 +6853,6 @@ class DollyApp:
             candidate = copy.deepcopy(self.project)
             for name, value in values.items():
                 setattr(candidate, name, value)
-            # Settings are validated even before the first camera is captured.
             candidate.validate()
             self.project = candidate
             self._mark_dirty()
@@ -7617,7 +6904,7 @@ class DollyApp:
                 raise ValueError("Select a camera keyframe to update.")
             key = self._read_key()
             existing = self.project.keyframes[index]
-            key.fov = existing.fov  # Legacy metadata stays intact.
+            key.fov = existing.fov
             key.lens_scale = existing.lens_scale
             key.source = existing.source
             key.source_blend = existing.source_blend
@@ -7625,7 +6912,6 @@ class DollyApp:
             key.curve_pitch = existing.curve_pitch
             key.curve_yaw = existing.curve_yaw
             if existing.curve_roll is not None:
-                # Bank shows the roll curve value; an edited Bank replaces it.
                 shown = float(_number(existing.curve_roll))
                 key.curve_roll = existing.curve_roll if key.roll == shown else key.roll
                 key.roll = existing.roll
@@ -7656,9 +6942,6 @@ class DollyApp:
                                  if candidate.keyframes else None)
                 self._commit_project(candidate, selected_time)
                 if rebased:
-                    # Deleting the leading camera moved the shot start to the
-                    # new first camera; reflect the new anchor and shifted
-                    # effect times.
                     self.start_tick.set(_number(candidate.start_tick))
                     self._refresh_tracks()
                 if not candidate.keyframes:
@@ -7717,7 +7000,6 @@ class DollyApp:
                 break
 
     def _attach_roster_changed(self, roster):
-        """Update the live player picker from the native roster block."""
         if not hasattr(self, "attach_player_combo"):
             return
         players = roster.get("players", []) if isinstance(roster, dict) else []
@@ -7758,7 +7040,6 @@ class DollyApp:
         self.attach_bone_combo.configure(values=bones.get("names", ()) if matches else ())
 
     def _attach_result_changed(self, result):
-        """Apply native snap / attached-fly offsets to the selected attach key."""
         preview = bool(getattr(self, "preview_attach", False))
         snap_pending = bool(getattr(self, "_attach_snap_pending", False))
         if not (preview or snap_pending) or (preview and snap_pending):
@@ -7795,13 +7076,10 @@ class DollyApp:
                 candidate.keyframes[index].attach.orientation_mode = "rigid"
             candidate.validate()
             self.project = candidate
-            # Attached flight reports new offsets on every poll; keep the whole
-            # flight as one undo step so it cannot push older edits out of history.
             with _history_group(self, None if snap_pending else ("attach_fly", index)):
                 self._mark_dirty()
             self._refresh_attach_card(candidate.keyframes[index])
         if snap_pending:
-            # Attach here stored the free camera's view; attach with it now.
             self.preview_attach = True
             self.status_text.set("Attached here. Fly with WASD/mouse to edit the offsets.")
             self._publish_editor()
@@ -7855,7 +7133,6 @@ class DollyApp:
         self._guard("Apply attach camera", operation)
 
     def _publish_editor(self):
-        """Publish desktop editor state to the native panel; Tk updates itself."""
         editor_session.configure(self)
 
     def _open_bone_picker(self):
@@ -7914,12 +7191,6 @@ class DollyApp:
             return AppSettings()
 
     def _downgrade_legacy_settings(self, settings):
-        """Move 0.7.58's replay sort to library.json; save settings.json as 11.
-
-        Every Dolly copy shares settings.json, and older ones refuse version 12.
-        A sort already saved in library.json wins. Failures only log: the
-        settings still load, and the next launch tries again.
-        """
         from dolly.settings import library_state_path, save_replay_sort
         cleaned = replace(settings, legacy_replay_sort=None)
         try:
@@ -7941,7 +7212,6 @@ class DollyApp:
         self.controls_view.reveal_action(action)
 
     def _check_capture_listener(self):
-        """Reflect an unexpected input-worker exit once, without a modal loop."""
         helper = self.capture_hotkey
         if (self.closed or self.busy or not self.hotkey_enabled.get()
                 or helper is None or helper.running):
@@ -7953,11 +7223,8 @@ class DollyApp:
         self.status_text.set(message[:240])
         self._log(message)
         LOG.warning(message)
-        # Retain the helper so the next enable or shutdown can finish cleanup.
 
     def _handle_capture_hotkey(self, generation=None):
-        # A queued press from a disabled or replaced listener must never become
-        # a later camera capture after another worker operation completes.
         if (self.closed or not self.hotkey_enabled.get()
                 or generation != self.capture_generation
                 or self.capture_hotkey is None or not self.capture_hotkey.running
@@ -7981,7 +7248,6 @@ class DollyApp:
         old_helper = self.capture_hotkey
         self.capture_generation += 1
         generation = self.capture_generation
-        # Invalidate all queued presses before the worker stops the listener.
         self.hotkey_enabled.set(False)
         def change():
             settings = previous_settings
@@ -8008,7 +7274,6 @@ class DollyApp:
                 return settings, None, False, exc
             return settings, helper, True, None
         def changed(result):
-            # The listener owns no preference: keep commits made while it changed.
             settings, helper, succeeded, error = result
             self.capture_binding = settings.capture_binding
             self.hotkey_label.set(self._capture_binding_label())
@@ -8031,7 +7296,6 @@ class DollyApp:
         self._change_capture_listener(self.capture_binding, self.hotkey_enabled.get())
 
     def capture_here(self):
-        """UI-thread entry point shared by the capture button and global hotkey."""
         self._capture_view("append" if self.project.keyframes else "start")
 
     def _start_path_here(self):
@@ -8046,14 +7310,6 @@ class DollyApp:
                 and math.isfinite(value) and value > 0)
 
     def _resolve_replay_tick_rate(self, candidate, *, adopt=False):
-        """Use the loaded replay's own ticks/second for replay-timed capture.
-
-        The replay file's CDemoFileInfo is authoritative (32 and 64 tick
-        recordings are both current). A camera-less shot adopts the rate
-        silently; an existing path is retimed with confirmation so two time
-        bases never mix. Declining blocks the capture instead of writing a
-        camera against the wrong clock. Returns the rate the capture must use.
-        """
         try:
             detected = self.controller.replay_tick_rate()
         except Exception:
@@ -8079,7 +7335,6 @@ class DollyApp:
         return float(candidate.tick_rate)
 
     def _offer_replay_tick_rate(self, result=None):
-        """Check the loaded replay against the open shot and offer a retime."""
         detected = result.get("replay_tick_rate") if isinstance(result, dict) else None
         if not self._valid_tick_rate(detected):
             try:
@@ -8116,13 +7371,7 @@ class DollyApp:
             candidate = copy.deepcopy(original)
             stage_active = bool(self.controller.status().get("stage_map"))
             replay_timing = (not stage_active) and self.capture_mode.get() == "Replay timing"
-            # Stage + Anim: a new capture lands at the Anim playhead whenever
-            # Anim tracks exist or the playhead was scrubbed past 0.0 s (the
-            # native dock commits its clock before the capture event), updating
-            # a camera already within 0.02 s in place. Replay mode and an
-            # untouched Stage timeline at 0.0 s keep segment spacing.
             anim_capture = None
-            # An explicit new path ("start" over existing cameras) still resets.
             if stage_active and (action == "append" or (action == "start" and not candidate.keyframes)):
                 from . import anim_timeline
                 from .editor_dispatch import _anim_playhead
@@ -8205,7 +7454,6 @@ class DollyApp:
         self._submit("Reading replay tick", self.controller.current_tick, self._set_start_tick)
 
     def _retime_to_replay(self):
-        """Explicit one-step repair for a shot authored at another replay rate."""
         if self.busy or self.playing:
             self.status_text.set("Stop playback and finish the current operation before retiming the shot.")
             return
@@ -8280,11 +7528,9 @@ class DollyApp:
         self._guard("Retry seek", operation)
 
     def _set_seek_relief(self):
-        """Toggle the native render relief that prevents seek-time overload."""
         self.controller.set_seek_relief(self.seek_relief.get())
 
     def _apply_playback_speed(self):
-        """Apply the desktop speed to the running or paused replay."""
         if self.closed or self.busy:
             return
         try:
@@ -8295,28 +7541,19 @@ class DollyApp:
             return
         if not self.controller.status().get("connected"):
             return
-        # Always sent: a take, Play or a new game session can have returned the
-        # replay to 1x since this speed was last chosen.
         self._submit("Applying playback speed",
                      lambda: self.controller.set_playback_speed(speed))
 
     def _play(self, *, project=None, started=None, speed=None, window=None):
-        """Play the shot; ``window`` ``(t0, t1)`` records only that part
-        ("Use In/Out range" on a camera path)."""
         chosen_speed = speed
         start_time, end_time = (float(window[0]), float(window[1])) if window else (0.0, None)
 
         def operation():
-            # One last chance to repair a shot authored at another replay rate
-            # before the path runs; the controller only warns from here.
             if project is None:
                 self._offer_replay_tick_rate()
                 playback_project = self._snapshot()
             else:
                 playback_project = copy.deepcopy(project)
-            # Play shot always runs the complete shot, independently of the
-            # selected key or the cursor used for single-frame previews.
-            # A real-time stage take plays at its Export speed.
             speed = (_finite(chosen_speed, "Export speed") if chosen_speed is not None
                      else _finite(self.speed.get(), "Playback speed"))
             if not .05 <= speed <= 4:
@@ -8346,7 +7583,6 @@ class DollyApp:
             self.position_curve.set_current_time(float(value))
 
     def _timeline_limit(self, time=0.0):
-        """Keep the scrubber on the authored shot, not a fixed 10-second tail."""
         duration = max(0.0, float(self.project.duration))
         if not self.project.keyframes:
             return max(10.0, duration, float(time))
@@ -8386,7 +7622,6 @@ class DollyApp:
 
     def _create_track(self):
         def operation():
-            # A new track begins with the entered key, so it is valid immediately.
             key = TrackKey(time=_finite(self.track_time.get(), "Shot seconds"), value=parse_cvar_value(self.track_name.get().strip(), self.track_value.get(), "Camera value"))
             track = self._track_settings([key])
             if any(existing.name == track.name for existing in self.project.tracks):
@@ -8516,7 +7751,6 @@ class DollyApp:
                 if not messagebox.askyesno("Replace range DOF track?", "Replace the existing four-component range track with the preset?", parent=self.root):
                     return
             end = candidate.duration if candidate.duration > 0 else 5.0
-            # Verified generic DOF defaults; four zeros disables this override.
             from .editor_dof import DEFAULT_RANGES
             ranges = DEFAULT_RANGES
             track = CvarTrack(name, [TrackKey(0.0, ranges), TrackKey(end, ranges)], "smooth")
@@ -8550,7 +7784,7 @@ class DollyApp:
                                                           self.project.particles_preset))
             self.particles_intensity.set(_number(self.project.particles_intensity))
         self._refresh_weather()
-        try:   # a stock sky's cache is built in the background (read-only game files)
+        try:
             from .editor_dispatch import prepare_sky
             prepare_sky(self)
         except Exception:
@@ -8559,8 +7793,6 @@ class DollyApp:
         self._refresh_keys()
         self._refresh_tracks()
         self._refresh_fixed()
-        # The Scene list (and its selection clamp) follows the new project
-        # before the game is told about it.
         self._refresh_objects()
         self._title()
         if hasattr(self, "native_editor_active"):
@@ -8580,7 +7812,7 @@ class DollyApp:
             self.selected_text.set("No camera selected")
         view = getattr(self, "camera_view", None)
         if view is not None:
-            view.fit_camera_rows()   # the Cameras table follows the shot (3 to 8 rows, as the bento allows)
+            view.fit_camera_rows()
         self._refresh_curve()
         self._update_export_camera_note()
         export_view = getattr(self, "export_view", None)
@@ -8659,8 +7891,6 @@ class DollyApp:
     def _move_shot_history(self, redo=False):
         session = getattr(self, "collab_session", None)
         if session is not None and session.is_read_only_viewer():
-            # A Viewer's Undo would only be put back by the room, and the revert
-            # would cost this user's own Undo journal.
             self.status_text.set("Read-only: Viewer. Undo and Redo are off in this Stage Collab room.")
             return
         shot_commands.move_history(
@@ -8705,7 +7935,6 @@ class DollyApp:
         try:
             self._sync_options()
         except ValueError:
-            # Invalid uncommitted timing fields still deserve a discard prompt.
             self.dirty = True
         if not self.dirty:
             return True
@@ -8715,11 +7944,18 @@ class DollyApp:
         return self.save() if choice else True
 
     def _reset_project_fresh(self):
-        """Clear the open shot/scene to a fresh Untitled shot without prompting."""
+        from .editor_dispatch import anim_audio_stop
+        DollyApp._adopt_loaded_project(
+            self,
+            Project(name="Untitled shot", keyframes=[], tracks=[], interpolation=NEW_SHOT_INTERPOLATION),
+            None, reset_fx_adopted=True, clear_wave_cache=False)
+
+    def _adopt_loaded_project(self, project, file_path, *, reset_fx_adopted=False, clear_wave_cache=True):
         from .editor_dispatch import anim_audio_stop
         anim_audio_stop(self)
-        self.project = Project(name="Untitled shot", keyframes=[], tracks=[],
-                               interpolation=NEW_SHOT_INTERPOLATION)
+        if clear_wave_cache:
+            self._anim_audio_wave_cache = None
+        self.project = project
         self.shot_history.reset(self.project)
         self._native_camera_page = 0
         self._scene_selected = -1
@@ -8729,13 +7965,25 @@ class DollyApp:
         self._anim_clipboard = None
         self._anim_clip_staged = None
         self._fx_solo = ""
-        self.file_path = None
+        self.file_path = file_path
         self.dirty = False
         self._session_origin = None
-        # A New shot with a replay open adopts the replay's remembered FX filter.
-        self._fx_adopted_key = None
+        if reset_fx_adopted:
+            self._fx_adopted_key = None
         self._refresh_project()
         self._set_time(0)
+
+    def _pack_shot_to(self, project, path):
+        from . import shot_bundle
+        stage_map = getattr(getattr(self, "controller", None), "_stage_map", None) or None
+        replay_name = None
+        if hasattr(self, "replay_var"):
+            raw_replay = (self.replay_var.get() or "").strip()
+            if raw_replay:
+                replay_name = Path(raw_replay).name
+        return shot_bundle.pack_shot(
+            project, path, replay_name=replay_name, stage_map=stage_map, include_user_poses=True,
+        )
 
     def new(self):
         if not self._allow_discard():
@@ -8773,29 +8021,11 @@ class DollyApp:
         DollyApp.open_path(self, path)
 
     def open_path(self, path):
-        """Load a saved Dolly shot/scene JSON from ``path``."""
         def operation():
             project, source_version = Project.load_versioned(path)
             legacy_project = source_version == 1
             project.validate()
-            from .editor_dispatch import anim_audio_stop
-            anim_audio_stop(self)
-            self._anim_audio_wave_cache = None
-            self.project = project
-            self.shot_history.reset(self.project)
-            self._native_camera_page = 0
-            self._scene_selected = -1
-            self._anim_playhead = 0.0
-            self._anim_playhead_epoch = (int(getattr(self, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
-            self._anim_idle = {}
-            self._anim_clipboard = None
-            self._anim_clip_staged = None
-            self._fx_solo = ""
-            self.file_path = Path(path)
-            self.dirty = False
-            self._session_origin = None
-            self._refresh_project()
-            self._set_time(0)
+            DollyApp._adopt_loaded_project(self, project, Path(path))
             if self.full_editor.get():
                 self._select_page(self.camera_tab)
             if legacy_project:
@@ -8811,8 +8041,6 @@ class DollyApp:
         if getattr(self, "_saving_shot", False):
             LOG.info("Save shot ignored: a save dialog is already open.")
             return False
-        # Worker operations publish edits on Tk's thread. Saving the currently
-        # visible shot does not require an idle game or worker queue.
         self._saving_shot = True
         LOG.info("Save shot requested: save_as=%s busy=%s existing_file=%s",
                  save_as, self.busy, self.file_path is not None)
@@ -8836,23 +8064,11 @@ class DollyApp:
                     return False
                 path = Path(chosen)
             if path.suffix.casefold() == ".dlypack":
-                from . import shot_bundle
-                stage_map = getattr(getattr(self, "controller", None), "_stage_map", None) or None
-                replay_name = None
-                if hasattr(self, "replay_var"):
-                    raw_replay = (self.replay_var.get() or "").strip()
-                    if raw_replay:
-                        replay_name = Path(raw_replay).name
-                shot_bundle.pack_shot(
-                    project, path, replay_name=replay_name, stage_map=stage_map,
-                    include_user_poses=True,
-                )
+                DollyApp._pack_shot_to(self, project, path)
             else:
                 project.save(path)
             self.shot_history.mark_saved(project)
             self.file_path = path
-            # Native events/worker completions can edit the shot while Tk's
-            # modal picker is running. Those later changes remain unsaved.
             self.dirty = self.shot_history.is_dirty(self.project)
             self._title()
             self.status_text.set(f"Saved {path.name}." + (" Newer edits are still unsaved." if self.dirty else ""))
@@ -8887,16 +8103,7 @@ class DollyApp:
             if not chosen:
                 return False
             path = Path(chosen)
-            stage_map = getattr(getattr(self, "controller", None), "_stage_map", None) or None
-            replay_name = None
-            if hasattr(self, "replay_var"):
-                raw_replay = (self.replay_var.get() or "").strip()
-                if raw_replay:
-                    replay_name = Path(raw_replay).name
-            result = shot_bundle.pack_shot(
-                project, path, replay_name=replay_name, stage_map=stage_map,
-                include_user_poses=True,
-            )
+            result = DollyApp._pack_shot_to(self, project, path)
             note = f"Exported {result.path.name} ({result.member_count} files, SHA-256 verified)."
             if result.warnings:
                 note += " " + result.warnings[0]
@@ -8912,7 +8119,6 @@ class DollyApp:
             self._saving_shot = False
 
     def export_stage_usd(self, destination=None):
-        """Export the current Stage scene (camera, lights, props, actors) to ASCII ``.usda``."""
         from . import stage_usd_export
 
         if getattr(self, "_saving_shot", False):
@@ -8961,7 +8167,6 @@ class DollyApp:
             self._saving_shot = False
 
     def freeze_replay_moment_to_stage(self, destination=None):
-        """Snapshot the current replay beat into an editable Stage ``.dolly.json``."""
         if getattr(self, "_saving_shot", False):
             return False
         self._saving_shot = True
@@ -9003,7 +8208,6 @@ class DollyApp:
         destination=None,
         include_scene_entities=None,
     ):
-        """Capture an animated replay span into an editable Stage ``.dolly.json``."""
         if getattr(self, "_saving_shot", False):
             return False
         from . import replay_lift
@@ -9011,7 +8215,6 @@ class DollyApp:
         chosen_filter = filter_mode
         chosen_include_scene = True if include_scene_entities is None else bool(include_scene_entities)
         if chosen_filter is None:
-            # Show a compact Kara-styled dialog confirming span and hero filter.
             bridge = self.controller._native_bridge() if hasattr(self.controller, "_native_bridge") else None
             status = bridge.status() if bridge is not None else {}
             cur_tick = int((status or {}).get("tick", 0) or 0)
@@ -9281,24 +8484,7 @@ class DollyApp:
             else:
                 target_dir = Path(destination_dir)
             result = shot_bundle.unpack_shot(src, target_dir, import_poses=True)
-            from .editor_dispatch import anim_audio_stop
-            anim_audio_stop(self)
-            self._anim_audio_wave_cache = None
-            self.project = result.project
-            self.shot_history.reset(self.project)
-            self._native_camera_page = 0
-            self._scene_selected = -1
-            self._anim_playhead = 0.0
-            self._anim_playhead_epoch = (int(getattr(self, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
-            self._anim_idle = {}
-            self._anim_clipboard = None
-            self._anim_clip_staged = None
-            self._fx_solo = ""
-            self.file_path = result.shot_path
-            self.dirty = False
-            self._session_origin = None
-            self._refresh_project()
-            self._set_time(0)
+            DollyApp._adopt_loaded_project(self, result.project, result.shot_path)
             session = getattr(self, "collab_session", None)
             if session is not None and session.connected:
                 session.sync_local_project(self.project)
@@ -9324,7 +8510,6 @@ class DollyApp:
         self._guard("Import shot pack", operation)
 
     def _link_opened_shot_to_demo(self, path, project):
-        """An opened shot anchored inside the open replay joins its recent shots."""
         status_fn = getattr(getattr(self, "controller", None), "demo_workspace_status", None)
         try:
             status = status_fn() if callable(status_fn) else {}
@@ -9338,7 +8523,6 @@ class DollyApp:
             DollyApp._link_saved_shot_to_demo(self, path)
 
     def _link_saved_shot_to_demo(self, path):
-        """Remember a saved shot in the open replay's workspace sidecar (best effort)."""
         record = getattr(self.controller, "record_demo_linked_shot", None)
         if record is None:
             return
@@ -9367,7 +8551,6 @@ class DollyApp:
             defaultextension=".zip", initialfile="dolly-diagnostics.zip",
             filetypes=(("Diagnostic archive", "*.zip"),))
         if path:
-            # The saved game location finds crash dumps when nothing was launched since Dolly opened.
             game_path = self.game_path.get().strip()
             self._submit("Exporting diagnostics",
                          lambda: self.controller.export_diagnostics(path, game_path=game_path),
@@ -9417,7 +8600,6 @@ class DollyApp:
         sound_browser_ui.open_sound_browser_window(self)
 
     def _toggle_hero_take(self):
-        """Start or stop-and-bake a Stage live Play-Hero take (L2-13)."""
         from . import editor_dispatch
 
         def operation():
@@ -9433,7 +8615,6 @@ class DollyApp:
         self._guard("Live Hero Take", operation)
 
     def _settle_hero_ragdoll(self):
-        """Run deterministic ragdoll pose settle on the selected Stage hero (L2-14)."""
         from . import editor_dispatch, ragdoll_settle
 
         def operation():
@@ -9452,7 +8633,6 @@ class DollyApp:
         self._guard("Ragdoll Pose Settle", operation)
 
     def import_mocap_to_stage(self, path=None):
-        """Retarget an external .bvh or .glb/.gltf clip onto the selected Stage hero (L2-08)."""
         from . import mocap_retarget
 
         def operation():
@@ -9484,7 +8664,6 @@ class DollyApp:
         self._guard("Import Mocap", operation)
 
     def open_moment_finder(self, *, query=""):
-        """Search indexed cross-demo moments via SQLite ReplayCatalog (L1-01)."""
         from . import replay_catalog
 
         def operation():
@@ -9505,7 +8684,6 @@ class DollyApp:
         return self._guard("Moment Finder", operation)
 
     def open_render_history(self, *, recall_index=None):
-        """Inspect bounded 20-entry Render Take History and optionally 1-click recall settings (L1-06)."""
         from . import render_history
 
         def operation():
@@ -9529,10 +8707,8 @@ class DollyApp:
 
         return self._guard("Render Take History", operation)
 
-    # -- Stage Collab ------------------------------------------------------------
 
     def _init_collab(self):
-        """The Stage Collab seat; idle (no thread, no socket) until a room is hosted or joined."""
         from .collab_session import CollabSession
         from .settings import CollabPrefs, load_collab_prefs
         try:
@@ -9588,7 +8764,6 @@ class DollyApp:
         return True
 
     def _collab_camera_pose(self):
-        """The live native camera as [x, y, z, pitch, yaw, roll, fov], or None."""
         if self._collab_bridge is None:
             return None
         from .editor_dispatch import _live_camera_pose
@@ -9608,11 +8783,6 @@ class DollyApp:
         return [*pose[0], *pose[1], fov]
 
     def _collab_move_camera(self, pose, force=False):
-        """Jump / follow / summon: teleport the paused camera; the shot and Undo stay as they are.
-
-        Following streams poses at the session's ``FOLLOW_INTERVAL_S``; the
-        teleport runs at most that often. ``force`` (Jump, Summon, the last
-        Follow step) always goes through."""
         if self.busy or self.playing or getattr(self, "preview_attach", False):
             return
         now = time.monotonic()
@@ -9628,7 +8798,6 @@ class DollyApp:
                      lambda: self.controller.focus_paused_camera(project, shot_time, target))
 
     def _collab_model_available(self, model):
-        """Whether a remote placed model is in this install's catalog (True when unknown)."""
         catalog = getattr(self, "_vpk_catalog", None)
         if catalog is None:
             return True
@@ -9642,7 +8811,6 @@ class DollyApp:
         return low in models[1] or low.startswith(("models/heroes", "models/npc"))
 
     def _collab_project_changed(self, project, domains):
-        """A collaborator changed the Stage: refresh the desktop and republish to the game."""
         self._title()
         if "scene" in domains or "anim" in domains:
             self._native_object_cache = None
@@ -9650,12 +8818,9 @@ class DollyApp:
             if callable(refresh):
                 refresh()
         if "cameras" in domains:
-            # A collaborator's camera edit re-indexes the keys: rebuild the
-            # camera tree and the native editor's camera list.
             self._native_editor_config_cache = None
             self._native_camera_selected = None
             try:
-                # No re-selection: selecting a key would also move this user's playhead.
                 self._refresh_keys()
             except Exception:
                 LOG.debug("Stage Collab camera refresh deferred", exc_info=True)
@@ -9711,13 +8876,9 @@ class DollyApp:
             return
         if _settle_recording(self, "closing", lambda: self._on_close(discard_confirmed)):
             return
-        # Whether the unsaved-changes question was already answered for this close.
         self._discard_asked = bool(discard_confirmed)
         # Whether controller.close has run for this close (CloseFlow.tla).
         self._close_submitted = False
-        # Record the user's intent to close now, so a failure in any teardown
-        # step (for example the game already exited) still closes the window
-        # instead of stacking an error dialog behind an unclosable app.
         self._closing = True
         if self.playing:
             self._submit(CLOSE_STEPS[0], self.controller.stop, lambda _result: self._finish_close())
@@ -9727,7 +8888,6 @@ class DollyApp:
     def _finish_close(self):
         self.playing = False
         if not getattr(self, "_discard_asked", False) and not self._allow_discard():
-            # The user chose to keep editing; cancel the pending close intent.
             self._closing = False
             return
         self._discard_asked = True
@@ -9735,26 +8895,18 @@ class DollyApp:
         if self._submit(CLOSE_STEPS[1], self.controller.close, lambda _result: self._destroy()):
             self._close_submitted = True
         else:
-            # Work started while the save question was open; close once it ends.
             self.root.after(100, self._retry_close)
 
     def _retry_close(self):
         if (self.closed or not getattr(self, "_closing", False) or not getattr(self, "_discard_asked", False)
                 or getattr(self, "_close_submitted", False)):
-            return  # Closed, kept open, or a newer close took over.
+            return
         if self.busy:
             self.root.after(100, self._retry_close)
         else:
             self._finish_close()
 
     def _close_after_failure(self):
-        """Finish a requested close after a teardown step failed.
-
-        The controller close restores gameinfo and hands off deployment cleanup;
-        it must still run, but even if it reports a problem the window closes.
-        Run it on the worker when possible and fall back to a direct close so the
-        window can never be left open.
-        """
         self.playing = False
         self.busy = False
         if not getattr(self, "_discard_asked", False):
@@ -9765,10 +8917,6 @@ class DollyApp:
                 return
             self._discard_asked = True
         if getattr(self, "_close_submitted", False):
-            # controller.close itself failed. It can fail every time (a pending
-            # gameinfo conflict raises on each restore); retrying would loop
-            # forever. Its cleanup handoff already ran in its finally block,
-            # and the next Dolly start recovers anything left.
             LOG.warning("Closing Dolly after the replay connection close failed.")
             self._destroy()
             return
@@ -9777,8 +8925,6 @@ class DollyApp:
                         lambda _result: self._destroy()):
             return
         if self.busy:
-            # Work started while the save question was open; never close the
-            # replay connection beside it. Close once it ends.
             self._close_submitted = False
             self.root.after(100, self._retry_close)
             return
@@ -9837,7 +8983,6 @@ class DollyApp:
             if worker.is_alive():
                 worker.join(timeout=2.0)
         self.operations.shutdown()
-        # A page switch may still have its window fit waiting for idle.
         for name in ("_fit_job", "_refit_job"):
             job = getattr(self, name, None)
             if job is not None:
@@ -9850,20 +8995,11 @@ class DollyApp:
 
 
 def _clock(seconds):
-    """m:ss for a span of the shot."""
     whole = max(int(round(seconds)), 0)
     return f"{whole // 60}:{whole % 60:02d}"
 
 
 def _run_file_dialog(app, opener, *args, **kwargs):
-    """Run a native Tk file dialog safely over Dolly's frameless WindowChrome.
-
-    Releases any active Tk menu grab first so Win32's modal dialog never
-    interleaves with a Tk grab, lets a minimized frameless window finish
-    restoring before the modal disables it, and on exit guarantees the owner
-    HWND is re-enabled, restyled, repainted (including WS_EX_LAYERED child
-    sheets), and brought back to the foreground.
-    """
     from .ui.stage_page import refresh_retained_surfaces
     root = getattr(app, "root", None)
     hwnd = None
@@ -9957,8 +9093,6 @@ def _run_file_dialog(app, opener, *args, **kwargs):
 
 
 def main(*, initial_shot=None):
-    # Before the first window: Windows then draws Dolly at the display's real
-    # DPI (sharp) and Tk reports it, so every design size scales by ui_scale.
     LOG.info("DPI aware: %s", enable_dpi_awareness())
     root = tk.Tk()
     app = None

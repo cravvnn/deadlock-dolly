@@ -16,7 +16,6 @@ from .scale import display_scale, px
 
 
 def _qr_photo(widget: tk.Misc, matrix: list[list[bool]], *, target_px: int) -> tk.PhotoImage:
-    """Render a boolean QR matrix into a crisp black-on-white Tk PhotoImage."""
     size = len(matrix)
     quiet = 3
     total_modules = size + quiet * 2
@@ -51,10 +50,6 @@ def _format_size(num_bytes: int) -> str:
 
 
 def open_seasonal_map_dialog(parent: tk.Misc, *, game_path: str | None = None, on_changed=None) -> bool:
-    """Open the Kara-styled modal to download or manage pre-winter maps.
-
-    Returns ``True`` if the full pre-winter map cache is ready when closed.
-    """
     tokens = ui_theme.TOKENS
     dialog = tk.Toplevel(parent)
     style_title_bar(dialog)
@@ -111,7 +106,6 @@ def open_seasonal_map_dialog(parent: tk.Misc, *, game_path: str | None = None, o
         row=3, column=0, sticky="w", pady=dp((10, 0)),
     )
 
-    # QR area (shown only while awaiting Steam Mobile App scan).
     qr_frame = ttk.Frame(card, style="Card.TFrame")
     qr_image_label = tk.Label(qr_frame, bg="#ffffff", bd=dp(6), relief="flat")
     qr_image_label.pack()
@@ -122,7 +116,6 @@ def open_seasonal_map_dialog(parent: tk.Misc, *, game_path: str | None = None, o
     )
     qr_hint.pack(pady=dp((8, 0)))
 
-    # Progress area (shown while fetching helper or downloading maps).
     progress_frame = ttk.Frame(card, style="Card.TFrame")
     progress_frame.columnconfigure(0, weight=1)
     status_var = tk.StringVar(dialog)
@@ -132,7 +125,6 @@ def open_seasonal_map_dialog(parent: tk.Misc, *, game_path: str | None = None, o
     progress_bar = ttk.Progressbar(progress_frame, mode="indeterminate", maximum=100)
     progress_bar.grid(row=1, column=0, sticky="ew", pady=dp((8, 0)))
 
-    # Error banner (hidden unless a download fails).
     error_var = tk.StringVar(dialog)
     error_label = tk.Label(
         card, textvariable=error_var, bg=tokens["panel"], fg=tokens["warn"],

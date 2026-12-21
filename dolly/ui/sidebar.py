@@ -30,53 +30,42 @@ from .. import ui_theme
 from . import art, brand_mark, fonts, image_resample, tween
 from .scale import bucket, hairline, px
 
-# Design px (Figma [design reference], Sidebar [design reference]).
 WIDTH = 190
-HEIGHT = 361        # brand block plus six rows: the column's requested height
-FILL_RAMP = 444     # the gradient reaches the window colour here
-EDGE_RAMP = 591     # the right edge line has faded out here
-ART_TOP = 260       # the statue art's box starts here (its visible part starts at 355)
-ART_HEIGHT = 550    # her own height: the box in the default frame, 260 to 810 (manifest "rect")
+HEIGHT = 361
+FILL_RAMP = 444
+EDGE_RAMP = 591
+ART_TOP = 260
+ART_HEIGHT = 550
 BRAND_X = 17
-MARK_GAP = 8        # between Dolly's mark and the wordmark (UPDATE 21)
+MARK_GAP = 8
 NAV_TOP = 121
 NAV_HEIGHT = 40
 BAR_WIDTH = 3
 ICON_X, ICON_Y = 16, 12
 LABEL_X, LABEL_Y = 42, 20
-SELECTED_START = .19  # the selected fade starts this far into its gradient
-IDLE_ALPHA, HOVER_ALPHA = .20, .60   # the row fade's left end at rest and hovered
+SELECTED_START = .19
+IDLE_ALPHA, HOVER_ALPHA = .20, .60
 
 NATIVE_DRIVER = "DRIVER · NATIVE"
-VERSION_SEPARATOR = "  ·  "   # between the version and the driver in use (Figma [design reference])
+VERSION_SEPARATOR = "  ·  "
 
-# Segoe Fluent Icons / MDL2 glyphs, drawn only when the icon sheet is unavailable.
 GLYPHS = {"home": "", "replay": "", "camera": "", "look": "", "export": "",
           "tools": "", "controls": "", "settings": "", "scene": ""}
 
 
-LAST_STEP = tween.STEPS - 1   # hover ramp step of a hovered row (0: at rest)
+LAST_STEP = tween.STEPS - 1
 
 
 def _mix(first: str, second: str, amount: float) -> str:
-    """``first`` moved ``amount`` of the way towards ``second``."""
     a, b = ui_theme.rgb(first), ui_theme.rgb(second)
     return "#%02x%02x%02x" % tuple(round(a[i] + (b[i] - a[i]) * amount) for i in range(3))
 
 
 def _fade(step):
-    """The row fade of a hover ramp step: the two ends are the rest and hover fades."""
     return "idle" if step <= 0 else "hover" if step >= LAST_STEP else step
 
 
 def _ratio(width: int, height: int, source_width: int, source_height: int) -> tuple[int, int]:
-    """Whole numbers ``(zoom, subsample)``, subsample up to 8, for a Tk photo ``copy`` that turns the
-    source into a picture at least ``width`` x ``height``, as little bigger as they get.
-
-    Tk keeps every subsample-th pixel (the first one too) and repeats each ``zoom`` times; one pair
-    for both axes keeps the proportions. Counting the pixels Tk really writes (not the bare ratio)
-    lets 125 % use 5/8: 1100 rows give 690, her 688.
-    """
     best = None
     for subsample in range(1, 9):
         kept_width, kept_height = -(-source_width // subsample), -(-source_height // subsample)
@@ -87,7 +76,6 @@ def _ratio(width: int, height: int, source_width: int, source_height: int) -> tu
 
 
 def _png_rgba(path) -> tuple[int, int, bytes] | None:
-    """An 8-bit RGBA PNG whose rows all use filter 0 (the build tool's icon sheets), else None."""
     try:
         data = Path(path).read_bytes()
         position, header, compressed = 8, None, []
@@ -109,7 +97,6 @@ def _png_rgba(path) -> tuple[int, int, bytes] | None:
 
 
 def _blend_rgba(first: bytes, second: bytes, amount: float) -> bytes:
-    """``amount`` of the way from ``first`` to ``second`` (RGBA rows), as if one faded into the other."""
     out = bytearray(len(first))
     keep = 1.0 - amount
     for i in range(0, len(first), 4):
@@ -123,7 +110,6 @@ def _blend_rgba(first: bytes, second: bytes, amount: float) -> bytes:
 
 
 class NavItem:
-    """One page row; keeps the small button API the shell relied on."""
 
     def __init__(self, sidebar, key, title, icon, command, top):
         self.key = key
@@ -133,12 +119,12 @@ class NavItem:
         self._sidebar = sidebar
         self._command = command
         self._state = "normal"
-        self.images = None      # (idle, bright) icon cells, or None for a glyph
-        self.cells = {}         # hover ramp step -> icon cell between those two (pre-warmed)
+        self.images = None
+        self.cells = {}
         self.strip = self.glyph = self.label = None
-        self.look = None        # (fade image, colour, icon image or colour) as last sent to the canvas
-        self.level = 0.0        # where the hover ramp is: 0 at rest, 1 hovered
-        self.motion = ("sidebar row", str(sidebar), key)   # its Animator key
+        self.look = None
+        self.level = 0.0
+        self.motion = ("sidebar row", str(sidebar), key)
 
     def enabled(self):
         return self._state != "disabled"
@@ -168,11 +154,6 @@ class NavItem:
 
 
 class Sidebar(tk.Canvas):
-    """Wordmark, tagline, version and driver, then one row per page.
-
-    Rows answer the pointer (hover, click) and the keyboard: Tab reaches the
-    selected row, Up/Down/Home/End move the ring, Return or Space opens it.
-    """
 
     def __init__(self, master, *, scale, version, driver_var, assets=None):
         tokens = ui_theme.TOKENS
@@ -189,21 +170,18 @@ class Sidebar(tk.Canvas):
         self._selected = self._hover = self._focus = None
         self._fill_height = None
         self._fill_image = None
-        self._columns = {}      # (top, bottom, ramp) -> that gradient's ramp as a 1 px column (_gradient)
-        self._rows = {}         # (row top, fade) -> that row's fade composited over the fill
-        self._ramp_strips = {}  # hover ramp step -> the fade between the idle and hover strips
-        self._warming = set()   # (row key, step) queued for pre-warming
-        self._icon_rows = None  # the icon sheet's RGBA rows (decoded once, for the icon steps), or False
-        self._glide = None      # the selected fade while it slides (made on the first slide)
-        self._glide_y = None    # its top while it slides, else None
-        self._slide = ("sidebar slide", str(self))   # the slide's Animator key
+        self._columns = {}
+        self._rows = {}
+        self._ramp_strips = {}
+        self._warming = set()
+        self._icon_rows = None
+        self._glide = None
+        self._glide_y = None
+        self._slide = ("sidebar slide", str(self))
         self._fill = self.create_image(0, 0, anchor="nw")
-        # The statue is faint (alpha 6/255 at most), so it stays still; a boil would not show.
-        # It is composited into the fill, never shown as an image of its own.
         self._art_image = self._sheet("sidebar_art")
         self._icon_sheet = self._sheet("nav_icons")
         x = px(scale, BRAND_X)
-        # UPDATE 21: Dolly's mark left of the wordmark, when both fit the column (fallback fonts may not).
         wordmark = fonts.font(self, "wordmark")
         self.mark_image = brand_mark.photo(self, scale)
         text_x = x + self.mark_image.width() + px(scale, MARK_GAP)
@@ -217,8 +195,6 @@ class Sidebar(tk.Canvas):
                          font=fonts.font(self, "body"), fill=tokens["text"])
         self.version_item = self.create_text(x, px(scale, 83), anchor="w", text="",
                                              font=fonts.font(self, "small"), fill=tokens["dim"])
-        # The driver in use follows the version on its baseline as an item of its own (Figma
-        # [design reference]), so only "Console driver" takes the warn colour; placed by _place_driver.
         self.driver_item = self.create_text(x, px(scale, 83), anchor="w", text="",
                                             font=fonts.font(self, "small"), fill=tokens["dim"])
         self._unfont = fonts.on_change(self, self._place_driver)
@@ -236,7 +212,6 @@ class Sidebar(tk.Canvas):
                                           width=0, state="hidden")
         self._ring = self.create_rectangle(0, 0, 0, 0, outline=tokens["accent"], width=hairline(scale),
                                            state="hidden")
-        # Keyboard focus sits on a 1 px stand-in, so the canvas never needs focus itself.
         self._proxy = tk.Frame(self, width=1, height=1, background=tokens["sidebar_top"],
                                highlightthickness=0, borderwidth=0, takefocus=1)
         self.create_window(0, 0, window=self._proxy, anchor="nw")
@@ -257,15 +232,13 @@ class Sidebar(tk.Canvas):
         self._driver_changed()
         self._resized()
 
-    # ------------------------------------------------------------------ rows
 
     def add_item(self, key, title, icon, command):
-        """Append a page row; ``icon`` is one of replay, camera, look, export, controls, settings."""
         top = px(self.ui_scale, NAV_TOP) + len(self.items) * self._row
         item = NavItem(self, key, title, icon, command, top)
         item.strip = self.create_image(0, top, anchor="nw")
         if self._glide is not None:
-            self.tag_lower(item.strip, self._glide)   # the sliding highlight passes over every fade
+            self.tag_lower(item.strip, self._glide)
         item.images = self._icon_cells(icon)
         icon_x, icon_y = px(self.ui_scale, ICON_X), top + px(self.ui_scale, ICON_Y)
         if item.images is not None:
@@ -285,18 +258,13 @@ class Sidebar(tk.Canvas):
         return item
 
     def select(self, key):
-        """Mark the shown page; called by the shell after every notebook change.
-
-        The selection, the labels and the icons change at once. The highlight slides from
-        where it is (the old row, or mid-way through an earlier slide) to the new row.
-        """
         key = key if key in self.items else None
         if key == self._selected:
             return
         previous, self._selected = self._selected, key
         if previous is not None and key is not None and tween.smooth(self):
             target = self.items[key]
-            self._row_image(target.top, "selected")   # its face once the highlight arrives
+            self._row_image(target.top, "selected")
             start = self._glide_y if self._glide_y is not None else self.items[previous].top
             self._show_glide(start)
             tween.Animator.of(self).run(self._slide, tween.SLIDE_MS, self._slide_to, start=start, end=target.top,
@@ -311,14 +279,13 @@ class Sidebar(tk.Canvas):
         return self._selected
 
     def _paint(self):
-        """Draw every row as it is now: at rest, hovered, selected or part-way along its ramp."""
         for key, item in self.items.items():
             moving = self._moving(item.motion)
             if not moving:
                 item.level = 1.0 if key == self._hover and item.enabled() else 0.0
             self._draw_row(item, self._look(item, item.level), frame=moving)
         selected = self.items.get(self._selected)
-        if self._glide_y is None:   # (while the highlight slides, the bar moves with it: _slide_to)
+        if self._glide_y is None:
             if selected is not None:
                 self.coords(self._bar, 0, selected.top, px(self.ui_scale, BAR_WIDTH), selected.top + self._row)
                 self.itemconfigure(self._bar, state="normal")
@@ -334,24 +301,18 @@ class Sidebar(tk.Canvas):
             self.itemconfigure(self._ring, state="hidden")
 
     def _look(self, item, level):
-        """(fade, label colour, icon step) of ``item`` with its hover ramp at ``level`` (0..1)."""
         tokens = ui_theme.TOKENS
         selected = item.key == self._selected
         if selected and self._glide_y is None:
             return "selected", tokens["text"], LAST_STEP
         step = int(level * LAST_STEP + .5)
-        if selected:   # the highlight is on its way: label and icon are bright at once
+        if selected:
             return _fade(step), tokens["text"], LAST_STEP
         if not item.enabled():
             return "idle", tokens["dim"], 0
         return _fade(step), tween.mix(tokens["text"], tokens["muted"], level), step
 
     def _draw_row(self, item, look, *, frame=False):
-        """Send what changed of ``look`` to the row's items.
-
-        In an animation frame only faces built already are shown (the nearest step); nothing
-        is built there.
-        """
         fade, colour, icon = look
         strip = self._built_row(item.top, fade) if frame else self._row_image(item.top, fade)
         glyph = colour if item.images is None else self._icon_step(item, icon, build=not frame)
@@ -368,13 +329,11 @@ class Sidebar(tk.Canvas):
         item.look = (strip, colour, glyph)
 
     def _state_changed(self, item):
-        """A row was enabled or disabled: its face changes at once."""
         animator = getattr(self._top, "_dolly_animator", None)
         if animator is not None:
             animator.stop(item.motion)
         self._paint()
 
-    # -------------------------------------------------------------- motion
 
     def _moving(self, key) -> bool:
         animator = getattr(self._top, "_dolly_animator", None)
@@ -390,24 +349,20 @@ class Sidebar(tk.Canvas):
         if item.level == target and not animator.active(item.motion):
             return
         if item.key == self._selected and self._glide_y is None:
-            animator.stop(item.motion)   # the selected face is the same hovered or not
+            animator.stop(item.motion)
             item.level = target
             return
-        self._row_image(item.top, "idle")   # both ends exist before a frame needs them
+        self._row_image(item.top, "idle")
         self._row_image(item.top, "hover")
         animator.run(item.motion, tween.HOVER_IN_MS if target else tween.HOVER_OUT_MS,
                      lambda level, item=item: self._ramped(item, level), start=item.level, end=target)
 
     def _ramped(self, item, level):
-        """One step of a row's hover ramp (the first one inside the pointer's event)."""
         item.level = level
         self._draw_row(item, self._look(item, level), frame=True)
 
     def _show_glide(self, y):
-        """Lift the selected fade off its row, at ``y``, for the slide."""
         if self._glide is None:
-            # Over every row's fade, under the icons and labels; Tk blends its alpha over the
-            # rows it passes, only while it slides.
             self._glide = self.create_image(0, 0, anchor="nw", image=self._strips["selected"], state="hidden")
             self.tag_raise("nav_ink")
             self.tag_raise(self._bar)
@@ -417,21 +372,18 @@ class Sidebar(tk.Canvas):
         self.itemconfigure(self._bar, state="normal")
 
     def _slide_to(self, y):
-        """One step of the slide: the selected fade and its bar at ``y``."""
         self._glide_y = y
         top = int(y + .5)
         self.coords(self._glide, 0, top)
         self.coords(self._bar, 0, top, px(self.ui_scale, BAR_WIDTH), top + self._row)
 
     def _slid(self):
-        """The highlight arrived: the selected row shows its own fade again."""
         self._glide_y = None
         if self._glide is not None:
             self.itemconfigure(self._glide, state="hidden")
         self._paint()
 
     def _warm_rows(self, items):
-        """Queue the faces between rest and hover of ``items``, one per idle slice once mapped."""
         due = [(item.key, step) for item in items for step in range(1, LAST_STEP)
                if (item.key, step) not in self._warming]
         if due:
@@ -447,7 +399,6 @@ class Sidebar(tk.Canvas):
             if item.images is not None:
                 self._icon_step(item, step)
 
-    # ------------------------------------------------------------- artwork
 
     def _sheet(self, group, scale=None):
         if self._assets is None:
@@ -458,7 +409,6 @@ class Sidebar(tk.Canvas):
             return None
 
     def _icon_cells(self, icon):
-        """(idle, bright) cells cut from the icon sheet, or None to draw a glyph instead."""
         if self._icon_sheet is None:
             return None
         order = list(self._assets.manifest.get("nav_icons", {}).get("order", GLYPHS))
@@ -467,17 +417,13 @@ class Sidebar(tk.Canvas):
         cell = self._icon_sheet.width() // len(order)
         x0 = order.index(icon) * cell
         cells = []
-        for row in range(2):  # row 0 is drawn in muted, row 1 in text
+        for row in range(2):
             image = tk.PhotoImage(master=self, width=cell, height=cell)
             self.tk.call(image, "copy", self._icon_sheet, "-from", x0, row * cell, x0 + cell, (row + 1) * cell)
             cells.append(image)
         return tuple(cells)
 
     def _icon_step(self, item, step, *, build=True):
-        """The icon of a hover ramp step: a sheet cell at the ends, a blend of both between them.
-
-        Without ``build`` (in an animation frame) the nearest step built so far.
-        """
         if step > 0 and step < LAST_STEP and step not in item.cells and build:
             self._build_cell(item, step)
         built = {0: item.images[0], LAST_STEP: item.images[1], **item.cells}
@@ -497,12 +443,11 @@ class Sidebar(tk.Canvas):
         item.cells[step] = art.photo_rgba(self._top, cell, cell, _blend_rgba(cut(0), cut(cell), step / LAST_STEP))
 
     def _icon_sheet_rows(self):
-        """The shown icon sheet's RGBA rows (read once, for the icon faces between its two rows), or False."""
         if self._icon_rows is None:
             self._icon_rows = False
             try:
                 name = self._assets.manifest["nav_icons"]["files"][bucket(self.ui_scale)]
-                if self._assets.photo(self._top, name) is self._icon_sheet:   # the very file on screen
+                if self._assets.photo(self._top, name) is self._icon_sheet:
                     sheet = _png_rgba(self._assets.path(name))
                     if sheet is not None and sheet[:2] == (self._icon_sheet.width(), self._icon_sheet.height()):
                         self._icon_rows = sheet
@@ -511,13 +456,6 @@ class Sidebar(tk.Canvas):
         return self._icon_rows
 
     def _lay_art(self, fill, height):
-        """Fill the statue box proportionally, with smooth scaling and centered side crops.
-
-        Short windows keep her design height and crop the bottom; taller windows
-        enlarge her to fill the box.  Prefer the verified high-resolution source
-        and Windows' bicubic resampler; keep the existing Tk fallback when either
-        is unavailable.
-        """
         top = px(self.ui_scale, ART_TOP)
         box, own = height - top, px(self.ui_scale, ART_HEIGHT)
         if box <= 0:
@@ -545,12 +483,6 @@ class Sidebar(tk.Canvas):
                      "-to", 0, top, self._width, height, "-zoom", zoom, zoom, "-subsample", subsample, subsample)
 
     def _gradient(self, image, x, width, top, bottom, ramp):
-        """Columns ``x`` to ``x + width`` of ``image`` as :func:`.art.column_gradient` paints them:
-        ``top`` blending to ``bottom`` at row ``ramp``, then solid.
-
-        A row's colour depends on its y alone, so the blend is one 1 px column made once and
-        tiled by Tk: a new height costs two calls at C speed instead of a colour string per row.
-        """
         key = (top, bottom, ramp)
         column = self._columns.get(key)
         if column is None:
@@ -569,9 +501,6 @@ class Sidebar(tk.Canvas):
             s = self.ui_scale
             fill = tk.PhotoImage(master=self._top, width=self._width, height=height)
             self._gradient(fill, 0, self._width, tokens["sidebar_top"], tokens["bg"], px(s, FILL_RAMP))
-            # Tk's "copy" composites alpha over what is there (its default rule), so the faint
-            # art lands in the opaque gradient. The edge line goes on top, as Figma draws a
-            # frame's stroke over its children.
             if self._art_image is not None:
                 self._lay_art(fill, height)
             self._gradient(fill, self._width - hairline(s), hairline(s), tokens["sidebar_edge_top"],
@@ -582,7 +511,6 @@ class Sidebar(tk.Canvas):
         return fill
 
     def prepare_height(self, height: int) -> None:
-        """Pre-render/select the sidebar fill for ``height`` once before a smooth height glide."""
         height = max(1, int(height))
         if height == self._fill_height:
             return
@@ -599,23 +527,18 @@ class Sidebar(tk.Canvas):
             self._row_image(self.items[self._selected].top, "selected")
 
     def _resized(self, _event=None):
-        """Rebuild the fill for a new height; the art fills its box as in the default frame."""
         height = max(1, self.winfo_height() if self.winfo_height() > 1 else self.winfo_reqheight())
         if height == self._fill_height:
             return
         self.prepare_height(height)
-        self._warm_rows(self.items.values())   # the ramp faces over the new fill
+        self._warm_rows(self.items.values())
 
     def _row_image(self, top, fade):
-        """The row at ``top`` with its ``fade`` strip composited over the fill: opaque.
-
-        ``fade`` is "idle", "hover", "selected" or a hover ramp step between idle and hover.
-        """
         image = self._rows.get((top, fade))
         if image is None:
             strip = self._strips[fade] if isinstance(fade, str) else self._ramp_strip(fade)
             image = tk.PhotoImage(master=self._top, width=self._width, height=self._row)
-            bottom = min(top + self._row, self._fill_image.height())   # a short window cuts the last rows
+            bottom = min(top + self._row, self._fill_image.height())
             if bottom > top:
                 image.tk.call(image.name, "copy", self._fill_image.name, "-from", 0, top, self._width, bottom)
             image.tk.call(image.name, "copy", strip.name)
@@ -623,7 +546,6 @@ class Sidebar(tk.Canvas):
         return image
 
     def _built_row(self, top, fade):
-        """:meth:`_row_image` without building: a step not warmed yet shows the nearest one that is."""
         image = self._rows.get((top, fade))
         if image is not None or fade == "selected":
             return image if image is not None else self._row_image(top, fade)
@@ -635,7 +557,6 @@ class Sidebar(tk.Canvas):
         return self._row_image(top, fade)
 
     def _ramp_strip(self, step):
-        """The fade of a hover ramp step: its left end between the idle and the hover alpha."""
         strip = self._ramp_strips.get(step)
         if strip is None:
             tokens = ui_theme.TOKENS
@@ -645,8 +566,6 @@ class Sidebar(tk.Canvas):
         return strip
 
     def _driver_changed(self, *_args):
-        """The version line (Figma [design reference]): "<version>  ·  " in dim, then the driver in use,
-        "Native driver" in dim or "Console driver" in the warn colour."""
         try:
             native = self._driver_var.get() == NATIVE_DRIVER
             tokens = ui_theme.TOKENS
@@ -659,16 +578,14 @@ class Sidebar(tk.Canvas):
 
     def _set_text(self, item, text, fill):
         if (self.itemcget(item, "text"), self.itemcget(item, "fill")) != (text, fill):
-            self.itemconfigure(item, text=text, fill=fill)   # Tk repaints even a same value
+            self.itemconfigure(item, text=text, fill=fill)
 
     def _place_driver(self):
-        """The driver starts where the version ends, on its baseline (again after a font change)."""
         x, y = self.coords(self.version_item)
         x += fonts.font(self, "small").measure(self.itemcget(self.version_item, "text"))
         if self.coords(self.driver_item) != [x, y]:
             self.coords(self.driver_item, x, y)
 
-    # ---------------------------------------------------------------- input
 
     def _item_at(self, y):
         for item in self.items.values():
@@ -677,7 +594,6 @@ class Sidebar(tk.Canvas):
         return None
 
     def _set_cursor(self, cursor):
-        # A canvas configure redraws the whole column: only when the cursor really changes.
         if str(self.cget("cursor")) != cursor:
             self.configure(cursor=cursor)
 
@@ -731,7 +647,7 @@ class Sidebar(tk.Canvas):
         if event.widget is not self:
             return
         animator = getattr(self._top, "_dolly_animator", None)
-        if animator is not None:   # no last frame on a canvas that is going away
+        if animator is not None:
             for item in self.items.values():
                 animator.stop(item.motion)
             animator.stop(self._slide)

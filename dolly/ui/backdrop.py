@@ -37,21 +37,14 @@ from . import art, boil
 
 LOG = logging.getLogger(__name__)
 
-DESIGN_W, DESIGN_H = 1010, 810          # Screen / Replay, design px
-GRADIENT_ROWS = 452                     # the screen gradient reaches ``bg`` here (design px)
+DESIGN_W, DESIGN_H = 1010, 810
+GRADIENT_ROWS = 452
 POSE_SEED = 1717
-# The Figma shard (Vector 7) in screen design px: pose 0, and the only pose when the generated
-# art is missing.
 DESIGN_POSE = {"shard": ((381.0, 884.0), (700.0, 772.0), (700.0, 690.5), (1023.5, 741.5), (1175.0, 101.0),
                          (1356.0, 1008.5))}
 
 
-# --------------------------------------------------------------------------
-# Geometry.
-
-
 def clip_polygon(points, a, b, c):
-    """The part of ``points`` where ``a*x + b*y + c >= 0`` (one Sutherland-Hodgman pass)."""
     out = []
     count = len(points)
     for i in range(count):
@@ -66,7 +59,6 @@ def clip_polygon(points, a, b, c):
 
 
 def clip_to_box(points, box):
-    """``points`` clipped to the rectangle ``(x0, y0, x1, y1)``; [] when nothing is left."""
     x0, y0, x1, y1 = box
     for a, b, c in ((1, 0, -x0), (-1, 0, x1), (0, 1, -y0), (0, -1, y1)):
         points = clip_polygon(points, a, b, c)
@@ -82,60 +74,43 @@ def bounds(points):
 
 
 def cover_scale(width, height) -> float:
-    """Design px to stage px: the design frame covers the stage, anchored at its top-left."""
     return max(width / DESIGN_W, height / DESIGN_H)
 
 
 def working_zoom(cover, source_scale=1.0) -> int:
-    """Stage px per working px. The picture is stretched in Python at no more than the art's own
-    resolution (``source_scale`` art px per design px), and Tk enlarges it the rest of the way."""
     return max(1, math.ceil(cover / source_scale - 1e-6))
 
 
 def source_map(count, zoom, cover, source_scale, source_size) -> list[int]:
-    """Source pixel for each of ``count`` working pixels (nearest neighbour)."""
     last = source_size - 1
     step = zoom / cover * source_scale
     return [min(last, max(0, int((i + .5) * step))) for i in range(count)]
 
 
-# --------------------------------------------------------------------------
-
-
 class _Surface:
-    """One canvas the background is painted on. ``areas()`` lists where it can be seen, as
-    (x0, y0, x1, y1) in the canvas's viewport pixels; None means everywhere.
-
-    Every item's last look is remembered, so nothing is sent to Tk twice: Tk repaints an
-    item's whole area for any ``coords`` or ``itemconfigure``, even one that changes nothing.
-    """
 
     __slots__ = ("canvas", "areas", "base", "base_looks", "pic", "pic_look", "items", "looks", "offset", "views",
                  "dirty")
 
     def __init__(self, canvas, areas):
         self.canvas, self.areas = canvas, areas
-        self.base: list[int] = []      # one rectangle per gradient band
+        self.base: list[int] = []
         self.base_looks: list = []
         self.pic = None
         self.pic_look = None
-        # Polygons are reused from tick to tick (moving one is much cheaper than making one);
-        # ``looks`` holds each one's coordinates, or None while it is hidden.
         self.items: list[int] = []
         self.looks: list = []
         self.offset = None
-        self.views: list = []          # open areas in stage px, as of the last draw
+        self.views: list = []
         self.dirty = True
 
     def forget_looks(self) -> None:
-        """Send everything again on the next draw (after items were changed behind our back)."""
         self.base_looks = [None] * len(self.base)
         self.pic_look = None
         self.looks = [None] * len(self.items)
 
 
 class Backdrop:
-    """Paints and animates the background on the attached canvases of one window."""
 
     @classmethod
     def of(cls, widget) -> "Backdrop | None":
@@ -155,8 +130,6 @@ class Backdrop:
                                          ui_theme.TOKENS["backdrop_shard"])
         levels = manifest.get("levels") or {}
         files = list(levels.get("files") or ()) if assets is not None else []
-        # The picture is the stack of every level file (bands, top to bottom) or, from an
-        # older set, the first level of the cycle.
         cycle = levels.get("cycle") or (0,)
         self._bands = list(range(len(files))) if levels.get("stacked") else ([cycle[0]] if files else [])
         self._source_scale = float(levels.get("scale") or 1.0)
@@ -166,16 +139,15 @@ class Backdrop:
         self._frozen = False
         self._destroyed = False
         self._stage = None
-        self._size = None                 # stage size the picture was built for
+        self._size = None
         self._cover = 1.0
         self.surfaces: list[_Surface] = []
-        self.base_runs: list[tuple[int, int, str]] = []   # (top, bottom, colour) bands of the gradient
-        self.display = None               # the picture on show, shared by every surface
-        self.renders = 0                  # how often the picture was built (once per stage size)
+        self.base_runs: list[tuple[int, int, str]] = []
+        self.display = None
+        self.renders = 0
         self._catch_up_job = None
         self._unlisten = None
 
-    # -- set-up --------------------------------------------------------------------------
 
     @staticmethod
     def _read_poses(manifest):
@@ -192,8 +164,6 @@ class Backdrop:
         return poses or [DESIGN_POSE]
 
     def install(self) -> None:
-        """Make this the window's backdrop and join its boil clock (first, so the background
-        changes in the same moment as everything drawn over it)."""
         self.root._dolly_backdrop = self
         clock = boil.BoilClock.of(self.root)
         clock.register(self)
@@ -201,13 +171,11 @@ class Backdrop:
         self.root.bind("<Destroy>", self._root_destroyed, add="+")
 
     def set_frame(self, stage: tk.Canvas) -> None:
-        """The background covers ``stage`` (the stage canvas right of the sidebar)."""
         self._stage = stage
         stage.bind("<Configure>", self._stage_configured, add="+")
         self._schedule_catch_up()
 
     def attach(self, canvas: tk.Canvas, areas=None) -> None:
-        """Paint the background on ``canvas`` wherever ``areas()`` says it shows."""
         for surface in self.surfaces:
             if surface.canvas is canvas:
                 surface.areas, surface.dirty = areas, True
@@ -231,13 +199,11 @@ class Backdrop:
                     pass
 
     def invalidate(self, canvas=None) -> None:
-        """Where the background shows on ``canvas`` (or on every canvas) has changed."""
         for surface in self.surfaces:
             if canvas is None or surface.canvas is canvas:
                 surface.dirty = True
         self._schedule_catch_up()
 
-    # -- the boil clock's interface ------------------------------------------------------
 
     @property
     def pose(self) -> int:
@@ -252,7 +218,6 @@ class Backdrop:
         return self._frozen
 
     def picture_at(self, x, y):
-        """The picture's (r, g, b) at stage pixel (x, y), or None without a picture."""
         return self.display.get(int(x), int(y)) if self.display is not None else None
 
     def winfo_exists(self) -> bool:
@@ -264,7 +229,6 @@ class Backdrop:
             return False
 
     def advance(self) -> None:
-        """One boil tick: another shard pose (never the same twice). The picture holds still."""
         if self._frozen or self._destroyed or not self._motion or len(self._poses) < 2:
             return
         self._pose = self._rng.choice([i for i in range(len(self._poses)) if i != self._pose])
@@ -279,15 +243,12 @@ class Backdrop:
             else:
                 surface.dirty = True
 
-    # -- holding still while the window is resized ---------------------------------------
 
     def _settle(self, frozen: bool) -> None:
         if self._destroyed:
             return
         if frozen:
             self._frozen = True
-            # Shapes and picture drawn for the old size would only slow every step of the
-            # resize down; the gradient takes their place.
             for surface in self.surfaces:
                 try:
                     surface.canvas.itemconfigure("bd_vec", state="hidden")
@@ -347,10 +308,8 @@ class Backdrop:
             self._unlisten()
             self._unlisten = None
 
-    # -- art for a stage size -------------------------------------------------------------
 
     def _build_base(self, size) -> None:
-        """The gradient's 8-bit bands: ``stage_top`` at the top to ``bg`` at the ramp's end."""
         width, height = size
         ramp = max(1, int(GRADIENT_ROWS * cover_scale(width, height) + .5))
         top, bottom = ui_theme.rgb(ui_theme.TOKENS["stage_top"]), ui_theme.rgb(ui_theme.TOKENS["bg"])
@@ -390,7 +349,6 @@ class Backdrop:
             surface.dirty = True
 
     def _source(self):
-        """The design-size picture as (width, height, packed RGB rows)."""
         width, height, rows = None, 0, []
         for index in self._bands:
             band_w, band_h, rgb = self.assets.level_rgb(index)
@@ -401,14 +359,13 @@ class Backdrop:
         return width, height, b"".join(rows)
 
     def _render_picture(self, size) -> tk.PhotoImage:
-        """The opaque picture covering a ``size`` stage (made once per size, never redrawn)."""
         width, height = size
         source_w, source_h, rgb = self._source()
         zoom = working_zoom(self._cover, self._source_scale)
         tw, th = math.ceil(width / zoom), math.ceil(height / zoom)
         map_x = source_map(tw, zoom, self._cover, self._source_scale, source_w)
         map_y = source_map(th, zoom, self._cover, self._source_scale, source_h)
-        if map_x == list(range(source_w)):    # one design px per stage px: whole rows, as they are
+        if map_x == list(range(source_w)):
             stride = 3 * source_w
             body = b"".join(rgb[row * stride:(row + 1) * stride] for row in map_y)
         else:
@@ -417,16 +374,12 @@ class Backdrop:
         self.renders += 1
         if zoom == 1:
             return working
-        # Tk's default compositing rule: the picture is opaque, and "-compositingrule set" costs
-        # about twice as much.
         display = tk.PhotoImage(master=self.root, width=width, height=height)
         display.tk.call(display.name, "copy", working.name, "-zoom", zoom, zoom)
         return display
 
-    # -- drawing -------------------------------------------------------------------------
 
     def _offset(self, canvas):
-        """(vx, vy, sx, sy): the canvas viewport's position in the stage, and its scroll."""
         frame = self._stage if self._stage is not None else self.root
         return (canvas.winfo_rootx() - frame.winfo_rootx(), canvas.winfo_rooty() - frame.winfo_rooty(),
                 canvas.canvasx(0), canvas.canvasy(0))
@@ -454,7 +407,6 @@ class Backdrop:
                 self._draw_vectors(surface)
 
     def _views(self, surface) -> list:
-        """Where ``surface`` shows the background, in stage px."""
         c = surface.canvas
         vx, vy, _sx, _sy = surface.offset
         rects = surface.areas() if surface.areas else [(0, 0, c.winfo_width(), c.winfo_height())]
@@ -465,7 +417,6 @@ class Backdrop:
         vx, vy, sx, sy = surface.offset
         x, y = int(round(sx - vx)), int(round(sy - vy))
         shown = self.display is not None and not self._frozen
-        # The gradient is seen only while the picture is not (it would be drawn twice otherwise).
         base, looks, runs = surface.base, surface.base_looks, self.base_runs
         created = False
         while len(base) < len(runs):
@@ -480,7 +431,7 @@ class Backdrop:
         for index, (item, (top, bottom, color)) in enumerate(zip(base, runs)):
             old = looks[index]
             if shown and old is not None and old[2] == "hidden":
-                continue   # a hidden band is placed when it is shown again
+                continue
             look = ((x, y + top, right, y + bottom), color, state)
             if old == look:
                 continue
@@ -497,7 +448,7 @@ class Backdrop:
             if old is None or old[1:] != look[1:]:
                 c.itemconfigure(surface.pic, image=look[1], state=look[2])
             surface.pic_look = look
-        if created:   # new items start on top; everything else is drawn over the background
+        if created:
             self._lower(c)
 
     def _draw_vectors(self, surface) -> None:
@@ -512,7 +463,6 @@ class Backdrop:
         bx0, by0, bx1, by1 = bounds(points)
         items, looks = surface.items, surface.looks
         used, created = 0, False
-        # Padded by a pixel, so a shard clipped on two canvases meets without a seam.
         for x0, y0, x1, y1 in surface.views:
             view = (x0 - 1, y0 - 1, x1 + 1, y1 + 1)
             if bx1 < view[0] or bx0 > view[2] or by1 < view[1] or by0 > view[3]:
@@ -545,7 +495,6 @@ class Backdrop:
 
     @staticmethod
     def _lower(canvas) -> None:
-        """Background items under everything else, picture first."""
         canvas.tag_lower("bd_vec")
         canvas.tag_lower("bd_pic")
         canvas.tag_lower("bd_base")

@@ -57,8 +57,6 @@ PROCESSING_MODES = ("Background", "Balanced", "Fast")
 FPS_CHOICES = ("30", "60", "120", "300", "600")
 SPEED_CHOICES = ("0.05", "0.1", "0.25", "0.5", "1", "2", "4")
 CLEAN_PLATE_INFO = "Records the World layer without Lens Rain or ReShade."
-# B-18 sub-frame motion blur (labels from dolly.shutter, kept local so the page
-# never imports the export backend).
 BLUR_CHOICES = ("Off", "4×", "8×", "16×", "32×")
 SHUTTER_CHOICES = ("90°", "180°", "360°")
 MOTION_BLUR_INFO = ("Blends several game frames into each video frame. The game renders more "
@@ -68,8 +66,6 @@ BLUR_NO_PLAYERS = "Not available with the Players layer"
 
 
 def speed_curve_hint(project, speed) -> str:
-    """The Export speed row's hint for a shot with speed keys, else ``""``:
-    "Speed curve active: output 12.4 s at 1x." (``speed`` is the Export speed)."""
     if project is None or not getattr(project, "speed_keys", None):
         return ""
     from .. import speed_curve
@@ -81,8 +77,8 @@ def speed_curve_hint(project, speed) -> str:
     return f"Speed curve active: output {speed_curve.format_seconds(seconds)} at {gain:g}x."
 
 EXPORT_COLUMNS = ColumnSpec(main=613, side=297, gap=20, main_min=520, side_min=297)
-BENTO_GAP = 20             # the bento's gutters, between the columns and between cards
-LABEL_WIDTH = 85           # Video Export's field labels share one column
+BENTO_GAP = 20
+LABEL_WIDTH = 85
 
 
 @dataclass(frozen=True)
@@ -112,20 +108,16 @@ class ExportState:
     codec_choices: tuple[str, ...]
     format_choices: tuple[str, ...]
     bitrate_choices: tuple[str, ...]
-    # Stage takes only: the app shows the check while a Stage is live.
     video_sfx_ref: "tk.Variable | None" = None
     video_clean_world_plate: "tk.Variable | None" = None
     video_layer_sky: "tk.Variable | None" = None
-    # B-12 "Use In/Out range": shown by the app only while a loop region is complete.
     export_loop_range: "tk.Variable | None" = None
-    # B-10: () -> the open shot (Project); the Speed row's hint reads its speed curve.
     speed_curve_project: "Callable[[], object] | None" = None
     # B-18 Motion blur row: the samples / shutter-angle dropdown variables and
     # () -> the muted limit line ("" when the choice fits).
     video_shutter_samples: "tk.Variable | None" = None
     video_shutter_angle: "tk.Variable | None" = None
     motion_blur_limit: "Callable[[], str] | None" = None
-    # L1-05 tokenized output path templates + categorized export sidecars.
     video_output_template: "tk.Variable | None" = None
     output_template_choices: tuple[str, ...] = ()
     video_timing_sidecar: "tk.Variable | None" = None
@@ -179,40 +171,29 @@ class ExportPage:
         main, side = page.columns()
         self._build_recording(main, state, commands)
         self._build_video_export(main, state, commands)
-        # Filled by screenshot_ui.build (it owns the still's widgets and variables).
         self.screenshot_card = main.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)
         self._build_passes(side, state, commands)
         self._build_advanced(side, state, commands)
         self._build_blender_export(side, commands)
-        # Natural two-column stacking: Recording above Video Export on the left;
-        # Output Passes, Advanced and Blender Scene on the right.
         page.bento(None)
         page.bind("<Destroy>", self._destroyed, add="+")
         page.watch_focus()
 
-    # -- cards --------------------------------------------------------------------------------------
     def _build_video_export(self, main, state, commands):
         card = self.video_export_card = main.add_card("Video Export")
-        # Older names for the cards this one replaces (reveal targets and app attributes).
         self.camera_source_card = self.video_destination_card = self.export_capture_card = card
         row = card.row()
         row.label("Source", width=LABEL_WIDTH)
         row.gap(10)
         self.video_source_combo = _dropdown(row, state.video_source, SOURCES)
         self.video_source_combo.bind("<<ComboboxSelected>>", commands.video_source_changed)
-        # Shown by the app for Player POV (or a single attach key) through pack()/pack_forget().
         row = self.video_pov_controls = card.row()
         row.label("Replay seconds", info=POV_INFO)
         row.gap(10)
         self.video_pov_duration_combo = _dropdown(row, state.video_pov_duration, POV_SECONDS, width=80)
         row.set_visible(False)
-        # Shown by the app with Player POV only (``video_source`` keeps its
-        # "Camera path" / "Player POV" values for saved settings and wiring).
         self.video_pov_hint = card.text(POV_HINT, top=6)
         self.video_pov_hint.set_visible(False)
-        # "Use In/Out range" (B-12): records the replay loop region once. The app
-        # shows the row while the region is complete; the text beside the check
-        # is the range ("12:34 – 13:04 · 30.0 s") or why it is unavailable.
         self.video_range_row = self.video_range_check = self.video_range_text = None
         self.video_pov_range_row = None
         if state.export_loop_range is not None:
@@ -262,8 +243,6 @@ class ExportPage:
         row.label("Export speed")
         row.gap(10)
         self.video_speed_combo = _dropdown(row, state.video_export_speed, SPEED_CHOICES)
-        # B-10: shown while the shot has speed keys (refreshed when the page shows and
-        # when Export speed changes).
         self._speed_curve_project = state.speed_curve_project
         self._video_export_speed = state.video_export_speed
         self.video_speed_hint_text = tk.StringVar(master=self.page)
@@ -276,7 +255,6 @@ class ExportPage:
                                            state.video_fixed_step)
         self._build_motion_blur(card, state)
 
-        # Audio and the camera / reference files beside the video: folded shut by default.
         files = self.video_files_disclosure = card.disclosure("Audio & camera files", top=15)
         row = files.body.row(height=18)
         self.video_game_audio_check = _check(row, "Include game audio", state.video_game_audio)
@@ -310,8 +288,6 @@ class ExportPage:
                 )
 
     def _build_motion_blur(self, card, state):
-        """Motion blur: samples, then the shutter angle while blur is on. Inert
-        (showing Off) without Fixed-step or with the Players layer."""
         self.video_blur_combo = self.video_shutter_combo = None
         self.video_blur_row = self.video_blur_limit = None
         if state.video_shutter_samples is None or state.video_shutter_angle is None:
@@ -357,7 +333,7 @@ class ExportPage:
                 self.video_blur_limit_text.set(limit)
             self.video_blur_limit.set_visible(bool(limit))
         except tk.TclError:
-            pass   # the page is gone
+            pass
 
     def _build_recording(self, main, state, commands):
         card = self.recording_card = main.add_card("Recording", info=RECORDING_INFO)
@@ -373,7 +349,6 @@ class ExportPage:
         self.export_camera_note = card.text("Camera: Free path", top=4)
 
     def _build_advanced(self, side, state, commands):
-        """Set once and forget: Encoder & quality and FFmpeg runtime, both folded shut."""
         card = self.advanced_card = side.add_card("Advanced")
         self.encoder_card = self.ffmpeg_card = card
         encoder = self.encoder_disclosure = card.disclosure("Encoder & quality")
@@ -395,7 +370,6 @@ class ExportPage:
         row.label("Players scratch folder", info=SCRATCH_INFO)
         row = encoder.body.row(top=4)
         self.players_scratch_entry = _entry(row, state.players_scratch)
-        # Blank means the output folder; the hint never becomes the value.
         kit_fields.placeholder(self.players_scratch_entry, state.players_scratch, "Output folder")
         scratch_flow = encoder.body.flow(top=8)
         self.players_scratch_browse = scratch_flow.button(
@@ -417,8 +391,6 @@ class ExportPage:
         self.video_depth_checkbox = _check(row, "Depth master (.mov)", state.video_depth, commands.depth_toggled)
         row.gap(5)
         row.info(DEPTH_INFO)
-        # The sequence needs the depth master: its row shows only under it, and the
-        # app keeps the control in step with depth changes from either UI.
         row = self.video_depth_exr_row = card.row(height=18)
         row.gap(17)
         self.video_depth_exr_checkbox = _check(row, "EXR sequence (float)", state.video_depth_exr)
@@ -466,9 +438,7 @@ class ExportPage:
                                                    state="disabled")
         self.blender_status_text = tk.StringVar(master=self.page, value="Ready: exports Stage or Replay shots to .blend.")
         card.text(textvariable=self.blender_status_text, top=15)
-    # -- behaviour --------------------------------------------------------------------------------
     def sync_pass_options(self) -> None:
-        """Show EXR sequence under a ticked Depth master and Clean World plate under a ticked World layer."""
         try:
             depth_on = bool(self._video_depth.get())
             self.video_depth_exr_row.set_visible(depth_on)
@@ -478,10 +448,9 @@ class ExportPage:
                 self.video_clean_world_row.set_visible(world_on)
                 self.video_clean_world_checkbox.configure(state="normal" if world_on else "disabled")
         except tk.TclError:
-            pass   # the page is gone
+            pass
 
     def sync_speed_curve(self) -> None:
-        """Show the Speed row's hint while the open shot has a speed curve."""
         source = self._speed_curve_project
         try:
             text = speed_curve_hint(source() if callable(source) else None, self._video_export_speed.get())
@@ -489,7 +458,7 @@ class ExportPage:
                 self.video_speed_hint_text.set(text)
             self.video_speed_hint.set_visible(bool(text))
         except tk.TclError:
-            pass   # the page is gone
+            pass
 
     def _trace(self, variable, callback):
         self._traces.append((variable, variable.trace_add("write", callback)))

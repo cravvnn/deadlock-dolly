@@ -33,35 +33,27 @@ from .scale import hairline, px
 from .tween import ColorRamp
 from .window_chrome import window_tag
 
-# Design px (Figma [design reference]).
-TOP_HEIGHT = 29          # Kara: same height as the bottom bar (Figma drew 25.5); its 1 px line is the bottom row
-BOTTOM_HEIGHT = 29       # its 1 px line is the top row
-PAD_X = 15               # both bars' left padding: File's text and the YouTube icon start here
-MENU_PAD = 8             # hover plate beside each side of a menu name (the plates touch)
-BUTTON_WIDTH = 42        # Windows 11's 46 x 32 caption buttons scaled to the 29 px bar
-GLYPH = 8                # caption glyph size (Windows 11: 10 px at 32)
+TOP_HEIGHT = 29
+BOTTOM_HEIGHT = 29
+PAD_X = 15
+MENU_PAD = 8
+BUTTON_WIDTH = 42
+GLYPH = 8
 ICON = 18
 ICON_Y = 6
-ICON_REACH = 5           # extra click room on each side of an icon
+ICON_REACH = 5
 YOUTUBE_X, DISCORD_X = 15, 43
-# Figma's divider is a 1 px stroke centred on x 71 (so 70.5 .. 71.5); the app draws one crisp
-# column from the stroke's left edge: column 71 at 100 %, 106 at 150 % (Figma's fully covered one).
 DIVIDER_X, DIVIDER_TOP, DIVIDER_BOTTOM = 71, 7.75, 22.25
-# Figma's text box is y 8..22 (middle 15) in Inter, so Inter's line is centred on 15 (baseline 19).
-# Segoe UI's (the fallback's) shorter line box puts the same glyphs a pixel lower: it is centred on 14.
 CREDIT_X, CREDIT_Y, CREDIT_Y_FALLBACK = 81, 15, 14
-LABEL_RAISE = 1          # File / Edit: their capitals centred on the bar, not their line box
+LABEL_RAISE = 1
 CREDIT = "Dolly by Cravvnn · UX/UI by Kara"
-# The credit line in pieces; a piece with a name is a link (see link_url).
 CREDIT_PARTS = (("Dolly by ", None), ("Cravvnn", "cravvnn"), (" · UX/UI by ", None), ("Kara", "kara"))
 
-# Links from Kara (2026-10-27). An empty URL keeps its link inert: it lights on hover, a click does nothing.
 DISCORD_URL = "https://discord.gg/XTefeBUqX5"
 YOUTUBE_URL = "https://www.youtube.com/@Cravvnn"
 CRAVVNN_URL = "https://github.com/cravvnn"
 KARA_URL = "https://www.youtube.com/@KaraMongus"
 
-# Gradients as (position, token, alpha); colour and alpha interpolate independently, as in Figma.
 TOP_FILL = ((0.0, "titlebar_left", 1.0), (1.0, "titlebar_right", 1.0))
 TOP_LINE = ((0.0, "bar_line_clear", 0.0), (0.1538, "titlebar_line", 1.0), (0.9567, "titlebar_line", 0.0))
 BOTTOM_FILL = ((0.0, "linkbar_left", 1.0), (1.0, "linkbar_right", 1.0))
@@ -69,22 +61,13 @@ BOTTOM_LINE = ((0.0, "bar_line_clear", 0.0), (0.7115, "linkbar_line", 1.0), (0.9
 
 MENUS = ("File", "Edit")
 BUTTONS = ("minimize", "maximize", "close")
-# Hover and press plates, as (colour or token, opacity) over the bar right beneath each plate
-# (the bar runs from blue at the left to near black at the right, so one opaque colour would read
-# as a grey box under File and Edit). Windows 11's subtle fills: white 6 % hovered, 4 % pressed;
-# close: its red, 90 % pressed.
 PLATE_HOVER = ("caption_tint", 0.06)
 PLATE_PRESSED = ("caption_tint", 0.04)
 CLOSE_HOVER = ("caption_close", 1.0)
 CLOSE_PRESSED = ("caption_close", 0.9)
-# After a maximize or restore the title bar posts, the glyph is checked again this much later (a
-# maximize that leaves the window's rect as it was sends Tk no <Configure>).
 GLYPH_RECHECK_MS = 50
-# Segoe Fluent Icons / MDL2 caption glyphs (the ones Windows itself draws).
 GLYPHS = {"minimize": "", "maximize": "", "restore": "", "close": ""}
 
-# The icons' outlines (SVG path data in an 18 x 18 box, even-odd fill: the play triangle and the
-# Discord eyes are holes), exactly Figma's vectors [design reference] and [design reference] placed in their frames.
 ICON_PATHS = {
     "youtube": "M7.18959 11.3275V6.27687C8.98258 7.12056 10.3712 7.93558 12.0136 8.81427C10.659 9.56551 "
                "8.98258 10.4084 7.18959 11.3275ZM17.1819 3.76496C16.8726 3.35747 16.3455 3.04028 15.7843 "
@@ -110,19 +93,14 @@ ICON_PATHS = {
 
 
 def bars_px(scale: float) -> int:
-    """Screen px the two bars take from the window's height (each bar rounds on its own)."""
     return px(scale, TOP_HEIGHT) + px(scale, BOTTOM_HEIGHT)
 
 
 def link_url(name: str) -> str:
-    """The URL of the ``youtube`` or ``discord`` icon, or of a ``cravvnn``/``kara`` credit name ("" while unknown)."""
     return {"youtube": YOUTUBE_URL, "discord": DISCORD_URL, "cravvnn": CRAVVNN_URL, "kara": KARA_URL}[name]
 
 
-# -- icon outlines ---------------------------------------------------------------------------
-
 def _path_polygons(path, scale, steps=12):
-    """SVG path data (M, L, H, V, C, Z; absolute or relative) -> closed polygons, scaled."""
     tokens = re.findall(r"[A-Za-z]|[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?", path)
     polygons, points = [], []
     x = y = start_x = start_y = 0.0
@@ -146,7 +124,7 @@ def _path_polygons(path, scale, steps=12):
                 polygons.append(points)
             x, y = start_x, start_y = ox + v[0], oy + v[1]
             points = [(x, y)]
-            command = "l" if relative else "L"  # further pairs after a move are lines
+            command = "l" if relative else "L"
         elif kind == "L":
             x, y = ox + v[0], oy + v[1]
             points.append((x, y))
@@ -169,9 +147,6 @@ def _path_polygons(path, scale, steps=12):
 
 
 def _coverage(polygons, size, rows=5):
-    """Anti-aliased even-odd coverage (0..1) of ``polygons`` on a size x size grid.
-
-    Exact across each pixel row, ``rows`` samples down it."""
     edges = [(a, b) for points in polygons for a, b in zip(points, points[1:] + points[:1]) if a[1] != b[1]]
     cover = [[0.0] * size for _ in range(size)]
     for row in range(size):
@@ -193,7 +168,6 @@ _COVERAGE: dict = {}
 
 
 def icon_coverage(name: str, size: int):
-    """Coverage rows of icon ``name`` drawn ``size`` px square (cached)."""
     key = (name, size)
     cover = _COVERAGE.get(key)
     if cover is None:
@@ -202,13 +176,10 @@ def icon_coverage(name: str, size: int):
 
 
 def icon_image(widget, name: str, size: int, colour: str) -> tk.PhotoImage:
-    """Icon ``name`` in ``colour`` over transparency, ``size`` px square."""
     r, g, b = ui_theme.rgb(colour)
     rows = b"".join(bytes((r, g, b, min(255, int(255 * c + .5)))) for line in icon_coverage(name, size) for c in line)
     return art.photo_rgba(widget, size, size, rows)
 
-
-# -- bars ------------------------------------------------------------------------------------
 
 def _stops(stops):
     return sorted((float(t), ui_theme.rgb(ui_theme.TOKENS[token]), float(alpha)) for t, token, alpha in stops)
@@ -219,13 +190,11 @@ def _hex(values) -> str:
 
 
 def overlay(base: str, ink: str, alpha: float) -> str:
-    """``ink`` (a colour or a token) at ``alpha`` over the opaque colour ``base``."""
     ink = ui_theme.TOKENS.get(ink, ink)
     return _hex([b + (i - b) * alpha for b, i in zip(ui_theme.rgb(base), ui_theme.rgb(ink))])
 
 
 class _Bar(tk.Canvas):
-    """A full-width bar: the gradient and its fading 1 px line as one opaque background image."""
 
     def __init__(self, master, *, scale: float, height: int, fill, line, line_at: str):
         self.scale = scale
@@ -243,13 +212,11 @@ class _Bar(tk.Canvas):
         self.bind("<Configure>", self._relayout, add="+")
 
     def fill_at(self, x: float) -> str:
-        """The bar's own colour at canvas ``x`` (what a plate fades from)."""
         width = max(1, self.winfo_width())
         colour, _alpha = art._sample(self._fill, min(1.0, max(0.0, (x + .5) / width)))
         return _hex(colour)
 
     def content_middle(self) -> float:
-        """y of the middle of the bar without its line."""
         top = self.line if self._line_at == "top" else 0
         return top + (self.bar_height - self.line) / 2.0
 
@@ -264,7 +231,6 @@ class _Bar(tk.Canvas):
         height, line = self.bar_height, self.line
         image = tk.PhotoImage(master=self, width=width, height=height)
         body, edge = "{" + " ".join(fill) + "}", "{" + " ".join(stroke) + "}"
-        # Tk tiles one row over each rectangle, in C.
         if self._line_at == "top":
             image.put(edge, to=(0, 0, width, line))
             image.put(body, to=(0, line, width, height))
@@ -289,11 +255,6 @@ class _Bar(tk.Canvas):
 
 
 class _Plate:
-    """A hover plate behind a menu name or caption button: hidden at rest, its fill ramping in.
-
-    ``hover`` and ``pressed`` are (colour or token, opacity) laid over the bar's own colour at the
-    plate's centre (:data:`PLATE_HOVER`), so the plate tints the bar where it sits.
-    """
 
     def __init__(self, bar: _Bar, hover, pressed=None):
         self.bar = bar
@@ -303,7 +264,6 @@ class _Plate:
         self.ramp = ColorRamp(bar, self._paint, rest, hover_colour, pressed=pressed_colour)
 
     def colours(self, rest: str):
-        """(rest, hover, pressed) over the bar colour ``rest``."""
         return (rest, overlay(rest, *self._hover),
                 overlay(rest, *self._pressed) if self._pressed is not None else None)
 
@@ -317,16 +277,10 @@ class _Plate:
             ramp = self.ramp
             ramp.set_colours(*self.colours(rest))
             if not ramp.active:
-                ramp.jump(ramp.colour_at(ramp.value))   # at rest, hovered or held: in the new colours now
+                ramp.jump(ramp.colour_at(ramp.value))
 
 
 class TitleBar(_Bar):
-    """The top bar: File and Edit menus, the caption buttons, and the window drag area.
-
-    ``menus``: (name, tk.Menu) pairs in order; ``chrome``: the window's
-    :class:`.window_chrome.WindowChrome`; ``on_close``: the window's close handler (the one
-    WM_DELETE_WINDOW runs, so the unsaved-changes and busy prompts stay in one place).
-    """
 
     def __init__(self, master, *, scale: float, chrome, menus, on_close):
         super().__init__(master, scale=scale, height=TOP_HEIGHT, fill=TOP_FILL, line=TOP_LINE, line_at="bottom")
@@ -338,11 +292,11 @@ class TitleBar(_Bar):
         self._font = fonts.font(self, "body")
         family = fonts.family_available(self, "icon")
         self._glyph_font = tkfont.Font(root=self, family=family, size=-px(scale, GLYPH)) if family else None
-        self.hovered = None      # ("menu"|"button", name) under the pointer
-        self.pressed = None      # caption button held down
-        self.opened = None       # menu whose popup is posted
+        self.hovered = None
+        self.pressed = None
+        self.opened = None
         self.window_active = True
-        self.caption_buttons = True   # False beside a native caption (the fallback frame)
+        self.caption_buttons = True
         self.menu_boxes: dict[str, tuple[int, int]] = {}
         self.button_boxes: dict[str, tuple[int, int]] = {}
         self._labels, self._label_ramps, self._menu_plates = {}, {}, {}
@@ -361,9 +315,7 @@ class TitleBar(_Bar):
             self._glyph_ramps[name] = ColorRamp(self, lambda colour, tag=tag: self.itemconfigure(tag, fill=colour),
                                                 tokens["muted"], tokens["text"], pressed=tokens["text"])
             self.glyphs[name] = None
-        # Kara: "add shot title in the top bar", with a separating line like the link bar's divider (only
-        # the line: the title itself reads like the menu names).
-        self.title_divider = self.create_rectangle(0, 0, 0, 0, fill=tokens["dim"], width=0)   # visible on the blue bar
+        self.title_divider = self.create_rectangle(0, 0, 0, 0, fill=tokens["dim"], width=0)
         self.title_item = self.create_text(0, 0, text="", anchor="w", font=self._font, fill=tokens["muted"])
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self.drop_hover)
@@ -371,8 +323,6 @@ class TitleBar(_Bar):
         self.bind("<ButtonRelease-1>", self._on_release)
         self.bind("<Double-Button-1>", self._on_double)
         self.bind("<ButtonRelease-3>", self._on_menu_click)
-        # The window's own events only (a binding on the toplevel's path tag would run for every
-        # child widget's <Configure>, <Activate> and <Deactivate> too).
         tag = window_tag(self.winfo_toplevel())
         self.bind_class(tag, "<Activate>", lambda event: self.set_window_active(True), add="+")
         self.bind_class(tag, "<Deactivate>", lambda event: self.set_window_active(False), add="+")
@@ -380,7 +330,6 @@ class TitleBar(_Bar):
         self.bind_class(tag, "<Map>", lambda event: self.update_glyphs(), add="+")
         self._glyph_check = None
 
-    # -- layout ----------------------------------------------------------------------------------
 
     def layout(self, width: int) -> None:
         s = self.scale
@@ -395,7 +344,6 @@ class TitleBar(_Bar):
             self._menu_plates[name].place(left, 0, right, bottom)
             self.menu_boxes[name] = (left, right)
             left = right
-        # Same gaps as the link bar: 10 px to the divider, 10 px on to the text (Figma [design reference]).
         x = left - pad + px(s, CREDIT_X - DIVIDER_X)
         half = px(s, (DIVIDER_BOTTOM - DIVIDER_TOP) / 2)
         self.coords(self.title_divider, x, middle - half, x + self.line, middle + half)
@@ -411,11 +359,9 @@ class TitleBar(_Bar):
         self.update_glyphs()
 
     def set_title(self, text: str) -> None:
-        """The shot title shown centred in the bar."""
         self.itemconfigure(self.title_item, text=text)
 
     def set_caption_buttons(self, shown: bool) -> None:
-        """Show or drop minimize/maximize/close (dropped while a native caption has its own)."""
         shown = bool(shown)
         if shown == self.caption_buttons:
             return
@@ -429,7 +375,6 @@ class TitleBar(_Bar):
             self.layout(self.winfo_width())
 
     def update_glyphs(self) -> None:
-        """Draw the caption glyphs (maximize turns into restore while the window is maximized)."""
         if not self.button_boxes or not self.winfo_exists():
             return
         middle = self.content_middle()
@@ -450,7 +395,6 @@ class TitleBar(_Bar):
             self.glyphs[name] = (glyph, centre)
 
     def _draw_glyph(self, glyph, cx, cy, ink, tag):
-        """Line-drawn caption glyph when no icon font is installed."""
         s, w, tags = px(self.scale, GLYPH) / 2.0, hairline(self.scale), ("glyph", tag)
         if glyph == "minimize":
             self.create_line(cx - s, cy, cx + s, cy, fill=ink, width=w, tags=tags)
@@ -465,10 +409,8 @@ class TitleBar(_Bar):
                 self.create_line(cx - s + inset, cy - s, cx + s, cy - s, cx + s, cy + s - inset,
                                  fill=ink, width=w, tags=tags)
 
-    # -- state -----------------------------------------------------------------------------------
 
     def hit(self, x: float, y: float):
-        """("menu"|"button", name) at canvas (x, y), or None for the drag area."""
         if not 0 <= y < self.bar_height:
             return None
         for name, (left, right) in self.button_boxes.items():
@@ -480,7 +422,6 @@ class TitleBar(_Bar):
         return None
 
     def set_window_active(self, active: bool) -> None:
-        """Caption glyphs dim while another window is active (as Windows draws them)."""
         if active == self.window_active:
             return
         self.window_active = active
@@ -502,24 +443,22 @@ class TitleBar(_Bar):
             kind, name = target
             if kind == "menu":
                 if name == self.opened:
-                    continue   # an open menu keeps its look until it closes
+                    continue
                 ramps = (self._menu_plates[name].ramp, self._label_ramps[name])
             else:
                 if not entering and self.pressed == name:
-                    continue   # held down: the pressed look stays until release
+                    continue
                 ramps = (self._button_plates[name].ramp, self._glyph_ramps[name])
             for ramp in ramps:
                 ramp.enter() if entering else ramp.leave()
 
     def drop_hover(self, _event=None) -> None:
-        """Forget hover looks (on <Leave>, and when the pointer enters a window-edge resize zone)."""
         if self.pressed is not None:
             name, self.pressed = self.pressed, None
             self._button_plates[name].ramp.release()
             self._glyph_ramps[name].release()
         self._set_hover(None)
 
-    # -- events ----------------------------------------------------------------------------------
 
     def _on_motion(self, event):
         self._set_hover(self.hit(event.x, event.y))
@@ -559,17 +498,15 @@ class TitleBar(_Bar):
         if hit is None:
             self._toggle_maximize()
             return "break"
-        return self._on_press(event)   # the second click of a fast double click on a button
+        return self._on_press(event)
 
     def _on_menu_click(self, event):
         if self.hit(event.x, event.y) is None:
             self.chrome.system_menu(event.x_root, event.y_root)
         return "break"
 
-    # -- actions ---------------------------------------------------------------------------------
 
     def invoke(self, name: str) -> None:
-        """Run caption button ``name``: minimize, maximize (restore when maximized) or close."""
         if name == "minimize":
             self.chrome.minimize()
         elif name == "maximize":
@@ -579,9 +516,6 @@ class TitleBar(_Bar):
 
     def _toggle_maximize(self) -> None:
         self.chrome.toggle_maximize()
-        # Windows runs the posted maximize or restore from the event loop. A window already
-        # covering exactly the work area keeps its rect and Tk sends no <Configure>, so the glyph
-        # is checked again once Windows is done.
         if self._glyph_check is not None:
             self.after_cancel(self._glyph_check)
         self._glyph_check = self.after(GLYPH_RECHECK_MS, self._recheck_glyphs)
@@ -591,7 +525,6 @@ class TitleBar(_Bar):
         self.update_glyphs()
 
     def open_menu(self, name: str):
-        """Post menu ``name`` under its name (a press on it, Alt+F / Alt+E). Returns "break"."""
         menu = self.menus.get(name)
         if menu is None or self.opened is not None:
             return "break"
@@ -600,7 +533,7 @@ class TitleBar(_Bar):
         self._label_ramps[name].jump(self._label_ramps[name].hover)
         left, _right = self.menu_boxes.get(name, (0, 0))
         try:
-            self.update_idletasks()   # the open look shows before the menu's own loop runs
+            self.update_idletasks()
             menu.tk_popup(self.winfo_rootx() + left, self.winfo_rooty() + self.bar_height)
         finally:
             try:
@@ -627,7 +560,6 @@ class TitleBar(_Bar):
 
 
 class LinkBar(_Bar):
-    """The bottom bar: YouTube and Discord icons (links), a divider and the credit line."""
 
     LINKS = (("youtube", YOUTUBE_X), ("discord", DISCORD_X))
 
@@ -639,7 +571,7 @@ class LinkBar(_Bar):
         size = px(s, ICON)
         reach = px(s, ICON_REACH)
         self.icons, self.ramps, self.boxes = {}, {}, {}
-        self._faces: dict = {}    # (icon, colour) -> PhotoImage
+        self._faces: dict = {}
         self.hovered = self.pressed = None
         for name, x in self.LINKS:
             left = px(s, x)
@@ -650,10 +582,9 @@ class LinkBar(_Bar):
                                          tokens["linkbar_ink"], tokens["muted"], pressed=tokens["text"],
                                          images=lambda colour, name=name: self._face(name, colour))
             self.boxes[name] = (left - reach, left + size + reach)
-        x = px(s, DIVIDER_X - .5)   # from the stroke's left edge (see DIVIDER_X)
+        x = px(s, DIVIDER_X - .5)
         self.divider = self.create_rectangle(x, px(s, DIVIDER_TOP), x + self.line, px(s, DIVIDER_BOTTOM),
                                              fill=tokens["linkbar_ink"], width=0)
-        # The credit line, its two names links (Kara: Cravvnn -> GitHub, Kara -> her YouTube).
         font = fonts.font(self, "small")
         y = px(s, CREDIT_Y if fonts.family_available(self, "small") == ui_theme.UI_FACE else CREDIT_Y_FALLBACK)
         x, self.credit_items = px(s, CREDIT_X), []
@@ -724,7 +655,6 @@ class LinkBar(_Bar):
         return "break"
 
     def open_link(self, name: str) -> bool:
-        """Open icon ``name``'s page in the browser; False (nothing happens) while it has no URL."""
         url = link_url(name)
         if not url:
             return False

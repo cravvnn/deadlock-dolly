@@ -84,7 +84,6 @@ INSPECTOR_INFO = "Lights are drawn by Dolly; props place the stock model in the 
 CAMERA_INFO = ("Focus camera moves only the paused view to frame this object. "
                "Aim from camera points this object along your current view.")
 PLAYERS_INFO = "Off by default: custom lights stay in Color and World, never the Players layer."
-# The Add light row's volumetric plume and localized fog volume buttons.
 PLUME_LABEL = "Plume"
 FOG_VOLUME_LABEL = "Fog volume"
 
@@ -94,45 +93,40 @@ MODE_OBJECTS = "objects"
 
 @dataclass(frozen=True)
 class Control:
-    """One weather slider: its caption, variable, range and how its value reads."""
     key: str
     label: str
     low: float
     high: float
-    fmt: str            # str.format spec for the caption value, e.g. "{:.2f}"
+    fmt: str
     unit: str = ""
-    widest: str = ""    # the widest caption value, so the slider never moves
-    info: str = ""      # the caption's info bubble, if any
+    widest: str = ""
+    info: str = ""
 
 
 @dataclass
 class SceneState:
     preset: tk.Variable
-    values: dict        # Control.key -> tk.DoubleVar
+    values: dict
     include_in_effects: tk.Variable
     hero_wakes: tk.Variable
     lens_rain: tk.Variable
     preset_labels: tuple
-    controls: dict      # card title -> tuple[Control, ...]
+    controls: dict
     hero_tracks: tk.Variable | None = None
     quality: tk.Variable | None = None
     quality_labels: tuple = ("Standard", "High")
-    # Scene sandbox (Objects and lights). Every field is optional so an older
-    # embedder that only knows weather still builds a page.
     mode: tk.Variable | None = None
     category: tk.Variable | None = None
     catalog_status: tk.Variable | None = None
     object_count: tk.Variable | None = None
     object_vars: dict = field(default_factory=dict)
-    # vpk_models.CATEGORY_FILTERS (the stock catalog's own categories).
     category_labels: tuple = ("All", "Favorites", "Props", "Street", "Architecture",
                               "Vehicles", "Foliage", "Misc", "Characters")
     light_labels: tuple = ("Omni", "Spot", "Directional", "Ortho", "Barn")
     max_objects: int = 64
-    # Sky and fog (optional: without them the page has no Sky and fog card).
-    atmosphere: dict = field(default_factory=dict)   # Control.key -> tk.DoubleVar
+    atmosphere: dict = field(default_factory=dict)
     atmosphere_controls: tuple = ()
-    fog_color: tk.Variable | None = None             # "#RRGGBB" shown on the card
+    fog_color: tk.Variable | None = None
     sky: tk.Variable | None = None
     sky_labels: tuple = ()
     sky_status: tk.Variable | None = None
@@ -277,7 +271,6 @@ class ScenePage:
                             command=commands.weather_changed, style="Kit.TCheckbutton"))
         sliders(lens, state.controls["Lens"], first_top=10)
 
-        # Sky and fog: kept out of self.sliders, which grey while the weather is Off.
         self.atmosphere_sliders: dict[str, KitSlider] = {}
         self.atmosphere_card = None
         if state.atmosphere_controls and state.sky is not None and state.fog_color is not None:
@@ -324,7 +317,6 @@ class ScenePage:
         page.watch_focus()
         self.set_mode(MODE_WEATHER)
 
-    # -- objects and lights ---------------------------------------------------------------------
     def _object_var(self, state, name, factory, value):
         variable = state.object_vars.get(name)
         if variable is None:
@@ -336,7 +328,7 @@ class ScenePage:
         t = ui_theme.TOKENS
         self._catalog_status = state.catalog_status or tk.StringVar(page, "Open Objects and lights.")
         self._object_count = state.object_count or tk.StringVar(page, "0 / 64")
-        self._catalog_source = "props"  # "props" | "characters" | "lights"
+        self._catalog_source = "props"
         self._char_subcategory = tk.StringVar(page, "Heroes")
         self._selected_model_id: int | None = None
         self._selected_light_label: str | None = None
@@ -346,12 +338,10 @@ class ScenePage:
         self._tile_rows: list = []
         self._grid_thumbs: dict[str, tk.Image] = {}
 
-        # Left main column: GMod-style visual asset browser in Kara's surface language.
         catalog = self.catalog_card = main.add_card("Asset browser", info=CATALOG_INFO,
                                                     edge="card_edge_pinned")
         catalog.trailing.label("", textvariable=self._catalog_status, tone="dim")
 
-        # Row 1: Props | Characters | Lights tabs (matches in-game Library 1:1).
         row = catalog.row(height=30)
         self.source_buttons: dict[str, ttk.Button] = {}
         for idx, (src_key, src_label) in enumerate((
@@ -366,7 +356,6 @@ class ScenePage:
                 width=116)
             self.source_buttons[src_key] = btn
 
-        # Row 2: Search input + contextual category dropdown (no tab wall).
         row = catalog.row(top=SECTION_GAP)
         self._search_var = self._object_var(state, "search", tk.StringVar, "")
         self.catalog_search = row.widget(
@@ -387,11 +376,8 @@ class ScenePage:
                          style="Kit.TCombobox"),
             width=156)
         self.category_combo.bind("<<ComboboxSelected>>", self._filter_combo_selected, add="+")
-        # Keep category_buttons map empty (dropdown replaces the wrapped tab wall).
         self.category_buttons: dict[str, ttk.Button] = {}
 
-        # Visual thumbnail tile grid (GMod spawnlist style, Kara palette) +
-        # dedicated always-visible Kara vertical scrollbar beside it.
         grid_host = tk.Frame(catalog.host, background=t["field"], borderwidth=0,
                              highlightthickness=1, highlightbackground=t["edge"])
         self._grid_vbar = tk.Canvas(grid_host, width=px(s, 12), background=t["bg"],
@@ -420,7 +406,6 @@ class ScenePage:
         self._catalog_grid_block = catalog.block(grid_host, top=SECTION_GAP, height=400,
                                                  bleed_left=0)
 
-        # Action footer: primary Add button, Favorite toggle, and selected asset name.
         row = catalog.row(top=SECTION_GAP)
         self.add_prop_button = row.button("Add to scene", lambda: self._add_selected_asset(),
                                           kind="primary")
@@ -432,7 +417,6 @@ class ScenePage:
         row.label(textvariable=self._selected_asset_var, tone="dim")
         self.add_plume_button = None
 
-        # Right side column: Placed objects over contextual Selected object inspector.
         placed = self.placed_card = side.add_card("Placed objects", info=PLACED_INFO,
                                                   edge="card_edge_pinned")
         placed.trailing.label("", textvariable=self._object_count, tone="dim")
@@ -530,7 +514,6 @@ class ScenePage:
         self.name_entry.bind("<Return>", lambda _event: commands.object_changed("transform"), add="+")
         self.name_entry.bind("<FocusOut>", lambda _event: commands.object_changed("transform"), add="+")
 
-        # Contextual Light / Plume card: only visible when a Light or Plume is selected!
         light_card = self.light_card = side.add_card("Light", edge="card_edge_pinned")
         row = light_card.row()
         row.label("Type", width=44)
@@ -570,48 +553,30 @@ class ScenePage:
 
         sliders = []
         self._slider_labels = {}
-        for idx, (key, label, low, high) in enumerate((
-            ("intensity", "Intensity", 0.0, 100.0),
-            ("radius", "Radius", 16.0, 16384.0),
-            ("inner_cone", "Inner", 0.0, 89.0),
-            ("outer_cone", "Outer", 1.0, 89.5),
+        for idx, (key, label, low, high, info) in enumerate((
+            ("intensity", "Intensity", 0.0, 100.0, None),
+            ("radius", "Radius", 16.0, 16384.0, None),
+            ("inner_cone", "Inner", 0.0, 89.0, None),
+            ("outer_cone", "Outer", 1.0, 89.5, None),
+            ("softness", "Softness", 0.0, 100.0, SOFTNESS_INFO),
         )):
             row = light_card.row(top=SECTION_GAP if idx == 0 else ROW_GAP)
-            self._slider_labels[key] = row.label(label, width=62)
+            self._slider_labels[key] = row.label(label, width=62, **({"info": info} if info else {}))
             row.gap(6)
             slider = row.widget(
                 KitSlider(row.host, from_=low, to=high, variable=variables[key],
                           command=lambda _value: None), width="fill")
             sliders.append(slider)
-            slider.bind("<ButtonRelease-1>",
-                        lambda _event, w=slider, name=key:
-                            commands.object_changed(name) if str(w.cget("state")) != "disabled" else None,
-                        add="+")
-            slider.bind("<KeyRelease>",
-                        lambda _event, w=slider, name=key:
-                            commands.object_changed(name) if str(w.cget("state")) != "disabled" else None,
-                        add="+")
-
-        row = light_card.row(top=ROW_GAP)
-        self._slider_labels["softness"] = row.label("Softness", width=62, info=SOFTNESS_INFO)
-        row.gap(6)
-        self.softness_slider = row.widget(
-            KitSlider(row.host, from_=0.0, to=100.0, variable=variables["softness"],
-                      command=lambda _value: None), width="fill")
-        sliders.append(self.softness_slider)
-        self.softness_slider.bind(
-            "<ButtonRelease-1>",
-            lambda _event, w=self.softness_slider:
-                commands.object_changed("softness") if str(w.cget("state")) != "disabled" else None,
-            add="+")
-        self.softness_slider.bind(
-            "<KeyRelease>",
-            lambda _event, w=self.softness_slider:
-                commands.object_changed("softness") if str(w.cget("state")) != "disabled" else None,
-            add="+")
-        row.gap(TIGHT_GAP)
-        self.softness_key_button = row.button("\u25c6", lambda: commands.key_object("softness"),
-                                              width=28)
+            for ev in ("<ButtonRelease-1>", "<KeyRelease>"):
+                slider.bind(ev,
+                            lambda _event, w=slider, name=key:
+                                commands.object_changed(name) if str(w.cget("state")) != "disabled" else None,
+                            add="+")
+            if key == "softness":
+                self.softness_slider = slider
+                row.gap(TIGHT_GAP)
+                self.softness_key_button = row.button("\u25c6", lambda: commands.key_object("softness"),
+                                                      width=28)
 
         row = light_card.row(top=ROW_GAP)
         self.soft_reflection_button = row.button(
@@ -636,12 +601,6 @@ class ScenePage:
 
     def _set_inspector_enabled(self, enabled: bool, *, light: bool = False, sun: bool = False,
                                plume: bool = False, fog_volume: bool = False):
-        """Enable the inspector for a selected object. The light-only controls
-        follow ``light`` (off for a prop or character); Soft reflection also
-        needs a light that is not a sun (directional / ortho). A volumetric
-        ``plume`` or ``fog_volume`` shares the colour, intensity (density),
-        radius, cone/aspect and softness controls, never Soft reflection or
-        light volumetric fog."""
         def apply(widgets, on):
             for widget in widgets:
                 if widget is None:
@@ -694,7 +653,6 @@ class ScenePage:
         if layout_needed:
             self.scene_page.layout()
 
-    # -- mode ------------------------------------------------------------------------------------
     def _mode_changed(self, mode):
         self._commands.mode_changed(mode)
 
@@ -726,8 +684,6 @@ class ScenePage:
                 grow={self.catalog_card: self._catalog_grid_block,
                       self.placed_card: self._placed_tree_block})
         else:
-            # Natural two-column stacking avoids padding Lens with dead empty
-            # space to match the taller Ground + Sky and Fog column.
             self.scene_page.bento(None)
 
     def mode(self) -> str:
@@ -739,7 +695,6 @@ class ScenePage:
     def character_subcategory(self) -> str:
         return str(self._char_subcategory.get() or "Heroes")
 
-    # -- catalog (GMod-style visual tile grid) ---------------------------------------------------
     def _source_changed(self, source: str) -> None:
         if source not in ("props", "characters", "lights"):
             return
@@ -767,10 +722,6 @@ class ScenePage:
             self._commands.add_light(label)
         else:
             self._commands.add_prop()
-
-    def _grid_yview(self, *args):
-        self.catalog_grid.yview(*args)
-        self._draw_grid_vbar()
 
     def _grid_scrolled(self, first, last):
         try:
@@ -997,8 +948,6 @@ class ScenePage:
 
     @staticmethod
     def _format_asset_label(row) -> str:
-        """Selected-asset caption: the clean tile name plus, for a hero body
-        whose name differs from its internal codename, that codename."""
         from ..vpk_models import tooltip_alias
         label = row.name
         alias = tooltip_alias(row.name, getattr(row, "model", ""))
@@ -1080,7 +1029,6 @@ class ScenePage:
             elif self._catalog_source != "lights":
                 self._selected_asset_var.set("Double-click a tile or click Add to place.")
             if self._tile_rows:
-                # Request enough thumbnails to fill a maximized multi-column grid too.
                 self._commands.request_thumbnails(self._tile_rows[:120])
                 self._schedule_thumbs()
             self.catalog_grid.yview_moveto(0.0)
@@ -1095,7 +1043,6 @@ class ScenePage:
         return self._catalog.get(self._selected_model_id)
 
     def select_catalog(self, model_id):
-        """Select one catalog row by id (used after a favorite toggle)."""
         try:
             mid = int(model_id)
         except (TypeError, ValueError):
@@ -1142,14 +1089,6 @@ class ScenePage:
         if not self._commands.confirm_clear():
             return
         self._commands.clear_objects()
-
-    def _category_changed(self, label):
-        if label == "Characters":
-            self._catalog_source = "characters"
-        else:
-            self._category.set(label)
-        self._sync_category_styles()
-        self._commands.catalog_changed()
 
     def _sync_category_styles(self):
         from .. import vpk_models
@@ -1227,7 +1166,6 @@ class ScenePage:
             self._thumb_polls += 1
             self._thumb_job = self.scene_page.after(200, self._load_thumbs)
 
-    # -- placed objects --------------------------------------------------------------------------
     def refresh_objects(self, objects, selected: int = -1) -> None:
         count = getattr(self, "_object_count", None)
         if count is not None:
@@ -1331,7 +1269,6 @@ class ScenePage:
             return
         self._commands.select_object(index)
 
-    # -- weather compatibility -------------------------------------------------------------------
     @staticmethod
     def _safe(variable, control):
         try:
@@ -1352,8 +1289,6 @@ class ScenePage:
         return f"{control.label} \u00b7 {text}{control.unit}"
 
     def set_enabled(self, enabled: bool) -> None:
-        """Grey weather-only controls while the weather is Off (wet ground works standalone)."""
-        # The lens sliders also wait for their own switch, as the drawer greys them.
         lens_on = enabled and self._safe_flag(self._state.lens_rain)
         lens_keys = {control.key for control in self._state.controls.get("Lens", ())}
         wet_control = next((c for c in self._state.controls.get("Ground and Haze", ())

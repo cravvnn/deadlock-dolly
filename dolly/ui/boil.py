@@ -27,7 +27,6 @@ SETTLE_MS = 250
 
 
 def motion_enabled() -> bool:
-    """False when ``DOLLY_UI_MOTION=0`` or Windows "Show animations" is off."""
     if os.environ.get("DOLLY_UI_MOTION", "1") == "0":
         return False
     if sys.platform != "win32":
@@ -35,7 +34,6 @@ def motion_enabled() -> bool:
     import ctypes
     enabled = ctypes.c_int(1)
     try:
-        # SPI_GETCLIENTAREAANIMATION: the Settings > Accessibility switch.
         if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0):
             return bool(enabled.value)
     except (AttributeError, OSError):
@@ -44,14 +42,6 @@ def motion_enabled() -> bool:
 
 
 class BoilClock:
-    """One posterized timer per toplevel; members need ``advance()`` and ``winfo_exists()``.
-
-    ``frame`` counts ticks. It is incremented before members advance, so a
-    member reading it during ``advance()`` sees the tick in progress (1 for the
-    first tick). ``tick()`` can be called directly; it never starts the timer.
-    A member with a ``boil_every`` of n advances only on frames n, 2n, 3n...
-    (default 1: every tick).
-    """
 
     def __init__(self, root):
         self.root = root
@@ -71,8 +61,6 @@ class BoilClock:
             self._size = (root.winfo_width(), root.winfo_height())
         else:
             self._holds.add("unmapped")
-        # The toplevel is in every descendant's bindtags: each handler filters
-        # on the root itself and stays cheap for everything else.
         root.bind("<Map>", self._mapped, add="+")
         root.bind("<Unmap>", self._unmapped, add="+")
         root.bind("<Configure>", self._configured, add="+")
@@ -80,7 +68,6 @@ class BoilClock:
 
     @classmethod
     def of(cls, widget) -> "BoilClock":
-        """The clock of ``widget``'s toplevel, created on first use."""
         top = widget.winfo_toplevel()
         clock = getattr(top, "_dolly_boil", None)
         if clock is None:
@@ -97,7 +84,6 @@ class BoilClock:
 
     @property
     def running(self) -> bool:
-        """True while the next tick is scheduled."""
         return self._job is not None
 
     @property
@@ -118,12 +104,11 @@ class BoilClock:
             self._cancel()
 
     def tick(self) -> None:
-        """Advance every live member that is due; dead or destroyed members are dropped."""
         self.frame += 1
         dead = []
         for member in list(self._members):
             if member not in self._members:
-                continue  # unregistered by an earlier member during this tick
+                continue
             try:
                 if member.winfo_exists():
                     if self.frame % getattr(member, "boil_every", 1) == 0:
@@ -136,7 +121,6 @@ class BoilClock:
             self._members = [member for member in self._members if member not in dead]
 
     def hold(self, reason: str) -> None:
-        """Keep every member still until the same reason is released."""
         if reason in self._holds:
             return
         self._holds.add(reason)
@@ -154,7 +138,6 @@ class BoilClock:
         self._schedule()
 
     def add_settle_listener(self, callback: Callable[[bool], None]) -> Callable[[], None]:
-        """``callback(True)`` when a resize freezes decoration, ``callback(False)`` once settled."""
         self._settle_listeners.append(callback)
 
         def remove():
@@ -163,14 +146,12 @@ class BoilClock:
         return remove
 
     def stop(self) -> None:
-        """Cancel every pending job; the clock stays inert afterwards."""
         self._stopped = True
         self._cancel()
         self._cancel_settle()
         self._members = []
         self._settle_listeners = []
 
-    # Scheduling ----------------------------------------------------------
 
     def _schedule(self):
         if (self._job is not None or self._stopped or self._holds or not self._members
@@ -209,14 +190,12 @@ class BoilClock:
             try:
                 callback(frozen)
             except tk.TclError:
-                pass  # A listener's canvas may already be gone.
+                pass
 
-    # Root events ---------------------------------------------------------
 
     def _mapped(self, event):
         if event.widget is not self.root or self._stopped:
             return
-        # The first size seen after each map is the baseline, not a resize.
         self._size = (self.root.winfo_width(), self.root.winfo_height())
         self.release("unmapped")
 
@@ -232,7 +211,7 @@ class BoilClock:
             self._size = size
             return
         if size == self._size:
-            return  # A move, not a resize.
+            return
         self._size = size
         self.hold("settle")
         self._cancel_settle()
@@ -288,7 +267,6 @@ class IdleUpdate:
             self._job = None
 
     def flush(self) -> None:
-        """Run a pending update now."""
         if self._job is not None:
             self.cancel()
             self._flush()

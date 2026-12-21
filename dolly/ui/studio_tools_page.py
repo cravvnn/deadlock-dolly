@@ -35,7 +35,6 @@ CLUSTER_GAP = 6
 ROW_GAP = 6
 SECTION_GAP = 12
 
-# Inner content widths inside KitCard (plate width - 2 * (CARD_PAD=20 + 1 px hairline)).
 MAIN_CONTENT_W = 571
 SIDE_CONTENT_W = 255
 SIDE_LABEL_W = 56
@@ -77,7 +76,6 @@ class ToolsActions:
 
 
 class StudioToolsPage:
-    """Segmented Kara KitPage for Replay Catalog, Stage Workflows, and Render History."""
 
     def __init__(self, parent, commands: ToolsActions):
         page = self.tools_page = KitPage(parent, columns=TOOLS_COLUMNS, fade=True)
@@ -92,7 +90,6 @@ class StudioToolsPage:
 
         main, side = page.columns()
 
-        # Titleless segmented mode bar (matches ControlsPage's tab card; exact 571 px fill).
         mode_card = self.mode_card = main.add_card(None)
         mrow = mode_card.row(height=30)
         self.catalog_tab = mrow.widget(
@@ -107,7 +104,6 @@ class StudioToolsPage:
             ttk.Button(mrow.host, text="Render History", style="Kit.Tab.TButton",
                        command=lambda: self.set_mode(MODE_HISTORY)), width=186)
 
-        # Build the 3 focused pairs (only the active pair is visible).
         self._build_catalog_views(main, side)
         self._build_stage_views(main, side)
         self._build_history_views(main, side)
@@ -115,7 +111,6 @@ class StudioToolsPage:
         self.set_mode(MODE_CATALOG)
         page.watch_focus()
 
-    # -- Mode switching ------------------------------------------------------
     def mode(self) -> str:
         return self._mode
 
@@ -141,11 +136,9 @@ class StudioToolsPage:
         except tk.TclError:
             pass
 
-        # Natural two-column hugging prevents stretching short side cards with dead space.
         self.page.bento(None)
 
     def set_indexing(self, active: bool, status_text: str | None = None) -> None:
-        """Update Index Folder button and status line while background indexing runs."""
         self._indexing = bool(active)
         try:
             self.index_folder_button.configure(text="Cancel Index" if self._indexing else "Index Folder…")
@@ -154,7 +147,6 @@ class StudioToolsPage:
         if status_text is not None:
             self.moment_status.set(status_text)
 
-    # -- View 1: Replay Catalog ----------------------------------------------
     def _build_catalog_views(self, main, side):
         s = self.page.scale
         card = self.moment_card = main.add_card("Moment Finder", info=MOMENT_INFO)
@@ -192,7 +184,6 @@ class StudioToolsPage:
         card.block(self.moment_tree, top=SECTION_GAP, height=224)
         card.row(top=10, height=18).label(textvariable=self.moment_status, tone="dim")
 
-        # Right 297 px card: structured Selected Moment details + full-width Jump action.
         detail = self.moment_detail_card = side.add_card("Selected Moment", edge="card_edge_pinned")
         self.moment_sel_demo = tk.StringVar(detail.host, value="None selected")
         self.moment_sel_hero = tk.StringVar(detail.host, value="—")
@@ -215,7 +206,6 @@ class StudioToolsPage:
             "Jump to Moment", self._on_jump_moment, kind="primary", width=SIDE_CONTENT_W
         )
 
-    # -- View 2: Stage Workflows ---------------------------------------------
     def _build_stage_views(self, main, side):
         card = self.stage_tools_card = main.add_card("Replay to Stage & Motion Capture", info=STAGE_MAIN_INFO)
         rows = (
@@ -256,7 +246,6 @@ class StudioToolsPage:
             r = cap.row(top=ROW_GAP)
             self.side_action_buttons.append(r.button(lbl, cb, width=SIDE_CONTENT_W))
 
-    # -- View 3: Render History ----------------------------------------------
     def _build_history_views(self, main, side):
         s = self.page.scale
         card = self.history_card = main.add_card("Recent Takes (Last 20)", info=HISTORY_INFO)
@@ -307,7 +296,6 @@ class StudioToolsPage:
         act_row.gap(7)
         self.reveal_take_button = act_row.button("Reveal Folder", self._on_reveal_take, width=124)
 
-    # -- Refresh & callbacks -------------------------------------------------
     def refresh_moments(self, *, status_override: str | None = None):
         query = self.moment_query.get().strip()
         try:

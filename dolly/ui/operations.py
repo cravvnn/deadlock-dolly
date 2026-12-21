@@ -68,7 +68,6 @@ class OperationQueue:
             self.dropped_logs += 1
 
     def pending_events(self, limit=100):
-        """Drain lazily on the caller/UI thread, preserving callback ordering."""
         for _ in range(limit):
             try:
                 event = self.events.get_nowait()

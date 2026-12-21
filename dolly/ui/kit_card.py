@@ -36,7 +36,6 @@ TITLE_LINE = 18
 
 
 class _Element:
-    """One block of a card's content column."""
 
     def __init__(self, owner, top):
         self.owner = owner
@@ -44,7 +43,7 @@ class _Element:
         self.page = owner.card.page
         self.top = top
         self.visible = True
-        self.y = None              # card-canvas px of the last layout (None while not laid out)
+        self.y = None
         self.height = 0
         self.x0 = self.width = 0
 
@@ -70,13 +69,11 @@ class _Element:
         raise NotImplementedError
 
     def page_rect(self):
-        """Page-canvas px of the element as laid out, or None."""
         if self.y is None or self.card.rect is None:
             return None
         ox, oy = self.card.origin()
         return (ox + self.x0, oy + self.y, ox + self.x0 + self.width, oy + self.y + self.height)
 
-    # compat for app code written against packed frames
     def pack(self, **_ignored) -> None:
         self.set_visible(True)
 
@@ -158,11 +155,6 @@ class KitText(KitLabel, _Element):
 
 
 class KitRow(_Element):
-    """A row of cells, vertically centred (height 30, 18 for checkbox rows, 16 for text rows).
-
-    Widgets of the row are created with master ``row.host`` (the card canvas, asserted
-    at build time) and placed on it.
-    """
 
     def __init__(self, owner, *, height=30, top=None):
         super().__init__(owner, top)
@@ -171,7 +163,6 @@ class KitRow(_Element):
                               changed=card._changed, register=lambda w: card.page._register_widget(w, self),
                               label_factory=KitText)
 
-    # building
     def label(self, text="", *, textvariable=None, width=None, tone="muted", info=None, wrap=False) -> KitText:
         return self.core.label(text, textvariable=textvariable, width=width, tone=tone, info=info, wrap=wrap)
 
@@ -219,15 +210,6 @@ class KitRow(_Element):
 
 
 class KitBlock(_Element):
-    """A full-width real widget (a table, the curve workspace, the path canvas), placed on the card.
-
-    ``height`` (design px) fixes its height; without it the widget keeps its requested
-    height (the placer follows it, and a new size lays the page out again).
-    ``bleed_left`` (px; Tk's tree cell inset is px at any scale) starts it that far
-    left of the content edge, keeping its right edge (``stage_page.bleed_left``).
-    ``extra`` (px) is added to a fixed height: a bento page grows a table to line its
-    card up with its neighbours (:meth:`.kit_page.KitPage.bento`).
-    """
 
     def __init__(self, owner, widget, *, top=None, height=None, bleed_left=0):
         super().__init__(owner, top)
@@ -256,7 +238,7 @@ class KitBlock(_Element):
         self.x0, self.width = x0, width
         height = px(s, self.fixed) + self.extra if self.fixed is not None else self.widget.winfo_reqheight()
         if self.fixed is None:
-            self.page._auto_heights[self] = height   # the page notices a table that grew off-screen
+            self.page._auto_heights[self] = height
         place = (x0 - self.bleed, y, width + self.bleed, height if self.fixed is not None else None)
         if place != self._placed:
             self._placed = place
@@ -280,7 +262,7 @@ class KitFlow(_Element):
     def __init__(self, owner, *, gap=10, row_gap=10, indent=0, top=None):
         super().__init__(owner, top)
         self.gap, self.row_gap, self.indent = gap, row_gap, indent
-        self.items = []            # [kind, obj, placed]
+        self.items = []
         self.groups = []
         self._run = None
 
@@ -353,10 +335,6 @@ class KitFlow(_Element):
 
 
 class _Container:
-    """The element-building API of cards and sections."""
-
-    def _first_gap(self):
-        return 0
 
     def _add(self, element):
         self.elements.append(element)
@@ -402,12 +380,11 @@ class _Container:
 
 
 class KitSection(_Element, _Container):
-    """A group of elements with the card's building API; hide it to hide them all (and their space)."""
 
     def __init__(self, owner, *, top=None):
         super().__init__(owner, top)
         self.elements = []
-        self.disclosure = None       # the KitDisclosure whose body this is
+        self.disclosure = None
 
     def _layout(self, x0, y, width) -> int:
         self.x0, self.width = x0, width
@@ -420,7 +397,6 @@ class KitSection(_Element, _Container):
 
 
 class _Split(_Element):
-    """Two sections side by side, a 1 px divider centred in the cell between them; stacked when narrow."""
 
     def __init__(self, owner, widths, *, top=None, stack_below=717, stack_gap=15):
         super().__init__(owner, top)
@@ -476,7 +452,6 @@ class _Split(_Element):
 
 
 class _DisclosureToggle(CanvasControl):
-    """The chevron row of a card disclosure as a canvas control (focus groups, Return/space)."""
 
     def __init__(self, disclosure, title):
         card = disclosure.card
@@ -531,7 +506,6 @@ class _DisclosureToggle(CanvasControl):
 
 
 class KitDisclosure(_Element):
-    """A canvas chevron row (h 18) that shows and hides ``body`` (a :class:`KitSection`) 15 px below it."""
 
     def __init__(self, owner, title, *, top=None):
         super().__init__(owner, top)
@@ -558,7 +532,7 @@ class KitDisclosure(_Element):
             focus = self.page._focus_path()
             for widget in self.page._widgets_in(self.body):
                 if focus == str(widget) or focus.startswith(str(widget) + "."):
-                    self.group.focus(self.toggle)   # never leave the keyboard inside a hidden body
+                    self.group.focus(self.toggle)
                     break
         self.body.visible = value
         self.card._changed()
@@ -603,14 +577,14 @@ class KitCard(_Container):
         self.title_gap = title_gap
         self.bottom = bottom
         self.edge = edge
-        self.column = column            # "main", "side" or None (full width)
+        self.column = column
         self.elements = []
         self.visible = True
-        self.rect = None                # page-canvas px of the plate, while laid out
-        self.extra = 0                  # px added above the bottom inset (a bento card with nothing to grow)
+        self.rect = None
+        self.extra = 0
         self.inset = px(s, page.CARD_PAD) + hairline(s)
         self._radius = px(s, page.CARD_RADIUS)
-        self._size = None               # (width, height) laid out
+        self._size = None
         self._placed = None
         self._dirty = True
         sheet = page.sheet
@@ -637,7 +611,6 @@ class KitCard(_Container):
         self._unfont = fonts.on_change(page, self._changed)
         self.host.bind("<Destroy>", lambda e: self._unfont() if e.widget is self.host else None, add="+")
 
-    # -- state ----------------------------------------------------------------------------------
     def shown(self) -> bool:
         return self.visible
 
@@ -670,22 +643,17 @@ class KitCard(_Container):
         self.set_visible(False)
 
     def origin(self):
-        """Page-canvas px of the card canvas's (0, 0)."""
         x0, y0, _x1, _y1 = self.rect
         return x0 + self._radius, y0
 
     def proxy_at(self):
-        """Where the card's focus stand-ins sit: a ``panel`` pixel just inside the top edge."""
         return (0, hairline(self.page.scale))
 
     def content_box(self):
-        """(x0, width) of the content in card-canvas px for the last layout."""
         width = self._size[0] if self._size else 0
         return self.inset - self._radius, max(1, width + 2 * self._radius - 2 * self.inset)
 
-    # -- layout ----------------------------------------------------------------------------------
     def measure(self, width) -> int:
-        """Lay the content out for a plate ``width`` px wide; returns the plate's height."""
         s = self.page.scale
         r, inset = self._radius, self.inset
         canvas_w = max(1, width - 2 * r)
@@ -717,7 +685,6 @@ class KitCard(_Container):
         return y
 
     def place(self, x, y, width) -> int:
-        """Put the plate at page (``x``, ``y``), ``width`` px wide; returns its bottom (page px)."""
         if self._dirty or self._size is None or self._size[0] != max(1, width - 2 * self._radius):
             self.measure(width)
         canvas_w, height = self._size
@@ -725,7 +692,7 @@ class KitCard(_Container):
         place = (x, y, canvas_w, height)
         if place != self._placed:
             self._placed = place
-            if self.window is None:   # on the sheet, which starts a radius in: sheet x == plate x
+            if self.window is None:
                 self.holder.place(x=x, y=y, width=canvas_w, height=height)
             else:
                 canvas = self.page.canvas
@@ -747,7 +714,6 @@ class KitCard(_Container):
 
 
 class KitColumn:
-    """One column of a two-column page: its cards stack from the columns' top, 15 px apart."""
 
     def __init__(self, page, name):
         self.page = page

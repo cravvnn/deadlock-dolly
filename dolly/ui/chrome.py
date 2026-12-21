@@ -22,22 +22,20 @@ from .canvas_controls import CanvasDot, CanvasFocus, CanvasLink, CanvasProgress,
 from .scale import px
 from .stickers import CanvasSticker
 
-# Shorter stages use the compact rows, narrower ones the narrow side padding.
 DESIGN_HEIGHT = 780
 WIDE_WIDTH = 940
 PAD = (40, 24)
-# Rows in design px as (design, compact): header rows from the top, footer rows from the bottom.
 TITLE_Y = (43, 28)
 SUBTITLE_Y = (67, 52)
-NOTICE_TOP = (107, 76)    # the update banner takes the page's first row (Figma [design reference])
+NOTICE_TOP = (107, 76)
 PAGE_TOP = (107, 76)
-PAGE_BOTTOM = (112, 98)   # design: the page ends where the footer's 36 px link row begins
+PAGE_BOTTOM = (112, 98)
 LINKS_Y = (94, 73)
 STATUS_Y = (58, 45)
 STICKERS_TOP = (82, 63)
 PROGRESS_Y = (24, 12)
-NOTICE_GAP = 30           # banner to the page's cards ([design reference])
-HEADER_WIDGET_GAP = 16    # the update reminder to the game status ([design reference])
+NOTICE_GAP = 30
+HEADER_WIDGET_GAP = 16
 LINK_GAP = 20
 STICKER_GAP = 10
 CONTEXT_WIDTH = 360
@@ -49,9 +47,6 @@ BUBBLE_WIDTH = 300
 BUBBLE_PAD = (12, 8)
 BUBBLE_OFFSET = 6
 
-# Sticker faces and resting poses (Figma [design reference] "Frame 25", chrome.md 4.3): positive tilt is
-# counter-clockwise. CANCEL has no Figma node: the neutral paper of STOP/RESTORE, posed like
-# START, and it takes START's place while a startup can be cancelled.
 STICKERS = {
     "stop": {"label": "STOP/RESTORE", "kind": "secondary", "tilt": -.65, "seed": 3,
              "paper": (155.10, 34.58), "paper_offset": (.4, -.9)},
@@ -71,15 +66,6 @@ class FooterLink(NamedTuple):
 
 
 class Stage(tk.Canvas):
-    """The content column beside the sidebar.
-
-    ``notice_host`` is grid-managed with row 2 free for the update notice;
-    ``workspace`` receives the page notebook (row 0) and the timeline (row 1).
-    It covers the page rectangle plus an optional right gutter for the page
-    rail (:meth:`set_rail_gutter`). Text, links, stickers, the status dot and
-    the progress line follow the variables and actions bound here; every
-    refresh is coalesced at idle.
-    """
 
     def __init__(self, master, *, scale, backdrop=None):
         tokens = ui_theme.TOKENS
@@ -87,12 +73,12 @@ class Stage(tk.Canvas):
         super().__init__(master, background=tokens["bg"], highlightthickness=0, borderwidth=0,
                          width=1, height=1, takefocus=0)
         self.backdrop = backdrop
-        self.mode = None                  # "design" or "compact" after the first layout
-        self.secondary_sticker = None     # STOP/RESTORE, every page
-        self.cancel_sticker = None        # CANCEL, in START's place while a startup can be cancelled
-        self.primary_sticker = None       # START of the shown page, if it has one
-        self.header_widget = None         # left of the game status: the update reminder (set_header_widget)
-        self._header_row = None           # (right x, title row centre y) from the last layout
+        self.mode = None
+        self.secondary_sticker = None
+        self.cancel_sticker = None
+        self.primary_sticker = None
+        self.header_widget = None
+        self._header_row = None
         self._pages = {}
         self._page = None
         self._primary_stickers = {}
@@ -102,7 +88,7 @@ class Stage(tk.Canvas):
         self._unsubscribe = []
         self._page_rect = (0, 0, 0, 0)
         self._workspace_rect = (0, 0, 0, 0)
-        self._gutter = 0                  # design px of the page rail's gutter right of the page rect
+        self._gutter = 0
         self._size = (0, 0)
         self._status_provider = None
         self._status_line = None          # (text x, dot x, centre y, wrap) from the last layout
@@ -121,14 +107,10 @@ class Stage(tk.Canvas):
         self.progress = CanvasProgress(self, scale=scale)
         self.notice_host = ttk.Frame(self, style="TFrame")
         self.notice_host.columnconfigure(0, weight=1)
-        # Grid keeps the old size of a master whose last slave leaves; this empty
-        # row keeps it managed, so the host shrinks back to 1 px with the notice.
         ttk.Frame(self.notice_host, style="TFrame", width=0, height=0).grid(row=0, column=0, sticky="ew")
         self.workspace = ttk.Frame(self, style="TFrame")
         self.workspace.columnconfigure(0, weight=1)
         self.workspace.rowconfigure(0, weight=1)
-        # Placed, not window items: the placer sizes them even before the canvas
-        # first draws, and the host reports its own size changes.
         self.notice_host.place(x=0, y=0, width=1)
         self.workspace.place(x=0, y=0, width=1, height=1)
         self._focus = CanvasFocus(self, [])
@@ -145,10 +127,8 @@ class Stage(tk.Canvas):
             backdrop.set_frame(self)
             backdrop.attach(self, self.open_areas)
 
-    # ---------------------------------------------------------------- pages
 
     def register_page(self, key, *, title, subtitle="", primary=None):
-        """Header copy for a notebook page; ``primary`` adds its START sticker."""
         key = str(key)
         self._pages[key] = (title, subtitle, primary)
         if primary is not None and id(primary) not in self._primary_stickers:
@@ -176,17 +156,14 @@ class Stage(tk.Canvas):
     def page(self):
         return self._page
 
-    # --------------------------------------------------------------- footer
 
     def set_secondary(self, action):
-        """STOP/RESTORE: shown on every page."""
         if self.secondary_sticker is not None:
             self._drop_sticker(self.secondary_sticker)
         self.secondary_sticker = self._sticker(action, "stop")
         self._show_sticker(self.secondary_sticker, True)
 
     def set_cancel(self, action):
-        """CANCEL in START's place, shown only while ``action`` is enabled."""
         if self.cancel_sticker is not None:
             self._drop_sticker(self.cancel_sticker)
         sticker = self._sticker(action, "cancel")
@@ -201,7 +178,6 @@ class Stage(tk.Canvas):
         follow()
 
     def set_links(self, links: Sequence[FooterLink]):
-        """Text links left of the status line, in order, ``px(20)`` apart."""
         for link in self.links:
             link.destroy()
         self._links = []
@@ -221,11 +197,9 @@ class Stage(tk.Canvas):
         return [link for _spec, link in self._links]
 
     def _cancelling(self):
-        """True while CANCEL stands in for START."""
         return self.cancel_sticker is not None and bool(self._shown.get(id(self.cancel_sticker)))
 
     def visible_stickers(self):
-        """Shown stickers left to right: STOP/RESTORE, then CANCEL or START."""
         return [sticker for sticker in (self.secondary_sticker, self.cancel_sticker, self.primary_sticker)
                 if sticker is not None and self._shown.get(id(sticker))]
 
@@ -233,30 +207,21 @@ class Stage(tk.Canvas):
         self.progress.bind(proxy)
 
     def bind_status(self, provider: Callable[[], tuple[str, str]], variables: Sequence[tk.Variable]):
-        """Status line: ``provider()`` returns (text, "ready" | "busy" | "error")."""
         self._status_provider = provider
         self._trace(variables, self._status_update.schedule)
         self._status_update.schedule()
 
     def bind_session(self, variable: tk.Variable, tone: Callable[[str], str]):
-        """Game status at the header's right; ``tone(text)`` is "dim", "muted" or "error"."""
         self._session = (variable, tone)
         self._trace((variable,), self._header_update.schedule)
         self._header_update.schedule()
 
     def bind_context(self, provider: Callable[[], str], variables: Sequence[tk.Variable]):
-        """Second header line at the right (shot name and current work), elided to one line."""
         self._context_provider = provider
         self._trace(variables, self._header_update.schedule)
         self._header_update.schedule()
 
     def set_header_widget(self, widget):
-        """Place ``widget`` (a child of the stage) in the header row, left of the game status.
-
-        Its right edge sits ``HEADER_WIDGET_GAP`` px left of the status text (at the page's
-        right edge without one), centred on the title row: the update reminder (Figma
-        [design reference]). It follows layouts and status changes; None removes the current one.
-        """
         old, self.header_widget = self.header_widget, widget
         if old is not None and old is not widget:
             try:
@@ -277,30 +242,21 @@ class Stage(tk.Canvas):
         except tk.TclError:
             self.header_widget = None
 
-    # --------------------------------------------------------------- layout
 
     def page_rect(self):
         """The page column (header and footer align to it; the update notice is this wide)."""
         return self._page_rect
 
     def workspace_rect(self):
-        """Where the pages are: :meth:`page_rect` plus the rail gutter on its right."""
         return self._workspace_rect
 
     def set_rail_gutter(self, design_px):
-        """Widen the page area by a right gutter of ``design_px`` for the page rail (PLAN-5 N8).
-
-        The gutter lies inside the right padding, so pages laid out in the page width keep
-        it when their rail shows. ``page_rect()`` does not change; 0 (the default) is the
-        page rect alone. The stage lays itself out again.
-        """
         gutter = max(0, int(design_px))
         if gutter != self._gutter:
             self._gutter = gutter
             self.layout()
 
     def open_areas(self):
-        """Where the backdrop shows: the stage minus the workspace rectangle."""
         width, height = self.winfo_width(), self.winfo_height()
         x0, y0, x1, y1 = self._workspace_rect
         if x1 <= x0 or y1 <= y0:
@@ -308,7 +264,6 @@ class Stage(tk.Canvas):
         return [(0, 0, width, y0), (0, y0, x0, y1), (x1, y0, width, y1), (0, y1, width, height)]
 
     def layout(self, *_args):
-        """Re-place everything at idle; a burst of changes becomes one pass."""
         self._layout_update.schedule()
 
     def _layout_now(self):
@@ -336,11 +291,9 @@ class Stage(tk.Canvas):
             self.notice_host.place_configure(x=left, y=notice_top, width=right - left)
             page_top = max(page_top, notice_top + notice + px(s, NOTICE_GAP))
         else:
-            # Empty: tucked under the page but still managed, so the notice's
-            # arrival resizes it and reports through <Configure>.
             self.notice_host.place_configure(x=left, y=page_top, width=1)
         page_bottom = max(page_top + 1, height - px(s, PAGE_BOTTOM[row]))
-        gutter = max(0, min(px(s, self._gutter), width - right))   # inside the right padding
+        gutter = max(0, min(px(s, self._gutter), width - right))
         self.workspace.place_configure(x=left, y=page_top, width=right + gutter - left,
                                        height=page_bottom - page_top)
         rect = (left, page_top, right, page_bottom)
@@ -370,7 +323,7 @@ class Stage(tk.Canvas):
             x -= px(s, STICKER_GAP)
         block = right - x - px(s, STICKER_GAP) if stickers else 0
         self._focus.set_controls(controls + stickers)
-        self._focus.place(0, height - 1)    # the 1 px stand-in, clear of every control
+        self._focus.place(0, height - 1)
         wrap = max(px(s, STATUS_MIN_WRAP), right - left - block - px(s, STATUS_STICKER_GAP))
         self.status_label.configure(wraplength=wrap)
         self._status_line = (left + px(s, STATUS_TEXT_X), left + px(s, STATUS_DOT_X),
@@ -393,7 +346,6 @@ class Stage(tk.Canvas):
             return 1
         return max(1, round((box[3] - box[1]) / max(1, self._body_font.metrics("linespace"))))
 
-    # ------------------------------------------------------------- refresh
 
     def _refresh_status(self):
         if self._status_provider is None:
@@ -420,10 +372,8 @@ class Stage(tk.Canvas):
             name = variable.trace_add("write", lambda *_args: callback())
             self._traces.append((variable, name))
 
-    # ------------------------------------------------------------- stickers
 
     def _sticker(self, action, name):
-        """A hidden sticker for ``action`` drawn as ``STICKERS[name]``."""
         sticker = CanvasSticker(self, action=action, scale=self.ui_scale, font=fonts.font(self, "sticker"),
                                 **STICKERS[name])
         sticker.set_shown(False)
@@ -441,7 +391,6 @@ class Stage(tk.Canvas):
         self._shown.pop(id(sticker), None)
         sticker.destroy()
 
-    # --------------------------------------------------- full status bubble
 
     def _pointer_moved(self, event):
         line = self._status_line
@@ -457,7 +406,6 @@ class Stage(tk.Canvas):
             self._hide_bubble()
 
     def _show_bubble(self):
-        """The whole elided status message, just above the status line."""
         self._bubble_job = None
         if self._status_line is None:
             return
@@ -491,7 +439,7 @@ class Stage(tk.Canvas):
             try:
                 self._bubble.place_forget()
             except tk.TclError:
-                pass  # already gone with the stage
+                pass
 
     def _destroyed(self, event):
         if event.widget is not self:
@@ -509,7 +457,6 @@ class Stage(tk.Canvas):
             except tk.TclError:
                 pass
         self._unsubscribe = []
-        # Controls follow actions that outlive this canvas: let go of them too.
         for control in [*self.links, *self._primary_stickers.values(), self.secondary_sticker,
                         self.cancel_sticker, self.status_dot, self.progress]:
             if control is not None:
@@ -517,13 +464,6 @@ class Stage(tk.Canvas):
 
 
 def style_title_bar(root) -> None:
-    """Recolour the native title bar dark through DWM before and on window map.
-
-    The frame stays the real Windows frame (snapping, resizing and caption
-    buttons keep working); DWM only recolours it. Caption, text and border
-    colours need Windows 11; Windows 10 (20H1+) gets the dark title bar only.
-    ``DOLLY_UI_DARK_TITLE=0`` keeps the system title bar. Never raises.
-    """
     if sys.platform != "win32" or os.environ.get("DOLLY_UI_DARK_TITLE") == "0":
         return
 
@@ -534,9 +474,6 @@ def style_title_bar(root) -> None:
 
     root.bind("<Map>", mapped, add="+")
     try:
-        # Paint early if a frame HWND already exists (prevents an initial white
-        # flash before <Map>), and repaint again on every <Map> (covers reused
-        # withdrawn dialogs and frames recreated by transient/resizable).
         _paint_title_bar(root, mapped=bool(root.winfo_ismapped()))
     except tk.TclError:
         pass
@@ -567,27 +504,21 @@ def _paint_title_bar(root, *, mapped: bool = False):
             return red | green << 8 | blue << 16
 
         tokens = ui_theme.TOKENS
-        set_attribute(20, 1) or set_attribute(19, 1)      # DWMWA_USE_IMMERSIVE_DARK_MODE (and pre-20H1)
-        set_attribute(35, colorref(tokens["bg"]))           # DWMWA_CAPTION_COLOR
-        set_attribute(36, colorref(tokens["text"]))         # DWMWA_TEXT_COLOR
-        set_attribute(34, colorref(tokens["bg"]))           # DWMWA_BORDER_COLOR
+        set_attribute(20, 1) or set_attribute(19, 1)
+        set_attribute(35, colorref(tokens["bg"]))
+        set_attribute(36, colorref(tokens["text"]))
+        set_attribute(34, colorref(tokens["bg"]))
         user32 = ctypes.windll.user32
         user32.SetWindowPos.argtypes = (
             wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
             ctypes.c_int, ctypes.c_int, wintypes.UINT)
         user32.SetWindowPos.restype = wintypes.BOOL
-        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
         user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
         if mapped:
             user32.RedrawWindow.argtypes = (
                 wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT)
             user32.RedrawWindow.restype = wintypes.BOOL
-            # RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME
             user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0100 | 0x0400)
-            # On Windows 10/11, Tk Toplevels often keep the initial light caption
-            # until WM_NCACTIVATE runs (e.g. Alt-Tabbing out and back). Post an
-            # asynchronous pair that ends in the window's true foreground state
-            # so DWM commits the dark title bar immediately without stealing focus.
             if getattr(root, "_dolly_title_hwnd", None) != raw_hwnd:
                 root._dolly_title_hwnd = raw_hwnd
 
@@ -616,11 +547,6 @@ def _paint_title_bar(root, *, mapped: bool = False):
 
 
 def work_area(root) -> tuple[int, int, int, int]:
-    """Usable desktop (left, top, right, bottom) without the taskbar, in this process's pixels.
-
-    The monitor the window is on once it is mapped; before that the primary
-    monitor, where a new window opens. Falls back to the whole screen.
-    """
     if sys.platform == "win32":
         try:
             import ctypes
@@ -635,12 +561,12 @@ def work_area(root) -> tuple[int, int, int, int]:
                 user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
                 info = MONITORINFO()
                 info.cbSize = ctypes.sizeof(info)
-                monitor = user32.MonitorFromWindow(wintypes.HWND(int(root.wm_frame(), 16)), 2)  # NEAREST
+                monitor = user32.MonitorFromWindow(wintypes.HWND(int(root.wm_frame(), 16)), 2)
                 if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
                     work = info.rcWork
                     return work.left, work.top, work.right, work.bottom
             rect = wintypes.RECT()
-            if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+            if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
                 return rect.left, rect.top, rect.right, rect.bottom
         except (AttributeError, OSError, ValueError, tk.TclError):
             pass
@@ -648,17 +574,11 @@ def work_area(root) -> tuple[int, int, int, int]:
 
 
 def frame_size(*, menu: bool = False) -> tuple[int, int]:
-    """Width and height the native frame (borders, title bar, a menu bar if ``menu``) adds to a client area.
-
-    Dialogs and the main window when it keeps a native caption; no Dolly window has a native
-    menu bar (File and Edit live on the main window's own title bar, USER-ADDITIONS UPDATE 20).
-    """
     if sys.platform == "win32":
         try:
             import ctypes
             from ctypes import wintypes
             rect = wintypes.RECT(0, 0, 0, 0)
-            # WS_OVERLAPPEDWINDOW at the process's DPI (system DPI once DPI aware).
             if ctypes.windll.user32.AdjustWindowRectEx(ctypes.byref(rect), 0x00CF0000, bool(menu), 0):
                 return rect.right - rect.left, rect.bottom - rect.top
         except (AttributeError, OSError):

@@ -67,7 +67,6 @@ def build_library(app):
 
 
 def build_camera(app):
-    """The Camera page (PLAN-5 3.1): its widgets and variables become the app's, as before."""
     from .gui import ASPECT_PRESETS, FIELD_LABELS, FIELDS
     from .ui.camera_page import CameraActions, CameraPage, CameraState
 
@@ -132,12 +131,10 @@ def build_camera(app):
         setattr(app, name, getattr(view, name))
     app.capture_hotkey_checkboxes.append(view.capture_hotkey_checkbox)
     app._attach_players = {}
-    # Shot Playback is pinned in the page's dock while Camera shows (N10).
     app._playback_hosts[str(app.camera_tab)] = view.playback_host
 
 
 def build_look(app):
-    """The Look page (PLAN-5 3.2); it creates the Citadel DOF variables the app's helpers use (N12)."""
     from .debug_view import DEBUG_VIEW_IDS, DEBUG_VIEW_LABELS
     from .particles import PARTICLE_INTENSITY_MAX, PARTICLE_INTENSITY_MIN, PARTICLE_LABELS
     from .ui.look_page import LookActions, LookPage, LookState
@@ -184,12 +181,10 @@ def build_look(app):
                  "citadel_focus_scale", "citadel_enabled", "citadel_sensor", "citadel_sensor_text",
                  "citadel_focus_internal", "citadel_focus_text", "debug_card", "debug_view_combo"):
         setattr(app, name, getattr(view, name))
-    # Shot Playback is pinned in the page's dock while Look shows, as on Camera.
     app._playback_hosts[str(app.cvar_tab)] = view.playback_host
 
 
 def build_scene(app):
-    """The Scene page: the shot's weather or its objects and lights, mirroring the in-game drawer."""
     from . import skybox, vpk_models
     from . import weather as w
     from .ui.scene_page import (BUILD_UP_INFO, LENS_MOTION_INFO, WET_GROUND_INFO, Control,
@@ -288,7 +283,6 @@ def build_scene(app):
 
 
 def build_playback(app, parent):
-    """Shot Playback (PLAN-5 3.1.1): one frame in the stage workspace, adopted by Camera or Look."""
     from .ui.playback_card import PlaybackActions, PlaybackCard, PlaybackState
 
     state = PlaybackState(
@@ -314,12 +308,10 @@ def build_playback(app, parent):
     )
     view = PlaybackCard(parent, state, commands)
     app.playback_view = view
-    # Never gridded: the page being shown adopts it (gui.DollyApp._host_timeline).
     for name in ("timeline_frame", "timeline_body", "slider", "time_entry", "speed_combo", "rate_combo",
                  "smoothing_row", "smoothing_combo", "playback_disclosure", "play_button", "pause_button",
                  "stop_button", "preview_frame_button", "seek_button"):
         setattr(app, name, getattr(view, name))
-    # The card packs the console smoothing row; the poll unpacks it for the native driver.
     app._smoothing_packed = True
 
 
@@ -491,7 +483,6 @@ def build_export(app):
     app.video_layer_checkboxes = view.video_layer_checkboxes
     app.video_clean_world_checkbox = getattr(view, "video_clean_world_checkbox", None)
     app.video_path_entry = view.video_path_entry
-    # Added to the field's own bindings: leaving it also puts back the elided path cover.
     app.video_path_entry.bind("<FocusOut>", app._remember_export_folder, add="+")
     app.video_path_entry.bind("<Return>", app._remember_export_folder, add="+")
     app.video_pov_controls = view.video_pov_controls

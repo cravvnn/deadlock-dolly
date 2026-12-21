@@ -12,7 +12,6 @@ from . import settings_page
 from .kit_controls import KitSlider
 from .settings_page import SENSITIVITY_PRESETS, SENSITIVITY_TICKS, sensitivity_to_position
 
-# The legacy card's description, now the Camera Feel title's info bubble (same copy).
 FEEL_INFO = ("Free-camera look speed. Lower it when a high-DPI mouse makes the camera spin, "
              "or raise it for a slow desktop mouse.")
 

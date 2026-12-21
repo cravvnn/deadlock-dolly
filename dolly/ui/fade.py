@@ -42,7 +42,6 @@ LRU_SIZE = 24
 
 
 def _cloaked(hwnd) -> bool:
-    """True when DWM hides the window (or cannot say)."""
     import ctypes
     value = ctypes.c_int(0)
     result = ctypes.WinDLL("dwmapi").DwmGetWindowAttribute(ctypes.c_void_p(hwnd), DWMWA_CLOAKED,
@@ -55,11 +54,10 @@ def _on_monitor(hwnd) -> bool:
     user32 = ctypes.WinDLL("user32")
     user32.MonitorFromWindow.restype = ctypes.c_void_p
     user32.MonitorFromWindow.argtypes = (ctypes.c_void_p, ctypes.c_uint)
-    return bool(user32.MonitorFromWindow(ctypes.c_void_p(hwnd), 0))   # MONITOR_DEFAULTTONULL
+    return bool(user32.MonitorFromWindow(ctypes.c_void_p(hwnd), 0))
 
 
 def available(root) -> bool:
-    """True when a fade popup may exist for ``root``'s window right now (see the module guards)."""
     if os.environ.get("DOLLY_UI_FADE", "1") == "0" or sys.platform != "win32" or runtime.wine_version():
         return False
     try:
@@ -78,13 +76,6 @@ def _smoothstep(t: float) -> float:
 
 
 def render_rows(width, height, spans, rgb, edge) -> bytes:
-    """A band's premultiplied BGRA rows (top-down), ``width`` x ``height`` px.
-
-    ``spans``: (x0, x1, y0, y1) band px where a card lies under the band; elsewhere the
-    band is transparent. ``rgb``: (r, g, b) or ``#rrggbb``. ``edge``: ``"top"`` (cut at
-    row 0) or ``"bottom"`` (cut at the last row); alpha = 255 · smoothstep(t), t = 1 at
-    the cut edge, 0 at the other.
-    """
     width, height = max(0, int(width)), max(0, int(height))
     if isinstance(rgb, str):
         rgb = ui_theme.rgb(rgb)
@@ -112,7 +103,6 @@ def render_rows(width, height, spans, rgb, edge) -> bytes:
 
 
 class Win32Backend:
-    """The layered popups (ctypes). Every call is plain Win32; nothing calls back into Python."""
 
     _class_atom = None
 
@@ -175,13 +165,12 @@ class Win32Backend:
         self.instance = kernel32.GetModuleHandleW(None)
         self.class_name = "DollyScrollFade"
         if Win32Backend._class_atom is None:
-            # The window procedure is DefWindowProcW itself: a raw function pointer, no Python callback.
             self._proc = ctypes.cast(user32.DefWindowProcW, self.WNDPROC)
             klass = WNDCLASSEXW(cbSize=ctypes.sizeof(WNDCLASSEXW), lpfnWndProc=self._proc,
                                 hInstance=self.instance, lpszClassName=self.class_name)
             user32.RegisterClassExW.argtypes = (ctypes.POINTER(WNDCLASSEXW),)
             atom = user32.RegisterClassExW(ctypes.byref(klass))
-            if not atom and ctypes.get_last_error() not in (0, 1410):   # 1410: class already exists
+            if not atom and ctypes.get_last_error() not in (0, 1410):
                 raise OSError("RegisterClassExW failed")
             Win32Backend._class_atom = atom or True
             Win32Backend._class_ref = (klass, self._proc)
@@ -191,12 +180,12 @@ class Win32Backend:
         self.dwm.DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, self.ctypes.byref(flag), self.ctypes.sizeof(flag))
 
     def create(self, owner):
-        ex = 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000   # LAYERED | TRANSPARENT | TOOLWINDOW | NOACTIVATE
+        ex = 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000
         hwnd = self.user32.CreateWindowExW(ex, self.class_name, None, 0x80000000, 0, 0, 1, 1, owner, None,
                                            self.instance, None)
         if not hwnd:
             raise OSError("CreateWindowExW failed")
-        self._cloak(hwnd, True)   # never seen before the guard says so
+        self._cloak(hwnd, True)
         return {"hwnd": hwnd, "dc": None, "bitmap": None, "old": None, "bits": None, "size": None}
 
     def _surface(self, handle, width, height):
@@ -237,7 +226,7 @@ class Win32Backend:
         handle.update(dc=None, bitmap=None, old=None, bits=None, size=None)
 
     def _blend(self, alpha):
-        return self.BLENDFUNCTION(0, 0, max(0, min(255, int(alpha))), 1)   # AC_SRC_OVER, AC_SRC_ALPHA
+        return self.BLENDFUNCTION(0, 0, max(0, min(255, int(alpha))), 1)
 
     def update(self, handle, x, y, width, height, data, alpha):
         if len(data) != width * height * 4:
@@ -260,10 +249,10 @@ class Win32Backend:
         self.user32.SetWindowPos(handle["hwnd"], None, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010)
 
     def show(self, handle):
-        self.user32.ShowWindow(handle["hwnd"], 4)          # SW_SHOWNOACTIVATE
+        self.user32.ShowWindow(handle["hwnd"], 4)
 
     def hide(self, handle):
-        self.user32.ShowWindow(handle["hwnd"], 0)          # SW_HIDE
+        self.user32.ShowWindow(handle["hwnd"], 0)
 
     def uncloak(self, handle):
         self._cloak(handle["hwnd"], False)
@@ -281,9 +270,9 @@ class _Band:
     def __init__(self, edge):
         self.edge = edge
         self.handle = None
-        self.shown = False       # the popup is visible (perhaps at alpha 0 while ramping)
-        self.wanted = False      # the edge is cut
-        self.alpha = 0.0         # constant alpha, 0..1
+        self.shown = False
+        self.wanted = False
+        self.alpha = 0.0
         self.signature = None
         self.position = None
         self.uncloaked = False
@@ -310,8 +299,8 @@ class ScrollFade:
         self.renders = 0
         self.bands = {"top": _Band("top"), "bottom": _Band("bottom")}
         self._lru: OrderedDict = OrderedDict()
-        self._origin = None          # the scrolling viewport's screen (x, y, width, height)
-        self._held = set()           # "moving", "settle", "unmapped"
+        self._origin = None
+        self._held = set()
         self._move_job = None
         self._available = None
         self._destroyed = False
@@ -326,7 +315,6 @@ class ScrollFade:
         self._unlisten = clock.add_settle_listener(
             lambda frozen: self._hold("settle") if frozen else self._release("settle"))
 
-    # -- guards ---------------------------------------------------------------------------------
     def _hold(self, reason):
         if reason not in self._held:
             self._held.add(reason)
@@ -355,7 +343,6 @@ class ScrollFade:
         self._release("moving")
 
     def _remeasure(self):
-        """Cache where the viewport is on screen (a configure, map or settle), then follow the view."""
         try:
             canvas = self.page.canvas
             self._origin = (canvas.winfo_rootx(), canvas.winfo_rooty(), canvas.winfo_width(), canvas.winfo_height())
@@ -369,12 +356,10 @@ class ScrollFade:
             self._available = not self._held and available(self._root)
         return self._available
 
-    # -- bands ----------------------------------------------------------------------------------
     def band_height(self, viewport) -> int:
         return max(0, min(px(self.page.scale, self.height), viewport // 3))
 
     def spans(self, edge, top, band, viewport):
-        """The card spans (band px) under the ``edge`` band for the view starting at page y ``top``."""
         y0 = top if edge == "top" else top + viewport - band
         spans = []
         for x0, py0, x1, py1 in self.page._plate_rects:
@@ -396,7 +381,6 @@ class ScrollFade:
         return bits
 
     def update(self) -> None:
-        """Follow the view: show, move, re-render or hide the bands (cheap; from the scroll path)."""
         if self.broken or self._destroyed:
             return
         try:
@@ -479,7 +463,6 @@ class ScrollFade:
         Animator.of(self._root).run(key, self.RAMP_MS, apply, start=band.alpha, end=target, done=done)
 
     def hide(self) -> None:
-        """Hide both bands at once (no ramp)."""
         for edge, band in self.bands.items():
             Animator.of(self._root).stop((self, edge))
             band.alpha = 0.0

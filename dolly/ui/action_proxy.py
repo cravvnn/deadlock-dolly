@@ -33,12 +33,6 @@ class _Subscribers:
 
 
 class ActionProxy:
-    """A Tk-button-compatible action with no widget of its own.
-
-    ``text`` is the accessible name (kept for tests and existing call sites);
-    ``label`` is the short face a sticker draws and defaults to ``text``.
-    ``"readonly"`` and ``"active"`` count as enabled, as on ttk widgets.
-    """
 
     def __init__(self, text: str, command=None, *, label: str | None = None, state: str = "normal"):
         self._options = {"text": str(text), "label": label, "state": _state(state), "command": command}
@@ -56,7 +50,6 @@ class ActionProxy:
     __getitem__ = cget
 
     def configure(self, cnf=None, **options):
-        """Change ``text``, ``label``, ``state`` or ``command``; subscribers hear about a change."""
         if cnf:
             options = {**cnf, **options}
         if not options:
@@ -86,14 +79,12 @@ class ActionProxy:
         return self._options["state"] != "disabled"
 
     def invoke(self):
-        """Run the command when enabled and return its result, else ``""`` (like Tk)."""
         command = self._options["command"]
         if not self.enabled() or command is None:
             return ""
         return command()
 
     def subscribe(self, callback: Callable[["ActionProxy"], None]) -> Callable[[], None]:
-        """Call ``callback(proxy)`` after every change; returns an unsubscribe function."""
         return self._subscribers.add(callback)
 
     def __repr__(self):
@@ -101,10 +92,6 @@ class ActionProxy:
 
 
 class ProgressProxy:
-    """The ``start(interval)``/``stop()`` API of an indeterminate ``ttk.Progressbar``.
-
-    The interval is ignored: the drawn line steps on the shared boil clock.
-    """
 
     def __init__(self):
         self._running = False
