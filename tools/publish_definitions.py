@@ -11,7 +11,7 @@ diff, commit, and push to the default branch: that publish is the distribution.
 
 Usage::
 
-    python tools/publish_definitions.py --profile native/profiles/deadlock-2026-10-22-6819-complete.json \
+    python tools/publish_definitions.py --profile native/profiles/deadlock-2026-12-19-6915-complete.json \
         --engine-layout 6728 --tier0-layout modern_6801 --editing --stock
 
     python tools/publish_definitions.py --check

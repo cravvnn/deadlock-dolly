@@ -244,37 +244,17 @@ int main() {
     check(!resolve_client_profile(module, true, remote.get()).resolved,
           "published signature refuses a match away from the reviewed setup");
 
-    const dolly_compat::CompatClientProfile* bundled = nullptr;
-    for (const auto& profile : dolly_compat::kCompatClientProfiles)
-        if (!bundled && !profile.camera_layout_revision && profile.signature &&
-            profile.signature_size)
-            bundled = &profile;
-    check(bundled != nullptr, "a bundled signature profile exists");
-    if (bundled) {
-        // A second setup copy carries the bundled signature, its own unique
-        // caller and an aspect-source anchor inside its body.
-        constexpr std::uint32_t kBundledSetup = 0x1500, kBundledCall = 0x1020;
-        Image signed_image;
-        std::memcpy(signed_image.at(kBundledSetup), bundled->signature, bundled->signature_size);
-        const auto call = signed_image.displacement(kBundledCall, 5, kBundledSetup);
-        signed_image.bytes(kBundledCall, {0xE8, static_cast<unsigned char>(call & 0xFF),
-                                          static_cast<unsigned char>((call >> 8) & 0xFF),
-                                          static_cast<unsigned char>((call >> 16) & 0xFF),
-                                          static_cast<unsigned char>((call >> 24) & 0xFF)});
-        const auto source = signed_image.displacement(0x1700, 7, 0x3300);
-        signed_image.bytes(0x1700, {0x48, 0x8B, 0x0D, static_cast<unsigned char>(source & 0xFF),
-                                    static_cast<unsigned char>((source >> 8) & 0xFF),
-                                    static_cast<unsigned char>((source >> 16) & 0xFF),
-                                    static_cast<unsigned char>((source >> 24) & 0xFF)});
-        signed_image.bytes(0x1710, {0x48, 0x8B, 0x01, 0xFF, 0x90, 0xB0, 0x02, 0x00, 0x00});
-        HMODULE signed_module = reinterpret_cast<HMODULE>(signed_image.buffer.data());
-        CompatResolution aob = resolve_client_profile(signed_module, true);
-        check(aob.resolved && !aob.exact, "bundled signature resolves the synthetic build");
-        check(aob.setup == kBundledSetup, "bundled signature setup is base-relative");
-        check(aob.caller == kBundledCall + 5, "bundled signature caller is base-relative");
-        check(aob.view_table == 0x3408, "bundled signature vtable is base-relative");
-        check(aob.globals == 0x3100, "bundled signature globals are base-relative");
-        check(aob.engine_client == 0x3300, "bundled signature engine client is base-relative");
+    check(dolly_compat::kCompatClientProfileCount > 0, "bundled client profiles exist");
+    for (const auto& profile : dolly_compat::kCompatClientProfiles) {
+        check(profile.sha256 && std::strlen(profile.sha256) == 64,
+              "bundled client profile carries a full SHA-256 hash");
+        check(profile.image_size > 0 && profile.main_view_setup > 0 &&
+                  profile.main_view_caller > 0 && profile.primary_vtable > 0 &&
+                  profile.globals > 0 && profile.engine_client > 0,
+              "bundled client profile carries non-zero reviewed offsets");
+        check(profile.camera_layout_revision == 1 && profile.view_setup_delegate > 0 &&
+                  !profile.signature && profile.signature_size == 0,
+              "bundled rev-1 client profile stays exact-hash guarded");
     }
 
     if (failures) {

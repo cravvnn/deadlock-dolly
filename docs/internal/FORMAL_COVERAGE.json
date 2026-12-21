@@ -11139,7 +11139,7 @@
     },
     {
       "path": "native/include/dolly_player_scene_generated.hpp",
-      "sha256": "d65c9108a706213f6ac37b6133195a287b6daafcfd4d26d80b38e6d23c1c4bdd",
+      "sha256": "af704eaa62b0a4abd66f136a171982164d09e8593a5f6a4816c943dc22a29163",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -14537,7 +14537,7 @@
     },
     {
       "path": "native/src/dolly_compat_generated.hpp",
-      "sha256": "a9fcc1f016c9da97ce2bf3a786fc74d7bcbfa565cfeaad9edc045b67a967424c",
+      "sha256": "2066deafbbd06607e2ca04153a1fbc0bc27063052ab3196eff4a5420a1d84e70",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -15098,7 +15098,7 @@
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
-      "sha256": "1f02db3752cb634ce2512fabd6bb69313a8f3bc25cda42628409419d37da38af",
+      "sha256": "ee9652acd50500f4db0323bff802cad8634a266cc80447659cfeade8d04d1da6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -18975,7 +18975,7 @@
     },
     {
       "path": "tools/generate_profile.py",
-      "sha256": "9e34c8900e872ad8950238cc72cb8949cbe5ede19aa24dbdcab2eae14a695d1d",
+      "sha256": "7ef39272dd8d8b9465c4127124bf3bdc5a96093c1ee9592227b00dcd4be2365c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19082,7 +19082,7 @@
     },
     {
       "path": "tools/publish_definitions.py",
-      "sha256": "e44c3ecbcac20014804c5ce7667f7dd2f11f8ae6f07d1456b6c4dfdb68e2b340",
+      "sha256": "1c562494c3dffbdb451dd15238d7275b900f3f358b7c70692c01cd833abca16b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -25991,404 +25991,6 @@
       "sha256": "6d59c9a8ecbb9b34fb067c3d2843b8f77d3725e0e4ad3333502cb158319dffda"
     },
     {
-      "path": "native/profiles/deadlock-2026-09-09-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-11-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-11b-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-16-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-17-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-17b-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-25-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-29-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-29-hotfix-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-30-6726-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-09-30-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-01-6728-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-01-6730-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-01-6731-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-02-6739-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-02-6742-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-02-6745-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-04-6746-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-05-6753-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-06-6757-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-06-6759-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-07-6762-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-07-6763-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-08-6765-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-08-6766-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-09-6769-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-09-6774-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-13-6779-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-14-6782-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-15-6785-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-16-6793-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-19-6796-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-20-6801-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-20-6803-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-20-6805-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-20-6806-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-20-6807-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-21-6810-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-21-6812-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-22-6813-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-22-6814-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-22-6815-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-22-6817-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-22-6819-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-26-6821-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-30-6826-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-30-6827-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-30-6828-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-30-6829-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-30-6831-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-30-6835-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-31-6837-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-10-31-6839-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-02-6842-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-03-6844-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-03-6848-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-04-6849-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-04-6851-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-05-6853-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-05-6857-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-05-6858-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-05-6860-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-11-6861-complete.json",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-18-6864-complete.json",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-23-6865-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-24-6866-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-26-6871-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-26-6872-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-26-6873-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-26-6875-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-27-6877-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-27-6880-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-27-6882-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-28-6883-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-29-6889-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-30-6890-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-11-30-6891-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-12-01-6894-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-12-02-6895-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-2026-12-04-6897-complete.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "native/profiles/deadlock-2026-12-06-6899-complete.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -26424,100 +26026,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "native/profiles/deadlock-client-2026-09-07-engine-2026-08-13.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/deadlock-client-2026-09-09-engine-2026-08-13.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "native/profiles/manifest.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/profiles/runtime-contracts.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-09-09.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-09-29.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-09-30-6726.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-10-02-6745.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-10-05-6753.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-10-06-6757.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-10-09-6769.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-10-13-6779.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-10-14-6782.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-10-16-6793.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-10-20-6801.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-11-05-6853.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-11-11-6861.json",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-11-18-6864.json",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-11-24-6866.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/scenesystem-2026-12-04-6897.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -26537,80 +26051,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "native/profiles/soundsystem-2026-09-29.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-09-30-6726.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-10-02-6745.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-10-05-6753.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-10-06-6757.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-10-09-6769.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-10-13-6779.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-10-14-6782.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-10-16-6793.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "native/profiles/soundsystem-2026-10-20-6801.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/profiles/soundsystem-2026-11-05-6853.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-11-11-6861.json",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-11-18-6864.json",
-      "category": "metadata/configuration/documentation input"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-11-24-6866.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "Explicit source role; CRAV bounded scopes and owner checks do not establish full captured-scene or whole-program proof."
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-12-04-6897.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "native/profiles/soundsystem-2026-12-06-6899.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

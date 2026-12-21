@@ -17,8 +17,8 @@ Usage::
 
     python tools/generate_profile.py \
         --game-dir "B:/SteamLibrary/steamapps/common/Deadlock" \
-        --previous native/profiles/deadlock-2026-09-09-complete.json \
-        --label 2026-09-11
+        --previous native/profiles/deadlock-2026-12-11-6913-complete.json \
+        --label 2026-12-19-6915
 """
 from __future__ import annotations
 

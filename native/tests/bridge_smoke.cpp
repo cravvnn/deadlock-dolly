@@ -1027,8 +1027,9 @@ void follow_anchor_guard_checks(Fixture& f) {
     profile.services_table = 0x1500;
     profile.observer_base = 0x1600;
     profile.pawn_table = 0x1700;
-    require(profile.local_player_table == 0,
-            "Retained Follow profile unexpectedly admits a local player pawn");
+    require(profile.local_player_table != 0,
+            "Current Follow profile must carry a reviewed local player pawn vtable");
+    profile.local_player_table = 0;
     profile.observer_services_offset = dolly::reviewed::FollowTarget::OBSERVER_SERVICES_OFFSET;
     require(profile.observer_services_offset == 0xe98,
             "Current Follow fixture must use the separately reviewed observer member");

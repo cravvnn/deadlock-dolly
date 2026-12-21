@@ -37,23 +37,23 @@ static int __fastcall september_producer(std::uintptr_t a, void* object, void* m
 #endif
 int main() {
     using namespace dolly::player_capture;
-    // Reproduce the 6745 failure: selecting the current module must select its
-    // moved producer, not just change a vtable on the older September layout.
+    // Selecting the current reviewed module must select its exact producer and
+    // table rather than reusing an older layout.
     const auto* current = reviewed_scene_profile(
-        "eb8082bbb3b1895ae37c90181192e0f4b5787fe8fa2986114dd6173fdc234849", 0x9c6000,
-        "ca0cd37c078fd070d9b8f4708fc892971d2a35f4c637624b366395e205723889", 0x4b7000);
-    require(current && current->layout.producer == 0x5c8f0 && current->layout.table == 0x61e860);
+        "b52a47c7a3184b7b614944390631bae4c8cbea468900472d07356cdbd837e769", 0x9c3000,
+        "4be9f8cc87c3215b65497bd086a68dc40741dfdd999e742cae746d26398ca008", 0x4b5000);
+    require(current && current->layout.producer == 0x5ca20 && current->layout.table == 0x61e808);
     require(current->september && current->layout.owner == 0xd8 && current->layout.gpu_buffer == 0x70);
-    // Every old pair retains its original entry and ABI. Crossed pairs, missing
+    // Every retained pair retains its reviewed entry and ABI. Crossed pairs, missing
     // modules, changed identities and wrong PE sizes must never enable a hook.
-    const std::uintptr_t entries[] = {0x564b0, 0x5c8e0, 0x5c8e0, 0x5c8f0, 0x5c8f0, 0x5c8f0, 0x5c8f0, 0x5c8f0, 0x5c8f0, 0x5c8f0, 0x5c9a0, 0x5c9a0, 0x5c970, 0x5c970, 0x5c970, 0x5c970, 0x5c970, 0x5ca20};
-    const std::uintptr_t tables[] = {0x5d4fe8, 0x61e7d0, 0x61e860, 0x61e860, 0x61e860, 0x61e800, 0x61e800, 0x61e800, 0x61e800, 0x61e800, 0x61e810, 0x61e880, 0x61e880, 0x61e808, 0x61e808, 0x61e808, 0x61e808, 0x61e808};
+    const std::uintptr_t entries[] = {0x5c970, 0x5ca20};
+    const std::uintptr_t tables[] = {0x61e808, 0x61e808};
     static_assert(std::size(entries) == std::size(kSceneProfiles));
     static_assert(std::size(tables) == std::size(kSceneProfiles));
     unsigned profile_index = 0;
     for (const auto& scene : kSceneProfiles) {
         require(scene.layout.producer == entries[profile_index] && scene.layout.table == tables[profile_index]);
-        require(scene.september == (profile_index != 0));
+        require(scene.september);
         ++profile_index;
         for (const auto& renderer : kSceneProfiles) {
             // Two reviewed scenes may share one renderer identity (6753/6757);
