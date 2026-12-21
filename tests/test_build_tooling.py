@@ -603,5 +603,54 @@ class BuildSpeedupTests(unittest.TestCase):
             self.assertIn('=== tests.test_two (exit 0) ===', log_text)
 
 
+class ReleaseNotesFormatTests(unittest.TestCase):
+    def test_bold_multiline_highlights_and_collapsible_details(self):
+        import check_release_notes
+        from dolly.release_notes import parse_release_notes
+
+        body = (
+            "### Deadlock Dolly v0.9.9-beta\n\n"
+            "**0.9.9-beta**\n\n"
+            "- **Consistent Spacebar playback across overlay tabs.**  \n"
+            "  **Before:** Pressing Space in Anim could not pause again, and Replay ignored Space.  \n"
+            "  **After:** Space now cleanly plays and pauses the active tab transport.\n\n"
+            "- **Easier to read release notes.**  \n"
+            "  **Before:** Title, Before, and After ran together in one paragraph.  \n"
+            "  **After:** Each section breaks onto its own line with bold labels.\n\n"
+            "#### Full technical details\n\n"
+            "<details>\n"
+            "<summary>Full technical changelog</summary>\n\n"
+            "- **Should stay hidden from in-app cards.**  \n"
+            "  **Before:** Technical item.  \n"
+            "  **After:** Still only in expandable details.\n\n"
+            "</details>\n"
+        )
+        entries = check_release_notes.validate_publish_body(body, "0.9.9-beta")
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["title"], "Consistent Spacebar playback across overlay tabs.")
+        self.assertIn("Replay ignored Space", entries[0]["before"])
+        self.assertIn("active tab transport", entries[0]["after"])
+        self.assertEqual(parse_release_notes(body, "v0.9.9-beta"), entries)
+
+    def test_legacy_italic_highlights_and_duplicate_tag_rejection(self):
+        from dolly.release_notes import parse_release_notes
+
+        legacy = (
+            "**0.9.8-beta**\n"
+            "- **Legacy bullet.** *Before:* Old text. *After:* New text.\n"
+        )
+        entries = parse_release_notes(legacy, "0.9.8-beta")
+        self.assertEqual(entries, [{
+            "title": "Legacy bullet.",
+            "before": "Old text.",
+            "after": "New text.",
+        }])
+        malformed = (
+            "**0.9.9-beta**\n"
+            "- **Bad bullet.** **Before:** One **Before:** two. **After:** Three.\n"
+        )
+        self.assertEqual(parse_release_notes(malformed, "0.9.9-beta"), [])
+
+
 if __name__ == '__main__':
     unittest.main()

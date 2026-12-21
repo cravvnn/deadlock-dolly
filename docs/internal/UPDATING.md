@@ -120,9 +120,22 @@ separate folder. Ordinary recovery needs only Dolly.exe.
 
 The in-app highlights use the same short publish description pasted into the
 GitHub release body. Open with the published heading that names the release —
-`### Deadlock Dolly v0.6.52-alpha` — followed by a blank line and the required
-bold version line `**0.6.52-alpha**`, then two to four bullets in the form
-`- **Short title.** *Before:* ... *After:* ...`. Wrapped lines are supported.
+`### Deadlock Dolly v0.9.9-beta` — followed by a blank line and the required
+bold version line `**0.9.9-beta**`, then two to four bullets split onto
+readable lines with trailing Markdown hard line breaks (`  `) and bold
+`**Before:**` / `**After:**` labels (legacy `*Before:*` / `*After:*` remains
+accepted by the parser):
+
+```markdown
+- **Short title.**  
+  **Before:** Plain-English description of the old behavior.  
+  **After:** Plain-English description of the new behavior.
+```
+
+Separate bullets with a blank line. Longer engineering notes belong below the
+highlights under a plain heading such as `#### Full technical details` inside a
+collapsible `<details>` block: any heading without the version ends the
+in-app highlight preview while keeping the full changelog expandable on GitHub.
 Use the version being published; the example is not an assigned next version.
 No separate summary attachment or package download is needed to read highlights.
 

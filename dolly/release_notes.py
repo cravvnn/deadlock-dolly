@@ -13,7 +13,12 @@ _HEADING = re.compile(r"\s*(?:#{1,6}\s+)?\*\*([^*]+)\*\*\s*")
 _PLAIN_HEADING = re.compile(r"\s*#{1,6}\s+(.*?)\s*")
 _VERSION_TOKEN = re.compile(r"(?<![0-9A-Za-z])" + _VERSION.pattern + r"(?![0-9A-Za-z])")
 _BULLET = re.compile(r" {0,3}[-+*]\s+(.+)")
-_ENTRY = re.compile(r"\*\*(?P<title>.+?)\*\*\s+\*Before:\*\s*(?P<before>.+?)\s+\*After:\*\s*(?P<after>.+)")
+_BEFORE_TAG = r"(?:\*\*Before:\*\*|\*Before:\*)"
+_AFTER_TAG = r"(?:\*\*After:\*\*|\*After:\*)"
+_TAG_GUARD = re.compile(r"\*{1,2}(?:Before|After):\*{1,2}")
+_ENTRY = re.compile(
+    rf"\*\*(?P<title>.+?)\*\*\s+{_BEFORE_TAG}\s*(?P<before>.+?)\s+{_AFTER_TAG}\s*(?P<after>.+)"
+)
 _FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
 _LINK = re.compile(r"!?\[([^\]\n]+)\]\([^\n)]*\)")
 
@@ -53,7 +58,7 @@ def parse_release_notes(body, version):
         if entry is None or len(entries) >= MAX_ENTRIES:
             return
         fields = entry.groupdict()
-        if any("*Before:*" in value or "*After:*" in value for value in fields.values()):
+        if any(_TAG_GUARD.search(value) for value in fields.values()):
             return
         result = {name: _plain(value, MAX_TITLE if name == "title" else MAX_DETAIL)
                   for name, value in fields.items()}
