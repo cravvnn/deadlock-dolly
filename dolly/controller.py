@@ -475,13 +475,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         state["camera_backend"] = "native" if self._native_bridge() is not None else "console"
         state["native_holding"] = self._native_active and not state.get("playing", False)
         state["native_editor_active"] = self._native_manual
-        state["scene_appearance_flags"] = (int(self._glow_disabled)
-                                           | int(self._healthbars_hidden) << 1
-                                           | int(bool(self._near_opacity_restore)) << 2
-                                           | int(self.stage_map_events_paused()) << 3
-                                           | int(bool(self._no_pop_in_restore)) << 4
-                                           | int(bool(self._ae_lock_restore)) << 5
-                                           | int(bool(self._exposure_pin_restore)) << 6)
+        state["scene_appearance_flags"] = _scene_appearance_flags(self)
         state["exposure_pin"] = float(self._exposure_pin_value) if self._exposure_pin_restore else 0.0
         state["debug_view"] = self._debug_view.current if self._alive() else DEBUG_VIEW_DEFAULT
         state["game_ui_visible"] = self._game_ui_visible
@@ -1565,23 +1559,32 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
                 self._startup_wait(connected, "waiting for the game console", cancel_event)
                 bridge = self._native_bridge() if native else None
-                initial_frame = int(bridge.status().get("frame_count", 0)) if bridge is not None else 0
-                self._message("Connected. Waiting for the rendered hideout and unlocker command…", startup_stage="waiting_hideout")
-                readiness = self._startup_wait(lambda: self._automatic_hideout_check(initial_frame),
-                                               "waiting for hideout readiness", cancel_event)
-                self._message("Hideout ready. Initializing the camera CVAR unlocker…", startup_stage="initializing_unlocker")
-                self._check_startup_cancelled(cancel_event)
-                self.initialize_unlocker()
-                self._startup_evidence["automatic_readiness"] = readiness
-                self._check_startup_cancelled(cancel_event)
-                self._wait_dashboard_preload(initial_frame, cancel_event)
-                self._check_startup_cancelled(cancel_event)
-                return self._finish_replay_startup(bridge, initial_frame, cancel_event)
+                return self._complete_hideout_startup(
+                    bridge, cancel_event,
+                    wait_msg="Connected. Waiting for the rendered hideout and unlocker command…",
+                    wait_label="waiting for hideout readiness",
+                    evidence_key="automatic_readiness",
+                    init_unlocker=True,
+                )
             except Exception as exc:
                 failure = self._startup_failed(exc, cancel_event)
                 if failure is not exc:
                     raise failure from exc
                 raise
+
+    def _complete_hideout_startup(self, bridge, cancel_event, *, wait_msg, wait_label, evidence_key, init_unlocker):
+        initial_frame = int(bridge.status().get("frame_count", 0)) if bridge is not None else 0
+        self._message(wait_msg, startup_stage="waiting_hideout")
+        readiness = self._startup_wait(lambda: self._automatic_hideout_check(initial_frame), wait_label, cancel_event)
+        if init_unlocker:
+            self._message("Hideout ready. Initializing the camera CVAR unlocker…", startup_stage="initializing_unlocker")
+            self._check_startup_cancelled(cancel_event)
+            self.initialize_unlocker()
+        self._startup_evidence[evidence_key] = readiness
+        self._check_startup_cancelled(cancel_event)
+        self._wait_dashboard_preload(initial_frame, cancel_event)
+        self._check_startup_cancelled(cancel_event)
+        return self._finish_replay_startup(bridge, initial_frame, cancel_event)
 
     def _startup_failed(self, exc, cancel_event):
         cancelled = cancel_event is not None and cancel_event.is_set()
@@ -1613,17 +1616,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if path is None or path != launcher._validate_demo(self._demo):
                 raise RuntimeError("The selected replay changed. Restore the original selection or close this session before starting another replay.")
             try:
-                bridge = self._native_bridge()
-                initial_frame = int(bridge.status().get("frame_count", 0)) if bridge is not None else 0
-                self._message("Checking the same hideout after the game screen was dismissed…",
-                              startup_stage="waiting_hideout")
-                readiness = self._startup_wait(lambda: self._automatic_hideout_check(initial_frame),
-                                               "rechecking hideout readiness", cancel_event)
-                self._startup_evidence["resumed_hideout_readiness"] = readiness
-                self._check_startup_cancelled(cancel_event)
-                self._wait_dashboard_preload(initial_frame, cancel_event)
-                self._check_startup_cancelled(cancel_event)
-                return self._finish_replay_startup(bridge, initial_frame, cancel_event)
+                return self._complete_hideout_startup(
+                    self._native_bridge(), cancel_event,
+                    wait_msg="Checking the same hideout after the game screen was dismissed…",
+                    wait_label="rechecking hideout readiness",
+                    evidence_key="resumed_hideout_readiness",
+                    init_unlocker=False,
+                )
             except Exception as exc:
                 failure = self._startup_failed(exc, cancel_event)
                 if failure is not exc:
@@ -2577,6 +2576,16 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._follow_monitor = self._follow_transaction = None
             self._follow_session = self._follow_demo = None
 
+    def _require_recording_bridge(self, missing_msg):
+        if self._recorder_active():
+            raise RuntimeError("Finish the current recording before preparing another.")
+        self._require_probe()
+        self._require_demo()
+        bridge = self._native_bridge()
+        if bridge is None:
+            raise RuntimeError(missing_msg)
+        return bridge
+
     def prepare_pov_recording(self, project):
         with self._op_lock:
             if self._stage_map:
@@ -2585,13 +2594,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             project.validate()
             if project.tracks or project.setup_values or any(k.source != "free" for k in project.all_camera_keys()):
                 raise ValueError("POV export requires a segment without camera/effect overrides.")
-            if self._recorder_active():
-                raise RuntimeError("Finish the current recording before preparing another.")
-            self._require_probe()
-            self._require_demo()
-            bridge = self._native_bridge()
-            if bridge is None:
-                raise RuntimeError("POV recording requires the native recorder.")
+            bridge = self._require_recording_bridge("POV recording requires the native recorder.")
             if not bridge.status().get("paused"):
                 raise RuntimeError("Pause the replay at the POV segment's start before recording.")
             following = bool(self._follow_active)
@@ -2690,13 +2693,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 return self._stage_prepare_recording(project, frozen=frozen)
             self._recording_replay = None
             self._recording_warmup = None
-            if self._recorder_active():
-                raise RuntimeError("Finish the current recording before preparing another.")
-            self._require_probe()
-            self._require_demo()
-            bridge = self._native_bridge()
-            if bridge is None:
-                raise RuntimeError("Recording preparation requires the native camera.")
+            bridge = self._require_recording_bridge("Recording preparation requires the native camera.")
             if frozen:
                 return
             pose = self._native_pose(bridge.status(), "applied_pose" if self._native_active else "original_pose")
@@ -3880,40 +3877,24 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return deepcopy(frame)
 
     def set_native_particles(self, enabled, spawn_height, despawn_on_ground, preset, intensity):
-        bridge = self._native_bridge()
-        setter = getattr(bridge, "set_particles", None)
-        if callable(setter):
-            setter(enabled, spawn_height, despawn_on_ground, preset, intensity)
-            return True
-        return False
+        return _call_bridge(self, "set_particles", enabled, spawn_height, despawn_on_ground, preset, intensity)
 
     def set_native_weather(self, settings, start_tick=None):
         if getattr(self, "_stage_map", None):
             start_tick = 0
-        setter = getattr(self._native_bridge(), "set_weather", None)
-        if callable(setter):
-            setter(settings, start_tick)
-            return True
-        return False
+        return _call_bridge(self, "set_weather", settings, start_tick)
 
     def set_native_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
                                  prewarmed=False, anim=None, anim_playhead=0.0,
                                  anim_playhead_epoch=0, anim_autokey=False):
-        setter = getattr(self._native_bridge(), "configure_scene_sandbox", None)
-        if callable(setter):
-            setter(objects, active=active, selected=selected, cache_dir=cache_dir,
-                   prewarmed=prewarmed, anim=anim, anim_playhead=anim_playhead,
-                   anim_playhead_epoch=anim_playhead_epoch, anim_autokey=anim_autokey)
-            return True
-        return False
+        return _call_bridge(
+            self, "configure_scene_sandbox", objects, active=active, selected=selected,
+            cache_dir=cache_dir, prewarmed=prewarmed, anim=anim, anim_playhead=anim_playhead,
+            anim_playhead_epoch=anim_playhead_epoch, anim_autokey=anim_autokey,
+        )
 
     def set_native_confetti(self, enabled, spawn_height, despawn_on_ground):
-        bridge = self._native_bridge()
-        setter = getattr(bridge, "set_confetti", None)
-        if callable(setter):
-            setter(enabled, spawn_height, despawn_on_ground)
-            return True
-        return False
+        return _call_bridge(self, "set_confetti", enabled, spawn_height, despawn_on_ground)
 
     def _supports_native_flight(self):
         bridge = self._native_bridge()
@@ -4139,17 +4120,20 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise RuntimeError(error.format(name=name))
         journal.clear()
 
-    def _restore_healthbar_values(self):
-        self._restore_cvar_journal(
-            self._healthbar_restore,
-            "The game did not restore {name}. Saved health-bar settings remain pending; retry.")
-        self._healthbars_hidden = False
+    def _restore_look_journal(self, attr):
+        error, _label, reset_attr, reset_val = _LOOK_JOURNALS[attr]
+        self._restore_cvar_journal(getattr(self, attr), error)
+        if reset_attr is not None:
+            setattr(self, reset_attr, reset_val)
+
+    def _restore_near_player_opacity(self):
+        self._restore_look_journal("_near_opacity_restore")
 
     def toggle_healthbars(self):
         with self._op_lock:
             self._require_quiet_session("toggling health bars")
             if self._healthbar_restore:
-                self._restore_healthbar_values()
+                self._restore_look_journal("_healthbar_restore")
                 self._message("Health bars restored.")
                 return
             scales = {name: self._console_cvar(name) for name in HEALTHBAR_SCALE_CVARS}
@@ -4197,15 +4181,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._near_opacity_restore = values
             self._message("Near-player opacity fix enabled.")
 
-    def _restore_near_player_opacity(self):
-        self._restore_cvar_journal(
-            self._near_opacity_restore, "Near-player opacity restoration remains pending; retry the toggle.")
-
-    def _toggle_cvar_map(self, op_desc, attr, restore_fn, cvar_map, missing_err, off_msg, on_msg):
+    def _toggle_cvar_map(self, op_desc, attr, cvar_map, missing_err, off_msg, on_msg):
         with self._op_lock:
             self._require_quiet_session(op_desc)
             if getattr(self, attr):
-                restore_fn()
+                self._restore_look_journal(attr)
                 self._message(off_msg)
                 return
             originals = {name: val for name in cvar_map if (val := self._console_cvar(name)) is not None}
@@ -4217,25 +4197,17 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def toggle_no_pop_in(self):
         self._toggle_cvar_map(
-            "toggling no pop-in", "_no_pop_in_restore", self._restore_no_pop_in, NO_POP_IN_CVARS,
+            "toggling no pop-in", "_no_pop_in_restore", NO_POP_IN_CVARS,
             "This Deadlock build does not expose draw-distance fade controls. No settings were changed.",
             "Draw-distance culling restored.", "No pop-in draw distance enabled.",
         )
 
-    def _restore_no_pop_in(self):
-        self._restore_cvar_journal(
-            self._no_pop_in_restore, "Draw-distance restoration remains pending; retry the toggle.")
-
     def toggle_auto_exposure_lock(self):
         self._toggle_cvar_map(
-            "toggling auto-exposure lock", "_ae_lock_restore", self._restore_ae_lock, EXPOSURE_LOCK_CVARS,
+            "toggling auto-exposure lock", "_ae_lock_restore", EXPOSURE_LOCK_CVARS,
             "This Deadlock build does not expose auto-exposure rate controls. No settings were changed.",
             "Auto-exposure unlocked.", "Auto-exposure locked.",
         )
-
-    def _restore_ae_lock(self):
-        self._restore_cvar_journal(
-            self._ae_lock_restore, "Auto-exposure restoration remains pending; retry the toggle.")
 
     def _apply_default_scene_appearance(self):
         for active, toggle in (
@@ -4259,28 +4231,21 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 LOG.debug("Session look ConVar re-assertion skipped", exc_info=True)
                 return None
 
-        near_opacity = getattr(self, "_near_opacity_restore", None)
-        if near_opacity:
-            _run(lambda: self._write_look_values(dict.fromkeys(near_opacity, 1)))
-        no_pop_in = getattr(self, "_no_pop_in_restore", None)
-        if no_pop_in:
-            _run(lambda: self._write_look_values(
-                {name: NO_POP_IN_CVARS[name] for name in no_pop_in if name in NO_POP_IN_CVARS}))
-        if getattr(self, "_classic_map_no_snow", False):
-            _run(lambda: self._apply_seasonal_snow_disabled(best_effort=True))
-        ae_lock = getattr(self, "_ae_lock_restore", None)
-        if ae_lock:
-            _run(lambda: self._write_look_values(
-                {name: EXPOSURE_LOCK_CVARS[name] for name in ae_lock if name in EXPOSURE_LOCK_CVARS}))
-        if getattr(self, "_exposure_pin_restore", None) and getattr(self, "_exposure_pin_value", 0.0) > 0.0:
-            _run(lambda: self._write_look_values({EXPOSURE_PIN_CVAR: self._exposure_pin_value}))
-        if getattr(self, "_particles_hidden_restore", None):
-            _run(lambda: self._write_look_values({DRAW_PARTICLES_CVAR: 0}))
-        healthbar_restore = getattr(self, "_healthbar_restore", None)
-        if getattr(self, "_healthbars_hidden", False) and healthbar_restore:
-            _run(lambda: self._write_look_values({name: 0 for name in healthbar_restore}))
-        if getattr(self, "_glow_disabled", False):
-            _run(self._apply_citadel_glow)
+        reasserts = (
+            (getattr(self, "_near_opacity_restore", None), lambda j: self._write_look_values(dict.fromkeys(j, 1))),
+            (getattr(self, "_no_pop_in_restore", None), lambda j: self._write_look_values({k: NO_POP_IN_CVARS[k] for k in j if k in NO_POP_IN_CVARS})),
+            (getattr(self, "_classic_map_no_snow", False), lambda _: self._apply_seasonal_snow_disabled(best_effort=True)),
+            (getattr(self, "_ae_lock_restore", None), lambda j: self._write_look_values({k: EXPOSURE_LOCK_CVARS[k] for k in j if k in EXPOSURE_LOCK_CVARS})),
+            (getattr(self, "_exposure_pin_restore", None) and getattr(self, "_exposure_pin_value", 0.0) > 0.0,
+             lambda _: self._write_look_values({EXPOSURE_PIN_CVAR: self._exposure_pin_value})),
+            (getattr(self, "_particles_hidden_restore", None), lambda _: self._write_look_values({DRAW_PARTICLES_CVAR: 0})),
+            (getattr(self, "_healthbar_restore", None) if getattr(self, "_healthbars_hidden", False) else None,
+             lambda j: self._write_look_values(dict.fromkeys(j, 0))),
+            (getattr(self, "_glow_disabled", False), lambda _: self._apply_citadel_glow()),
+        )
+        for cond, fn in reasserts:
+            if cond:
+                _run(lambda f=fn, c=cond: f(c))
         debug_view = getattr(self, "_debug_view", None)
         if debug_view is not None and debug_view.current != DEBUG_VIEW_DEFAULT:
             _run(lambda: self._reapply_debug_view(include_heavy=include_heavy))
@@ -4288,11 +4253,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _apply_seasonal_snow_disabled(self, *, best_effort=False):
         from . import seasonal_map
         try:
-            originals = {}
-            for name, default in seasonal_map.SNOW_DEFAULT_CVARS.items():
-                current = self._console_cvar(name)
-                if current is not None:
-                    originals[name] = current
+            originals = {name: val for name in seasonal_map.SNOW_DEFAULT_CVARS if (val := self._console_cvar(name)) is not None}
             if not originals:
                 return
             self._write_look_values({name: seasonal_map.SNOW_DISABLE_CVARS[name] for name in originals})
@@ -4303,20 +4264,15 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise
             LOG.warning("Could not disable seasonal snow ConVars", exc_info=True)
 
-    def _restore_seasonal_snow(self):
-        self._restore_cvar_journal(
-            self._seasonal_snow_restore, "Seasonal snow restoration remains pending.")
-
     def set_seasonal_snow_disabled(self, disabled: bool):
         with self._op_lock:
-            if not (console_connected(self._console) and self._alive() and self._unlocker_pid == self._session.pid):
-                self._classic_map_no_snow = bool(disabled)
-                return False
             self._classic_map_no_snow = bool(disabled)
+            if not (_console_live(self) and self._unlocker_pid == self._session.pid):
+                return False
             if disabled:
                 self._apply_seasonal_snow_disabled(best_effort=False)
             elif self._seasonal_snow_restore:
-                self._restore_seasonal_snow()
+                self._restore_look_journal("_seasonal_snow_restore")
             return True
 
     def set_exposure_pin(self, value):
@@ -4329,7 +4285,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._require_quiet_session("changing exposure pin")
             if scale == 0.0:
                 if self._exposure_pin_restore:
-                    self._restore_exposure_pin()
+                    self._restore_look_journal("_exposure_pin_restore")
                 self._exposure_pin_value = 0.0
                 self._message("Exposure pin cleared (auto).")
                 return
@@ -4339,18 +4295,12 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 if original is None:
                     raise RuntimeError("This Deadlock build does not expose exposure pin controls. "
                                        "No settings were changed.")
-            # Journal the original only once the write landed: a failed write
-            # must not leave a restore entry (and the published pin bit) stuck on.
+            # Journal the original only once the write landed so a failed write cannot stick the pin bit on.
             self._write_look_values({EXPOSURE_PIN_CVAR: scale})
             if not self._exposure_pin_restore:
                 self._exposure_pin_restore = {EXPOSURE_PIN_CVAR: original}
             self._exposure_pin_value = scale
             self._message(f"Exposure pinned to {scale:.2f}x.")
-
-    def _restore_exposure_pin(self):
-        self._restore_cvar_journal(
-            self._exposure_pin_restore, "Exposure pin restoration remains pending; retry clearing it.")
-        self._exposure_pin_value = 0.0
 
     def set_particles_hidden(self, hidden):
         if type(hidden) is not bool:
@@ -4358,7 +4308,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         with self._op_lock:
             if not hidden:
                 if self._particles_hidden_restore:
-                    self._restore_particles_hidden()
+                    self._restore_look_journal("_particles_hidden_restore")
                 return False
             if self._particles_hidden_restore:
                 return True
@@ -4370,11 +4320,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._particles_hidden_restore = {DRAW_PARTICLES_CVAR: original}
             return True
 
-    def _restore_particles_hidden(self):
-        self._restore_cvar_journal(
-            self._particles_hidden_restore,
-            "The game did not restore {name}. Particles stay hidden until a retry restores it.")
-
     def apply_fx_filter(self, fx):
         from .fx_filter import FxFilter
         if not isinstance(fx, FxFilter):
@@ -4384,7 +4329,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         fast = getattr(self, "_fast", None)
         if fast is not None and getattr(fast, "attached", False):
             self.set_replay_fx_filter(fx)
-        if console_connected(self._console) and self._alive():
+        if _console_live(self):
             self.set_particles_hidden(fx.hide_all)
         return fx
 
@@ -4392,11 +4337,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         with self._op_lock:
             self._require_quiet_session("changing the debug view")
             try:
-                applied = self._debug_view.apply(
-                    option,
-                    send=lambda command, *, allow_error=False: self._request(command, allow_error=allow_error),
-                    read_cvar=self._console_cvar,
-                )
+                applied = self._debug_view.apply(option, send=_console_sender(self), read_cvar=self._console_cvar)
             except Exception:
                 if self._debug_view.vis_grid_uncertain:
                     self._message(VIS_GRID_UNKNOWN_MESSAGE)
@@ -4410,15 +4351,14 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 and not state.cheats_owned and not state.suspended):
             return
         try:
-            state.reset_best_effort(
-                send=lambda command, *, allow_error=False: self._request(command, allow_error=allow_error))
+            state.reset_best_effort(send=_console_sender(self))
         except Exception:  # noqa: BLE001 - reconnecting must not fail on a viewing aid
             LOG.warning("Could not undo the debug view after reconnecting", exc_info=True)
 
     def _fallback_debug_view_to_normal(self, send, exc, *, context):
         uncertain = self._debug_view.vis_grid_uncertain
         self._debug_view.suspended = False
-        if console_connected(self._console) and self._alive():
+        if _console_live(self):
             try:
                 self._debug_view.apply(DEBUG_VIEW_DEFAULT, send=send, read_cvar=self._console_cvar)
             except Exception:  # noqa: BLE001
@@ -4438,7 +4378,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if not include_heavy and self._debug_view.is_heavy():
             self._debug_view.defer_heavy()
             return
-        send = lambda command, *, allow_error=False: self._request(command, allow_error=allow_error)
+        send = _console_sender(self)
         try:
             self._debug_view.reapply(send=send, read_cvar=self._console_cvar)
         except Exception as exc:  # noqa: BLE001 - a viewing aid must not fail a take
@@ -4448,8 +4388,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _resume_debug_view(self):
         if not self._debug_view.suspended:
             return
-        send = lambda command, *, allow_error=False: self._request(command, allow_error=allow_error)
-        if not (console_connected(self._console) and self._alive()):
+        send = _console_sender(self)
+        if not _console_live(self):
             self._fallback_debug_view_to_normal(send, RuntimeError("game console is not connected"), context="resumed")
             return
         try:
@@ -4462,10 +4402,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         state = self._debug_view
         has_state = (state.current != DEBUG_VIEW_DEFAULT or state.vis_grid_active
                      or state.cheats_owned or state.suspended)
-        if has_state and console_connected(self._console) and self._alive():
-            send = lambda command, *, allow_error=False: self._request(command, allow_error=allow_error)
+        if has_state and _console_live(self):
             try:
-                state.apply(DEBUG_VIEW_DEFAULT, send=send, read_cvar=self._console_cvar)
+                state.apply(DEBUG_VIEW_DEFAULT, send=_console_sender(self), read_cvar=self._console_cvar)
             except Exception:  # noqa: BLE001 - recovery is already failing
                 LOG.warning("Could not reset debug view after replay recovery failure", exc_info=True)
                 if state.vis_grid_uncertain and not reloaded:
@@ -4477,11 +4416,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     @contextmanager
     def _debug_view_suspended(self):
-        send = lambda command, *, allow_error=False: self._request(command, allow_error=allow_error)
         did_suspend = False
         if not self._debug_view.suspended and self._debug_view.is_heavy():
             try:
-                did_suspend = self._debug_view.suspend(send=send)
+                did_suspend = self._debug_view.suspend(send=_console_sender(self))
             except Exception:  # noqa: BLE001 - a viewing aid must not block positioning
                 LOG.warning("Could not suspend heavy debug view before positioning", exc_info=True)
                 if self._debug_view.vis_grid_uncertain:
@@ -6178,6 +6116,14 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return target
         return sent
 
+    def _try_restore_replay_hud(self):
+        try:
+            self._restore_replay_hud()
+            return None
+        except Exception as exc:
+            LOG.warning("Replay HUD restoration remains pending: %s", exc)
+            return "Replay HUD settings could not be restored; use Stop / restore to retry. " + str(exc)
+
     def _finish_playback(self):
         try:
             if not self._stage_map:
@@ -6185,12 +6131,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._request("demo_pause")
         except Exception as exc:
             LOG.info("Could not pause replay during playback cleanup: %s", exc)
-        hud_error = None
-        try:
-            self._restore_replay_hud()
-        except Exception as exc:
-            LOG.warning("Replay HUD restoration remains pending: %s", exc)
-            hud_error = "Replay HUD settings could not be restored; use Stop / restore to retry. " + str(exc)
+        hud_error = self._try_restore_replay_hud()
         restoration_error = " ".join(part for part in (hud_error, self._restore_playback_settings()) if part) or None
         with self._state_lock:
             self._state["playing"] = False
@@ -6379,12 +6320,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if worker.is_alive():
                 raise RuntimeError("Playback is still waiting for the game console. Wait a moment before retrying.")
         self._thread = None
-        hud_error = None
-        try:
-            self._restore_replay_hud()
-        except Exception as exc:
-            LOG.warning("Replay HUD restoration remains pending: %s", exc)
-            hud_error = "Replay HUD settings could not be restored; use Stop / restore to retry. " + str(exc)
+        hud_error = self._try_restore_replay_hud()
         if native_action == "release":
             self._release_native_camera()
         elif self._native_active and (self._native_manual or native_action == "native_hold"):
@@ -6494,93 +6430,43 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._message(restoration_error, playing=False)
 
     def disconnect(self):
-        """Tear the session down; never let a closed game block the disconnect.
-
-        Deadlock can be closed from its own window at any time. In-console
-        restores are impossible once the process is gone, and the previous
-        implementation raised "Launch the local replay from Dolly first" from the
-        Stop/restore helpers, which aborted the whole disconnect. That left Dolly
-        unclosable after the game had already exited. The file-level restoration
-        and deployment cleanup are owned by ``close()``; here every in-console
-        step is best-effort so the editor can always return to a clean state.
-        """
+        """Tear the session down; never let a closed game block the disconnect."""
         self._participant_follow = None
         self._recording_replay = None
         self._recording_warmup = None
         self._recording_pending = False
         self._release_replay_camera()
-        try:
-            self.close_demo_workspace()
-        except Exception:  # noqa: BLE001 - a workspace save never blocks a disconnect
-            LOG.warning("Replay workspace could not be closed", exc_info=True)
+        _best_effort(self.close_demo_workspace, "Replay workspace could not be closed")
         self._close_fast_replay()
-        bridge = self._native_bridge()
-        close_media = getattr(bridge, "_close_media", None)
+        close_media = getattr(self._native_bridge(), "_close_media", None)
         if callable(close_media):
-            try:
-                close_media()
-            except Exception:  # noqa: BLE001 - media cleanup is best-effort on disconnect
-                LOG.warning("Could not close native media during disconnect", exc_info=True)
-        if self._near_opacity_restore and console_connected(self._console) and self._alive():
-            try:
-                self._restore_near_player_opacity()
-            except Exception:
-                LOG.warning("Could not restore near-player opacity during disconnect", exc_info=True)
-        if self._no_pop_in_restore and console_connected(self._console) and self._alive():
-            try:
-                self._restore_no_pop_in()
-            except Exception:
-                LOG.warning("Could not restore no pop-in settings during disconnect", exc_info=True)
-        if self._ae_lock_restore and console_connected(self._console) and self._alive():
-            try:
-                self._restore_ae_lock()
-            except Exception:
-                LOG.warning("Could not restore auto-exposure lock during disconnect", exc_info=True)
-        if self._exposure_pin_restore and console_connected(self._console) and self._alive():
-            try:
-                self._restore_exposure_pin()
-            except Exception:
-                LOG.warning("Could not restore exposure pin during disconnect", exc_info=True)
-        if self._particles_hidden_restore and console_connected(self._console) and self._alive():
-            try:
-                self._restore_particles_hidden()
-            except Exception:
-                LOG.warning("Could not restore r_drawparticles during disconnect", exc_info=True)
-        if self._seasonal_snow_restore and console_connected(self._console) and self._alive():
-            try:
-                self._restore_seasonal_snow()
-            except Exception:
-                LOG.warning("Could not restore seasonal snow ConVars during disconnect", exc_info=True)
-        if self._healthbar_restore and console_connected(self._console) and self._alive():
-            try:
-                self._restore_healthbar_values()
-            except Exception:  # noqa: BLE001 - the game may have closed mid-restore
-                LOG.warning("Could not restore healthbar values during disconnect", exc_info=True)
-        if console_connected(self._console) and self._alive():
-            try:
-                self._debug_view.reset_best_effort(
-                    send=lambda command, *, allow_error=False: self._request(command, allow_error=allow_error))
-            except Exception:  # noqa: BLE001 - a closed game must not block disconnect
-                LOG.warning("Could not reset debug view during disconnect", exc_info=True)
+            _best_effort(close_media, "Could not close native media during disconnect")
+        if _console_live(self):
+            for attr, (_err, label, _ra, _rv) in _LOOK_JOURNALS.items():
+                if getattr(self, attr):
+                    _best_effort(lambda a=attr: self._restore_look_journal(a),
+                                 f"Could not restore {label} during disconnect")
+            _best_effort(lambda: self._debug_view.reset_best_effort(send=_console_sender(self)),
+                         "Could not reset debug view during disconnect")
         elif not self._alive():
             self._debug_view.reset_local()
         try:
             self.stop(reset_speed=True)
         except Exception as exc:  # noqa: BLE001 - a closed game must not block disconnect
             LOG.warning("Stop/restore during disconnect remains pending: %s", exc)
-        export_error = None
-        try:
-            self.clear_export_timing()
-        except Exception as exc:  # noqa: BLE001 - the console must still close
-            LOG.warning("Export timing restoration remains pending: %s", exc)
-            export_error = str(exc)
-        try:
-            self.clear_export_resolution()
-        except Exception as exc:  # noqa: BLE001 - the console must still close
-            LOG.warning("Export render scale restoration remains pending: %s", exc)
-            export_error = " ".join(part for part in (export_error, str(exc)) if part)
-        dof_error = " ".join(part for part in (export_error, self._restore_dof_shader_settings(),
-                                               self._restore_stage_settings()) if part)
+        export_errors = []
+        for fn, msg in (
+            (self.clear_export_timing, "Export timing restoration remains pending: %s"),
+            (self.clear_export_resolution, "Export render scale restoration remains pending: %s"),
+        ):
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001 - the console must still close
+                LOG.warning(msg, exc)
+                export_errors.append(str(exc))
+        dof_error = " ".join(part for part in (
+            *export_errors, self._restore_dof_shader_settings(), self._restore_stage_settings(),
+        ) if part)
         if self._console:
             self._console.close()
         self._console = None
@@ -6729,13 +6615,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                   "pending_look_restoration": dict(self._look_restore),
                   "healthbar_originals": dict(self._healthbar_restore),
                   "floating_healthbars_hidden": self._healthbars_hidden,
-                  "scene_appearance_flags": (int(self._glow_disabled)
-                                             | int(self._healthbars_hidden) << 1
-                                             | int(bool(self._near_opacity_restore)) << 2
-                                             | int(self.stage_map_events_paused()) << 3
-                                             | int(bool(self._no_pop_in_restore)) << 4
-                                             | int(bool(self._ae_lock_restore)) << 5
-                                             | int(bool(self._exposure_pin_restore)) << 6),
+                  "scene_appearance_flags": _scene_appearance_flags(self),
                   "pending_particles_restoration": dict(self._particles_hidden_restore),
                   "exposure_pin": float(self._exposure_pin_value) if self._exposure_pin_restore else 0.0,
                   "debug_view": self._debug_view.current,
@@ -7034,41 +6914,28 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             resolved_map = stage_mode.validate_stage_map(stage_map)
             release_fn = getattr(bridge, "release", None)
             if callable(release_fn):
-                try:
-                    release_fn()
-                except Exception:  # noqa: BLE001 - best-effort disarm before demo_stop
-                    pass
+                _best_effort(release_fn)
             self._native_active = self._native_manual = False
             if callable(getattr(self, "_fast_active", None)) and self._fast_active():
                 fast = getattr(self, "_fast", None)
                 if fast is not None and callable(getattr(fast, "pause", None)):
-                    try:
-                        fast.pause()
-                    except Exception:  # noqa: BLE001 - still close the stream below
-                        pass
-                try:
-                    self._close_fast_replay()
-                except Exception:  # noqa: BLE001 - continue cleanly into stage map load
-                    pass
+                    _best_effort(fast.pause)
+                _best_effort(self._close_fast_replay)
             if getattr(self, "_game_ui_restore", None) or getattr(self, "_game_hero_restore", None) is not None:
                 restore_ui = getattr(self, "_restore_game_ui_settings", None)
                 if callable(restore_ui):
-                    try:
-                        restore_ui()
-                    except Exception:  # noqa: BLE001 - map reload supersedes replay HUD
-                        pass
+                    _best_effort(restore_ui)
             for journal_name in ("_game_ui_restore", "_playback_restore", "_replay_hud_restore", "_restore"):
                 journal = getattr(self, journal_name, None)
                 if isinstance(journal, dict):
                     journal.clear()
             self._game_hero_restore = None
             self._participant_follow = None
-            try:
-                self._request("demo_stop", timeout=4.0, allow_error=True)
-                self._request("disconnect", timeout=6.0, allow_error=True)
-                self._request("sv_cheats 1", timeout=4.0, allow_error=True)
-            except Exception:  # noqa: BLE001 - best-effort stop before map load
-                pass
+            _best_effort(lambda: (
+                self._request("demo_stop", timeout=4.0, allow_error=True),
+                self._request("disconnect", timeout=6.0, allow_error=True),
+                self._request("sv_cheats 1", timeout=4.0, allow_error=True),
+            ))
             # disconnect unwinds a running replay back to the Hideout asynchronously;
             # wait until demo_info confirms playback is no longer active so
             # dl_hideout (which skips `map`) and _require_stage never race teardown.
@@ -7118,6 +6985,51 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     self._session.restore_gameinfo()
                 finally:
                     self._session.handoff_cleanup()
+
+
+_LOOK_JOURNALS = {
+    "_near_opacity_restore": ("Near-player opacity restoration remains pending; retry the toggle.", "near-player opacity", None, None),
+    "_no_pop_in_restore": ("Draw-distance restoration remains pending; retry the toggle.", "no pop-in settings", None, None),
+    "_ae_lock_restore": ("Auto-exposure restoration remains pending; retry the toggle.", "auto-exposure lock", None, None),
+    "_exposure_pin_restore": ("Exposure pin restoration remains pending; retry clearing it.", "exposure pin", "_exposure_pin_value", 0.0),
+    "_particles_hidden_restore": ("The game did not restore {name}. Particles stay hidden until a retry restores it.", "r_drawparticles", None, None),
+    "_seasonal_snow_restore": ("Seasonal snow restoration remains pending.", "seasonal snow ConVars", None, None),
+    "_healthbar_restore": ("The game did not restore {name}. Saved health-bar settings remain pending; retry.", "healthbar values", "_healthbars_hidden", False),
+}
+
+
+def _scene_appearance_flags(ctrl):
+    return (int(ctrl._glow_disabled)
+            | int(ctrl._healthbars_hidden) << 1
+            | int(bool(ctrl._near_opacity_restore)) << 2
+            | int(ctrl.stage_map_events_paused()) << 3
+            | int(bool(ctrl._no_pop_in_restore)) << 4
+            | int(bool(ctrl._ae_lock_restore)) << 5
+            | int(bool(ctrl._exposure_pin_restore)) << 6)
+
+
+def _console_live(ctrl):
+    return console_connected(ctrl._console) and ctrl._alive()
+
+
+def _console_sender(ctrl):
+    return lambda command, *, allow_error=False: ctrl._request(command, allow_error=allow_error)
+
+
+def _call_bridge(ctrl, method, *args, **kwargs):
+    fn = getattr(ctrl._native_bridge(), method, None)
+    if callable(fn):
+        fn(*args, **kwargs)
+        return True
+    return False
+
+
+def _best_effort(fn, log_msg=None):
+    try:
+        fn()
+    except Exception:  # noqa: BLE001 - teardown/disarm steps must not abort disconnect
+        if log_msg:
+            LOG.warning(log_msg, exc_info=True)
 
 
 def _save_stage_project(project, destination, save, base_root):

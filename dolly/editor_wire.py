@@ -6,8 +6,32 @@ and bounded event ring. No console command strings cross this interface.
 from __future__ import annotations
 
 import math
+import re
 import struct
 from .editor_dof import ACTIONS as DOF_ACTIONS
+
+_BONE_NAME_RE = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_.]{0,63}|\$cloth_m[0-9]+p[0-9]+)")
+
+
+def _decode_cstr(raw: bytes, *, encoding: str = "utf-8", errors: str = "replace") -> str:
+    return raw.split(b"\0", 1)[0].decode(encoding, errors=errors)
+
+
+def _pack_bits(source, specs) -> int:
+    flags = 0
+    for key, bit in specs:
+        if source.get(key):
+            flags |= bit
+    return flags
+
+
+def _pack_binding_slot(binding, label: str) -> int:
+    if binding is None:
+        return 0
+    from .editor_actions import EditorBinding
+    if not isinstance(binding, EditorBinding):
+        raise ValueError(f"{label} binding must be an EditorBinding or None")
+    return binding.vk | (binding.modifiers << 16)
 
 CONFIG_OFFSET = 576
 STATUS_OFFSET = 2 * 1024 * 1024 + 2048
@@ -463,20 +487,20 @@ def pack_anim_audio(sequence, values=None):
             peaks = _quantized(track.get("waveform_peaks"), ANIM_AUDIO_PEAKS)
             beats = [round(float(b) + offset, 4) for b in track.get("beats", ())]
             beats = [b for b in beats if 0.0 <= b <= 4200.0][:ANIM_AUDIO_BEATS]
-        for flag, bit in (("muted", ANIM_AUDIO_MUTED), ("snap_beats", ANIM_AUDIO_SNAP_BEATS),
-                          ("include_in_export", ANIM_AUDIO_INCLUDE_EXPORT)):
-            if track.get(flag):
-                flags |= bit
+        flags |= _pack_bits(track, (
+            ("muted", ANIM_AUDIO_MUTED),
+            ("snap_beats", ANIM_AUDIO_SNAP_BEATS),
+            ("include_in_export", ANIM_AUDIO_INCLUDE_EXPORT),
+        ))
         markers = [(float(m["time_s"]), _utf8_bytes(m.get("label", ""), ANIM_AUDIO_LABEL_BYTES))
                    for m in track.get("markers", ())][:ANIM_AUDIO_MARKERS]
     if any(float(v or 0.0) > 0.02 for v in face):
         flags |= ANIM_AUDIO_HAS_FACE_BAR
-    if values.get("face_cap_active"):
-        flags |= ANIM_AUDIO_FACE_CAP_ACTIVE
-    if values.get("face_cap_recording"):
-        flags |= ANIM_AUDIO_FACE_CAP_RECORDING
-    if values.get("remote_play_want"):
-        flags |= ANIM_AUDIO_REMOTE_PLAY_WANT
+    flags |= _pack_bits(values, (
+        ("face_cap_active", ANIM_AUDIO_FACE_CAP_ACTIVE),
+        ("face_cap_recording", ANIM_AUDIO_FACE_CAP_RECORDING),
+        ("remote_play_want", ANIM_AUDIO_REMOTE_PLAY_WANT),
+    ))
     peak_count = min(ANIM_AUDIO_PEAKS, len(track.get("waveform_peaks", ()))) if peaks else 0
     face_bytes = _quantized(face, ANIM_AUDIO_FACE_PEAKS) if flags & ANIM_AUDIO_HAS_FACE_BAR else b""
     beat_words = beats + [0.0] * (ANIM_AUDIO_BEATS - len(beats))
@@ -499,12 +523,12 @@ def unpack_anim_audio(data):
      peak_count, beat_count, marker_count, face_count, name, peaks, face) = fields[:16]
     beats = list(fields[16:16 + ANIM_AUDIO_BEATS])
     tail = fields[16 + ANIM_AUDIO_BEATS:]
-    markers = [{"time_s": tail[2 * i], "label": tail[2 * i + 1].split(b"\0", 1)[0].decode("utf-8")}
+    markers = [{"time_s": tail[2 * i], "label": _decode_cstr(tail[2 * i + 1], errors="strict")}
                for i in range(min(marker_count, ANIM_AUDIO_MARKERS))]
     return {"magic": magic, "sequence": sequence, "abi": abi, "flags": flags,
             "remote_play_seq": remote_seq, "duration_s": duration, "offset_s": offset,
             "gain_db": gain, "bpm": bpm,
-            "name": name.split(b"\0", 1)[0].decode("utf-8"),
+            "name": _decode_cstr(name, errors="strict"),
             "peaks": list(peaks[:peak_count]), "beats": beats[:beat_count], "markers": markers,
             "face_peaks": list(face[:face_count])}
 
@@ -543,27 +567,16 @@ def pack_anim_bus(sequence, values=None):
     duck_db = -12.0
     clips_out: list[tuple] = []
     if track:
-        if track.get("auto_duck"):
-            flags |= ANIM_BUS_FLAG_AUTO_DUCK
-        if track.get("export_stems"):
-            flags |= ANIM_BUS_FLAG_EXPORT_STEMS
+        flags |= _pack_bits(track, (("auto_duck", ANIM_BUS_FLAG_AUTO_DUCK), ("export_stems", ANIM_BUS_FLAG_EXPORT_STEMS)))
         duck_db = float(track.get("duck_amount_db", -12.0))
         muted_set = set(track.get("bus_muted") or ())
         if track.get("muted") and track.get("bus", "music") == "music":
             muted_set.add("music")
-        if "music" in muted_set:
-            flags |= ANIM_BUS_FLAG_MUSIC_MUTED
-        if "voice" in muted_set:
-            flags |= ANIM_BUS_FLAG_VOICE_MUTED
-        if "sfx" in muted_set:
-            flags |= ANIM_BUS_FLAG_SFX_MUTED
+        for bname, bit in (("music", ANIM_BUS_FLAG_MUSIC_MUTED), ("voice", ANIM_BUS_FLAG_VOICE_MUTED), ("sfx", ANIM_BUS_FLAG_SFX_MUTED)):
+            if bname in muted_set:
+                flags |= bit
         solo = str(track.get("bus_solo") or "").strip().casefold()
-        if solo == "music":
-            flags |= ANIM_BUS_FLAG_MUSIC_SOLO
-        elif solo == "voice":
-            flags |= ANIM_BUS_FLAG_VOICE_SOLO
-        elif solo == "sfx":
-            flags |= ANIM_BUS_FLAG_SFX_SOLO
+        flags |= {"music": ANIM_BUS_FLAG_MUSIC_SOLO, "voice": ANIM_BUS_FLAG_VOICE_SOLO, "sfx": ANIM_BUS_FLAG_SFX_SOLO}.get(solo, 0)
         for clip in (track.get("clips") or ()):
             bus_name = str(clip.get("bus") or "voice").casefold()
             if bus_name not in ("voice", "sfx"):
@@ -624,7 +637,7 @@ def unpack_anim_bus(data):
             "duration_s": duration_s,
             "gain_db": gain_db,
             "muted": bool(c_flags & 1),
-            "label": label.split(b"\0", 1)[0].decode("utf-8", errors="replace"),
+            "label": _decode_cstr(label),
             "peaks": list(peaks),
         })
     return {
@@ -632,7 +645,7 @@ def unpack_anim_bus(data):
         "duck_amount_db": duck_db,
         "audition_playing": bool(flags & ANIM_BUS_FLAG_AUDITION_PLAYING),
         "audition_pos_s": aud_pos, "audition_dur_s": aud_dur, "audition_seq": aud_seq,
-        "audition_label": aud_label.split(b"\0", 1)[0].decode("utf-8", errors="replace"),
+        "audition_label": _decode_cstr(aud_label),
         "clips": clips,
     }
 
@@ -719,31 +732,14 @@ def pack_framing_grid(sequence, enabled, binding=None, guide=None):
     flags = cinema.framing_flags(enabled, guide)
     if not cinema.valid_framing_flags(flags):
         raise ValueError("Framing guide settings are out of range")
-    if binding is None:
-        reserved = 0
-    else:
-        from .editor_actions import EditorBinding
-        if not isinstance(binding, EditorBinding):
-            raise ValueError("Framing guide binding must be an EditorBinding or None")
-        reserved = binding.vk | binding.modifiers << 16
+    reserved = _pack_binding_slot(binding, "Framing guide")
     return FRAMING_GRID.pack(FRAMING_GRID_MAGIC, _uint(sequence, "sequence"), FRAMING_GRID_ABI,
                              flags, reserved)
 
 
 def pack_level_view(sequence, binding=None, standard_aspect=None):
-    """Level-view binding plus the project's normal framing.
-
-    ``standard_aspect`` is the project's normal aspect ratio; native level view
-    returns the live paused camera to it. ``binding`` travels in the reserved
-    field (vk | mods << 16) exactly like the framing guide.
-    """
-    if binding is None:
-        reserved = 0
-    else:
-        from .editor_actions import EditorBinding
-        if not isinstance(binding, EditorBinding):
-            raise ValueError("Level view binding must be an EditorBinding or None")
-        reserved = binding.vk | binding.modifiers << 16
+    """Level-view binding plus the project's normal framing."""
+    reserved = _pack_binding_slot(binding, "Level view")
     aspect = 0.0 if standard_aspect is None else float(standard_aspect)
     if aspect and (not math.isfinite(aspect) or not .5 <= aspect <= 4):
         raise ValueError("Level view framing must be between 0.5 and 4")
@@ -753,19 +749,10 @@ def pack_level_view(sequence, binding=None, standard_aspect=None):
 
 def pack_extra_keys(sequence, record_binding=None, clear_binding=None):
     """Extra camera/export shortcuts (Record video, Clear all cameras)."""
-    from .editor_actions import EditorBinding
-
-    def _pack_slot(binding, label):
-        if binding is None:
-            return 0
-        if not isinstance(binding, EditorBinding):
-            raise ValueError(f"{label} binding must be an EditorBinding or None")
-        return binding.vk | (binding.modifiers << 16)
-
     return EXTRA_KEYS.pack(
         EXTRA_KEYS_MAGIC, _uint(sequence, "sequence"), EXTRA_KEYS_ABI,
-        _pack_slot(record_binding, "Record video"),
-        _pack_slot(clear_binding, "Clear all cameras"),
+        _pack_binding_slot(record_binding, "Record video"),
+        _pack_binding_slot(clear_binding, "Clear all cameras"),
         0, 0,
     )
 
@@ -842,12 +829,11 @@ def unpack_picker(data):
         return None
     (magic, sequence, abi, flags, request, handle, entity, model, selected, total,
      raw, *original) = PICKER_RESULT.unpack(data)
-    import re
-    name = raw.split(b"\0", 1)[0].decode("ascii")
+    name = _decode_cstr(raw, encoding="ascii", errors="strict")
     if (magic != b"DLYPICK1" or abi != 1 or sequence & 1 or flags & ~15 or
             not -1 <= selected < 4096 or not 0 <= total <= 4096 or
             any(not math.isfinite(value) for value in original) or
-            (name and not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]{0,63}|\$cloth_m[0-9]+p[0-9]+)", name))):
+            (name and not _BONE_NAME_RE.fullmatch(name))):
         raise ValueError("Invalid Bone Picker result")
     return dict(sequence=sequence, request=request, active=bool(flags & 1),
                 ready=bool(flags & 2), preview=bool(flags & 4), finishing=bool(flags & 8),
@@ -856,7 +842,6 @@ def unpack_picker(data):
 
 
 def unpack_bones(data):
-    import re
     if len(data) != BONES_BYTES:
         raise ValueError("Native bone picker returned the wrong size")
     magic, sequence, abi, handle, entity_id, model, count, total = BONES_HEADER.unpack_from(data)
@@ -865,8 +850,8 @@ def unpack_bones(data):
     names = []
     for index in range(count):
         raw = data[BONES_HEADER.size + index * 64:BONES_HEADER.size + (index + 1) * 64]
-        name = raw.split(b"\0", 1)[0].decode("ascii")
-        if not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]{0,63}|\$cloth_m[0-9]+p[0-9]+)", name):
+        name = _decode_cstr(raw, encoding="ascii", errors="strict")
+        if not _BONE_NAME_RE.fullmatch(name):
             raise ValueError("Native bone picker returned an invalid name")
         names.append(name)
     return {"sequence": sequence, "handle": handle, "entity_id": entity_id,
@@ -930,9 +915,8 @@ def pack_attach(sequence, offsets, attach=None, preview=False, snap_request=0, p
             raise ValueError("Unknown attach point")
         bone = attach.get("bone", "")
         if point == 2:
-            import re
             from .native_effects import model_token
-            if not isinstance(bone, str) or len(bone) > 64 or not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_.]{0,63}|\$cloth_m[0-9]+p[0-9]+)", bone):
+            if not isinstance(bone, str) or len(bone) > 64 or not _BONE_NAME_RE.fullmatch(bone):
                 raise ValueError("Choose a valid bone name")
             bone_name = bone.encode("ascii")
             bone_hash = model_token(bone)
@@ -984,7 +968,7 @@ def unpack_roster(data):
         handle, entity_index, model, path = ROSTER_ENTRY.unpack_from(
             data, ROSTER_HEADER.size + index * ROSTER_ENTRY.size)
         players.append({"handle": handle, "entity_index": entity_index, "model": model,
-                        "model_path": path.split(b"\0", 1)[0].decode("utf-8", errors="replace")})
+                        "model_path": _decode_cstr(path)})
     return {"available": bool(flags & 1), "players": players}
 
 
@@ -1096,40 +1080,36 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     video_encoder = _uint(values.get("video_encoder", 0), "video encoder")
     if video_encoder > VIDEO_CODEC_MAX:
         raise ValueError("Unknown native editor video encoder")
-    if type(values.get("video_depth", False)) is not bool:
-        raise ValueError("Depth master must be a boolean")
-    if type(values.get("video_depth_exr", False)) is not bool:
-        raise ValueError("Depth EXR sequence must be a boolean")
+    for key, msg in (
+        ("video_depth", "Depth master must be a boolean"),
+        ("video_depth_exr", "Depth EXR sequence must be a boolean"),
+    ):
+        if type(values.get(key, False)) is not bool:
+            raise ValueError(msg)
     if values.get("video_depth_exr") and not values.get("video_depth"):
         raise ValueError("The depth EXR sequence requires the depth master")
-    for layer in ("world", "players", "effects"):
-        if type(values.get("video_layer_" + layer, False)) is not bool:
-            raise ValueError("Video layer must be a boolean")
-    if type(values.get("video_ae_camera", False)) is not bool:
-        raise ValueError("After Effects camera export must be a boolean")
-    if type(values.get("video_usd_camera", False)) is not bool:
-        raise ValueError("USD camera export must be a boolean")
-    if type(values.get("video_sfx_ref", False)) is not bool:
-        raise ValueError("Reference SFX export must be a boolean")
-    if type(values.get("blender_exporting", False)) is not bool:
-        raise ValueError("Blender export state must be a boolean")
-    if type(values.get("video_clean_world_plate", False)) is not bool:
-        raise ValueError("Clean World plate must be a boolean")
-    if type(values.get("video_layer_sky", False)) is not bool:
-        raise ValueError("Sky layer must be a boolean")
-    camera_export_flags = ((1 if values.get("video_usd_camera") else 0)
-                           | (2 if values.get("blender_exporting") else 0)
-                           | (4 if values.get("video_sfx_ref") else 0)
-                           | (8 if values.get("video_clean_world_plate") else 0)
-                           | (16 if values.get("video_layer_sky") else 0))
-    video_flags = ((1 if values.get("video_fixed_step") else 0)
-                   | (2 if values.get("video_depth") else 0)
-                   | (4 if values.get("video_depth_exr") else 0)
-                   | (8 if values.get("video_layer_world") else 0)
-                   | (16 if values.get("video_layer_players") else 0)
-                   | (32 if values.get("video_layer_effects") else 0)
-                   | (64 if values.get("video_pov") else 0)
-                   | (128 if values.get("video_ae_camera") else 0))
+    for key, msg in (
+        ("video_layer_world", "Video layer must be a boolean"),
+        ("video_layer_players", "Video layer must be a boolean"),
+        ("video_layer_effects", "Video layer must be a boolean"),
+        ("video_ae_camera", "After Effects camera export must be a boolean"),
+        ("video_usd_camera", "USD camera export must be a boolean"),
+        ("video_sfx_ref", "Reference SFX export must be a boolean"),
+        ("blender_exporting", "Blender export state must be a boolean"),
+        ("video_clean_world_plate", "Clean World plate must be a boolean"),
+        ("video_layer_sky", "Sky layer must be a boolean"),
+    ):
+        if type(values.get(key, False)) is not bool:
+            raise ValueError(msg)
+    camera_export_flags = _pack_bits(values, (
+        ("video_usd_camera", 1), ("blender_exporting", 2), ("video_sfx_ref", 4),
+        ("video_clean_world_plate", 8), ("video_layer_sky", 16),
+    ))
+    video_flags = _pack_bits(values, (
+        ("video_fixed_step", 1), ("video_depth", 2), ("video_depth_exr", 4),
+        ("video_layer_world", 8), ("video_layer_players", 16), ("video_layer_effects", 32),
+        ("video_pov", 64), ("video_ae_camera", 128),
+    ))
     video_speed = _finite(values.get("video_speed", 1.0), .05, 4, "video export speed")
     from . import shutter
     shutter_samples = values.get("video_shutter_samples", 1)
@@ -1219,7 +1199,7 @@ def unpack_status(data, ack_event=0):
             "input_mode": OWNERS[owner],
             "console_open": owner == 4, "game_ui": owner == 3, "reshade_open": owner == 6,
             "selected_camera": selected, "camera_count": count, "last_event": latest, "dropped_events": dropped,
-            "speed": speed, "applied_pose": pose, "message": message.split(b"\0", 1)[0].decode("utf-8", errors="replace"),
+            "speed": speed, "applied_pose": pose, "message": _decode_cstr(message),
             "visualization_state": ({0: "disconnected", 1: "waiting", 2: "ready", 3: "disabled",
                                      4: "invalid", 5: "updating", 6: "unavailable"}.get(vis_code, "unknown")),
             "phase": phase, "tick": tick, "frame_count": frames, "events": events}
