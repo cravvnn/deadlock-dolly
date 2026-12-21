@@ -1611,7 +1611,7 @@
     },
     {
       "path": "dolly/curve_workspace.py",
-      "sha256": "4bbd2acec6282cdaaa092a9adf3e61003c92504ad82eae76dbe15c978690e1fb",
+      "sha256": "2b8e318047a9ff8ffe549f059d1a2e2208a25cd7c46e91920893c75defc5a972",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2391,7 +2391,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "374885e10a8800f527b843fe26e18b22808fb750bd85ee7627e2b59f2fabdea3",
+      "sha256": "5f149a29622b51a56c1c5b8597aaa6d2aa707245a7cfffa7d2f9ba4333b24a0b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2604,7 +2604,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "3f9109dba927878d87dc0dd8dcaa7ed09418b81983496d2621d65ee7ef472992",
+      "sha256": "19bff3b82b3f6cd1ef3b76bc90097b24befea05de28047d1dc5639f6135ada9e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",

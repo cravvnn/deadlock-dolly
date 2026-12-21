@@ -683,6 +683,10 @@ def _drag_handle_2d(p0, p1, flat, dy, side, handles, x, y, scale, presets):
 class _BaseCurveLane(tk.Frame):
     _handle_screen = staticmethod(_handle_screen_pt)
     _blend = staticmethod(_blend)
+    _wheel_settle = True
+    _wheel_cancel = False
+    _wheel_revert = False
+    _pan_settle = False
 
     def __init__(self, parent, workspace):
         super().__init__(parent, background=ui_theme.TOKENS["panel"], borderwidth=0, highlightthickness=0,
@@ -690,6 +694,7 @@ class _BaseCurveLane(tk.Frame):
         self.scale = ui_scale(self)
         self._px = scaler(self)
         self.workspace = workspace
+        self._own_view = None
         self._bounds, self._points = None, []
         self._pan_x = None
         self._editing_value = False
@@ -708,6 +713,22 @@ class _BaseCurveLane(tk.Frame):
         self.canvas.grid(row=1, column=0, sticky="nsew")
         self.hint = _label(self, tone="dim")
         self.hint.grid(row=3, column=0, sticky="w", pady=self._px((15, 0)))
+
+    @property
+    def state(self):
+        return self.workspace.state
+
+    @property
+    def project(self):
+        return self.state.project
+
+    @property
+    def view(self):
+        return self._own_view if self._own_view is not None else self.state.view
+
+    @view.setter
+    def view(self, value):
+        self._own_view = value
 
     def _init_value_entry(self, header, column, units=None, key_handler=None):
         self.value_text = tk.StringVar(self, "")
@@ -776,8 +797,93 @@ class _BaseCurveLane(tk.Frame):
     def _tk_scale(self):
         return max(.75, min(3.0, float(self.tk.call("tk", "scaling"))/(4/3)))
 
+    def _hit_handle(self, event):
+        r2 = self._handle_radius ** 2
+        for key, (x, y) in self._handle_points.items():
+            if (event.x - x) ** 2 + (event.y - y) ** 2 <= r2:
+                return key
+        return None
+
     def _hit_any_handle(self, event):
-        return any((event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2 for x, y in self._handle_points.values())
+        return self._hit_handle(event) is not None
+
+    def _begin_canvas_draw(self, *, clear_bounds_on_tiny=False):
+        canvas = self.canvas
+        canvas.delete("all")
+        self._handle_points = {}
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if width < self._px(110) or height < self._px(65):
+            if clear_bounds_on_tiny:
+                self._bounds, self._points = None, []
+            return None
+        return width, height
+
+    def _draw_empty_state(self, bounds, text, *, time_labels=False):
+        canvas = self.canvas
+        canvas.create_text((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2,
+                           text=text, fill=ui_theme.TOKENS["muted"], font=fonts.font(canvas, "small"))
+        self._points = []
+        if time_labels:
+            _draw_time_labels(canvas, bounds, self._px)
+        canvas.tag_raise("plate-corner")
+
+    def _draw_clipped_line(self, bounds, pairs, color, *, width=1, dash=None, tag="curve"):
+        for path in clipped_paths(bounds, pairs):
+            self.canvas.create_line(*(c for pt in path for c in pt), fill=color, width=width, dash=dash, tags=tag)
+
+    def _layout_ease_row(self, second_row, *, include_units=False):
+        pad = self._px((6, 0)) if second_row else 0
+        self.ease_frame.grid_configure(row=1 if second_row else 0, column=0 if second_row else 3,
+                                       columnspan=2 if second_row else 1,
+                                       sticky="w" if second_row else "e", pady=pad)
+        self.value_entry.grid_configure(row=1 if second_row else 0, column=4, pady=pad)
+        if include_units:
+            self.units_label.grid_configure(row=1 if second_row else 0, column=5, pady=pad)
+
+    @staticmethod
+    def _parse_float(raw, *, strip_chars=""):
+        try:
+            text = raw.strip().rstrip(strip_chars).strip() if strip_chars else raw
+            return float(text)
+        except (ValueError, OverflowError):
+            return math.nan
+
+    def _value_key(self, _event=None):
+        if not self._editing_value:
+            self._begin_value()
+        self._value_error = ""
+
+    def _is_dragging(self):
+        return getattr(self, "_drag", None) is not None
+
+    def _cancel_drag_or_edit(self):
+        return self.cancel()
+
+    def _wheel(self, event):
+        if self._bounds is None or (not self._wheel_cancel and self._is_dragging()):
+            return "break"
+        if self._wheel_settle and not self.workspace.settle_numeric():
+            return "break"
+        if self._wheel_cancel:
+            self.workspace.cancel_edits()
+        self._zoom_view(event, self._lane_duration(), revert_if_unchanged=self._wheel_revert)
+        return "break"
+
+    def _pan_press(self, event):
+        if self._is_dragging():
+            return self._cancel_drag_or_edit()
+        if self._pan_settle:
+            if self._bounds is not None and self.workspace.settle_numeric():
+                self.workspace.cancel_edits()
+                self._pan_x = event.x
+            return None
+        self._pan_x = event.x
+        return "break"
+
+    def _pan_motion(self, event):
+        if self._pan_x is None or self._bounds is None:
+            return
+        self._pan_view(event, self._lane_duration())
 
     def _double_press(self, event):
         if hit_key(self._points, event.x, event.y, self._px(12)) is not None or self._hit_any_handle(event):
@@ -816,6 +922,10 @@ class _BaseCurveLane(tk.Frame):
 
 
 class CameraCurveLane(_BaseCurveLane):
+    _wheel_cancel = True
+    _wheel_revert = True
+    _pan_settle = True
+
     def __init__(self, parent, workspace, group):
         super().__init__(parent, workspace)
         self._chars = lambda count: chars(self, count)
@@ -858,20 +968,17 @@ class CameraCurveLane(_BaseCurveLane):
         self._sync_value()
 
     @property
-    def state(self):
-        return self.workspace.state
-
-    @property
-    def project(self):
-        return self.state.project
-
-    @property
-    def view(self):
-        return self.state.view
-
-    @property
     def selected_index(self):
         return self.state.selected
+
+    def _lane_duration(self):
+        return self.project.duration or 1
+
+    def _is_dragging(self):
+        return self._drag_bounds is not None
+
+    def _cancel_drag_or_edit(self):
+        return self._cancel()
 
     def set_project(self, project, selected_index=None, current_time=0.0):
         self.workspace.set_project(project, selected_index, current_time)
@@ -906,12 +1013,7 @@ class CameraCurveLane(_BaseCurveLane):
             elif self.group < 2:
                 self.channel_box.grid_remove()
                 self.axes.grid()
-            pad = self._px((6, 0)) if second_row else 0
-            self.ease_frame.grid_configure(row=1 if second_row else 0, column=0 if second_row else 3,
-                                           columnspan=2 if second_row else 1,
-                                           sticky="w" if second_row else "e", pady=pad)
-            self.value_entry.grid_configure(row=1 if second_row else 0, column=4, pady=pad)
-            self.units_label.grid_configure(row=1 if second_row else 0, column=5, pady=pad)
+            self._layout_ease_row(second_row, include_units=True)
         self.hint.configure(wraplength=max(dp(140), width-dp(6)))
         self._sync_context()
         self.workspace._schedule_measure()
@@ -1016,11 +1118,6 @@ class CameraCurveLane(_BaseCurveLane):
             self.value_text.set(repr(self.state.gesture.original))
             self._sync_value()
 
-    def _value_key(self, _event=None):
-        if not self._editing_value:
-            self._begin_value()
-        self._value_error = ""
-
     def _value_current(self):
         return (self._editing_value and self.state.gesture is self._value_origin
                 and self.state.current() and self.state.gesture.channel == self.channel)
@@ -1029,10 +1126,7 @@ class CameraCurveLane(_BaseCurveLane):
         if not self._value_current():
             self._cancel_value()
             return "break"
-        try:
-            value = float(self.value_text.get())
-        except (ValueError, OverflowError):
-            value = math.nan
+        value = self._parse_float(self.value_text.get())
         if not valid_value(self.channel, value):
             self._value_error = (f"Enter a finite value from {ASPECT_MIN:g} to {ASPECT_MAX:g}" if self.group == 2
                                  else "Enter a finite value within 100 million")
@@ -1058,33 +1152,26 @@ class CameraCurveLane(_BaseCurveLane):
         if not hasattr(self, "canvas"):
             return
         self._sync_value()
-        canvas = self.canvas
-        canvas.delete("all")
-        self._handle_points = {}
-        width, height = canvas.winfo_width(), canvas.winfo_height()
-        dp = self._px
-        if width < dp(110) or height < dp(65):
+        size = self._begin_canvas_draw()
+        if size is None:
             return
+        width, height = size
+        canvas, dp = self.canvas, self._px
         bounds = self._bounds = self._drag_bounds or self.state.bounds(self.channel, width, height, self.scale)
-        colors, font = ui_theme.TOKENS, fonts.font(canvas, "small")
+        colors = ui_theme.TOKENS
         _draw_plate(canvas, self.scale, width, height)
         value_labels = _draw_grid(canvas, bounds, dp, lambda value: (
             f"{value:.3f}" if self.group == 2 else f"{value:.1f}" if abs(value) < 10000 else
             f"{value:.0f}" if abs(value) < 1e10 else f"{value:.4g}"))
         if not self.project.keyframes:
-            canvas.create_text((bounds.left+bounds.right)/2, (bounds.top+bounds.bottom)/2,
-                               text="Capture a camera to start a curve", fill=colors["muted"], font=font)
-            self._points = []
-            canvas.tag_raise("plate-corner")
+            self._draw_empty_state(bounds, "Capture a camera to start a curve")
             return
         accent = (colors["curve_"+self.channel] if self.group == 0
                   else colors["curve_rotation"] if self.group == 1 else colors["accent"])
 
         def line(project, color, dash=None, offset=0.0, width=1, tag="curve"):
-            pairs = self.state.samples(project, self.channel, bounds.start, bounds.end)
-            for path in clipped_paths(bounds, [(time, value+offset) for time, value in pairs]):
-                canvas.create_line(*(coordinate for point in path for coordinate in point),
-                                   fill=color, width=width, dash=dash, tags=tag)
+            pairs = [(time, value+offset) for time, value in self.state.samples(project, self.channel, bounds.start, bounds.end)]
+            self._draw_clipped_line(bounds, pairs, color, width=width, dash=dash, tag=tag)
 
         project = self._preview or self.project
         if self.workspace.normalize_var.get():
@@ -1158,14 +1245,15 @@ class CameraCurveLane(_BaseCurveLane):
         self.workspace.cancel_edits()
         self._tangent_error = ""
         self._ease_drag = None
-        for (side, first), (x, y) in self._handle_points.items():
-            if (event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2 and self.ease_editable():
-                key = self.project.keyframes[first]
-                handles = camera_ease_handles(key, plays_linear=camera_plays_linear(self.project))
-                self._ease_drag = {"side": side, "first": first, "handles": list(handles),
-                                   "original": (key.ease, key.ease_bezier), "result": None}
-                self._drag_bounds, self._drag_press_y = self._bounds, event.y
-                return "break"
+        hit_handle = self._hit_handle(event)
+        if hit_handle is not None and self.ease_editable():
+            side, first = hit_handle
+            key = self.project.keyframes[first]
+            handles = camera_ease_handles(key, plays_linear=camera_plays_linear(self.project))
+            self._ease_drag = {"side": side, "first": first, "handles": list(handles),
+                               "original": (key.ease, key.ease_bezier), "result": None}
+            self._drag_bounds, self._drag_press_y = self._bounds, event.y
+            return "break"
         index = hit_key(self._points, event.x, event.y, self._px(12))
         if index is None or self._bounds is None or not self._bounds.top <= event.y <= self._bounds.bottom:
             return
@@ -1274,23 +1362,6 @@ class CameraCurveLane(_BaseCurveLane):
         self.workspace.redraw()
         return "break"
 
-    def _wheel(self, event):
-        if self._bounds is None or not self.workspace.settle_numeric():
-            return "break"
-        self.workspace.cancel_edits()
-        self._zoom_view(event, self.project.duration or 1, revert_if_unchanged=True)
-        return "break"
-
-    def _pan_press(self, event):
-        if self._drag_bounds is not None:
-            return self._cancel()
-        if self._bounds is not None and self.workspace.settle_numeric():
-            self.workspace.cancel_edits()
-            self._pan_x = event.x
-
-    def _pan_motion(self, event):
-        self._pan_view(event, self.project.duration or 1)
-
 
 @dataclass
 class AnimDrag:
@@ -1311,6 +1382,8 @@ class AnimDrag:
 
 
 class AnimCurveLane(_BaseCurveLane):
+    _wheel_settle = False
+
     def __init__(self, parent, workspace):
         super().__init__(parent, workspace)
         self.view = TimelineView()
@@ -1405,11 +1478,7 @@ class AnimCurveLane(_BaseCurveLane):
         second_row = width < tail
         if second_row != self._responsive_mode:
             self._responsive_mode = second_row
-            pad = self._px((6, 0)) if second_row else 0
-            self.ease_frame.grid_configure(row=1 if second_row else 0, column=0 if second_row else 3,
-                                           columnspan=2 if second_row else 1,
-                                           sticky="w" if second_row else "e", pady=pad)
-            self.value_entry.grid_configure(row=1 if second_row else 0, column=4, pady=pad)
+            self._layout_ease_row(second_row)
         self.hint.configure(wraplength=max(dp(140), width-dp(6)))
         self.workspace._schedule_measure()
 
@@ -1472,13 +1541,11 @@ class AnimCurveLane(_BaseCurveLane):
         position = self._selected_position(rows)
         self._rows = rows
         self._sync_header(shown, obj, rows, position, message)
-        canvas = self.canvas
-        canvas.delete("all")
-        self._handle_points = {}
-        width, height = canvas.winfo_width(), canvas.winfo_height()
-        dp = self._px
-        if width < dp(110) or height < dp(65):
+        size = self._begin_canvas_draw()
+        if size is None:
             return
+        width, height = size
+        canvas, dp = self.canvas, self._px
         duration = self._duration(timeline, rows)
         start, end = self.view.window(duration)
         fit_key = (self.source, uid, self.channel, bool(rows))
@@ -1489,7 +1556,7 @@ class AnimCurveLane(_BaseCurveLane):
                 self._fit_key, self._range = fit_key, self._fit(timeline, rows, *self.view.window(duration))
             bounds = PositionBounds(*_plot_rect(width, height, self.scale), start, end, *self._range)
         self._bounds = bounds
-        colors, font = ui_theme.TOKENS, fonts.font(canvas, "small")
+        colors = ui_theme.TOKENS
         _draw_plate(canvas, self.scale, width, height)
         value_labels = _draw_grid(canvas, bounds, dp, self._value_format)
         empty = message or ("" if rows else
@@ -1499,11 +1566,7 @@ class AnimCurveLane(_BaseCurveLane):
                              and any(key.get("uid") == uid for key in timeline.get("moves", [])) else
                              "No move keys yet: key the object on the Scene page or in Stage Anim"))
         if empty:
-            canvas.create_text((bounds.left+bounds.right)/2, (bounds.top+bounds.bottom)/2, text=empty,
-                               fill=colors["muted"], font=font)
-            self._points = []
-            _draw_time_labels(canvas, bounds, dp)
-            canvas.tag_raise("plate-corner")
+            self._draw_empty_state(bounds, empty, time_labels=True)
             return
         source = self.source
 
@@ -1520,9 +1583,8 @@ class AnimCurveLane(_BaseCurveLane):
                         _draw_normalized(canvas, bounds,
                                          anim_samples(shown, source, other_rows, bounds.start, bounds.end),
                                          _blend(ch_color(other), colors["field"], .4), dp)
-        for path in clipped_paths(bounds, anim_samples(shown, source, rows, bounds.start, bounds.end)):
-            canvas.create_line(*(coordinate for point in path for coordinate in point), fill=accent,
-                               width=1.5*self.scale, tags="current")
+        self._draw_clipped_line(bounds, anim_samples(shown, source, rows, bounds.start, bounds.end),
+                                accent, width=1.5*self.scale, tag="current")
         self._draw_handles(shown, rows, position, bounds)
         self._points = [
             (x, min(max(y, bounds.top+dp(2)), bounds.bottom-dp(2)))
@@ -1580,12 +1642,12 @@ class AnimCurveLane(_BaseCurveLane):
         if bounds is None or obj is None:
             return "break"
         position = self._selected_position(rows)
-        for side, (x, y) in self._handle_points.items():
-            if (event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2 and position is not None:
-                first = position if side == "out" else position-1
-                self._drag = AnimDrag("handle", rows[first][0], event.x, event.y, rows[position][1],
-                                      rows[position][2], bounds, timeline, side=side, position=position)
-                return "break"
+        side = self._hit_handle(event)
+        if side is not None and position is not None:
+            first = position if side == "out" else position-1
+            self._drag = AnimDrag("handle", rows[first][0], event.x, event.y, rows[position][1],
+                                  rows[position][2], bounds, timeline, side=side, position=position)
+            return "break"
         hit = hit_key(self._points, event.x, event.y, self._px(12))
         if hit is None:
             return "break"
@@ -1680,24 +1742,9 @@ class AnimCurveLane(_BaseCurveLane):
         self._edit(self._rows[position][0], [4, anim_wire_channel(self.source, self.channel), value, 0, 0, 0, 0])
         return "break"
 
-    def _wheel(self, event):
-        if self._bounds is None or self._drag is not None:
-            return "break"
+    def _lane_duration(self):
         timeline, _obj, _message = self.resolve()
-        self._zoom_view(event, self._duration(timeline, self._rows))
-        return "break"
-
-    def _pan_press(self, event):
-        if self._drag is not None:
-            return self.cancel()
-        self._pan_x = event.x
-        return "break"
-
-    def _pan_motion(self, event):
-        if self._pan_x is None or self._bounds is None:
-            return
-        timeline, _obj, _message = self.resolve()
-        self._pan_view(event, self._duration(timeline, self._rows))
+        return self._duration(timeline, self._rows)
 
     def _begin_value(self, _event=None):
         if self._selected_position(self._rows) is not None:
@@ -1708,10 +1755,7 @@ class AnimCurveLane(_BaseCurveLane):
         position = self._selected_position(self._rows)
         if not self._editing_value or position is None:
             return self._cancel_value()
-        try:
-            value = float(self.value_text.get())
-        except (ValueError, OverflowError):
-            value = math.nan
+        value = self._parse_float(self.value_text.get())
         if not math.isfinite(value):
             self._value_error = "Enter a finite value; Escape cancels"
             self._redraw()
@@ -1766,21 +1810,11 @@ class SpeedCurveLane(_BaseCurveLane):
                                         ("<KeyPress-BackSpace>", self._delete_key_event)))
         self._sync_value()
 
-    @property
-    def state(self):
-        return self.workspace.state
-
-    @property
-    def project(self):
-        return self.state.project
-
-    @property
-    def view(self):
-        return self.state.view
-
     def duration(self):
         duration = float(self.project.duration or 0.0)
         return duration if duration > 0 else 1.0
+
+    _lane_duration = duration
 
     def keys(self):
         return self._draft if self._draft is not None else list(self.project.speed_keys)
@@ -1905,21 +1939,13 @@ class SpeedCurveLane(_BaseCurveLane):
         self._editing_value, self._value_error = True, ""
         self._sync_value()
 
-    def _value_key(self, _event=None):
-        if not self._editing_value:
-            self._begin_value()
-        self._value_error = ""
-
     def _apply_value(self, _event=None):
         index = self._selected()
         if not self._editing_value or index is None or not self.editable():
             self._cancel_value()
             return "break"
-        try:
-            speed = float(self.value_text.get().strip().rstrip("xX").strip())
-            if not math.isfinite(speed) or not SPEED_MIN <= speed <= SPEED_MAX:
-                raise ValueError
-        except ValueError:
+        speed = self._parse_float(self.value_text.get(), strip_chars="xX")
+        if not math.isfinite(speed) or not SPEED_MIN <= speed <= SPEED_MAX:
             self._value_error = f"Speed must be {SPEED_MIN:g}x to {SPEED_MAX:g}x"
             self._sync_value()
             return "break"
@@ -1946,13 +1972,11 @@ class SpeedCurveLane(_BaseCurveLane):
 
     def _redraw(self, _event=None):
         self._sync_value()
-        canvas = self.canvas
-        canvas.delete("all")
-        width, height = canvas.winfo_width(), canvas.winfo_height()
-        dp = self._px
-        if width < dp(110) or height < dp(65):
-            self._bounds, self._points = None, []
+        size = self._begin_canvas_draw(clear_bounds_on_tiny=True)
+        if size is None:
             return
+        width, height = size
+        canvas, dp = self.canvas, self._px
         bounds = self._bounds = self.bounds(width, height)
         colors, font = ui_theme.TOKENS, fonts.font(canvas, "small")
         _draw_plate(canvas, self.scale, width, height)
@@ -1968,9 +1992,8 @@ class SpeedCurveLane(_BaseCurveLane):
         keys, duration = self.keys(), self.duration()
         pairs = [(time, math.log2(min(SPEED_MAX, max(SPEED_MIN, speed))))
                  for time, speed in speed_curve.curve_points(keys, duration)]
-        for path in clipped_paths(bounds, pairs):
-            canvas.create_line(*(coordinate for point in path for coordinate in point),
-                               fill=colors["curve_rotation"], width=max(1, round(1.5*self.scale)), tags="curve")
+        self._draw_clipped_line(bounds, pairs, colors["curve_rotation"],
+                                width=max(1, round(1.5*self.scale)), tag="curve")
         if not keys:
             canvas.create_text((bounds.left+bounds.right)/2, bounds.top+dp(14), text="Constant 1.0x",
                                fill=colors["muted"], font=font, tags="empty")
@@ -2058,21 +2081,6 @@ class SpeedCurveLane(_BaseCurveLane):
             self.cancel_drag()
             self._redraw()
         return "break"
-
-    def _wheel(self, event):
-        if self._bounds is None or self._drag is not None or not self.workspace.settle_numeric():
-            return "break"
-        self._zoom_view(event, self.duration())
-        return "break"
-
-    def _pan_press(self, event):
-        if self._drag is not None:
-            return self.cancel()
-        self._pan_x = event.x
-        return "break"
-
-    def _pan_motion(self, event):
-        self._pan_view(event, self.duration())
 
 
 class CameraCurveWorkspace(tk.Frame):

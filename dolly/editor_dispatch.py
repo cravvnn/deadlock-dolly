@@ -38,7 +38,14 @@ from .editor_wire import (
 )
 from .native_effects import model_token
 from .path import AttachKey, channel_value
-from .video_export import BITRATE_PRESETS
+from . import (
+    anim_audio, anim_timeline, camera_cuts, camera_rigs, cinema, fx_filter,
+    object_picker as picks, post_fx, rig_pose, shutter, skybox, speed_curve,
+    stage_constraints, stage_fx, vpk_clip_events, vpk_models, vpk_particles,
+    vpk_sounds, vpk_thumbnails,
+)
+from .editor_wire import CAMERA_LIST_COUNT
+from .video_export import ACTIVE_STATES, BITRATE_PRESETS
 
 LOG = logging.getLogger("dolly.editor_session")
 from .editor_view import VIDEO_FPS, VIDEO_BITRATE_MBPS, CODEC_MAX
@@ -46,6 +53,45 @@ from .editor_view import VIDEO_FPS, VIDEO_BITRATE_MBPS, CODEC_MAX
 
 from .editor_publication import _value, visualization_session
 from .editor_view import codec_label as _codec_label
+
+
+def _req_num(val, err, lo=None, hi=None):
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        raise ValueError(err)
+    if (lo is not None and val < lo) or (hi is not None and val > hi):
+        raise ValueError(err)
+    return float(val)
+
+
+def _req_int(val, err, lo=None, hi=None):
+    num = _req_num(val, err, lo=lo, hi=hi)
+    if num != int(num):
+        raise ValueError(err)
+    return int(num)
+
+
+def _req_bool01(val, err):
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or val not in (0, 1):
+        raise ValueError(err)
+    return bool(val)
+
+
+def _scene_target(app, event, err="Choose a placed object first"):
+    index = _scene_index(event)
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError(err)
+    return index, current, current[index]
+
+
+def _rgb_and_merge(event, value, *, choose_err, chan_err, merge_err):
+    pose = event.get("pose") or ()
+    if value != 0 or len(pose) < 4:
+        raise ValueError(choose_err)
+    channels = tuple(_req_num(ch, chan_err, 0.0, 1.0) for ch in pose[:3])
+    if pose[3] not in (0, 1):
+        raise ValueError(merge_err)
+    return channels, bool(pose[3])
 
 
 def _select(app, index, *, view=True):
@@ -85,7 +131,6 @@ def _object_picker_cancel(app, publish):
 
 
 def _object_place(app, event, publish):
-    from . import object_picker as picks
     pose = event.get("pose") or ()
     if len(pose) < 3 or any(not math.isfinite(pose[i]) for i in range(3)):
         raise ValueError("Object placement point is invalid")
@@ -106,7 +151,6 @@ def _object_place(app, event, publish):
 
 
 def _object_select(app, event, publish):
-    from . import object_picker as picks
     index = event.get("value")
     if not math.isfinite(index) or index != int(index):
         raise ValueError("Object selection is invalid")
@@ -116,7 +160,6 @@ def _object_select(app, event, publish):
 
 
 def _object_delete(app, event, publish):
-    from . import object_picker as picks
     index = event.get("value")
     if not math.isfinite(index) or index != int(index):
         raise ValueError("Object deletion index is invalid")
@@ -130,7 +173,6 @@ def _object_delete(app, event, publish):
 
 def _object_transform(app, event, publish):
     """Commit one gizmo drag: value = index, pose = position[3], angles[3], scale."""
-    from . import object_picker as picks
     index = event.get("value")
     pose = event.get("pose") or ()
     if not math.isfinite(index) or index != int(index):
@@ -151,7 +193,6 @@ def _scene_catalog(app):
     loader = getattr(app, "_ensure_vpk_catalog", None)
     if callable(loader):
         return loader()
-    from . import vpk_models
     catalog = getattr(app, "_vpk_catalog", None)
     if catalog is None:
         game_path = getattr(app, "game_path", None)
@@ -209,7 +250,6 @@ _ATMOSPHERE_SLIDERS = {"set_fog_opacity": "fog_alpha", "set_fog_start": "fog_sta
 
 
 def prepare_sky(app, settings=None):
-    from . import skybox
     settings = settings if settings is not None else app.project.weather
     if not settings.sky_on or not skybox.is_stock(settings.sky):
         return False
@@ -219,46 +259,28 @@ def prepare_sky(app, settings=None):
 
 
 def _atmosphere_action(app, action, event, publish):
-    from . import skybox
-    value = event.get("value")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError("Sky and fog values must be numbers.")
+    value = _req_num(event.get("value"), "Sky and fog values must be numbers.")
     current = app.project.weather
     merge_key = None
     if action == "set_fog_color":
-        pose = event.get("pose") or ()
-        if value != 0 or len(pose) < 4:
-            raise ValueError("Choose a fog colour.")
-        channels = []
-        for channel in pose[:3]:
-            if isinstance(channel, bool) or not isinstance(channel, (int, float)) \
-                    or not math.isfinite(channel) or not 0.0 <= channel <= 1.0:
-                raise ValueError("Fog colour channels must be between 0 and 1.")
-            channels.append(float(channel))
-        if pose[3] not in (0, 1):
-            raise ValueError("Fog colour merge flag must be 0 or 1.")
-        settings = replace(current, fog_color=tuple(channels))
-        merge_key = "weather:fog_color" if pose[3] else None
+        channels, merge = _rgb_and_merge(
+            event, value, choose_err="Choose a fog colour.",
+            chan_err="Fog colour channels must be between 0 and 1.",
+            merge_err="Fog colour merge flag must be 0 or 1.")
+        settings = replace(current, fog_color=channels)
+        merge_key = "weather:fog_color" if merge else None
         message = "Fog colour changed."
     elif action == "set_fog_clear_indoors":
-        if value not in (0, 1):
-            raise ValueError("Clear indoors fog must be on or off.")
-        settings = replace(current, fog_clear_indoors=bool(value))
-        message = "Clear indoors fog enabled." if value else "Clear indoors fog disabled."
+        on = _req_bool01(value, "Clear indoors fog must be on or off.")
+        settings = replace(current, fog_clear_indoors=on)
+        message = "Clear indoors fog enabled." if on else "Clear indoors fog disabled."
     elif action == "set_sky_tint":
-        pose = event.get("pose") or ()
-        if value != 0 or len(pose) < 4:
-            raise ValueError("Choose a sky tint colour.")
-        channels = []
-        for channel in pose[:3]:
-            if isinstance(channel, bool) or not isinstance(channel, (int, float)) \
-                    or not math.isfinite(channel) or not 0.0 <= channel <= 1.0:
-                raise ValueError("Sky tint channels must be between 0 and 1.")
-            channels.append(float(channel))
-        if pose[3] not in (0, 1):
-            raise ValueError("Sky tint merge flag must be 0 or 1.")
-        settings = replace(current, sky_tint=tuple(channels))
-        merge_key = "weather:sky_tint" if pose[3] else None
+        channels, merge = _rgb_and_merge(
+            event, value, choose_err="Choose a sky tint colour.",
+            chan_err="Sky tint channels must be between 0 and 1.",
+            merge_err="Sky tint merge flag must be 0 or 1.")
+        settings = replace(current, sky_tint=channels)
+        merge_key = "weather:sky_tint" if merge else None
         message = "Sky tint changed."
     elif action in _ATMOSPHERE_SLIDERS:
         field = _ATMOSPHERE_SLIDERS[action]
@@ -367,7 +389,6 @@ def _scene_sandbox_active(app, event, publish):
 
 
 def _scene_place_prop(app, event, publish):
-    from . import object_picker as picks
     catalog = _scene_catalog(app)
     row = catalog.by_id(_scene_index(event))
     position = _scene_point(event, _scene_position(app)[0])
@@ -382,7 +403,6 @@ SCENE_SANDBOX_PLACE_FOG_VOLUME = 6
 
 
 def _scene_place_light(app, event, publish):
-    from . import object_picker as picks
     from .object_library import LIGHT_LABELS, LIGHT_TYPES
     index = _scene_index(event)
     if index == SCENE_SANDBOX_PLACE_PLUME:
@@ -402,7 +422,6 @@ def _scene_place_light(app, event, publish):
 
 
 def _scene_place_plume(app, event, publish):
-    from . import object_picker as picks
     position = _scene_point(event, _scene_position(app)[0])
     drop = _scene_drop_angles(event)
     angles = [-90.0, drop[1], 0.0] if drop else None
@@ -413,7 +432,6 @@ def _scene_place_plume(app, event, publish):
 
 
 def _scene_place_fog_volume(app, event, publish):
-    from . import object_picker as picks
     position = _scene_point(event, _scene_position(app)[0])
     drop = _scene_drop_angles(event)
     angles = [0.0, drop[1], 0.0] if drop else None
@@ -424,7 +442,6 @@ def _scene_place_fog_volume(app, event, publish):
 
 
 def _scene_select(app, event, publish):
-    from . import object_picker as picks
     app._scene_selected = picks.select(app.project, _scene_index(event))
     refresh = getattr(app, "_refresh_objects", None)
     if callable(refresh):
@@ -433,7 +450,6 @@ def _scene_select(app, event, publish):
 
 
 def _scene_delete(app, event, publish):
-    from . import object_picker as picks
     index = _scene_index(event)
     app.project = picks.remove(app.project, index)
     app._scene_selected = picks.select(app.project, index)
@@ -441,7 +457,6 @@ def _scene_delete(app, event, publish):
 
 
 def _shown_move_project(app, project, index):
-    from . import anim_timeline
     timeline = getattr(project, "anim_timeline", None) or {}
     if not timeline:
         return project
@@ -473,7 +488,6 @@ def _shown_move_project(app, project, index):
 
 
 def _scene_transform(app, event, publish):
-    from . import object_picker as picks
     index = _scene_index(event)
     pose = event.get("pose") or ()
     if len(pose) < 7 or any(isinstance(pose[i], bool) or not isinstance(pose[i], (int, float))
@@ -501,7 +515,6 @@ def _scene_pose_values(event, count):
 
 
 def _scene_set(app, event, publish, *, kind, move=None, **changes):
-    from . import object_picker as picks
     index = _scene_index(event)
     key_move = (kind in ("color", "intensity", "radius", "cone", "softness", "soft_reflection")
                 if move is None else bool(move))
@@ -516,7 +529,6 @@ def _scene_set_light_type(app, event, publish):
     value = _scene_pose_values(event, 1)[0]
     if value != int(value) or not 0 <= int(value) < len(LIGHT_TYPES):
         raise ValueError("Choose a light type from the library")
-    from . import object_picker as picks
     app.project = picks.set_properties(app.project, index, light_type=LIGHT_TYPES[int(value)])
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, "light_type"))
 
@@ -580,7 +592,6 @@ SCENE_PLUME_PRESET_COUNT = 4
 
 
 def _scene_plume_preset(app, event, publish, value):
-    from . import object_picker as picks
     if value != int(value) or not 1 <= int(value) <= len(picks.PLUME_PRESET_IDS):
         raise ValueError("Choose a plume preset")
     index = _scene_index(event)
@@ -688,7 +699,6 @@ def _scene_set_flags(app, event, publish):
     if attach_changed:
         cam = _live_camera_pose(app)
         if cam is not None:
-            from . import object_picker as picks
             cam_pos, cam_ang = cam
             src = shown_objs[index]
             if light_extras["attach_camera"]:
@@ -712,7 +722,6 @@ def _scene_set_flags(app, event, publish):
 
 
 def _scene_set_model(app, event, publish):
-    from . import object_picker as picks
     index = _scene_index(event)
     values = _scene_pose_values(event, 1)
     catalog_id = values[0]
@@ -729,7 +738,6 @@ def _scene_set_model(app, event, publish):
 
 
 def _scene_request_thumbnail(app, event, publish):
-    from . import vpk_thumbnails
     from .vpk_models import default_cache_dir
     catalog = _scene_catalog(app)
     row = catalog.by_id(_scene_index(event))
@@ -739,7 +747,6 @@ def _scene_request_thumbnail(app, event, publish):
 
 
 def _scene_prewarm(app, event, publish):
-    from . import vpk_thumbnails
     from .vpk_models import default_cache_dir
     if event.get("value") not in (0, 0.0):
         raise ValueError("Invalid scene sandbox prewarm request")
@@ -755,7 +762,6 @@ def _scene_prewarm(app, event, publish):
 
 
 def _scene_duplicate(app, event, publish):
-    from . import object_picker as picks
     index = _scene_index(event)
     app.project = picks.duplicate(app.project, index)
     app._scene_selected = len(app.project.objects) - 1
@@ -765,7 +771,6 @@ def _scene_duplicate(app, event, publish):
 
 
 def _scene_clear_all(app, event, publish):
-    from . import object_picker as picks
     if event.get("value") not in (0, 0.0):
         raise ValueError("Invalid scene sandbox clear request")
     count = len(getattr(app.project, "objects", None) or ())
@@ -804,8 +809,6 @@ def _scene_toggle_favorite(app, event, publish):
 
 
 def _scene_focus_camera(app, event, publish):
-    from . import object_picker as picks
-    from .video_export import ACTIVE_STATES
     index = _scene_index(event)
     objects = list(getattr(app.project, "objects", None) or ())
     if not 0 <= index < len(objects):
@@ -829,7 +832,6 @@ def _scene_focus_camera(app, event, publish):
         steps += 1
     anim = _anim_of(app)
     if target.uid and anim.get("moves"):
-        from . import anim_timeline
         playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
         moved = anim_timeline.evaluate_move(anim, target.uid, playhead)
         if moved is not None:
@@ -862,7 +864,6 @@ def _scene_focus_camera(app, event, publish):
 
 
 def _scene_aim_from_camera(app, event, publish):
-    from . import object_picker as picks
     index = _scene_index(event)
     position = _scene_pose_values(event, 6)
     base = _shown_move_project(app, app.project, index)
@@ -873,7 +874,6 @@ def _scene_aim_from_camera(app, event, publish):
 
 
 def _scene_rig_key(value, *, allow_zero=False):
-    from . import rig_pose
     if value != int(value):
         raise ValueError("Choose a bone from the list")
     key = int(value)
@@ -885,7 +885,6 @@ def _scene_rig_key(value, *, allow_zero=False):
 
 
 def _preserve_bind_mode(previous, pose):
-    from . import rig_pose
     validated = rig_pose.validate(pose)
     if (validated and rig_pose.preset_of(previous) == "bind"
             and rig_pose.preset_of(validated) == "bind"):
@@ -894,71 +893,43 @@ def _preserve_bind_mode(previous, pose):
 
 
 def _scene_rig_control(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
-    index = _scene_index(event)
     control, degrees = _scene_pose_values(event, 2)
-    if control != int(control) or not 0 <= int(control) < len(rig_pose.CONTROL_IDS):
-        raise ValueError("Choose a pose control")
-    name = rig_pose.CONTROL_IDS[int(control)]
-    current = picks.objects(app.project)
-    if not 0 <= index < len(current):
-        raise ValueError("Choose a placed object first")
-    shown = _shown_rig_pose(app, current[index])
+    name = rig_pose.CONTROL_IDS[_req_int(control, "Choose a pose control", 0, len(rig_pose.CONTROL_IDS) - 1)]
+    index, _current, target = _scene_target(app, event)
+    shown = _shown_rig_pose(app, target)
     pose = _preserve_bind_mode(shown, rig_pose.with_control(shown, name, degrees))
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{name}"))
 
 
 def _scene_rig_bone(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
-    index = _scene_index(event)
     key, pitch, yaw, roll = _scene_pose_values(event, 4)
     key = _scene_rig_key(key)
-    current = picks.objects(app.project)
-    if not 0 <= index < len(current):
-        raise ValueError("Choose a placed object first")
-    shown = _shown_rig_pose(app, current[index])
+    index, _current, target = _scene_target(app, event)
+    shown = _shown_rig_pose(app, target)
     pose = _preserve_bind_mode(shown, rig_pose.with_bone(shown, key, (pitch, yaw, roll)))
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{key:08x}"))
 
 
 def _scene_rig_reset(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
-    index = _scene_index(event)
     key = _scene_rig_key(_scene_pose_values(event, 1)[0], allow_zero=True)
-    current = picks.objects(app.project)
-    if not 0 <= index < len(current):
-        raise ValueError("Choose a placed object first")
-    shown = _shown_rig_pose(app, current[index])
-    label = current[index].name or "the character"
+    index, _current, target = _scene_target(app, event)
+    shown = _shown_rig_pose(app, target)
+    label = target.name or "the character"
     if key:
-        pose = _preserve_bind_mode(shown, rig_pose.without_bone(shown, key))
-        message = f"Reset one bone of {label}."
+        pose, message = _preserve_bind_mode(shown, rig_pose.without_bone(shown, key)), f"Reset one bone of {label}."
     else:
-        pose = _preserve_bind_mode(shown, rig_pose.reset_pose(shown))
-        message = f"Reset the pose of {label}."
+        pose, message = _preserve_bind_mode(shown, rig_pose.reset_pose(shown)), f"Reset the pose of {label}."
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, message)
 
 
 def _scene_rig_preset(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
-    index = _scene_index(event)
-    value = _scene_pose_values(event, 1)[0]
-    if value != int(value) or not 0 <= int(value) < len(rig_pose.PRESETS):
-        raise ValueError("Choose Posed or Bind")
-    preset = rig_pose.PRESETS[int(value)]
-    current = picks.objects(app.project)
-    if not 0 <= index < len(current):
-        raise ValueError("Choose a placed object first")
-    pose = rig_pose.with_preset(current[index].rig_pose, preset)
-    app.project = picks.set_rig_pose(app.project, index, pose)
-    label = current[index].name or "the character"
+    preset = rig_pose.PRESETS[_req_int(_scene_pose_values(event, 1)[0], "Choose Posed or Bind", 0, len(rig_pose.PRESETS) - 1)]
+    index, _current, target = _scene_target(app, event)
+    app.project = picks.set_rig_pose(app.project, index, rig_pose.with_preset(target.rig_pose, preset))
+    label = target.name or "the character"
     _scene_changed(app, publish,
                    f"{label} shows its pose." if preset == rig_pose.POSED
                    else f"{label} previews its bind pose; the pose is kept.")
@@ -972,7 +943,6 @@ def _scene_clip_name(path):
 
 
 def _scene_clip_path(app, identity):
-    from . import vpk_models
     try:
         catalog = _scene_catalog(app)
         vpk = getattr(catalog, "vpk", None)
@@ -984,8 +954,6 @@ def _scene_clip_path(app, identity):
 
 
 def _scene_rig_clip(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
     index = _scene_index(event)
     identity, time_s, speed, flags, merge = _scene_pose_values(event, 5)
     if identity != int(identity) or not 0 <= identity <= 0xFFFFFFFF:
@@ -1031,8 +999,6 @@ def _scene_rig_clip(app, event, publish):
 
 
 def _scene_rig_freeze(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
     index = _scene_index(event)
     token, slot, total, key, pitch, yaw, roll = _scene_pose_values(event, 7)
     if any(value != int(value) for value in (token, slot, total, key)) or token < 1 \
@@ -1070,8 +1036,6 @@ def _scene_rig_freeze(app, event, publish):
 
 
 def _scene_rig_cloth(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
     index = _scene_index(event)
     flags, stiffness, damping, gravity, wind, merge = _scene_pose_values(event, 6)
     if flags != int(flags) or not 0 <= flags <= 7 or merge not in (0, 1):
@@ -1110,8 +1074,6 @@ def _scene_rig_cloth(app, event, publish):
 
 
 def _scene_rig_detail(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
     index = _scene_index(event)
     values = _scene_pose_values(event, 7)
     if values[0] == SCENE_RIG_DETAIL_LOOK_TARGET:
@@ -1169,8 +1131,6 @@ SCENE_RIG_DETAIL_ROOT_MERGE = 6
 
 
 def _scene_rig_root(app, index, values, publish):
-    from . import object_picker as picks
-    from . import rig_pose
     kind, x, y, z, pitch, yaw, roll = values
     if any(abs(v) > rig_pose.ROOT_POS_LIMIT for v in (x, y, z)) \
             or any(abs(v) > rig_pose.ROOT_ROT_LIMIT for v in (pitch, yaw, roll)):
@@ -1195,8 +1155,6 @@ def _scene_rig_root(app, index, values, publish):
 
 
 def _scene_rig_look_target(app, index, values, publish):
-    from . import object_picker as picks
-    from . import rig_pose
     mode, first, y, z, merge, rest = values
     if mode not in (0, 1, 2) or merge not in (0, 1) or rest:
         raise ValueError("The look target is invalid")
@@ -1238,8 +1196,6 @@ def _scene_rig_ik(app, event, publish):
     same character, and a whole number from 2 is a batch token: every event of
     one Pin feet or Off click carries the same token and so becomes exactly one
     step that never merges with an earlier or later edit."""
-    from . import object_picker as picks
-    from . import rig_pose
     index = _scene_index(event)
     op, a, b, c, d, e, merge = _scene_pose_values(event, 7)
     if op != int(op) or not 0 <= op <= 7 \
@@ -1295,8 +1251,6 @@ def _scene_rig_ik(app, event, publish):
 
 
 def _scene_rig_mesh_groups(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
     index = _scene_index(event)
     op, low, high, *rest = _scene_pose_values(event, 7)
     if op not in (0, 1) or any(rest) \
@@ -1323,7 +1277,6 @@ def _scene_rig_prop(app, event, publish):
     offset), or remove it when the character already holds it. One undo step
     either way."""
     from . import hero_props
-    from . import object_picker as picks
     index = _scene_index(event)
     identity, *rest = _scene_pose_values(event, 7)
     if identity != int(identity) or not 0 <= identity < len(hero_props.HERO_PROPS) \
@@ -1352,8 +1305,6 @@ def _scene_attach(app, event, publish):
     to a character's socket or any bone with its bone-local offset, or detach
     it at its baked world pose. One undo step either way; the prop stays
     selected."""
-    from . import object_picker as picks
-    from . import rig_pose
     index, op, parent, target = rig_pose.decode_attach_request(event.get("value"))
     values = _scene_pose_values(event, 7)
     position, angles, scale = values[0:3], values[3:6], values[6]
@@ -1386,7 +1337,6 @@ def _scene_attach(app, event, publish):
 
 
 def _scene_add_three_point_rig(app, event, publish):
-    from . import object_picker as picks
     index = _scene_index(event)
     preset, *rest = _scene_pose_values(event, 7)
     if preset != int(preset) or not 0 <= preset < len(picks.THREE_POINT_PRESETS) or any(rest):
@@ -1402,7 +1352,6 @@ def _scene_add_three_point_rig(app, event, publish):
 
 
 def _scene_rig_target(app, event):
-    from . import object_picker as picks
     index = _scene_index(event)
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
@@ -1413,8 +1362,6 @@ def _scene_rig_target(app, event):
 
 
 def _scene_rig_mirror(app, event, publish):
-    from . import object_picker as picks
-    from . import rig_pose
     if any(_scene_pose_values(event, 7)):
         raise ValueError("The mirror request is invalid")
     index, character = _scene_rig_target(app, event)
@@ -1428,7 +1375,6 @@ def _scene_rig_mirror(app, event, publish):
 
 
 def _scene_rig_pose_lib(app, event, publish):
-    from . import object_picker as picks
     from . import pose_library
     op, identity, *rest = _scene_pose_values(event, 7)
     if op not in (0, 1, 2) or identity != int(identity)             or not 0 <= identity <= pose_library.MAX_POSE_ID or any(rest)             or (op == 1 and identity):
@@ -1466,8 +1412,6 @@ def _cinema_uid(event, label):
 
 
 def _cinema_target(app, event, label):
-    from . import cinema
-    from . import object_picker as picks
     uid = _cinema_uid(event, label)
     if uid and not cinema.is_replay_hero_uid(uid) \
             and not any(obj.uid == uid for obj in picks.objects(app.project)):
@@ -1476,14 +1420,12 @@ def _cinema_target(app, event, label):
 
 
 def _cinema_anchor(value):
-    from . import cinema
     if value != int(value) or not 0 <= value < len(cinema.ANCHORS):
         raise ValueError("Choose an anchor: Origin, Pelvis, Chest or Head")
     return cinema.ANCHORS[int(value)]
 
 
 def _cinema_commit(app, publish, updated, message, gesture):
-    from . import cinema
     current = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
     updated.validate()
     if updated == current:
@@ -1495,7 +1437,6 @@ def _cinema_commit(app, publish, updated, message, gesture):
 
 
 def _set_framing_guide(app, event, publish):
-    from . import cinema
     aspect, opacity, guides, social_safe, *rest = _scene_pose_values(event, 7)
     raw_value = event.get("value")
     if isinstance(raw_value, bool) or raw_value not in (0, 0.0) or any(rest)             or aspect != int(aspect) or not 0 <= aspect < len(cinema.ASPECT_PRESETS)             or opacity != int(opacity) or not 0 <= opacity <= 100             or guides != int(guides) or not 0 <= guides <= cinema.GUIDE_BITS             or social_safe != int(social_safe) or not 0 <= social_safe < len(cinema.SOCIAL_SAFE_PRESETS):
@@ -1522,7 +1463,6 @@ def _set_framing_guide(app, event, publish):
 
 
 def _set_camera_look_at(app, event, publish):
-    from . import cinema
     anchor, weight, ox, oy, oz, *rest = _scene_pose_values(event, 7)
     if any(rest) or not cinema.WEIGHT_MIN <= weight <= cinema.WEIGHT_MAX             or any(abs(v) > cinema.OFFSET_LIMIT for v in (ox, oy, oz)):
         raise ValueError("The Look-At request is invalid")
@@ -1536,7 +1476,6 @@ def _set_camera_look_at(app, event, publish):
 
 
 def _set_camera_focus_target(app, event, publish):
-    from . import cinema
     anchor, offset, smoothing, *rest = _scene_pose_values(event, 7)
     if any(rest) or not cinema.FOCUS_OFFSET_MIN <= offset <= cinema.FOCUS_OFFSET_MAX             or not cinema.SMOOTHING_MIN <= smoothing <= cinema.SMOOTHING_MAX:
         raise ValueError("The focus target request is invalid")
@@ -1550,7 +1489,6 @@ def _set_camera_focus_target(app, event, publish):
 
 
 def _set_camera_shake(app, event, publish):
-    from . import cinema
     value = event.get("value")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
             or value != int(value):
@@ -1575,7 +1513,6 @@ def _set_camera_shake(app, event, publish):
 
 
 def _set_camera_shake_key(app, op, event, publish):
-    from . import cinema
     p = _scene_pose_values(event, 7)
     current = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
     keys = list(current.shake_keys)
@@ -1623,8 +1560,6 @@ def _set_camera_shake_key(app, op, event, publish):
 
 
 def _cinema_name(app, uid):
-    from . import cinema
-    from . import object_picker as picks
     if cinema.is_replay_hero_uid(uid):
         entity_index = cinema.replay_hero_entity_index(uid)
         roster = getattr(app, "attach_roster", None)
@@ -1645,8 +1580,6 @@ def _cinema_name(app, uid):
 
 
 def _scene_rename(app, event, publish):
-    from . import camera_cuts
-    from . import object_picker as picks
     index = _scene_index(event)
     values = _scene_pose_values(event, 7)
     if values[6] != 0.0:
@@ -1670,7 +1603,6 @@ def anim_idle(app) -> dict:
 
 
 def _anim_playhead(app):
-    from . import anim_timeline
     duration, _loop = anim_timeline.settings(_anim_of(app))
     try:
         playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
@@ -1684,7 +1616,6 @@ def _anim_set(app, timeline):
 
 
 def _anim_prune(app):
-    from . import anim_timeline
     timeline = getattr(getattr(app, "project", None), "anim_timeline", None)
     if not timeline:
         return
@@ -1698,7 +1629,6 @@ def _anim_autokey_on(app) -> bool:
 
 
 def _shown_rig_pose(app, obj, time_s=None):
-    from . import anim_timeline, rig_pose
     stored = getattr(obj, "rig_pose", None) or {}
     timeline = _anim_of(app)
     uid = int(getattr(obj, "uid", 0) or 0)
@@ -1719,7 +1649,6 @@ def _shown_rig_pose(app, obj, time_s=None):
 
 
 def _autokeyed(app, project, index, *, move=False, pose=False, cloth=False):
-    from . import anim_timeline
     timeline = getattr(project, "anim_timeline", None) or {}
     enabled = _anim_autokey_on(app)
     if not timeline and not enabled:
@@ -1931,7 +1860,6 @@ def settle_actor_ragdoll(
 
 
 def _stage_base_transforms(app, time_s=None) -> dict:
-    from . import anim_timeline
     timeline = _anim_of(app)
     t = _anim_playhead(app) if time_s is None else float(time_s)
     out = {}
@@ -1966,7 +1894,6 @@ def add_stage_constraint(
     anchor_resolver=None,
     publish=None,
 ):
-    from . import anim_timeline, stage_constraints
     timeline = _anim_of(app)
     existing = timeline.get("constraints", [])
     base = _stage_base_transforms(app, time_s=time_s) if maintain_offset else None
@@ -2001,7 +1928,6 @@ def handoff_stage_prop(
     anchor_resolver=None,
     publish=None,
 ):
-    from . import anim_timeline, stage_constraints
     timeline = _anim_of(app)
     t = _anim_playhead(app) if time_s is None else float(time_s)
     base = _stage_base_transforms(app, time_s=t)
@@ -2035,7 +1961,6 @@ def bake_stage_constraints(
     anchor_resolver=None,
     publish=None,
 ):
-    from . import anim_timeline, stage_constraints
     timeline = _anim_of(app)
     duration, _ = anim_timeline.settings(timeline)
     end_s = duration if t_end is None else float(t_end)
@@ -2066,7 +1991,6 @@ def bake_stage_constraints(
 
 
 def _scene_anim_timeline(app, event, publish):
-    from . import anim_timeline
     op, value, *rest = _scene_pose_values(event, 7)
     if op not in (0, 1, 2, 3) or any(rest) or event.get("value") not in (0, 0.0):
         raise ValueError("The timeline settings are invalid")
@@ -2121,8 +2045,6 @@ def _scene_anim_timeline(app, event, publish):
 
 
 def _anim_chain(app, event, publish, values):
-    from . import anim_timeline, rig_pose
-    from . import object_picker as picks
     _op, a, length, blend, speed, flags, promote = values
     index = _anim_index(event, len(app.project.objects))
     obj = app.project.objects[index]
@@ -2166,7 +2088,6 @@ def _anim_chain(app, event, publish, values):
 
 
 def _anim_duplicate_after(app, event, publish, values):
-    from . import anim_timeline
     _op, blend, *rest = values
     if any(rest) or not 0.0 <= blend <= anim_timeline.CHAIN_BLEND_MAX:
         raise ValueError("The clip chain is invalid")
@@ -2217,8 +2138,6 @@ def _anim_bake_strip_root_motion(app, publish, index):
 
 
 def _scene_anim_clip(app, event, publish):
-    from . import anim_timeline, rig_pose
-    from . import object_picker as picks
     values = _scene_pose_values(event, 7)
     op, a, b, c, d, e, merge = values
     if op == 3:
@@ -2284,7 +2203,6 @@ def _scene_anim_clip(app, event, publish):
 
 
 def _scene_anim_key(app, event, publish, name):
-    from . import anim_timeline
     op, a, *rest = _scene_pose_values(event, 7)
     merge = rest[-1]
     with_cloth = name == "poses" and op in (0, 3) and rest[0] == 1
@@ -2418,7 +2336,6 @@ def _capture_key_label(app) -> str:
 
 
 def _scene_anim_camera(app, event, publish):
-    from . import camera_cuts
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
     if not camera_cuts.valid_action(0, raw, values):
@@ -2573,7 +2490,6 @@ def _pip_camera_edit(app, event, publish):
 
 
 def _scene_anim_cut(app, event, publish):
-    from . import camera_cuts
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
     if not camera_cuts.valid_action(1, raw, values):
@@ -2624,13 +2540,11 @@ def _scene_anim_cut(app, event, publish):
 
 
 def _speed_message(project, prefix: str) -> str:
-    from . import speed_curve
     output = speed_curve.format_seconds(speed_curve.out_duration(project))
     return f"{prefix} Output {output}."
 
 
 def _scene_anim_speed(app, event, publish):
-    from . import speed_curve
     from .path import SPEED_EASES
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
@@ -2686,7 +2600,6 @@ def _clipboard_item(app, name, index):
 
 
 def _clipboard_span(name, item):
-    from . import anim_timeline, stage_fx
     if name == "cuts":
         return item.start_s, item.end_s
     if name == "fx":
@@ -2762,7 +2675,6 @@ def _scene_anim_clipboard(app, event, publish):
     """The Anim dock's clipboard (scene_anim_clipboard, 208): stage the
     selection, copy it, paste it at the playhead, duplicate it, or run
     atomic batch timing/easing operations."""
-    from . import anim_timeline
     values = _scene_pose_values(event, 7)
     op = event.get("value")
     if (isinstance(op, bool) or not isinstance(op, (int, float)) or op != int(op)
@@ -2886,7 +2798,6 @@ def _scene_anim_clipboard(app, event, publish):
     app._anim_clip_staged_indices = []
     if not staged:
         raise ValueError("Select a clip, key, effect or cut to duplicate")
-    from . import stage_fx
     timeline = _anim_of(app)
     cues = [item for name, item in staged if name == "fx"]
     fx_stacks = bool(cues) and stage_fx.stack_cues(timeline.get("fx", []), cues) is not None
@@ -2913,7 +2824,6 @@ def _scene_anim_clipboard(app, event, publish):
 
 
 def _stage_fx_catalog(app):
-    from . import vpk_particles
     catalog = vpk_particles.read_index()
     if catalog is not None:
         return catalog
@@ -2923,7 +2833,6 @@ def _stage_fx_catalog(app):
 
 
 def _scene_anim_fx_favorite(app, event, publish):
-    from . import vpk_particles
     raw = event.get("value")
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) \
             or raw != int(raw) or not 0 <= raw < vpk_particles._MAX_EFFECTS:
@@ -2975,7 +2884,6 @@ def anim_audio_ffmpeg(app):
 def anim_audio_player(app, *, create=True):
     player = getattr(app, "_anim_audio_player", None)
     if player is None and create:
-        from . import anim_audio
         player = app._anim_audio_player = anim_audio.AnimAudioPlayer()
     return player
 
@@ -3010,7 +2918,6 @@ def anim_audio_load_samples(app, path: str, samples, sample_rate: int) -> bool:
 
 
 def anim_audio_load_player(app, track=None) -> bool:
-    from . import anim_audio
     if track is None:
         track = anim_audio.validate(getattr(app.project, "anim_audio", None))
     path = (track or {}).get("path", "")
@@ -3039,7 +2946,6 @@ def anim_audio_stop(app):
 
 
 def _anim_audio_commit(app, publish, track, message, *, merge_key=None):
-    from . import anim_audio
     track = anim_audio.validate(track)
     if track == anim_audio.validate(getattr(app.project, "anim_audio", None)):
         publish()
@@ -3063,7 +2969,6 @@ def _anim_audio_commit(app, publish, track, message, *, merge_key=None):
 
 def _anim_audio_playback(app, values):
     import threading
-    from . import anim_audio
     playing, playhead, loop_start, loop_end = values[1] >= 0.5, values[2], values[3], values[4]
     app._anim_playing = bool(playing)
     app._anim_audio_last_loop = (float(loop_start), float(loop_end))
@@ -3205,7 +3110,6 @@ def _anim_audio_playback(app, values):
 
 
 def _anim_audio_detect_beats(app, publish, track):
-    from . import anim_audio
     path = track.get("path", "") if track else ""
     if not path:
         app.status_text.set("Import audio on the Anim timeline first.")
@@ -3235,74 +3139,69 @@ def _anim_audio_detect_beats(app, publish, track):
 
 
 def _scene_anim_audio(app, event, publish):
-    from . import anim_audio
     raw = event.get("value", 0)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != 0:
         raise ValueError("The audio request is invalid")
     values = _scene_pose_values(event, 7)
-    op = values[0]
-    if op != int(op) or not ANIM_AUDIO_IMPORT <= op <= ANIM_AUDIO_MOVE_CLIP:
-        raise ValueError("The audio request is invalid")
-    op = int(op)
+    op = _req_int(values[0], "The audio request is invalid", ANIM_AUDIO_IMPORT, ANIM_AUDIO_MOVE_CLIP)
     if op == ANIM_AUDIO_PLAYBACK:
         _anim_audio_playback(app, values)
         return
     track = anim_audio.validate(getattr(app.project, "anim_audio", None))
+
+    def _marker_at(raw_idx):
+        markers = (track or {}).get("markers", [])
+        idx = _req_int(raw_idx, "That marker is no longer on the timeline", 0, len(markers) - 1)
+        return idx, markers[idx]
+
+    def _bus_at(raw_idx):
+        return _BUS_BY_INDEX[_req_int(raw_idx, "Audio bus index is out of range", 0, len(_BUS_BY_INDEX) - 1)]
+
+    def _sync_single_mute(updated):
+        player = anim_audio_player(app, create=False)
+        if player is not None and updated and not updated.get("clips"):
+            player.set_muted(anim_audio.bus_effective_muted(
+                updated, updated.get("bus", anim_audio.DEFAULT_BUS)))
+
     if op == ANIM_AUDIO_IMPORT:
-        browse = getattr(app, "_browse_anim_audio", None)
-        root = getattr(app, "root", None)
-        after = getattr(root, "after", None)
+        browse, after = getattr(app, "_browse_anim_audio", None), getattr(getattr(app, "root", None), "after", None)
         if callable(browse) and callable(after):
-            if (not getattr(app, "_anim_audio_dialog_pending", False)
-                    and not getattr(app, "_anim_audio_dialog_open", False)):
+            if not getattr(app, "_anim_audio_dialog_pending", False) and not getattr(app, "_anim_audio_dialog_open", False):
                 app._anim_audio_dialog_pending = True
                 after(0, browse)
             app.status_text.set("Choose an audio file for the Anim timeline.")
         else:
             app.status_text.set("Import Anim audio from the desktop File menu.")
         publish()
-        return
-    if op == ANIM_AUDIO_ADD_MARKER:
-        time_s = values[1]
-        if not 0.0 <= time_s <= anim_audio.TIME_LIMIT:
-            raise ValueError("The marker time is out of range")
+    elif op == ANIM_AUDIO_ADD_MARKER:
+        time_s = _req_num(values[1], "The marker time is out of range", 0.0, anim_audio.TIME_LIMIT)
         updated = anim_audio.add_marker(track, time_s)
         added = [m for m in updated["markers"] if abs(m["time_s"] - round(time_s, 4)) < 1e-6]
-        label = added[0]["label"] if added else "Marker"
-        _anim_audio_commit(app, publish, updated, f"Marker {label} at {time_s:.2f} s.")
+        _anim_audio_commit(app, publish, updated, f"Marker {added[0]['label'] if added else 'Marker'} at {time_s:.2f} s.")
     elif op == ANIM_AUDIO_REMOVE_MARKER:
-        index = values[1]
-        markers = (track or {}).get("markers", [])
-        if index != int(index) or not 0 <= index < len(markers):
-            raise ValueError("That marker is no longer on the timeline")
-        label = markers[int(index)]["label"]
-        _anim_audio_commit(app, publish, anim_audio.remove_marker(track, int(index)),
-                           f"Removed marker {label}.")
+        idx, marker = _marker_at(values[1])
+        _anim_audio_commit(app, publish, anim_audio.remove_marker(track, idx), f"Removed marker {marker['label']}.")
     elif op == ANIM_AUDIO_TOGGLE_SNAP:
         updated = anim_audio.toggle_snap_beats(track)
         _anim_audio_commit(app, publish, updated,
-                           "Snap to beats on." if updated and updated["snap_beats"]
-                           else "Snap to beats off.")
+                           "Snap to beats on." if updated and updated["snap_beats"] else "Snap to beats off.")
     elif op == ANIM_AUDIO_DETECT_BEATS:
         _anim_audio_detect_beats(app, publish, track)
-    elif op == ANIM_AUDIO_SET_GAIN:
+    elif op in (ANIM_AUDIO_SET_GAIN, ANIM_AUDIO_TOGGLE_MUTE):
         if not track or not track.get("path"):
             raise ValueError("Import audio on the Anim timeline first")
-        updated = anim_audio.set_gain_db(track, values[1])
-        if _anim_audio_commit(app, publish, updated, f"Audio gain {updated['gain_db']:+.1f} dB.",
-                              merge_key="anim_audio:gain"):
+        if op == ANIM_AUDIO_SET_GAIN:
+            updated = anim_audio.set_gain_db(track, values[1])
+            committed = _anim_audio_commit(app, publish, updated, f"Audio gain {updated['gain_db']:+.1f} dB.",
+                                           merge_key="anim_audio:gain")
+        else:
+            updated = anim_audio.toggle_mute(track)
+            committed = _anim_audio_commit(app, publish, updated, "Audio muted." if updated["muted"] else "Audio unmuted.")
+        if committed:
             player = anim_audio_player(app, create=False)
             if player is not None and not updated.get("clips"):
-                player.set_gain_db(updated["gain_db"])
-    elif op == ANIM_AUDIO_TOGGLE_MUTE:
-        if not track or not track.get("path"):
-            raise ValueError("Import audio on the Anim timeline first")
-        updated = anim_audio.toggle_mute(track)
-        if _anim_audio_commit(app, publish, updated,
-                              "Audio muted." if updated["muted"] else "Audio unmuted."):
-            player = anim_audio_player(app, create=False)
-            if player is not None and not updated.get("clips"):
-                player.set_muted(updated["muted"])
+                (player.set_gain_db(updated["gain_db"]) if op == ANIM_AUDIO_SET_GAIN
+                 else player.set_muted(updated["muted"]))
     elif op == ANIM_AUDIO_TOGGLE_EXPORT:
         if not track or (not track.get("path") and not track.get("clips")):
             raise ValueError("Import audio on the Anim timeline first")
@@ -3311,56 +3210,31 @@ def _scene_anim_audio(app, event, publish):
                            "Anim audio will be added to MP4 exports." if updated["include_in_export"]
                            else "Anim audio stays out of MP4 exports.")
     elif op == ANIM_AUDIO_MOVE_MARKER:
-        index = values[1]
-        new_time = values[2]
-        markers = (track or {}).get("markers", [])
-        if index != int(index) or not 0 <= index < len(markers):
-            raise ValueError("That marker is no longer on the timeline")
-        if not 0.0 <= new_time <= anim_audio.TIME_LIMIT:
-            raise ValueError("The marker time is out of range")
-        label = markers[int(index)]["label"]
-        updated = anim_audio.move_marker(track, int(index), new_time)
-        _anim_audio_commit(app, publish, updated, f"Moved marker {label} to {new_time:.2f} s.")
+        idx, marker = _marker_at(values[1])
+        new_time = _req_num(values[2], "The marker time is out of range", 0.0, anim_audio.TIME_LIMIT)
+        _anim_audio_commit(app, publish, anim_audio.move_marker(track, idx, new_time),
+                           f"Moved marker {marker['label']} to {new_time:.2f} s.")
     elif op == ANIM_AUDIO_RENAME_MARKER:
-        index = values[1]
-        markers = (track or {}).get("markers", [])
-        if index != int(index) or not 0 <= index < len(markers):
-            raise ValueError("That marker is no longer on the timeline")
+        idx, _marker = _marker_at(values[1])
         new_label = _decode_marker_label(values)
         if not new_label:
             publish()
             return
-        updated = anim_audio.rename_marker(track, int(index), new_label)
-        _anim_audio_commit(app, publish, updated, f"Renamed marker to {new_label}.")
-    elif op == ANIM_AUDIO_TOGGLE_BUS_MUTE:
-        bus_idx = int(values[1])
-        if values[1] != bus_idx or not 0 <= bus_idx < len(_BUS_BY_INDEX):
-            raise ValueError("Audio bus index is out of range")
-        bus = _BUS_BY_INDEX[bus_idx]
-        updated = anim_audio.toggle_bus_mute(track, bus)
-        muted_now = bool(updated and anim_audio.bus_effective_muted(updated, bus))
-        if _anim_audio_commit(app, publish, updated,
-                              f"{anim_audio.BUS_LABELS[bus]} bus {'muted' if muted_now else 'unmuted'}."):
-            player = anim_audio_player(app, create=False)
-            if player is not None and updated and not updated.get("clips"):
-                player.set_muted(anim_audio.bus_effective_muted(
-                    updated, updated.get("bus", anim_audio.DEFAULT_BUS)))
-    elif op == ANIM_AUDIO_TOGGLE_BUS_SOLO:
-        bus_idx = int(values[1])
-        if values[1] != bus_idx or not 0 <= bus_idx < len(_BUS_BY_INDEX):
-            raise ValueError("Audio bus index is out of range")
-        bus = _BUS_BY_INDEX[bus_idx]
-        updated = anim_audio.toggle_bus_solo(track, bus)
-        solo_now = (updated or {}).get("bus_solo", "")
-        msg = f"Soloing {anim_audio.BUS_LABELS[solo_now]} bus." if solo_now else "Audio bus solo cleared."
+        _anim_audio_commit(app, publish, anim_audio.rename_marker(track, idx, new_label), f"Renamed marker to {new_label}.")
+    elif op in (ANIM_AUDIO_TOGGLE_BUS_MUTE, ANIM_AUDIO_TOGGLE_BUS_SOLO):
+        bus = _bus_at(values[1])
+        if op == ANIM_AUDIO_TOGGLE_BUS_MUTE:
+            updated = anim_audio.toggle_bus_mute(track, bus)
+            muted_now = bool(updated and anim_audio.bus_effective_muted(updated, bus))
+            msg = f"{anim_audio.BUS_LABELS[bus]} bus {'muted' if muted_now else 'unmuted'}."
+        else:
+            updated = anim_audio.toggle_bus_solo(track, bus)
+            solo_now = (updated or {}).get("bus_solo", "")
+            msg = f"Soloing {anim_audio.BUS_LABELS[solo_now]} bus." if solo_now else "Audio bus solo cleared."
         if _anim_audio_commit(app, publish, updated, msg):
-            player = anim_audio_player(app, create=False)
-            if player is not None and updated and not updated.get("clips"):
-                player.set_muted(anim_audio.bus_effective_muted(
-                    updated, updated.get("bus", anim_audio.DEFAULT_BUS)))
+            _sync_single_mute(updated)
     elif op == ANIM_AUDIO_CYCLE_DUCK:
-        mode = int(values[1])
-        if mode == 1:
+        if int(values[1]) == 1:
             updated = anim_audio.cycle_duck_amount_db(track)
             depth = (updated or {}).get("duck_amount_db", anim_audio.DUCK_DEFAULT_DB)
             _anim_audio_commit(app, publish, updated, f"Music auto-duck set to {depth:+.0f} dB.")
@@ -3383,34 +3257,25 @@ def _scene_anim_audio(app, event, publish):
         _anim_audio_drop_convo(app, publish, int(values[1]), float(values[2]), float(values[3]))
     elif op == ANIM_AUDIO_AUDITION_SOUND:
         _anim_audio_audition(app, publish, int(values[1]), int(values[2]))
-    elif op == ANIM_AUDIO_REMOVE_CLIP:
+    elif op in (ANIM_AUDIO_REMOVE_CLIP, ANIM_AUDIO_MOVE_CLIP):
         clip_id = int(values[1])
-        clips = (track or {}).get("clips", [])
-        if not any(c["id"] == clip_id for c in clips):
+        if op == ANIM_AUDIO_MOVE_CLIP:
+            new_start = _req_num(values[2], "Clip start time is out of range", 0.0, anim_audio.TIME_LIMIT)
+        if not any(c["id"] == clip_id for c in (track or {}).get("clips", [])):
             publish()
             return
-        updated = anim_audio.remove_clip(track, clip_id)
-        _anim_audio_commit(app, publish, updated, "Removed audio clip from timeline.")
-    elif op == ANIM_AUDIO_MOVE_CLIP:
-        clip_id = int(values[1])
-        new_start = float(values[2])
-        if not 0.0 <= new_start <= anim_audio.TIME_LIMIT:
-            raise ValueError("Clip start time is out of range")
-        clips = (track or {}).get("clips", [])
-        if not any(c["id"] == clip_id for c in clips):
-            publish()
-            return
-        updated = anim_audio.update_clip(track, clip_id, start_s=round(new_start, 4))
-        _anim_audio_commit(app, publish, updated, f"Moved audio clip to {new_start:.2f} s.",
-                           merge_key=f"anim_audio:move_clip:{clip_id}")
+        if op == ANIM_AUDIO_REMOVE_CLIP:
+            _anim_audio_commit(app, publish, anim_audio.remove_clip(track, clip_id), "Removed audio clip from timeline.")
+        else:
+            _anim_audio_commit(app, publish, anim_audio.update_clip(track, clip_id, start_s=round(new_start, 4)),
+                               f"Moved audio clip to {new_start:.2f} s.", merge_key=f"anim_audio:move_clip:{clip_id}")
     else:
         if not track:
             publish()
             return
         anim_audio_stop(app)
         app._anim_audio_wave_cache = None
-        _anim_audio_commit(app, publish, anim_audio.clear_audio(track),
-                           "Cleared the Anim audio and its markers.")
+        _anim_audio_commit(app, publish, anim_audio.clear_audio(track), "Cleared the Anim audio and its markers.")
 
 
 def _anim_audio_post_ui(app, fn):
@@ -3426,7 +3291,6 @@ def _anim_audio_post_ui(app, fn):
 
 
 def _resolve_sound_vpk(app):
-    from . import vpk_models
     game = getattr(app, "game_path", None)
     raw = game.get().strip() if hasattr(game, "get") else (str(game).strip() if game else "")
     if raw:
@@ -3445,7 +3309,6 @@ def _anim_audio_scan_sounds(app, publish):
 
     def work():
         try:
-            from . import vpk_sounds
             vpk_sounds.load_or_scan(vpk_hint)
         except Exception:
             LOG.debug("Background VPK sound scan failed", exc_info=True)
@@ -3458,7 +3321,6 @@ def _anim_audio_scan_sounds(app, publish):
 
 def _anim_audio_drop_sound(app, publish, sound_id: int, start_s: float, bus_code: int):
     import threading
-    from . import anim_audio
     if sound_id < 0 or not 0.0 <= start_s <= anim_audio.TIME_LIMIT:
         raise ValueError("Invalid sound drop payload")
     bus_override = None if bus_code == 0 else ("voice" if bus_code == 1 else "sfx")
@@ -3466,7 +3328,6 @@ def _anim_audio_drop_sound(app, publish, sound_id: int, start_s: float, bus_code
 
     def work():
         try:
-            from . import vpk_sounds
             catalog = vpk_sounds.load_or_scan(vpk_hint)
             row = catalog.by_id(sound_id)
             wav, dur = vpk_sounds.extract_sound_wav(
@@ -3497,7 +3358,6 @@ def _anim_audio_drop_sound(app, publish, sound_id: int, start_s: float, bus_code
 
 def _anim_audio_drop_convo(app, publish, convo_idx: int, start_s: float, gap_s: float):
     import threading
-    from . import anim_audio
     if convo_idx < 0 or not 0.0 <= start_s <= anim_audio.TIME_LIMIT:
         raise ValueError("Invalid conversation drop payload")
     gap = max(0.0, min(5.0, float(gap_s)))
@@ -3505,7 +3365,6 @@ def _anim_audio_drop_convo(app, publish, convo_idx: int, start_s: float, gap_s: 
 
     def work():
         try:
-            from . import vpk_sounds
             catalog = vpk_sounds.load_or_scan(vpk_hint)
             if convo_idx >= len(catalog.conversations):
                 return
@@ -3546,7 +3405,6 @@ def _anim_audio_drop_convo(app, publish, convo_idx: int, start_s: float, gap_s: 
 def _anim_audio_audition(app, publish, sound_id: int, convo_idx: int):
     import threading
     import time
-    from . import anim_audio
 
     gen = int(getattr(app, "_anim_audition_gen", 0) or 0) + 1
     app._anim_audition_gen = gen
@@ -3570,7 +3428,6 @@ def _anim_audio_audition(app, publish, sound_id: int, convo_idx: int):
 
     def work():
         try:
-            from . import vpk_sounds
             catalog = vpk_sounds.load_or_scan(vpk_hint)
             queue: list[tuple[object, str]] = []
             if convo_idx >= 0:
@@ -3636,7 +3493,6 @@ def _stage_fx_target(app, uid):
 
 
 def _stage_fx_anchor(obj, anchor):
-    from . import stage_fx
     if obj is None or not getattr(obj, "is_character", False):
         return "origin"
     return stage_fx.ANCHORS[int(anchor)]
@@ -3645,7 +3501,6 @@ def _stage_fx_anchor(obj, anchor):
 def _stage_fx_world(app, obj, offset, time_s):
     """Where an attached cue's offset sits in the world (the object's shown
     position at ``time_s`` plus the offset), for a detach."""
-    from . import anim_timeline, stage_fx
     position = list(getattr(obj, "position", (0.0, 0.0, 0.0)))
     shown = anim_timeline.evaluate_move(_anim_of(app), obj.uid, time_s)
     if shown is not None:
@@ -3667,7 +3522,6 @@ def _stage_fx_muzzle_anchor(obj, path, anchor):
 
 
 def _scene_anim_fx_add(app, event, publish):
-    from . import anim_timeline, stage_fx
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
     if not stage_fx.valid_action(0, raw, values):
@@ -3700,7 +3554,6 @@ def _stage_archive(app):
 
 
 def _stage_fx_add_many(app, publish, timeline, rows, message):
-    from . import anim_timeline, stage_fx
     cues = timeline.get("fx", [])
     room = stage_fx.MAX_FX_CUES - len(cues)
     if room <= 0:
@@ -3717,7 +3570,6 @@ def _stage_fx_add_many(app, publish, timeline, rows, message):
 
 
 def _scene_anim_clip_fx(app, publish, strip_index):
-    from . import stage_fx, vpk_clip_events
     timeline = _anim_of(app)
     strips = timeline.get("clips", [])
     if strip_index >= len(strips):
@@ -3747,7 +3599,6 @@ def _scene_anim_clip_fx(app, publish, strip_index):
 
 
 def _scene_anim_muzzle(app, publish, values):
-    from . import stage_fx, vpk_clip_events
     _op, uid, start, anchor, length, *_rest = values
     obj = _stage_fx_target(app, int(uid))
     if not getattr(obj, "is_character", False):
@@ -3763,7 +3614,6 @@ def _scene_anim_muzzle(app, publish, values):
 
 
 def _scene_anim_fx_edit(app, event, publish):
-    from . import anim_timeline, stage_fx
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
     if not stage_fx.valid_action(1, raw, values):
@@ -3780,89 +3630,65 @@ def _scene_anim_fx_edit(app, event, publish):
     index = int(raw)
     if index >= len(cues):
         raise ValueError("Choose an effect on the timeline first")
-    cue = cues[index]
+    cue, message, merge_key = cues[index], None, None
     if op == stage_fx.EDIT_PLACE:
         which = int(values[4])
         updated = stage_fx.place_cue(cues, index, which, values[1:4])
-        if updated == cues:
-            return
-        _anim_set(app, anim_timeline.set_fx(timeline, updated))
         if which == stage_fx.PLACE_RESET:
-            _scene_changed(app, publish, f"{cue['name']} is back on its anchor.")
+            message = f"{cue['name']} is back on its anchor."
         else:
-            _scene_changed(app, publish, merge_key=(f"fx:{cue['id']}:place:{which}"
-                                                    if values[6] else None))
-        return
-    if op == stage_fx.EDIT_DELETE:
-        _anim_set(app, anim_timeline.set_fx(timeline, stage_fx.delete_cue(cues, index)))
-        _scene_changed(app, publish, f"Removed {cue['name']} from the timeline.")
-        return
-    if op == stage_fx.EDIT_MOVE:
+            merge_key = f"fx:{cue['id']}:place:{which}" if values[6] else None
+    elif op == stage_fx.EDIT_DELETE:
+        updated = stage_fx.delete_cue(cues, index)
+        message = f"Removed {cue['name']} from the timeline."
+    elif op == stage_fx.EDIT_MOVE:
         updated = stage_fx.update_cue(cues, index, start_s=values[1], duration_s=values[2])
-        if updated == cues:
-            return
-        _anim_set(app, anim_timeline.set_fx(timeline, updated))
-        _scene_changed(app, publish, f"{cue['name']} plays {values[1]:.2f} s to "
-                                     f"{values[1] + values[2]:.2f} s.")
-        return
-    if op == stage_fx.EDIT_CP_KEY:
+        message = f"{cue['name']} plays {values[1]:.2f} s to {values[1] + values[2]:.2f} s."
+    elif op == stage_fx.EDIT_CP_KEY:
         cp = int(values[1])
-        interp = stage_fx.CP_INTERP_MODES[int(values[6])]
         updated = stage_fx.set_cp_key(
-            cues, index, cp, values[2], values[3:6], interp=interp)
-        if updated == cues:
-            return
-        _anim_set(app, anim_timeline.set_fx(timeline, updated))
-        _scene_changed(app, publish, f"{cue['name']} CP{cp} key set at {values[2]:.2f} s.")
-        return
-    if op == stage_fx.EDIT_CP_TRACK:
-        cp = int(values[1])
-        subop = int(values[2])
+            cues, index, cp, values[2], values[3:6], interp=stage_fx.CP_INTERP_MODES[int(values[6])])
+        message = f"{cue['name']} CP{cp} key set at {values[2]:.2f} s."
+    elif op == stage_fx.EDIT_CP_TRACK:
+        cp, subop = int(values[1]), int(values[2])
         if subop == stage_fx.CP_TRACK_SET:
-            interp = stage_fx.CP_INTERP_MODES[int(values[3])]
             tuid = int(values[4])
             tobj = _stage_fx_target(app, tuid)
-            tanchor = _stage_fx_anchor(tobj, values[5])
             updated = stage_fx.set_cp_track(
-                cues, index, cp, interp=interp, target_uid=tuid, target_anchor=tanchor)
-            msg = f"{cue['name']} CP{cp} updated."
+                cues, index, cp, interp=stage_fx.CP_INTERP_MODES[int(values[3])],
+                target_uid=tuid, target_anchor=_stage_fx_anchor(tobj, values[5]))
+            message = f"{cue['name']} CP{cp} updated."
         elif subop == stage_fx.CP_TRACK_DELETE_KEY:
             updated = stage_fx.delete_cp_key(cues, index, cp, values[3])
-            msg = f"Removed {cue['name']} CP{cp} key."
+            message = f"Removed {cue['name']} CP{cp} key."
         else:
             updated = stage_fx.clear_cp_track(cues, index, cp)
-            msg = f"Cleared {cue['name']} CP{cp}."
-        if updated == cues:
-            return
-        _anim_set(app, anim_timeline.set_fx(timeline, updated))
-        _scene_changed(app, publish, msg)
-        return
-    uid = int(values[1])
-    obj = _stage_fx_target(app, uid)
-    position = list(cue["position"])
-    if uid != cue["uid"]:
-        if obj is not None:
-            position = [0.0, 0.0, 0.0]
+            message = f"Cleared {cue['name']} CP{cp}."
+    else:
+        uid = int(values[1])
+        obj = _stage_fx_target(app, uid)
+        position = list(cue["position"])
+        if uid != cue["uid"]:
+            if obj is not None:
+                position = [0.0, 0.0, 0.0]
+            else:
+                prev = next((o for o in getattr(app.project, "objects", ()) if o.uid == cue["uid"]), None)
+                if prev is not None:
+                    position = _stage_fx_world(app, prev, cue["position"], cue["start_s"])
+        track = int(values[5])
+        updated = stage_fx.update_cue(cues, index, uid=uid, anchor=_stage_fx_anchor(obj, values[2]),
+                                      position=position, scale=values[3], cp1_radius=values[4], track=track)
+        if uid != cue["uid"]:
+            message = (f"{cue['name']} rides {obj.name or 'the object'}." if obj is not None
+                       else f"{cue['name']} stays in the world.")
+        elif track != int(cue.get("track", 0)):
+            message = f"{cue['name']} moved to FX {track + 1}."
         else:
-            previous = next((o for o in getattr(app.project, "objects", ())
-                             if o.uid == cue["uid"]), None)
-            if previous is not None:
-                position = _stage_fx_world(app, previous, cue["position"], cue["start_s"])
-    track = int(values[5])
-    updated = stage_fx.update_cue(cues, index, uid=uid, anchor=_stage_fx_anchor(obj, values[2]),
-                                  position=position, scale=values[3], cp1_radius=values[4],
-                                  track=track)
+            merge_key = f"fx:{cue['id']}:tune"
     if updated == cues:
         return
     _anim_set(app, anim_timeline.set_fx(timeline, updated))
-    if uid != cue["uid"]:
-        message = (f"{cue['name']} rides {obj.name or 'the object'}." if obj is not None
-                   else f"{cue['name']} stays in the world.")
-        _scene_changed(app, publish, message)
-    elif track != int(cue.get("track", 0)):
-        _scene_changed(app, publish, f"{cue['name']} moved to FX {track + 1}.")
-    else:
-        _scene_changed(app, publish, merge_key=f"fx:{cue['id']}:tune")
+    _scene_changed(app, publish, message, merge_key=merge_key)
 
 
 def _native_operation(app, label, function, bridge, *, complete=None):
@@ -4019,7 +3845,6 @@ def _collab_session(app):
 
 def _collab_lock_targets(app, action, event):
     if action == "scene_sandbox_attach":
-        from . import rig_pose
         try:
             index, op, parent, _target = rig_pose.decode_attach_request(event.get("value"))
         except (ValueError, TypeError):
@@ -4260,14 +4085,12 @@ def _post_fx_index(value, label):
 def _post_fx_recording(app):
     video = getattr(app, "video_export", None)
     state = video.status().get("state") if video is not None else None
-    from .video_export import ACTIVE_STATES
     return (state in ACTIVE_STATES or getattr(app, "_layer_queue", None)
             or getattr(app, "_active_layer_take", None)
             or getattr(app, "_still_run", None) is not None)
 
 
 def _post_fx_commit(app, settings, publish, message):
-    from . import post_fx
     app.project = replace(app.project, post_fx=settings.validate())
     app._mark_dirty()
     app.status_text.set(message)
@@ -4279,7 +4102,6 @@ def _post_fx_commit(app, settings, publish, message):
 
 
 def _post_fx_action(app, event, publish):
-    from . import post_fx
     action = event["action"]
     if getattr(app, "playing", False) or _post_fx_recording(app):
         app.status_text.set("Stop playback or recording before changing Post-FX.")
@@ -4392,7 +4214,6 @@ def _post_fx_choose_file(app):
 
 
 def post_fx_import(app, path, publish):
-    from . import post_fx
     try:
         name = post_fx.import_cube_file(path)
     except ValueError as exc:
@@ -4418,7 +4239,6 @@ def _fx_filter_row(app, event, hash_value):
 
 
 def fx_filter_effective(app):
-    from . import fx_filter
     saved = getattr(getattr(app, "project", None), "fx_filter", fx_filter.FX_FILTER_DEFAULT)
     if not isinstance(saved, fx_filter.FxFilter):
         saved = fx_filter.FX_FILTER_DEFAULT
@@ -4430,7 +4250,6 @@ def fx_filter_effective(app):
 
 
 def _fx_filter_commit(app, saved, solo, publish, message):
-    from . import fx_filter
     saved = replace(saved, solo="").validate()
     if saved != getattr(app.project, "fx_filter", fx_filter.FX_FILTER_DEFAULT):
         app.project = replace(app.project, fx_filter=saved)
@@ -4450,7 +4269,6 @@ def _fx_filter_commit(app, saved, solo, publish, message):
 
 
 def _fx_filter_action(app, event, publish):
-    from . import fx_filter
     action = event["action"]
     if getattr(app, "playing", False) or _post_fx_recording(app):
         app.status_text.set("Stop playback or recording before changing the FX filter.")
@@ -4778,6 +4596,119 @@ def dispatch(app, event, bridge, *, publish):
     return result
 
 
+_NATIVE_OPS = {
+    "play_pause": ("Toggling replay playback", "toggle_replay"),
+    "destroy_ragdolls": ("Clearing ragdolls", "destroy_ragdolls"),
+    "toggle_citadel_glow": ("Toggling Citadel glow", "toggle_citadel_glow"),
+    "toggle_healthbars": ("Toggling health bars", "toggle_healthbars"),
+    "near_player_opacity_fix": ("Toggling near-player opacity", "near_player_opacity_fix"),
+    "toggle_no_pop_in": ("Toggling no pop-in", "toggle_no_pop_in"),
+    "toggle_auto_exposure_lock": ("Toggling auto-exposure lock", "toggle_auto_exposure_lock"),
+    "stop_game_follow": ("Restoring Game Follow settings", "stop_game_follow"),
+}
+
+
+def _set_dof_action(app, action, event, publish, *, citadel=False):
+    from . import editor_dof
+    actions = editor_dof.CITADEL_ACTIONS if citadel else editor_dof.ACTIONS
+    if action not in actions:
+        raise ValueError("Unsupported Citadel DOF control" if citadel else "Unsupported native DOF control")
+    if app.controller.status().get("playing") or getattr(app, "playing", False):
+        raise ValueError("Pause shot playback before editing DOF.")
+    at = float(_value(app, "shot_time", 0) or 0)
+    edit_fn = editor_dof.edited_citadel_project if citadel else editor_dof.edited_project
+    candidate = edit_fn(app.project, at, actions.index(action), event["value"])
+
+    def complete(_result):
+        app.project = candidate
+        app._mark_dirty()
+        if citadel:
+            app._refresh_tracks()
+        else:
+            selected = next((i for i, t in enumerate(candidate.tracks) if t.name == editor_dof.RANGE_NAME), None)
+            app._refresh_tracks(selected)
+        app._refresh_fixed()
+        publish()
+
+    label = "Applying Citadel DOF" if citadel else "Applying native DOF"
+    app._submit(label, lambda: app.controller.preview_native_effects(candidate, at), complete)
+
+
+def _set_confetti_or_particle(app, action, event, publish):
+    value = event["value"]
+    if action.startswith("set_confetti_"):
+        if action == "set_confetti_spawn_height":
+            h = _req_num(value, "Confetti spawn height must be between 100 and 1500 units.", 100, 1500)
+            changes = {"confetti_spawn_height": float(round(h))}
+        else:
+            on = _req_bool01(value, "Confetti switch must be on or off.")
+            changes = {"confetti_enabled" if action == "set_confetti_enabled" else "confetti_despawn_on_ground": on}
+        app.project = replace(app.project, **changes)
+        if hasattr(app, "confetti_enabled"):
+            app.confetti_enabled.set(app.project.confetti_enabled)
+            app.confetti_spawn_height.set(f"{app.project.confetti_spawn_height:g}")
+            app.confetti_despawn_on_ground.set(app.project.confetti_despawn_on_ground)
+        app._mark_dirty()
+        app.controller.set_native_confetti(
+            app.project.confetti_enabled, app.project.confetti_spawn_height,
+            app.project.confetti_despawn_on_ground)
+        app.status_text.set(
+            (f"Confetti rain enabled at {app.project.confetti_spawn_height:g} units; "
+             + ("despawns on ground." if app.project.confetti_despawn_on_ground else "remains on the ground."))
+            if app.project.confetti_enabled else "Confetti rain disabled for this shot.")
+    else:
+        _req_num(value, "Particle values must be numbers.")
+        if action == "set_particle_preset":
+            idx = _req_int(value, "Choose a particle preset from the library.", 0, len(PARTICLE_IDS) - 1)
+            changes = {"particles_preset": PARTICLE_IDS[idx]}
+        else:
+            changes = {"particles_intensity": _req_num(value, "Particle intensity is out of range.",
+                                                       PARTICLE_INTENSITY_MIN, PARTICLE_INTENSITY_MAX)}
+        app.project = replace(app.project, **changes)
+        if hasattr(app, "particles_preset"):
+            app.particles_preset.set(PARTICLE_LABELS[app.project.particles_preset])
+            app.particles_intensity.set(f"{app.project.particles_intensity:g}")
+        app._mark_dirty()
+        app.controller.set_native_particles(
+            app.project.confetti_enabled, app.project.confetti_spawn_height,
+            app.project.confetti_despawn_on_ground, app.project.particles_preset,
+            app.project.particles_intensity)
+        app.status_text.set(f"Particles: {PARTICLE_LABELS[app.project.particles_preset]}.")
+    publish()
+
+
+def _set_weather_field(app, action, event, publish):
+    value = _req_num(event["value"], "Weather values must be numbers.")
+    current, field = app.project.weather, WEATHER_FIELDS[action]
+    if field == "preset":
+        settings = current.with_preset(WEATHER_IDS[_req_int(value, "Choose a weather preset from the library.",
+                                                            0, len(WEATHER_IDS) - 1)])
+    elif field == "quality":
+        settings = replace(current, quality=WEATHER_QUALITY_IDS[_req_int(
+            value, "Weather quality must be standard or high.", 0, len(WEATHER_QUALITY_IDS) - 1)])
+    elif field in WEATHER_SWITCHES:
+        settings = replace(current, **{field: _req_bool01(value, "Weather switches must be on or off.")})
+    else:
+        settings = replace(current, **{field: float(value)})
+    settings.validate()
+    app.project = replace(app.project, weather=settings)
+    if hasattr(app, "_refresh_weather"):
+        app._refresh_weather()
+    app._mark_dirty()
+    app.controller.set_native_weather(settings, app.project.start_tick)
+    app.status_text.set(f"Weather: {weather_label(settings.preset)}.")
+    publish()
+
+
+def _attach_mutate(app, publish, fn, *, require_err=None):
+    def mutate(key):
+        if require_err is not None and not isinstance(key.attach, AttachKey):
+            raise ValueError(require_err)
+        fn(key)
+    _attach_edit(app, mutate)
+    publish()
+
+
 def _dispatch(app, event, bridge, *, publish):
     action = event["action"]
     if action == "save_shot":
@@ -4888,7 +4819,6 @@ def _dispatch(app, event, bridge, *, publish):
                     raise ValueError("Invalid shot history action")
                 (app.redo_shot if action == "redo_shot" else app.undo_shot)()
             elif action == "camera_page":
-                from .editor_wire import CAMERA_LIST_COUNT
                 total = len(app.project.keyframes)
                 if (value < 0 or value > max(0, total - 1)
                         or value % CAMERA_LIST_COUNT and value != max(0, total - CAMERA_LIST_COUNT)):
@@ -4954,90 +4884,11 @@ def _dispatch(app, event, bridge, *, publish):
                 app._commit_camera(keys, key.time)
                 app.status_text.set(f"Camera {index + 1} framing set to {value:.4f}.")
     elif action.startswith("set_dof_"):
-        from .editor_dof import ACTIONS, RANGE_NAME, edited_project
-        if action not in ACTIONS:
-            raise ValueError("Unsupported native DOF control")
-        if app.controller.status().get("playing") or getattr(app, "playing", False):
-            raise ValueError("Pause shot playback before editing DOF.")
-        at = float(_value(app, "shot_time", 0) or 0)
-        candidate = edited_project(app.project, at, ACTIONS.index(action), event["value"])
-        def complete(_result):
-            app.project = candidate
-            app._mark_dirty()
-            selected = next((index for index, track in enumerate(candidate.tracks)
-                             if track.name == RANGE_NAME), None)
-            app._refresh_tracks(selected)
-            app._refresh_fixed()
-            publish()
-        app._submit("Applying native DOF", lambda: app.controller.preview_native_effects(candidate, at), complete)
+        _set_dof_action(app, action, event, publish, citadel=False)
     elif action.startswith("set_citadel_dof_"):
-        from .editor_dof import CITADEL_ACTIONS, edited_citadel_project
-        if action not in CITADEL_ACTIONS:
-            raise ValueError("Unsupported Citadel DOF control")
-        if app.controller.status().get("playing") or getattr(app, "playing", False):
-            raise ValueError("Pause shot playback before editing DOF.")
-        at = float(_value(app, "shot_time", 0) or 0)
-        candidate = edited_citadel_project(app.project, at,
-                                           CITADEL_ACTIONS.index(action), event["value"])
-        def complete(_result):
-            app.project = candidate
-            app._mark_dirty()
-            app._refresh_tracks()
-            app._refresh_fixed()
-            publish()
-        app._submit("Applying Citadel DOF", lambda: app.controller.preview_native_effects(candidate, at), complete)
-    elif action.startswith("set_confetti_"):
-        value = event["value"]
-        if action == "set_confetti_spawn_height":
-            if (isinstance(value, bool) or not isinstance(value, (int, float))
-                    or not math.isfinite(value) or not 100 <= value <= 1500):
-                raise ValueError("Confetti spawn height must be between 100 and 1500 units.")
-            changes = {"confetti_spawn_height": float(round(value))}
-        else:
-            if value not in (0, 1):
-                raise ValueError("Confetti switch must be on or off.")
-            field = ("confetti_enabled" if action == "set_confetti_enabled"
-                     else "confetti_despawn_on_ground")
-            changes = {field: bool(value)}
-        app.project = replace(app.project, **changes)
-        if hasattr(app, "confetti_enabled"):
-            app.confetti_enabled.set(app.project.confetti_enabled)
-            app.confetti_spawn_height.set(f"{app.project.confetti_spawn_height:g}")
-            app.confetti_despawn_on_ground.set(app.project.confetti_despawn_on_ground)
-        app._mark_dirty()
-        app.controller.set_native_confetti(
-            app.project.confetti_enabled, app.project.confetti_spawn_height,
-            app.project.confetti_despawn_on_ground)
-        app.status_text.set(
-            (f"Confetti rain enabled at {app.project.confetti_spawn_height:g} units; "
-             + ("despawns on ground." if app.project.confetti_despawn_on_ground
-                else "remains on the ground."))
-            if app.project.confetti_enabled else "Confetti rain disabled for this shot.")
-        publish()
-    elif action in ("set_particle_preset", "set_particle_intensity"):
-        value = event["value"]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ValueError("Particle values must be numbers.")
-        if action == "set_particle_preset":
-            index = int(value)
-            if index != value or not 0 <= index < len(PARTICLE_IDS):
-                raise ValueError("Choose a particle preset from the library.")
-            changes = {"particles_preset": PARTICLE_IDS[index]}
-        else:
-            if not PARTICLE_INTENSITY_MIN <= value <= PARTICLE_INTENSITY_MAX:
-                raise ValueError("Particle intensity is out of range.")
-            changes = {"particles_intensity": float(value)}
-        app.project = replace(app.project, **changes)
-        if hasattr(app, "particles_preset"):
-            app.particles_preset.set(PARTICLE_LABELS[app.project.particles_preset])
-            app.particles_intensity.set(f"{app.project.particles_intensity:g}")
-        app._mark_dirty()
-        app.controller.set_native_particles(
-            app.project.confetti_enabled, app.project.confetti_spawn_height,
-            app.project.confetti_despawn_on_ground, app.project.particles_preset,
-            app.project.particles_intensity)
-        app.status_text.set(f"Particles: {PARTICLE_LABELS[app.project.particles_preset]}.")
-        publish()
+        _set_dof_action(app, action, event, publish, citadel=True)
+    elif action.startswith("set_confetti_") or action in ("set_particle_preset", "set_particle_intensity"):
+        _set_confetti_or_particle(app, action, event, publish)
     elif action in POST_FX_ACTIONS:
         _post_fx_action(app, event, publish)
     elif action in FX_FILTER_ACTIONS:
@@ -5045,35 +4896,7 @@ def _dispatch(app, event, bridge, *, publish):
     elif action in DEMO_WORKSPACE_ACTIONS:
         _demo_workspace_action(app, event, bridge, publish)
     elif action in WEATHER_FIELDS:
-        value = event["value"]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ValueError("Weather values must be numbers.")
-        current = app.project.weather
-        field = WEATHER_FIELDS[action]
-        if field == "preset":
-            index = int(value)
-            if index != value or not 0 <= index < len(WEATHER_IDS):
-                raise ValueError("Choose a weather preset from the library.")
-            settings = current.with_preset(WEATHER_IDS[index])
-        elif field == "quality":
-            index = int(value)
-            if index != value or not 0 <= index < len(WEATHER_QUALITY_IDS):
-                raise ValueError("Weather quality must be standard or high.")
-            settings = replace(current, quality=WEATHER_QUALITY_IDS[index])
-        elif field in WEATHER_SWITCHES:
-            if value not in (0, 1):
-                raise ValueError("Weather switches must be on or off.")
-            settings = replace(current, **{field: bool(value)})
-        else:
-            settings = replace(current, **{field: float(value)})
-        settings.validate()
-        app.project = replace(app.project, weather=settings)
-        if hasattr(app, "_refresh_weather"):
-            app._refresh_weather()
-        app._mark_dirty()
-        app.controller.set_native_weather(settings, app.project.start_tick)
-        app.status_text.set(f"Weather: {weather_label(settings.preset)}.")
-        publish()
+        _set_weather_field(app, action, event, publish)
     elif action in ATMOSPHERE_ACTIONS:
         _atmosphere_action(app, action, event, publish)
     elif action == "set_replay_hud":
@@ -5110,8 +4933,9 @@ def _dispatch(app, event, bridge, *, publish):
             publish()
         app._submit("Saving capture playback preference",
                     lambda: app._commit_settings(pause_after_capture=bool(value)), saved)
-    elif action == "play_pause":
-        _native_operation(app, "Toggling replay playback", app.controller.toggle_replay, bridge)
+    elif action in _NATIVE_OPS:
+        op_label, op_method = _NATIVE_OPS[action]
+        _native_operation(app, op_label, getattr(app.controller, op_method), bridge)
     elif action == "play_path":
         app._play()
     elif action == "prepare_cinematic":
@@ -5204,39 +5028,20 @@ def _dispatch(app, event, bridge, *, publish):
             raise ValueError("Pause shot playback before seeking an in-between view.")
         app._set_time(value)
         app._seek(allow_stage=True)
-    elif action == "destroy_ragdolls":
-        _native_operation(app, "Clearing ragdolls", app.controller.destroy_ragdolls, bridge)
-    elif action == "toggle_citadel_glow":
-        _native_operation(app, "Toggling Citadel glow", app.controller.toggle_citadel_glow, bridge)
     elif action == "set_stage_map_events":
-        value = event["value"]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value not in (0, 1):
-            raise ValueError("Pause map events must be on or off.")
+        on = _req_bool01(event["value"], "Pause map events must be on or off.")
         if not getattr(app.controller, "_stage_map", None):
             raise ValueError("Pause map events is a Stage setting.")
-        _native_operation(app, "Pausing map events" if value else "Resuming map events",
-                          lambda: app.controller.set_stage_map_events(bool(value)), bridge)
-    elif action == "toggle_healthbars":
-        _native_operation(app, "Toggling health bars", app.controller.toggle_healthbars, bridge)
-    elif action == "near_player_opacity_fix":
-        _native_operation(app, "Toggling near-player opacity",
-                          app.controller.near_player_opacity_fix, bridge)
-    elif action == "toggle_no_pop_in":
-        _native_operation(app, "Toggling no pop-in",
-                          app.controller.toggle_no_pop_in, bridge)
-    elif action == "toggle_auto_exposure_lock":
-        _native_operation(app, "Toggling auto-exposure lock",
-                          app.controller.toggle_auto_exposure_lock, bridge)
+        _native_operation(app, "Pausing map events" if on else "Resuming map events",
+                          lambda: app.controller.set_stage_map_events(on), bridge)
     elif action == "set_exposure_pin":
-        pin = event.get("value")
-        if (isinstance(pin, bool) or not isinstance(pin, (int, float))
-                or not math.isfinite(pin) or (pin != 0 and not 0.1 <= pin <= 4.0)):
+        pin = _req_num(event.get("value"), "Exposure pin must be 0 (auto) or between 0.1 and 4.0.")
+        if pin != 0 and not 0.1 <= pin <= 4.0:
             raise ValueError("Exposure pin must be 0 (auto) or between 0.1 and 4.0.")
         _native_operation(app, "Updating exposure pin",
-                          lambda v=float(pin): app.controller.set_exposure_pin(v), bridge)
+                          lambda v=pin: app.controller.set_exposure_pin(v), bridge)
     elif action == "set_debug_view":
         from .debug_view import DEBUG_VIEW_DEFAULT, DEBUG_VIEW_IDS, debug_view_label
-        from .video_export import ACTIVE_STATES
         value = event["value"]
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value != int(value)
@@ -5378,8 +5183,6 @@ def _dispatch(app, event, bridge, *, publish):
                 app.controller._wait_paused_native_view(bridge, int(status.get('frame_count', 0)))
             return app.controller.start_selected_game_follow(settings, player, _from_panel=True)
         _native_operation(app, 'Starting Game Follow', start_follow, bridge)
-    elif action == "stop_game_follow":
-        _native_operation(app, 'Restoring Game Follow settings', app.controller.stop_game_follow, bridge)
     elif action == "set_video_source":
         if event["value"] not in (0, 1):
             raise ValueError("Unknown video camera source")
@@ -5458,13 +5261,11 @@ def _dispatch(app, event, bridge, *, publish):
         app.video_fixed_step.set(bool(event["value"]))
         publish()
     elif action == "set_video_shutter_samples":
-        from . import shutter
         if event["value"] not in shutter.SAMPLES:
             raise ValueError("Motion blur samples must be Off, 4, 8, 16 or 32.")
         app.video_shutter_samples.set(shutter.sample_label(int(event["value"])))
         publish()
     elif action == "set_video_shutter_angle":
-        from . import shutter
         if event["value"] not in shutter.ANGLES:
             raise ValueError("Shutter angle must be 90, 180 or 360 degrees.")
         app.video_shutter_angle.set(shutter.angle_label(int(event["value"])))
@@ -5540,16 +5341,12 @@ def _dispatch(app, event, bridge, *, publish):
             raise ValueError("Unknown attach point.")
 
         def mutate_point(key):
-            if not isinstance(key.attach, AttachKey):
-                raise ValueError("Choose a live player before changing the attach point.")
-            if action == "set_attach_point":
-                key.attach.point = ("eyes", "weapon", "bone")[requested]
-            else:
-                key.attach.point = "weapon" if key.attach.point == "eyes" else "eyes"
+            key.attach.point = (("eyes", "weapon", "bone")[requested] if action == "set_attach_point"
+                                else ("weapon" if key.attach.point == "eyes" else "eyes"))
             key.attach.bone = (key.attach.bone or "head") if key.attach.point == "bone" else ""
 
-        _attach_edit(app, mutate_point)
-        publish()
+        _attach_mutate(app, publish, mutate_point,
+                       require_err="Choose a live player before changing the attach point.")
     elif action == "set_attach_bone":
         bones = bridge.editor_bones()
         index = int(event["value"])
@@ -5567,35 +5364,19 @@ def _dispatch(app, event, bridge, *, publish):
             attach.bone = bones["names"][index]
 
         _attach_edit(app, mutate_bone)
-
     elif action == "set_attach_offsets":
         pose = event.get("pose") or []
-        if len(pose) != 7 or any(not math.isfinite(component) for component in pose):
+        if len(pose) != 7 or any(not math.isfinite(c) for c in pose):
             raise ValueError("Attach offsets must be finite numbers.")
-        offsets = tuple(float(component) for component in pose[:6])
-        if any(abs(component) > ATTACH_OFFSET_LIMIT for component in offsets):
+        offsets = tuple(float(c) for c in pose[:6])
+        if any(abs(c) > ATTACH_OFFSET_LIMIT for c in offsets):
             raise ValueError("Attach offsets are outside the supported range.")
-
-        def mutate_offsets(key):
-            if not isinstance(key.attach, AttachKey):
-                raise ValueError("Choose a live player before editing offsets.")
-            key.attach.offset = offsets
-
-        _attach_edit(app, mutate_offsets)
-        publish()
+        _attach_mutate(app, publish, lambda key: setattr(key.attach, "offset", offsets),
+                       require_err="Choose a live player before editing offsets.")
     elif action == "set_attach_smoothing":
-        smoothing = event["value"]
-        if (isinstance(smoothing, bool) or not isinstance(smoothing, (int, float))
-                or not math.isfinite(smoothing) or not 0 <= smoothing <= 5):
-            raise ValueError("Attach smoothing must be between 0 and 5 seconds.")
-
-        def mutate_smoothing(key):
-            if not isinstance(key.attach, AttachKey):
-                raise ValueError("Choose a live player before setting smoothing.")
-            key.attach.smoothing = float(smoothing)
-
-        _attach_edit(app, mutate_smoothing)
-        publish()
+        smoothing = _req_num(event["value"], "Attach smoothing must be between 0 and 5 seconds.", 0, 5)
+        _attach_mutate(app, publish, lambda key: setattr(key.attach, "smoothing", smoothing),
+                       require_err="Choose a live player before setting smoothing.")
     elif action == "set_attach_hide":
         if event["value"] not in (0, 1, 2, 3):
             raise ValueError("Attach visibility and clearance choice is invalid.")
@@ -5603,13 +5384,10 @@ def _dispatch(app, event, bridge, *, publish):
         clearance = "auto" if int(event["value"]) & 2 else "exact"
 
         def mutate_hide(key):
-            if not isinstance(key.attach, AttachKey):
-                raise ValueError("Choose a live player before hiding the body.")
             key.attach.hide_body = hide
             key.attach.clearance_mode = clearance
 
-        _attach_edit(app, mutate_hide)
-        publish()
+        _attach_mutate(app, publish, mutate_hide, require_err="Choose a live player before hiding the body.")
     elif action == "set_attach_vertical_aim_lock":
         if isinstance(event["value"], bool) or event["value"] not in (0, 1):
             raise ValueError("Vertical aim lock must be on or off.")
@@ -5722,28 +5500,35 @@ def _selected_matches(app, index, noun):
     return True
 
 
+def _validate_camera_curve_event(app, event, err):
+    pose, val = event.get("pose"), event.get("value")
+    if (not isinstance(pose, (tuple, list)) or len(pose) != 7
+            or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in pose)
+            or isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val)
+            or val != int(val) or pose[6] != 0
+            or any(p != int(p) or not 0 <= p <= 0xFFFFFFFF for p in pose[4:6])):
+        raise ValueError(err)
+    return pose, int(val)
+
+
+def _check_curve_session(app, revision, pose):
+    session_id = int(pose[4]) | int(pose[5]) << 32
+    history = getattr(app, "shot_history", None)
+    if history is None or revision != history.revision or not session_id or session_id != visualization_session(app):
+        raise ValueError("The shot changed. Select the camera again.")
+
+
 def _edit_camera_position_tangents(app, event, bridge):
     from .native_path import MAX_CAMERA_KEYS
     from .path import POSITION_CHANNELS, TANGENT_MODES
 
-    pose, encoded = event.get("pose"), event.get("value")
-    if (not isinstance(pose, (tuple, list)) or len(pose) != 7
-            or any(isinstance(item, bool) or not isinstance(item, (int, float))
-                   or not math.isfinite(item) for item in pose)
-            or isinstance(encoded, bool) or not isinstance(encoded, (int, float))
-            or not math.isfinite(encoded) or encoded != int(encoded)
-            or not 0 <= encoded < MAX_CAMERA_KEYS * 12 or pose[6] != 0
-            or pose[0] != int(pose[0]) or not 1 <= pose[0] <= 0xFFFFFFFF
-            or any(part != int(part) or not 0 <= part <= 0xFFFFFFFF for part in pose[4:6])):
+    pose, encoded = _validate_camera_curve_event(app, event, "Invalid in-game arrival/departure edit")
+    if not 0 <= encoded < MAX_CAMERA_KEYS * 12 or pose[0] != int(pose[0]) or not 1 <= pose[0] <= 0xFFFFFFFF:
         raise ValueError("Invalid in-game arrival/departure edit")
-    index, remainder = divmod(int(encoded), 12)
+    index, remainder = divmod(encoded, 12)
     axis, mode_number = divmod(remainder, 4)
     revision, incoming, outgoing, anchor = pose[:4]
-    session_id = int(pose[4]) | int(pose[5]) << 32
-    history = getattr(app, "shot_history", None)
-    if (history is None or revision != history.revision or not session_id
-            or session_id != visualization_session(app)):
-        raise ValueError("The shot changed. Select the camera again.")
+    _check_curve_session(app, revision, pose)
     if index >= len(app.project.keyframes):
         raise ValueError("Choose a camera for its arrival/departure controls.")
     mode, name = TANGENT_MODES[mode_number], POSITION_CHANNELS[axis]
@@ -5773,22 +5558,11 @@ CAMERA_EASE_LABELS = {"linear": "Linear", "smooth": "Easy Ease", "step": "Step"}
 
 def _edit_camera_ease(app, event, bridge):
     from .path import camera_ease_from_word
-    pose, index = event.get("pose"), event.get("value")
-    if (not isinstance(pose, (tuple, list)) or len(pose) != 7
-            or any(isinstance(item, bool) or not isinstance(item, (int, float))
-                   or not math.isfinite(item) for item in pose)
-            or isinstance(index, bool) or not isinstance(index, (int, float))
-            or not math.isfinite(index) or index != int(index) or pose[1] != 0 or pose[6] != 0
-            or pose[2] != int(pose[2]) or not 0 <= pose[2] <= 0xFFFFFFFF
-            or any(part != int(part) or not 0 <= part <= 0xFFFFFFFF for part in pose[4:6])):
+    pose, index = _validate_camera_curve_event(app, event, "Invalid in-game camera ease")
+    if pose[1] != 0 or pose[2] != int(pose[2]) or not 0 <= pose[2] <= 0xFFFFFFFF:
         raise ValueError("Invalid in-game camera ease")
     revision, anchor = pose[0], pose[3]
-    session_id = int(pose[4]) | int(pose[5]) << 32
-    history = getattr(app, "shot_history", None)
-    if (history is None or revision != history.revision or not session_id
-            or session_id != visualization_session(app)):
-        raise ValueError("The shot changed. Select the camera again.")
-    index = int(index)
+    _check_curve_session(app, revision, pose)
     if not 0 <= index < len(app.project.keyframes) - 1:
         raise ValueError("Ease shapes the segment from a camera key to the next one.")
     ease, bezier = camera_ease_from_word(int(pose[2]))
@@ -5815,26 +5589,15 @@ def _edit_camera_ease(app, event, bridge):
 
 def _edit_camera_curve(app, event, bridge, *, select=False):
     """Commit one full-shot value gesture, with no game seek or live preview."""
-    pose, index = event.get("pose"), event.get("value")
-    if (not isinstance(pose, (tuple, list)) or len(pose) != 7
-            or any(isinstance(item, bool) or not isinstance(item, (int, float))
-                   or not math.isfinite(item) for item in pose)
-            or isinstance(index, bool) or not isinstance(index, (int, float))
-            or not math.isfinite(index) or index != int(index) or pose[6] != 0
-            or any(part != int(part) or not 0 <= part <= 0xFFFFFFFF for part in pose[4:6])):
-        raise ValueError("Invalid in-game curve edit")
+    pose, index = _validate_camera_curve_event(app, event, "Invalid in-game curve edit")
     revision, channel, value, anchor = pose[:4]
-    session_id = int(pose[4]) | int(pose[5]) << 32
-    history = getattr(app, "shot_history", None)
-    if (history is None or revision != history.revision or not session_id
-            or session_id != visualization_session(app)):
-        raise ValueError("The shot changed. Select the camera again.")
+    _check_curve_session(app, revision, pose)
     if (channel != int(channel) or not 0 <= channel <= 6
             or abs(value) > 1e8 or not 0 <= index < len(app.project.keyframes)
             or (select and (channel != 0 or value != 0))
             or (not select and channel == 6 and not .5 <= value <= 4)):
         raise ValueError("Choose a valid camera curve value (aspect ratio 0.5 to 4).")
-    index, channel = int(index), int(channel)
+    channel = int(channel)
     key = app.project.keyframes[index]
     if key.time != anchor:
         raise ValueError("The camera timing changed. Select the camera again.")
@@ -5843,13 +5606,11 @@ def _edit_camera_curve(app, event, bridge, *, select=False):
     if not _panel_gate(app, bridge, "Curve"):
         return False
     if select:
-        from .editor_wire import CAMERA_LIST_COUNT
         app._native_camera_page = index // CAMERA_LIST_COUNT * CAMERA_LIST_COUNT
         _select(app, index, view=False)
         return True
     if not _selected_matches(app, index, "Curve"):
         return False
-    from .path import channel_value
     from .native_path import CHANNELS
     name = CHANNELS[channel]
     if abs(channel_value(key, name)) > 1e8:
@@ -5948,7 +5709,6 @@ def _attach_edit(app, mutate):
 
 def apply_camera_rig(app, rig, *, publish=None, replace_existing=True,
                      save_rig=True, sync_cinema=False):
-    from . import camera_rigs
     candidate = camera_rigs.apply_rig_to_project(
         app.project, rig, replace_existing=replace_existing,
         save_rig=save_rig, sync_cinema=sync_cinema)
@@ -5964,7 +5724,6 @@ def apply_camera_rig(app, rig, *, publish=None, replace_existing=True,
 
 
 def _dispatch_apply_camera_rig(app, event, publish):
-    from . import camera_rigs
     vals = _scene_pose_values(event, 7)
     type_idx = int(vals[0])
     if vals[0] == 10.0:
@@ -6066,7 +5825,6 @@ def _dispatch_apply_camera_rig(app, event, publish):
 
 
 def _dispatch_stage_constraint(app, event, publish):
-    from . import anim_timeline, stage_constraints
     vals = _scene_pose_values(event, 6)
     op = int(vals[0])
     objects = list(getattr(app.project, "objects", None) or ())
@@ -6398,7 +6156,6 @@ def _dispatch_ragdoll_settle(app, event, publish):
 
 
 def remove_camera_rig(app, rig_id, *, publish=None):
-    from . import camera_rigs
     candidate = camera_rigs.remove_rig(app.project, rig_id)
     app._commit_project(candidate)
     app.status_text.set("Removed the saved camera rig (baked keyframes kept).")
